@@ -9613,6 +9613,64 @@ def is_take_row(command) -> bool:
     return re.match(r"take quest:\d+\b", str(command or "")) is not None
 
 
+# A TAKE OR A HAND-IN IS WRITTEN ONLY WITH ITS GIVER IN REACH (#3150). The
+# module takes or hands in a quest only with a creature or object of the
+# quest's relations within SPAWN_WALK_ARRIVE_YARDS (20) of the member. Read
+# from the dev realm's command rows on 2026-11-28, the "no giver of that quest
+# in reach" refusals left after the spawn walk learned to linger and follow
+# its giver (mod-overseer#1392) were of two shapes: a walk answered `arrived`
+# while its own result put the member 33 to 185 yards from the giver (most
+# had run out their time), and a giver on a waypoint path reached at 2 to 5
+# yards that had walked 27 to 48 yards on when the take came 11 to 15 seconds
+# later. Each such refusal counts toward questers.FAILS_BEFORE_BROKEN, so a
+# working quest was filed as broken. A walk that ended past the reach is not
+# an arrival for a quest row (`quest_walk_short`), and a quest row refused for
+# a giver out of reach walks to it QUEST_ROW_REWALKS more time(s) and asks
+# again (the walk follows the living creature).
+QUEST_ROW_REACH_YARDS = 20.0
+QUEST_ROW_REWALKS = 1
+OUT_OF_REACH_REFUSALS = frozenset(
+    {
+        "no giver of that quest in reach",
+        "no taker of that quest in reach",
+        "no object that gives that quest in reach",
+        "no object that takes that quest in reach",
+    }
+)
+
+
+def is_reach_row(command) -> bool:
+    """Whether a row is a `take quest:` or `turnin quest:`, which the module
+    answers only with the quest's giver or taker in reach."""
+    return re.match(r"(take|turnin) quest:\d+\b", str(command or "")) is not None
+
+
+def quest_walk_short(step, answer) -> bool:
+    """Whether a step's walk arrived, by its own result, farther from its goal
+    than a take or hand-in reaches, and the step's first row is one. An arrival
+    that says no yards is trusted."""
+    if not step.rows or not is_reach_row(step.rows[0].command):
+        return False
+    yards = getattr(answer, "yards", None)
+    return (
+        answer.state == guildroute.ARRIVED
+        and yards is not None
+        and float(yards) > QUEST_ROW_REACH_YARDS
+    )
+
+
+def out_of_reach_refusal(answer) -> bool:
+    """Whether a quest row's answer is the module's refusal for no giver or
+    taker in reach."""
+    if not isinstance(answer, dict):
+        return False
+    try:
+        body = json.loads(answer.get("result") or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(body, dict) and body.get("reason") in OUT_OF_REACH_REFUSALS
+
+
 def is_chain_row(command) -> bool:
     """Whether a class quest row moves a chain on at once: a take (its item is
     used next) or an abandon (the quest is taken again next)."""
