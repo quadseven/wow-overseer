@@ -54,7 +54,7 @@
 /* ---- the families: a player (one featured family, the rest in a rail) ---- */
 .fams { display: flex; flex-direction: column; gap: 8px; }
 .families { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
-.families[data-wall="stacked"] { grid-template-columns: minmax(0, 1fr); }
+.families[data-wall="stacked"] { grid-template-columns: minmax(0, 1fr); row-gap: 28px; }
 .fam { display: flex; flex-direction: column; gap: 8px; min-width: 0; contain: layout style; }
 .fam-live { min-width: 0; }
 .st-wait { height: auto; aspect-ratio: 16 / 9; border-radius: 12px; }
