@@ -102,43 +102,20 @@ function levels(s) {
   return "L" + s.floor + (s.ceiling ? "-" + s.ceiling : "");
 }
 
-function pct(rate) {
-  return rate === null ? "" : Math.round(rate * 100) + "%";
-}
-
-function ladderHtml(lad, slug) {
+function ladderHtml(lad) {
   if (!lad.total) return html`<p class="muted">Dungeon ladder not measured.</p>`;
   const f = lad.frontier;
   const next = f
     ? html`<p class="lad-next"><span class="dim">Next up</span> <span class="b">${f.place}</span> <span class="dim">${levels(f)}${f.attempts ? ", " + plural(f.attempts, "attempt") + ", no clear yet" : ", not tried yet"}</span></p>`
     : html`<p class="lad-next"><span class="b">Every dungeon on the ladder has a clear.</span></p>`;
   const first = lad.steps[0], last = lad.steps[lad.steps.length - 1];
-  const bar = html`<div class="lad-bar" aria-hidden="true">${lad.steps.map((s) => html`<span class="lad-step" data-state="${s.state}"${s.frontier ? html` data-frontier=""` : ""}${s.inside ? html` data-inside=""` : ""} title="${s.place + " " + levels(s) + ": " + s.cleared + " of " + s.attempts + " cleared"}"></span>`)}</div>
-<div class="lad-axis" aria-hidden="true"><span>${levels(first).split("-")[0]}</span><span class="lad-key"><span><i data-state="cleared"></i>Cleared</span><span><i data-state="tried"></i>Tried</span><span><i data-state="open"></i>Not tried</span></span><span>L${last.ceiling ?? last.floor ?? "?"}</span></div>`;
-  const rows = lad.reached.map((s) => html`<li class="lad-row${s.frontier ? " is-frontier" : ""}"><span class="lad-place">${s.inside ? html`<i class="ph-fill ph-door-open lad-in" aria-hidden="true"></i><span class="sr-only">Inside now: </span>` : ""}${s.place}</span><span class="lad-lv dim">${levels(s)}</span><span class="lad-n num">${s.cleared}<span class="dim"> / ${s.attempts}</span></span><span class="lad-rate num${s.state === "tried" ? " warn" : ""}">${pct(s.rate)}</span></li>`);
-  const rest = lad.unreached.length
-    ? html`<details class="lad-more"><summary>${plural(lad.unreached.length, "dungeon")} not tried yet</summary><ul>${lad.unreached.map((s) => html`<li${s.frontier ? html` class="is-frontier"` : ""}><span>${s.place}</span><span class="dim">${levels(s)}</span></li>`)}</ul></details>`
-    : "";
+  const bar = html`<div class="lad-bar" role="img" aria-label="${lad.cleared} cleared, ${lad.tried} tried, ${lad.open} not tried">${lad.steps.map((s) => html`<span class="lad-step" data-state="${s.state}"${s.frontier ? html` data-frontier=""` : ""}${s.inside ? html` data-inside=""` : ""} title="${s.place + " " + levels(s) + ": " + s.cleared + " of " + s.attempts + " cleared"}"></span>`)}</div>
+<div class="lad-axis" aria-hidden="true"><span>${levels(first).split("-")[0]}</span><span>L${last.ceiling ?? last.floor ?? "?"}</span></div>`;
   return html`<div class="lad">
 <p class="lad-sum"><span class="lad-big num">${lad.cleared}</span><span> of ${lad.total} dungeons cleared</span><span class="dim">${lad.tried ? " | " + lad.tried + " tried without a clear" : ""}</span></p>
 ${bar}
 ${next}
-${lad.reached.length ? html`<div class="lad-head dim" aria-hidden="true"><span>Tried, in level order</span><span>clears / attempts</span><span>rate</span></div><ol class="lad-list" aria-label="Dungeons tried, in level order: clears of attempts and clear rate">${rows}</ol>` : ""}
-${rest}
-<a class="lad-path" href="${"#/guilds/" + slug + "/runs"}">The full path and every run<i class="ph ph-caret-right" aria-hidden="true"></i></a>
 </div>`;
-}
-
-function projectionLabel(at) {
-  return new Date(at * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
-}
-
-// The card's foot: one quiet line, the date when the series gives one, else
-// its reason; nothing at all from a bridge that does not send it.
-function projectionFoot(p) {
-  if (!p) return "";
-  const said = [p.at !== null ? "Level 60 by " + projectionLabel(p.at) : "Level 60", p.why].filter(Boolean).join(" | ");
-  return html`<p class="nr-foot muted">${said}</p>`;
 }
 
 function guildCard(ctx, guild) {
@@ -147,15 +124,11 @@ function guildCard(ctx, guild) {
   const seriesRead = ctx.get("/api/v2/series?guild=" + slug);
   const g = state && state.data;
   const s = seriesRead && seriesRead.data;
-  if (!g || !s) return html`<article class="card nr-guild"><h3>${guild.name}</h3><p class="muted">Guild metrics are not measured yet.</p></article>`;
+  const link = html`<a class="lad-path" href="${"#/guilds/" + slug}">Guild page<i class="ph ph-caret-right" aria-hidden="true"></i></a>`;
+  if (!g || !s) return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3>${link}</div><p class="muted">Guild metrics are not measured yet.</p></article>`;
   const facts = reportFacts({ guild: g, series: s, stuck: ctx.get("/api/v2/stuck")?.data, now: g.now });
-  const delta = facts.levelDelta === null ? notMeasured("level change not measured") : (facts.levelDelta > 0 ? "+" : "") + facts.levelDelta.toFixed(1) + " median levels / 7d";
-  const blocker = facts.topBlocker
-    ? html`<div><dt>Top blocker</dt><dd>${facts.topBlocker.reason} <span class="dim">| ${facts.topBlocker.memberHours.toFixed(1)} member-hours across ${plural(facts.topBlocker.members, "member")}</span></dd></div>`
-    : html`<div><dt>Top blocker</dt><dd class="dim">None recorded.</dd></div>`;
-  return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3><span class="nr-delta">${delta}</span></div>
-${ladderHtml(ladder(facts.dungeons), slug)}
-<dl class="nr-facts">${blocker}</dl>${projectionFoot(facts.projection)}</article>`;
+  return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3>${link}</div>
+${ladderHtml(ladder(facts.dungeons))}</article>`;
 }
 
 export function reportSection(ctx, guilds) {
