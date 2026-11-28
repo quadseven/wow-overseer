@@ -131,8 +131,8 @@ def page(query=None, reads=None, tab="bank"):
 class TheTabRailAndStamp(unittest.TestCase):
     def test_the_tabs_are_chips_carrying_the_guild_not_cards(self):
         out = page()
-        self.assertIn("Materials · 3/8", out)
-        self.assertIn("Gear for Later · 3/98", out)
+        self.assertIn("Materials | 3/8", out)
+        self.assertIn("Gear for Later | 3/98", out)
         self.assertIn("guild=cave", out)
         self.assertIn("tab=0", out)
         self.assertNotIn("eco-btabs", out)
@@ -286,7 +286,7 @@ class TheLastViewedGuild(unittest.TestCase):
             "console.log(JSON.stringify(V.render(ctx('bank', {guild: 'cave'}, r)).s));"
             % json.dumps(READS)
         )
-        self.assertIn("Materials · 3/8", got)
+        self.assertIn("Materials | 3/8", got)
 
     def test_the_last_viewed_guild_is_written_to_storage(self):
         got = run(

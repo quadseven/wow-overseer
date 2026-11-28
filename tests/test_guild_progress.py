@@ -307,7 +307,7 @@ class TheProblemFirstTiles(unittest.TestCase):
     def test_each_tile_names_its_window(self):
         tiles = self.tiles(render())
         self.assertIn("right now, of 4 members", tiles)
-        self.assertIn("72 open · 644 done, all time", tiles)
+        self.assertIn("72 open | 644 done, all time", tiles)
         self.assertIn("in the last 24h, of 4 members", tiles)
 
     def test_live_problems_carry_their_tones(self):
