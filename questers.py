@@ -81,6 +81,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     could hunt (`_working`): nothing works that one, so its clock is the
     world's, not the quester's. A quest whose objective spawns are on its map
     but all over its level is waiting for its levels, and its clock waits too;
+    so does one whose walks were refused before they set out (a road through
+    ground far above the quester, the other side's ground, a far walk wall):
+    the way is refused for now, and the quest is not worked (`walk_refused`);
   * GIVER_MISSING: a creature is named as its giver, none is spawned, and
     no gameobject or item starts it either;
   * ENDER_MISSING: nothing is named to hand it in to, or the creature named is
@@ -1324,6 +1327,36 @@ WALK_WALLS = (
 # The walls that hold a near walk as well as a far one.
 NEAR_WALLS = (classquest.HELD_REASON, classquest.ACROSS_WATER_REASON)
 
+# A WALK REFUSED BEFORE IT SET OUT IS NO WORK ON THE QUEST. The lasting spawn
+# refusals (classquest.SPAWN_REFUSALS less the short ones: a road through
+# ground far above the walker, the other side's ground, a drop, ground that
+# does not hold, a spawn off the map or out of season) say the way to the
+# objective is refused for now, and the far walk walls say the walk was never
+# started. Either way the quester never reached the objective, so its counters
+# could not move, and the stall clock does not count the pass (`walk_refused`).
+# A spawn gone from the world is not here: that is SOURCE_MISSING's fact. A
+# walk that stopped getting nearer or ended in a death went on its way and
+# still counts. Quests dropped as stalled by questers whose every walk to the
+# objective was refused this way were filed broken while other questers
+# completed them.
+ROUTE_REFUSALS = (
+    frozenset(classquest.SPAWN_REFUSALS) - classquest.SPAWN_SHORT_REFUSALS - {GONE}
+)
+
+
+def walk_refused(name, tried) -> bool:
+    """True when this quester's newest row is a spawn walk refused before it
+    set out (ROUTE_REFUSALS or a far walk wall, WALK_WALLS)."""
+    mine = [a for a in tried or () if a.name == name]
+    if not mine:
+        return False
+    age = min(a.age_minutes for a in mine)
+    newest = [a for a in mine if a.age_minutes == age]
+    return all(
+        a.failed and a.spawn and a.reason in ROUTE_REFUSALS | set(WALK_WALLS)
+        for a in newest
+    )
+
 
 def walk_wall(name, tried) -> tuple:
     """(the wall's words, minutes still to wait) when this quester's newest row
@@ -1685,6 +1718,8 @@ def _working(
     left=frozenset(),
     object_left=frozenset(),
     idle=frozenset(),
+    gone=None,
+    last_refused=False,
 ) -> set:
     """The quests whose stall clock runs now: the quest the quester's last move
     was for, and each quest of its log of the zone it stands in that it has
@@ -1700,18 +1735,27 @@ def _working(
     A quest it could hunt waits its turn; one it cannot hunt has nothing to
     wait for, so its clock still runs and a quest nobody can work still
     stalls (STALLED_UNSOURCED). The last move's quest runs its clock too,
-    unless it is only waiting for the quester's levels (`_awaiting_levels`)."""
+    unless it is only waiting for the quester's levels (`_awaiting_levels`).
+
+    A REFUSED ROAD IS A WAIT, NOT A STALL. A spawn whose walk was refused for
+    the way to it (`left_spawns`) still stands in the world, so only the
+    `gone` spawns are taken from the zone's quests when the clock asks whether
+    anyone could hunt them; the last move's quest runs no clock while
+    `last_refused` (`walk_refused`): its walk never set out. `gone` None
+    reads `left` as before."""
+    absent = left if gone is None else gone
     out = {
         qid
         for qid in member.quest_log
         if (
             cat.facts.get(qid) is not None
             and cat.facts[qid].zone == member.zone
-            and _unhuntable(cat, member, qid, left, object_left, idle)
+            and _unhuntable(cat, member, qid, absent, object_left, idle)
         )
     }
     if (
         last_quest
+        and not last_refused
         and int(last_quest) in member.quest_log
         and not _awaiting_levels(cat, member, int(last_quest), left, object_left, idle)
     ):
@@ -1894,6 +1938,8 @@ def failures(
         left_spawns(member.name, tried),
         object_spawns_left(cat, member.name, tried),
         fruitless_entries(member.name, tried),
+        gone=gone,
+        last_refused=walk_refused(member.name, tried),
     )
     # A quester whose hunts are refused for bag room is not working a quest:
     # its clock waits for the sale (`needs_sale`).
