@@ -631,6 +631,7 @@ export default {
       const g = peek(P.guild(ctx));
       if (!card || !g.data) return;
       const holder = document.createElement("div");
+      // nosemgrep: elder-js-unescaped-html-sink - cqCard builds with the html tag (app/ui.js), which escapes every value not already Safe
       holder.innerHTML = cqCard(ctx, g.data).s;
       card.replaceWith(holder.firstElementChild);
       bindCq();
