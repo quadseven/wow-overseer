@@ -501,10 +501,10 @@ a.np-row:hover { background: var(--color-neutral-900); color: var(--color-text);
 .wm-zl.city { font-style: normal; font-weight: 700; fill: #3a1d08; }
 .wm-dl { font-family: var(--font-map); font-weight: 700; fill: #fff6dc; stroke: #1a1208; paint-order: stroke; }
 .wm-labels { pointer-events: none; }
-.wm-dot { cursor: pointer; }
+.wm-dot, .wm-observer { cursor: pointer; }
 .wm-cluster { cursor: pointer; }
 .wm-cluster-n { font-family: var(--font-map); font-weight: 700; fill: #f3e6c4; pointer-events: none; }
-.wm-dot:focus-visible { outline: 2px solid var(--color-accent); }
+.wm-dot:focus-visible, .wm-observer:focus-visible { outline: 2px solid var(--color-accent); }
 .wm-title {
   position: absolute; left: 10px; top: 10px; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px;
   border-radius: 8px; background: rgba(20, 14, 6, .78); color: #f3e6c4; font-family: var(--font-map);
