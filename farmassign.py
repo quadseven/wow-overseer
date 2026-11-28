@@ -229,10 +229,23 @@ def _online_gatherers(posts, members, skill, busy) -> list:
     return out
 
 
-def _gatherer_for(posts, members, skill, busy):
-    """The best free gatherer for `skill`, or None."""
-    cands = _online_gatherers(posts, members, skill, busy)
-    return cands[0] if cands else None
+def _on_map(member, map_id) -> bool:
+    """Does `member` stand on `map_id`? An unread map is not that map."""
+    here = getattr(member, "map_id", None)
+    return here is not None and int(here) == int(map_id)
+
+
+def _gatherer_for(posts, members, material, busy):
+    """(the best free gatherer for `material` standing on its map or None,
+    the free gatherers of its skill standing on another map).
+
+    mod-overseer's walk-to-spawn refuses a spawn on another map than the
+    walker outright, so a gatherer elsewhere would be refused, its task
+    dropped, and the same node given back to it on the next pass (#3357)."""
+    cands = _online_gatherers(posts, members, material.skill, busy)
+    here = [m for m in cands if _on_map(m, material.map_id)]
+    away = [m for m in cands if not _on_map(m, material.map_id)]
+    return (here[0] if here else None), away
 
 
 def _crafter_for(material, members, posts) -> object:
@@ -484,7 +497,18 @@ def assign(
         if material is None:
             notes.append("no farmed source is known for %s (%d)" % (d.name, d.entry))
             continue
-        gatherer = _gatherer_for(posts, members, material.skill, busy)
+        gatherer, away = _gatherer_for(posts, members, material, busy)
+        if gatherer is None and away:
+            notes.append(
+                "no %s is free to farm %s: %s stands on another map than %s"
+                % (
+                    material.skill_name,
+                    d.name,
+                    ", ".join(m.name for m in away),
+                    material.zone,
+                )
+            )
+            continue
         if gatherer is None:
             notes.append("no %s is free to farm %s" % (material.skill_name, d.name))
             continue
