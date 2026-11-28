@@ -103,9 +103,7 @@ STALL_REASON_NOTE = (
 # reads such a row as LEDGER_STALLED, never as the quest being broken. Where
 # another quester completed the quest, a stall says no more than a refusal:
 # the quest can be finished, and that quester's clock did not see it move.
-# On the dev realm 30 open tickets stood on such rows alone (Mercenaries,
-# The Troll Cave, The Boar Hunter and others each completed by two to four
-# questers), most judged by the stall clocks #1809 and #2678 since replaced.
+# Many such stalls were judged by stall clocks since replaced (#1809, #2678).
 QUESTER_BOUND = QUESTER_REFUSALS + (STALL_REASON,)
 # The stored take reason from questers._giver_failure and the module's
 # QuestErrandRefusal. The module uses different reasons for an object
