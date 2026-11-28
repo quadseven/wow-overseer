@@ -29,12 +29,13 @@ STILL_NARROWED.
 
 import pathlib
 import re
-import unittest
 import tempfile
+import unittest
 from typing import NamedTuple
 
 import flightlearn
 import modsource
+import raidrun
 from ephemeral import judge, lint, podpaths, submit
 from ephemeral.miniyaml import loads
 
@@ -110,7 +111,7 @@ def patch_added_text(text):
 class Line(NamedTuple):
     """One logging call: where it is, what it formats, and sample arguments."""
 
-    source: str  # "module", "raid-door-fix", "reflect-patch" or "bridge"
+    source: str  # "module", "raid-door-fix", "reflect-patch", or "bridge"
     level: str
     logger: str
     fmt: str
@@ -118,7 +119,7 @@ class Line(NamedTuple):
 
     def rendered(self):
         if self.source == "bridge":
-            return self.fmt % self.args  # the bridge formats %-style
+            return f"{self.logger} {self.level} " + self.fmt % self.args
         holes = _PLACEHOLDER.findall(self.fmt)
         if len(holes) != len(self.args):
             raise AssertionError(
@@ -134,6 +135,10 @@ def module(level, fmt, *args):
 
 def bridge(level, fmt, *args):
     return Line("bridge", level, "wow-overseer", fmt, args)
+
+
+def bridge_info(fmt, *args):
+    return bridge("INFO", fmt, *args)
 
 
 class Pin(NamedTuple):
@@ -356,6 +361,43 @@ PINS = {
     ),
     (
         "aimed-quest-complete-handin",
+        "leader-selected-quest-from-own-log",
+    ): Pin(
+        writers=(
+            module(
+                "INFO",
+                "overseer: '{}' now working quest {} ({}) - picked from its own "
+                "log, nothing chosen and nothing in it serves the youngest",
+                "Grug",
+                233,
+                "Coldridge Valley Mail Delivery",
+            ),
+            module(
+                "INFO",
+                "overseer: '{}' now working quest {} ({}) - picked from its own "
+                "log because '{}' (level {}, the youngest) {} it and {} other "
+                "member(s) have already finished it",
+                "Grug",
+                233,
+                "Coldridge Valley Mail Delivery",
+                "Ugga",
+                42,
+                "also holds",
+                1,
+            ),
+        ),
+        ignores=(
+            module(
+                "INFO",
+                "overseer: '{}' now working quest {} ({}) - chosen by the council",
+                "Grug",
+                233,
+                "Coldridge Valley Mail Delivery",
+            ),
+        ),
+    ),
+    (
+        "aimed-quest-complete-handin",
         "the-complete-quest-was-handed-in-to-its-taker",
     ): Pin(
         writers=(
@@ -394,6 +436,14 @@ PINS = {
                 "Ugga",
                 783,
                 "A Threat Within",
+            ),
+            module(
+                "INFO",
+                "overseer: '{}' was already on quest {} ({}) by its own choice - "
+                "re-issuing for the new errand so the objective pointer resets",
+                "Grug",
+                233,
+                "Coldridge Valley Mail Delivery",
             ),
         ),
     ),
@@ -638,6 +688,43 @@ PINS = {
     ),
 }
 
+
+def under_level_refusal():
+    members = [
+        {"name": "Grug", "class_id": 1, "level": 60, "online": 1},
+        {"name": "Ugga", "class_id": 5, "level": 49, "online": 1},
+    ]
+    lineup, _short = raidrun.lineup_for_order("moltencore", members, ["Grug", "Ugga"])
+    return raidrun.seat_eligibility_refusal("moltencore", lineup, members)
+
+
+ORDER_DECREE = "molten-core-order-refuses-unavailable"
+QUEUE_LINE = "queue: %s: %s"
+ACCEPTED_LINE = (
+    "raid: %s ordered into %s - %d seats written in %d groups, %d job row(s) of %d. %s"
+)
+WITHHELD_ORDER = "withheld: " + under_level_refusal()
+REFUSED_ORDER = bridge_info(QUEUE_LINE, "Grug's family", WITHHELD_ORDER)
+ACCEPTED_ORDER = bridge_info(
+    ACCEPTED_LINE, "Grug's family", "moltencore", 2, 1, 2, 2, ""
+)
+NO_JOBS_WRITTEN = bridge_info(
+    ACCEPTED_LINE, "Grug's family", "moltencore", 2, 1, 0, 2, ""
+)
+OTHER_SEAT_REFUSED = bridge_info(
+    QUEUE_LINE, "Grug's family", WITHHELD_ORDER.replace("Ugga", "Grog")
+)
+BRIDGE_PINS = {
+    (ORDER_DECREE, "bridge-consumed-the-fixture-order"): Pin(
+        writers=(REFUSED_ORDER, ACCEPTED_ORDER),
+        ignores=(NO_JOBS_WRITTEN, OTHER_SEAT_REFUSED),
+    ),
+    (ORDER_DECREE, "refusal-names-the-under-level-approved-member"): Pin(
+        writers=(REFUSED_ORDER,), ignores=(ACCEPTED_ORDER, OTHER_SEAT_REFUSED)
+    ),
+}
+ALL_PINS = PINS | BRIDGE_PINS
+
 # Decrees whose header still says a criterion was narrowed for want of a
 # positive log check, and why `at_least` does not restore it from this repo.
 STILL_NARROWED = {
@@ -834,19 +921,21 @@ class RequiredLinesTest(unittest.TestCase):
         }
 
     def lines(self):
-        for key, pin in sorted(PINS.items()):
+        for key, pin in sorted(ALL_PINS.items()):
             for line in (*pin.writers, *pin.ignores):
                 yield key, line
 
     def test_every_bounded_log_check_is_pinned_to_its_emitter(self):
         self.assertEqual(
             sorted(self.checks),
-            sorted({*PINS, *UNPINNABLE}),
+            sorted({*ALL_PINS, *UNPINNABLE}),
             "a log precondition or a check with at_least or at_most needs an entry in PINS naming "
             "the call that writes its line, or in UNPINNABLE naming why no source "
             "here writes it (and a stale entry must go)",
         )
-        self.assertFalse(set(PINS) & set(UNPINNABLE), "pinned and unpinnable at once")
+        self.assertFalse(
+            set(ALL_PINS) & set(UNPINNABLE), "pinned and unpinnable at once"
+        )
         for key, reason in sorted(UNPINNABLE.items()):
             self.assertIn(reason.kind, UNPINNABLE_KINDS, key)
             self.assertTrue(reason.why.strip(), key)
@@ -894,7 +983,7 @@ class RequiredLinesTest(unittest.TestCase):
     def test_each_writer_reaches_a_log_the_judge_reads(self):
         appender = "EphModule"
         self.assertIn(podpaths.LOG_NAME, submit.BASELINE[f"Appender.{appender}"])
-        for key, pin in sorted(PINS.items()):
+        for key, pin in sorted(ALL_PINS.items()):
             for line in pin.writers:
                 if line.source == "bridge":
                     # The bridge sidecar's log, which the judge reads on a
@@ -911,7 +1000,7 @@ class RequiredLinesTest(unittest.TestCase):
                 self.assertGreaterEqual(int(level), LEVELS[line.level], key)
 
     def test_a_bridge_line_is_in_what_the_judge_reads_for_its_decree(self):
-        for key, pin in sorted(PINS.items()):
+        for key, pin in sorted(ALL_PINS.items()):
             bridge_lines = [ln for ln in pin.writers if ln.source == "bridge"]
             if not bridge_lines:
                 continue
@@ -939,8 +1028,25 @@ class RequiredLinesTest(unittest.TestCase):
             ['"sending them to learn taxi node %d (%s), %d yards off, by aiming "'],
         )
 
+    def test_the_raid_witnesses_use_the_headless_bridge_log(self):
+        path = DECREE_DIR / (ORDER_DECREE + ".yaml")
+        decree = loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(decree["world"]["bridge"], "on")
+        self.assertIn('log = logging.getLogger("wow-overseer")', self.bridge_text)
+        self.assertIn("logging.basicConfig(level=logging.INFO,", self.bridge_text)
+        self.assertIn("%(name)s %(levelname)s %(message)s", self.bridge_text)
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"EPH_LOGS_DIR": directory}
+            world_log = pathlib.Path(podpaths.log_path(None, env))
+            bridge_log = pathlib.Path(podpaths.bridge_log_path(env))
+            world_log.write_text("world started\n", encoding="utf-8")
+            bridge_log.write_text(REFUSED_ORDER.rendered() + "\n", encoding="utf-8")
+            read = judge.log_reader(decree, world_log, bridge_log)
+            key = (ORDER_DECREE, "bridge-consumed-the-fixture-order")
+            self.assertRegex(read(), self.checks[key]["pattern"])
+
     def test_the_pattern_holds_on_the_line_as_logged_and_not_without_it(self):
-        for key, pin in sorted(PINS.items()):
+        for key, pin in sorted(ALL_PINS.items()):
             log = self.checks.get(key)
             if log is None:
                 continue  # reported by the pinning test
@@ -962,7 +1068,7 @@ class RequiredLinesTest(unittest.TestCase):
                     )
 
     def test_the_pattern_ignores_the_sibling_lines(self):
-        for key, pin in sorted(PINS.items()):
+        for key, pin in sorted(ALL_PINS.items()):
             log = self.checks.get(key)
             if log is None:
                 continue
@@ -973,7 +1079,7 @@ class RequiredLinesTest(unittest.TestCase):
                 )
 
     def test_a_restored_decree_no_longer_says_the_line_is_not_asserted(self):
-        pinned = {decree_id for decree_id, _name in PINS}
+        pinned = {decree_id for decree_id, _name in ALL_PINS}
         self.assertLessEqual(RESTORED, pinned)
         self.assertFalse(RESTORED & set(STILL_NARROWED))
         # Every decree with a pinned line is read, not only the named ones, so

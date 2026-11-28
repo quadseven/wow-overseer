@@ -208,10 +208,6 @@
   content: "\e446";
 }
 
-.ph.ph-sparkle:before {
-  content: "\e6a2";
-}
-
 .ph.ph-speaker-slash:before {
   content: "\e45a";
 }
@@ -234,10 +230,6 @@
 
 .ph.ph-video-camera-slash:before {
   content: "\e4dc";
-}
-
-.ph.ph-warning:before {
-  content: "\e4e0";
 }
 
 .ph.ph-warning-circle:before {
