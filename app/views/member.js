@@ -247,7 +247,7 @@ function questSummary(chain, cq) {
       break;
     }
   }
-  return parts.length ? html`<p class="muted qs-summary">${parts.join(" · ")}</p>` : "";
+  return parts.length ? html`<p class="muted qs-summary">${parts.join(" | ")}</p>` : "";
 }
 
 export function questsTab(ctx, m) {

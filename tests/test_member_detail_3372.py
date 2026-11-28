@@ -141,7 +141,9 @@ BUCKETS = (
 def slots_at(item_level, main_hand=None):
     out = []
     for name in BUCKETS:
-        level = main_hand if name == "main hand" and main_hand is not None else item_level
+        level = (
+            main_hand if name == "main hand" and main_hand is not None else item_level
+        )
         out.append({"slot": name, "empty": False, "item_level": level})
     return out
 
@@ -247,7 +249,14 @@ UP_SLOT_UPGRADE = {
         "where": "drop",
     },
     "targets": {
-        "preraid": [{"entry": 102, "name": "Pre Boots", "score": 20, "where": [{"label": "Quest"}]}],
+        "preraid": [
+            {
+                "entry": 102,
+                "name": "Pre Boots",
+                "score": 20,
+                "where": [{"label": "Quest"}],
+            }
+        ],
         "raid": [],
     },
     "next": {
@@ -421,7 +430,13 @@ class TheQuestsTab(unittest.TestCase):
 
 # ---- bags and bank -----------------------------------------------------------------
 
-ITEM = {"entry": 2042, "name": "Linen Cloth", "quality": 1, "icon": "inv_fabric_linen_01", "count": 20}
+ITEM = {
+    "entry": 2042,
+    "name": "Linen Cloth",
+    "quality": 1,
+    "icon": "inv_fabric_linen_01",
+    "count": 20,
+}
 
 BAGS = {
     "name": "Grug",
@@ -429,7 +444,10 @@ BAGS = {
     "total": 19,
     "money": {"gold": 54, "silver": 12, "copper": 30},
     "containers": [
-        {"name": "Backpack", "cells": [ITEM, None, dict(ITEM, name="Wool Cloth", count=4)]},
+        {
+            "name": "Backpack",
+            "cells": [ITEM, None, dict(ITEM, name="Wool Cloth", count=4)],
+        },
         {"name": "Mooncloth Bag", "cells": []},
         {"name": "Empty Pouch", "cells": [None, None]},
     ],
@@ -439,7 +457,11 @@ BAGS = {
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheInventoryTab(unittest.TestCase):
     def _render(self, tab="bags", phone=False, hash_=None):
-        path = "/api/client/bags?name=Grug" if tab == "bags" else "/api/client/bank?name=Grug"
+        path = (
+            "/api/client/bags?name=Grug"
+            if tab == "bags"
+            else "/api/client/bank?name=Grug"
+        )
         return render_member(tab, {path: BAGS}, hash_=hash_, phone=phone)
 
     def test_every_bag_is_shown_even_one_with_no_cells_read(self):
@@ -479,6 +501,7 @@ class TheInventoryTab(unittest.TestCase):
 
 # ---- activity ------------------------------------------------------------------------
 
+
 def command(at, said, status="ok", answer="done"):
     return {
         "at": at,
@@ -497,7 +520,9 @@ ACTIVITY = {
     "name": "Grug",
     "commands": [
         command(JAN15, "Walk to the quest giver"),
-        command(JAN15 - 3600, "Sell at the vendor", "error", "refused: vendor not in range"),
+        command(
+            JAN15 - 3600, "Sell at the vendor", "error", "refused: vendor not in range"
+        ),
         command(JAN14, "Take the boat", "error", "refused: the boat is not here"),
         command(JAN14 - 3600, "Hand in the quest"),
         command(JAN14 - 7200, "Ride to the inn"),
@@ -625,7 +650,9 @@ class ThePhoneStylesheet(unittest.TestCase):
 
     def test_the_stats_go_two_to_a_row_under_the_doll(self):
         block = phone_block(CSS)
-        self.assertIn(".pd-stats { display: grid; grid-template-columns: 1fr 1fr;", block)
+        self.assertIn(
+            ".pd-stats { display: grid; grid-template-columns: 1fr 1fr;", block
+        )
         self.assertIn(".pd-gloss { grid-column: 1 / -1; }", block)
 
     def test_the_quest_log_leads_on_a_phone(self):
