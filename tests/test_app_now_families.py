@@ -308,6 +308,16 @@ class EachFamilyIsItsOwnCard(unittest.TestCase):
         for fam in ("Grug", "Mok"):
             self.assertNotIn("STALLED", by_fam[fam].all_text())
 
+    def test_a_stalled_featured_agenda_card_carries_is_stalled(self):
+        agendas = {f: agenda(f, stalled=(f == "Zug")) for f in self.families}
+        zug_tree = Tree(render(self.families, agendas, saved="Zug"))
+        (zug_card,) = [n for n in zug_tree.find("families")[0].walk() if is_card(n)]
+        self.assertIn("is-stalled", zug_card.classes)
+        self.assertNotIn("is-stalled", self.card.classes)
+        mok_tree = Tree(render(self.families, agendas, saved="Mok"))
+        (mok_card,) = [n for n in mok_tree.find("families")[0].walk() if is_card(n)]
+        self.assertNotIn("is-stalled", mok_card.classes)
+
 
 # The agenda's stall line as the bridge sends it since #1257: it opens with
 # "STALLED:" and ends with the leader's own reading, which is also sent alone
