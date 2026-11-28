@@ -266,10 +266,11 @@
   @media (orientation: landscape) {
     .stage .stage-slot { aspect-ratio: auto; height: min(56.25vw, 50vh); height: min(56.25vw, 50dvh); }
   }
-  /* Under a shown stage the top bar is dropped so phone Now keeps two sticky
-     bars (stage + tab bar); with no stage it stays pinned as on every other view.
-     The family units sit as cards. */
-  .stage:not([hidden]) + .topbar { display: none; }
+  /* Under a compact stage the top bar is dropped because the strip holds its
+     controls; under an expanded stage the top bar scrolls away (non-sticky) so
+     phone Now still has two sticky bars while keeping search, Operator and theme. */
+  .stage:not([hidden])[data-compact] + .topbar { display: none; }
+  .stage:not([hidden]):not([data-compact]) + .topbar { position: static; padding-top: 8px; }
   .st-cap-top, .st-cap-acts { background: var(--color-surface); border-radius: 12px; }
   .st-cap-top { min-height: var(--now-cap-top-h); }
   .fam[data-staged] .st-cap-top { min-height: var(--now-cap-top-staged-h); }

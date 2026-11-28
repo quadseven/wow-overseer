@@ -776,8 +776,21 @@ class PhoneShellAndSearch(unittest.TestCase):
     SHELL = (APP / "shell.js").read_text(encoding="utf-8")
 
     def test_phone_now_drops_topbar_and_puts_controls_in_stage_strip(self):
-        self.assertIn(".stage:not([hidden]) + .topbar { display: none; }", self.CSS)
-        self.assertIn(".stage:not([hidden]) + .topbar { display: none; }", self.NOW_CSS)
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", self.CSS
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            self.CSS,
+        )
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }",
+            self.NOW_CSS,
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            self.NOW_CSS,
+        )
         strip_start = self.SHELL.index('<div class="stage-strip"')
         strip_end = self.SHELL.index("</div>", strip_start)
         strip = self.SHELL[strip_start:strip_end]

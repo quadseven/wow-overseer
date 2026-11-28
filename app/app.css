@@ -228,7 +228,8 @@ main.main {
     padding-top: env(safe-area-inset-top); background: var(--color-bg);
     box-shadow: 0 1px 0 var(--color-divider);
   }
-  .stage:not([hidden]) + .topbar { display: none; }
+  .stage:not([hidden])[data-compact] + .topbar { display: none; }
+  .stage:not([hidden]):not([data-compact]) + .topbar { position: static; padding-top: 8px; }
 }
 
 /* Floating Cave/Bonkers switch above the tab bar on phone. */

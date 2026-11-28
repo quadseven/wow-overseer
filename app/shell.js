@@ -131,10 +131,12 @@ export function update(root, opts) {
   const opLabel = "Operator actions: " + (operatorOn ? "on" : "off");
   const opIcon = "ph ph-lock-simple" + (operatorOn ? "-open" : "");
   const op = root.querySelector('[data-slot="op"]');
+  // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag from fixed icon/label strings
   if (op) op.innerHTML = html`<i class="${opIcon}" aria-hidden="true"></i>${opLabel}`.s;
   root.querySelectorAll('[data-slot="op-icon"]').forEach((el) => {
     el.setAttribute("aria-label", opLabel);
     el.setAttribute("data-state", operatorOn ? "on" : "off");
+    // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag from fixed icon class
     el.innerHTML = html`<i class="${opIcon}" aria-hidden="true"></i>`.s;
   });
 }

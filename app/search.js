@@ -108,6 +108,7 @@ async function run(text) {
   const q = text.trim().toLowerCase();
   const mine = ++seq;
   if (!q) {
+    // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
     list.innerHTML = renderGroups([{ label: "Quick", rows: QUICK_ROWS }]);
     const first = hits()[0];
     if (first) first.setAttribute("aria-selected", "true");
@@ -120,6 +121,7 @@ async function run(text) {
     list.innerHTML = html`<div class="search-note">Nothing matches "${text.trim()}".</div>`.s;
     return;
   }
+  // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
   list.innerHTML = renderGroups(groups);
   const first = hits()[0];
   if (first) first.setAttribute("aria-selected", "true");

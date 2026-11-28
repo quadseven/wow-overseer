@@ -453,7 +453,13 @@ class TheStageOwnsTheTopEdge(unittest.TestCase):
 
     def test_the_top_bar_is_dropped_only_under_a_shown_stage(self):
         css = (APP / "views" / "now.css").read_text(encoding="utf-8")
-        self.assertIn(".stage:not([hidden]) + .topbar { display: none; }", css)
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", css
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            css,
+        )
         self.assertNotIn('.app[data-view="now"] .topbar', css)
 
 
