@@ -123,6 +123,7 @@ function fitLabels(zones, dots, vb) {
   const shown = new Set();
   order.forEach((z) => {
     const b = box(z.cx, z.cy, z.fs, z.z.label, true);
+    if (b[2] <= vx || b[0] >= right || b[3] <= vy || b[1] >= bottom) return;
     if (b[2] - b[0] > vb[2] || b[3] - b[1] > vb[3]) return;
     const dx = b[0] < vx ? vx - b[0] : b[2] > right ? right - b[2] : 0;
     const dy = b[1] < vy ? vy - b[1] : b[3] > bottom ? bottom - b[3] : 0;
@@ -218,6 +219,10 @@ function mapSignature(o, vb, ppu) {
   return JSON.stringify([o.key, o.shape && o.shape.name, !!o.compact, vb.map(f1), f1(ppu), o.summary || "", dots]);
 }
 
+function pixelsPerUnit(vb, width, height) {
+  return Math.min(width / vb[2], height / vb[3]);
+}
+
 // Point a drawn map at a new viewBox: the next draw under this key uses
 // it. The map page's family chips centre on a family this way.
 export function setView(key, shape, vb) {
@@ -230,11 +235,9 @@ export function draw(boxEl, o) {
   const H = W * n(o.shape.aspect);
   const full = [0, 0, W, H];
   let vb = views.get(o.key) || o.focus || full;
-  const size = () => ({ w: boxEl.clientWidth || 600, h: boxEl.clientHeight || 500 });
-  const ppuOf = (v) => Math.min(size().w / v[2], size().h / v[3]);
   let clustersNow = [];
   const paint = () => {
-    const ppu = ppuOf(vb);
+    const ppu = pixelsPerUnit(vb, boxEl.clientWidth || 600, boxEl.clientHeight || 500);
     // The grouping is refreshed even on a signature hit: draw() rebinds
     // the tap handler on every call, and it reads this list.
     const grouped = o.compact ? null : clusterDots(o.dots, ppu);
@@ -310,17 +313,26 @@ function bindHover(boxEl, o) {
   });
 }
 
-// The map point under a client point, in viewBox terms.
+// SVG uses xMidYMid meet: remove the letterboxing before converting from
+// client coordinates to viewBox units.
+function svgOffset(vb, cx, cy, rect) {
+  const ppu = pixelsPerUnit(vb, rect.width, rect.height);
+  const left = rect.left + (rect.width - vb[2] * ppu) / 2;
+  const top = rect.top + (rect.height - vb[3] * ppu) / 2;
+  return [(cx - left) / ppu, (cy - top) / ppu];
+}
+
 function svgPoint(vb, cx, cy, rect) {
-  const k = vb[2] / rect.width;
-  return [vb[0] + (cx - rect.left) * k, vb[1] + (cy - rect.top) * k];
+  const [x, y] = svgOffset(vb, cx, cy, rect);
+  return [vb[0] + x, vb[1] + y];
 }
 
 // The viewBox of width `w` (aspect kept) that puts map point `at` under
 // the client point (cx, cy).
 function anchored(vb, w, at, cx, cy, rect) {
-  const k = w / rect.width;
-  return [at[0] - (cx - rect.left) * k, at[1] - (cy - rect.top) * k, w, w * (vb[3] / vb[2])];
+  const h = w * (vb[3] / vb[2]);
+  const [x, y] = svgOffset([0, 0, w, h], cx, cy, rect);
+  return [at[0] - x, at[1] - y, w, h];
 }
 
 // One pointer pans, two pinch (the zoom stays anchored at the pinch
@@ -333,6 +345,11 @@ function bindPanZoom(boxEl, getVb, setVb) {
   let dragged = false;
   let lastTap = null;
   const svgOf = () => boxEl.querySelector("svg");
+  const panFrom = (x, y, id, moved) => {
+    const vb = getVb().slice();
+    const rect = svgOf()?.getBoundingClientRect() || { width: 600, height: 500 };
+    return { x, y, vb, ppu: pixelsPerUnit(vb, rect.width, rect.height), moved, id };
+  };
   boxEl.onpointerdown = (e) => {
     if (e.target.closest("[data-zoom]")) return;
     const svg = svgOf();
@@ -346,7 +363,7 @@ function bindPanZoom(boxEl, getVb, setVb) {
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, vb: getVb().slice(), rect, at: svgPoint(getVb(), mid[0], mid[1], rect) };
       drag = null;
     } else if (pointers.size === 1) {
-      drag = { x: e.clientX, y: e.clientY, vb: getVb().slice(), w: svg.getBoundingClientRect().width, moved: false, id: e.pointerId };
+      drag = panFrom(e.clientX, e.clientY, e.pointerId, false);
     }
   };
   boxEl.onpointermove = (e) => {
@@ -367,8 +384,7 @@ function bindPanZoom(boxEl, getVb, setVb) {
       try { boxEl.setPointerCapture(drag.id); } catch (err) { /* released */ }
       boxEl.classList.add("dragging");
     }
-    const k = drag.vb[2] / drag.w;
-    setVb([drag.vb[0] - (e.clientX - drag.x) * k, drag.vb[1] - (e.clientY - drag.y) * k, drag.vb[2], drag.vb[3]], false);
+    setVb([drag.vb[0] - (e.clientX - drag.x) / drag.ppu, drag.vb[1] - (e.clientY - drag.y) / drag.ppu, drag.vb[2], drag.vb[3]], false);
   };
   const end = (e) => {
     const wasTap = e.type === "pointerup" && !!drag && !drag.moved && !pinch && pointers.size === 1;
@@ -378,8 +394,7 @@ function bindPanZoom(boxEl, getVb, setVb) {
       // One finger left after a pinch: re-seed the pan from it, already
       // moved, so lifting it does not read as a tap.
       const [id, p] = [...pointers.entries()][0];
-      const svg = svgOf();
-      drag = { x: p.x, y: p.y, vb: getVb().slice(), w: svg ? svg.getBoundingClientRect().width : 600, moved: true, id };
+      drag = panFrom(p.x, p.y, id, true);
     } else if (pointers.size === 0) {
       drag = null;
     }

@@ -5,12 +5,13 @@
 import { html, raw, plural, state, classVar } from "../ui.js";
 import * as D from "./now/data.js";
 import * as wm from "./now/worldmap.js";
-import { notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
+import { stopPicture } from "./_spectate.js";
 import { roster as rosterModel } from "../models/roster.js";
 import { wall as wallModel } from "../models/wall.js";
 
-const READS = ["/shapes.json", "/api/map", "/api/wall", "/api/guildgear", "/api/v2/roster", WATCH_READ, WATCH_OPERATOR];
+const READS = ["/shapes.json", "/api/map", "/api/wall", "/api/guildgear", "/api/v2/roster"];
 const PICK = [["kal", "Kalimdor"], ["ek", "Eastern Kingdoms"]];
+const SEP = " \u00b7 ";
 
 const pickOf = (ctx) => (ctx.params.continent === "ek" ? "ek" : "kal");
 
@@ -112,7 +113,7 @@ function familyChips(m) {
       const there = m.shapes[dot.continent];
       where = !there ? "off these maps" : wm.zoneLabel(there, dot.zone) + (dot.continent === m.cont ? "" : " (" + there.name + ")");
     }
-    return html`<button type="button" class="wm-chip" data-fam="${f}"${mine ? "" : raw(" disabled")}>${f}'s family · ${where} · ${mine} here</button>`;
+    return html`<button type="button" class="wm-chip" data-fam="${f}"${mine ? "" : raw(" disabled")}>${f}'s family${SEP}${where}${SEP}${mine} here</button>`;
   });
   return html`<div class="wm-chips">${chips}</div>`;
 }
@@ -142,7 +143,7 @@ function whereList(m) {
 }
 
 export default {
-  css: ["views/now.css", "views/map.css", WATCH_CSS],
+  css: ["views/now.css", "views/map.css"],
   reads: () => READS,
   every: 15000,
   title: () => "World map",
@@ -161,13 +162,13 @@ export default {
 <div class="wm" data-map-box="full"></div>
 <p class="dim small wm-hint">Drag to pan. Pinch or use the buttons to zoom. Tap a dot for the member, tap a zone to see who is in it.</p>
 ${D.ok(gear) ? "" : html`<p class="dim small">Guildmates are not marked: the guild roster read did not answer.</p>`}
-<p class="dim small">Of ours on this continent: ${m.counts.placed} placed · ${m.counts.instanced} in an instance · ${m.counts.unread} position not read.</p>
+<p class="dim small">Of ours on this continent: ${m.counts.placed} placed${SEP}${m.counts.instanced} in an instance${SEP}${m.counts.unread} position not read.</p>
 ${m.offMap.length ? html`<p class="dim small">Not on a map this page draws: ${offMapText(m.offMap)}.</p>` : ""}
 ${m.map.unplaced ? html`<p class="dim small">${plural(m.map.unplaced, "character")} in the world could not be placed on any map.</p>` : ""}
-${watchNotice()}${whereList(m)}`;
+${whereList(m)}`;
   },
   after(main, ctx) {
-    bindWatch(main);
+    stopPicture();
     const m = model(ctx);
     if (!m || m.missing) return;
     main.querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () => {

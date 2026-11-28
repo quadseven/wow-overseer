@@ -370,6 +370,43 @@ console.log(JSON.stringify({ afterOne, afterTwo }));
         self.assertEqual(got["afterOne"], [0, 0, 1000, 1000])
         self.assertEqual(got["afterTwo"], [125, 125, 500, 500])
 
+    def test_pinch_preserves_the_midpoint_when_the_phone_map_has_top_padding(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + self.SETUP
+            + r"""
+const box = fakeBox(390, 540);
+wm.draw(box, { key: "pinch-letterbox", shape, compact: false, focus: null, summary: "", dots: [] });
+box.onpointerdown({ pointerId: 1, clientX: 120, clientY: 255, target: NO_TARGET });
+box.onpointerdown({ pointerId: 2, clientX: 220, clientY: 255, target: NO_TARGET });
+box.onpointermove({ pointerId: 2, clientX: 320, clientY: 255 });
+console.log(JSON.stringify(viewBoxOf(box)));
+""",
+        )
+        # The rendered square is 390 px high, with 75 px above it. The
+        # fingers move from a 170 px to a 220 px midpoint at the same height.
+        self.assertEqual(got, [153.8, 230.8, 500, 500])
+
+    def test_double_tap_preserves_the_point_when_the_map_has_side_padding(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + self.SETUP
+            + r"""
+const box = fakeBox(390, 520);
+wm.draw(box, { key: "double-letterbox", shape: { ...shape, aspect: 2 }, compact: false, focus: null, summary: "", dots: [] });
+for (let i = 0; i < 2; i++) {
+  box.onpointerdown({ pointerId: 1, clientX: 160, clientY: 260, target: NO_TARGET });
+  box.onpointerup({ pointerId: 1, clientX: 160, clientY: 260, type: "pointerup", target: NO_TARGET });
+}
+console.log(JSON.stringify(viewBoxOf(box)));
+""",
+        )
+        # This tall map uses 260 of 390 px, so the tap is 95 px from the
+        # map's left edge and halfway down the 2,000-unit map.
+        self.assertEqual(got, [182.7, 500, 500, 1000])
+
     def test_one_pointer_drag_still_pans(self):
         got = run_node(
             WM_FILES,
@@ -385,6 +422,21 @@ console.log(JSON.stringify({ vb: viewBoxOf(box) }));
 """,
         )
         self.assertEqual(got["vb"], [250, 200, 500, 500])
+
+    def test_drag_uses_the_same_scale_on_a_letterboxed_map(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + self.SETUP
+            + r"""
+const box = fakeBox(390, 260);
+wm.draw(box, { key: "pan-letterbox", shape, compact: false, focus: [200, 200, 520, 520], summary: "", dots: [] });
+box.onpointerdown({ pointerId: 1, clientX: 200, clientY: 150, target: NO_TARGET });
+box.onpointermove({ pointerId: 1, clientX: 170, clientY: 130 });
+console.log(JSON.stringify(viewBoxOf(box)));
+""",
+        )
+        self.assertEqual(got, [260, 240, 520, 520])
 
 
 @needs_node
@@ -572,6 +624,78 @@ console.log(JSON.stringify({
         ]:
             self.assertEqual(got[key], want, key)
 
+    def test_map_links_to_the_operator_gated_watch_control_on_member_profiles(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+const { parse, resolve } = await import("./app/router.js");
+const memberView = (await import("./app/views/member.js")).default;
+reads["/api/v2/roster"].data.members.push(wallData.members[1]);
+reads["/api/spectate"].data = { active: false };
+function render(enabled) {
+  reads["/api/v2/operator"].data.enabled = enabled;
+  const map = mapView.render(ctx).s;
+  const link = map.match(/href="(#\/m\/Ugga)"/);
+  if (!link) throw new Error("Missing link to the member profile");
+  const route = resolve(parse(link[1]));
+  const profile = memberView.render({ ...ctx, ...route }).s;
+  return {
+    mapHasWatch: /data-spectate-|sp-mini/.test(map),
+    memberView: route.view,
+    profileHasWatch: profile.includes('data-spectate-char="Ugga"'),
+    profileExplainsDisabled: profile.includes("Operator actions are off on this site"),
+  };
+}
+console.log(JSON.stringify({
+  operator: render(true),
+  guest: render(false),
+  cameraReads: mapView.reads(ctx).filter((url) => url === "/api/spectate" || url === "/api/v2/operator"),
+}));
+"""
+        )
+        self.assertEqual(got["cameraReads"], [])
+        self.assertEqual(
+            got["operator"],
+            {
+                "mapHasWatch": False,
+                "memberView": "member",
+                "profileHasWatch": True,
+                "profileExplainsDisabled": False,
+            },
+        )
+        self.assertEqual(
+            got["guest"],
+            {
+                "mapHasWatch": False,
+                "memberView": "member",
+                "profileHasWatch": False,
+                "profileExplainsDisabled": True,
+            },
+        )
+
+    def test_entering_the_map_releases_the_previous_watch_video(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+const { bind } = await import("./app/views/_spectate.js");
+globalThis.location = { protocol: "https:" };
+globalThis.document.createElement = () => ({ setAttribute() {} });
+const connections = [];
+globalThis.RTCPeerConnection = class {
+  constructor() { connections.push(this); this.closed = false; }
+  addTransceiver() {}
+  createOffer() { return new Promise(() => {}); }
+  close() { this.closed = true; }
+};
+const slot = { getAttribute: () => "https://stream.example.test/watch", append() {} };
+bind({ querySelector: () => slot, querySelectorAll: () => [] });
+const closedBeforeMap = connections.map((c) => c.closed);
+mapView.after({ querySelector: () => null, querySelectorAll: () => [] }, ctx);
+console.log(JSON.stringify({ closedBeforeMap, closedAfterMap: connections.map((c) => c.closed) }));
+"""
+        )
+        self.assertEqual(got, {"closedBeforeMap": [False], "closedAfterMap": [True]})
+
     def test_show_all_opens_the_whole_zone_card(self):
         got = run_app_node(
             MAP_FIXTURE
@@ -664,6 +788,21 @@ console.log(JSON.stringify({ found: ls.length }));
 """
         )
         self.assertEqual(got["found"], 0)
+
+    def test_only_zones_intersecting_the_view_can_label_its_edges(self):
+        got = self.draw(
+            r"""
+const wm = await import("./views/now/worldmap.js");
+const zone = (label, cx, cy) => ({ name: label, label, d: "M0 0 L5 5 Z", cx, cy, room: 40 });
+const shape = { name: "Kalimdor", aspect: 1, coast: [], zones: [
+  zone("Near edge", 495, 325), zone("Far east", 830, 230), zone("Far north", 340, 35),
+] };
+const box = fakeBox(390, 540);
+wm.draw(box, { key: "lbl-offscreen", shape, compact: false, focus: [100, 100, 400, 400], summary: "", dots: [] });
+console.log(JSON.stringify(labels(box.innerHTML).map((label) => label.text)));
+"""
+        )
+        self.assertEqual(got, ["Near edge"])
 
     def test_zone_labels_have_a_12px_floor(self):
         got = self.draw(
