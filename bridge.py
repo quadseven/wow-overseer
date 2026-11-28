@@ -22778,11 +22778,7 @@ class Bridge(discord.Client):
                     "guild jobs", step.holder, walk_id, cap,
                     lambda: _insert_corps_row(step.holder, step.walk),
                     step.goal or guildroute.walk_goal(step.walk.command))
-                if answer.state != guildroute.ARRIVED:
-                    detail = str(getattr(answer, "said", "") or answer.state)
-                    self._note_job_walk_unsupported(step, step.walk, detail)
-                    log.info("guild jobs: walk row %d for %s ended without arriving: %s",
-                             walk_id, step.holder, detail)
+                if not self._job_walk_arrived(step, walk_id, answer):
                     return
             else:
                 log.info("guild jobs: %s", step.said)
@@ -22819,6 +22815,26 @@ class Bridge(discord.Client):
         finally:
             self._job_steps.pop(step.holder, None)
 
+    def _job_walk_arrived(self, step, walk_id: int, answer) -> bool:
+        """Whether a job step's walk arrived where its rows may be written; the
+        log line when it did not."""
+        if answer.state != guildroute.ARRIVED:
+            detail = str(getattr(answer, "said", "") or answer.state)
+            self._note_job_walk_unsupported(step, step.walk, detail)
+            log.info("guild jobs: walk row %d for %s ended without arriving: %s",
+                     walk_id, step.holder, detail)
+            return False
+        if guildjobs.quest_walk_short(step, answer):
+            # Past the module's reach the take or hand-in is refused "no giver
+            # of that quest in reach" and counted toward a broken quest
+            # (#3150): the next pass walks again instead.
+            log.info("guild jobs: walk row %d for %s ended %.1f yards from its "
+                     "goal, past the %d-yard reach of %s; not written",
+                     walk_id, step.holder, float(answer.yards),
+                     int(guildjobs.QUEST_ROW_REACH_YARDS), step.rows[0].command)
+            return False
+        return True
+
     async def _run_step_row(self, step, row, cap: float) -> bool:
         """Run one row of a guild job step by its kind; False ends the step."""
         # A stranded knight's recall is asked again within the step. A recall
@@ -22844,6 +22860,11 @@ class Bridge(discord.Client):
         if classhunt.is_hunt_row(row.command):
             await self._class_hunt_row(step, row)
             return True
+        # A take or hand-in after a walk is walked again when its giver walked
+        # out of reach (#3150).
+        if row.kind == "quest" and step.walk is not None and guildjobs.is_reach_row(
+                row.command):
+            return await self._quest_reach_row(step, row, cap)
         # A craft batch is one cast row written `repeat` times, one at a time,
         # as the corps' runner writes it.
         casts = max(1, int(step.repeat))
@@ -23075,7 +23096,37 @@ class Bridge(discord.Client):
         answer, walk_id = await self._follow_guild_walk(
             "guild jobs", step.holder, walk_id, cap,
             lambda: _insert_corps_row(step.holder, step.walk), goal)
-        return answer.state == guildroute.ARRIVED
+        return answer.state == guildroute.ARRIVED and not guildjobs.quest_walk_short(
+            step, answer)
+
+    async def _quest_reach_row(self, step, row, cap: float) -> bool:
+        """Write a take or hand-in row after the step's walk; True when it went
+        through. Refused for its giver or taker out of reach (a giver on a
+        path walks on between the walk's arrival and the row, #3150), the
+        walk is written again, and the row after it, guildjobs.QUEST_ROW_REWALKS
+        time(s) at most."""
+        rewalks = 0
+        while True:
+            row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+            if not row_id:
+                return False
+            answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS)
+            status = str((answer or {}).get("status") or "")
+            if status in ("applied", "delivered"):
+                log.info("guild jobs: %s row %d for %s (%s) came back %s",
+                         row.kind, row_id, step.holder, row.command, status)
+                return True
+            log.info("guild jobs: %s row %d for %s (%s) came back %s: %s",
+                     row.kind, row_id, step.holder, row.command,
+                     status or "unanswered", str((answer or {}).get("detail") or ""))
+            if (rewalks >= guildjobs.QUEST_ROW_REWALKS
+                    or not guildjobs.out_of_reach_refusal(answer)):
+                return False
+            log.info("guild jobs: %s's giver for %s was out of reach; walking to it "
+                     "once more", step.holder, row.command)
+            if not await self._class_rewalk(step, cap):
+                return False
+            rewalks += 1
 
     # --- the class quest party (classparty.py) ---------------------------------
 
