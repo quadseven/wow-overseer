@@ -860,6 +860,22 @@ console.log(JSON.stringify({ found: ls.length, anchor: ls.length ? (ls[0].attrs[
         self.assertEqual(got["anchor"], "end")
         self.assertLessEqual(got["box"][2], 420)
 
+    def test_now_minimap_flips_a_wide_letter_name_that_would_cross_the_edge(self):
+        got = self.draw(
+            r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Kalimdor", aspect: 0.7, coast: [], zones: [] };
+const box = fakeBox(280, 196);
+wm.draw(box, { key: "lbl-wide-minimap", shape, compact: true, focus: [0, 0, 420, 294], summary: "",
+  dots: [{ name: "Wwwwwwwwww", x: 333.7, y: 100, color: "#fff", family: true, head: true }] });
+const text = labels(box.innerHTML).find((label) => label.text === "Wwwwwwwwww");
+console.log(JSON.stringify({ anchor: text?.attrs["text-anchor"] || null }));
+""",
+        )
+        # In the browser's map font this name paints about 107px wide at
+        # 12px. The original start anchor leaves only about 68px to its right.
+        self.assertEqual(got["anchor"], "end")
+
 
 if __name__ == "__main__":
     unittest.main()

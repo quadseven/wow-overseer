@@ -23,6 +23,8 @@ const CONTESTED = {
 };
 export const GHOST = "#9aa4b8";
 export const MATE = "#d9c79c";
+const MEMBER_LABEL_STROKE = 3;
+const ZONE_LABEL_STROKE = 2.4;
 
 const views = new Map(); // map key -> viewBox, kept across redraws
 
@@ -85,10 +87,14 @@ function zoneRows(C, ppu, px) {
   });
 }
 
-function box(cx, cy, fs, text, mid) {
-  const w = fs * 0.56 * text.length, h = fs * 1.05;
-  const x0 = mid ? cx - w / 2 : cx;
-  return [x0, cy - h * 0.8, x0 + w, cy + h * 0.25];
+function labelBox(cx, cy, fs, text, anchor, stroke) {
+  const fontSize = Number(f1(fs));
+  // The Georgia/serif stack can paint wide letters close to a full em.
+  // Allow for letter spacing, the painted outline and SVG rounding too.
+  const w = fontSize * 1.05 * text.length;
+  const pad = Number(f1(stroke)) / 2 + 0.1;
+  const x0 = anchor === "middle" ? cx - w / 2 : anchor === "end" ? cx - w : cx;
+  return [x0 - pad, cy - fontSize * 0.9 - pad, x0 + w + pad, cy + fontSize * 0.3 + pad];
 }
 
 function overlaps(placed, b) {
@@ -103,17 +109,19 @@ function overlaps(placed, b) {
 // one, on this page and on the Now minimaps that share this code. The
 // fitting is written onto the rows (anchor, tx, ty, labeled) for
 // labelSvg to read; the return is the set of zone labels shown.
-function fitLabels(zones, dots, vb) {
+function fitLabels(zones, dots, vb, px) {
   const vx = vb[0], vy = vb[1], right = vx + vb[2], bottom = vy + vb[3];
   const placed = [];
+  const memberStroke = px(MEMBER_LABEL_STROKE);
   dots.filter((d) => d.labeled).forEach((d) => {
-    let b = box(d.lx, d.ly, d.fs, d.label, false);
+    let b = labelBox(d.lx, d.ly, d.fs, d.label, "start", memberStroke);
     if (b[2] > right) {
       d.anchor = "end";
-      b = [d.lx - (b[2] - b[0]), b[1], d.lx, b[3]];
+      b = labelBox(d.lx, d.ly, d.fs, d.label, "end", memberStroke);
     } else if (b[0] < vx) {
-      d.lx = vx;
-      b = [vx, b[1], vx + (b[2] - b[0]), b[3]];
+      const shift = vx - b[0];
+      d.lx += shift;
+      b = [vx, b[1], b[2] + shift, b[3]];
     }
     if (b[0] < vx || b[2] > right || b[1] < vy || b[3] > bottom) { d.labeled = false; return; }
     placed.push(b);
@@ -121,8 +129,9 @@ function fitLabels(zones, dots, vb) {
   dots.forEach((d) => placed.push([d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r]));
   const order = zones.filter((z) => z.show).sort((a, b) => (Number(b.city) - Number(a.city)) || (b.room - a.room));
   const shown = new Set();
+  const zoneStroke = px(ZONE_LABEL_STROKE);
   order.forEach((z) => {
-    const b = box(z.cx, z.cy, z.fs, z.z.label, true);
+    const b = labelBox(z.cx, z.cy, z.fs, z.z.label, "middle", zoneStroke);
     if (b[2] <= vx || b[0] >= right || b[3] <= vy || b[1] >= bottom) return;
     if (b[2] - b[0] > vb[2] || b[3] - b[1] > vb[3]) return;
     const dx = b[0] < vx ? vx - b[0] : b[2] > right ? right - b[2] : 0;
@@ -161,9 +170,9 @@ function dotSvg(d, px, linked) {
 
 function labelSvg(zones, shown, dots, px) {
   const zl = zones.filter((z) => shown.has(z.z.label)).map((z) =>
-    `<text x="${f1(z.tx === undefined ? z.cx : z.tx)}" y="${f1(z.ty === undefined ? z.cy : z.ty)}" text-anchor="middle" class="wm-zl${z.city ? " city" : ""}" font-size="${f1(z.fs)}" stroke-width="${f1(px(2.4))}">${esc(z.z.label)}</text>`);
+    `<text x="${f1(z.tx === undefined ? z.cx : z.tx)}" y="${f1(z.ty === undefined ? z.cy : z.ty)}" text-anchor="middle" class="wm-zl${z.city ? " city" : ""}" font-size="${f1(z.fs)}" stroke-width="${f1(px(ZONE_LABEL_STROKE))}">${esc(z.z.label)}</text>`);
   const dl = dots.filter((d) => d.labeled).map((d) =>
-    `<text x="${f1(d.lx)}" y="${f1(d.ly)}"${d.anchor === "end" ? ' text-anchor="end"' : ""} class="wm-dl" font-size="${f1(d.fs)}" stroke-width="${f1(px(3))}">${esc(d.label)}</text>`);
+    `<text x="${f1(d.lx)}" y="${f1(d.ly)}"${d.anchor === "end" ? ' text-anchor="end"' : ""} class="wm-dl" font-size="${f1(d.fs)}" stroke-width="${f1(px(MEMBER_LABEL_STROKE))}">${esc(d.label)}</text>`);
   return `<g class="wm-labels" aria-hidden="true">${zl.join("")}${dl.join("")}</g>`;
 }
 
@@ -192,7 +201,7 @@ function svgMarkup(o, vb, ppu, grouped) {
     dots = rows.filter((r) => singleNames.has(r.name));
     clusters = g.clusters;
   }
-  const shown = fitLabels(zones, dots, vb);
+  const shown = fitLabels(zones, dots, vb, px);
   const useFilters = !o.compact;
   const coast = (C.coast || []).map((d) => `<path d="${esc(d)}" fill="none" stroke="#9fd0e0" stroke-opacity=".22" stroke-width="18"${useFilters ? ` filter="url(#wmg${id})"` : ""}></path>`).join("")
     + (C.coast || []).map((d) => `<path d="${esc(d)}" fill="#b49c6c" stroke="#3b2c17" stroke-width="2.4"></path>`).join("");
