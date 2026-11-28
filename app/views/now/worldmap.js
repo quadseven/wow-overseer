@@ -431,27 +431,39 @@ function bindPanZoom(boxEl, getVb, setVb) {
 // and the current scale (screen px per viewBox unit).
 export function clusterDots(dots, ppu, limitPx) {
   const limit = (limitPx || 44) / (ppu || 1);
+  const points = dots || [];
   const groups = [];
-  (dots || []).forEach((d) => {
-    let g = groups.find((c) => c.pts.some((p) => Math.hypot(d.x - p[0], d.y - p[1]) <= limit));
-    if (!g) {
-      g = { names: [], pts: [], x0: d.x, y0: d.y, x1: d.x, y1: d.y };
-      groups.push(g);
-    }
-    g.names.push(d.name);
-    g.pts.push([d.x, d.y]);
-    g.x0 = Math.min(g.x0, d.x); g.y0 = Math.min(g.y0, d.y);
-    g.x1 = Math.max(g.x1, d.x); g.y1 = Math.max(g.y1, d.y);
-  });
-  const singles = [], clusters = [];
-  groups.forEach((g) => {
-    if (g.names.length < 2) {
-      singles.push(dots.find((d) => d.name === g.names[0]));
+  points.forEach((dot, index) => {
+    const matches = groups.filter((group) => group.some((i) => {
+      const other = points[i];
+      return Math.hypot(dot.x - other.x, dot.y - other.y) <= limit;
+    }));
+    if (!matches.length) {
+      groups.push([index]);
       return;
     }
-    const cx = g.pts.reduce((s, p) => s + p[0], 0) / g.pts.length;
-    const cy = g.pts.reduce((s, p) => s + p[1], 0) / g.pts.length;
-    clusters.push({ names: g.names, x: cx, y: cy, x0: g.x0, y0: g.y0, x1: g.x1, y1: g.y1 });
+    const [first, ...rest] = matches;
+    // A new point can bridge components that were previously separate.
+    for (const group of rest) {
+      first.push(...group);
+      groups.splice(groups.indexOf(group), 1);
+    }
+    first.push(index);
+  });
+  const singles = [], clusters = [];
+  groups.forEach((group) => {
+    if (group.length === 1) {
+      singles.push(points[group[0]]);
+      return;
+    }
+    const members = group.sort((a, b) => a - b).map((i) => points[i]);
+    const xs = members.map((d) => d.x), ys = members.map((d) => d.y);
+    clusters.push({
+      names: members.map((d) => d.name),
+      x: xs.reduce((sum, x) => sum + x, 0) / members.length,
+      y: ys.reduce((sum, y) => sum + y, 0) / members.length,
+      x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys),
+    });
   });
   return { singles, clusters };
 }

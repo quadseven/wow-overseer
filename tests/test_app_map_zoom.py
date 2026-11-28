@@ -131,6 +131,30 @@ console.log(JSON.stringify({
         self.assertEqual(c["names"], ["A", "B", "C"])
         self.assertEqual([c["x0"], c["y0"], c["x1"], c["y1"]], [0, 0, 60, 0])
 
+    def test_a_bridge_dot_joins_both_groups_without_reordering_their_members(self):
+        dots = [
+            {"name": "A", "x": 0, "y": 0},
+            {"name": "B", "x": 70, "y": 0},
+            {"name": "Apart", "x": 200, "y": 0},
+            {"name": "C", "x": 35, "y": 0},
+        ]
+        got = self.cluster(json.dumps(dots), "1")
+        self.assertEqual(got["singles"], ["Apart"])
+        self.assertEqual(
+            got["clusters"],
+            [
+                {
+                    "names": ["A", "B", "C"],
+                    "x": 35,
+                    "y": 0,
+                    "x0": 0,
+                    "y0": 0,
+                    "x1": 70,
+                    "y1": 0,
+                }
+            ],
+        )
+
 
 FAKE_BOX = r"""
 function fakeBox(w, h) {
