@@ -99,11 +99,82 @@ SERIES = {
 NOV_2 = 1793620800
 
 
+def projection_foot(series):
+    """report.js projectionFoot(projection(series)) under node, UTC clock."""
+    with tempfile.TemporaryDirectory() as tmp:
+        app = pathlib.Path(tmp) / "app"
+        shutil.copytree(APP, app)
+        (app / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+        script = """
+const M = await import(%s);
+const out = M.projectionFoot(M.projection(%s));
+console.log(JSON.stringify(String(out && out.s !== undefined ? out.s : out)));
+""" % (json.dumps((app / "views/now/report.js").as_uri()), json.dumps(series))
+        result = subprocess.run(
+            [shutil.which("node"), "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": os.environ.get("PATH", ""), "TZ": "UTC"},
+        )
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app modules")
+class LevelSixtyFoot(unittest.TestCase):
+    """projectionFoot() formats the series' level 60 projection (#1256) as one
+    muted line (inherited by the guild page), while Now's compact card omits it."""
+
+    def test_a_date_when_the_series_gives_one(self):
+        got = projection_foot(
+            dict(SERIES, level_60_projection={"at": NOV_2, "why": ""})
+        )
+        self.assertEqual(foot(got), "Level 60 by Nov 2, 2026")
+
+    def test_the_why_when_there_is_no_date(self):
+        why = (
+            "Not measured: 1 member with no rate (MemberA: no level change on "
+            "record in the last 7 days, and one instant is not a rate)."
+        )
+        got = projection_foot(
+            dict(SERIES, level_60_projection={"at": None, "why": why})
+        )
+        self.assertEqual(foot(got), "Level 60 | " + why)
+
+    def test_a_date_and_its_note_when_everyone_is_at_60(self):
+        got = projection_foot(
+            dict(
+                SERIES,
+                level_60_projection={
+                    "at": NOV_2,
+                    "why": "Every member is at level 60.",
+                },
+            )
+        )
+        self.assertEqual(
+            foot(got), "Level 60 by Nov 2, 2026 | Every member is at level 60."
+        )
+
+    def test_an_older_bridge_without_the_field_shows_nothing(self):
+        got = projection_foot(SERIES)
+        self.assertIsNone(foot(got))
+        self.assertNotIn("Level 60", got)
+        self.assertNotIn("Projection not measured", got)
+
+    def test_the_why_stays_text(self):
+        got = projection_foot(
+            dict(SERIES, level_60_projection={"at": None, "why": "<b>x</b>"})
+        )
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", foot(got))
+
+
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app modules")
 class CompactGuildCard(unittest.TestCase):
     """Guild progress on Now (#3368) is a compact card per guild linking to
     the guild page; blocker, table and level 60 projection live on the guild
-    page, while reportFacts() and projection() still expose them."""
+    page, while reportFacts() and projectionFoot() still expose them."""
 
     def test_now_card_omits_projection_foot_and_blocker_and_links_to_guild(self):
         got = guild_report(dict(SERIES, level_60_projection={"at": NOV_2, "why": ""}))
@@ -111,31 +182,6 @@ class CompactGuildCard(unittest.TestCase):
         self.assertNotIn("Top blocker", got)
         self.assertNotIn("Level 60", got)
         self.assertIn('href="#/guilds/cave"', got)
-
-    def test_projection_parses_date_and_why_for_guild_consumers(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = pathlib.Path(tmp) / "app"
-            shutil.copytree(APP, app)
-            (app / "package.json").write_text('{"type":"module"}', encoding="utf-8")
-            script = """
-const M = await import(%s);
-console.log(JSON.stringify({
-  date: M.projection({level_60_projection: {at: %d, why: ""}}),
-  why: M.projection({level_60_projection: {at: null, why: "no rate"}}),
-  missing: M.projection({}),
-}));
-""" % (json.dumps((app / "views/now/report.js").as_uri()), NOV_2)
-            result = subprocess.run(
-                [shutil.which("node"), "--input-type=module", "-e", script],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-        data = json.loads(result.stdout)
-        self.assertEqual(data["date"], {"at": NOV_2, "why": ""})
-        self.assertEqual(data["why"], {"at": None, "why": "no rate"})
-        self.assertIsNone(data["missing"])
 
 
 def ladder(dungeons):

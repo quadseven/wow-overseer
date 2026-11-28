@@ -118,6 +118,18 @@ ${next}
 </div>`;
 }
 
+function projectionLabel(at) {
+  return new Date(at * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+}
+
+// One quiet level 60 projection line, exported for the guild page to inherit;
+// Now's compact guild card omits it.
+export function projectionFoot(p) {
+  if (!p) return "";
+  const said = [p.at !== null ? "Level 60 by " + projectionLabel(p.at) : "Level 60", p.why].filter(Boolean).join(" | ");
+  return html`<p class="nr-foot muted">${said}</p>`;
+}
+
 function guildCard(ctx, guild) {
   const slug = guild.slug;
   const state = ctx.get("/api/v2/guild?guild=" + slug);

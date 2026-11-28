@@ -15,6 +15,7 @@ Renders the Now view under node from fixed reads and pins:
 import html.parser
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -562,6 +563,12 @@ class LayoutRules(unittest.TestCase):
         self.assertIn("min-height: 44px", SPECTATE_CSS)
 
     def test_ladder_axis_stays_single_line_at_390px(self):
+        m = re.search(r"(?m)^\.lad-axis\s*\{([^}]*)\}", NOW_CSS)
+        self.assertIsNotNone(m, ".lad-axis rule missing from now.css")
+        body = m.group(1)
+        self.assertIn("flex-wrap: nowrap", body)
+        self.assertIn("white-space: nowrap", body)
+        self.assertNotIn("flex-wrap: wrap", body)
         self.assertNotIn(".lad-axis { flex-wrap: wrap", NOW_CSS)
 
 
