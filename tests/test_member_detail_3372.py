@@ -660,8 +660,11 @@ class ThePhoneStylesheet(unittest.TestCase):
         self.assertIn(".qs-logcol { order: -1; }", block)
 
     def test_the_upgrades_controls_wrap_and_the_tiles_collapse(self):
-        self.assertIn(".up-controls .seg {", CSS)
-        self.assertIn("flex-wrap: wrap", CSS)
+        # The wrap is pinned to the controls' own rule, so a flex-wrap
+        # elsewhere in the stylesheet cannot satisfy it.
+        self.assertIn(
+            ".up-controls .seg { overflow-x: visible; flex-wrap: wrap; }", CSS
+        )
         self.assertIn(".up-line { display: none; }", CSS)
         wide = CSS[CSS.index("@media (max-width: 899.98px)") :]
         self.assertIn(".up-tiles { display: none; }", wide)
