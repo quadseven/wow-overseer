@@ -22778,20 +22778,7 @@ class Bridge(discord.Client):
                     "guild jobs", step.holder, walk_id, cap,
                     lambda: _insert_corps_row(step.holder, step.walk),
                     step.goal or guildroute.walk_goal(step.walk.command))
-                if answer.state != guildroute.ARRIVED:
-                    detail = str(getattr(answer, "said", "") or answer.state)
-                    self._note_job_walk_unsupported(step, step.walk, detail)
-                    log.info("guild jobs: walk row %d for %s ended without arriving: %s",
-                             walk_id, step.holder, detail)
-                    return
-                if guildjobs.quest_walk_short(step, answer):
-                    # Past the module's reach the take or hand-in is refused
-                    # "no giver of that quest in reach" and counted toward a
-                    # broken quest (#3150): the next pass walks again instead.
-                    log.info("guild jobs: walk row %d for %s ended %.1f yards from its "
-                             "goal, past the %d-yard reach of %s; not written",
-                             walk_id, step.holder, float(answer.yards),
-                             int(guildjobs.QUEST_ROW_REACH_YARDS), step.rows[0].command)
+                if not self._job_walk_arrived(step, walk_id, answer):
                     return
             else:
                 log.info("guild jobs: %s", step.said)
@@ -22827,6 +22814,26 @@ class Bridge(discord.Client):
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
             self._job_steps.pop(step.holder, None)
+
+    def _job_walk_arrived(self, step, walk_id: int, answer) -> bool:
+        """Whether a job step's walk arrived where its rows may be written; the
+        log line when it did not."""
+        if answer.state != guildroute.ARRIVED:
+            detail = str(getattr(answer, "said", "") or answer.state)
+            self._note_job_walk_unsupported(step, step.walk, detail)
+            log.info("guild jobs: walk row %d for %s ended without arriving: %s",
+                     walk_id, step.holder, detail)
+            return False
+        if guildjobs.quest_walk_short(step, answer):
+            # Past the module's reach the take or hand-in is refused "no giver
+            # of that quest in reach" and counted toward a broken quest
+            # (#3150): the next pass walks again instead.
+            log.info("guild jobs: walk row %d for %s ended %.1f yards from its "
+                     "goal, past the %d-yard reach of %s; not written",
+                     walk_id, step.holder, float(answer.yards),
+                     int(guildjobs.QUEST_ROW_REACH_YARDS), step.rows[0].command)
+            return False
+        return True
 
     async def _run_step_row(self, step, row, cap: float) -> bool:
         """Run one row of a guild job step by its kind; False ends the step."""

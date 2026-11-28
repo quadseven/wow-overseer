@@ -9615,18 +9615,13 @@ def is_take_row(command) -> bool:
 
 # A TAKE OR A HAND-IN IS WRITTEN ONLY WITH ITS GIVER IN REACH (#3150). The
 # module takes or hands in a quest only with a creature or object of the
-# quest's relations within SPAWN_WALK_ARRIVE_YARDS (20) of the member. Read
-# from the dev realm's command rows on 2026-11-28, the "no giver of that quest
-# in reach" refusals left after the spawn walk learned to linger and follow
-# its giver (mod-overseer#1392) were of two shapes: a walk answered `arrived`
-# while its own result put the member 33 to 185 yards from the giver (most
-# had run out their time), and a giver on a waypoint path reached at 2 to 5
-# yards that had walked 27 to 48 yards on when the take came 11 to 15 seconds
-# later. Each such refusal counts toward questers.FAILS_BEFORE_BROKEN, so a
-# working quest was filed as broken. A walk that ended past the reach is not
-# an arrival for a quest row (`quest_walk_short`), and a quest row refused for
-# a giver out of reach walks to it QUEST_ROW_REWALKS more time(s) and asks
-# again (the walk follows the living creature).
+# quest's relations within SPAWN_WALK_ARRIVE_YARDS (20) of the member, and a
+# refusal for no giver in reach counts toward questers.FAILS_BEFORE_BROKEN. A
+# walk whose own result puts the member past that reach is not an arrival for
+# a quest row (`quest_walk_short`). A giver on a path can walk out of reach
+# between the walk's arrival and the row, so a quest row refused for a giver
+# out of reach walks to it QUEST_ROW_REWALKS more time(s) and asks again (the
+# walk follows the living creature).
 QUEST_ROW_REACH_YARDS = 20.0
 QUEST_ROW_REWALKS = 1
 OUT_OF_REACH_REFUSALS = frozenset(

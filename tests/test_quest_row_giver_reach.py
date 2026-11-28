@@ -1,20 +1,11 @@
 """A take or a hand-in is written only with its giver in reach (#3150).
 
 The module takes or hands in a quest only with a creature (or object) of the
-quest's relations within 20 yards of the member (mod-overseer
-SPAWN_WALK_ARRIVE_YARDS). Read from the dev realm's command rows and the
-worldserver log on 2026-11-28, the refusals "no giver of that quest in reach"
-left since the spawn walk lingers and follows its giver came in two shapes:
-
-- the spawn walk answered `arrived` while its own result put the member 33 to
-  185 yards from the giver (`reached.yards`), most of them a walk that ran out
-  its time, and the take was written anyway and refused;
-- a giver that patrols a waypoint path was reached at 2 to 5 yards, and 11 to
-  15 seconds later the take found it 27 to 48 yards on down its path.
-
-So a walk that ended past the reach is not an arrival for a quest row, and a
-quest row refused because its giver walked out of reach walks to the giver
-once more and is asked once more.
+quest's relations within 20 yards of the member, and each refusal for no giver
+in reach counts toward a broken quest. A walk whose own result puts the member
+past that reach is not an arrival for a quest row, and a quest row refused
+because its giver walked out of reach (a giver on a path) walks to the giver
+once more and is asked once more. The evidence is in #3150.
 """
 
 import asyncio
@@ -139,6 +130,7 @@ for _name in (
     "_follow_up_event",
     "_note_follow_up",
     "_run_job_step",
+    "_job_walk_arrived",
     "_run_step_row",
     "_class_rewalk",
     "_quest_reach_row",
