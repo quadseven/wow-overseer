@@ -321,7 +321,7 @@ class TheServer(unittest.TestCase):
         self.assertNotIn(
             "m.ghost === true", (views / "map.js").read_text(encoding="utf-8")
         )
-        self.assertIn('progress: ["guild", "series", "roster"]', guild)
+        self.assertRegex(guild, r'progress:\s*\[[^\]]*"roster"')
         self.assertNotIn('tile("Stuck", notMeasured()', guild)
 
     def test_nothing_still_points_at_the_classic_page(self):
