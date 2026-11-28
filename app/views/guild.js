@@ -121,7 +121,7 @@ function kpis(ctx, g) {
   return html`<div class="g-kpis">
 ${tile("Stuck", stuck === null ? notMeasured() : stuck, stuckSub, q + "&stuck=1", stuck ? "warn" : "")}
 ${tile("Ghosts now", ghosts, "right now", q + "&ghost=1", ghosts ? "bad" : "")}
-${tile("Blocked class quests", n(cq.blocked), cq.open + " open · " + n(cq.done) + " done, all time", "#/guilds/" + key(ctx) + "?cq=blocked", cq.blocked ? "warn" : "")}
+${tile("Blocked class quests", n(cq.blocked), cq.open + " open | " + n(cq.done) + " done, all time", "#/guilds/" + key(ctx) + "?cq=blocked", cq.blocked ? "warn" : "")}
 ${tile("Gaining XP", g.gaining.length, "in the last 24h, of " + plural(g.count, "member"), q + "&sort=xp")}
 </div>`;
 }
@@ -224,12 +224,12 @@ function readiness(ctx, g) {
   const formed = groups.filter((grp) => grp.length && grp.every((s) => s.name)).length;
   const byRole = { tank: 0, healer: 0, dps: 0 };
   filled.forEach((s) => { if (s.seat in byRole) byRole[s.seat] += 1; });
-  const roleLine = ["tank", "healer", "dps"].map((r) => ROLE_COUNT_WORD[r] + " " + byRole[r]).join(" · ");
+  const roleLine = ["tank", "healer", "dps"].map((r) => ROLE_COUNT_WORD[r] + " " + byRole[r]).join(" | ");
   const gaps = t.data.gaps || {};
   const gapParts = GAP_WORD.filter(([k]) => gaps[k]).map(([k, w]) => gaps[k] + " " + w + (gaps[k] === 1 ? " seat" : " seats") + " open");
   const seatsLine = open
-    ? html`${filled.length} of ${all.length} seats filled · ${roleLine}${gapParts.length ? html` · <span data-gt="bad">${gapParts.join(", ")}</span>` : ""}`
-    : html`${all.length} seats, all filled · ${roleLine}`;
+    ? html`${filled.length} of ${all.length} seats filled | ${roleLine}${gapParts.length ? html` | <span data-gt="bad">${gapParts.join(", ")}</span>` : ""}`
+    : html`${all.length} seats, all filled | ${roleLine}`;
   const levels = model(ctx).levels();
   const atCap = levels.filter((l) => l >= 60).length;
   const members = t.data.members || {};
@@ -243,7 +243,7 @@ function readiness(ctx, g) {
   return html`<div class="card g-card g-ready">${head}
 <div class="g-ready-row"><span>At cap (level 60)</span><span class="num">${atCap} of ${g.count}</span></div>
 <div class="g-ready-bar" aria-hidden="true"><span style="width:${g.count ? Math.round((100 * atCap) / g.count) : 0}%"></span></div>
-<div class="g-ready-row"><span>Raid groups formed</span><span class="num">${formed} formed · ${plural(open, "seat")} open</span></div>
+<div class="g-ready-row"><span>Raid groups formed</span><span class="num">${formed} formed | ${plural(open, "seat")} open</span></div>
 <div class="g-ticks" aria-hidden="true">${groups.map((grp) => grp.map((s) => html`<i${s.name ? raw(' class="on"') : ""}></i>`))}</div>
 <div class="g-ready-line">${seatsLine}</div>
 ${weakest ? html`<div class="g-ready-row"><span>Weakest group</span><span${weakest.low < 60 ? raw(' data-gt="warn"') : ""}>Group ${weakest.group}, lowest member ${weakest.low}</span></div>` : ""}
@@ -264,7 +264,7 @@ function bankCard(ctx, g) {
   const fullest = tabs.reduce((a, t) => ((t.used || 0) / (t.total || 1) > (a.used || 0) / (a.total || 1) ? t : a), tabs[0]);
   const copper = Number((bank.money || {}).gold || 0) * 10000 + Number((bank.money || {}).silver || 0) * 100 + Number((bank.money || {}).copper || 0);
   return html`<div class="card g-list g-bank">${head}
-<div class="g-row"><span class="g-grow">${gold(copper)} · fullest tab: ${fullest.name}, ${fullest.used} of ${fullest.total} · ${plural(stacks, "stack")} in ${plural(tabs.length, "tab")}</span></div>
+<div class="g-row"><span class="g-grow">${gold(copper)} | fullest tab: ${fullest.name}, ${fullest.used} of ${fullest.total} | ${plural(stacks, "stack")} in ${plural(tabs.length, "tab")}</span></div>
 <div class="g-row">${link}</div></div>`;
 }
 

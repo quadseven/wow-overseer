@@ -431,9 +431,9 @@ export function bankTab(ctx, get) {
   const tabs = (bank.tabs || []).filter(Boolean);
   if (!tabs.length) return html`${pick}${head}${state("empty", bank.note || "The guild has not bought a bank tab yet.")}`;
   const stacks = tabs.reduce((n, t) => n + (t.used || 0), 0);
-  const stamp = chosen.at ? html`<div class="eco-meta">${bank.guild} vault · read ${since(fromClock(chosen.at))} · ${plural(stacks, "stack")} in ${plural(tabs.length, "tab")}</div>` : "";
+  const stamp = chosen.at ? html`<div class="eco-meta">${bank.guild} vault | read ${since(fromClock(chosen.at))} | ${plural(stacks, "stack")} in ${plural(tabs.length, "tab")}</div>` : "";
   const at = tabs.find((t) => String(t.tab) === String(ctx.query.tab)) || tabs[0];
-  const rail = html`<div class="eco-chips" role="group" aria-label="Bank tab">${tabs.map((t) => chipLink(t.name + " · " + t.used + "/" + t.total, ecoHref("bank", { guild: g, tab: t.tab }), t === at))}</div>`;
+  const rail = html`<div class="eco-chips" role="group" aria-label="Bank tab">${tabs.map((t) => chipLink(t.name + " | " + t.used + "/" + t.total, ecoHref("bank", { guild: g, tab: t.tab }), t === at))}</div>`;
   const pctFull = Math.round((100 * (at.used || 0)) / (at.total || 1));
   const full = html`<div class="eco-full">${bar(pctFull, pctFull >= 85 ? "warn" : "accent")}<span class="eco-meta">${at.name} is ${pctFull} percent full</span></div>${at.holds ? html`<span class="eco-meta">${sentence(at.holds)}</span>` : ""}`;
   const rawCells = at.cells || [];
@@ -447,7 +447,7 @@ export function bankTab(ctx, get) {
       ? html`<div data-bank-grid${bankUI.mode === "list" ? raw(" hidden") : ""}>${bankGrid(cells, marks, empties)}</div><div data-bank-list${bankUI.mode === "grid" ? raw(" hidden") : ""}>${bankList(cells, marks)}</div><p class="eco-note" data-bank-none hidden>No item in this tab matches the filter.</p>`
       : bankGrid(cells, marks, empties);
   return html`${pick}${head}${stamp}${rail}${full}
-<div class="section eco-bank" data-bank>${sectionHead("", at.name, plural(cells.length, "stack") + (empties ? " · " + empties + " empty" : ""))}${tools}${drawn}</div>
+<div class="section eco-bank" data-bank>${sectionHead("", at.name, plural(cells.length, "stack") + (empties ? " | " + empties + " empty" : ""))}${tools}${drawn}</div>
 <p class="eco-note">Read only. The bank changes in game.</p>`;
 }
 
