@@ -15,7 +15,8 @@ Reopening an issue is the brain's call, never this pass's.
 
 BOUNDED. Each pass files at most MAX_PER_PASS issues and retires at most
 MAX_RETIRE_PER_PASS open issues whose quests have completion evidence and
-only quester-bound refusals. Retired tickets keep their ledger links.
+only quester-bound rows (refusals and stalls, QUESTER_BOUND). Retired
+tickets keep their ledger links.
 
 NO CREDENTIAL, NO PASS. `client_from_env` answers None until the App's Secret
 is mounted and the three settings below name it, and the bridge then skips.
@@ -96,6 +97,14 @@ STALL_REASON_NOTE = (
     "The stored stall reason records one quester's attempt; it does not show "
     "that the quest cannot be finished."
 )
+# A STALL IS ONE QUESTER'S HOURS, NOT A FACT ABOUT THE QUEST (#1867). Every
+# stall reason the quester pass writes begins with STALL_REASON (questers
+# STALLED, STALLED_UNSOURCED and the blocked-route suffix), and the pass itself
+# reads such a row as LEDGER_STALLED, never as the quest being broken. Where
+# another quester completed the quest, a stall says no more than a refusal:
+# the quest can be finished, and that quester's clock did not see it move.
+# Many such stalls were judged by stall clocks since replaced (#1809, #2678).
+QUESTER_BOUND = QUESTER_REFUSALS + (STALL_REASON,)
 # The stored take reason from questers._giver_failure and the module's
 # QuestErrandRefusal. The module uses different reasons for an object
 # starter and for a quest without a starter relation.
@@ -182,14 +191,16 @@ def _quest_ticket(group, quest: int, ticket_for) -> tuple[int | None, bool]:
 
 
 def _quester_bound(group) -> bool:
-    """Every broken row of the quest is a refusal to one quester."""
-    return all(str(r.get("reason") or "").startswith(QUESTER_REFUSALS) for r in group)
+    """Every broken row of the quest is one quester's: a refusal to it, or a
+    stall of its clock (QUESTER_BOUND)."""
+    return all(str(r.get("reason") or "").startswith(QUESTER_BOUND) for r in group)
 
 
 def plan(rows, ticket_for=None, completed=()) -> Plan:
     """What a pass does with the broken rows of the ledger. A quest in
     `completed` (some quester finished it) whose broken rows are all
-    quester-bound refusals qualifies for retirement if it has a ticket."""
+    quester-bound (refusals and stalls) qualifies for retirement if it has a
+    ticket, and files nothing if it has none."""
     by_quest: dict = {}
     for row in rows or ():
         by_quest.setdefault(int(row["quest"]), []).append(row)
