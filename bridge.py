@@ -22569,6 +22569,11 @@ class Bridge(discord.Client):
             if step.holder in errand:
                 log.info("guild jobs: %s began a town errand since the plan; its "
                          "%s step waits", step.holder, step.action)
+                if step.action in (classquest.ACTION, classquest.CROSS_ACTION):
+                    log.info(
+                        "guild class quest: %s held: the member began a town errand",
+                        step.holder,
+                    )
                 continue
             # A sale walk, whichever step asks it (a sale or a class quest's
             # make-room step), waits while the world refuses the walk.
