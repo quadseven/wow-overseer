@@ -79,6 +79,23 @@ the travel manager, the other raid actions.
   random bot. Roster characters use named accounts, so they are not. Check that
   gate first when an upstream feature "does not run" for roster characters.
 
+## Fleet tickets checked against the Molten Core folder
+
+The patches under `patches/mod-playerbots/` apply to the pinned fork, so their
+context lines are the fork's own source at the pin. This table reads only
+those lines (the trigger and action creator tables, `MCStrategy.cpp` and
+`MCTriggers.cpp` around each hunk) plus the patch headers. The full folder was
+not read here. Where a line says "not in the patch context", the fork may
+still have the mechanism.
+
+| Ticket | Already in the pinned fork | Added by a vendored patch | Left for the ticket |
+|---|---|---|---|
+| #2108 | `mc living bomb debuff` (true while the bot has the Living Bomb aura) and its action `mc move from group`; `mc baron geddon inferno` and its action `mc move from baron geddon`. Seen in `MCTriggerContext.h`, `MCActionContext.h` and `MCTriggers.cpp` in 0022. | 0022: trigger `mc living bomb follower` with action `mc follow living bomb` (one healer follows the carrier to 25 yards); the Sulfuron priests are excluded from damage targets while alive; two assigned interrupters. | Live proof only. No new bot behavior. |
+| #2107 | `mc shazzrah ranged` and its action `mc shazzrah move away`. Seen in 0022. | None. | Dominate Mind handling, the Gehennas curse priority and the tank's threat re-take after each Gate: no trigger or action by those names is in the patch context. |
+| #759 | `BossFireResistanceTrigger` and `BossFireResistanceAction` for Garr, Baron Geddon and Sulfuron (in 0022); trigger nodes `mc golemagg fire resistance` (in 0022), `mc ragnaros fire resistance` and `mc majordomo shadow resistance` (in 0020). Lucifron, Magmadar and Gehennas: not in the patch context. | None. | What the resistance action casts or equips was not read. Whether the fleet's gear sets are read at all. |
+| #2466, #2417 | Not in the patch context: no vendored patch touches gathering. | None. | Check the random-bot gate first (see above). |
+| #766, #767, #768, #770 | Ragnaros and Garr: a fire resistance trigger only. Golemagg: main tank, assist tank on the Core Ragers, boss marking, magma splash back off and healer position (in 0020). Magmadar: not in the patch context. | 0017 to 0021 extend Majordomo: caster hold on a reflecting add, melee step off a damage shield add, healers first, the tank retakes its adds after the teleport, area target holds. | Ragnaros, Garr and Magmadar tactics stand. Majordomo: what 0017 to 0021 do not cover. |
+
 ## Auction house
 
 The auction house is a real economy: only listings that real bot characters post
