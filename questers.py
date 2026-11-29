@@ -1870,42 +1870,52 @@ def _chested(quest) -> bool:
     )
 
 
+def _unfinished_item_objectives(member, qid: int, quest) -> tuple:
+    """The required items the quester still lacks for `qid`."""
+    progress = member.quest_item_objectives.get(qid, {})
+    return tuple(
+        item for item, count in quest.items if int(progress.get(item, 0)) < count
+    )
+
+
+def _has_non_chest_item_source(quest, item) -> bool:
+    """Whether a required item can drop, is supplied, or has another use."""
+    return (
+        item in quest.droppable
+        or item in quest.provided
+        or item in quest.held
+        or any(
+            use.item == item and use.verb != classquest.USE_OBJECT for use in quest.uses
+        )
+    )
+
+
+def _item_chests_are_off_route_instances(member, quest, item) -> bool:
+    """Whether every chest for `item` is on an instance map outside this route."""
+    spots = tuple(
+        spot
+        for use in quest.uses
+        if use.verb == classquest.USE_OBJECT and use.item == item
+        for spot in use.spots
+    )
+    return bool(spots) and all(
+        int(spot.map_id) in classic.CLASSIC_INSTANCE_MAPS
+        and (member.map_id is None or int(spot.map_id) != int(member.map_id))
+        for spot in spots
+    )
+
+
 def _only_instance_chest_source(member, qid: int, quest) -> bool:
     """Whether each unfinished item objective has chest spawns only in classic
     instance maps outside the quester's routes."""
     if quest.kills or quest.objects or quest.fields or not quest.items:
         return False
-    progress = member.quest_item_objectives.get(qid, {})
-    missing = [
-        item for item, count in quest.items if int(progress.get(item, 0)) < count
-    ]
-    if not missing:
-        return False
-    for item in missing:
-        if item in quest.droppable or item in quest.provided or item in quest.held:
-            return False
-        spots = [
-            spot
-            for use in quest.uses
-            if use.verb == classquest.USE_OBJECT and use.item == item
-            for spot in use.spots
-        ]
-        if (
-            not spots
-            or any(
-                use.item == item and use.verb != classquest.USE_OBJECT
-                for use in quest.uses
-            )
-            or any(
-                int(spot.map_id) not in classic.CLASSIC_INSTANCE_MAPS
-                or (
-                    member.map_id is not None and int(spot.map_id) == int(member.map_id)
-                )
-                for spot in spots
-            )
-        ):
-            return False
-    return True
+    missing = _unfinished_item_objectives(member, qid, quest)
+    return bool(missing) and all(
+        not _has_non_chest_item_source(quest, item)
+        and _item_chests_are_off_route_instances(member, quest, item)
+        for item in missing
+    )
 
 
 def explain_instance_stalls(cat, member, held) -> dict:
