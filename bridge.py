@@ -27242,7 +27242,7 @@ class Bridge(discord.Client):
             globals().get("_say_queue_hold", lambda *a: None)(key, "lent to a guild run")
             # Off the job while it waits (#2210). Looked up: the queue tests
             # load this method in isolation.
-            globals().get("_note_off_dungeon_job", lambda head: None)(rows[0])
+            globals().get("_note_heads_off_job", lambda r, k: None)({key: rows}, (key,))
             return
         holds = getattr(self, "_queue_holds", None)
         if holds is not None and await holds(key, rows, fam):
