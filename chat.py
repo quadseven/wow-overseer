@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 from collections.abc import Collection, Mapping, MutableMapping
 from datetime import datetime
 
@@ -573,3 +574,557 @@ def stand_down(speaker: str, *, subject: str = "", place: str = "") -> str:
     # register is deliberate.
     tail = f" {thing[:1].upper()}{thing[1:]} wait." if thing else ""
     return f"{speaker} say not now. Family fight in {where}.{tail}"
+
+
+# --- RUN TALK: the party and the guild say something about what happened ---
+#
+# WHY (#2153). The families played whole dungeon runs in near silence: five
+# hours in Maraudon and party chat said nothing about a boss going down, a
+# member dying or an epic dropping, and guild chat carried only the canned
+# asks. People talk about what is in front of them. These rules turn the run's
+# own rows into a few short lines, and nothing else into any.
+#
+# HONESTY. Every line is keyed to one event row the caller read: a boss kill
+# row, a death row, a loot row, a run's end. No row, no line, so a run's party
+# chat names only kills and deaths that happened in it.
+#
+# SPARSE. At most PARTY_LINES_PER_PASS lines a run a pass. Three or more
+# deaths in one pass are one line naming them all, the way a wipe is called,
+# not a line a corpse. A drop below rare quality says nothing.
+#
+# NEVER THE SAME LINE TWICE IN A RUN. Each run keeps the lines it said; a
+# wording already said is skipped for the next one in its pool, and a pool
+# with every wording said stays silent rather than repeat. The guild keeps the
+# same ledger, bounded to GUILD_SAID_KEEP lines.
+#
+# THE GUILD AT A HUMAN RATE. Guild chat answers only notable events (an epic
+# or better drop, a boss the guild's families had never killed, a level that
+# is a multiple of ten), once each, never once per member. It waits
+# GUILD_DELAY_SECONDS so the answer reads as somebody noticing, lets an event
+# older than GUILD_STALE_SECONDS lapse, and speaks at most one line a guild
+# every GUILD_GAP_SECONDS. The speaker is a guildmate from another family when
+# one is there, so the guild's celebration shows on another family's stream.
+#
+# PURE: rows in, lines out. The caller holds one RunTalk for the process and
+# passes the clock; a restart forgets, and RunTalk.prime keeps it from
+# answering what happened before it started.
+
+RUN_TALK_SOURCE = "overseer:runtalk"
+GUILD_TALK_SOURCE = "overseer:guildtalk"
+
+PARTY_LINES_PER_PASS = 3
+BURST_DEATHS = 3
+RARE_QUALITY = 3
+EPIC_QUALITY = 4
+DING_EVERY = 10
+# A worn piece is "genuinely old" when its required level is this far below
+# the level of the member who just replaced it.
+OLD_GEAR_LEVELS = 10
+GUILD_DELAY_SECONDS = 45
+GUILD_STALE_SECONDS = 900
+GUILD_GAP_SECONDS = 240
+# An event older than this when RunTalk first reads it happened before the
+# process started listening, and is not answered.
+PRIME_SECONDS = 120
+ANSWERED_KEEP = 5000
+GUILD_SAID_KEEP = 500
+
+# The colors the client draws an item name in, by quality.
+_QUALITY_COLOR = {
+    0: "ff9d9d9d",
+    1: "ffffffff",
+    2: "ff1eff00",
+    3: "ff0070dd",
+    4: "ffa335ee",
+    5: "ffff8000",
+    6: "ffe6cc80",
+}
+
+_PARTY_WORDS = {
+    "boss_kill": (
+        "{boss} down. Nice.",
+        "There goes {boss}.",
+        "gg {boss}",
+        "{boss} done, keep moving",
+        "Clean kill on {boss}.",
+        "That's {boss}. Next.",
+        "{boss} dead, drink up and go",
+    ),
+    "death": (
+        "{who} down!",
+        "rip {who}",
+        "lost {who}, careful",
+        "{who} is down, res after this pull",
+        "{who}! hang on",
+    ),
+    "death_by": (
+        "{killer} got {who}",
+        "{who} down to {killer}, watch it",
+        "{killer} just flattened {who}",
+    ),
+    "burst": (
+        "{names} down. Regroup.",
+        "Ouch. {names} dead.",
+        "{names} gone, that pull was too big",
+    ),
+    "wipe": (
+        "Wipe. Run back and go again?",
+        "well that went badly",
+        "ugh, wipe",
+        "everyone dead? ok, run back",
+    ),
+    "clear": (
+        "{door} done. gg all",
+        "That's {door} cleared, good run",
+        "{door} finished, nice work everyone",
+    ),
+    "stall": (
+        "We're stuck in {door}, calling it",
+        "This {door} run is going nowhere",
+        "Can't get any further in {door}. Out.",
+    ),
+    "loot_3": (
+        "{item}, nice",
+        "ooh {item}",
+        "got {item}",
+    ),
+    "loot_4": (
+        "{item}!! yes",
+        "EPIC. {item}",
+        "no way, {item}",
+        "{item}, finally",
+    ),
+    "loot_5": (
+        "{item}... I'm shaking",
+        "{item}!!! cannot believe it",
+    ),
+}
+
+_OLD_GEAR_WORDS = (
+    " Bye {worn}, worn since level {worn_level}.",
+    " Retiring my level {worn_level} {worn}.",
+    " That {worn} from level {worn_level} can go.",
+)
+
+_GUILD_WORDS = {
+    "first": (
+        "Guild first {boss}! gz {who} and crew",
+        "{boss} down for the first time, gz {who}",
+        "First {boss} kill for the guild, nice {who}",
+    ),
+    "epic": (
+        "gz {who} on {item}",
+        "{item}? grats {who}!",
+        "nice {item} {who}, jealous",
+    ),
+    "ding": (
+        "gz on {level} {who}!",
+        "{level} already {who}? grats",
+        "ding {level}! gz {who}",
+    ),
+}
+
+
+def item_link(entry, name: str, quality, level=0) -> str:
+    """`name` linked the way the client links an item in chat.
+
+    The 3.3.5 shape: a color span around |Hitem:<entry>:<enchant>:<four gems>:
+    <suffix>:<unique>:<link level>|h[<name>]|h. The relay strips it back to
+    "[name]" before Discord sees it (relay.sanitize).
+    """
+    color = _QUALITY_COLOR.get(_int(quality), _QUALITY_COLOR[1])
+    return "|c%s|Hitem:%d:0:0:0:0:0:0:0:%d|h[%s]|h|r" % (
+        color,
+        _int(entry),
+        _int(level),
+        name,
+    )
+
+
+def _int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _seed(key: str) -> int:
+    """A stable number for `key`: the same event picks the same way on every
+    run of the process, unlike hash() of a str."""
+    return zlib.crc32(str(key).encode("utf-8"))
+
+
+def _fresh(pool, values: Mapping, said: Collection, key: str) -> str:
+    """The first wording of `pool`, from a place `key` picks, whose line was
+    not said yet. "" when every wording has been said."""
+    if not pool:
+        return ""
+    start = _seed(key) % len(pool)
+    for step in range(len(pool)):
+        line = pool[(start + step) % len(pool)].format(**values)
+        if _folded(line) not in said:
+            return line
+    return ""
+
+
+def _folded(line: str) -> str:
+    return " ".join(str(line).split()).casefold()
+
+
+def _pick(names, key: str, avoid: str = "") -> str:
+    """One of `names`, not `avoid` when anyone else is there, chosen by `key`."""
+    others = [n for n in names if n and n.casefold() != (avoid or "").casefold()]
+    pool = others or [n for n in names if n]
+    if not pool:
+        return ""
+    return sorted(pool)[_seed(key) % len(pool)]
+
+
+def _names_said(names) -> str:
+    names = list(names)
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def old_gear(worn: Mapping | None, level) -> bool:
+    """Is the worn piece genuinely old for the member's level?"""
+    if not worn:
+        return False
+    worn_level = _int(worn.get("level"))
+    return worn_level > 0 and _int(level) - worn_level >= OLD_GEAR_LEVELS
+
+
+def _loot_values(event: Mapping) -> dict:
+    return {
+        "item": item_link(
+            event.get("entry"),
+            event.get("name", ""),
+            event.get("quality"),
+            event.get("level"),
+        ),
+    }
+
+
+def _loot_line(event: Mapping, said: Collection) -> tuple[str, str]:
+    """(speaker, line) for a drop: the winner says it, louder the rarer."""
+    quality = min(_int(event.get("quality")), 5)
+    if quality < RARE_QUALITY:
+        return "", ""
+    key = event["key"]
+    line = _fresh(_PARTY_WORDS["loot_%d" % quality], _loot_values(event), said, key)
+    worn = event.get("worn")
+    if line and old_gear(worn, event.get("level")):
+        tail = _OLD_GEAR_WORDS[_seed(key) % len(_OLD_GEAR_WORDS)]
+        line += tail.format(
+            worn=worn.get("name", ""), worn_level=_int(worn.get("level"))
+        )
+    return event.get("who", ""), line
+
+
+def _party_line(event: Mapping, members, said: Collection) -> tuple[str, str]:
+    """(speaker, line) for one party event, or ("", "") for silence."""
+    kind = event.get("kind")
+    key = event["key"]
+    who = event.get("who", "")
+    if kind == "loot":
+        return _loot_line(event, said)
+    if kind == "death" and event.get("killer"):
+        kind = "death_by"
+    pool = _PARTY_WORDS.get(kind, ())
+    values = {
+        "boss": event.get("boss", ""),
+        "who": who,
+        "killer": event.get("killer", ""),
+        "names": _names_said(event.get("names", ())),
+        "door": event.get("door", "") or "this place",
+    }
+    speaker = _pick(members, key, avoid=who if kind != "boss_kill" else "")
+    if kind in ("death", "death_by") and speaker.casefold() == who.casefold():
+        return "", ""
+    return speaker, _fresh(pool, values, said, key)
+
+
+def _with_bursts(events: list) -> list:
+    """Three or more deaths of one run in a pass become one line naming all."""
+    deaths = [e for e in events if e.get("kind") == "death"]
+    if len(deaths) < BURST_DEATHS:
+        return events
+    names = sorted({e.get("who", "") for e in deaths if e.get("who")})
+    burst = {
+        "kind": "burst",
+        "key": "burst:" + ",".join(e["key"] for e in deaths),
+        "names": names,
+        "covers": [e["key"] for e in deaths],
+    }
+    return [burst] + [e for e in events if e.get("kind") != "death"]
+
+
+_PARTY_ORDER = {"burst": 0, "death": 0, "boss_kill": 1, "loot": 2}
+
+
+class RunTalk:
+    """What the party and the guild have said, and what was answered.
+
+    `answered` holds event keys already spoken for, or let lapse; `said`
+    holds, per run (and per guild), the folded lines already spoken there.
+    """
+
+    def __init__(self) -> None:
+        self.answered: dict = {}
+        self.said: dict = {}
+        self.guild_spoke: dict = {}
+        self.primed = False
+
+    def _answer(self, key: str) -> None:
+        self.answered[key] = True
+        while len(self.answered) > ANSWERED_KEEP:
+            del self.answered[next(iter(self.answered))]
+
+    def prime(self, events) -> None:
+        """Mark what happened before the process listened as answered."""
+        if self.primed:
+            return
+        self.primed = True
+        for event in events:
+            if _int(event.get("age"), PRIME_SECONDS + 1) > PRIME_SECONDS:
+                self._answer(event["key"])
+
+    def party(self, events, members: Mapping) -> list:
+        """[(speaker, line, scope)] for the party events of this pass.
+
+        `events` carry `run` (the run they happened in); `members` maps a run
+        to the names in it. Each event is answered once, spoken or not.
+        """
+        by_run: dict = {}
+        for event in events:
+            if event["key"] not in self.answered:
+                by_run.setdefault(event.get("run"), []).append(event)
+        lines = []
+        for run, todo in by_run.items():
+            lines.extend(self._party_run(run, todo, members.get(run, ())))
+        return lines
+
+    def _party_run(self, run, todo: list, members) -> list:
+        said = self.said.setdefault(("run", run), set())
+        lines = []
+        ordered = sorted(
+            _with_bursts(todo), key=lambda e: _PARTY_ORDER.get(e.get("kind"), 3)
+        )
+        for event in ordered:
+            for key in event.get("covers", [event["key"]]):
+                self._answer(key)
+            if len(lines) >= PARTY_LINES_PER_PASS:
+                continue
+            speaker, line = _party_line(event, members, said)
+            if speaker and line:
+                said.add(_folded(line))
+                lines.append((speaker, line, run))
+        return lines
+
+    def guild(self, events, speakers: Mapping, now: float) -> list:
+        """[(speaker, line, guild)] for the notable guild events of this pass.
+
+        `events` carry `guild` and `age` (seconds since it happened);
+        `speakers` maps a guild to {name: family} of members who may speak.
+        """
+        lines = []
+        for event in sorted(events, key=lambda e: -_int(e.get("age"))):
+            line = self._guild_event(event, speakers.get(event.get("guild"), {}), now)
+            if line:
+                lines.append(line)
+        return lines
+
+    def _guild_event(self, event: Mapping, speakers: Mapping, now: float):
+        key = event["key"]
+        age = _int(event.get("age"))
+        if key in self.answered or age < GUILD_DELAY_SECONDS:
+            return None
+        if age > GUILD_STALE_SECONDS:
+            self._answer(key)
+            return None
+        guild = event.get("guild")
+        last = self.guild_spoke.get(guild)
+        if last is not None and now - last < GUILD_GAP_SECONDS:
+            return None
+        self._answer(key)
+        speaker = _guild_speaker(event, speakers)
+        said = self.said.setdefault(("guild", guild), set())
+        line = _fresh(
+            _GUILD_WORDS.get(event.get("kind"), ()), _guild_values(event), said, key
+        )
+        if not speaker or not line:
+            return None
+        said.add(_folded(line))
+        while len(said) > GUILD_SAID_KEEP:
+            said.pop()
+        self.guild_spoke[guild] = now
+        return (speaker, line, guild)
+
+
+def _guild_speaker(event: Mapping, speakers: Mapping) -> str:
+    """A guildmate from another family when one is there, else any other."""
+    who = event.get("who", "")
+    family = speakers.get(who)
+    others = [n for n, f in speakers.items() if f != family and n != who]
+    if others:
+        return _pick(others, event["key"])
+    return _pick([n for n in speakers if n != who], event["key"])
+
+
+def _guild_values(event: Mapping) -> dict:
+    return {
+        "who": event.get("who", ""),
+        "boss": event.get("boss", ""),
+        "level": _int(event.get("level")),
+        "item": item_link(
+            event.get("entry"),
+            event.get("name", ""),
+            event.get("quality"),
+            event.get("level"),
+        )
+        if event.get("kind") == "epic"
+        else "",
+    }
+
+
+# --- from the realm's rows to RunTalk's events ---
+#
+# The caller reads, over the last few minutes: overseer_event rows (boss_kill,
+# item_loot, level_up) with `age` in seconds and, for a drop, `worn` (the
+# piece in the slot it goes in); overseer_death rows; and the families'
+# overseer_dungeon_run rows, active or lately ended, with `ended_age` and
+# `door` (the map's name). `family_of` maps a roster name to its family.
+
+_RUN_ENDS = {"wipe": "wipe", "complete": "clear", "stalled": "stall"}
+
+
+def run_members(run: Mapping, family_of: Mapping) -> list:
+    """The names in a run: its own member list, else its family's roster."""
+    named = sorted(_run_member_names(run))
+    by_fold = {str(n).casefold(): n for n in family_of}
+    if named:
+        return [by_fold.get(n, n) for n in named]
+    family = family_of.get(run.get("leader_name"))
+    return sorted(n for n, f in family_of.items() if family and f == family)
+
+
+def _run_of(name: str, map_id, age, runs, family_of: Mapping):
+    """The run `name` was in when a row `age` seconds old was written there."""
+    family = family_of.get(name)
+    for run in runs:
+        if family is None or family_of.get(run.get("leader_name")) != family:
+            continue
+        if _int(run.get("map_id"), -1) != _int(map_id, -2):
+            continue
+        ended = run.get("ended_age")
+        if str(run.get("state")) == "active" or (
+            ended is not None and _int(age) >= _int(ended)
+        ):
+            return run
+    return None
+
+
+def _event_of(row: Mapping) -> dict | None:
+    kind = row.get("kind")
+    who = row.get("character_name", "")
+    base = {"who": who, "age": _int(row.get("age"))}
+    if kind == "boss_kill":
+        return {
+            **base,
+            "kind": "boss_kill",
+            "key": "boss:%s" % row.get("id"),
+            "boss": row.get("subject_name", ""),
+        }
+    if kind == "item_loot":
+        return {
+            **base,
+            "kind": "loot",
+            "key": "loot:%s" % row.get("id"),
+            "entry": row.get("subject_id"),
+            "name": row.get("subject_name", ""),
+            "quality": _int(row.get("subject_quality")),
+            "level": _int(row.get("level")),
+            "worn": row.get("worn"),
+        }
+    if kind == "death":
+        return {
+            **base,
+            "kind": "death",
+            "key": "death:%s" % row.get("id"),
+            "killer": row.get("killer_name") or "",
+        }
+    return None
+
+
+def party_events(event_rows, death_rows, runs, family_of: Mapping) -> tuple[list, dict]:
+    """(events, members by run id) for the party lines of this pass.
+
+    Only a row written on the map of its family's run, while that run was on,
+    is the run's: a kill or a death anywhere else says nothing in party.
+    """
+    events = []
+    for row in [*event_rows, *({**d, "kind": "death"} for d in death_rows)]:
+        run = _run_of(
+            row.get("character_name", ""),
+            row.get("map"),
+            row.get("age"),
+            runs,
+            family_of,
+        )
+        event = _event_of(row) if run else None
+        if event:
+            events.append({**event, "run": run.get("id")})
+    for run in runs:
+        kind = _RUN_ENDS.get(str(run.get("outcome") or ""))
+        if kind and run.get("ended_age") is not None:
+            events.append(
+                {
+                    "kind": kind,
+                    "key": "end:%s" % run.get("id"),
+                    "run": run.get("id"),
+                    "door": run.get("door", ""),
+                    "age": _int(run.get("ended_age")),
+                }
+            )
+    members = {run.get("id"): run_members(run, family_of) for run in runs}
+    return events, members
+
+
+def guild_events(event_rows, guild_of: Mapping, first_kills: Collection) -> list:
+    """The notable events of the families' guilds: an epic or better drop, a
+    boss kill whose row id is in `first_kills` (the guild's first of that
+    boss), and a level that is a multiple of DING_EVERY."""
+    events = []
+    for row in event_rows:
+        who = row.get("character_name", "")
+        guild = guild_of.get(who)
+        event = _notable(row) if guild is not None else None
+        if event and (event["kind"] != "first" or row.get("id") in first_kills):
+            events.append(
+                {**event, "who": who, "guild": guild, "age": _int(row.get("age"))}
+            )
+    return events
+
+
+def _notable(row: Mapping) -> dict | None:
+    kind = row.get("kind")
+    if kind == "item_loot" and _int(row.get("subject_quality")) >= EPIC_QUALITY:
+        return {
+            "kind": "epic",
+            "key": "epic:%s" % row.get("id"),
+            "entry": row.get("subject_id"),
+            "name": row.get("subject_name", ""),
+            "quality": _int(row.get("subject_quality")),
+            "level": _int(row.get("level")),
+        }
+    if kind == "boss_kill":
+        return {
+            "kind": "first",
+            "key": "first:%s" % row.get("id"),
+            "boss": row.get("subject_name", ""),
+        }
+    level = _int(row.get("subject_id"))
+    if kind == "level_up" and level > 0 and level % DING_EVERY == 0:
+        return {"kind": "ding", "key": "ding:%s" % row.get("id"), "level": level}
+    return None
