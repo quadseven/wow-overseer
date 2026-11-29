@@ -2,13 +2,11 @@
 
 A NAMED REASON FOR EVERY WHITE WEAPON. The quality floor (gearup.
 _below_quality_floor) lets a usable green replace a worn grey or white, but
-only where a green is on offer, and at level 50 and up a vendor stocks
-almost none: read on the dev realm on 2026-11-29, the world's vendors sell two
-unlimited-stock green weapons a level 60 can use, against about 150 white
-ones. The other source is a guildmate's bags, which the guild route ranks by
-item level and logs per item, never per wearer. So the 2026-11-28 sweep found
-22 white weapons in main hands, off hands and ranged slots at 50 and up, and
-no line anywhere said why any one of them stayed.
+only where a green is on offer, and at level 50 and up the world's vendors
+stock white weapons, almost never a green one. The other source is a
+guildmate's bags, which the guild route ranks by item level and logs per
+item, never per wearer. So a white weapon could stay worn for weeks with no
+line anywhere saying why.
 
 This module names that reason, one line per worn white weapon: the
 guildmate's piece that would replace it and what holds that piece back, or

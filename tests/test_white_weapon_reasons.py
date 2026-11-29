@@ -1,11 +1,10 @@
 """Every white weapon worn at level 50 and up names why it stays (#2372).
 
-Measured on the dev realm on 2026-11-28: guild members at 50 and up wore 22
-white weapons in the main hand, off hand or ranged slot, 8 of them throwing
-weapons, the same count as eleven days before, and no log line said why any
-one of them stayed. Fixtures follow those members: a level 60 rogue with a
-white Rondel (item level 44) in each hand, a level 60 warrior with a white
-throwing knife (item level 16) in the ranged slot.
+Guild members at 50 and up can wear white weapons in the main hand, off hand
+or ranged slot, throwing weapons among them, with no log line saying why any
+one of them stays. The fixtures: a level 60 rogue with a white dagger (item
+level 44) in each hand, a level 60 warrior with a white throwing knife (item
+level 16) in the ranged slot.
 """
 
 import pathlib
