@@ -239,6 +239,12 @@ WANT_FRESH_SECONDS = 900.0
 # An hour because it is the bound `NoPassGoesUnservedOverAWholeShift` already
 # claims for the ordinary queue: on that simulation nobody reaches it, so the
 # lane changes nothing there and only catches the passes the bypasses starve.
+#
+# A RESERVATION DOES NOT HOLD IT EITHER (#2299). The 1200s above assumes a
+# reservation lapses, but the town errand takes a fresh one at every step, so
+# a starved pass held at it waited for the whole errand while the errand
+# waited for it. `Slot._gate` lets a starved pass past the reservation, as it
+# lets an earned priority turn.
 STARVED_SECONDS = 3600.0
 
 # WHY THERE IS NO GRACE ON THE HANDOVER, WHICH WAS MEASURED RATHER THAN
@@ -2190,6 +2196,10 @@ class Slot:
             return False
         return now - _own_wait(claimant, self.wants, now) >= priority_after
 
+    def _starved(self, claimant: str, now: float) -> bool:
+        """Whether `claimant` has waited STARVED_SECONDS for the traveller."""
+        return now - _own_wait(claimant, self.wants, now) >= STARVED_SECONDS
+
     def _gate(
         self,
         *,
@@ -2209,6 +2219,12 @@ class Slot:
         and the town errand hand the reservation to each other with no gap,
         so a pass that waited its bound behind it never got in. The holder
         and orphan leases still apply to it in `decide`.
+
+        Nor is a pass past STARVED_SECONDS (#2299). The town errand takes a
+        fresh reservation at every step, so its hold never lapses while it
+        runs, and `decide` tells the errand the free column is owed to the
+        starved pass: held here as well, neither took the column. Past the
+        reservation, `decide` serves it or names the one gate still closed.
 
         In order: the campaign (which lets only a short town stop through),
         a walk this claimant gave up on, a reservation, and another
@@ -2287,7 +2303,7 @@ class Slot:
             )
         held = (
             None
-            if earned
+            if earned or self._starved(claimant, now)
             else reserved_wait(claimant, character, aim, self.reservation, now)
         )
         if held is not None:
