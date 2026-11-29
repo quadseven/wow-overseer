@@ -297,13 +297,10 @@ if __name__ == "__main__":
 
 
 class ASeatWhoseBagTripWaits(unittest.TestCase):
-    """Live on the dev realm, 2026-11-24 to 11-29: every Bonkers seat stood at
-    0 free bag slots with a bank plan of 20 or more stacks, so each pass gave
-    each seat its bag trip first. Four a guild took the job allowance; every
-    other seat was refused "waits: 4 guild job steps per guild per pass", got
-    nothing, and never reached the profession errand below the bag trip,
-    while the errand's own allowance stood unused: 0 sent to a trainer in
-    four days, 24 Bonkers characters lacking a trade with a free slot."""
+    """A seat at 0 free bag slots with a bank plan gets its bag trip as its
+    first rung. Past the job allowance the trip is refused and no row is
+    written, so it is refused again every pass; the seat must still reach
+    its profession errand, which has an allowance of its own."""
 
     BANKER = guildjobs.Spot("creature", 1234, 1, 0.0, 0.0, name="a banker")
 
@@ -341,12 +338,11 @@ class ASeatWhoseBagTripWaits(unittest.TestCase):
         self.assertIn("%d sent to a trainer this pass" % len(left), line)
 
     def test_a_refused_seat_with_its_pair_whole_still_just_waits(self):
-        members = [self.full(s) for s in SEATS[:6]]
-        first = guildjobs.plan(members, focus=FOCUS_DUNGEON)
-        whole = {
-            m.name: {sk: (1, 75) for sk in first.assigned[m.name]} for m in members[4:]
-        }
-        members = members[:4] + [replace(m, skills=whole[m.name]) for m in members[4:]]
+        # Two crafts is a complete pair by the plan's own rule (guildtrades).
+        crafts = {guildtrades.TAILORING: (1, 75), guildtrades.ENCHANTING: (1, 75)}
+        members = [self.full(s) for s in SEATS[:4]] + [
+            replace(self.full(s), skills=crafts) for s in SEATS[4:6]
+        ]
         result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
         for m in members[4:]:
             self.assertEqual([], errands(result, m.name))
