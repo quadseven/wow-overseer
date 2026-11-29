@@ -5557,13 +5557,19 @@ def _commit_roster_step(member, step, inputs, state):
                 inputs.campaign,
             ),
         )
-        if crossing is None:
-            return
-        step = crossing
+        if crossing is not None:
+            step = crossing
+            state.notes.append(
+                "%s takes its boat off the isle instead of waiting" % member.name
+            )
+        else:
+            step = profession_instead(member, step, inputs, state)
+            if step is None:
+                return
+            state.notes.append(
+                "%s walks to learn an assigned trade instead of waiting" % member.name
+            )
         state.lines[member.name] = step.said
-        state.notes.append(
-            "%s takes its boat off the isle instead of waiting" % member.name
-        )
         started, allowance = _allowance(step, state.counters, inputs.per_guild)
     started[member.guild] = started.get(member.guild, 0) + 1
     state.busy.add(member.name)
@@ -6234,6 +6240,39 @@ def isle_crossing_first(m, leveling, recent, cap, room=True, loop=None, campaign
     if not _level_crossing(step) or not _room_for(room, step):
         return None
     return step, doing
+
+
+def profession_instead(m, refused, inputs, state):
+    """The profession errand a member starts in place of a step the commit
+    refused, or None: refused for a fight, offline or already walking, the
+    refused step was itself the errand, it lacks no assigned trade, or the
+    errand's own allowance (PROFESSION_STEPS_PER_GUILD) is used up.
+
+    A seat whose first rung (its bag trip, say) is refused on a used-up
+    allowance writes no row, so no cooldown starts and the same rung is
+    refused again next pass: without this the seat would never reach the
+    profession errand below it, while the errand's own allowance stood
+    unused. Learning a trade needs no bag room."""
+    if is_profession_errand(refused):
+        return None
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    step, _note = _profession_first(
+        m,
+        state.assigned,
+        _offer_for(inputs.pvp, m.name),
+        inputs.pending,
+        inputs.recent,
+        inputs.cap,
+    )
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if _step_refusal(m, state.busy, started, allowance, step):
+        return None
+    if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):
