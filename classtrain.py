@@ -574,19 +574,20 @@ def crossing_for(
 
 # A MEMBER ON TELDRASSIL HEARTHS RATHER THAN SAILS (#2640). The island stands
 # on map 1 with the rest of Kalimdor, and the module's first leg off it is the
-# Rut'theran boat. Read on the dev realm 2026-11-25 to 2026-11-29: every
-# `cross-to-map` row for a member standing in Teldrassil (zone 141) or
-# Darnassus (zone 1657) was refused "no transport the module knows sails from
-# this map to that map for this faction" (no berth at the Rut'theran stop,
-# mod-overseer#1481), which walls the map for classquest.CROSS_WALL_MINUTES, and
-# the member asked again each wall: Dakk and Snipp of Cave, funded for 19 and 12
-# class spells, stood on the island for four days. Both are bound at their
-# starting inn on map 530, where Alliance shaman trainers stand. A player whose
-# boat will not sail uses its hearthstone. So a stranded member on the island,
-# or one no boat takes toward a trainer map, whose hearthstone is bound on a
-# map with a friendly trainer of its class, hearths there instead; the walk
-# then goes on from the inn the next pass. A hearth used inside the hour
-# (`hearthed`) waits for the stone's cooldown.
+# Rut'theran boat. Read on the dev realm in late 2026-11: the module refused
+# every `cross-to-map` row for a member standing in Teldrassil (zone 141) or
+# Darnassus (zone 1657) "no transport the module knows sails from this map to
+# that map for this faction" (no berth at the Rut'theran stop,
+# mod-overseer#1481). That refusal walls the map for
+# classquest.CROSS_WALL_MINUTES, and the member asked again after each wall, so
+# Draenei shamans that could pay for their class spells stayed on the island for
+# days, though their hearthstones were bound at their starting inn on map 530,
+# where Alliance shaman trainers stand. A player whose boat will not sail uses
+# its hearthstone. So a stranded member on the island, or one no boat takes
+# toward a trainer map, whose hearthstone is bound on a map with a friendly
+# trainer of its class, hearths there instead; the walk then goes on from the
+# inn the next pass. A hearth used inside the hour (`hearthed`) waits for the
+# stone's cooldown.
 ISLAND_MAP = 1
 ISLAND_ZONES = frozenset({141, 1657})
 HEARTH_SOURCE = "guildtrain-hearth"
@@ -625,6 +626,11 @@ def _hearth_home(trainee, here, bind_map, valid_maps, hearthed):
         ),
         "",
     )
+
+
+def _hearth_state(binds, hearthed) -> dict:
+    """plan's state entries for the stranded members' hearths."""
+    return {"binds": dict(binds or {}), "hearthed": frozenset(hearthed or ())}
 
 
 def _active_crossings_by_guild(
@@ -866,8 +872,7 @@ def plan(
         "per_guild": per_guild,
         "cross_limit": cross_limit,
         "cap": cap,
-        "binds": binds or {},
-        "hearthed": frozenset(hearthed or ()),
+        **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []
 
