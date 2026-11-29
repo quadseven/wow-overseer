@@ -7587,6 +7587,23 @@ _MOVEMENT_HEARTHED = (
     "AND target_name IN (%s)")
 
 
+def _train_hearth_reads(names: list) -> tuple:
+    """(name -> hearthstone map, names that hearthed inside the hour) for the
+    class trainer pass's stranded members (classtrain.plan's `binds` and
+    `hearthed`). An unreadable read is no bind, so no hearth is planned.
+    Reads only."""
+    if not names:
+        return {}, frozenset()
+    try:
+        reads = _movement_reads(list(names))
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("%s hearthstone binds are unreadable; no hearth is planned",
+                      classtrain.LOG_PREFIX)
+        return {}, frozenset()
+    binds = {name: int(point.map) for name, point in reads["binds"].items()}
+    return binds, frozenset(reads["hearthed"])
+
+
 def _movement_reads(names: list) -> dict:
     """Hearthstone points and who hearthed in the last hour. Reads only."""
     out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
@@ -21402,13 +21419,9 @@ class Bridge(discord.Client):
             t.name in stranded for t in trainees
             if t.online and t.due.affords(t.money) and t.name not in busy
         )
-        trainer_spawns = (
-            await asyncio.to_thread(_class_trainer_spawns)
-            if needs_crossing else None
-        )
-        cross_recent = (
-            await asyncio.to_thread(_guild_cross_rows)
-            if needs_crossing else ()
+        trainer_spawns, cross_recent, binds, hearthed = (
+            await self._train_crossing_reads(stranded, walkers)
+            if needs_crossing else (None, (), {}, frozenset())
         )
         walks, notes = classtrain.plan(
             trainees, walkers,
@@ -21419,12 +21432,28 @@ class Bridge(discord.Client):
                 levels=levels, walkers=walkers),
             busy,
             cap=self._guild_walk_cap(), stranded=stranded,
-            trainer_spawns=trainer_spawns, cross_recent=cross_recent)
+            trainer_spawns=trainer_spawns, cross_recent=cross_recent,
+            binds=binds, hearthed=hearthed)
         _log_capped("guild training", notes)
         started = 0
         for walk in walks:
             started += await self._start_train_walk(walk, now)
         log.info("%s%s", classtrain.pass_line(trainees, started), _family_label(cohort))
+
+    @staticmethod
+    async def _train_crossing_reads(stranded, walkers) -> tuple:
+        """(trainer spawns, crossing rows, hearth binds, recent hearths) for a
+        training pass with a stranded member. A stranded member's hearthstone
+        may be its way to a trainer map where no boat sails
+        (classtrain.ISLAND_ZONES, #2640); with the spawns unread no hearth can
+        be judged, so the binds are not read."""
+        trainer_spawns = await asyncio.to_thread(_class_trainer_spawns)
+        cross_recent = await asyncio.to_thread(_guild_cross_rows)
+        if trainer_spawns is None:
+            return trainer_spawns, cross_recent, {}, frozenset()
+        binds, hearthed = await asyncio.to_thread(
+            _train_hearth_reads, [n for n in stranded if n in walkers])
+        return trainer_spawns, cross_recent, binds, hearthed
 
     async def _guild_respec_once(self, cohort=None) -> None:
         """Walk the paladins the owner sent to Holy to a class trainer for the
