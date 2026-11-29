@@ -22,6 +22,14 @@ ledger rows carry. The two ledger rows say only
 one quester's play (questers.ledger_state, LEDGER_STALLED), not a fact about
 the quest: it holds no other quester off the quest (questers.known_broken).
 
+The ledger reason is explained where it is shown, by code already on the base
+branch: a ticket filed from these rows now reads "Quest 279 stalled", says the
+stall does not establish the quest cannot be finished (questtickets.title,
+STALL_SUMMARY, STALL_REASON_NOTE), and the Quests page words each row the same
+way (apiv2.quests._attempt). Once any quester completes the quest, a ticket
+held only by such stall rows is put up for retirement (questtickets.plan).
+The ledger rows are shaped as questledger stores them (BROKEN_SQL's columns).
+
 The quest, giver and loot rows are shaped as questers.catalogue reads them
 (QUESTS_SQL, GIVERS_SQL, classquest.LOOT_SQL and SPAWNS_SQL) through the
 helpers of test_questers. Coordinates, creature levels and the giver entry are
@@ -30,10 +38,17 @@ show the rule.
 """
 
 import unittest
+from types import SimpleNamespace
 
 import classquest
 import questers
+from _stub_modules import PYMYSQL, stub_modules
 from test_questers import ended, giver, mirra, quest, spawn
+
+with stub_modules(pymysql=PYMYSQL):
+    import questledger
+    import questtickets
+    from apiv2 import quests as v2quests
 
 CLAWS_FROM_THE_DEEP = 279
 WETLANDS = 11
@@ -192,6 +207,57 @@ class TheLedgerStallIsOneQuestersPlay(unittest.TestCase):
         self.assertNotIn(
             CLAWS_FROM_THE_DEEP, questers.known_broken("Kellan", {}, self.ledger)
         )
+
+
+def ledger_rows(ticket=None):
+    return [
+        {
+            "quest": CLAWS_FROM_THE_DEEP,
+            "guid": guid,
+            "character_name": name,
+            "state": questledger.BROKEN,
+            "reason": questers.STALLED,
+            "ticket": ticket,
+        }
+        for guid, name in ((1, "Kellan"), (2, "Velo"))
+    ]
+
+
+CLAWS_INFO = SimpleNamespace(
+    title="Claws from the Deep",
+    zone_name="Wetlands",
+    level=22,
+    min_level=20,
+    follows=0,
+    items=(),
+    objectives=(),
+)
+
+
+class TheLedgerReasonIsExplained(unittest.TestCase):
+    def test_a_ticket_from_these_rows_reads_stalled_not_broken(self):
+        self.assertEqual(
+            questtickets.title(CLAWS_FROM_THE_DEEP, CLAWS_INFO, ledger_rows()),
+            "Quest 279 stalled: Claws from the Deep",
+        )
+
+    def test_the_ticket_body_says_a_stall_is_no_proof_it_cannot_be_finished(self):
+        text = questtickets.body(CLAWS_FROM_THE_DEEP, CLAWS_INFO, ledger_rows(), [], "")
+        self.assertIn(questtickets.STALL_SUMMARY, text)
+        self.assertIn(questtickets.STALL_REASON_NOTE, text)
+
+    def test_the_quests_page_words_each_row_as_one_questers_attempt(self):
+        for row in ledger_rows():
+            self.assertEqual(
+                v2quests._attempt(row)["reason"], v2quests.STALL_REASON_EXPLAINED
+            )
+
+    def test_a_completion_puts_the_ticket_up_for_retirement(self):
+        plan = questtickets.plan(
+            ledger_rows(ticket=2452), completed={CLAWS_FROM_THE_DEEP}
+        )
+        self.assertEqual(plan.retire, ((CLAWS_FROM_THE_DEEP, 2452),))
+        self.assertEqual(plan.new, ())
 
 
 if __name__ == "__main__":
