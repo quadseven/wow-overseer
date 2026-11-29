@@ -2914,13 +2914,18 @@ def junk_sales(member, kept, action="gear") -> tuple:
 def sale_spares_step(step, row) -> bool:
     """Whether a sell row that was not served leaves the rest of `step` to run.
 
-    A supply trip sells junk first to make room, then buys. The guild loot
-    policy refuses a sell row for any stack it files for a route other than the
-    vendor, and a refused row is not written at all; if that ended the step,
-    the walk to the vendor would arrive and nothing would be bought. The sale is
-    only room-making: a buy that finds no room is refused by the world itself.
-    Every other step keeps its rule that a row which fails ends it."""
-    return step.action == restsupply.ACTION and row.kind == "sell"
+    A supply trip and a class reagent trip (#2622) sell junk first to make
+    room, then buy. The guild loot policy refuses a sell row for any stack it
+    files for a route other than the vendor, and a refused row is not written
+    at all; if that ended the step, the walk to the vendor would arrive and
+    nothing would be bought. The sale is only room-making: a buy that finds no
+    room is refused by the world itself. Every other step keeps its rule that a
+    row which fails ends it."""
+    return step.action in _SALE_SPARED_ACTIONS and row.kind == "sell"
+
+
+# The steps whose sell rows only make room for the buys behind them.
+_SALE_SPARED_ACTIONS = frozenset({restsupply.ACTION, classreagents.ACTION})
 
 
 def sale_notes(stacks) -> tuple:
