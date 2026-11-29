@@ -96,6 +96,32 @@ still have the mechanism.
 | #2466, #2417 | Not in the patch context: no vendored patch touches gathering. | None. | Check the random-bot gate first (see above). |
 | #766, #767, #768, #770 | Ragnaros and Garr: a fire resistance trigger only. Golemagg: main tank, assist tank on the Core Ragers, boss marking, magma splash back off and healer position (in 0020). Magmadar: not in the patch context. | 0017 to 0021 extend Majordomo: caster hold on a reflecting add, melee step off a damage shield add, healers first, the tank retakes its adds after the teleport, area target holds. | Ragnaros, Garr and Magmadar tactics stand. Majordomo: what 0017 to 0021 do not cover. |
 
+### What each ticket becomes
+
+A ticket's scope lives on the ticket, not in this file, so a docs change cannot
+narrow or close one. These are the edits to make on each ticket from the table
+above. Each keeps its own Molten Core death query and bound.
+
+- **#2108: narrow to live proof.** Remove the carrier move, the Inferno move,
+  the healer follow, the priest kill order and the interrupts from its scope:
+  the fork and patch 0022 cover them. What stays is a clean pull of Baron
+  Geddon and Sulfuron that keeps the ticket's death query at or below its bound.
+- **#2107: narrow.** Remove the ranged move away from Shazzrah. What stays:
+  Dominate Mind handling, the Gehennas curse priority and the tank's threat
+  re-take after each Gate.
+- **#759: narrow.** Remove "add per-boss resistance triggers". What stays:
+  read what `BossFireResistanceAction` casts or equips, check Lucifron,
+  Magmadar and Gehennas in the full folder, and whether the fleet's gear sets
+  are read at all.
+- **#2466, #2417: narrow.** Before any new gather code, read `NewRpgDoGather`
+  and the gather node manager and check whether roster characters pass the
+  random-bot gate. New code only for what that gate blocks.
+- **#766, #767, #768, #770: stand.** Ragnaros, Garr and Magmadar have no tactic
+  trigger beyond resistance. #767 (Majordomo) narrows to what 0017 to 0021 do
+  not cover. Each says to read `src/Ai/Raid/MC/` at the pin first.
+
+None of the rows closes a ticket outright: each has work or a live proof left.
+
 ## Auction house
 
 The auction house is a real economy: only listings that real bot characters post
@@ -104,6 +130,13 @@ installed and its seller and buyer are off by default and not configured on the
 dev realm, so an empty house is expected. Do not enable it or propose generated
 listings. The playerbots module has no live auction posting strategy; its one
 auction function is inside a comment block.
+
+Real supply needs its own ticket, scoped this way: a guild job rung that walks
+any guild member to the auctioneer and lists surplus goods it gathered or
+crafted, through the existing `auction` command, with a retry after an
+`auctioneer not in range` refusal (`auction.py::OUT_OF_REACH`). It creates no
+item and enables neither side of the auction house bot. The guild job ladder's
+`post` rung is the mailbox, not the auction house, so it is not this rung.
 
 ## The other modules
 
