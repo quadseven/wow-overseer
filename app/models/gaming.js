@@ -1,4 +1,5 @@
 import { ready } from "../ui.js";
+import { toSeconds } from "./time.js";
 
 export const RAID_SIZE = 40;
 export const MAJOR_QUALITY = 4;
@@ -73,21 +74,51 @@ export function guilds(realm, roster) {
   });
 }
 
-export function moments(loot) {
-  if (!hasData(loot) || !Array.isArray(loot.data.stories)) return [];
-  return loot.data.stories.filter((s) => s && s.item && (number(s.item.quality) || 0) >= MAJOR_QUALITY)
-    .map((s) => {
-      const guild = String(s.guild || "").toLowerCase();
-      return {
-        item: s.item,
-        quality: number(s.item.quality),
-        qualityName: s.item.quality_name || "",
-        guild: s.guild || "",
-        line: s.line || "",
-        at: s.at || "",
-        href: guild ? "#/guilds/" + encodeURIComponent(guild) + "/chronicle?kind=loot" : "",
-      };
-    });
+function chronicleHref(guild, kind) {
+  const slug = String(guild || "").toLowerCase();
+  return slug ? "#/guilds/" + encodeURIComponent(slug) + "/chronicle?kind=" + kind : "";
+}
+
+// Chronicle level rows are prose today; keep the milestone levels named in
+// the Gaming brief without adding another read or copying character details.
+function isLevelMilestone(text) {
+  return /\breached level (?:55|58|60)\b/i.test(text) ||
+    /\b[A-Za-z'-]+\s+(?:55|58|60)\b/.test(text);
+}
+
+function lootMoments(read) {
+  if (!hasData(read) || !Array.isArray(read.data.stories)) return [];
+  return read.data.stories
+    .filter((s) => s && s.item && (number(s.item.quality) || 0) >= MAJOR_QUALITY)
+    .map((s) => ({
+      kind: "loot",
+      item: s.item,
+      quality: number(s.item.quality),
+      qualityName: s.item.quality_name || "",
+      guild: s.guild || "",
+      line: s.line || "",
+      at: s.at || "",
+      href: chronicleHref(s.guild, "loot"),
+    }));
+}
+
+function chronicleMoments(read) {
+  if (!hasData(read) || !Array.isArray(read.data.items)) return [];
+  return read.data.items
+    .filter((entry) => entry && (entry.kind === "first_kill" || entry.kind === "clear" ||
+      (entry.kind === "level" && isLevelMilestone(entry.text || ""))))
+    .map((entry) => ({
+      kind: entry.kind,
+      guild: entry.guild || "",
+      line: entry.text || "",
+      at: entry.at || "",
+      href: chronicleHref(entry.guild, "levels"),
+    }));
+}
+
+export function moments(loot, chronicle) {
+  return [...lootMoments(loot), ...chronicleMoments(chronicle)]
+    .sort((a, b) => (toSeconds(b.at) || 0) - (toSeconds(a.at) || 0));
 }
 
 export function recap(read, realm) {
@@ -121,7 +152,7 @@ export function syncState(reads, now = Date.now()) {
   const lastSync = complete && ats.length === list.length ? Math.min(...ats) : null;
   const failed = list.some((r) => r && (r.error || r.failures > 0));
   const had = list.some(hasData);
-  const stale = (complete && failed) || (lastSync !== null && now - lastSync >= REFRESH_MS);
+  const stale = (had && failed) || (lastSync !== null && now - lastSync >= REFRESH_MS);
   const saved = !stale && list.some((r) => hasData(r) && r.saved);
   const state = !had && failed ? "error" : stale ? "stale" : saved ? "saved"
     : !complete ? "loading" : "fresh";

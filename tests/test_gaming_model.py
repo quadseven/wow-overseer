@@ -193,6 +193,86 @@ class GamingModel(unittest.TestCase):
             ],
         )
 
+    def test_moments_merge_chronicle_first_kills_clears_and_level_milestones(self):
+        got = run(
+            "M.moments(%s,%s).map(m=>[m.kind,m.line,m.href])"
+            % (
+                read(
+                    {
+                        "stories": [
+                            {
+                                "item": {"name": "Staff", "quality": 4},
+                                "guild": "Cave",
+                                "line": "Grug won Staff from a boss and equipped it.",
+                                "at": "2026-11-01T10:00:00",
+                            }
+                        ]
+                    }
+                ),
+                read(
+                    {
+                        "items": [
+                            {
+                                "kind": "first_kill",
+                                "at": 1793527200,
+                                "guild": "Cave",
+                                "text": "Grug landed the family's first kill of Hogger.",
+                            },
+                            {
+                                "kind": "clear",
+                                "at": 1793527100,
+                                "guild": "Bonkers",
+                                "text": "Bonkers cleared Blackrock Depths, 6 of 6 bosses down.",
+                            },
+                            {
+                                "kind": "level",
+                                "at": 1793527000,
+                                "guild": "Cave",
+                                "text": "Reached a new level: Grug 55 and Wug 58.",
+                            },
+                            {
+                                "kind": "level",
+                                "at": 1793526900,
+                                "guild": "Cave",
+                                "text": "Wug reached level 44.",
+                            },
+                            {
+                                "kind": "death",
+                                "at": 1793526800,
+                                "guild": "Cave",
+                                "text": "Wug died in a dungeon.",
+                            },
+                        ]
+                    }
+                ),
+            )
+        )
+        self.assertEqual(
+            got,
+            [
+                [
+                    "loot",
+                    "Grug won Staff from a boss and equipped it.",
+                    "#/guilds/cave/chronicle?kind=loot",
+                ],
+                [
+                    "first_kill",
+                    "Grug landed the family's first kill of Hogger.",
+                    "#/guilds/cave/chronicle?kind=levels",
+                ],
+                [
+                    "clear",
+                    "Bonkers cleared Blackrock Depths, 6 of 6 bosses down.",
+                    "#/guilds/bonkers/chronicle?kind=levels",
+                ],
+                [
+                    "level",
+                    "Reached a new level: Grug 55 and Wug 58.",
+                    "#/guilds/cave/chronicle?kind=levels",
+                ],
+            ],
+        )
+
     def test_recap_links_a_run_to_its_own_page(self):
         got = run(
             "M.recap(%s,%s)"
@@ -252,3 +332,11 @@ class GamingModel(unittest.TestCase):
         got = run("M.syncState([%s],1000)" % read(error="no answer"))
         self.assertIsNone(got["lastSync"])
         self.assertEqual(got["state"], "error")
+
+    def test_a_partial_first_sync_marks_available_data_stale_when_a_read_fails(self):
+        got = run(
+            "M.syncState([%s,%s],1000)" % (read({"ok": True}), read(error="no answer"))
+        )
+        self.assertIsNone(got["lastSync"])
+        self.assertTrue(got["stale"])
+        self.assertEqual(got["state"], "stale")

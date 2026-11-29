@@ -9,11 +9,12 @@ import * as G from "../models/gaming.js";
 const REALM = "/api/realm";
 const ROSTER = "/api/v2/roster";
 const LOOT = "/api/loot";
+const CHRONICLE = "/api/v2/chronicle";
 const RECAP = "/api/recap";
 const familyPath = (key) => "/api/family?family=" + encodeURIComponent(key);
 
 function paths() {
-  return [REALM, ROSTER, LOOT, RECAP, ...familyKeys().map(familyPath)];
+  return [REALM, ROSTER, LOOT, CHRONICLE, RECAP, ...familyKeys().map(familyPath)];
 }
 
 function stamp(value) {
@@ -23,9 +24,10 @@ function stamp(value) {
 
 function syncLine(sync) {
   if (sync.lastSync === null) {
-    return sync.failed
-      ? "Last sync not yet completed (the world did not answer for every read)"
-      : "Last sync not yet completed";
+    if (!sync.failed) return "Last sync not yet completed";
+    return sync.stale
+      ? "Last sync not yet completed (stale: showing available data after a failed read)"
+      : "Last sync not yet completed (the world did not answer for every read)";
   }
   let line = "Last sync " + new Date(sync.lastSync).toISOString();
   if (sync.stale) {
@@ -50,11 +52,12 @@ function guildSection(realm, guilds) {
   return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row"><a class="card-title" href="${g.href}">${g.name}</a>${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}${g.needed === null ? "" : ", " + g.needed + " needed"}</span></article>`)}</div>`;
 }
 
-function momentSection(loot, moments) {
-  const wait = pendingRead(loot, 2);
-  if (wait) return wait;
-  if (!moments.length) return state("empty", "No major loot moments", "The loot Chronicle has no epic or legendary stories in its current window.");
-  return html`<div class="grid">${moments.map((m) => html`<article class="card"><div class="row">${item(m.item)}${m.qualityName ? html`<span class="tag tag-neutral">${m.qualityName}</span>` : ""}</div>${m.href ? html`<a href="${m.href}">${m.line}</a>` : html`<span>${m.line}</span>`}<span class="muted">${m.guild} Chronicle ${stamp(m.at)}</span></article>`)}</div>`;
+function momentSection(loot, chronicle, moments) {
+  const waiting = [pendingRead(loot, 2), pendingRead(chronicle, 2)].filter(Boolean);
+  if (!moments.length && waiting.length) return html`${waiting}`;
+  if (!moments.length) return state("empty", "No major moments", "The current window has no epic or legendary loot, first kills, dungeon clears, or level milestones.");
+  const labels = { first_kill: "First kill", clear: "Dungeon clear", level: "Level milestone" };
+  return html`<div class="grid">${moments.map((m) => html`<article class="card"><div class="row">${m.item ? item(m.item) : ""}<span class="tag tag-neutral">${m.qualityName || labels[m.kind] || "Major moment"}</span></div>${m.href ? html`<a href="${m.href}">${m.line}</a>` : html`<span>${m.line}</span>`}<span class="muted">${m.guild} Chronicle ${stamp(m.at)}</span></article>`)}</div>${waiting}`;
 }
 
 function recapSection(read, recap) {
@@ -73,14 +76,15 @@ export default {
     const realm = ctx.get(REALM);
     const roster = ctx.get(ROSTER);
     const loot = ctx.get(LOOT);
+    const chronicle = ctx.get(CHRONICLE);
     const recap = ctx.get(RECAP);
     const reads = paths().map((path) => ctx.get(path));
     const data = {
       families: G.families(familyReads, roster),
       guilds: G.guilds(realm, roster),
-      moments: G.moments(loot),
+      moments: G.moments(loot, chronicle),
       recap: G.recap(recap, realm),
     };
-    return html`${pageHead("Gaming", "Both families, both guilds, and the major moments, from the overseer reads.")}<p class="muted">${syncLine(G.syncState(reads))}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, data.moments)}`;
+    return html`${pageHead("Gaming", "Both families, both guilds, and the major moments, from the overseer reads.")}<p class="muted">${syncLine(G.syncState(reads))}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
   },
 };

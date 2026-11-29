@@ -101,6 +101,34 @@ READS = {
             },
         ]
     },
+    "/api/v2/chronicle": {
+        "items": [
+            {
+                "kind": "first_kill",
+                "at": 1793527200,
+                "guild": "Cave",
+                "text": "Grug landed the family's first kill of Hogger.",
+            },
+            {
+                "kind": "clear",
+                "at": 1793527100,
+                "guild": "Bonkers",
+                "text": "Bonkers cleared Blackrock Depths, 6 of 6 bosses down.",
+            },
+            {
+                "kind": "level",
+                "at": 1793527000,
+                "guild": "Cave",
+                "text": "Reached a new level: Grug 55 and Wug 58.",
+            },
+            {
+                "kind": "level",
+                "at": 1793526900,
+                "guild": "Cave",
+                "text": "Wug reached level 44.",
+            },
+        ]
+    },
     "/api/recap": {
         "family": "Grug",
         "live": True,
@@ -204,6 +232,18 @@ class GamingView(unittest.TestCase):
         self.assertIn("#/guilds/cave/chronicle?kind=loot", html)
         self.assertNotIn("Rare", html)
 
+    def test_major_moments_render_first_kills_clears_and_level_milestones(self):
+        html = render()["html"]
+        self.assertIn("Grug landed the family&#39;s first kill of Hogger.", html)
+        self.assertIn("Bonkers cleared Blackrock Depths, 6 of 6 bosses down.", html)
+        self.assertIn("Reached a new level: Grug 55 and Wug 58.", html)
+        self.assertIn(">First kill</span>", html)
+        self.assertIn(">Dungeon clear</span>", html)
+        self.assertIn(">Level milestone</span>", html)
+        self.assertIn("#/guilds/cave/chronicle?kind=levels", html)
+        self.assertIn("#/guilds/bonkers/chronicle?kind=levels", html)
+        self.assertNotIn("Wug reached level 44.", html)
+
     def test_recap_supplies_the_latest_run_card_and_run_link(self):
         html = render()["html"]
         self.assertIn("Grug is in Blackrock Depths", html)
@@ -232,7 +272,15 @@ class GamingView(unittest.TestCase):
     def test_a_first_failure_does_not_claim_a_successful_sync(self):
         html = render(error_path="/api/loot", missing_path="/api/loot")["html"]
         self.assertIn("Last sync not yet completed", html)
-        self.assertIn("the world did not answer", html)
+        self.assertIn("The world did not answer", html)
+
+    def test_a_partial_failed_first_sync_keeps_available_moments_and_marks_them_stale(
+        self,
+    ):
+        html = render(error_path="/api/loot", missing_path="/api/loot")["html"]
+        self.assertIn("stale: showing available data after a failed read", html)
+        self.assertIn("Grug landed the family&#39;s first kill of Hogger.", html)
+        self.assertIn("Bonkers cleared Blackrock Depths, 6 of 6 bosses down.", html)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed")

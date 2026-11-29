@@ -76,9 +76,9 @@ The `ctx` passed to every method is `{view, section, params, query, hash, get, i
 
 ## Gaming
 
-`#/gaming` reads `/api/realm`, one `/api/family` per discovered family, `/api/v2/roster`, `/api/loot` and `/api/recap`. Family levels come from the family read, with the roster supplying a missing offline level; activity comes from the family state and the roster's current doing line. Guild size and level-60 readiness count only roster rows assigned to that guild, against a 40-member raid.
+`#/gaming` reads `/api/realm`, one `/api/family` per discovered family, `/api/v2/roster`, `/api/v2/chronicle`, `/api/loot` and `/api/recap`. Family levels come from the family read, with the roster supplying a missing offline level; activity comes from the family state and the roster's current doing line. Guild size and level-60 readiness count only roster rows assigned to that guild, against a 40-member raid.
 
-Major Moments keeps epic and legendary loot stories exactly as `/api/loot` writes them, including the winner, source and equip outcome, and links to the guild's loot Chronicle. The latest run card links to its run page when `/api/recap` supplies one.
+Major Moments keeps epic and legendary loot stories exactly as `/api/loot` writes them, including the winner, source and equip outcome, and merges first kills, dungeon clears and level 55, 58 and 60 milestones from `/api/v2/chronicle`. Each entry links to the guild's Chronicle. The latest run card links to its run page when `/api/recap` supplies one.
 
 The view refreshes daily while visible and refreshes at once when the page returns. Its last-sync time is the oldest successful read in the section. A failed refresh keeps the cached data and labels it stale; data saved on the device is labeled until the world confirms it, and a sync older than one day is overdue.
 
