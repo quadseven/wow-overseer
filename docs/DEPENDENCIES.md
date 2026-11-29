@@ -79,6 +79,30 @@ the travel manager, the other raid actions.
   random bot. Roster characters use named accounts, so they are not. Check that
   gate first when an upstream feature "does not run" for roster characters.
 
+## Molten Core tickets checked against the pinned folder
+
+Read from the context lines of the vendored patches 0017 to 0022 under
+`patches/mod-playerbots/`, which quote `src/Ai/Raid/MC/` at the pinned fork
+revision (`AC_MODULE_SHA` in `UPSTREAM-PINS.env`): the trigger and action
+creator tables, `RaidMcStrategy::InitTriggers` and `InitMultipliers`. Not read:
+the body of each action, and the parts of those files no patch quotes. The
+patches do not quote Lucifron, Magmadar or Gehennas; for those three the source
+is the earlier full read of the folder in the Molten Core bullet above.
+
+| Ticket | The pinned folder already has | What is left on the ticket |
+|---|---|---|
+| #2108 | Trigger `mc living bomb debuff` runs action `mc move from group`; trigger `mc baron geddon inferno` runs `mc move from baron geddon`; `BaronGeddonAbilityMultiplier`. Patch 0022 adds trigger `mc living bomb follower` (one healer follows the carrier), Sulfuron priest exclusion and `SulfuronInterruptMultiplier`. | Live proof of patch 0022 only. |
+| #2107 | Trigger `mc shazzrah ranged` runs action `mc shazzrah move away`. | Dominate Mind, the Gehennas curse priority and the tank's threat re-take after each Gate: no trigger, action or multiplier by those names. |
+| #759 | Fire or shadow resistance triggers and `BossFireResistanceAction` for Lucifron, Magmadar, Gehennas, Garr, Baron Geddon, Sulfuron, Golemagg, Majordomo and Ragnaros. What the action casts or equips: not read. | Whether this project's gear sets are read at all. |
+| #2466, #2417 | Outside the Molten Core folder; see Gathering above. Behaviour not read. | The random-bot gate for roster characters. |
+| #766 | `mc ragnaros fire resistance` and the folder-wide `mc in lava` runs `mc move from lava`. | Every other Ragnaros mechanic: no Ragnaros tactic trigger. |
+| #767 | `mc majordomo shadow resistance`; patches 0017 to 0021 add the add holds, kill order and threat re-take. | Live proof of those patches; anything they do not name. |
+| #768 | A Magmadar resistance trigger and a TODO for the fear (from the earlier read, not quoted by a patch). | The fear and every other Magmadar mechanic. |
+| #770 | `mc garr fire resistance` and `GarrDisableDpsAoeMultiplier`. | Every Garr mechanic past keeping area damage off: no Garr tactic trigger. |
+
+Golemagg (tank split, boss mark, magma splash back off, healer position) and
+the core hound mark are also shipped; no open ticket in this table asks for them.
+
 ## Auction house
 
 The auction house is a real economy: only listings that real bot characters post
