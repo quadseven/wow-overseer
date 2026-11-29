@@ -149,6 +149,14 @@ refusal is never counted toward FAILS_BEFORE_BROKEN: the quester sells first,
 whatever its bags read (`needs_sale`), and the take of that quest is left for
 SELL_COOLDOWN_MINUTES (`bag_room_refused`), then asked again.
 
+A HAND-IN THE CORE WILL NOT REWARD WAITS FOR A SALE TOO (#2449). The module
+asks CanRewardQuest with the chosen reward, which also asks whether the reward
+fits in the bags (REWARD_REFUSAL). Whatever the bags read, the quester sells
+first and the hand-in is held for SELL_COOLDOWN_MINUTES (`reward_refused`).
+Such a refusal while the bags read full is not counted toward
+FAILS_BEFORE_BROKEN (#2788); one with room still is, so a quest the core
+never rewards is found broken after that many sales.
+
 PURE MODULE: rows in, moves and verdicts out. No MySQL; the clock is passed in.
 """
 
@@ -1388,18 +1396,24 @@ def _reward_room_refusal(a, free_slots) -> bool:
     return bool(found and found.group(1) == "turnin")
 
 
-def reward_room_refused(name, tried, free_slots) -> frozenset:
-    """The quest ids whose hand-in the core refused for this quester, whose
-    bags read full, inside SELL_COOLDOWN_MINUTES: the hand-in waits for the
-    sale and is asked again after it (the take's wait, `bag_room_refused`)."""
-    return frozenset(
-        int(_CHAIN_ROW.match(a.command).group(2))
-        for a in tried or ()
-        if a.name == name
-        and a.failed
-        and a.age_minutes < SELL_COOLDOWN_MINUTES
-        and _reward_room_refusal(a, free_slots)
-    )
+def reward_refused(name, tried) -> frozenset:
+    """The quest ids whose hand-in the core refused to reward for this quester
+    (REWARD_REFUSAL) inside SELL_COOLDOWN_MINUTES, whatever its bags read: the
+    hand-in waits for the sale and is asked again after it (the take's wait,
+    `bag_room_refused`). The core also asks whether the reward fits, and bags
+    can read as having room and still be full to it (a reward of more than
+    one item, a free slot only in a profession bag), so a quester with a slot
+    free sells first too (#2449)."""
+    out = set()
+    for a in tried or ():
+        if a.name != name or not a.failed or a.reason != REWARD_REFUSAL:
+            continue
+        if a.age_minutes >= SELL_COOLDOWN_MINUTES:
+            continue
+        found = _CHAIN_ROW.match(a.command)
+        if found and found.group(1) == "turnin":
+            out.add(int(found.group(2)))
+    return frozenset(out)
 
 
 def refusals(name, tried, free_slots=None) -> dict:
@@ -1534,8 +1548,10 @@ def turn_in_held(name, tried, free_slots=None) -> frozenset:
     reads: asking again cannot change the answer.
 
     A hand-in the core refused to reward while the quester's bags read full
-    (`free_slots`) is neither counted nor held for the long hold: the quester
-    sells first and asks again after SELL_COOLDOWN_MINUTES (`reward_room_refused`).
+    (`free_slots`) is neither counted nor held for the long hold. Any hand-in
+    the core refused to reward, whatever the bags read, is held while the
+    quester sells and asked again after SELL_COOLDOWN_MINUTES (`reward_refused`);
+    one refused with room in the bags still counts.
     Pindle's Return to Bellowfiz was refused 959 times in six days and Fizzik's
     The Perfect Stout hand-in sat refused for nine, each with every bag slot
     full, and both were filed as broken quests."""
@@ -1558,7 +1574,7 @@ def turn_in_held(name, tried, free_slots=None) -> frozenset:
             and newest[qid] < TURN_IN_RETRY_MINUTES * 2 ** (times - FAILS_BEFORE_BROKEN)
         )
         | frozenset(cannot_turn_in(name, tried))
-        | reward_room_refused(name, tried, free_slots)
+        | reward_refused(name, tried)
     )
 
 
@@ -2766,11 +2782,27 @@ def _selling_lately(name, recent) -> bool:
 
 def needs_sale(member, tried=()) -> bool:
     """Whether the quester's bags are read and at SELL_FLOOR or under, or the
-    world just refused one of its takes for bag room (`bag_room_refused`),
-    whatever its bags read (#1992)."""
+    world just refused one of its takes for bag room (`bag_room_refused`,
+    #1992) or one of its hand-ins for a reward the core will not give
+    (`reward_refused`, #2449), whatever its bags read."""
     if bag_room_refused(member.name, tried) or bags_full_hunt(member.name, tried):
         return True
+    if reward_refused(member.name, tried):
+        return True
     return member.free_slots is not None and int(member.free_slots) <= SELL_FLOOR
+
+
+def sale_room_words(member, tried=()) -> str:
+    """Why the quester sells, in the words of its sale step: the refusal that
+    sent it, or the free bag slots it has."""
+    if bag_room_refused(member.name, tried):
+        return "was refused a quest for %s" % BAG_ROOM_REFUSAL
+    if bags_full_hunt(member.name, tried):
+        return "was refused a hunt for a full bag"
+    if reward_refused(member.name, tried):
+        return "was refused a hand-in for %s" % REWARD_REFUSAL
+    free = int(member.free_slots)
+    return "has %d free bag slot%s" % (free, "" if free == 1 else "s")
 
 
 def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()):
@@ -2798,13 +2830,7 @@ def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()
     if not stacks:
         return None
     source = guildjobs.source_for(SELL_ACTION, member.name)
-    free = member.free_slots
-    if bag_room_refused(member.name, tried):
-        room = "was refused a quest for %s" % BAG_ROOM_REFUSAL
-    elif bags_full_hunt(member.name, tried):
-        room = "was refused a hunt for a full bag"
-    else:
-        room = "has %d free bag slot%s" % (int(free), "" if int(free) == 1 else "s")
+    room = sale_room_words(member, tried)
     return guildcorps.Step(
         member.name,
         SELL_ACTION,

@@ -119,6 +119,15 @@ TICKET_SQL = (
     "SELECT ticket FROM overseer_quest_ledger "
     "WHERE quest = %s AND ticket IS NOT NULL ORDER BY ticket DESC LIMIT 1"
 )
+# The stored hand-in reason when the module's CanRewardQuest check said no
+# (questers.REWARD_REFUSAL): the quest was complete and the taker in reach.
+REWARD_REFUSAL = "the core will not reward it now"
+REWARD_REFUSAL_NOTE = (
+    "The hand-in refusal came with the quest complete and the taker in reach: "
+    "the core's reward check said no. That check also asks whether the chosen "
+    "reward fits in the bags, so the refusal can be one quester's bags rather "
+    "than the quest; the quester now sells before it asks again."
+)
 LAST_PASS_SQL = (
     "SELECT since FROM overseer_bridge_memo WHERE kind = %s AND subject = %s"  # noqa: S105 - filing pass time, not a password
 )
@@ -398,12 +407,14 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
     lines.extend(_world_rows(info))
     no_giver_in_reach = False
     already_in_log = False
+    reward_refused = False
     scripted_event = False
     for row in rows:
         name = str(row.get("character_name") or "")
         reason = str(row.get("reason") or "no reason recorded")
         no_giver_in_reach |= reason == NO_GIVER_IN_REACH
         already_in_log |= reason.endswith(": " + ALREADY_IN_LOG_REFUSAL)
+        reward_refused |= reason.endswith(": " + REWARD_REFUSAL)
         scripted_event |= reason == SCRIPTED_EVENT_REASON
         lines += [
             "- Quester: %s (%s)" % (name, party_of(name)),
@@ -436,6 +447,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         ]
     if already_in_log:
         lines += ["", ALREADY_IN_LOG_NOTE]
+    if reward_refused:
+        lines += ["", REWARD_REFUSAL_NOTE]
     if stalled:
         lines += ["", STALL_REASON_NOTE]
     lines += [

@@ -76,19 +76,17 @@ class AFullBagRewardRefusalIsNotBroken(unittest.TestCase):
             reason=questers.REWARD_REFUSAL,
             age_minutes=5,
         )
-        self.assertEqual(questers.reward_room_refused("Mirra", [take], 0), frozenset())
+        self.assertEqual(questers.reward_refused("Mirra", [take]), frozenset())
         self.assertEqual(questers.refusals("Mirra", [take], 0)[("take", 1)][0], 1)
 
 
 class TheHandInWaitsForTheSale(unittest.TestCase):
     def test_a_just_refused_hand_in_is_held_until_the_cooldown_ends(self):
         tried = [reward_refused(age=2)]
-        self.assertEqual(
-            questers.reward_room_refused("Mirra", tried, 0), frozenset({1})
-        )
+        self.assertEqual(questers.reward_refused("Mirra", tried), frozenset({1}))
         self.assertEqual(questers.turn_in_held("Mirra", tried, 0), frozenset({1}))
         later = [reward_refused(age=questers.SELL_COOLDOWN_MINUTES)]
-        self.assertEqual(questers.reward_room_refused("Mirra", later, 0), frozenset())
+        self.assertEqual(questers.reward_refused("Mirra", later), frozenset())
         self.assertEqual(questers.turn_in_held("Mirra", later, 0), frozenset())
 
     def test_the_hand_in_is_not_walked_to_while_held_and_is_asked_after(self):
@@ -109,16 +107,15 @@ class TheHandInWaitsForTheSale(unittest.TestCase):
         )
         self.assertEqual((after.move.kind, after.move.quest), (classquest.TURN_IN, 1))
 
-    def test_a_quester_with_room_is_not_held(self):
+    def test_a_quester_with_room_is_held_for_the_sale_too(self):
         tried = [reward_refused(age=2)]
-        self.assertEqual(questers.turn_in_held("Mirra", tried, 8), frozenset())
-        self.assertEqual(
-            questers.reward_room_refused("Mirra", tried, None), frozenset()
-        )
+        self.assertEqual(questers.turn_in_held("Mirra", tried, 8), frozenset({1}))
+        self.assertEqual(questers.reward_refused("Mirra", tried), frozenset({1}))
+        self.assertTrue(questers.needs_sale(mirra(free_slots=8), tried))
 
     def test_another_quester_s_refusal_holds_nothing(self):
         tried = [reward_refused(age=2, name="Kellan")]
-        self.assertEqual(questers.reward_room_refused("Mirra", tried, 0), frozenset())
+        self.assertEqual(questers.reward_refused("Mirra", tried), frozenset())
 
     def test_the_full_bag_quester_is_sent_to_sell(self):
         self.assertTrue(questers.needs_sale(mirra(free_slots=0), [reward_refused()]))
