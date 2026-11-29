@@ -1293,9 +1293,9 @@ class Due:
 
     reason: str = ""
     finish: int = 0
-    # The head is ended for teaching nothing (#1400), so it ends even when no
-    # other door is chosen, and the family quests.
-    dry: bool = False
+    # A dry door (#1400) or a lower door at the cap (#3282) is retired even
+    # when there is no replacement.
+    finish_without_replacement: bool = False
 
 
 def due(rows: list, leader: dict | None, level_rows: list, dry=None) -> Due:
@@ -1375,10 +1375,15 @@ def _outgrown(head: dict, level_rows: list, dry=None) -> Due:
             "the family has outgrown %s (every member is at the level cap of "
             "%d, it tops out at %d)" % (run.place, LEVEL_CAP, run.ceiling),
             finish=int(head["id"]),
+            finish_without_replacement=True,
         )
     why = _dry(dry, run.keyword, min(weakest) if weakest else 0)
     if weakest and why:
-        return Due("%s is %s" % (run.place, why), finish=int(head["id"]), dry=True)
+        return Due(
+            "%s is %s" % (run.place, why),
+            finish=int(head["id"]),
+            finish_without_replacement=True,
+        )
     return Due()
 
 
