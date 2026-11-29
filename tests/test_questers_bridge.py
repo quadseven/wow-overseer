@@ -493,6 +493,7 @@ class TheQuesterPass(unittest.TestCase):
                     types.SimpleNamespace(broken=(broken,)),
                     held,
                     ledger,
+                    {},
                     0.0,
                 )
             )
