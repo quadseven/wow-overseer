@@ -21984,8 +21984,8 @@ class Bridge(discord.Client):
             return
         facts = await asyncio.to_thread(_fetch_job_facts, names)
         members = facts["members"]
-        if not members:
-            log.info("guild jobs: no family guild has a placed member yet%s",
+        if not (members or facts.get("class_candidates") or facts.get("family_members")):
+            log.info("guild jobs: no placed members or class quest candidates%s",
                      _family_label(cohort))
             _drop_class_plan(self, cohort)
             return
