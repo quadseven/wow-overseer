@@ -6,21 +6,20 @@
 
 import { html, raw, ago, duration, plural, notMeasured, state, skeletons, STATUS, readState } from "../ui.js";
 import * as D from "./now/data.js";
-import { since, fromClock } from "../models/time.js";
+import { fromClock } from "../models/time.js";
 import { roster as rosterModel } from "../models/roster.js";
 import { guildRuns } from "../models/guildruns.js";
 import { wall as wallModel, headOf } from "../models/wall.js";
 import * as streams from "./now/streams.js";
 import { openPanel, pressed } from "./now/panel.js";
 import * as wm from "./now/worldmap.js";
-import { seatChips } from "./_runs.js";
 import { firstFamily, firstGuild, guilds as allGuilds } from "../families.js";
 import { announce, CSS as ACH_CSS } from "./_achievements.js";
 import { reportSection } from "./now/report.js";
 import * as stage from "./now/stage.js";
 import { pickStaged, connectPlan } from "./now/stagechoice.js";
 import { swapKeeping } from "./now/keepslots.js";
-import { savedStage } from "../store.js";
+import { savedStage, saveStage } from "../store.js";
 import { stage as watchStage, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { section as liveSection, READ as LIVE_READ } from "./now/live.js";
 
@@ -32,13 +31,6 @@ const READS = ["/api/eye", "/api/v2/roll", "/api/wall", "/api/guildruns", "/api/
 // (3 statements) but about 170KB a read, so it stays at 15s for a phone's sake.
 const QUICK = { reads: ["/api/eye", "/api/v2/roll"], every: 5000 };
 let foldOpen = null; // null: the default (open on desktop, closed on phone)
-
-function readLayout() {
-  try { return window.localStorage.getItem("overseer.wall") === "stacked" ? "stacked" : "side"; } catch (e) { return "side"; }
-}
-function saveLayout(v) {
-  try { window.localStorage.setItem("overseer.wall", v); } catch (e) { /* storage off */ }
-}
 
 // ---- status chips -----------------------------------------------------------
 // `n` is the count the chip says (0 draws it quiet: nothing needs the
@@ -58,19 +50,33 @@ function stalledChip(agendas) {
 
 function stuckChip(st) {
   if (!st) return chip("stuck", "Stuck not measured", "#/members?stuck=1", null);
-  const longest = st.list.length ? (st.longest === null ? ", since not measured" : ", longest " + duration(st.longest)) : "";
-  return chip("stuck", st.list.length + " stuck" + longest, "#/members?stuck=1", st.list.length);
+  return chip("stuck", st.list.length + " stuck", "#/members?stuck=1", st.list.length);
 }
 
 function ghostChip(gh) {
   return chip("ghost", gh ? plural(gh.length, "ghost") : "Ghosts not measured", "#/members?ghost=1", gh ? gh.length : null);
 }
 
-// What needs the operator, read once per draw: the chips and the Attention
-// list say the same counts because they are handed the same values. Both
-// come from one /api/v2/stuck read and one /api/v2/roster read of the api.js
-// cache, and a draw replaces the whole page, so no timer can refresh one of
-// them without the other.
+// One sentence under the chips: ghost names and longest stuck (plus stalled
+// leader explanation when relevant), without repeating any problem count.
+function needsNote(need) {
+  const parts = [];
+  const gh = need.ghosts;
+  if (gh && gh.length) parts.push("ghosts: " + gh.map((g) => g.name).join(", "));
+  const st = need.stuck;
+  if (st && st.list.length) {
+    const longest = st.longest === null ? "longest stuck not measured" : "longest stuck " + duration(st.longest);
+    const stalls = st.stalls ? " (" + (st.stalls === 1 ? "1 leads a stalled family" : st.stalls + " lead stalled families") + ")" : "";
+    parts.push(longest + stalls);
+  }
+  if (!parts.length) return "";
+  const joined = parts.join("; ");
+  const sentence = joined.charAt(0).toUpperCase() + joined.slice(1) + ".";
+  return html`<p class="needs-note muted">${sentence}</p>`;
+}
+
+// What needs the operator, read once per draw: the chips under the page head
+// are the only Attention surface on Now.
 function needs(ctx) {
   return {
     stuck: D.stuck(ctx.get("/api/v2/stuck")),
@@ -91,7 +97,7 @@ function chips(ctx, agendas, need) {
       : chip("inside", "Runs inside not measured", runsHref, null),
   ];
   if (fresh) list.push(chip("new", plural(fresh, "run") + " new since your last visit", runsHref, fresh));
-  return html`<div class="nchips" role="group" aria-label="What needs you">${list}</div>`;
+  return html`<div class="nchips" role="group" aria-label="What needs you">${list}</div>${needsNote(need)}`;
 }
 
 // ---- the realm, one line in the page head ------------------------------------------
@@ -203,17 +209,61 @@ function narrowFamilies(ctx, agendas, aloud) {
   return html`<section class="fams" aria-labelledby="fams-title"><div class="families" data-wall="stacked">${units[0] || ""}${row}${units.slice(1)}</div></section>`;
 }
 
+// The featured family's player when it has no head on the wall: a designed
+// offline block at 16:9, saying the same words the wall state says.
+function offlineFeatured(fam) {
+  return html`<div class="st st-offline"><div class="st-slot-off"><i class="ph ph-video-camera-slash" aria-hidden="true"></i><span class="st-off-t">Not streaming</span><span class="st-off-b">${fam}'s family is not on the wall. No member of this family has a stream tile.</span></div></div>`;
+}
+
+function featuredLive(fam, w, wall) {
+  if (!w.ready) return familyLive(fam, w, wall);
+  const m = w.head(fam);
+  return m ? streams.tileHtml(m, w.tile(m.name)) : offlineFeatured(fam);
+}
+
+function featuredFam(fam, i, agendas, w, wall) {
+  return html`<div class="fam fam-featured" data-family="${fam}">${featuredLive(fam, w, wall)}<div class="fam-under">${agendaCard(fam, agendas[i])}${miniMap(fam)}</div></div>`;
+}
+
+// One rail card per family not on the player. The whole card is the stage
+// button: its thumbnail is the family's own slot (or the offline thumb when
+// it has no head), and its lines are the agenda read's, the same data the
+// featured family's card shows in full.
+function railCard(fam, i, agendas, w, wall) {
+  const m = w.ready ? w.head(fam) : null;
+  // A wall still loading has not said whether this family has a head, so
+  // its thumb waits rather than claiming the family is not streaming.
+  const thumb = m
+    ? html`<div class="st-slot" data-stream="${m.name}"></div>`
+    : !w.ready && readState(wall) === "loading"
+      ? html`<div class="st-slot skeleton" aria-hidden="true"></div>`
+      : html`<span class="rail-off"><i class="ph ph-video-camera-slash" aria-hidden="true"></i>Not streaming</span>`;
+  const read = agendas[i];
+  let meta;
+  if (!D.ok(read)) {
+    meta = readState(read) === "loading" ? skeletons(1) : state("unmeasured", fam + "'s family: agenda not measured", "The agenda read did not answer.");
+  } else {
+    const a = read.data;
+    const detail = D.detailLines(a);
+    const moved = a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds);
+    meta = html`<span class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}</span><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
+  }
+  return html`<div class="fam fam-rail-card" data-family="${fam}"><button type="button" class="rail-stage" data-stage-fam="${fam}" aria-label="Put ${fam}'s family on the main player"><span class="rail-thumb">${thumb}</span><span class="rail-meta">${meta}</span></button></div>`;
+}
+
 function familiesSection(ctx, agendas) {
   const wall = ctx.get("/api/wall");
   const w = wallModel(wall);
   const hs = heads(ctx);
-  const layout = readLayout();
   const aloud = streams.canReadAloud() ? readAloudButton(streams.readingAloud()) : "";
   if (stage.isNarrow()) return narrowFamilies(ctx, agendas, aloud);
-  const seg = html`<div class="seg live-seg" role="radiogroup" aria-label="Stream layout">${[["side", "Side by side"], ["stacked", "Stacked"]].map(([k, label]) => html`<button type="button" role="radio" aria-checked="${String(layout === k)}" data-layout="${k}">${label}</button>`)}</div>`;
+  const keys = D.familyKeys();
+  const saved = savedStage();
+  const featured = pickStaged(stageOptions(ctx), saved) || (keys.includes(saved) ? saved : keys[0]);
   const streamed = hs ? hs.filter((m) => (w.tile(m.name) || {}).url || m.broadcast_url).length : null;
-  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2><span class="dim small">${streamed === null ? "" : streamed + " of " + hs.length + " streamed"}</span>${aloud}${seg}</div>
-<div class="families" data-wall="${layout}">${D.familyKeys().map((f, i) => html`<div class="fam" data-family="${f}">${agendaCard(f, agendas[i])}<div class="fam-live">${familyLive(f, w, wall)}</div>${miniMap(f)}</div>`)}</div>
+  const rail = keys.map((f, i) => (f === featured ? null : railCard(f, i, agendas, w, wall))).filter(Boolean);
+  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2><span class="dim small">${streamed === null ? "" : streamed + " of " + hs.length + " streamed"}</span>${aloud}</div>
+<div class="families" data-wall="player">${featured ? featuredFam(featured, keys.indexOf(featured), agendas, w, wall) : ""}<div class="fam-rail">${rail}</div></div>
 </section>`;
 }
 
@@ -251,53 +301,33 @@ function drawFamilyMap(box, link, fam, members, map, shapes, ghostNames) {
   wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary: dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone });
 }
 
-// ---- the fold ------------------------------------------------------------------------
-function runCard(r, at) {
-  const total = Number(r.bosses_total) || 0;
-  const pips = [];
-  for (let i = 0; i < total; i++) pips.push(html`<span class="pip${i < r.bosses_done ? " on" : ""}"></span>`);
-  return html`<div class="card runcard stretch-card">
-<div class="runcard-top"><a class="b stretch-link" href="#/runs/${encodeURIComponent(r.id)}">${r.guild} | ${r.place || r.keyword}</a><span class="dim small">${duration(r.seconds_inside) || "not measured"} inside</span></div>
-${total ? html`<div class="pips" role="img" aria-label="${r.bosses_done} of ${total} bosses down">${pips}</div>` : ""}
-<div class="dim small">${total ? r.bosses_done + " of " + total + " bosses down" : "bosses not measured"}${(r.members || []).length ? "" : " | no seats read"} | read ${since(fromClock(at))}</div>
-${seatChips(r)}
-</div>`;
-}
-
-function runsBlock(ctx) {
-  const read = ctx.get("/api/guildruns");
-  const runs = guildRuns(read).insideNow();
-  let body;
-  if (runs === null) body = readState(read) === "loading" ? skeletons(1) : state("unmeasured", "Guild runs not measured", "The guild runs read did not answer.");
-  else if (!runs.length) body = state("empty", "No guild runs inside right now.", "Checked " + since(fromClock(read.at)) + ".");
-  else body = runs.map((r) => runCard(r, read.at));
-  return html`<div class="fold-col"><h2 class="kicker">Guild runs inside</h2>${body}</div>`;
-}
-
-function attention(need) {
-  const st = need.stuck;
-  const gh = need.ghosts;
-  // A stalled family's leader is on the stuck list (kind "stall"): counted
-  // with the rest, and said, so "1 family stalled" above and "3 members
-  // stuck" here are read as one leader, not two problems.
-  const stalls = st && st.stalls ? " (" + (st.stalls === 1 ? "1 leads a stalled family" : st.stalls + " lead stalled families") + ")" : "";
-  const stuckText = st ? plural(st.list.length, "member") + " stuck" + stalls : html`Stuck ${notMeasured()}`;
-  const longest = st && st.list.length ? (st.longest === null ? "since not measured" : "longest " + duration(st.longest)) : "";
-  const ghostText = gh ? plural(gh.length, "ghost") + (gh.length ? ": " + gh.map((g) => g.name).join(", ") : "") : html`Ghosts ${notMeasured()}`;
-  return html`<h2 class="kicker">Attention</h2><div class="card rows">
-<a class="arow" href="#/members?stuck=1"><i class="ph ph-hand-palm warn" aria-hidden="true"></i><span class="grow">${stuckText}</span><span class="dim small">${longest}</span><i class="ph ph-caret-right dim" aria-hidden="true"></i></a>
-<a class="arow" href="#/members?ghost=1"><i class="ph ph-skull bad" aria-hidden="true"></i><span class="grow">${ghostText}</span><i class="ph ph-caret-right dim" aria-hidden="true"></i></a>
-</div>`;
-}
-
+// ---- the fold (detail only: compact campaigns, last roll as one line) -------
 function campaigns(agendas) {
-  const rows = D.familyKeys().map((f, i) => {
+  const keys = D.familyKeys();
+  const active = [];
+  const idle = [];
+  const unmeasured = [];
+  keys.forEach((f, i) => {
     const read = agendas[i];
-    if (!D.ok(read)) return html`<div class="crow"><span class="b">${f}'s family</span><span class="muted">Campaign ${notMeasured()}</span></div>`;
+    if (!D.ok(read)) { unmeasured.push(f); return; }
     const c = D.campaign(read.data);
-    if (!c) return html`<div class="crow"><span class="b">${f}'s family</span><span class="muted">No campaign in the queue.</span></div>`;
-    return html`<div class="crow"><div class="crow-top"><span class="b">${f}'s family: ${c.name}</span><span class="dim small nowrap">${c.step ? c.step : html`Progress ${notMeasured()}`}</span></div><span class="muted">Next: ${c.next || "nothing queued after it"}</span></div>`;
+    if (!c) { idle.push(f); return; }
+    active.push(html`<div class="crow"><div class="crow-top"><span class="b">${f}'s family: ${c.name}</span><span class="dim small nowrap">${c.step ? c.step : html`Progress ${notMeasured()}`}</span></div><span class="muted">Next: ${c.next || "nothing queued after it"}</span></div>`);
   });
+  if (!active.length) {
+    const text = unmeasured.length === keys.length
+      ? html`Campaigns ${notMeasured()}`
+      : unmeasured.length
+        ? "No campaigns queued (" + plural(unmeasured.length, "family", "families") + " not measured)."
+        : "No campaigns queued.";
+    return html`<h2 class="kicker">Campaigns</h2><div class="card rows"><div class="crow"><span class="muted">${text}</span></div></div>`;
+  }
+  const rest = [];
+  if (idle.length) rest.push(idle.join(", ") + ": no campaign queued");
+  if (unmeasured.length) rest.push(unmeasured.join(", ") + ": not measured");
+  const rows = rest.length
+    ? active.concat(html`<div class="crow"><span class="muted">${rest.join("; ")}.</span></div>`)
+    : active;
   return html`<h2 class="kicker">Campaigns</h2><div class="card rows">${rows}</div>`;
 }
 
@@ -309,19 +339,15 @@ function lastRoll(ctx) {
   } else {
     const r = read.data;
     const when = r.when_seconds === null || r.when_seconds === undefined ? notMeasured() : ago(r.when_seconds);
-    const shipped = Array.isArray(r.shipped) && r.shipped.length
-      ? html`<ul class="shipped">${r.shipped.map((s) => html`<li>${s}</li>`)}</ul>`
-      : "";
-    const unrecorded = [r.channel ? "" : "channel", shipped ? "" : "change list"].filter(Boolean);
-    card = html`<div class="card roll"><span class="b num">${r.build || notMeasured()}</span><span class="muted small">Running since ${when}.${r.channel ? " Channel: " + r.channel + "." : ""}</span>${shipped}${unrecorded.length ? html`<span class="small">${notMeasured("The realm does not record the " + unrecorded.join(" or the ") + ".")}</span>` : ""}</div>`;
+    card = html`<div class="card roll-line"><span class="b num">${r.build || notMeasured()}</span><span class="muted small">Running since ${when}${r.channel ? " | " + r.channel : ""}</span></div>`;
   }
   return html`<div class="fold-col"><h2 class="kicker">Last roll</h2>${card}<div class="fold-btns"><a href="#/now/map" class="btn btn-secondary"><i class="ph ph-map-trifold" aria-hidden="true"></i>World map</a><a href="#/now/server" class="btn btn-secondary"><i class="ph ph-gauge" aria-hidden="true"></i>Server</a></div></div>`;
 }
 
-function fold(ctx, agendas, need) {
+function fold(ctx, agendas) {
   const open = foldOpen === null ? !ctx.isPhone : foldOpen;
-  return html`<details class="nfold"${open ? raw(" open") : ""}><summary><i class="ph ph-caret-down" aria-hidden="true"></i>Runs, attention, campaigns, last roll</summary>
-<div class="fold-grid">${runsBlock(ctx)}<div class="fold-col">${attention(need)}${campaigns(agendas)}</div>${lastRoll(ctx)}</div>
+  return html`<details class="nfold"${open ? raw(" open") : ""}><summary><i class="ph ph-caret-down" aria-hidden="true"></i>Campaigns and last roll</summary>
+<div class="fold-grid"><div class="fold-col">${campaigns(agendas)}</div>${lastRoll(ctx)}</div>
 </details>`;
 }
 
@@ -365,12 +391,15 @@ export default {
     const head = html`<header class="page-head now-head"><h1>Now</h1>${realmLine(ctx)}</header>
 ${chips(ctx, agendas, need)}`;
     const fams = familiesSection(ctx, agendas);
-    const watcher = html`<section aria-label="Watcher">${watchStage(ctx.get(WATCH_READ), (ctx.get("/api/guildruns").data || {}).active || [], ctx.get(WATCH_OPERATOR), true)}${liveSection(ctx.get(LIVE_READ), ctx.get(WATCH_READ), ctx.get(WATCH_OPERATOR))}</section>`;
-    const rest = html`${watcher}${fold(ctx, agendas, need)}
+    const runsRead = ctx.get("/api/guildruns");
+    const liveRead = ctx.get(LIVE_READ);
+    const spRead = ctx.get(WATCH_READ);
+    const opRead = ctx.get(WATCH_OPERATOR);
+    const watcher = html`<section class="watcher-sec" aria-label="Watcher"><div class="sec-row"><h2 class="kicker">Watcher</h2></div>${watchStage(spRead, (runsRead.data || {}).active || [], opRead, true, liveRead)}</section>`;
+    const live = liveSection(liveRead, spRead, opRead, runsRead);
+    const rest = html`${watcher}${live}${fold(ctx, agendas)}
 ${reportSection(ctx, allGuilds())}`;
-    // On a phone the families lead, under the stage; the realm facts and the
-    // chips follow them.
-    return stage.isNarrow() ? html`${fams}${head}${rest}` : html`${head}${fams}${rest}`;
+    return html`${head}${fams}${rest}`;
   },
   // What the markup does not say but after() draws from: the map's dots, who
   // is a ghost, the achievements, and whether a stream is due a retry. A
@@ -418,14 +447,9 @@ ${reportSection(ctx, allGuilds())}`;
     drawMiniMaps(main, ctx);
     // A new achievement since the last visit: a brief toast, once per device.
     announce(ctx.get("/api/v2/achievements"), ctx.previousVisit);
-    main.querySelectorAll("button[data-layout]").forEach((b) => b.addEventListener("click", () => {
-      saveLayout(b.getAttribute("data-layout"));
-      const tilesEl = main.querySelector(".families");
-      if (tilesEl) tilesEl.setAttribute("data-wall", readLayout());
-      main.querySelectorAll("button[data-layout]").forEach((x) => {
-        const on = x.getAttribute("data-layout") === readLayout();
-        x.setAttribute("aria-checked", String(on));
-      });
+    main.querySelectorAll("button[data-stage-fam]").forEach((b) => b.addEventListener("click", () => {
+      saveStage(b.getAttribute("data-stage-fam"));
+      window.dispatchEvent(new Event("overseer:redraw"));
     }));
     const det = main.querySelector(".nfold");
     if (det) det.addEventListener("toggle", () => { foldOpen = det.open; });
