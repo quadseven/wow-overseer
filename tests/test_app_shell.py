@@ -758,5 +758,202 @@ class TheImage(unittest.TestCase):
         self.assertNotIn("classic.html", docker)
 
 
+def _css_block(css, selector):
+    m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    return m.group(1) if m else ""
+
+
+def _min_px(body, prop="min-height"):
+    m = re.search(re.escape(prop) + r":\s*(\d+)px", body)
+    return int(m.group(1)) if m else 0
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class PhoneShellAndSearch(unittest.TestCase):
+    CSS = (APP / "app.css").read_text(encoding="utf-8")
+    NOW_CSS = (APP / "views" / "now.css").read_text(encoding="utf-8")
+    SPECTATE_CSS = (APP / "views" / "spectate.css").read_text(encoding="utf-8")
+    SHELL = (APP / "shell.js").read_text(encoding="utf-8")
+
+    def test_phone_now_drops_topbar_and_puts_controls_in_stage_strip(self):
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", self.CSS
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            self.CSS,
+        )
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }",
+            self.NOW_CSS,
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            self.NOW_CSS,
+        )
+        strip_start = self.SHELL.index('<div class="stage-strip"')
+        strip_end = self.SHELL.index("</div>", strip_start)
+        strip = self.SHELL[strip_start:strip_end]
+        self.assertIn('data-action="search"', strip)
+        self.assertIn('data-action="theme"', strip)
+        self.assertIn('href="#/operator"', strip)
+        self.assertIn('data-slot="op-icon"', strip)
+
+    def test_topbar_carries_age_search_operator_lock_and_theme_only(self):
+        bar_start = self.SHELL.index('<header class="topbar">')
+        bar_end = self.SHELL.index("</header>", bar_start)
+        bar = self.SHELL[bar_start:bar_end]
+        self.assertNotIn("brand-name", bar)
+        self.assertIn('data-slot="age-short"', bar)
+        self.assertIn('data-action="search"', bar)
+        self.assertIn('href="#/operator"', bar)
+        self.assertIn('data-slot="op-icon"', bar)
+        self.assertIn('data-action="theme"', bar)
+
+    def test_operator_lock_state_is_reflected_without_sidebar(self):
+        script = r"""
+const makeEl = () => {
+  const attrs = {};
+  return {
+    innerHTML: "", textContent: "", hidden: false,
+    classList: { contains: () => true },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] || null; },
+    attrs,
+  };
+};
+const slots = {
+  sidenav: makeEl(), tabbar: makeEl(), op: makeEl(),
+  age: makeEl(), "age-short": makeEl(), "age-state": makeEl(),
+  "realm-state": makeEl(),
+};
+const opIcons = [makeEl(), makeEl()];
+const root = {
+  querySelector(sel) {
+    const m = /data-slot="([^"]+)"/.exec(sel);
+    return m ? slots[m[1]] || null : null;
+  },
+  querySelectorAll(sel) {
+    if (sel === '[data-slot="op-icon"]') return opIcons;
+    return [];
+  },
+};
+M.setOperator(false);
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const offState = opIcons.map((e) => ({ html: e.innerHTML, label: e.attrs["aria-label"], state: e.attrs["data-state"] }));
+M.setOperator(true);
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const onState = opIcons.map((e) => ({ html: e.innerHTML, label: e.attrs["aria-label"], state: e.attrs["data-state"] }));
+console.log(JSON.stringify({ offState, onState }));
+"""
+        got = node_module("shell.js", script)
+        for item in got["offState"]:
+            self.assertEqual(item["state"], "off")
+            self.assertIn('ph-lock-simple"', item["html"])
+            self.assertIn("off", item["label"])
+        for item in got["onState"]:
+            self.assertEqual(item["state"], "on")
+            self.assertIn("ph-lock-simple-open", item["html"])
+            self.assertIn("on", item["label"])
+
+    def test_tabbar_uses_plain_dot_and_sidebar_keeps_number(self):
+        script = r"""
+const slots = {
+  sidenav: { innerHTML: "" }, tabbar: { innerHTML: "" },
+  op: { innerHTML: "" }, age: { innerHTML: "" },
+  "age-short": { innerHTML: "" }, "age-state": { textContent: "" },
+  "realm-state": { hidden: true, setAttribute() {}, textContent: "" },
+};
+const root = {
+  querySelector(sel) {
+    const m = /data-slot="([^"]+)"/.exec(sel);
+    return m ? slots[m[1]] || null : null;
+  },
+  querySelectorAll() { return []; },
+};
+M.setBadge("members", { n: 7, tone: "warn", label: "7 stuck", href: "#/members?stuck=1" });
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+console.log(JSON.stringify({ sidenav: slots.sidenav.innerHTML, tabbar: slots.tabbar.innerHTML }));
+"""
+        got = node_module("shell.js", script)
+        self.assertIn(">7</span>", got["sidenav"])
+        self.assertIn('class="dot dot-warn"', got["tabbar"])
+        self.assertIn('aria-label="7 stuck"></span>', got["tabbar"])
+        self.assertNotIn(">7</span>", got["tabbar"])
+
+    def test_shell_controls_meet_44px_minimum(self):
+        for sel in (
+            ".navlink",
+            ".search-btn",
+            ".subnav",
+            ".op-link",
+            ".stage-retry",
+            ".search-hit",
+        ):
+            body = _css_block(self.CSS, sel)
+            self.assertGreaterEqual(_min_px(body), 44, "%s: %s" % (sel, body))
+        sp_body = _css_block(self.SPECTATE_CSS, ".sp-mini")
+        self.assertGreaterEqual(_min_px(sp_body), 44, ".sp-mini: %s" % sp_body)
+
+    def test_search_rows_are_one_line_ellipsis_without_overflow(self):
+        for sel in (".search-hit .name", ".search-hit .sub"):
+            body = _css_block(self.CSS, sel)
+            self.assertIn("white-space: nowrap", body, sel)
+            self.assertIn("text-overflow: ellipsis", body, sel)
+            self.assertIn("overflow: hidden", body, sel)
+            self.assertIn("min-width: 0", body, sel)
+
+    def test_search_empty_state_has_three_quick_rows_and_group_order(self):
+        got = node_module(
+            "search.js",
+            """
+const ordered = M.orderGroups([
+  { label: "Pages", rows: [1] },
+  { label: "Quests", rows: [1] },
+  { label: "Items", rows: [1] },
+  { label: "Dungeons", rows: [1] },
+  { label: "Runs", rows: [1] },
+  { label: "Members", rows: [1] },
+]).map((g) => g.label);
+console.log(JSON.stringify({ quick: M.QUICK_ROWS, ordered }));
+""",
+        )
+        self.assertEqual(
+            [r["name"] for r in got["quick"]],
+            ["Live now", "Stuck members", "World map"],
+        )
+        self.assertEqual(
+            [r["href"] for r in got["quick"]],
+            ["#/now", "#/members?stuck=1", "#/now/map"],
+        )
+        self.assertEqual(
+            got["ordered"],
+            ["Members", "Runs", "Dungeons", "Pages", "Items", "Quests"],
+        )
+
+    def test_search_items_say_tap_to_view_and_quests_link_to_quest(self):
+        script = r"""
+globalThis.location = { hash: "#/now" };
+globalThis.window = { setTimeout: () => 0 };
+const payload = {
+  members: [{ name: "Grug", level: 40, class: "Warrior", guild: "Cave", online: true }],
+  runs: [{ id: 12, place: "The Deadmines", guild: "Cave", run_state: "cleared", when: "" }],
+  dungeons: [{ map: 36, name: "The Deadmines", guild: "Cave" }],
+  items: [{ entry: 2589, name: "Linen Cloth", quality: 1, item_level: 5 }],
+  quests: [{ quest: 83, title: "Red Linen Goods", holders: ["Bork", "Og"] }],
+};
+console.log(JSON.stringify(M.groups(payload)));
+"""
+        got = node_module("searchv2.js", script)
+        self.assertEqual(
+            [g["label"] for g in got],
+            ["Members", "Runs", "Dungeons", "Items", "Quests"],
+        )
+        by = {g["label"]: g["rows"][0] for g in got}
+        self.assertIn("Tap to view", by["Items"]["sub"])
+        self.assertEqual(by["Quests"]["href"], "#/quests/83")
+        self.assertIn("Bork", by["Quests"]["sub"])
+
+
 if __name__ == "__main__":
     unittest.main()

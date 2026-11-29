@@ -865,7 +865,7 @@ class ADoorThatTeachesNothing(unittest.TestCase):
         )
         self.assertIn("teaches nothing", due.reason)
         self.assertEqual(due.finish, 50)
-        self.assertTrue(due.dry)
+        self.assertTrue(due.finish_without_replacement)
 
     def test_fewer_runs_or_no_read_leave_it_running(self):
         for dry in (self.dry(campaignplan.DRY_RUNS - 1), None, {}):
@@ -902,7 +902,7 @@ class ADoorThatTeachesNothing(unittest.TestCase):
 
     def test_the_bridge_reads_it_and_ends_the_entry_with_nothing_to_follow(self):
         self.assertIn('_planner_dry, list(fam["names"])', BRIDGE)
-        self.assertIn("if pick is None and due.dry:", BRIDGE)
+        self.assertIn("if pick is None and due.finish_without_replacement:", BRIDGE)
 
 
 class ADoorPastItsCeilingAtTheCap(unittest.TestCase):
@@ -935,7 +935,7 @@ class ADoorPastItsCeilingAtTheCap(unittest.TestCase):
         self.assertIn("outgrown Maraudon (the orange wing)", due.reason)
         self.assertIn("tops out at 55", due.reason)
         self.assertEqual(due.finish, 61)
-        self.assertFalse(due.dry)
+        self.assertTrue(due.finish_without_replacement)
         # ... and the next door is chosen: Maraudon is not offered again,
         # however much its loot reads.
         wanted = (preraid.Gain("Grug", 1, 0.3, 40.0, "a ring"),)
@@ -983,13 +983,17 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
 
     SPIRE = (preraid.Gain("Grug", 1, 0.2, 10.0, "a helm"),)
 
-    def run_pass(self, head=None, level_rows=None):
+    def run_pass(self, head=None, level_rows=None, unformed=None):
         log = _Log()
         written = []
         levels = list(level_rows or rows(ALLIANCE, EASTERN_KINGDOMS))
 
         def append(family, rows_, finish, option, source):
             written.append((family, finish, option.keyword))
+            return 1
+
+        def finish_entry(finish):
+            written.append(("finish", finish))
             return 1
 
         ns = _load(
@@ -1008,11 +1012,12 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
                     EASTERN_KINGDOMS,
                     keys=SHADOWFORGE,
                     upgrades={"lower-blackrock-spire": self.SPIRE},
+                    unformed=unformed,
                 ),
                 "_append_planned": append,
                 "_insert_jev_judgment": lambda judgment: None,
                 "_planner_dry": lambda names: None,
-                "_finish_planned": lambda finish: 0,
+                "_finish_planned": finish_entry,
                 "dataclasses": __import__("dataclasses"),
                 "priorities": priorities,
             },
@@ -1043,6 +1048,15 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
         self.assertTrue(
             any("outgrown Maraudon (the orange wing)" in line for line in lines), lines
         )
+
+    def test_the_outgrown_entry_finishes_while_replacement_planning_rests(self):
+        wrote, written, lines = self.run_pass(unformed=(2, 60))
+        self.assertTrue(wrote)
+        self.assertEqual(written, [("finish", 61)])
+        self.assertTrue(
+            any("outgrown Maraudon (the orange wing)" in line for line in lines), lines
+        )
+        self.assertTrue(any("no door is planned" in line for line in lines), lines)
 
     def test_a_member_inside_keeps_the_run_going(self):
         inside = [dict(r) for r in rows(ALLIANCE, EASTERN_KINGDOMS)]
