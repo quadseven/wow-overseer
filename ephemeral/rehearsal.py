@@ -210,7 +210,14 @@ def _loot(rows: list, family: str, map_id: int, start, end) -> Loot:
 
 
 def _refusals(rows: list, seats, start, end) -> tuple:
+    # A bare string would split into letters and None would not iterate:
+    # both are a caller's mistake, so say so instead of guessing.
+    if not isinstance(seats, (list, tuple)):
+        raise TypeError("seats must be a list or tuple of names")
     names = set(seats)
+    # READS["refusals"] always selects name and refused_at, both NOT NULL in
+    # the table, so a row without them is corrupt input: let the KeyError
+    # stop the report rather than skip the row and under-count refusals.
     return tuple(
         (r["name"], r["refused_at"], r.get("refused_target") or "")
         for r in sorted(rows, key=lambda r: (r.get("refused_at") or 0, r["name"]))

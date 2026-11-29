@@ -158,6 +158,11 @@ class LootAndRefusalTest(unittest.TestCase):
         self.assertEqual(m.loot.decided_by, {"jev": 1, "heuristic": 1})
         self.assertEqual(m.loot.decision_seconds, (30, 90))
 
+    def test_seats_must_be_a_list_or_tuple_of_names(self):
+        for seats in ("Ashe", None):
+            with self.assertRaises(TypeError):
+                rehearsal.measure(NIGHT, [], [], seats=seats, family=FAMILY)
+
     def test_travel_refusals_are_the_seated_raiders_inside_the_night(self):
         rows = [refusal("Ashe", 400), refusal("Bram", 400), refusal("Ashe", 9000)]
         m = rehearsal.measure(NIGHT, [], rows, seats=("Ashe",), family=FAMILY)
