@@ -64,7 +64,7 @@ export function control(run, spRead, opRead) {
   return html`<div class="sp-ctl"><button type="button" class="btn btn-secondary sp-btn" data-spectate-run="${id}"><i class="ph ph-video-camera" aria-hidden="true"></i>${other ? "Watch instead" : "Watch"}</button>${other ? html`<span class="muted sp-hint">The camera is on another group.${wait(sp)}</span>` : ""}</div>`;
 }
 
-// A Watch button on one character (a roster row, a family card, a map list).
+// A Watch button on one character (a roster row, a family card, a member profile).
 // The same states as a run's button, in less room: the reason it is disabled
 // is the button's title, and the one status line (notice()) says why a click
 // failed. `spRead` and `opRead` are peek() or ctx.get() results.
@@ -255,7 +255,7 @@ export function bind(main) {
   }
 }
 
-function stopPicture() {
+export function stopPicture() {
   if (kept.player && kept.url) kept.player.stop();
   kept.url = "";
 }

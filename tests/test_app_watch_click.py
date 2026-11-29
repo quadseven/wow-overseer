@@ -276,8 +276,8 @@ class TheWiring(unittest.TestCase):
         self.assertNotIn("m.present ? charButton", src)
         self.assertIn("charButton(m.name", src)
 
-    def test_the_character_lists_carry_the_button_and_bind_it(self):
-        for view in ("members", "family", "map", "member"):
+    def test_roster_family_and_member_views_carry_and_bind_watch(self):
+        for view in ("members", "family", "member"):
             src = app_file("views/%s.js" % view)
             for needle in ("charButton(", "bindWatch(", "WATCH_READ"):
                 self.assertIn(needle, src, view + " " + needle)
