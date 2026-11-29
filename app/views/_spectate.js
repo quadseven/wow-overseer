@@ -220,7 +220,8 @@ export function bind(main) {
   main.querySelectorAll("[data-scroll-live]").forEach((b) => {
     b.addEventListener("click", () => {
       const target = typeof document.getElementById === "function" ? document.getElementById("live-now") : null;
-      if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth" });
+      const still = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: still ? "auto" : "smooth" });
     });
   });
   const slot = main.querySelector("[data-spectate-slot]");

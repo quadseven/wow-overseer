@@ -30,7 +30,7 @@ function dungeonRow(g, r, sp, op) {
   const runId = (r && r.id) || g.run || (g.order && g.order.run);
   const guild = (r && r.guild) || g.guild || "";
   const place = (r && (r.place || r.keyword)) || g.place || g.title || "A dungeon";
-  const label = guild ? guild + " | " + place : place;
+  const label = guild ? guild + " | " + place : (g.title || place);
   const title = runId
     ? html`<a class="b g-name" href="#/runs/${encodeURIComponent(runId)}">${label}</a>`
     : html`<span class="b g-name">${label}</span>`;
