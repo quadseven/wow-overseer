@@ -451,9 +451,15 @@ class TheStageOwnsTheTopEdge(unittest.TestCase):
         self.assertLess(stage, shell.index('<header class="topbar">'))
         self.assertLess(shell.index('<header class="topbar">'), shell.index("<main "))
 
-    def test_the_top_bar_scrolls_away_only_under_a_shown_stage(self):
+    def test_the_top_bar_is_dropped_only_under_a_shown_stage(self):
         css = (APP / "views" / "now.css").read_text(encoding="utf-8")
-        self.assertIn(".stage:not([hidden]) + .topbar { position: static;", css)
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", css
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            css,
+        )
         self.assertNotIn('.app[data-view="now"] .topbar', css)
 
 

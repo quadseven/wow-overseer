@@ -67,7 +67,7 @@ function tabBar(section) {
     const cur = n.key === section;
     const b = badges[n.key];
     const icon = "ph" + (cur ? "-fill" : "") + " ph-" + n.icon;
-    return html`<a class="tab" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><i class="${icon}" aria-hidden="true"></i>${n.label}${b && b.n ? html`<span class="dot dot-${b.tone || "accent"}" aria-label="${b.label || ""}">${b.n > 99 ? "99+" : b.n}</span>` : ""}</a>`;
+    return html`<a class="tab" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><i class="${icon}" aria-hidden="true"></i>${n.label}${b && b.n ? html`<span class="dot dot-${b.tone || "accent"}" aria-label="${b.label || ""}"></span>` : ""}</a>`;
   });
 }
 
@@ -92,15 +92,18 @@ export function mount(root) {
       <span class="stage-strip-dot" aria-hidden="true"></span>
       <span class="stage-msg">Checking live picture</span>
       <button type="button" class="stage-retry" data-stage-retry hidden>Retry</button>
+      <button type="button" class="btn btn-icon" aria-label="Search" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i></button>
+      <a class="btn btn-icon op-icon" href="#/operator" data-slot="op-icon" aria-label="Operator actions: off" data-state="off"><i class="ph ph-lock-simple" aria-hidden="true"></i></a>
+      <button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"></button>
     </div>
     <div class="st-slot stage-slot" data-stream=""></div>
     <div class="stage-switch" role="group" aria-label="Family on stage" hidden></div>
   </section>
   <header class="topbar">
-    <span class="brand-name">Overseer</span><span class="tag tag-neutral" data-slot="realm"></span>
     <span class="age" data-slot="age-short"></span>
     <span class="age deploy" data-slot="deploy" hidden></span>
     <button type="button" class="btn btn-icon" aria-label="Search" data-action="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i></button>
+    <a class="btn btn-icon op-icon" href="#/operator" data-slot="op-icon" aria-label="Operator actions: off" data-state="off"><i class="ph ph-lock-simple" aria-hidden="true"></i></a>
     <button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"></button>
   </header>
   <main class="main" id="main" tabindex="-1"></main>
@@ -126,8 +129,17 @@ export function update(root, opts) {
       ? html`<i class="${themeIcon}" aria-hidden="true"></i>`.s
       : html`<i class="${themeIcon}" aria-hidden="true"></i>${themeLabel}`.s;
   });
+  const opLabel = "Operator actions: " + (operatorOn ? "on" : "off");
+  const opIcon = "ph ph-lock-simple" + (operatorOn ? "-open" : "");
   const op = root.querySelector('[data-slot="op"]');
-  op.innerHTML = html`<i class="ph ph-lock-simple${operatorOn ? "-open" : ""}" aria-hidden="true"></i>Operator actions: ${operatorOn ? "on" : "off"}`.s;
+  // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag from fixed icon/label strings
+  if (op) op.innerHTML = html`<i class="${opIcon}" aria-hidden="true"></i>${opLabel}`.s;
+  root.querySelectorAll('[data-slot="op-icon"]').forEach((el) => {
+    el.setAttribute("aria-label", opLabel);
+    el.setAttribute("data-state", operatorOn ? "on" : "off");
+    // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag from fixed icon class
+    el.innerHTML = html`<i class="${opIcon}" aria-hidden="true"></i>`.s;
+  });
 }
 
 export function updateAge(root, health) {
