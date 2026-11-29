@@ -5552,13 +5552,19 @@ def _commit_roster_step(member, step, inputs, state):
                 inputs.campaign,
             ),
         )
-        if crossing is None:
-            return
-        step = crossing
+        if crossing is not None:
+            step = crossing
+            state.notes.append(
+                "%s takes its boat off the isle instead of waiting" % member.name
+            )
+        else:
+            step = profession_instead(member, step, inputs, state)
+            if step is None:
+                return
+            state.notes.append(
+                "%s walks to learn an assigned trade instead of waiting" % member.name
+            )
         state.lines[member.name] = step.said
-        state.notes.append(
-            "%s takes its boat off the isle instead of waiting" % member.name
-        )
         started, allowance = _allowance(step, state.counters, inputs.per_guild)
     started[member.guild] = started.get(member.guild, 0) + 1
     state.busy.add(member.name)
@@ -6229,6 +6235,42 @@ def isle_crossing_first(m, leveling, recent, cap, room=True, loop=None, campaign
     if not _level_crossing(step) or not _room_for(room, step):
         return None
     return step, doing
+
+
+def profession_instead(m, refused, inputs, state):
+    """The profession errand a member starts in place of a step the commit
+    refused, or None: refused for a fight, offline or already walking, the
+    refused step was itself the errand, it lacks no assigned trade, or the
+    errand's own allowance (PROFESSION_STEPS_PER_GUILD) is used up.
+
+    MEASURED ON THE DEV REALM, 2026-11-24 TO 11-29 (#2653): every Bonkers seat
+    stood at 0 free bag slots with 20 or more stacks to bank, so its bag trip
+    (seat_loop_first) was its first rung every pass. Four a guild took the job
+    allowance; the rest were refused and given nothing, and no refused row
+    starts a cooldown, so the same seats were refused every pass and never
+    reached the profession errand below. 0 were sent to a trainer in four
+    days, 24 characters lacking a trade with a free slot, while the errand's
+    allowance stood unused. Learning a trade needs no bag room."""
+    if is_profession_errand(refused):
+        return None
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    step, _note = _profession_first(
+        m,
+        state.assigned,
+        _offer_for(inputs.pvp, m.name),
+        inputs.pending,
+        inputs.recent,
+        inputs.cap,
+    )
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if _step_refusal(m, state.busy, started, allowance, step):
+        return None
+    if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):

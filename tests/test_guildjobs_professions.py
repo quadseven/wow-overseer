@@ -12,6 +12,7 @@ Pure unit tests against guildjobs.plan.
 """
 
 import unittest
+from dataclasses import replace
 
 import guildjobs
 import legacy_ladder
@@ -293,3 +294,65 @@ class TheLogLine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ASeatWhoseBagTripWaits(unittest.TestCase):
+    """Live on the dev realm, 2026-11-24 to 11-29: every Bonkers seat stood at
+    0 free bag slots with a bank plan of 20 or more stacks, so each pass gave
+    each seat its bag trip first. Four a guild took the job allowance; every
+    other seat was refused "waits: 4 guild job steps per guild per pass", got
+    nothing, and never reached the profession errand below the bag trip,
+    while the errand's own allowance stood unused: 0 sent to a trainer in
+    four days, 24 Bonkers characters lacking a trade with a free slot."""
+
+    BANKER = guildjobs.Spot("creature", 1234, 1, 0.0, 0.0, name="a banker")
+
+    def full(self, seat):
+        stacks = tuple(
+            guildjobs.Carried(guid=1000 + i, entry=2589, item_class=7)
+            for i in range(20)
+        )
+        return member(
+            seat,
+            level=60,
+            zone_id=1637,
+            money=500000,
+            free_slots=0,
+            bag_slots=80,
+            plan_bank=stacks,
+            banker=self.BANKER,
+        )
+
+    def test_a_seat_refused_its_bag_trip_on_the_allowance_learns_its_trade(self):
+        members = [self.full(s) for s in SEATS[:6]]
+        result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
+        banking = {s.holder for s in result.steps if s.action == "seat-bank"}
+        self.assertEqual(guildjobs.STEPS_PER_GUILD, len(banking))
+        learning = {s.holder for s in errands(result)}
+        left = {m.name for m in members} - banking
+        self.assertEqual(left, learning, result.notes)
+        for step in errands(result):
+            self.assertIn(skill_of(step), result.assigned[step.holder])
+        (line,) = [
+            ln
+            for ln in guildjobs.profession_lines(members, result)
+            if "raid seat" in ln
+        ]
+        self.assertIn("%d sent to a trainer this pass" % len(left), line)
+
+    def test_a_refused_seat_with_its_pair_whole_still_just_waits(self):
+        members = [self.full(s) for s in SEATS[:6]]
+        first = guildjobs.plan(members, focus=FOCUS_DUNGEON)
+        whole = {
+            m.name: {sk: (1, 75) for sk in first.assigned[m.name]} for m in members[4:]
+        }
+        members = members[:4] + [replace(m, skills=whole[m.name]) for m in members[4:]]
+        result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
+        for m in members[4:]:
+            self.assertEqual([], errands(result, m.name))
+
+    def test_a_seat_refused_for_a_fight_is_not_sent_instead(self):
+        members = [self.full(s) for s in SEATS[:4]]
+        members.append(replace(self.full(SEATS[4]), in_combat=True))
+        result = guildjobs.plan(members, focus=FOCUS_DUNGEON)
+        self.assertEqual([], errands(result, SEATS[4].name))
