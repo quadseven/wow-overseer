@@ -2469,6 +2469,102 @@ class GuildBankPriorityTurnPassesAReservation(unittest.TestCase):
         self.assertIn("bags owns the traveller", decision.reason)
 
 
+class APassPastItsBoundIsNotHeldBehindTheTownErrand(unittest.TestCase):
+    """#2299: a pass past STARVED_SECONDS takes the slot ahead of a reservation.
+
+    The town errand and the bag trip reserve the traveller back to back for as
+    long as the bags stay full, and `_gate` answered that reservation before
+    the starved lane in `_free_column` was ever asked. So a bank errand with
+    no priority turn, owed the free column by its wait, waited behind the town
+    errand for as long as the chain lasted, and the family held behind its
+    traveller with it. Past its bound it now skips the reservation; every other
+    gate still applies, and each refusal carries one reason.
+    """
+
+    BANK_CYCLE = 600.0
+    BOUND = townslot.STARVED_SECONDS + BANK_CYCLE
+
+    def _ask(self, slot, now, column="", claimant="bank", aim="banker"):
+        return slot.want(
+            claimant=claimant,
+            character="Grug",
+            aim=aim,
+            leader="Grug",
+            column=column,
+            retaskable=("", aim),
+            now=now,
+        )
+
+    def _chain(self, slot, now, turn):
+        r = slot.reservation
+        if r is None or not r.live(now):
+            slot.reservation = None
+            slot.reserve(
+                ("town errand", "bags")[turn % 2],
+                now,
+                "the family's campaign is withheld for bag space",
+            )
+            return turn + 1
+        return turn
+
+    def test_bank_gets_the_column_within_its_bound_behind_chained_reservations(self):
+        slot = townslot.Slot(lease=townslot.LEASE_SECONDS, releasable=economy)
+        turn, next_bank, granted_at, now = 0, 0.0, None, 0.0
+        while now < 3 * 3600.0 and granted_at is None:
+            turn = self._chain(slot, now, turn)
+            if now >= next_bank:
+                next_bank = now + self.BANK_CYCLE
+                if self._ask(slot, now).granted:
+                    granted_at = now
+            now += 10.0
+        self.assertIsNotNone(granted_at, "the bank pass was never granted in 3h")
+        self.assertLessEqual(granted_at, self.BOUND)
+
+    def test_a_pass_inside_its_bound_still_waits_behind_the_reservation(self):
+        slot = townslot.Slot(releasable=economy)
+        slot.reserve("town errand", 0.0, "the family's town errand")
+        self._ask(slot, 0.0)
+        now = townslot.STARVED_SECONDS - 10.0
+        slot.reservation = None
+        slot.reserve("town errand", now - 10.0, "the family's town errand")
+        held = self._ask(slot, now)
+        self.assertEqual(townslot.SLOT_WAIT, held.verdict)
+        self.assertIn("town errand owns the traveller", held.reason)
+
+    def test_past_its_bound_it_still_waits_inside_a_live_holders_lease(self):
+        slot = townslot.Slot(lease=300.0, releasable=economy)
+        slot.reserve("town errand", 0.0, "the family's town errand")
+        self._ask(slot, 0.0)
+        now = townslot.STARVED_SECONDS + 10.0
+        slot.reservation = None
+        slot.reserve("town errand", now, "the family's town errand")
+        slot.holder = townslot.Holder(
+            claimant="town errand", character="Grug", aim="vendor", since=now
+        )
+        held = self._ask(slot, now + 100.0, column="vendor")
+        self.assertEqual(townslot.SLOT_WAIT, held.verdict)
+        self.assertIn("100s of a 300s lease", held.reason)
+        self.assertNotIn("owns the traveller", held.reason)
+        self.assertTrue(self._ask(slot, now + 310.0, column="vendor").granted)
+
+    def test_a_younger_starved_pass_logs_one_reason_behind_the_older(self):
+        slot = townslot.Slot(releasable=economy)
+        slot.reserve("town errand", 0.0, "the family's town errand")
+        self._ask(slot, 0.0)
+        self._ask(slot, 10.0, claimant="mail", aim="mailbox")
+        now = townslot.STARVED_SECONDS + 100.0
+        # The bank pass is still asking: its want is fresh and its wait old.
+        slot._note_wait("bank", now - 60.0)
+        slot.reservation = None
+        slot.reserve("town errand", now - 10.0, "the family's town errand")
+        younger = self._ask(slot, now, claimant="mail", aim="mailbox")
+        self.assertEqual(townslot.SLOT_WAIT, younger.verdict)
+        self.assertIn("bank has waited", younger.reason)
+        self.assertIn("owed the free column", younger.reason)
+        self.assertNotIn("owns the traveller", younger.reason)
+        self.assertTrue(self._ask(slot, now).granted)
+
+
 class AnEarnedTurnKeepsEveryOtherGate(unittest.TestCase):
     """#1635: the earned bank turn passes a reservation and nothing else.
 

@@ -232,7 +232,9 @@ WANT_FRESH_SECONDS = 900.0
 # and priority alike; the oldest such want goes first. For that oldest pass the
 # bound is this hour, plus at most one more cycle of its own (600s), plus a
 # holder's remaining lease or reservation (1200s at the longest, the orphan
-# lease and RESERVE_SECONDS): 5400 seconds. A second starved pass waits one
+# lease and RESERVE_SECONDS): 5400 seconds. The reservation counts once, not
+# once per link of a chain: a pass this old is not held at a reservation at all
+# (`Slot.past_bound`, #2299). A second starved pass waits one
 # more turn behind it, and a sweep of the measured shape over many start
 # offsets and hold lengths put the worst at 5700 seconds, inside 6906.
 #
@@ -2190,6 +2192,11 @@ class Slot:
             return False
         return now - _own_wait(claimant, self.wants, now) >= priority_after
 
+    def past_bound(self, claimant: str, now: float) -> bool:
+        """Whether `claimant` has waited STARVED_SECONDS or more (#2299)."""
+        own = self._wants.get(claimant)
+        return own is not None and now - own.waiting_since >= STARVED_SECONDS
+
     def _gate(
         self,
         *,
@@ -2209,6 +2216,13 @@ class Slot:
         and the town errand hand the reservation to each other with no gap,
         so a pass that waited its bound behind it never got in. The holder
         and orphan leases still apply to it in `decide`.
+
+        A pass `past_bound` (#2299) is not held at a reservation either, for
+        the same reason: the starved lane that owes it the next turn lives in
+        `decide`, and a reservation answered first kept a bank errand behind
+        the town errand's chain past its STARVED_SECONDS bound. In `decide`
+        it still meets every lease, and a younger starved pass waits behind
+        an older one with that as its one reason.
 
         In order: the campaign (which lets only a short town stop through),
         a walk this claimant gave up on, a reservation, and another
@@ -2287,7 +2301,7 @@ class Slot:
             )
         held = (
             None
-            if earned
+            if earned or self.past_bound(claimant, now)
             else reserved_wait(claimant, character, aim, self.reservation, now)
         )
         if held is not None:
