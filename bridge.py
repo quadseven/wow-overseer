@@ -20498,7 +20498,11 @@ class Bridge(discord.Client):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose take was "
                          "refused and has no refusal left on record", m.name, qid)
-            known = questers.known_broken(m.name, held, ledger)
+            for qid in questers.retry_failed_attempts(m.name, held, m.quest_log, tried):
+                held.pop(qid)
+                log.info("questers: %s asks again for quest %d, whose failed "
+                         "attempt was dropped over a day ago", m.name, qid)
+            known =questers.known_broken(m.name, held, ledger)
             plan = questers.plan(cat, m, self._quester_clock, now, known, tried,
                                  self._quester_last.get(m.name, 0), crossings)
             await self._quester_ledger(m, plan, held, ledger, mono)

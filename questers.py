@@ -71,7 +71,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
 
   * FAILED: the log holds it as failed (an escort died, a timer ran out), and
     the world rows' fact that an objective creature has spawns only off the
-    quest's map is added to the reason when it does (`_failed_reason`);
+    quest's map is added to the reason when it does (`_failed_reason`). The
+    hold is released once the quest is out of the log and its drop is a day
+    old, so the quester tries it again (`retry_failed_attempts`);
   * STALLED: its objectives (status and counters) have not moved for
     STALL_SECONDS of play while the quester was working it (`Clock`). Play is
     time online and alive between two looks, at most PLAY_GAP_SECONDS each, so
@@ -1431,6 +1433,27 @@ def retry_take_refusals(name, held, tried) -> frozenset:
         for qid, reason in held.items()
         if str(reason).startswith(REFUSED_TAKE)
         and now.get(("take", int(qid)), (0, ""))[0] < FAILS_BEFORE_BROKEN
+    )
+
+
+def retry_failed_attempts(name, held, quest_log, tried) -> frozenset:
+    """The held quests the log held as failed, now out of the log, whose drop
+    has left the rows this pass reads (a day of them): the quester takes the
+    quest again (#2100). A failed attempt is one quester's try, not a fact
+    about the quest (`ledger_state`), so it is retried at most once a day."""
+    dropped = {
+        int(found.group(2))
+        for a in tried or ()
+        if a.name == name
+        for found in [_CHAIN_ROW.match(a.command)]
+        if found and found.group(1) == "abandon"
+    }
+    return frozenset(
+        int(qid)
+        for qid, reason in held.items()
+        if str(reason).startswith(FAILED)
+        and int(qid) not in quest_log
+        and int(qid) not in dropped
     )
 
 
