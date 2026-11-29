@@ -20,6 +20,7 @@ empty list means no zone met the routing threshold on the sampled member's map.
 | `ui.js` | The `html` builder (escapes every value) and the primitives: `status`, `member`, `item`, `state`, `pendingRead`, `pageHead`, `sectionHead`, `tabs`, `kpi`, `sparkline`, `histogram`, `notMeasured`, `value`, `ago`, `gold`, and `readState` (a read is loading, failed, refused or ready). |
 | `models/time.js` | The one clock: every time the server sends, read as unix seconds (`toSeconds`, `since`, `clock`), and the browser's milliseconds turned into seconds (`fromClock`). |
 | `models/<payload>.js` | One read model per payload the views share: `roster.js` (/api/v2/roster), `guildruns.js` (/api/guildruns), `wall.js` (/api/wall), `guild.js` (/api/v2/guild). Each turns a read into named accessors, and answers null (not measured) until the read is ready. Tested under node in `tests/test_app_models.py`. |
+| `models/gaming.js` | The Gaming aggregate: family state, guild readiness, Major Moments, the latest recap and the section's refresh state. |
 | `tooltip.js` | The one item tooltip, for any element with `data-item="<entry>"`. It reads `/api/item`. |
 | `search.js` | The search dialog and `addProvider(fn)`. |
 | `tabstrip.js` | A view's tab strip on a phone: a new page scrolls its lit tab into view, and a redraw keeps where the reader scrolled the strip. |
@@ -72,6 +73,14 @@ The `ctx` passed to every method is `{view, section, params, query, hash, get, i
 - `render` is called again whenever one of its reads answers with new data. The scroll position and the focused input are kept across the redraw.
 - Keep filter and sort state in the URL query (`#/members?stuck=1&sort=level&dir=asc`), so every view state can be linked. A sortable table header is `sortHead` from `views/_members.js`: clicking the column already sorted reverses it (`flipSort`).
 - Polling stops while the page is hidden, and every read is asked again at once when the page comes back on screen or the network comes back.
+
+## Gaming
+
+`#/gaming` reads `/api/realm`, one `/api/family` per discovered family, `/api/v2/roster`, `/api/loot` and `/api/recap`. Family levels come from the family read, with the roster supplying a missing offline level; activity comes from the family state and the roster's current doing line. Guild size and level-60 readiness count only roster rows assigned to that guild, against a 40-member raid.
+
+Major Moments keeps epic and legendary loot stories exactly as `/api/loot` writes them, including the winner, source and equip outcome, and links to the guild's loot Chronicle. The latest run card links to its run page when `/api/recap` supplies one.
+
+The view refreshes daily while visible and refreshes at once when the page returns. Its last-sync time is the oldest successful read in the section. A failed refresh keeps the cached data and labels it stale; data saved on the device is labeled until the world confirms it, and a sync older than one day is overdue.
 
 ## Rules
 
