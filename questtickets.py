@@ -115,6 +115,20 @@ ALREADY_IN_LOG_NOTE = (
     "quest log at the time. It is a log-state observation, not evidence that "
     "the quest's objectives cannot be completed."
 )
+# The stored hand-in reason when the core's CanRewardQuest refused a quest the
+# quester's log held complete with its taker in reach (questers.REFUSED_TURN_IN
+# and the module's QUEST_CORE_WILL_NOT_REWARD, which it marks retryable).
+REWARD_REFUSAL_REASON = (
+    "the turn-in NPC would not take it: the core will not reward it now"
+)
+REWARD_REFUSAL_NOTE = (
+    "At that hand-in, the quester's log held the quest complete and the "
+    "turn-in NPC was in reach, but the core's reward check refused it; the "
+    "module counts that refusal as retryable. The check can turn on the "
+    "quester's own state at that moment, such as whether the chosen reward "
+    "fits in its bags. The stored rows do not show which part of the check "
+    "refused, so the refusal is not evidence that the quest cannot be finished."
+)
 TICKET_SQL = (
     "SELECT ticket FROM overseer_quest_ledger "
     "WHERE quest = %s AND ticket IS NOT NULL ORDER BY ticket DESC LIMIT 1"
@@ -436,6 +450,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         ]
     if already_in_log:
         lines += ["", ALREADY_IN_LOG_NOTE]
+    if any(row.get("reason") == REWARD_REFUSAL_REASON for row in rows):
+        lines += ["", REWARD_REFUSAL_NOTE]
     if stalled:
         lines += ["", STALL_REASON_NOTE]
     lines += [
