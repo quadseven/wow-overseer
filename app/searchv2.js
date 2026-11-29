@@ -32,19 +32,20 @@ export function groups(p) {
       name: m.name, href: memberHref(m.name), color: classVar(m.class),
       sub: [["Level " + m.level, m.class].filter(Boolean).join(" "), m.guild, m.online ? "online" : ""].filter(Boolean).join(", "),
     })) },
-    { label: "Items", rows: (p.items || []).map((it) => ({
-      name: it.name, item: it.entry, href: location.hash || "#/now", color: QUALITY[it.quality] || "",
-      sub: it.item_level ? "Item level " + it.item_level : "",
-    })) },
-    { label: "Quests", rows: (p.quests || []).map((q) => Object.assign({}, q, { holders: (q.holders || []).filter(Boolean) })).filter((q) => q.holders.length).map((q) => ({
-      name: q.title, href: memberHref(q.holders[0], "quests"),
-      sub: "In the log of " + q.holders.join(", "),
+    { label: "Runs", rows: (p.runs || []).map((r) => ({
+      name: r.place, href: "#/runs/" + encodeURIComponent(r.id), sub: runSub(r),
     })) },
     { label: "Dungeons", rows: (p.dungeons || []).map((d) => ({
       name: d.name, href: runsHref(d.guild), sub: d.guild ? d.guild + " runs" : "Runs",
     })) },
-    { label: "Runs", rows: (p.runs || []).map((r) => ({
-      name: r.place, href: "#/runs/" + encodeURIComponent(r.id), sub: runSub(r),
+    { label: "Items", rows: (p.items || []).map((it) => ({
+      name: it.name, item: it.entry, href: location.hash || "#/now", color: QUALITY[it.quality] || "",
+      sub: (it.item_level ? "Item level " + it.item_level + " | " : "") + "Tap to view",
+    })) },
+    { label: "Quests", rows: (p.quests || []).map((q) => Object.assign({}, q, { holders: (q.holders || []).filter(Boolean) })).filter((q) => q.quest || q.holders.length).map((q) => ({
+      name: q.title,
+      href: q.quest ? "#/quests/" + encodeURIComponent(q.quest) : memberHref(q.holders[0], "quests"),
+      sub: q.holders.length ? "Held by " + q.holders.join(", ") : "Quest",
     })) },
   ];
   return out.filter((g) => g.rows.length);
