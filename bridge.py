@@ -22569,6 +22569,11 @@ class Bridge(discord.Client):
             if step.holder in errand:
                 log.info("guild jobs: %s began a town errand since the plan; its "
                          "%s step waits", step.holder, step.action)
+                if step.action in (classquest.ACTION, classquest.CROSS_ACTION):
+                    log.info(
+                        "guild class quest: %s held: the member began a town errand",
+                        step.holder,
+                    )
                 continue
             # A sale walk, whichever step asks it (a sale or a class quest's
             # make-room step), waits while the world refuses the walk.
@@ -22778,11 +22783,7 @@ class Bridge(discord.Client):
                     "guild jobs", step.holder, walk_id, cap,
                     lambda: _insert_corps_row(step.holder, step.walk),
                     step.goal or guildroute.walk_goal(step.walk.command))
-                if answer.state != guildroute.ARRIVED:
-                    detail = str(getattr(answer, "said", "") or answer.state)
-                    self._note_job_walk_unsupported(step, step.walk, detail)
-                    log.info("guild jobs: walk row %d for %s ended without arriving: %s",
-                             walk_id, step.holder, detail)
+                if not self._job_walk_arrived(step, walk_id, answer):
                     return
             else:
                 log.info("guild jobs: %s", step.said)
@@ -22819,6 +22820,26 @@ class Bridge(discord.Client):
         finally:
             self._job_steps.pop(step.holder, None)
 
+    def _job_walk_arrived(self, step, walk_id: int, answer) -> bool:
+        """Whether a job step's walk arrived where its rows may be written; the
+        log line when it did not."""
+        if answer.state != guildroute.ARRIVED:
+            detail = str(getattr(answer, "said", "") or answer.state)
+            self._note_job_walk_unsupported(step, step.walk, detail)
+            log.info("guild jobs: walk row %d for %s ended without arriving: %s",
+                     walk_id, step.holder, detail)
+            return False
+        if guildjobs.quest_walk_short(step, answer):
+            # Past the module's reach the take or hand-in is refused "no giver
+            # of that quest in reach" and counted toward a broken quest
+            # (#3150): the next pass walks again instead.
+            log.info("guild jobs: walk row %d for %s ended %.1f yards from its "
+                     "goal, past the %d-yard reach of %s; not written",
+                     walk_id, step.holder, float(answer.yards),
+                     int(guildjobs.QUEST_ROW_REACH_YARDS), step.rows[0].command)
+            return False
+        return True
+
     async def _run_step_row(self, step, row, cap: float) -> bool:
         """Run one row of a guild job step by its kind; False ends the step."""
         # A stranded knight's recall is asked again within the step. A recall
@@ -22844,6 +22865,11 @@ class Bridge(discord.Client):
         if classhunt.is_hunt_row(row.command):
             await self._class_hunt_row(step, row)
             return True
+        # A take or hand-in after a walk is walked again when its giver walked
+        # out of reach (#3150).
+        if row.kind == "quest" and step.walk is not None and guildjobs.is_reach_row(
+                row.command):
+            return await self._quest_reach_row(step, row, cap)
         # A craft batch is one cast row written `repeat` times, one at a time,
         # as the corps' runner writes it.
         casts = max(1, int(step.repeat))
@@ -23075,7 +23101,37 @@ class Bridge(discord.Client):
         answer, walk_id = await self._follow_guild_walk(
             "guild jobs", step.holder, walk_id, cap,
             lambda: _insert_corps_row(step.holder, step.walk), goal)
-        return answer.state == guildroute.ARRIVED
+        return answer.state == guildroute.ARRIVED and not guildjobs.quest_walk_short(
+            step, answer)
+
+    async def _quest_reach_row(self, step, row, cap: float) -> bool:
+        """Write a take or hand-in row after the step's walk; True when it went
+        through. Refused for its giver or taker out of reach (a giver on a
+        path walks on between the walk's arrival and the row, #3150), the
+        walk is written again, and the row after it, guildjobs.QUEST_ROW_REWALKS
+        time(s) at most."""
+        rewalks = 0
+        while True:
+            row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+            if not row_id:
+                return False
+            answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS)
+            status = str((answer or {}).get("status") or "")
+            if status in ("applied", "delivered"):
+                log.info("guild jobs: %s row %d for %s (%s) came back %s",
+                         row.kind, row_id, step.holder, row.command, status)
+                return True
+            log.info("guild jobs: %s row %d for %s (%s) came back %s: %s",
+                     row.kind, row_id, step.holder, row.command,
+                     status or "unanswered", str((answer or {}).get("detail") or ""))
+            if (rewalks >= guildjobs.QUEST_ROW_REWALKS
+                    or not guildjobs.out_of_reach_refusal(answer)):
+                return False
+            log.info("guild jobs: %s's giver for %s was out of reach; walking to it "
+                     "once more", step.holder, row.command)
+            if not await self._class_rewalk(step, cap):
+                return False
+            rewalks += 1
 
     # --- the class quest party (classparty.py) ---------------------------------
 
@@ -28516,8 +28572,6 @@ class Bridge(discord.Client):
     async def _hand_back_for_campaign(self, slot, leader: str) -> None:
         """Clear a bridge pass's aim off a staging leader (#227)."""
         column = await asyncio.to_thread(_current_travel_npc, leader)
-        if not column:
-            return
         if column == learnaim.TRAINER_ROLE:
             # THE LEARN TRIP IS A BRIDGE AIM TOO, and with `learn_skill`
             # pending the module will not blank it. `learn_skill` is left as
@@ -28534,12 +28588,15 @@ class Bridge(discord.Client):
             log.info("town slot: %s keeps %s's short town stop at %r - the "
                      "campaign stages after it", leader, stop.claimant, column)
             return
+        # Reconcile an empty column too: the same aim can start a new stand
+        # after the world clears it, even if our previous release was refused.
         holder = slot.campaign_release(leader=leader, column=column,
                                        now=time.monotonic(),
                                        ground=travel.is_ground_aim)
         if holder is None:
-            log.info("town slot: %s carries %r, which is not a bridge errand "
-                     "this pass may hand back yet", leader, column)
+            if column:
+                log.info("town slot: %s carries %r, which is not a bridge errand "
+                         "this pass may hand back yet", leader, column)
             return
         # A STALE ORPHAN TRAINING STOP (#2087) goes through the learn-safe
         # swap, which refuses a pending learn; the rest keep the economy fence.
@@ -45347,8 +45404,16 @@ QUESTER_MEMO_SECONDS = 30 * 24 * 3600
 # while no quester found quest 34 or quest 101 stalled once after #1809 went
 # live. A broken memo written by this clock carries this key; a stall held in
 # one without it was judged by the old clock and is not held.
+#
+# THE KEY MOVES WITH EACH FIX TO THE CLOCK. The #1809 clock still ran while
+# every hunt was refused for a full bag (fixed by #2678) and while every walk
+# to the objective was refused for the road (fixed by #3441): a quester that
+# never reached the objective held the quest as stalled, and a party member's
+# share put it back for another drop. A memo carrying an older key is read as
+# the old clock's: its stalls are dropped once and judged again; world facts
+# stay held.
 QUESTER_STALL_CLOCK_KEY = "_stall_clock"
-QUESTER_STALL_CLOCK = 1809
+QUESTER_STALL_CLOCK = 3441
 # A STALL IS RETRIED AT MOST ONCE (#1745). Each pass reopened every held stall
 # with an objective it could pursue (questers.stalled_holds_with_actionable_
 # objectives), so a quest that stalled again was reopened again, pass after
@@ -45516,9 +45581,9 @@ def _quester_memos() -> tuple:
 def _quester_held(name: str, value) -> dict:
     """One quester's held quests (quest id -> reason) from its broken memo.
 
-    A stall held in a memo the #1809 clock did not write is dropped, and said
-    once, so the quest is judged again by the clock that only runs while the
-    quester works it (QUESTER_STALL_CLOCK_KEY). Every other reason is a fact
+    A stall held in a memo the current clock (QUESTER_STALL_CLOCK) did not
+    write is dropped, and said once, so the quest is judged again by the clock
+    that only runs while the quester works it (QUESTER_STALL_CLOCK_KEY). Every other reason is a fact
     about the world and stays held."""
     value = dict(value or {})
     trusted = value.pop(QUESTER_STALL_CLOCK_KEY, None) == QUESTER_STALL_CLOCK
@@ -45530,7 +45595,7 @@ def _quester_held(name: str, value) -> dict:
         held[int(q)] = str(reason)
     if dropped:
         log.info("questers: %s no longer holds %d stall(s) judged before the "
-                 "#1809 clock: quests %s", name, len(dropped),
+                 "#%d clock: quests %s", name, len(dropped), QUESTER_STALL_CLOCK,
                  ", ".join(str(q) for q in sorted(dropped)))
     return held
 
