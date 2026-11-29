@@ -28201,13 +28201,11 @@ class Bridge(discord.Client):
         rest = campaignplan.unformed_rest(facts)
         opts = [] if rest else campaignplan.options(facts)
         pick = campaignplan.heuristic(opts)
-        if pick is None and due.dry:
-            # A DOOR THAT TEACHES NOTHING ENDS EVEN WITH NOTHING TO FOLLOW IT
-            # (#1400): the queue runs out and the family quests until a level
-            # makes a door worth running again.
+        if pick is None and due.finish_without_replacement:
             ended = await asyncio.to_thread(_finish_planned, due.finish)
-            log.info("planner: %s: %s; no other door, so the family quests "
-                     "(finished=%s)", who, due.reason, ended)
+            why_no_replacement = rest or "no other door, so the family quests"
+            log.info("planner: %s: %s; %s (finished=%s)",
+                     who, due.reason, why_no_replacement, ended)
             return bool(ended)
         if pick is None:
             line = rest or campaignplan.nothing_line(facts)
