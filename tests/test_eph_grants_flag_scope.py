@@ -8,10 +8,14 @@ files cannot enable grants there. The rule itself is
 `ephemeral.rehearsal.grant_flag_carriers`; these tests pin it.
 """
 
+import io
 import pathlib
 import subprocess
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 
+from ephemeral import __main__ as cli
 from ephemeral import rehearsal
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -89,6 +93,34 @@ class GrantsFlagScopeTest(unittest.TestCase):
         self.assertEqual(
             carriers(files, texts.__getitem__), ["systemd/metric-watcher.service"]
         )
+
+
+class GrantsScopeCommandTest(unittest.TestCase):
+    """`eph grants-scope` is the entry point that runs the rule on a checkout."""
+
+    def run_cli(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(argv))
+        return code, buf.getvalue()
+
+    def test_this_checkout_passes(self):
+        code, out = self.run_cli("grants-scope", "--root", str(ROOT))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok: none of", out)
+
+    def test_a_checkout_whose_unit_gains_the_flag_fails_and_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = pathlib.Path(tmp) / "systemd" / "metric-watcher.service"
+            unit.parent.mkdir()
+            unit.write_text(
+                "[Service]\nEnvironment=REHEARSAL_GRANTS_ENABLED=1\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+            code, out = self.run_cli("grants-scope", "--root", tmp)
+        self.assertEqual(code, 1)
+        self.assertIn("systemd/metric-watcher.service: carries a grant flag", out)
 
 
 if __name__ == "__main__":

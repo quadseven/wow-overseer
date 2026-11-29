@@ -16,8 +16,14 @@ mod-overseer submodule:
 Times are Unix seconds, as the read statements select them.
 """
 
+import io
+import json
+import pathlib
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 
+from ephemeral import __main__ as cli
 from ephemeral import dbschema, guard, rehearsal
 
 T0 = 1_800_000_000
@@ -181,6 +187,39 @@ class ReportTest(unittest.TestCase):
             rehearsal.measure(NIGHT[:4], [], [], seats=(), family=FAMILY)
         )
         self.assertIn("formed to all inside: not reached", "\n".join(lines))
+
+
+class RehearsalReportCommandTest(unittest.TestCase):
+    """`eph rehearsal-report` is the entry point that runs `measure`."""
+
+    def run_cli(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(argv))
+        return code, buf.getvalue()
+
+    def test_the_command_prints_the_measures_of_the_rows_file(self):
+        rows = {
+            "events": NIGHT,
+            "loot": [council(2000, "given", "jev", 30)],
+            "refusals": [refusal("Ashe", 2000)],
+            "seats": [{"name": "Ashe"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "night.json"
+            path.write_text(json.dumps(rows), encoding="utf-8")
+            code, out = self.run_cli("rehearsal-report", str(path), "--family", FAMILY)
+        self.assertEqual(code, 0)
+        self.assertIn("formed to all inside: 1620 s (38 of 40 at the door)", out)
+        self.assertIn("loot council: 1 drops", out)
+        self.assertIn("travel refusals: Ashe (moltencore)", out)
+
+    def test_an_unreadable_rows_file_exits_2_and_says_why(self):
+        code, out = self.run_cli(
+            "rehearsal-report", "/nonexistent/night.json", "--family", FAMILY
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("error: /nonexistent/night.json", out)
 
 
 class ReadStatementsTest(unittest.TestCase):

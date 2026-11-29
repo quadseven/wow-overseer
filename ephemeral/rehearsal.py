@@ -19,14 +19,15 @@ the numbers the ticket asks for:
 
 PURE MODULE: rows in, numbers and sentences out. `READS` holds the SELECTs a
 caller runs through the guard's read-only `query()`; every time comes back as
-Unix seconds. The row shapes are the ones mod-overseer writes:
+Unix seconds, and `eph rehearsal-report` measures those rows. The row shapes
+are the ones mod-overseer writes:
 `RaidTimelineEvents` for `overseer_dungeon_run_event`, the loot council and the
 travel refusal tables for the rest.
 
 The grant flag's scope rule lives here too: `grant_flag_carriers` names every
 deployment file, outside the ephemeral and rehearsal example configs, whose
 text carries the harness grants line or a variable that carries it, so the
-organic deployment can never enable grants.
+organic deployment can never enable grants; `eph grants-scope` runs it.
 """
 
 from __future__ import annotations

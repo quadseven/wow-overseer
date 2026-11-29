@@ -692,6 +692,13 @@ It reads `overseer_dungeon_run_event`, `overseer_loot_council`,
   and the travel refusals of seated raiders during the night.
 
 `rehearsal.report_lines` writes the measures as plain sentences for the ticket.
+`eph rehearsal-report ROWS.json --family NAME` prints them: `ROWS.json` holds
+`events`, `loot`, `refusals` and `seats`, each the rows of the `READS`
+statement of that name.
+
+`eph grants-scope` runs the grant flag's scope rule
+(`rehearsal.grant_flag_carriers`) on a checkout and exits 1 when a deployment
+file outside the two example configs carries the flag.
 
 Not built here: the copy step, the rehearsal namespace and the harness that
 seats forty characters. Like the world itself, they live outside this
