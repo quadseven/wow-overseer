@@ -7853,6 +7853,26 @@ def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
     )
 
 
+# THE STARTING LANDS' RANDOM BOTS (standstill.start_land_*, #2614): every bot
+# in the world on map 530 that no roster family holds. The zone and the guild
+# are judged in standstill, so an empty guild list needs no SQL of its own.
+_START_LAND_BOTS_SQL = (
+    "SELECT s.name, s.level, s.map_id, s.zone_id, s.pos_x, s.pos_y, s.health, "
+    "s.in_combat, g.name AS guild_name "
+    "FROM overseer_snapshot s LEFT JOIN guild g ON g.guildid = s.guild_id "
+    "LEFT JOIN overseer_roster r ON r.name = s.name "
+    "WHERE s.updated_at > NOW() - INTERVAL 60 SECOND AND s.is_bot = 1 "
+    "AND s.map_id = 530 AND r.name IS NULL"
+)
+
+
+def _fetch_start_land_bots() -> list:
+    """The rows _START_LAND_BOTS_SQL reads. Reads only."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_START_LAND_BOTS_SQL)
+        return list(cur.fetchall())
+
+
 def _holders_of(quest_id: int) -> set:
     """Which protected characters actually hold this quest in an actionable
     state.
@@ -9569,6 +9589,7 @@ PASSES = (
     _Pass("_guild_share_loop"),
     _Pass("_vendor_loop"),
     _Pass("_strand_hearth_loop"),
+    _Pass("_start_land_hearth_loop"),
     _Pass("_bank_loop"),
     _Pass("_guild_bank_loop"),
     _Pass("_guild_dues_loop"),
@@ -9999,6 +10020,10 @@ class Bridge(discord.Client):
         # guild jobs passes of both guilds. In memory; a restart counts every
         # stand again from its first pass.
         self._guild_still: dict = {}
+        # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
+        # #2614): the same anchors for the bots on map 530 outside the managed
+        # guilds. In memory; a restart counts every stand again.
+        self._start_still: dict = {}
         # family -> {"asked": when, "acted": when}, monotonic, for the
         # movement choice's own clock (jev_movement.ASK_SECONDS and
         # ACT_COOLDOWN_SECONDS). In memory; a restart may ask once early.
@@ -18565,6 +18590,49 @@ class Bridge(discord.Client):
         log.info("%s", strandhearth.summary_line(
             len(live), watching, sent_names, skipped))
         return sent
+
+    async def _start_land_hearth_loop(self) -> None:
+        """Run the starting lands' hearth on its own clock (#2614)."""
+        await self.wait_until_ready()
+        cycle = float(os.environ.get("START_LAND_CYCLE_SECONDS",
+                                     standstill.START_LAND_CYCLE_SECONDS))
+        await asyncio.sleep(min(cycle, 120.0))
+        while not self.is_closed():
+            try:
+                await self._hearth_start_land_bots()
+            except Exception:
+                log.exception("start-land hearth: pass failed; retrying next cycle")
+            await asyncio.sleep(cycle)
+
+    async def _hearth_start_land_bots(self) -> int:
+        """Send a random bot that has stood still in the starting lands, or in
+        The North Sea beside them, home by its own hearthstone (#2614).
+
+        THE BOT HAS NOWHERE TO BE SENT. The realm limits playerbots' random
+        teleports to maps 0 and 1, so a bot on map 530 is never teleported,
+        and no other pass reads a bot outside the managed guilds. A bot that
+        has stood standstill.START_LAND_STILL_MINUTES is hearthed, once an
+        hour at most, only where its stone lands in a starting land or on a
+        classic continent: never in Outland. The stone is the bot's own item;
+        nothing is granted.
+        """
+        rows = await asyncio.to_thread(_fetch_start_land_bots)
+        bots = standstill.start_land_bots(rows, guildrun.limits().guilds)
+        now = time.monotonic()
+        self._start_still = standstill.track(self._start_still, bots, now)
+        due = standstill.start_land_due(self._start_still, bots, now)
+        sent, skipped = [], []
+        if due:
+            names = [b.name for b in due]
+            reads = await asyncio.to_thread(_movement_reads, names)
+            held = await asyncio.to_thread(
+                _hearth_backed_off_names, names, standstill.START_LAND_SOURCE)
+            sent, skipped = standstill.start_land_choose(
+                due, reads["binds"], reads["bind_zones"], reads["hearthed"], held)
+        for name in sent:
+            await asyncio.to_thread(_insert_hearth, name, standstill.START_LAND_SOURCE)
+        log.info("%s", standstill.start_land_summary(len(bots), len(due), sent, skipped))
+        return len(sent)
 
     async def _trades_for_every_family(self) -> None:
         """Choose, declare and walk to the professions of every other family (#211).
