@@ -6515,10 +6515,36 @@ def _silent_seconds(head_id: int, names: list) -> int | None:
     return rows[0]["silent_seconds"] if rows else None
 
 
-# queue head id -> monotonic time of the last stall pass that found the family
-# off its dungeon job (held at the bag floor, on a town errand). Read only by
-# _silent_stall.
+# queue head id -> monotonic time of the last pass that found the family off
+# its dungeon job (held at the bag floor, on a town errand, in a trade turn,
+# held by the operator, lent to a guild run). Read only by _silent_stall.
 _OFF_DUNGEON_JOB_AT: dict = {}
+
+
+def _note_off_dungeon_job(head: dict) -> None:
+    """Mark the started queue `head` as found off its dungeon job now.
+
+    THE PASSES THAT KEEP A FAMILY OFF ITS JOB WITHOUT THE STALL BREAKER CALL
+    THIS TOO (#2210). The trade turn, the operator hold and the lent-member
+    hold take the family out of the queue step before the breaker runs, so
+    the breaker never saw the family off the job and judged the time it spent
+    in them, and everything before them, as silence on the door: the first
+    breaker pass after the family came back read the head's whole age.
+    """
+    if head.get("status") != campaignqueue.ACTIVE:
+        return
+    if len(_OFF_DUNGEON_JOB_AT) > 256:
+        _OFF_DUNGEON_JOB_AT.clear()
+    _OFF_DUNGEON_JOB_AT[int(head["id"])] = time.monotonic()
+
+
+def _note_heads_off_job(rows_by_family: dict, keys) -> None:
+    """Mark the head of each family in `keys` off its dungeon job: the queue
+    pass took those families out of the step (#2210)."""
+    for key in keys:
+        rows = rows_by_family.get(key)
+        if rows:
+            _note_off_dungeon_job(rows[0])
 
 
 def _silent_stall(head: dict, names: list):
@@ -6536,16 +6562,15 @@ def _silent_stall(head: dict, names: list):
         # runs from the head's start, so ten hours held at the bag floor read
         # as ten hours of silence on a door the family was never on, and the
         # pass that put it back on the job left the door and cancelled its row.
-        if len(_OFF_DUNGEON_JOB_AT) > 256:
-            _OFF_DUNGEON_JOB_AT.clear()
-        _OFF_DUNGEON_JOB_AT[head_id] = time.monotonic()
+        _note_off_dungeon_job(head)
         return None
     seconds = _silent_seconds(head_id, names)
     off_at = _OFF_DUNGEON_JOB_AT.get(head_id)
     if seconds is not None and off_at is not None:
         # The silence is the family's time ON the job: from the last pass it
         # was held off it. A bridge restart forgets this and falls back to the
-        # database clock, which can only make the breaker fire later.
+        # longer database clock, so the first pass after a restart can still
+        # judge a hold that ended just before it as silence.
         seconds = min(seconds, int(time.monotonic() - off_at))
     # Looked up: the silence tests load this function in isolation.
     story = globals().get("_job_story")
@@ -7851,6 +7876,26 @@ def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
         orders.MySqlStore(_connect),
         orders.Order(target=name, command="use", kind="hearth", source=source),
     )
+
+
+# THE STARTING LANDS' RANDOM BOTS (standstill.start_land_*, #2614): every bot
+# in the world on map 530 that no roster family holds. The zone and the guild
+# are judged in standstill, so an empty guild list needs no SQL of its own.
+_START_LAND_BOTS_SQL = (
+    "SELECT s.name, s.level, s.map_id, s.zone_id, s.pos_x, s.pos_y, s.health, "
+    "s.in_combat, g.name AS guild_name "
+    "FROM overseer_snapshot s LEFT JOIN guild g ON g.guildid = s.guild_id "
+    "LEFT JOIN overseer_roster r ON r.name = s.name COLLATE utf8mb4_unicode_ci "
+    "WHERE s.updated_at > NOW() - INTERVAL 60 SECOND AND s.is_bot = 1 "
+    "AND s.map_id = 530 AND r.name IS NULL"
+)
+
+
+def _fetch_start_land_bots() -> list:
+    """The rows _START_LAND_BOTS_SQL reads. Reads only."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_START_LAND_BOTS_SQL)
+        return list(cur.fetchall())
 
 
 def _holders_of(quest_id: int) -> set:
@@ -9733,6 +9778,7 @@ PASSES = (
     _Pass("_guild_share_loop"),
     _Pass("_vendor_loop"),
     _Pass("_strand_hearth_loop"),
+    _Pass("_start_land_hearth_loop"),
     _Pass("_bank_loop"),
     _Pass("_guild_bank_loop"),
     _Pass("_guild_dues_loop"),
@@ -10163,6 +10209,10 @@ class Bridge(discord.Client):
         # guild jobs passes of both guilds. In memory; a restart counts every
         # stand again from its first pass.
         self._guild_still: dict = {}
+        # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
+        # #2614): the same anchors for the bots on map 530 outside the managed
+        # guilds. In memory; a restart counts every stand again.
+        self._start_still: dict = {}
         # family -> {"asked": when, "acted": when}, monotonic, for the
         # movement choice's own clock (jev_movement.ASK_SECONDS and
         # ACT_COOLDOWN_SECONDS). In memory; a restart may ask once early.
@@ -18754,6 +18804,49 @@ class Bridge(discord.Client):
             len(live), watching, sent_names, skipped))
         return sent
 
+    async def _start_land_hearth_loop(self) -> None:
+        """Run the starting lands' hearth on its own clock (#2614)."""
+        await self.wait_until_ready()
+        cycle = float(os.environ.get("START_LAND_CYCLE_SECONDS",
+                                     standstill.START_LAND_CYCLE_SECONDS))
+        await asyncio.sleep(min(cycle, 120.0))
+        while not self.is_closed():
+            try:
+                await self._hearth_start_land_bots()
+            except Exception:
+                log.exception("start-land hearth: pass failed; retrying next cycle")
+            await asyncio.sleep(cycle)
+
+    async def _hearth_start_land_bots(self) -> int:
+        """Send a random bot that has stood still in the starting lands, or in
+        The North Sea beside them, home by its own hearthstone (#2614).
+
+        THE BOT HAS NOWHERE TO BE SENT. The realm limits playerbots' random
+        teleports to maps 0 and 1, so a bot on map 530 is never teleported,
+        and no other pass reads a bot outside the managed guilds. A bot that
+        has stood standstill.START_LAND_STILL_MINUTES is hearthed, once an
+        hour at most, only where its stone lands in a starting land or on a
+        classic continent: never in Outland. The stone is the bot's own item;
+        nothing is granted.
+        """
+        rows = await asyncio.to_thread(_fetch_start_land_bots)
+        bots = standstill.start_land_bots(rows, guildrun.limits().guilds)
+        now = time.monotonic()
+        self._start_still = standstill.track(self._start_still, bots, now)
+        due = standstill.start_land_due(self._start_still, bots, now)
+        sent, skipped = [], []
+        if due:
+            names = [b.name for b in due]
+            reads = await asyncio.to_thread(_movement_reads, names)
+            held = await asyncio.to_thread(
+                _hearth_backed_off_names, names, standstill.START_LAND_SOURCE)
+            sent, skipped = standstill.start_land_choose(
+                due, reads["binds"], reads["bind_zones"], reads["hearthed"], held)
+        for name in sent:
+            await asyncio.to_thread(_insert_hearth, name, standstill.START_LAND_SOURCE)
+        log.info("%s", standstill.start_land_summary(len(bots), len(due), sent, skipped))
+        return len(sent)
+
     async def _trades_for_every_family(self) -> None:
         """Choose, declare and walk to the professions of every other family (#211).
 
@@ -27335,6 +27428,9 @@ class Bridge(discord.Client):
         lent_hold = getattr(self, "_family_lent_hold", None)
         if lent_hold is not None and await lent_hold(key, fam):
             globals().get("_say_queue_hold", lambda *a: None)(key, "lent to a guild run")
+            # Off the job while it waits (#2210). Looked up: the queue tests
+            # load this method in isolation.
+            globals().get("_note_heads_off_job", lambda r, k: None)({key: rows}, (key,))
             return
         holds = getattr(self, "_queue_holds", None)
         if holds is not None and await holds(key, rows, fam):
@@ -27639,6 +27735,11 @@ class Bridge(discord.Client):
 
     async def _campaign_queue_once(self) -> None:
         """One pass: every family with a pending entry, off its own leader."""
+        # A family taken out of the step below is off its dungeon job, and the
+        # stall breaker's silence clock restarts from it (#2210). Looked up:
+        # the queue tests load this method in isolation.
+        off_job = globals().get("_note_heads_off_job", lambda rows, keys: None)
+
         # WHAT THE MODULE CAN CROSS, read before any door is judged, so a
         # queued or planned door on the other continent is refused or allowed
         # by what the running worldserver says it can do (mod-overseer#671).
@@ -27663,6 +27764,7 @@ class Bridge(discord.Client):
         operator_held = getattr(self, "_operator_held", None)
         if operator_held is not None:
             stood = await operator_held(set(fams) | set(pending), "queue")
+            off_job(pending, stood)
             pending = {k: v for k, v in pending.items() if k not in stood}
             fams = {k: v for k, v in fams.items() if k not in stood}
             say_held = getattr(self, "_say_spire_held", None)
@@ -27694,7 +27796,9 @@ class Bridge(discord.Client):
         # is an empty queue to everything below: no step, no travel claim.
         trade_turn = getattr(self, "_trade_turn_pass", None)
         if trade_turn is not None:
+            before = pending
             pending = await trade_turn(pending, fams)
+            off_job(before, set(before) - set(pending))
         # THE TRAVEL COLUMN FIRST, AND FOR EVERY FAMILY (#227): a family whose
         # queue emptied must get its town errands back this pass too.
         note_stalls = getattr(self, "_note_stalls", None)
