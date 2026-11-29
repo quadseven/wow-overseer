@@ -223,6 +223,7 @@ import recruit
 import realmread
 import relay
 import runreport
+import runstory
 import retire
 import retrygate
 import situation
@@ -9534,6 +9535,246 @@ ACTIVITY_RESTORE_RETRY_SECONDS = 120.0
 ACTIVITY_REST_SECONDS = 20 * 60.0
 
 
+# --- run talk (#2153): party and guild chat about what really happened -------
+#
+# runstory decides every word; these read the rows it reads and speak what it
+# returns. The first pass only takes each table's newest id, so a bridge
+# restart never narrates history, and takes the guild's earlier kills from
+# the run record, so a "first kill" is first against everything on record.
+RUN_TALK_SECONDS = float(os.environ.get("RUN_TALK_SECONDS", "20"))
+RUN_TALK_SOURCE = "overseer:runtalk"
+# A cap on each read, so a backlog after an outage cannot flood one pass.
+RUN_TALK_ROWS = 200
+# A member counts as online while its snapshot is this fresh.
+RUN_TALK_ONLINE_SECONDS = 120
+
+_RUN_TALK_MEMBERS_SQL = (
+    "SELECT r.name, r.family, c.level, g.name AS guild FROM overseer_roster r "
+    "JOIN characters c ON c.name = r.name "
+    "LEFT JOIN guild_member gm ON gm.guid = c.guid "
+    "LEFT JOIN guild g ON g.guildid = gm.guildid "
+    "WHERE r.enabled = 1 AND r.family IS NOT NULL AND r.family <> ''"
+)
+_RUN_TALK_ONLINE_SQL = (
+    "SELECT name FROM overseer_snapshot WHERE updated_at > NOW() - INTERVAL "
+    + str(RUN_TALK_ONLINE_SECONDS) + " SECOND AND name IN ({holes})"
+)
+_RUN_TALK_TOPS = (
+    ("run_event", "SELECT MAX(id) AS n FROM overseer_dungeon_run_event"),
+    # Bounded on the created_at key; a quiet day reads 0, and the deaths read
+    # below is time-bounded too, so old deaths are never narrated.
+    ("death", "SELECT MAX(id) AS n FROM overseer_death "
+              "WHERE created_at >= NOW() - INTERVAL 1 DAY"),
+    ("event", "SELECT MAX(id) AS n FROM overseer_event"),
+)
+_RUN_TALK_RUN_EVENTS_SQL = (
+    "SELECT id, run_id, leader_name, kind, detail FROM overseer_dungeon_run_event "
+    "WHERE id > %s ORDER BY id LIMIT " + str(RUN_TALK_ROWS)
+)
+_RUN_TALK_DEATHS_SQL = (
+    "SELECT id, character_name, killer_name, map FROM overseer_death "
+    "WHERE id > %s AND created_at >= NOW() - INTERVAL 10 MINUTE "
+    "AND character_name IN ({holes}) ORDER BY id LIMIT "
+    + str(RUN_TALK_ROWS)
+)
+_RUN_TALK_EVENTS_SQL = (
+    "SELECT id, character_name, kind, subject_id, subject_name, subject_quality, "
+    "level, map FROM overseer_event WHERE id > %s "
+    "AND kind IN ('item_loot', 'level_up') AND character_name IN ({holes}) "
+    "ORDER BY id LIMIT " + str(RUN_TALK_ROWS)
+)
+_RUN_TALK_RUNS_SQL = (
+    "SELECT id, leader_name, map_id, ended_at IS NULL AS open "
+    "FROM overseer_dungeon_run WHERE ended_at IS NULL OR id IN ({holes})"
+)
+# Two reads, not a join: the tables sit in different collation groups
+# (tests/test_collation_split.py), and a run id is a number.
+_RUN_TALK_BOSS_RUNS_SQL = (
+    "SELECT DISTINCT run_id FROM overseer_dungeon_run_event WHERE kind = 'boss'"
+)
+_RUN_TALK_KILLED_SQL = (
+    "SELECT DISTINCT leader_name, map_id FROM overseer_dungeon_run "
+    "WHERE outcome = 'complete' OR id IN ({holes})"
+)
+_RUN_TALK_ITEM_SQL = (
+    "SELECT entry, InventoryType AS inv, ItemLevel AS ilvl "
+    "FROM acore_world.item_template WHERE entry = %s"
+)
+_RUN_TALK_WORN_SQL = (
+    "SELECT ii.itemEntry AS entry, it.name, it.InventoryType AS inv, "
+    "it.ItemLevel AS ilvl FROM character_inventory ci "
+    "JOIN characters c ON c.guid = ci.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE ci.bag = 0 AND ci.slot < 19 AND c.name = %s"
+)
+
+
+@dataclasses.dataclass
+class _RunTalk:
+    """What run talk remembers between passes: the cursors (None until the
+    first pass), the lines each run heard, the guilds' lately heard lines and
+    last reaction, the reactions still waiting, and the guilds' kills."""
+
+    cursors: dict | None = None
+    heard: dict = dataclasses.field(default_factory=dict)
+    guild_heard: dict = dataclasses.field(default_factory=dict)
+    guild_last: dict = dataclasses.field(default_factory=dict)
+    pending: list = dataclasses.field(default_factory=list)
+    killed: set = dataclasses.field(default_factory=set)
+
+
+def _run_talk_rows(cur, sql: str, args: tuple) -> list:
+    """The rows, or [] when this realm lacks the table or a column (1054,
+    1146); any other error is raised to the pass, which logs it."""
+    try:
+        cur.execute(sql, args)
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            log.info("run talk: this realm cannot answer %.60s", sql)
+            return []
+        raise
+    return [dict(row) for row in cur.fetchall()]
+
+
+def _holes_for(names) -> str:
+    return ", ".join(["%s"] * len(names))
+
+
+def _run_talk_members() -> list:
+    """Every family member the roster drives, with guild, level and presence."""
+    with _connect() as conn, conn.cursor() as cur:
+        rows = _run_talk_rows(cur, _RUN_TALK_MEMBERS_SQL, ())
+        names = [str(r["name"]) for r in rows]
+        online = set()
+        if names:
+            sql = _RUN_TALK_ONLINE_SQL.format(holes=_holes_for(names))  # noqa: S608 - placeholders from a COUNT, values bound
+            online = {str(r["name"]) for r in _run_talk_rows(cur, sql, tuple(names))}
+    return [runstory.TalkMember(str(r["name"]), str(r["family"]), str(r.get("guild") or ""),
+                                int(r.get("level") or 0), str(r["name"]) in online)
+            for r in rows]
+
+
+def _run_talk_seed(talk: _RunTalk, members: list) -> None:
+    """The first pass: each table's newest id, and the guilds' earlier kills."""
+    guild_of = {m.name: m.guild for m in members}
+    with _connect() as conn, conn.cursor() as cur:
+        talk.cursors = {
+            key: int(((_run_talk_rows(cur, sql, ()) or [{}])[0]).get("n") or 0)
+            for key, sql in _RUN_TALK_TOPS
+        }
+        ids = [int(r["run_id"]) for r in _run_talk_rows(cur, _RUN_TALK_BOSS_RUNS_SQL, ())
+               if r.get("run_id")] or [0]
+        sql = _RUN_TALK_KILLED_SQL.format(holes=_holes_for(ids))  # noqa: S608 - placeholders from a COUNT, values bound
+        for row in _run_talk_rows(cur, sql, tuple(ids)):
+            guild = guild_of.get(str(row.get("leader_name") or ""))
+            if guild:
+                talk.killed.add((guild, int(row.get("map_id") or 0)))
+    log.info("run talk: listening from %s; %d guild kill(s) on record",
+             talk.cursors, len(talk.killed))
+
+
+def _run_talk_worn(cur, row: dict, level: int) -> str:
+    """The genuinely old piece a looted item replaces, read for the winner."""
+    item = _run_talk_rows(cur, _RUN_TALK_ITEM_SQL, (int(row.get("subject_id") or 0),))
+    if not item:
+        return ""
+    worn = _run_talk_rows(cur, _RUN_TALK_WORN_SQL, (row["character_name"],))
+    return runstory.old_worn(level, item[0], worn)
+
+
+def _run_talk_runs(cur, run_events: list) -> dict:
+    """{run id: {id, leader, map, place, open}} for the open runs and the
+    runs this batch names."""
+    ids = sorted({int(r.get("run_id") or 0) for r in run_events} - {0}) or [0]
+    sql = _RUN_TALK_RUNS_SQL.format(holes=_holes_for(ids))  # noqa: S608 - placeholders from a COUNT, values bound
+    return {
+        int(r["id"]): {"id": int(r["id"]), "leader": str(r.get("leader_name") or ""),
+                       "map": int(r.get("map_id") or 0), "open": bool(r.get("open")),
+                       "place": achievements.MAP_NAMES.get(int(r.get("map_id") or 0), "")}
+        for r in _run_talk_rows(cur, sql, tuple(ids))
+    }
+
+
+def _run_talk_batch(cursors: dict, members: list) -> dict:
+    """The rows written since the cursors, which move past them."""
+    names = [m.name for m in members]
+    level = {m.name: m.level for m in members}
+    holes = _holes_for(names)
+    with _connect() as conn, conn.cursor() as cur:
+        run_events = _run_talk_rows(cur, _RUN_TALK_RUN_EVENTS_SQL, (cursors["run_event"],))
+        deaths = _run_talk_rows(cur, _RUN_TALK_DEATHS_SQL.format(holes=holes),  # noqa: S608 - placeholders from a COUNT, values bound
+                                (cursors["death"], *names))
+        events = _run_talk_rows(cur, _RUN_TALK_EVENTS_SQL.format(holes=holes),  # noqa: S608 - placeholders from a COUNT, values bound
+                                (cursors["event"], *names))
+        for row in events:
+            if int(row.get("subject_quality") or 0) >= runstory.RARE:
+                row["worn"] = _run_talk_worn(cur, row, level.get(row["character_name"], 0))
+        runs = _run_talk_runs(cur, run_events)
+    for key, rows in (("run_event", run_events), ("death", deaths), ("event", events)):
+        cursors[key] = max([cursors[key], *(int(r["id"]) for r in rows)])
+    return {"run_events": run_events, "deaths": deaths, "events": events, "runs": runs}
+
+
+def _run_talk_bosses(happened: list, runs: dict) -> list:
+    """The batch's boss kills, as runstory.guild_firsts reads them."""
+    return [
+        {"key": h.key, "family": h.family, "who": h.who,
+         "map": runs[h.run]["map"], "place": h.place}
+        for h in happened if h.kind == runstory.BOSS and h.run in runs
+    ]
+
+
+def _run_talk_forget(talk: _RunTalk, runs: dict, members: list) -> None:
+    """Forget what an ended run heard, and a family's walk once it is inside."""
+    family_of = {m.name: m.family for m in members}
+    open_ids = {rid for rid, run in runs.items() if run["open"]}
+    inside = {family_of.get(run["leader"]) for rid, run in runs.items() if run["open"]}
+    for key in list(talk.heard):
+        ended = isinstance(key, int) and key not in open_ids
+        walked = isinstance(key, tuple) and key[1] in inside
+        if ended or walked:
+            del talk.heard[key]
+
+
+def _speak_run_talk(lines: list) -> int:
+    """Say each line through the send seam; a refused write is logged and the
+    next line is still said."""
+    said = 0
+    for line in lines:
+        try:
+            if _insert_speak(relay.SpeakCommand(
+                    line.speaker, line.channel, line.text, "", RUN_TALK_SOURCE)):
+                said += 1
+        except pymysql.err.MySQLError:
+            log.exception("run talk: %s's %s line was not said: %r",
+                          line.speaker, line.channel, line.text)
+    return said
+
+
+def _run_talk_pass(talk: _RunTalk) -> int:
+    """One pass of run talk: read what happened, decide, speak. The count said."""
+    members = _run_talk_members()
+    if not members:
+        return 0
+    if talk.cursors is None:
+        _run_talk_seed(talk, members)
+        return 0
+    batch = _run_talk_batch(talk.cursors, members)
+    happened = runstory.run_happenings(
+        batch["run_events"], batch["deaths"], batch["events"], batch["runs"], members)
+    happened += runstory.guild_firsts(
+        _run_talk_bosses(happened, batch["runs"]), talk.killed,
+        {m.name: m.guild for m in members})
+    now = time.monotonic()
+    lines = runstory.party_lines(happened, members, talk.heard)
+    talk.pending += runstory.guild_notable(happened, members, now)
+    said, talk.pending = runstory.guild_lines(
+        talk.pending, members, talk.guild_heard, talk.guild_last, now)
+    _run_talk_forget(talk, batch["runs"], members)
+    return _speak_run_talk(lines + said)
+
+
 @dataclasses.dataclass(frozen=True)
 class _Pass:
     """One forever-loop the bridge starts: the Bridge coroutine method it
@@ -9620,6 +9861,7 @@ PASSES = (
     _Pass("_stray_follow_loop"),
     _Pass("_member_ride_loop"),
     _Pass("_guild_gather_loop"),
+    _Pass("_run_talk_loop"),
 )
 
 
@@ -17659,6 +17901,21 @@ class Bridge(discord.Client):
                     task.add_done_callback(_jev_task_done)
                 except Exception:
                     log.exception("loot council: an open row could not be read; skipped")
+
+    async def _run_talk_loop(self) -> None:
+        """Party and guild chat about what really happened (#2153), every
+        RUN_TALK_SECONDS. A failed pass is logged and the next one runs."""
+        await self.wait_until_ready()
+        talk = _RunTalk()
+        while True:
+            await asyncio.sleep(RUN_TALK_SECONDS)
+            try:
+                said = await asyncio.to_thread(_run_talk_pass, talk)
+            except Exception:
+                log.exception("run talk: the pass failed")
+                continue
+            if said:
+                log.info("run talk: said %d line(s)", said)
 
     async def _answer_loot_council(self, council_row, asking: set) -> None:
         """Decide one council row and write it back."""
