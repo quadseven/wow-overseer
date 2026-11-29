@@ -1,46 +1,90 @@
-// The gaming section (#2075): both families, both guilds and the Major
-// Moments feed, drawn only from the overseer site's existing reads
-// (/api/family, /api/realm, /api/v2/roster, /api/loot). The pure shaping
-// lives in models/gaming.js; this view feeds it the cached payloads and
-// prints the sync state those reads report, so a failed refresh leaves
-// the last good data on screen marked stale instead of blanking it.
-
-import { html, pageHead } from "../ui.js";
+import {
+  html, pageHead, sectionHead, notMeasured, value, item, state, pendingRead,
+  readState, plural,
+} from "../ui.js";
 import { familyKeys } from "../families.js";
+import { toSeconds } from "../models/time.js";
 import * as G from "../models/gaming.js";
 
 const REALM = "/api/realm";
 const ROSTER = "/api/v2/roster";
 const LOOT = "/api/loot";
+const CHRONICLE = "/api/v2/chronicle";
+const RECAP = "/api/recap";
 const familyPath = (key) => "/api/family?family=" + encodeURIComponent(key);
 
-function paths(ctx) {
-  return [REALM, ROSTER, LOOT, ...familyKeys().map(familyPath)];
+function paths() {
+  return [REALM, ROSTER, LOOT, CHRONICLE, RECAP, ...familyKeys().map(familyPath)];
+}
+
+function stamp(value) {
+  const seconds = toSeconds(value);
+  return seconds === null ? notMeasured("source time not measured") : new Date(seconds * 1000).toISOString();
+}
+
+function syncLine(sync) {
+  if (sync.lastSync === null) {
+    if (!sync.failed) return "Last sync not yet completed";
+    return sync.stale
+      ? "Last sync not yet completed (stale: showing available data after a failed read)"
+      : "Last sync not yet completed (the world did not answer for every read)";
+  }
+  let line = "Last sync " + new Date(sync.lastSync).toISOString();
+  if (sync.stale) {
+    line += sync.failed
+      ? " (stale: showing the last good data because a daily refresh failed)"
+      : " (stale: the daily refresh is overdue)";
+  } else if (sync.saved) line += " (showing the copy saved on this device while it refreshes)";
+  return line;
+}
+
+function familySection(reads, families) {
+  const cards = families.map((f) => html`<article class="card"><div class="row"><span class="card-title">${f.family}</span>${f.href ? html`<a href="${f.href}">Family board</a>` : ""}</div>${f.members.map((m) => html`<div class="row"><span class="b">${m.name}</span><span>${value(m.level, (n) => "L" + n)} ${m.class}</span><span class="muted">${m.activity}</span></div>`)}</article>`);
+  const waiting = reads.filter((r) => readState(r) !== "ready").map((r) => pendingRead(r, 1));
+  if (!cards.length && !waiting.length) return state("empty", "No families reported", "The realm read returned an empty family list.");
+  return html`<div class="grid">${cards}</div>${waiting}`;
+}
+
+function guildSection(realm, guilds) {
+  const wait = pendingRead(realm, 2);
+  if (wait) return wait;
+  if (!guilds.length) return state("empty", "No guilds reported", "The realm read returned an empty guild list.");
+  return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row"><a class="card-title" href="${g.href}">${g.name}</a>${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}${g.needed === null ? "" : ", " + g.needed + " needed"}</span></article>`)}</div>`;
+}
+
+function momentSection(loot, chronicle, moments) {
+  const waiting = [pendingRead(loot, 2), pendingRead(chronicle, 2)].filter(Boolean);
+  if (!moments.length && waiting.length) return html`${waiting}`;
+  if (!moments.length) return state("empty", "No major moments", "The current window has no epic or legendary loot, first kills, dungeon clears, or level milestones.");
+  const labels = { first_kill: "First kill", clear: "Dungeon clear", level: "Level milestone" };
+  return html`<div class="grid">${moments.map((m) => html`<article class="card"><div class="row">${m.item ? item(m.item) : ""}<span class="tag tag-neutral">${m.qualityName || labels[m.kind] || "Major moment"}</span></div>${m.href ? html`<a href="${m.href}">${m.line}</a>` : html`<span>${m.line}</span>`}<span class="muted">${m.guild} Chronicle ${stamp(m.at)}</span></article>`)}</div>${waiting}`;
+}
+
+function recapSection(read, recap) {
+  const wait = pendingRead(read, 1);
+  if (wait) return wait;
+  if (!recap) return state("empty", "No run recap", "The recap read has no live or last run to show.");
+  return html`<article class="card"><div class="row"><span class="card-title">${recap.headline}</span>${recap.live ? html`<span class="tag tag-accent">Live</span>` : ""}</div><span class="muted">${[recap.partyLine, recap.progressLine].filter(Boolean).join(" | ")}</span><div class="row"><span>${recap.dungeon}</span><span class="muted">${stamp(recap.at)}</span>${recap.href ? html`<a href="${recap.href}">Open the overseer story</a>` : ""}</div></article>`;
 }
 
 export default {
-  reads: (ctx) => paths(ctx),
-  every: 86400000,
+  reads: () => paths(),
+  every: G.REFRESH_MS,
   title: () => "Gaming",
   render(ctx) {
-    const reads = paths(ctx).map((p) => ctx.get(p));
-    const failed = reads.some((r) => r && r.error);
-    const at = Math.max(0, ...reads.map((r) => (r && r.at) || 0));
+    const familyReads = familyKeys().map((key) => ctx.get(familyPath(key)));
+    const realm = ctx.get(REALM);
+    const roster = ctx.get(ROSTER);
+    const loot = ctx.get(LOOT);
+    const chronicle = ctx.get(CHRONICLE);
+    const recap = ctx.get(RECAP);
+    const reads = paths().map((path) => ctx.get(path));
     const data = {
-      families: G.families(familyKeys().map((k) => (ctx.get(familyPath(k)) || {}).data)),
-      guilds: G.guilds(
-        (ctx.get(REALM) || {}).data,
-        ((ctx.get(ROSTER) || {}).data || {}).members || []
-      ),
-      moments: G.moments((ctx.get(LOOT) || {}).data),
+      families: G.families(familyReads, roster),
+      guilds: G.guilds(realm, roster),
+      moments: G.moments(loot, chronicle),
+      recap: G.recap(recap, realm),
     };
-    const state = G.sync(null, !failed && at > 0, at || null, data);
-    const syncLine = state.lastSync
-      ? "Last sync " + new Date(state.lastSync).toISOString() + (failed ? " (stale: the last refresh failed, showing the last good data)" : "")
-      : "Last sync not yet completed" + (failed ? " (stale: the last refresh failed)" : "");
-    const fams = data.families.map((f) => html`<div class="card"><span class="b">${f.family}</span>${f.members.map((m) => html`<div><span class="b">${m.name}</span> <span>L${m.level} ${m.class}</span> <span class="muted">${m.activity}</span></div>`)}</div>`);
-    const guilds = data.guilds.map((g) => html`<div class="card"><span class="b">${g.name}</span><span>${g.headline}</span><span class="muted">${g.size} members</span></div>`);
-    const moments = data.moments.map((m) => html`<div class="card"><a href="${m.href}"><span class="b">${m.item}</span></a><span>${m.winner} won it from ${m.source}${m.equipped ? " and equipped it" : ""}</span></div>`);
-    return html`${pageHead("Gaming", "Both families, both guilds, and the major moments, from the overseer reads.")}<p class="muted">${syncLine}</p><h2>Families</h2>${fams}<h2>Guilds</h2>${guilds}<h2>Major Moments</h2>${moments}`;
+    return html`${pageHead("Gaming", "Both families, both guilds, and the major moments, from the overseer reads.")}<p class="muted">${syncLine(G.syncState(reads))}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
   },
 };
