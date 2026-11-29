@@ -7587,6 +7587,23 @@ _MOVEMENT_HEARTHED = (
     "AND target_name IN (%s)")
 
 
+def _train_hearth_reads(names: list) -> tuple:
+    """(name -> hearthstone map, names that hearthed inside the hour) for the
+    class trainer pass's stranded members (classtrain.plan's `binds` and
+    `hearthed`). An unreadable read is no bind, so no hearth is planned.
+    Reads only."""
+    if not names:
+        return {}, frozenset()
+    try:
+        reads = _movement_reads(list(names))
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("%s hearthstone binds are unreadable; no hearth is planned",
+                      classtrain.LOG_PREFIX)
+        return {}, frozenset()
+    binds = {name: int(point.map) for name, point in reads["binds"].items()}
+    return binds, frozenset(reads["hearthed"])
+
+
 def _movement_reads(names: list) -> dict:
     """Hearthstone points and who hearthed in the last hour. Reads only."""
     out = {"binds": {}, "hearthed": frozenset(), "bind_zones": {}}
@@ -21391,6 +21408,14 @@ class Bridge(discord.Client):
             await asyncio.to_thread(_guild_cross_rows)
             if needs_crossing else ()
         )
+        # A stranded member's hearthstone may be its way to a trainer map
+        # where no boat sails (classtrain.ISLAND_ZONES, #2640).
+        binds, hearthed = (
+            await asyncio.to_thread(
+                _train_hearth_reads, [n for n in stranded if n in walkers])
+            if needs_crossing and trainer_spawns is not None
+            else ({}, frozenset())
+        )
         walks, notes = classtrain.plan(
             trainees, walkers,
             classtrain.recent_walkers(
@@ -21400,7 +21425,8 @@ class Bridge(discord.Client):
                 levels=levels, walkers=walkers),
             busy,
             cap=self._guild_walk_cap(), stranded=stranded,
-            trainer_spawns=trainer_spawns, cross_recent=cross_recent)
+            trainer_spawns=trainer_spawns, cross_recent=cross_recent,
+            binds=binds, hearthed=hearthed)
         _log_capped("guild training", notes)
         started = 0
         for walk in walks:
