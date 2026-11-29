@@ -73,6 +73,27 @@ RUNS = [
 ]
 
 
+# Each query the reader runs, by a marker in its SQL, and the rows it gets.
+# The first marker found wins, so the narrower ones come first.
+_ANSWERS = (
+    ("FROM overseer_roster", lambda: ROSTER),
+    ("MIN(id) AS first_id", lambda: [{"subject_id": 12201, "first_id": 1}]),
+    ("FROM overseer_event", lambda: [dict(e) for e in EVENTS]),
+    ("FROM overseer_death", lambda: DEATHS),
+    ("FROM overseer_dungeon_run", lambda: RUNS),
+    ("FROM guild_member", lambda: [{"guildid": 3, "name": n["name"]} for n in ROSTER]),
+    ("InventoryType AS inventory_type", lambda: [{"inventory_type": 13}]),
+    ("w.RequiredLevel", lambda: [{"entry": 2000, "name": "Old Club", "level": 20}]),
+)
+
+
+def _rows_for(sql):
+    for marker, rows in _ANSWERS:
+        if marker in sql:
+            return rows()
+    raise AssertionError(sql)
+
+
 class FakeCursor:
     def __init__(self):
         self.rows = []
@@ -80,24 +101,7 @@ class FakeCursor:
 
     def execute(self, sql, args=()):
         self.sql.append(sql)
-        if "FROM overseer_roster" in sql:
-            self.rows = ROSTER
-        elif "MIN(id) AS first_id" in sql:
-            self.rows = [{"subject_id": 12201, "first_id": 1}]
-        elif "FROM overseer_event" in sql:
-            self.rows = [dict(e) for e in EVENTS]
-        elif "FROM overseer_death" in sql:
-            self.rows = DEATHS
-        elif "FROM overseer_dungeon_run" in sql:
-            self.rows = RUNS
-        elif "FROM guild_member" in sql:
-            self.rows = [{"guildid": 3, "name": n["name"]} for n in ROSTER]
-        elif "InventoryType AS inventory_type" in sql:
-            self.rows = [{"inventory_type": 13}]
-        elif "w.RequiredLevel" in sql:
-            self.rows = [{"entry": 2000, "name": "Old Club", "level": 20}]
-        else:
-            raise AssertionError(sql)
+        self.rows = _rows_for(sql)
 
     def fetchall(self):
         return list(self.rows)

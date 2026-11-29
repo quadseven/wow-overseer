@@ -595,7 +595,10 @@ def stand_down(speaker: str, *, subject: str = "", place: str = "") -> str:
 # NEVER THE SAME LINE TWICE IN A RUN. Each run keeps the lines it said; a
 # wording already said is skipped for the next one in its pool, and a pool
 # with every wording said stays silent rather than repeat. The guild keeps the
-# same ledger, bounded to GUILD_SAID_KEEP lines.
+# same ledger, bounded to GUILD_SAID_KEEP lines. Only the LEDGERS_KEEP most
+# recently spoken-in runs and guilds keep a ledger (and a guild its last
+# moment spoken); an older one is forgotten, so a long-lived process does not
+# grow a ledger for every run it ever saw.
 #
 # THE GUILD AT A HUMAN RATE. Guild chat answers only notable events (an epic
 # or better drop, a boss the guild's families had never killed, a level that
@@ -628,6 +631,7 @@ GUILD_GAP_SECONDS = 240
 PRIME_SECONDS = 120
 ANSWERED_KEEP = 5000
 GUILD_SAID_KEEP = 500
+LEDGERS_KEEP = 200
 
 # The colors the client draws an item name in, by quality.
 _QUALITY_COLOR = {
@@ -881,6 +885,20 @@ class RunTalk:
         while len(self.answered) > ANSWERED_KEEP:
             del self.answered[next(iter(self.answered))]
 
+    def _ledger(self, scope: tuple) -> set:
+        """The lines said in this run or guild, kept most recent last."""
+        said = self.said.pop(scope, set())
+        self.said[scope] = said
+        while len(self.said) > LEDGERS_KEEP:
+            del self.said[next(iter(self.said))]
+        return said
+
+    def _spoke(self, guild, now: float) -> None:
+        self.guild_spoke.pop(guild, None)
+        self.guild_spoke[guild] = now
+        while len(self.guild_spoke) > LEDGERS_KEEP:
+            del self.guild_spoke[next(iter(self.guild_spoke))]
+
     def prime(self, events) -> None:
         """Mark what happened before the process listened as answered."""
         if self.primed:
@@ -906,7 +924,7 @@ class RunTalk:
         return lines
 
     def _party_run(self, run, todo: list, members) -> list:
-        said = self.said.setdefault(("run", run), set())
+        said = self._ledger(("run", run))
         lines = []
         ordered = sorted(
             _with_bursts(todo), key=lambda e: _PARTY_ORDER.get(e.get("kind"), 3)
@@ -949,7 +967,7 @@ class RunTalk:
             return None
         self._answer(key)
         speaker = _guild_speaker(event, speakers)
-        said = self.said.setdefault(("guild", guild), set())
+        said = self._ledger(("guild", guild))
         line = _fresh(
             _GUILD_WORDS.get(event.get("kind"), ()), _guild_values(event), said, key
         )
@@ -958,7 +976,7 @@ class RunTalk:
         said.add(_folded(line))
         while len(said) > GUILD_SAID_KEEP:
             said.pop()
-        self.guild_spoke[guild] = now
+        self._spoke(guild, now)
         return (speaker, line, guild)
 
 

@@ -182,6 +182,19 @@ class NoRepeatTest(unittest.TestCase):
         again = party(talk, [boss(2, "Grug", "Noxxion")], [], runs=[other])
         self.assertTrue(first and again)
 
+    def test_only_the_latest_runs_and_guilds_keep_a_ledger(self):
+        talk = chat.RunTalk()
+        for run in range(chat.LEDGERS_KEEP + 50):
+            talk.party(
+                [{"key": "b%d" % run, "kind": "boss_kill", "run": run, "boss": "X"}],
+                {run: ["Grug", "Og"]},
+            )
+            talk._spoke(run, float(run))
+        self.assertEqual(len(talk.said), chat.LEDGERS_KEEP)
+        self.assertEqual(len(talk.guild_spoke), chat.LEDGERS_KEEP)
+        self.assertIn(("run", chat.LEDGERS_KEEP + 49), talk.said)
+        self.assertNotIn(("run", 0), talk.said)
+
 
 class DropTest(unittest.TestCase):
     def test_the_item_is_linked_as_the_client_links_it(self):

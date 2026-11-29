@@ -1,0 +1,4 @@
+[
+  {"thread": "PRRT_kwDOUg1iIc69Mjix", "reply": "Fixed in tests/test_run_talk_bridge.py: FakeCursor.execute no longer carries the elif chain. The SQL-marker-to-rows mapping is now a module-level _ANSWERS table read by a small _rows_for(sql) helper, and execute just records the SQL and calls it. Unknown SQL still raises AssertionError.", "resolve": true},
+  {"thread": "PRRT_kwDOUg1iIc69MkGI", "reply": "Fixed in chat.py: RunTalk now gets its per-run and per-guild ledgers through _ledger(scope), which keeps them most recent last and forgets the oldest past LEDGERS_KEEP (200). guild_spoke is written through _spoke(guild, now) with the same cap. The header comment explains the bound, and tests/test_run_talk.py::NoRepeatTest::test_only_the_latest_runs_and_guilds_keep_a_ledger checks that both maps stop at LEDGERS_KEEP and drop the oldest run first.", "resolve": true}
+]
