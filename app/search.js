@@ -84,21 +84,45 @@ function onKey(e) {
   }
 }
 
+export const QUICK_ROWS = [
+  { name: "Live now", href: "#/now", sub: "Families and live streams" },
+  { name: "Stuck members", href: "#/members?stuck=1", sub: "Who is stuck and why" },
+  { name: "World map", href: "#/now/map", sub: "Where everyone is" },
+];
+
+export const GROUP_ORDER = ["Members", "Runs", "Dungeons", "Pages", "Items", "Quests"];
+
+export function orderGroups(groups) {
+  const rank = (label) => {
+    const i = GROUP_ORDER.indexOf(label);
+    return i < 0 ? GROUP_ORDER.length : i;
+  };
+  return groups.slice().sort((a, b) => rank(a.label) - rank(b.label));
+}
+
+function renderGroups(groups) {
+  return groups.map((g) => html`<div class="search-group">${g.label}</div>${g.rows.map((r) => html`<a class="search-hit" role="option" aria-selected="false" href="${r.href}"${r.item ? raw(' data-item="' + Number(r.item) + '"') : ""}><span class="name"${r.color ? html` style="color:${r.color}"` : ""}>${r.name}</span><span class="sub">${r.sub || ""}</span></a>`)}`).join("");
+}
+
 async function run(text) {
   const q = text.trim().toLowerCase();
   const mine = ++seq;
   if (!q) {
-    list.innerHTML = html`<div class="search-note">Type a name, an item, a quest or a dungeon. Press / anywhere to open, Esc to close.</div>`.s;
+    // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
+    list.innerHTML = renderGroups([{ label: "Quick", rows: QUICK_ROWS }]);
+    const first = hits()[0];
+    if (first) first.setAttribute("aria-selected", "true");
     return;
   }
   const answers = await Promise.all(providers.map((p) => Promise.resolve().then(() => p(q)).catch(() => [])));
   if (mine !== seq) return;
-  const groups = answers.flat().filter((g) => g && g.rows && g.rows.length);
+  const groups = orderGroups(answers.flat().filter((g) => g && g.rows && g.rows.length));
   if (!groups.length) {
     list.innerHTML = html`<div class="search-note">Nothing matches "${text.trim()}".</div>`.s;
     return;
   }
-  list.innerHTML = groups.map((g) => html`<div class="search-group">${g.label}</div>${g.rows.map((r, k) => html`<a class="search-hit" role="option" aria-selected="false" href="${r.href}"${r.item ? raw(' data-item="' + Number(r.item) + '"') : ""}><span${r.color ? html` style="color:${r.color}"` : ""}>${r.name}</span><span class="sub">${r.sub || ""}</span></a>`)}`).join("");
+  // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
+  list.innerHTML = renderGroups(groups);
   const first = hits()[0];
   if (first) first.setAttribute("aria-selected", "true");
 }
