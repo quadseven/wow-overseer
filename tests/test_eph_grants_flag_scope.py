@@ -1,8 +1,9 @@
-"""The rehearsal grant flag lives only in the ephemeral example and its guard.
+"""The grant flags live only in the ephemeral and rehearsal examples and their guard.
 
-No tracked file outside the ephemeral package, its example config, the
+No tracked file outside the ephemeral package, its example configs, the
 tests and the docs (so the Dockerfiles, units, env examples and workflows too) may carry the
-harness grants line or the variable that carries it, so a copy of one of those
+harness grants line or either variable that carries it (EPH_HARNESS_GRANTS,
+REHEARSAL_GRANTS_ENABLED), so a copy of one of those
 files cannot enable grants there.
 """
 
@@ -13,7 +14,9 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FLAG_TEXT = "grants: enabled"
 FLAG_NAME = "EPH_HARNESS_GRANTS"
-# The one place the flag is allowed: the ephemeral world's own example config.
+REHEARSAL_FLAG_NAME = "REHEARSAL_GRANTS_ENABLED"
+FLAG_MARKERS = (FLAG_TEXT, FLAG_NAME, REHEARSAL_FLAG_NAME)
+# The only places the flag is allowed: the ephemeral and rehearsal example configs.
 ALLOWED = {"data/ephemeral/config.example.env", "data/rehearsal/config.example.env"}
 # Not deployment files: the guard, its tests and the docs name the flag by design.
 EXEMPT_PREFIXES = ("ephemeral/", "rehearsal/", "tests/", "docs/")
@@ -43,13 +46,13 @@ def read_file(rel):
 
 
 def carriers(files, read):
-    """The deployment files, outside the allowed one, whose text carries the flag."""
+    """The deployment files, outside the allowed ones, whose text carries the flag."""
     bad = []
     for rel in files:
         if rel in ALLOWED or not is_deployment_file(rel):
             continue
         text = read(rel)
-        if FLAG_TEXT in text or FLAG_NAME in text:
+        if any(marker in text for marker in FLAG_MARKERS):
             bad.append(rel)
     return bad
 
@@ -69,7 +72,7 @@ class GrantsFlagScopeTest(unittest.TestCase):
 
     def test_the_allowed_file_is_the_one_that_carries_the_rehearsal_flag(self):
         text = (ROOT / "data/rehearsal/config.example.env").read_text(encoding="utf-8")
-        self.assertIn("REHEARSAL_GRANTS_ENABLED", text)
+        self.assertIn(REHEARSAL_FLAG_NAME, text)
         self.assertIn(FLAG_TEXT, text)
 
     def test_the_scan_names_a_unit_file_that_gains_the_line(self):
@@ -87,6 +90,15 @@ class GrantsFlagScopeTest(unittest.TestCase):
         texts = {".github/workflows/build.yml": "env:\n  EPH_HARNESS_GRANTS: x\n"}
         self.assertEqual(
             carriers(files, texts.__getitem__), [".github/workflows/build.yml"]
+        )
+
+    def test_the_scan_names_a_unit_file_that_gains_the_rehearsal_variable(self):
+        files = ["systemd/metric-watcher.service"]
+        texts = {
+            "systemd/metric-watcher.service": "[Service]\nEnvironment=REHEARSAL_GRANTS_ENABLED=1\n"
+        }
+        self.assertEqual(
+            carriers(files, texts.__getitem__), ["systemd/metric-watcher.service"]
         )
 
 
