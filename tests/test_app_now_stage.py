@@ -431,10 +431,10 @@ class TheNowMarkup(unittest.TestCase):
         self.assertIn('data-family="Grug" data-staged', body)
         self.assertEqual(body.count("data-staged"), 1)
 
-    def test_narrow_leads_with_the_families_and_trails_with_the_chips(self):
+    def test_narrow_puts_the_head_and_chips_above_the_families(self):
         body = render(True)
-        self.assertLess(body.index('class="fams"'), body.index('class="nchips"'))
-        self.assertLess(body.index('class="fams"'), body.index("now-head"))
+        self.assertLess(body.index("now-head"), body.index('class="fams"'))
+        self.assertLess(body.index('class="nchips"'), body.index('class="fams"'))
 
     def test_narrow_hears_only_the_staged_family(self):
         self.assertEqual(render(True, saved="Mok").count("data-hear="), 1)
