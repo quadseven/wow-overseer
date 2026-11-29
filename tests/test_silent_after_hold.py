@@ -16,7 +16,8 @@ import unittest
 import campaignqueue
 import dungeonstall
 import jobs
-from test_campaign_queue import _load
+from test_campaign_queue import FakeWorld, _load, _q, _queue_pass
+from test_trade_turn_queue import started_world
 
 HEAD = {"id": 159, "keyword": "dire-maul-east-east", "status": campaignqueue.ACTIVE}
 NAMES = ["Ugga", "Bork"]
@@ -33,7 +34,7 @@ class Clock:
 
 def silent_stall(job, db_seconds, clock, seen):
     ns = _load(
-        ["_silent_stall"],
+        ["_silent_stall", "_note_off_dungeon_job"],
         {
             "campaignqueue": campaignqueue,
             "dungeonstall": dungeonstall,
@@ -84,6 +85,83 @@ class AHeldFamilyStartsItsSilenceWhenTheHoldEnds(unittest.TestCase):
         self.job["now"] = "dungeon:dire-maul-east-east"
         other = dict(HEAD, id=160)
         self.assertIsNotNone(self.check(other, NAMES))
+
+
+class Marks:
+    """The bridge's off-job mark, loaded with its own map and clock, as the
+    queue pass looks it up."""
+
+    def __init__(self):
+        self.clock, self.seen = Clock(), {}
+        self.ns = _load(
+            ["_note_off_dungeon_job", "_note_heads_off_job"],
+            {
+                "campaignqueue": campaignqueue,
+                "time": self.clock,
+                "_OFF_DUNGEON_JOB_AT": self.seen,
+            },
+        )
+
+    def extra(self, **more):
+        return {
+            "_note_off_dungeon_job": self.ns["_note_off_dungeon_job"],
+            "_note_heads_off_job": self.ns["_note_heads_off_job"],
+            **more,
+        }
+
+
+def _held_by_operator(keys, where):
+    async def held(keys, where):
+        return set(keys)
+
+    return held(keys, where)
+
+
+class AFamilyTakenOutOfTheStepIsOffItsJob(unittest.TestCase):
+    """#2210, live: a family back from a 20 minute trade turn had its door
+    left 70 minutes later on the head's 3 hour database clock. The trade
+    turn, the operator hold and the lent-member hold take the family out of
+    the step before the stall breaker runs, so nothing marked it off."""
+
+    def test_a_trade_turn_marks_the_head_off_its_job(self):
+        marks = Marks()
+        w = started_world()
+        head = next(r for r in w.queue if r["id"] == 1)
+        self.assertEqual(campaignqueue.ACTIVE, head["status"])
+        _queue_pass(w, extra=marks.extra(_TRADE_TURN=w.held), **w.hooks())
+        self.assertEqual("quest", w.zug()["job"], "the turn took the job")
+        self.assertEqual({1: marks.clock.now}, marks.seen)
+
+        # The turn ends and the queue re-asserts the job: the next stall
+        # pass reads the time since the turn, not the head's start.
+        marks.clock.now += 60
+        job, db = {"now": "dungeon:ragefire"}, {"now": 3 * 3600}
+        check = silent_stall(job, db, marks.clock, marks.seen)
+        self.assertIsNone(check(dict(head), ["Zug"]))
+        marks.clock.now += 2 * 3600
+        self.assertIsNotNone(check(dict(head), ["Zug"]))
+
+    def test_a_family_waiting_for_a_lent_member_is_marked_off_its_job(self):
+        marks = Marks()
+        world = FakeWorld([_q(7, "ragefire", 5, "active", 0)])
+
+        async def lent(key, fam):
+            return True
+
+        _queue_pass(world, extra=marks.extra(), _family_lent_hold=lent)
+        self.assertEqual({7: marks.clock.now}, marks.seen)
+
+    def test_an_operator_held_family_is_marked_off_its_job(self):
+        marks = Marks()
+        world = FakeWorld([_q(8, "ragefire", 5, "active", 0)])
+        _queue_pass(world, extra=marks.extra(), _operator_held=_held_by_operator)
+        self.assertEqual({8: marks.clock.now}, marks.seen)
+
+    def test_a_queued_head_is_never_marked(self):
+        marks = Marks()
+        world = FakeWorld([_q(9, "ragefire", 5, "queued", 0)])
+        _queue_pass(world, extra=marks.extra(), _operator_held=_held_by_operator)
+        self.assertEqual({}, marks.seen)
 
 
 if __name__ == "__main__":
