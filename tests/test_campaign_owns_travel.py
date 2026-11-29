@@ -587,6 +587,34 @@ class AStaleTrainingStopOnTheLeader(unittest.TestCase):
         self.assertEqual(self.STOP, self.world.column["Zug"])
         self.assertIn("released=False", " ".join(self.log.lines))
 
+    def test_a_stop_rearmed_after_an_empty_read_gets_a_fresh_lease(self):
+        lease = townslot.ORPHAN_LEASE_SECONDS
+        self.world.learn_pending = True
+        _queue_pass(self.me, self.world)
+        self.clock.now = lease
+        _queue_pass(self.me, self.world)
+        self.assertEqual(self.STOP, self.world.column["Zug"])
+        self.assertEqual([("Zug", self.STOP)], self.world.stop_releases)
+
+        self.world.column["Zug"] = ""
+        self.clock.now = lease + 60.0
+        _queue_pass(self.me, self.world)
+
+        rearmed = lease + 120.0
+        self.world.learn_pending = False
+        self.world.column["Zug"] = self.STOP
+        self.clock.now = rearmed
+        _queue_pass(self.me, self.world)
+        self.clock.now = rearmed + lease - 1.0
+        _queue_pass(self.me, self.world)
+        self.assertEqual(self.STOP, self.world.column["Zug"])
+        self.assertEqual([("Zug", self.STOP)], self.world.stop_releases)
+
+        self.clock.now = rearmed + lease
+        _queue_pass(self.me, self.world)
+        self.assertEqual("", self.world.column["Zug"])
+        self.assertEqual([("Zug", self.STOP)] * 2, self.world.stop_releases)
+
     def test_the_campaigns_own_ground_aim_is_not_taken_early(self):
         world = FakeWorld(column="at:209:1190.3,840.6,8.9")
         me = _bridge_self(world, self.clock, self.log)
