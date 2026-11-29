@@ -20669,22 +20669,13 @@ class Bridge(discord.Client):
         for qid, reason in sorted(held.items()):
             key = (m.name, qid)
             old = ledger.get(key)
-            already_broken = questers.ledger_says_broken(ledger.get(key))
             old_reason = ledger_reasons.get(key)
             found = next((b for b in plan.broken if b.quest == qid), None)
-            refresh_transient = (
-                old == questers.LEDGER_STALLED
-                and found is not None
-                and questers.ledger_state("broken", found.ledger_reason)
-                == questers.LEDGER_BROKEN
-            )
-            reason_changed = key in ledger_reasons and old_reason != reason
             if (
-                already_broken
-                and not refresh_transient
-                and not reason_changed
-            ) or (
-                mono < self._quester_unledgered
+                not _quester_ledger_row_needs_write(
+                    key, old, old_reason, reason, ledger_reasons, found
+                )
+                or mono < self._quester_unledgered
             ):
                 continue
             if not await asyncio.to_thread(_record_quest_broken, found or questers.Broken(
@@ -45587,6 +45578,21 @@ QUESTER_JUDGED_MEMO = "quester_stall_judged"
 # OWED_*), so the questers leave them the rest. Past it a quester's hunt is the
 # walk alone.
 QUESTER_HUNTS = int(os.environ.get("QUESTER_HUNTS", "2"))
+
+
+def _quester_ledger_row_needs_write(
+    key, old, old_reason, reason, ledger_reasons, found
+) -> bool:
+    """Whether a held row adds a fact or replaces a less specific one."""
+    already_broken = questers.ledger_says_broken(old)
+    refresh_transient = (
+        old == questers.LEDGER_STALLED
+        and found is not None
+        and questers.ledger_state("broken", found.ledger_reason)
+        == questers.LEDGER_BROKEN
+    )
+    reason_changed = key in ledger_reasons and old_reason != reason
+    return not (already_broken and not refresh_transient and not reason_changed)
 
 
 def _quester_catalogue():
