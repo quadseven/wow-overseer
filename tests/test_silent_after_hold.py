@@ -93,17 +93,21 @@ class Marks:
 
     def __init__(self):
         self.clock, self.seen = Clock(), {}
-        self.note = _load(
-            ["_note_off_dungeon_job"],
+        self.ns = _load(
+            ["_note_off_dungeon_job", "_note_heads_off_job"],
             {
                 "campaignqueue": campaignqueue,
                 "time": self.clock,
                 "_OFF_DUNGEON_JOB_AT": self.seen,
             },
-        )["_note_off_dungeon_job"]
+        )
 
     def extra(self, **more):
-        return {"_note_off_dungeon_job": self.note, **more}
+        return {
+            "_note_off_dungeon_job": self.ns["_note_off_dungeon_job"],
+            "_note_heads_off_job": self.ns["_note_heads_off_job"],
+            **more,
+        }
 
 
 def _held_by_operator(keys, where):

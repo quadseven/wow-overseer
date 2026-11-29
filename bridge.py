@@ -6528,14 +6528,23 @@ def _note_off_dungeon_job(head: dict) -> None:
     THIS TOO (#2210). The trade turn, the operator hold and the lent-member
     hold take the family out of the queue step before the breaker runs, so
     the breaker never saw the family off the job and judged the time it spent
-    in them as silence on the door: a family back from a 20 minute trade turn
-    had its door left 70 minutes later on the head's 3 hour database clock.
+    in them, and everything before them, as silence on the door: the first
+    breaker pass after the family came back read the head's whole age.
     """
     if head.get("status") != campaignqueue.ACTIVE:
         return
     if len(_OFF_DUNGEON_JOB_AT) > 256:
         _OFF_DUNGEON_JOB_AT.clear()
     _OFF_DUNGEON_JOB_AT[int(head["id"])] = time.monotonic()
+
+
+def _note_heads_off_job(rows_by_family: dict, keys) -> None:
+    """Mark the head of each family in `keys` off its dungeon job: the queue
+    pass took those families out of the step (#2210)."""
+    for key in keys:
+        rows = rows_by_family.get(key)
+        if rows:
+            _note_off_dungeon_job(rows[0])
 
 
 def _silent_stall(head: dict, names: list):
@@ -27538,15 +27547,10 @@ class Bridge(discord.Client):
 
     async def _campaign_queue_once(self) -> None:
         """One pass: every family with a pending entry, off its own leader."""
-        def _note_off_job(rows_by_family: dict, keys) -> None:
-            # A family taken out of the step is off its dungeon job: the stall
-            # breaker's silence clock restarts from it (#2210). Looked up: the
-            # queue tests load this method in isolation.
-            note = globals().get("_note_off_dungeon_job")
-            for k in keys:
-                rows = rows_by_family.get(k)
-                if note is not None and rows:
-                    note(rows[0])
+        # A family taken out of the step below is off its dungeon job, and the
+        # stall breaker's silence clock restarts from it (#2210). Looked up:
+        # the queue tests load this method in isolation.
+        off_job = globals().get("_note_heads_off_job", lambda rows, keys: None)
 
         # WHAT THE MODULE CAN CROSS, read before any door is judged, so a
         # queued or planned door on the other continent is refused or allowed
@@ -27572,7 +27576,7 @@ class Bridge(discord.Client):
         operator_held = getattr(self, "_operator_held", None)
         if operator_held is not None:
             stood = await operator_held(set(fams) | set(pending), "queue")
-            _note_off_job(pending, stood)
+            off_job(pending, stood)
             pending = {k: v for k, v in pending.items() if k not in stood}
             fams = {k: v for k, v in fams.items() if k not in stood}
             say_held = getattr(self, "_say_spire_held", None)
@@ -27606,7 +27610,7 @@ class Bridge(discord.Client):
         if trade_turn is not None:
             before = pending
             pending = await trade_turn(pending, fams)
-            _note_off_job(before, set(before) - set(pending))
+            off_job(before, set(before) - set(pending))
         # THE TRAVEL COLUMN FIRST, AND FOR EVERY FAMILY (#227): a family whose
         # queue emptied must get its town errands back this pass too.
         note_stalls = getattr(self, "_note_stalls", None)
