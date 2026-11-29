@@ -29,6 +29,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import classic
 import situation
 
 # Less than this from where it was first read is the same spot: a bot shuffling
@@ -138,3 +139,143 @@ def minutes(anchors, name, now) -> int:
 def all_minutes(anchors, now) -> dict:
     """name -> minutes stood, for every anchored member."""
     return {name: minutes(anchors, name, now) for name in anchors or {}}
+
+
+# -- the starting lands' random bots (#2614) ----------------------------------
+#
+# WHY. Random bots on map 530 stand still far more often than bots elsewhere,
+# and low-level blood elves are left standing in The North Sea. The realm limits
+# playerbots' random teleports to maps 0 and 1, and the module at the pin drops
+# every teleport location on another map, so a bot on map 530 is never sent
+# anywhere. The guild jobs pass hearths a guild member that has stood still
+# (guildjobs.stood_still_step); nothing looked at a bot outside the managed
+# guilds. This is the same answer for those bots: the bot's own hearthstone,
+# used only when it lands in a starting land or on a classic continent, so no
+# bot of any level is sent into Outland.
+
+START_LAND_SOURCE = "start-land-hearth"
+# The sea north of Eversong Woods, where stuck blood elves stand. Not a starting land
+# (classic.STARTING_LAND_ZONES), but a bot there came from one.
+NORTH_SEA_ZONE = 3455
+# A rest, a drink or a wait for a boat lasts minutes; a stuck bot stands for
+# hours. Half the guild members' hour, because these bots have no other pass.
+START_LAND_STILL_MINUTES = 30
+# A stone that lands closer than this to where the bot stands moves nothing.
+START_LAND_BIND_NEAR_YARDS = 50.0
+# Rows written per pass at most, so a backlog drains over a few passes.
+START_LAND_HEARTHS_PER_PASS = 25
+START_LAND_CYCLE_SECONDS = 300.0
+
+
+@dataclass(frozen=True)
+class StartBot:
+    """A random bot read on map 530, as `track` reads a member."""
+
+    name: str
+    level: int
+    map_id: int
+    zone_id: int
+    x: float
+    y: float
+    alive: bool
+    in_combat: bool
+    online: bool = True
+
+
+def in_start_waters(map_id, zone_id) -> bool:
+    """A starting land, or The North Sea beside Eversong Woods."""
+    if classic.is_starting_land(map_id, zone_id):
+        return True
+    return (
+        int(map_id or 0) == classic.OUTLAND_MAP and int(zone_id or 0) == NORTH_SEA_ZONE
+    )
+
+
+def _start_bot(r) -> StartBot | None:
+    if r.get("pos_x") is None or r.get("pos_y") is None:
+        return None
+    if not in_start_waters(r.get("map_id"), r.get("zone_id")):
+        return None
+    return StartBot(
+        name=str(r["name"]),
+        level=int(r.get("level") or 0),
+        map_id=int(r["map_id"]),
+        zone_id=int(r["zone_id"]),
+        x=float(r["pos_x"]),
+        y=float(r["pos_y"]),
+        alive=int(r.get("health") or 0) > 0,
+        in_combat=bool(int(r.get("in_combat") or 0)),
+    )
+
+
+def start_land_bots(rows, managed_guilds) -> list:
+    """The bots in `rows` standing in the starting lands or The North Sea,
+    outside the managed guilds (the guild jobs pass owns those)."""
+    managed = set(managed_guilds or ())
+    out = []
+    for r in rows or ():
+        if r.get("guild_name") and r.get("guild_name") in managed:
+            continue
+        b = _start_bot(r)
+        if b is not None:
+            out.append(b)
+    return out
+
+
+def start_land_due(anchors, bots, now) -> list:
+    """The bots alive, out of combat, that have stood START_LAND_STILL_MINUTES."""
+    return [
+        b
+        for b in bots or ()
+        if b.alive
+        and not b.in_combat
+        and minutes(anchors, b.name, now) >= START_LAND_STILL_MINUTES
+    ]
+
+
+def start_land_why_not(bot, bind, bind_zone, hearthed, held) -> str:
+    """Why `bot` is not hearthed, or "" when its stone may be used. `bind` is
+    its situation.Point, `bind_zone` the zone the stone lands in."""
+    if bot.name in hearthed:
+        return "hearthed within the last hour"
+    if bot.name in held:
+        return "its last hearth was refused, backing off"
+    if bind is None:
+        return "no hearthstone point read"
+    if classic.outside_at(bind.map, bind_zone):
+        return "its stone lands outside the classic world"
+    near = math.hypot(bind.x - bot.x, bind.y - bot.y) < START_LAND_BIND_NEAR_YARDS
+    if bind.map == bot.map_id and near:
+        return "its stone lands where it stands"
+    return ""
+
+
+def start_land_choose(due, binds, bind_zones, hearthed, held) -> tuple:
+    """([names to hearth], [(name, why not)]) for the due bots, at most
+    START_LAND_HEARTHS_PER_PASS hearthed."""
+    sent, skipped = [], []
+    for b in due or ():
+        why = start_land_why_not(
+            b, (binds or {}).get(b.name), (bind_zones or {}).get(b.name), hearthed, held
+        )
+        if not why and len(sent) >= START_LAND_HEARTHS_PER_PASS:
+            why = "over this pass's cap, next pass"
+        if why:
+            skipped.append((b.name, why))
+        else:
+            sent.append(b.name)
+    return sent, skipped
+
+
+def start_land_summary(read, watching, sent, skipped) -> str:
+    """One line per pass: bots read, bots due, who was hearthed, who was not."""
+    line = "start-land hearth: read %d bot(s), %d stood still, hearthed %d" % (
+        int(read),
+        int(watching),
+        len(sent),
+    )
+    if sent:
+        line += " (%s)" % ", ".join(sent)
+    if skipped:
+        line += "; not: " + ", ".join("%s (%s)" % (n, why) for n, why in skipped)
+    return line

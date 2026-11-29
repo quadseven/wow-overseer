@@ -260,7 +260,7 @@ class TheEconomyView(unittest.TestCase):
         by = {g["label"]: g["rows"][0] for g in got}
         self.assertEqual(by["Members"]["href"], "#/m/Grug")
         self.assertEqual(by["Items"]["item"], 2589)
-        self.assertEqual(by["Quests"]["href"], "#/m/Bork/quests")
+        self.assertEqual(by["Quests"]["href"], "#/quests/83")
         self.assertEqual(by["Dungeons"]["href"], "#/guilds/bonkers/runs")
         self.assertEqual(by["Runs"]["href"], "#/runs/424")
 

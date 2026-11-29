@@ -431,10 +431,10 @@ class TheNowMarkup(unittest.TestCase):
         self.assertIn('data-family="Grug" data-staged', body)
         self.assertEqual(body.count("data-staged"), 1)
 
-    def test_narrow_leads_with_the_families_and_trails_with_the_chips(self):
+    def test_narrow_puts_the_head_and_chips_above_the_families(self):
         body = render(True)
-        self.assertLess(body.index('class="fams"'), body.index('class="nchips"'))
-        self.assertLess(body.index('class="fams"'), body.index("now-head"))
+        self.assertLess(body.index("now-head"), body.index('class="fams"'))
+        self.assertLess(body.index('class="nchips"'), body.index('class="fams"'))
 
     def test_narrow_hears_only_the_staged_family(self):
         self.assertEqual(render(True, saved="Mok").count("data-hear="), 1)
@@ -451,9 +451,15 @@ class TheStageOwnsTheTopEdge(unittest.TestCase):
         self.assertLess(stage, shell.index('<header class="topbar">'))
         self.assertLess(shell.index('<header class="topbar">'), shell.index("<main "))
 
-    def test_the_top_bar_scrolls_away_only_under_a_shown_stage(self):
+    def test_the_top_bar_is_dropped_only_under_a_shown_stage(self):
         css = (APP / "views" / "now.css").read_text(encoding="utf-8")
-        self.assertIn(".stage:not([hidden]) + .topbar { position: static;", css)
+        self.assertIn(
+            ".stage:not([hidden])[data-compact] + .topbar { display: none; }", css
+        )
+        self.assertIn(
+            ".stage:not([hidden]):not([data-compact]) + .topbar { position: static;",
+            css,
+        )
         self.assertNotIn('.app[data-view="now"] .topbar', css)
 
 
