@@ -67,7 +67,7 @@ whether questing, travel or combat also stalled XP in the 40 to 60 band.
 
 ## Bots on map 530 have no teleport destination
 
-A census on November 15, 2026 found 207 of 2,602 bots on map 530, where the blood elf and draenei starting lands are. Over 5 minutes, 91 of them (44 percent) did not move, compared with 5.8 percent of all other bots. Another 36 blood elves of levels 1 to 11 stood at one spot in The North Sea (zone 3455). [Issue](https://github.com/quadseven/wow-overseer/issues/2614).
+Random bots on map 530, where the blood elf and draenei starting lands are, stand still far more often than bots on other maps. Low-level blood elves are also left standing in The North Sea (zone 3455). [Issue](https://github.com/quadseven/wow-overseer/issues/2614).
 
 The realm sets `Playerbots.RandomBotMaps = 0,1`. According to the ticket's read of the pinned module, `RandomPlayerbotMgr::RandomTeleportByLocations` in `src/Bot/RandomPlayerbotMgr.cpp` removes every teleport location on a map outside that list. As a result, playerbots never sends a bot on map 530 anywhere. This change did not re-read that file, and how bots end up in the sea was not read either. The guild jobs pass hearths a guild member that has stood still (`guildjobs.stood_still_step`). No pass checked bots outside the managed guilds.
 
@@ -77,7 +77,7 @@ Rejected options:
 
 - Adding 530 to `Playerbots.RandomBotMaps`. The pinned list has no level filter, so a bot of level 58 or higher could be teleported into Outland. The ticket rules out a config flip alone.
 - Adding a level filter to the playerbots map list. This needs a patch to the fork and a worldserver roll. It also still teleports bots instead of moving them by their own means.
-- A start-zone exit by the overseer's own travel (orb to Undercity, boat to Auberdine). The bots in the census are levels 1 to 11 and belong in their starting zones. A crossing would take them away from content at their level. It could come later for bots that have outgrown the starting lands.
+- A start-zone exit by the overseer's own travel (orb to Undercity, boat to Auberdine). The stuck bots are low level and belong in their starting zones. A crossing would take them away from content at their level. It could come later for bots that have outgrown the starting lands.
 
 Patch 0027 in the module (a neighboring zone's grind spot) gives a destination to a bot that is already in a starting zone. It does not reach a bot standing in the sea. This pass brings that bot back to land, where patch 0027 applies.
 

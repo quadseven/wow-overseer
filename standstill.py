@@ -143,9 +143,8 @@ def all_minutes(anchors, now) -> dict:
 
 # -- the starting lands' random bots (#2614) ----------------------------------
 #
-# WHY. Read on the dev realm on 2026-11-15: 91 of the 207 bots on map 530 did
-# not move in 5 minutes (5.8 percent elsewhere), and 36 blood elves of levels 1
-# to 11 stood at one spot in The North Sea for weeks. The realm limits
+# WHY. Random bots on map 530 stand still far more often than bots elsewhere,
+# and low-level blood elves are left standing in The North Sea. The realm limits
 # playerbots' random teleports to maps 0 and 1, and the module at the pin drops
 # every teleport location on another map, so a bot on map 530 is never sent
 # anywhere. The guild jobs pass hearths a guild member that has stood still
@@ -155,7 +154,7 @@ def all_minutes(anchors, now) -> dict:
 # bot of any level is sent into Outland.
 
 START_LAND_SOURCE = "start-land-hearth"
-# The sea north of Eversong Woods, where the 36 stood. Not a starting land
+# The sea north of Eversong Woods, where stuck blood elves stand. Not a starting land
 # (classic.STARTING_LAND_ZONES), but a bot there came from one.
 NORTH_SEA_ZONE = 3455
 # A rest, a drink or a wait for a boat lasts minutes; a stuck bot stands for

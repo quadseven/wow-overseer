@@ -1,10 +1,10 @@
 """A random bot that stands still in the starting lands goes home by its own stone (#2614).
 
-Read on the dev realm on 2026-11-15: 91 of the 207 bots on map 530 did not move
-in 5 minutes, and 36 low-level blood elves stood at one spot in The North Sea
-(zone 3455) for weeks. The realm limits playerbots' teleports to maps 0 and 1,
-so a bot on map 530 has no teleport destination, and no overseer pass looked at
-a bot outside the managed guilds. The guild jobs pass hearths a guild member
+Random bots on map 530 stand still far more often than bots elsewhere, and
+low-level blood elves are left standing in The North Sea (zone 3455). The realm
+limits playerbots' teleports to maps 0 and 1, so a bot on map 530 has no
+teleport destination, and no overseer pass looked at a bot outside the managed
+guilds. The guild jobs pass hearths a guild member
 that has stood still (guildjobs.stood_still_step); this is the same answer for
 everyone else on map 530, kept inside the classic rules: the stone is used only
 when it lands in a starting land or on a classic continent, never in Outland.
