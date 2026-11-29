@@ -22,6 +22,11 @@ caller runs through the guard's read-only `query()`; every time comes back as
 Unix seconds. The row shapes are the ones mod-overseer writes:
 `RaidTimelineEvents` for `overseer_dungeon_run_event`, the loot council and the
 travel refusal tables for the rest.
+
+The grant flag's scope rule lives here too: `grant_flag_carriers` names every
+deployment file, outside the ephemeral and rehearsal example configs, whose
+text carries the harness grants line or a variable that carries it, so the
+organic deployment can never enable grants.
 """
 
 from __future__ import annotations
@@ -33,6 +38,19 @@ from dataclasses import dataclass
 MOLTEN_CORE = "moltencore"
 MOLTEN_CORE_MAP = 409
 STALL_KINDS = ("regroup", "dc_skip", "stalled", "staging_stall")
+
+# The harness grants line and the two variables that carry it.
+GRANT_FLAG_MARKERS = (
+    "grants: enabled",
+    "EPH_HARNESS_GRANTS",
+    "REHEARSAL_GRANTS_ENABLED",
+)
+# The only deployment files allowed to carry it: the two example configs.
+GRANT_FLAG_HOMES = frozenset(
+    {"data/ephemeral/config.example.env", "data/rehearsal/config.example.env"}
+)
+# Not deployment files: the guard, its tests and the docs name the flag by design.
+GRANT_FLAG_EXEMPT_PREFIXES = ("ephemeral/", "rehearsal/", "tests/", "docs/")
 
 _AT_DOOR = re.compile(r"(\d+) of (\d+) raiders at the door")
 
@@ -265,3 +283,19 @@ def report_lines(m: Measures) -> list:
     refused = ", ".join(f"{name} ({aim})" for name, _, aim in m.travel_refusals)
     lines.append(f"travel refusals: {refused or 'none'}")
     return lines
+
+
+def is_deployment_file(rel: str) -> bool:
+    """Every tracked file outside the guard's own package, the tests and the docs."""
+    return not rel.startswith(GRANT_FLAG_EXEMPT_PREFIXES)
+
+
+def grant_flag_carriers(files, read) -> list:
+    """The deployment files, outside the two homes, whose text carries the flag."""
+    return [
+        rel
+        for rel in files
+        if rel not in GRANT_FLAG_HOMES
+        and is_deployment_file(rel)
+        and any(marker in read(rel) for marker in GRANT_FLAG_MARKERS)
+    ]
