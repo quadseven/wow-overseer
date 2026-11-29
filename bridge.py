@@ -15440,6 +15440,11 @@ class Bridge(discord.Client):
         decided = await self._jev_guild(
             decided, gear_rows, equipped, family_names, roster)
         _log_capped("guild route", decided.notes)
+        # EVERY WHITE WEAPON AT 50 AND UP NAMES WHY IT STAYS (#2372), one
+        # line each, uncapped: the cap above hid them behind a hundred notes.
+        _log_changed("white weapons", bag_pressure.white_weapon_reasons(
+            gear_rows, equipped, family_names, roster, decided.grants,
+        ), capped=False)
         if not decided.grants:
             return
         positions = await asyncio.to_thread(_fetch_positions, names)
@@ -33205,7 +33210,7 @@ def _fetch_wearers(names: list) -> list:
 _FAMILY_EQUIPPED_SQL = (
     "SELECT c.name AS name, c.class AS class_id, c.level AS level, "
     "ci.slot AS equipment_slot, it.InventoryType AS inventory_type, "
-    "it.ItemLevel AS item_level, "
+    "it.ItemLevel AS item_level, it.Quality AS quality, it.name AS item_name, "
     "COALESCE(((it.holy_res > 0 OR it.fire_res > 0 OR it.nature_res > 0 "
     "OR it.frost_res > 0 OR it.shadow_res > 0 OR it.arcane_res > 0) "
     "AND it.dmg_max1 <= 0 AND it.RandomProperty = 0 AND it.RandomSuffix = 0 "
@@ -33230,7 +33235,7 @@ _FAMILY_EQUIPPED_SQL = (
 _FAMILY_EQUIPPED_ROLES_SQL = (
     "SELECT c.name AS name, c.class AS class_id, c.level AS level, "
     "ci.slot AS equipment_slot, it.InventoryType AS inventory_type, "
-    "it.ItemLevel AS item_level, "
+    "it.ItemLevel AS item_level, it.Quality AS quality, it.name AS item_name, "
     "COALESCE(((it.holy_res > 0 OR it.fire_res > 0 OR it.nature_res > 0 "
     "OR it.frost_res > 0 OR it.shadow_res > 0 OR it.arcane_res > 0) "
     "AND it.dmg_max1 <= 0 AND it.RandomProperty = 0 AND it.RandomSuffix = 0 "
