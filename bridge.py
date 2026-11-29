@@ -7860,7 +7860,7 @@ _START_LAND_BOTS_SQL = (
     "SELECT s.name, s.level, s.map_id, s.zone_id, s.pos_x, s.pos_y, s.health, "
     "s.in_combat, g.name AS guild_name "
     "FROM overseer_snapshot s LEFT JOIN guild g ON g.guildid = s.guild_id "
-    "LEFT JOIN overseer_roster r ON r.name = s.name "
+    "LEFT JOIN overseer_roster r ON r.name = s.name COLLATE utf8mb4_unicode_ci "
     "WHERE s.updated_at > NOW() - INTERVAL 60 SECOND AND s.is_bot = 1 "
     "AND s.map_id = 530 AND r.name IS NULL"
 )
