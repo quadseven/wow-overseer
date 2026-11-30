@@ -35,6 +35,7 @@ from typing import NamedTuple
 
 import flightlearn
 import modsource
+import raidprep
 import raidrun
 from ephemeral import judge, lint, podpaths, submit
 from ephemeral.miniyaml import loads
@@ -185,6 +186,10 @@ GUILD_RUN_QUEUED = (
     "dungeon {} ('{}', map {}); after the role check the group is in state {}{}{}"
 )
 ARRIVAL_DECREE = "raid-order-seats-arrive-at-door"
+RAID_PREP_CYCLE = (
+    "raid prep: family '%s' cycle: mail pass, craft pass, "
+    "guild bank deposit pass (%d member(s))"
+)
 RAID_WALK = (
     "overseer: raid run for family '{}' is walking '{}' to the {} door from map {}"
 )
@@ -793,6 +798,55 @@ PINS = {
             ),
         ),
     ),
+    (ARRIVAL_DECREE, "the-summoner-waits-on-call-at-the-stone"): Pin(
+        # _log_on_call_lines (#2767) writes the plan's on-call sentence through
+        # _log_changed, which formats "%s: %s" with the "guild jobs" prefix.
+        writers=(
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood waits on call at the meeting stone at Blackrock Mountain",
+            ),
+        ),
+        ignores=(
+            # The siblings the same pass writes for a summoner not on call.
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood farms near the meeting stone at Blackrock Mountain "
+                "between summons",
+            ),
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood answers a summon at Blackrock Mountain",
+            ),
+            # Another line of the plan log that names a door.
+            bridge_info(
+                "guild jobs: %s: %d natural of %d placed; trades %s; doors %s",
+                "Grug",
+                3,
+                5,
+                "none",
+                "Swoleblood Blackrock Mountain",
+            ),
+        ),
+    ),
+    ("raid-prep-mail-and-bank-cycle", "the-cycle-is-logged-naming-the-family"): Pin(
+        writers=(bridge_info(RAID_PREP_CYCLE, "Grug", 5),),
+        ignores=(
+            # The report the plan's own wording gives, written only on a gap.
+            bridge_info(
+                "%s",
+                raidprep.report(
+                    raidprep.RaidPrepPlan(profession_gaps=(("Grug", "Alchemy", 1, 75),))
+                ),
+            ),
+            bridge_info("%s", raidprep.report(raidprep.RaidPrepPlan(why_not="Nobody"))),
+            # Another family's cycle.
+            bridge_info(RAID_PREP_CYCLE, "Zug", 5),
+        ),
+    ),
     (ARRIVAL_DECREE, "a-raider-was-walked-to-the-door"): Pin(
         writers=(module("INFO", RAID_WALK, "Grug", "Zug", "Molten Core", 1),),
         ignores=(
@@ -851,17 +905,6 @@ ALL_PINS = PINS | BRIDGE_PINS
 # positive log check, and why `at_least` does not restore it from this repo.
 STILL_NARROWED = {
     # Bridge lines on a bridge-on decree, which the judge reads since #3062.
-    # raid-order-seats-arrive-at-door: the arrival (762) and walking (765)
-    # criteria are restored; the on-call line (890) is a status sentence
-    # (guildjobs._on_call_step) that no bridge call logs, so it stays narrowed.
-    # raid-prep-mail-and-bank-cycle: _drive_raid_prep logs "raid prep: ..." only
-    # when raidprep.plan finds a profession gap (it is called with no mail, so
-    # the "guild-bank deposit pass will run" branch is unreachable), and the
-    # decree arranges no professions. The mail and bank sub-pass lines depend on
-    # the leader or individual walk the pass takes. A line would have to be
-    # added to _drive_raid_prep itself, at its start, naming the family.
-    "raid-order-seats-arrive-at-door": "the issue 890 on-call sentence is written to no log",
-    "raid-prep-mail-and-bank-cycle": "no line is logged on every run of the decree",
     # The line is written by the dungeon module, whose source is not in this repo.
     "blackfathom-gelihast-stranded-rescue": "dungeon module source not here",
     "brd-ale-run-rested-party": "dungeon module source not here",
@@ -1027,6 +1070,8 @@ RESTORED = {
     "leader-boards-lady-mehley",
     "majordomo-reflect-hold",
     "raid-durability-before-each-boss",
+    "raid-order-seats-arrive-at-door",
+    "raid-prep-mail-and-bank-cycle",
     # Not one of #3010's: written later with its quorum lines required.
     RAID_DOOR,
     "raid-straggler-summon-at-stone",
