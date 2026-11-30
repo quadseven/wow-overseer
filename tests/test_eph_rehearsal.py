@@ -19,6 +19,7 @@ Times are Unix seconds, as the read statements select them.
 import io
 import json
 import pathlib
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -236,10 +237,19 @@ class ReadStatementsTest(unittest.TestCase):
             self.assertIsNone(guard._READ_ONLY_FORBIDDEN.search(sql), sql)
 
     def test_every_read_names_columns_the_schema_has(self):
-        for table, columns in rehearsal.READ_COLUMNS.items():
-            have = self.SCHEMA.columns(table, "acore_characters")
-            self.assertIsNotNone(have, table)
-            self.assertTrue(set(columns) <= set(have), table)
+        # The names come from the SQL itself, so a column renamed inside a
+        # READS statement (ORDER BY included) cannot pass against a stale list.
+        for key, sql in rehearsal.READS.items():
+            source = re.search(r"FROM `([^`]+)`\.`([^`]+)`", sql)
+            self.assertIsNotNone(source, key)
+            db, table = source.groups()
+            have = self.SCHEMA.columns(table, db)
+            self.assertIsNotNone(have, f"{key}: {db}.{table}")
+            named = set(re.findall(r"`([^`]+)`", sql)) - {db, table}
+            self.assertTrue(named, key)
+            self.assertLessEqual(
+                named, set(have), f"{key}: {sorted(named - set(have))}"
+            )
 
 
 if __name__ == "__main__":

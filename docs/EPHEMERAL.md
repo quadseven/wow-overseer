@@ -668,8 +668,9 @@ everything above: the same images, the same guard and the same headless judge.
   namespace's `ephemeral` label, the harness line `grants: enabled`, and exactly
   one row in the marker table `ephemeral_world`. The realm's databases have no
   such row, and the step that makes the copy has to write it.
-- `tests/test_eph_grants_flag_scope.py` fails if any deployment file outside
-  `data/ephemeral/config.example.env` carries that harness line or its variable.
+- `tests/test_eph_grants_flag_scope.py` fails if any deployment file other than
+  `data/ephemeral/config.example.env` and `data/rehearsal/config.example.env`
+  (`rehearsal.GRANT_FLAG_HOMES`) carries that harness line or its variable.
 - Nothing flows back. A rehearsal world must hold no credential for the
   realm's database and must have no endpoint a game client can reach.
 

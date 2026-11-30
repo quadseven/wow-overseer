@@ -55,16 +55,6 @@ GRANT_FLAG_EXEMPT_PREFIXES = ("ephemeral/", "rehearsal/", "tests/", "docs/")
 
 _AT_DOOR = re.compile(r"(\d+) of (\d+) raiders at the door")
 
-READ_COLUMNS = {
-    "overseer_dungeon_run_event": (
-        "family", "portal", "run_number", "phase", "kind", "detail", "created_at",
-    ),
-    "overseer_loot_council": (
-        "family", "map", "item_name", "status", "decided_by", "opened_at", "decided_at",
-    ),
-    "overseer_travel_refusal": ("name", "refused_target", "reason", "refused_at"),
-    "overseer_raid_seat": ("family", "keyword", "name"),
-}  # fmt: skip
 READS = {
     "events": (
         "SELECT `family`, `portal`, `run_number`, `phase`, `kind`, `detail`, "
