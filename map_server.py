@@ -1800,21 +1800,35 @@ def _fetch_questlog(names=None) -> dict:
             "done_rows": done_rows, "party_rows": party_rows}
 
 
-def _fetch_family_runs(rd, names, holes) -> list:
+def _narrow_to_maps(column: str, maps) -> tuple:
+    """(SQL, params) narrowing a read to `maps`, or ("", ()) for no narrowing.
+    The SQL is placeholders only; the map ids are bound by the driver."""
+    if maps is None:
+        return "", ()
+    ids = tuple(sorted({int(m) for m in maps}))
+    if not ids:
+        # IN () is not valid SQL; no map means no row can match.
+        return " AND 1 = 0", ()
+    return " AND %s IN (%s)" % (column, ", ".join(["%s"] * len(ids))), ids
+
+
+def _fetch_family_runs(rd, names, holes, maps=None) -> list:
     """The family's own dungeon runs, newest first, or [] on a realm whose
     schema predates overseer_dungeon_run (error 1146).
 
     BY LEADER, IN THE SQL. overseer_dungeon_run has no family column, and
     with two families in one world an unfiltered read would put one family's
     runs in the other's chapter. `holes` is placeholders only, one per name.
+    `maps`, when given, keeps only the runs on those dungeon maps (#2251).
     """
+    on_maps, map_ids = _narrow_to_maps("map_id", maps)
     try:
         return rd.must(
             "SELECT id, leader_name, map_id, state, started_at, "  # noqa: S608
             "last_progress_at, ended_at, ended_reason "
-            f"FROM overseer_dungeon_run WHERE leader_name IN ({holes}) "
+            f"FROM overseer_dungeon_run WHERE leader_name IN ({holes}){on_maps} "
             "ORDER BY started_at DESC LIMIT 500",
-            tuple(names),
+            (*names, *map_ids),
         )
     except realmread.Gap as gap:
         if gap.code != realmread.MISSING_TABLE:
@@ -1834,7 +1848,7 @@ _CHRONICLE_DEATHS = (
 )
 
 
-def _fetch_achievements(names=None) -> dict:
+def _fetch_achievements(names=None, maps=None) -> dict:
     """What the family has done: runs, events, deaths, and the world rows
     that name what they gained.
 
@@ -1848,11 +1862,15 @@ def _fetch_achievements(names=None) -> dict:
     _achievements) or from bonds via family.roster(), never from the request.
 
     RUNS ARE THE FAMILY'S OWN, by leader (_fetch_family_runs).
+
+    `maps`, when given, narrows the runs and the events to those maps: the
+    clip scan's first-clear read (#2251). The Chronicle passes none.
     """
     names = family.roster() if names is None else list(names)
     holes = ", ".join(["%s"] * len(names))
+    on_maps, map_ids = _narrow_to_maps("map", maps)
     with realmread.Session(_connect) as rd:
-        run_rows = _fetch_family_runs(rd, names, holes)
+        run_rows = _fetch_family_runs(rd, names, holes, maps)
         # S608 on the three below: `holes` is a run of placeholders sized
         # by the roster, and every VALUE is bound by the driver. Deaths
         # come from overseer_death, the un-coalesced record, so the
@@ -1870,13 +1888,13 @@ def _fetch_achievements(names=None) -> dict:
             "SELECT character_name, kind, subject_id, subject_name, detail, "  # noqa: S608
             "level, map, zone, first_seen, last_seen, occurrences, "
             "item_guid, via, source FROM overseer_event "
-            f"WHERE kind <> 'death' AND character_name IN ({holes}) "
+            f"WHERE kind <> 'death' AND character_name IN ({holes}){on_maps} "
             "ORDER BY first_seen ASC LIMIT 20000",
-            tuple(names),
+            (*names, *map_ids),
             fallback="SELECT character_name, kind, subject_id, subject_name, detail, "  # noqa: S608
             "level, map, zone, first_seen, last_seen, occurrences "
             "FROM overseer_event "
-            f"WHERE kind <> 'death' AND character_name IN ({holes}) "
+            f"WHERE kind <> 'death' AND character_name IN ({holes}){on_maps} "
             "ORDER BY first_seen ASC LIMIT 20000",
             what="Chronicle event source fields",
         )
@@ -4627,9 +4645,14 @@ def _read_clip_candidates(roster: list, minutes: int = _CLIP_LOOT_MINUTES) -> di
     }
 
 
-def _read_clip_history(roster: list) -> dict:
-    """The Chronicle's history, for deciding whether a candidate is a first."""
-    f = _fetch_achievements(roster)
+def _read_clip_history(roster: list, maps) -> dict:
+    """The history that decides whether a candidate is a first: the family's
+    runs and events on the candidates' dungeon maps only (#2251). A first
+    clear is per map and family, and a run's card binds only events on its
+    own map, so nothing off these maps can change the decision; the whole
+    Chronicle read cost about 0.6 s a tick and, capped at its oldest 20,000
+    events, held none of a recent run on a busy realm."""
+    f = _fetch_achievements(roster, maps)
     return {"event_rows": f["event_rows"], "cleared_runs": _cleared_run_cards(f)}
 
 
@@ -4739,7 +4762,11 @@ def scan_clips() -> dict:
     cleared = []
     # History is needed only to decide a boss or dungeon first.
     if found["run_rows"] or any(e["kind"] == "boss_kill" for e in events):
-        history = _read_clip_history(roster)
+        maps = {r["map_id"] for r in found["run_rows"]} | {
+            e["map"] for e in events
+            if e["kind"] == "boss_kill" and e.get("map") is not None
+        }
+        history = _read_clip_history(roster, maps)
         # The history read selects no id, so rows are matched on what they
         # say: who, what kind, which subject, and when.
         def natural(e):
