@@ -57,7 +57,7 @@ FACTIONS = (HORDE, ALLIANCE, BOTH)
 QUESTS_SQL = (
     "SELECT t.ID AS quest, t.LogTitle AS title, t.QuestLevel AS level, "
     "t.MinLevel AS min_level, t.QuestSortID AS sort, t.AllowableRaces AS races, "
-    "t.StartItem AS provided_item, "
+    "t.StartItem AS provided_item, t.TimeAllowed AS time_allowed, "
     + "".join(
         "t.RequiredItemId%d AS item%d, t.RequiredItemCount%d AS item_count%d, "
         % (i, i, i, i)
@@ -164,6 +164,9 @@ class Quest:
     items: tuple = ()
     objectives: tuple = ()
     maps: frozenset = frozenset()  # maps its starters and enders stand on
+    # TimeAllowed in seconds, 0 when untimed: the log fails a timed quest whose
+    # time runs out (questtickets reads such a failure as one quester's, #2291).
+    time_allowed: int = 0
 
     def view(self) -> dict:
         return {
@@ -276,6 +279,7 @@ def build(quest_rows, giver_rows) -> tuple:
                 races=_int(row.get("races")),
                 classes=_int(row.get("classes")),
                 follows=_int(row.get("follows")),
+                time_allowed=_int(row.get("time_allowed")),
                 maps=frozenset(
                     by_quest.get(quest_id, {}).get("start", set())
                     | by_quest.get(quest_id, {}).get("end", set())

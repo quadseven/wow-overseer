@@ -35,6 +35,23 @@ def both_ends(qid, map_id):
     return [giver(qid, map_id), giver(qid, map_id, "end")]
 
 
+class TheTimer(unittest.TestCase):
+    """TimeAllowed rides on each quest: the log fails a timed quest whose time
+    runs out, and the ticket pass reads such a failure as one quester's (#2291)."""
+
+    def test_the_read_names_the_timer_column(self):
+        self.assertIn("t.TimeAllowed AS time_allowed", qc.QUESTS_SQL)
+
+    def test_a_timed_quest_carries_its_seconds(self):
+        row = dict(quest(257), time_allowed=900)
+        (built,) = qc.build([row], both_ends(257, 0))
+        self.assertEqual(built.time_allowed, 900)
+
+    def test_an_untimed_quest_carries_zero(self):
+        (built,) = qc.build([quest(1)], both_ends(1, 0))
+        self.assertEqual(built.time_allowed, 0)
+
+
 class TheRuleset(unittest.TestCase):
     def ids(self, quests, givers):
         return [q.id for q in qc.build(quests, givers)]
