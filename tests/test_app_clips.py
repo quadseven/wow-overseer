@@ -240,6 +240,31 @@ class PlayInPlace(unittest.TestCase):
         )
         self.assertEqual(out, {"gone": False, "back": False, "paused": True})
 
+    def test_a_playing_earlier_drop_survives_a_redraw_of_its_folded_card(self):
+        out = run(
+            'const C = await import("./views/_clips.js");\n'
+            "const made = [];\n"
+            "globalThis.document = { createElement(tag) { const e = { tag, attrs: {},"
+            " setAttribute() {}, play() {}, pause() { this.paused = true; } };"
+            " made.push(e); return e; } };\n"
+            "const old = '/clips/clip-0-loot.mp4';\n"
+            "const row = {id: 1, kind: 'loot', character: 'A', at: '2026-11-09T10:00:00',"
+            " url: '/clips/clip-1-loot.mp4', count: 2, context: 'X run 1',"
+            " earlier: [{url: old, at: '2026-11-09T09:00:00'}]};\n"
+            "let click;\n"
+            "const button = { getAttribute: () => old, addEventListener(_t, f) { click = f; },"
+            " replaceWith() {} };\n"
+            "C.shelf({data: {clips: [row]}, loading: false});\n"
+            "C.bindShelf({ querySelectorAll: (q) => (q.startsWith('button') ? [button] : []) });\n"
+            "click();\n"
+            "const again = String(C.shelf({data: {clips: [row]}, loading: false}));\n"
+            "const kept = !made[0].paused;\n"
+            "C.shelf({data: {clips: []}, loading: false});\n"
+            "console.log(JSON.stringify({slot: again.includes('data-clip-slot=\"' + old),"
+            " kept, dropped: !!made[0].paused}));\n"
+        )
+        self.assertEqual(out, {"slot": True, "kept": True, "dropped": True})
+
 
 @needs_node
 class TheClipLink(unittest.TestCase):

@@ -141,7 +141,7 @@ export function shelf(read) {
   if (wait) return wait;
   const clips = (read.data && read.data.clips) || [];
   for (const [url, v] of kept) {
-    if (!clips.some((c) => c.url === url)) {
+    if (!clips.some((c) => c.url === url || (c.earlier || []).some((e) => e.url === url))) {
       if (v.pause) v.pause();
       kept.delete(url);
     }
