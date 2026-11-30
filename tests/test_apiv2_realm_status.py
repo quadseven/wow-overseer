@@ -172,6 +172,97 @@ class States(unittest.TestCase):
         self.assertEqual(s["state"], "UP")
 
 
+def replicaset(minutes_ago):
+    """The live pod's owning ReplicaSet, created `minutes_ago`."""
+    return {"metadata": {"creationTimestamp": z(NOW - timedelta(minutes=minutes_ago))}}
+
+
+class Rollouts(unittest.TestCase):
+    """A planned rollout (a new ReplicaSet) is told apart from a crash (#3479)."""
+
+    def test_a_restart_from_a_new_replicaset_is_a_rollout(self):
+        s = rs.build_status(
+            deployment(1),
+            [pod(started=NOW - timedelta(minutes=10))],
+            NOW,
+            replicaset=replicaset(14),
+        )
+        self.assertEqual(s["state"], "RESTARTED")
+        self.assertFalse(s["alert"])
+        self.assertEqual(s["rollout_at"], z(NOW - timedelta(minutes=14)))
+        self.assertIn("planned rollout at 09:46 UTC", s["summary"])
+        self.assertIn("sha256:aaaaaaaaaaaa", s["summary"])
+        self.assertNotIn("no maintenance notice", s["summary"])
+
+    def test_a_restart_inside_an_old_replicaset_is_not_a_rollout(self):
+        s = rs.build_status(
+            deployment(1),
+            [pod(started=NOW - timedelta(minutes=10), restarts=1)],
+            NOW,
+            replicaset=replicaset(3 * 24 * 60),
+        )
+        self.assertIsNone(s["rollout_at"])
+        self.assertEqual(
+            s["summary"], "Realm restarted recently: no maintenance notice."
+        )
+
+    def test_a_boot_after_a_rollout_says_so_and_does_not_alert(self):
+        fresh = pod(ready=False, created=NOW - timedelta(minutes=3))
+        s = rs.build_status(deployment(), [fresh], NOW, replicaset=replicaset(3))
+        self.assertEqual(s["state"], "STARTING")
+        self.assertFalse(s["alert"])
+        self.assertIn("planned rollout at 09:57 UTC", s["summary"])
+
+    def test_a_notice_reason_still_wins_over_the_rollout(self):
+        last = realmmaint.retire(
+            notice(40, 20, "db repair"), NOW - timedelta(minutes=9)
+        )
+        s = rs.build_status(
+            deployment(1, last=last),
+            [pod(started=NOW - timedelta(minutes=10))],
+            NOW,
+            replicaset=replicaset(12),
+        )
+        self.assertEqual(s["last_restart_reason"], "db repair")
+
+    def test_down_with_no_notice_still_alerts_after_a_rollout(self):
+        stuck = pod(ready=False, created=NOW - timedelta(minutes=40), restarts=9)
+        s = rs.build_status(deployment(), [stuck], NOW, replicaset=replicaset(41))
+        self.assertEqual(s["state"], "DOWN_UNEXPLAINED")
+        self.assertTrue(s["alert"])
+
+    def test_an_unreadable_replicaset_falls_back_to_todays_answer(self):
+        with (
+            mock.patch.object(
+                rs,
+                "fetch",
+                return_value=(
+                    deployment(1),
+                    [pod(started=NOW - timedelta(minutes=10))],
+                ),
+            ),
+            mock.patch.object(rs, "fetch_owner", side_effect=OSError("forbidden")),
+        ):
+            s = rs.read_state(NOW)
+        self.assertEqual(s["state"], "RESTARTED")
+        self.assertIsNone(s["rollout_at"])
+
+    def test_the_owner_is_read_by_the_pods_owner_reference(self):
+        live = pod()
+        live["metadata"]["ownerReferences"] = [
+            {"kind": "ReplicaSet", "name": "worldserver-dd9b78c49"}
+        ]
+        with (
+            mock.patch.object(rs, "_namespace", return_value="wow-dev"),
+            mock.patch.object(rs, "_get", return_value=replicaset(5)) as get,
+        ):
+            self.assertEqual(rs.fetch_owner(live), replicaset(5))
+        get.assert_called_once_with(
+            "/apis/apps/v1/namespaces/wow-dev/replicasets/worldserver-dd9b78c49"
+        )
+        self.assertIsNone(rs.fetch_owner(pod()))
+
+
 class Route(unittest.TestCase):
     def test_a_cluster_read_that_fails_answers_unknown_with_a_reason(self):
         with mock.patch.object(rs, "fetch", side_effect=OSError("denied")):
