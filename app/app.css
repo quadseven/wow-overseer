@@ -183,13 +183,13 @@ main.main {
 @media (min-width: 1600px) { main.main { padding-inline: clamp(28px, 2.5vw, 64px); } }
 .tabbar {
   position: sticky; bottom: 0; z-index: 6; background: var(--color-surface); display: none;
-  grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(env(safe-area-inset-bottom) + 6px);
+  grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 6px 4px calc(env(safe-area-inset-bottom) + 6px);
   box-shadow: 0 -1px 0 var(--color-divider);
 }
 .tab {
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 48px;
   justify-content: center; text-decoration: none; font-size: var(--fs-1);
-  color: var(--color-neutral-500); position: relative;
+  color: var(--color-neutral-500); position: relative; min-width: 0; white-space: nowrap;
 }
 .tab i { font-size: var(--fs-4); }
 .tab[aria-current="page"] { color: var(--color-accent-300); }
