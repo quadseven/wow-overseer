@@ -108,7 +108,7 @@ def _guarded(fn):
 
 
 def _submit(args):
-    from . import submit
+    from . import ghx, kube, runcfg, submit
 
     cfg, k, gh = _runner(args)
     opts = {
@@ -121,7 +121,29 @@ def _submit(args):
         "control_bridge": args.control_bridge, "treatment_bridge": args.treatment_bridge,
         "decree_pr": args.decree_pr, "dry_run": args.dry_run,
     }  # fmt: skip
-    submit.submit(cfg, k, gh, args.decree, opts)
+    if args.due is None:
+        if not args.decree:
+            raise submit.SubmitError("give a decree file or --due N")
+        submit.submit(cfg, k, gh, args.decree, opts)
+        return 0
+    if args.decree or args.due < 1 or args.control not in (None, "auto"):
+        raise submit.SubmitError(
+            "--due N takes a count of 1 or more, no decree file, and only --control auto"
+        )
+    if not args.control_history:
+        raise submit.SubmitError("--due needs --control-history (control auto)")
+    errors = (
+        submit.SubmitError, runcfg.ConfigError, kube.KubeError, ghx.GhError, OSError,
+    )  # fmt: skip
+    done, _skipped = due_mod.submit_due(
+        cfg,
+        gh,
+        args.due,
+        opts,
+        lambda path, o: submit.submit(cfg, k, gh, path, o),
+        errors,
+    )
+    print(f"{len(done)} of {args.due} due decrees processed")
     return 0
 
 
@@ -274,7 +296,14 @@ def main(argv=None):
     s = sub.add_parser(
         "submit", help="queue a decree as suspended Jobs; starts nothing"
     )
-    s.add_argument("decree")
+    s.add_argument("decree", nargs="?", help="decree file (omit with --due)")
+    s.add_argument(
+        "--due",
+        type=int,
+        metavar="N",
+        help="instead of a file: submit the first N due decrees (see `due`) with "
+        "--control auto, skipping any whose dry run fails; needs --control-history",
+    )
     s.add_argument("--config", help=cfg_help)
     s.add_argument(
         "--anchors", help="anchors.yaml (default: data/decrees/anchors.yaml)"
