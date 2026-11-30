@@ -592,6 +592,7 @@ def _pass(world):
             "_regroup_wait",
             "_stall_write",
             "_silent_stall",
+            "_note_off_dungeon_job",
             "_job_story",
             "_stuck_doors",
             "_planner_rows",
