@@ -7,6 +7,7 @@ reading as an empty answer.
 """
 
 import contextlib
+from datetime import datetime
 import http.client
 import re
 import threading
@@ -51,8 +52,8 @@ def fact_row(**over):
         "subject_quality": 4,
         "map": 0,
         "zone": 0,
+        "first_seen": datetime(2026, 11, 12, 10, 0, 0),
         "displayid": 777,
-        "run_id": None,
     }
     row.update(over)
     return row
@@ -82,16 +83,30 @@ def _selected(sql):
     return names
 
 
+def run_row(**over):
+    """One row of the shelf's run read (see fact_row)."""
+    row = {
+        "id": 41,
+        "map_id": 0,
+        "started_at": datetime(2026, 11, 12, 9, 0, 0),
+        "ended_at": datetime(2026, 11, 12, 11, 0, 0),
+    }
+    row.update(over)
+    return row
+
+
 class FakeLedger:
     """overseer_clip behind `_connect`. Every statement is kept in `asked`.
 
-    `facts` are the rows of the shelf's overseer_event read (fact_row), kept
-    apart from the ledger rows; `no_runs` answers a statement that names
-    overseer_dungeon_run the way a realm without that table does (1146)."""
+    `facts` are the rows of the shelf's overseer_event read (fact_row) and
+    `runs` those of its overseer_dungeon_run read (run_row), kept apart from
+    the ledger rows; `no_runs` answers the run read the way a realm without
+    that table does (1146)."""
 
-    def __init__(self, rows=(), facts=(), no_runs=False):
+    def __init__(self, rows=(), facts=(), runs=(), no_runs=False):
         self.rows = [dict(r) for r in rows]
         self.facts = [dict(f) for f in facts]
+        self.runs = [dict(r) for r in runs]
         self.no_runs = no_runs
         self.asked = []
         self._answer = []
@@ -114,9 +129,16 @@ class FakeLedger:
     def execute(self, sql, params=()):
         params = tuple(params or ())
         self.asked.append((sql, params))
-        if "FROM overseer_event e" in sql:
-            if self.no_runs and "overseer_dungeon_run" in sql:
+        if "FROM overseer_dungeon_run" in sql:
+            if self.no_runs:
                 raise PYMYSQL.err.ProgrammingError(1146, "no overseer_dungeon_run")
+            names = _selected(sql)
+            maps = params[:-1]
+            self._answer = [
+                {n: r[n] for n in names} for r in self.runs if r["map_id"] in maps
+            ]
+            return
+        if "FROM overseer_event e" in sql:
             names = _selected(sql)
             self._answer = [
                 {n: f[n] for n in names} for f in self.facts if f["event_id"] in params

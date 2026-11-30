@@ -1078,12 +1078,32 @@ class LootFactsTests(unittest.TestCase):
                     "map": 36,
                     "zone": 0,
                     "displayid": 777,
-                    "run_id": 5,
+                    "first_seen": NOW,
                 }
             ],
             {777: "inv_sword_01"},
             {36: "Test Mines"},
             {},
+            [
+                {
+                    "id": 4,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=9),
+                    "ended_at": NOW - timedelta(hours=8),
+                },
+                {
+                    "id": 5,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+                {
+                    "id": 6,
+                    "map_id": 33,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+            ],
         )
         self.assertEqual(
             {

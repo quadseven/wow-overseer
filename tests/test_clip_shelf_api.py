@@ -14,7 +14,7 @@ from sandbox_caps import LOCALHOST, NO_LOCALHOST
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 with stub_modules(pymysql=PYMYSQL):
-    from clip_fakes import FakeLedger, clip_row, fact_row, serving
+    from clip_fakes import FakeLedger, clip_row, fact_row, run_row, serving
     import achievements
     import map_server
     import recap
@@ -172,10 +172,23 @@ class ShelfCardFacts(unittest.TestCase):
             ),
         ]
         facts = [
-            fact_row(event_id=1, map=DUNGEON_MAP, run_id=41),
-            fact_row(event_id=2, map=DUNGEON_MAP, run_id=42),
+            fact_row(
+                event_id=1, map=DUNGEON_MAP, first_seen=datetime(2026, 11, 12, 10, 0)
+            ),
+            fact_row(
+                event_id=2, map=DUNGEON_MAP, first_seen=datetime(2026, 11, 12, 22, 0)
+            ),
         ]
-        payload = self.ask(rows, facts)
+        runs = [
+            run_row(id=41, map_id=DUNGEON_MAP),
+            run_row(
+                id=42,
+                map_id=DUNGEON_MAP,
+                started_at=datetime(2026, 11, 12, 21, 0),
+                ended_at=None,
+            ),
+        ]
+        payload = self.ask(rows, facts, runs=runs)
         self.assertEqual([c["id"] for c in payload["clips"]], [2, 1])
         newest, older = payload["clips"]
         self.assertEqual("%s run 42" % DUNGEON, newest["context"])
@@ -215,7 +228,8 @@ class ShelfCardFacts(unittest.TestCase):
     def test_a_realm_without_the_run_table_still_gets_quality_and_icon(self):
         (card,) = self.ask(
             [self.loot(1, 10)],
-            [fact_row(map=DUNGEON_MAP, run_id=41)],
+            [fact_row(map=DUNGEON_MAP)],
+            runs=[run_row(map_id=DUNGEON_MAP)],
             no_runs=True,
         )["clips"]
         self.assertEqual(DUNGEON, card["context"])

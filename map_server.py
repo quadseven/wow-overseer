@@ -4694,26 +4694,23 @@ _CLIP_MISSED_SQL = (
 )
 
 # What the shelf adds to a loot clip: the item, its quality and display id (the
-# icon is that id looked up in ITEMS.icons, as the Inventory view does), and
-# where it dropped. The run is the dungeon run open on that map when the item
-# dropped. A realm without overseer_dungeon_run gets the thinner read.
+# icon is that id looked up in ITEMS.icons, as the Inventory view does), the
+# map and zone it dropped in, and when. The run is the dungeon run open on that
+# map at that time, matched in clipledger.run_at from a second read: the two
+# overseer tables sit in different collation groups, so no statement joins them
+# (tests/test_collation_split.py). A realm without overseer_dungeon_run gets no
+# run, and the context names the dungeon alone.
 _CLIP_FACTS_SQL = (
     "SELECT e.id AS event_id, e.subject_id, e.subject_quality, e.map, e.zone,"
-    " it.displayid,"
-    " (SELECT r.id FROM overseer_dungeon_run r WHERE r.map_id = e.map"
-    " AND r.started_at <= e.first_seen"
-    " AND (r.ended_at IS NULL OR r.ended_at >= e.first_seen)"
-    " ORDER BY r.started_at DESC LIMIT 1) AS run_id"
+    " e.first_seen, it.displayid"
     " FROM overseer_event e"
     " LEFT JOIN acore_world.item_template it ON it.entry = e.subject_id"
     " WHERE e.id IN ({holes})"
 )
-_CLIP_FACTS_SQL_NO_RUN = (
-    "SELECT e.id AS event_id, e.subject_id, e.subject_quality, e.map, e.zone,"
-    " it.displayid"
-    " FROM overseer_event e"
-    " LEFT JOIN acore_world.item_template it ON it.entry = e.subject_id"
-    " WHERE e.id IN ({holes})"
+_CLIP_FACT_RUNS_SQL = (
+    "SELECT id, map_id, started_at, ended_at FROM overseer_dungeon_run"
+    " WHERE map_id IN ({holes}) AND (ended_at IS NULL OR ended_at >= %s)"
+    " ORDER BY started_at DESC LIMIT 500"
 )
 
 _LEDGER_DOWN = object()
@@ -7852,11 +7849,17 @@ class Handler(BaseHTTPRequestHandler):
             fact_rows = ctx.read.rows(
                 _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
                 tuple(ids),
-                fallback=_CLIP_FACTS_SQL_NO_RUN.format(holes=holes),  # noqa: S608
                 what="the clip shelf items")
+            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+            runs = (ctx.read.rows(
+                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                    holes=", ".join(["%s"] * len(maps))),
+                (*maps, min(firsts)),
+                what="the clip shelf runs") if maps and firsts else [])
             facts = clipledger.loot_facts(
                 fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents))
+                recap.zone_names(GEO.continents), runs)
         return 200, clipledger.shelf([*rows, *lost], facts)
 
     def _cutter_refused(self) -> bool:

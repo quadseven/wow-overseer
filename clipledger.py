@@ -811,6 +811,20 @@ def loot_event_ids(rows: Iterable[Mapping]) -> list:
     return sorted(ids)
 
 
+def run_at(fact: Mapping, runs: Iterable[Mapping]):
+    """The id of the dungeon run on the fact's map that was open when the item
+    dropped (newest start wins), or None."""
+    at, best = fact.get("first_seen"), None
+    for r in runs:
+        if r.get("map_id") != fact.get("map") or at is None or r["started_at"] > at:
+            continue
+        if r.get("ended_at") is not None and r["ended_at"] < at:
+            continue
+        if best is None or r["started_at"] > best["started_at"]:
+            best = r
+    return best["id"] if best else None
+
+
 def context_line(fact: Mapping, dungeons: Mapping, zones: Mapping) -> str:
     """Where a loot drop happened, in words: the dungeon and its run for a
     dungeon drop, the zone for an open-world one, or "" when neither is known."""
@@ -822,13 +836,19 @@ def context_line(fact: Mapping, dungeons: Mapping, zones: Mapping) -> str:
 
 
 def loot_facts(
-    fact_rows: Iterable[Mapping], icons: Mapping, dungeons: Mapping, zones: Mapping
+    fact_rows: Iterable[Mapping],
+    icons: Mapping,
+    dungeons: Mapping,
+    zones: Mapping,
+    runs: Iterable[Mapping] = (),
 ) -> dict:
     """What the shelf adds to a loot clip, by ledger key: the item entry, its
     quality, its icon name (the display id looked up in the same icon table the
-    Inventory view draws from) and the context line. A field the read could not
+    Inventory view draws from) and the context line (the run is found among
+    `runs`). A field the read could not
     fill is left out."""
     out: dict = {}
+    runs = list(runs)
     for r in fact_rows:
         fact: dict = {}
         if isinstance(r.get("subject_id"), int) and r["subject_id"] > 0:
@@ -838,7 +858,7 @@ def loot_facts(
         icon = icons.get(r.get("displayid")) if r.get("displayid") is not None else None
         if icon:
             fact["icon"] = icon
-        context = context_line(r, dungeons, zones)
+        context = context_line({**r, "run_id": run_at(r, runs)}, dungeons, zones)
         if context:
             fact["context"] = context
         out[LOOT_KEY_PREFIX + str(r["event_id"])] = fact
