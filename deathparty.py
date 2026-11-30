@@ -60,9 +60,28 @@ WATCH_SECONDS = 30.0
 PARTY_SECONDS = 1680.0
 
 
-def meet_command(start) -> str:
-    """The walk one helper makes to the leader it helps."""
-    return "walk-to-member %s" % start.leader
+# THE MEETING WALK GOES TO A SPAWN BESIDE THE LEADER, NOT TO THE LEADER. The
+# module has no verb that walks one character to another: a `walk-to-member`
+# row reached its DoJob, which reads a kind='job' row as a roster job name,
+# and was answered "unknown job mode", so no meeting ever arrived and no death
+# party ever formed (wow-dev 2026-11-27 to 2026-11-30: 362 meeting rows, every
+# one refused). The helper rides the module's own walk to a place,
+# `walk-to-spawn` (SPAWN_WALK_VERB, the class party's meeting verb), to the
+# creature spawn nearest the leader's loop place.
+MEET_VERB = "walk-to-spawn"
+# The module ends a spawn walk this near the spawn (SPAWN_WALK_ARRIVE_YARDS).
+SPAWN_ARRIVE_YARDS = 20.0
+# How far from the leader the meeting spawn may stand: a helper that arrived
+# then stands at most MEET_SPAWN_YARDS + SPAWN_ARRIVE_YARDS from the leader,
+# inside MEET_RANGE_YARDS, so `together` can see the two side by side.
+MEET_SPAWN_YARDS = 60.0
+
+
+def meet_command(spawn: int, cap_word: str = "") -> str:
+    """The walk one helper makes to the creature spawn `spawn` beside the
+    leader it helps. `cap_word` is guildroute.errand_cap_word for the walk's
+    cap ("" keeps the module's own)."""
+    return "%s creature:%d%s" % (MEET_VERB, int(spawn), cap_word)
 
 
 def together(stands, start) -> bool:

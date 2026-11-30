@@ -78,19 +78,17 @@ function sorter(sort, dir, ilvl, xp) {
 
 function ilvlText(g) { return g ? String(Math.round(g.avg_item_level)) : notMeasured(); }
 
-// How far below its own level a worn slot has to be before the card calls
-// it weak: the server's own gap (the armory's WEAKEST_FLAG), unweighted,
-// because the gear row carries no per-slot weights.
-const WEAK_GAP = 20;
-
 // The gear problems on a member's card, from the gear read already fetched:
 // the read's flags in its own words, then the weakest slot when it is far
 // behind the member's level. No problem, no badge row.
 function badges(m, g) {
   if (!g) return "";
   const out = (g.flags || []).map((f) => f.charAt(0).toUpperCase() + f.slice(1));
-  const w = g.weakest;
-  if (w && m.level - w.item_level >= WEAK_GAP) out.push("Weakest: " + w.slot + ", ilvl " + w.item_level);
+  // The weakest badge is the member page's verdict (#3372): the gear read's
+  // weakest_verdict is armory.weakest_payload, flagged against the one
+  // WEAKEST_FLAG threshold, so the card and the member page never disagree.
+  const w = g.weakest_verdict;
+  if (w && w.flagged) out.push("Weakest: " + w.slot + ", ilvl " + w.item_level);
   return out.length ? html`<span class="ro-badges">${out.map((b) => html`<span class="tag tag-warn">${b}</span>`)}</span>` : "";
 }
 
