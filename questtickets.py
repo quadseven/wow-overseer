@@ -331,6 +331,20 @@ def _stall_only(rows) -> bool:
     return bool(reasons) and all(_is_stall_reason(reason) for reason in reasons)
 
 
+# Loom reads a criterion that starts with `Live:` as one only a live result can
+# meet, and a standalone `Proof:` line under What as the read-only check that
+# answers it (loom bus/criteria_gate.py `kind`, bus/tickets.py
+# `has_proof_request`). Without them a lane is told its pull request ticks a
+# criterion that only a quester in the live world can meet.
+LIVE_FINISH = "Live: A quester can finish this quest, or the ticket says why no one can"
+LIVE_REASON = "Live: The ledger reason is gone or explained"
+PROOF_LINE = (
+    "Proof: read-only, after the change ships: SELECT state, reason, finished "
+    "FROM overseer_quest_ledger WHERE quest = %d ORDER BY guid "
+    "(a completed row, or a reason the ticket explains)"
+)
+
+
 def title(quest: int, info, rows=()) -> str:
     state = "stalled" if _stall_only(rows) else "is broken"
     return "Quest %d %s: %s" % (
@@ -444,6 +458,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
         what,
         "",
+        PROOF_LINE % quest,
+        "",
         "- Quest: %d, %s" % (quest, info.title if info else "not in the catalogue"),
         "- Zone: %s" % (info.zone_name if info and info.zone_name else "not measured"),
         "- Level: %s" % (info.level if info else "not measured"),
@@ -494,9 +510,9 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
         "## Acceptance criteria",
         "",
-        "- [ ] A quester can finish this quest, or the ticket says why no one can",
+        "- [ ] " + LIVE_FINISH,
         "- [ ] A test or a ledger row shows it",
-        "- [ ] The ledger reason is gone or explained",
+        "- [ ] " + LIVE_REASON,
         "",
         "## Size",
         "",
