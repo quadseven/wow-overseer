@@ -166,7 +166,12 @@ its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
 whose Proof line names a decree that is on the default branch, proves that issue
 (either `proves` form), and has no files yet under `<results_dir>/<id>/` (no
 submission record and no result). It prints `owner/name#N <id>` oldest first and
-writes nothing. `submit --due N` is not built yet.
+writes nothing.
+`submit --due N --control-history FILE` submits the first N due decrees (read from
+the default branch) with `--control auto`, one batch each. Each is tried as a dry
+run first; a decree whose dry run or submit fails is skipped with the reason
+printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
+slot. With `--dry-run` it only checks them and creates nothing.
 `eph report` posts the named decree's batch result, including each run's UTC
 start time and judge reason lines. It ticks one uniquely matching checkbox only
 when every declared control run is `FAIL` and every declared treatment run is

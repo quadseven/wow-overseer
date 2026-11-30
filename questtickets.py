@@ -89,6 +89,20 @@ SCRIPTED_EVENT_NOTE = (
     "The world rows list no required item or creature/object objectives, "
     "so the stored reason is the only evidence of how it completes: a scripted event."
 )
+# questers.STALLED and questers.NO_OBJECTIVES. A stall on a quest with no
+# objective rows is explained from those rows: no counter could move.
+STALLED_REASON = "its objectives did not move for 2 hours of play"
+NO_OBJECTIVES_REASON = (
+    "the world rows define no required creature, item, or object objective "
+    "a quester can work"
+)
+NO_OBJECTIVES_NOTE = (
+    "The world rows list no required item or creature/object objectives, so "
+    "no objective counter could move: the quester pass now names such a quest "
+    "'" + NO_OBJECTIVES_REASON + "' and drops it. No quester can finish it "
+    "with the hunt, loot, use and hand-in moves questers make, and the stored "
+    "rows name no other way it completes."
+)
 STALL_REASON = "its objectives did not move for 2 hours of play"
 STALL_SUMMARY = (
     "One quester's objectives did not move for 2 hours of play. That stall "
@@ -317,6 +331,20 @@ def _stall_only(rows) -> bool:
     return bool(reasons) and all(_is_stall_reason(reason) for reason in reasons)
 
 
+# Loom reads a criterion that starts with `Live:` as one only a live result can
+# meet, and a standalone `Proof:` line under What as the read-only check that
+# answers it (loom bus/criteria_gate.py `kind`, bus/tickets.py
+# `has_proof_request`). Without them a lane is told its pull request ticks a
+# criterion that only a quester in the live world can meet.
+LIVE_FINISH = "Live: A quester can finish this quest, or the ticket says why no one can"
+LIVE_REASON = "Live: The ledger reason is gone or explained"
+PROOF_LINE = (
+    "Proof: read-only, after the change ships: SELECT state, reason, finished "
+    "FROM overseer_quest_ledger WHERE quest = %d ORDER BY guid "
+    "(a completed row, or a reason the ticket explains)"
+)
+
+
 def title(quest: int, info, rows=()) -> str:
     state = "stalled" if _stall_only(rows) else "is broken"
     return "Quest %d %s: %s" % (
@@ -387,6 +415,20 @@ def _world_rows(info) -> list[str]:
     return lines + [""]
 
 
+def _no_objectives_note(info, rows) -> str:
+    """The note explaining stored reasons on a quest with no objective rows:
+    a scripted event, or a stall (or its NO_OBJECTIVES successor). "" when
+    the quest has objective rows or no stored reason needs one."""
+    if info is None or getattr(info, "items", ()) or getattr(info, "objectives", ()):
+        return ""
+    reasons = [str(row.get("reason") or "") for row in rows or ()]
+    if SCRIPTED_EVENT_REASON in reasons:
+        return SCRIPTED_EVENT_NOTE
+    if any(r == NO_OBJECTIVES_REASON or r.startswith(STALLED_REASON) for r in reasons):
+        return NO_OBJECTIVES_NOTE
+    return ""
+
+
 def body(quest: int, info, rows, objectives, site: str) -> str:
     """The issue body. `site` is the site's public base; without one the
     Quests page is named by its route, since no host may be guessed."""
@@ -416,6 +458,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
         what,
         "",
+        PROOF_LINE % quest,
+        "",
         "- Quest: %d, %s" % (quest, info.title if info else "not in the catalogue"),
         "- Zone: %s" % (info.zone_name if info and info.zone_name else "not measured"),
         "- Level: %s" % (info.level if info else "not measured"),
@@ -426,25 +470,19 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
     lines.extend(_world_rows(info))
     no_giver_in_reach = False
     already_in_log = False
-    scripted_event = False
     for row in rows:
         name = str(row.get("character_name") or "")
         reason = str(row.get("reason") or "no reason recorded")
         no_giver_in_reach |= reason == NO_GIVER_IN_REACH
         already_in_log |= reason.endswith(": " + ALREADY_IN_LOG_REFUSAL)
-        scripted_event |= reason == SCRIPTED_EVENT_REASON
         lines += [
             "- Quester: %s (%s)" % (name, party_of(name)),
             "  - Reason: %s" % reason,
             "  - Last objective counts: %s" % _objectives(counts.get(int(row["guid"]))),
         ]
-    if (
-        scripted_event
-        and info is not None
-        and not getattr(info, "items", ())
-        and not getattr(info, "objectives", ())
-    ):
-        lines += ["", SCRIPTED_EVENT_NOTE]
+    note = _no_objectives_note(info, rows)
+    if note:
+        lines += ["", note]
     if no_giver_in_reach:
         note = (
             "At that take, the quest command found no live creature giver within "
@@ -472,9 +510,9 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
         "## Acceptance criteria",
         "",
-        "- [ ] A quester can finish this quest, or the ticket says why no one can",
+        "- [ ] " + LIVE_FINISH,
         "- [ ] A test or a ledger row shows it",
-        "- [ ] The ledger reason is gone or explained",
+        "- [ ] " + LIVE_REASON,
         "",
         "## Size",
         "",
