@@ -655,3 +655,52 @@ still refuses roster writes.
 
 Use a list under `arrange.group.members` to group distinct cast entries with
 different starting positions or homebinds. A single selector continues to work.
+
+## Rehearsal world: a raid night (#2574)
+
+A rehearsal world is a long-lived ephemeral world for raid machinery. Its
+databases are a logical copy of the realm's, so forty copied characters can
+form a raid, walk to the door and pull while the realm plays on. It reuses
+everything above: the same images, the same guard and the same headless judge.
+
+- Any setup that gives a character something (levels, gear, money) goes only
+  through the seed guard (`ephemeral/guard.py`). The guard requires the
+  namespace's `ephemeral` label, the harness line `grants: enabled`, and exactly
+  one row in the marker table `ephemeral_world`. The realm's databases have no
+  such row, and the step that makes the copy has to write it.
+- `tests/test_eph_grants_flag_scope.py` fails if any deployment file other than
+  `data/ephemeral/config.example.env` and `data/rehearsal/config.example.env`
+  (`rehearsal.GRANT_FLAG_HOMES`) carries that harness line or its variable.
+- Nothing flows back. A rehearsal world must hold no credential for the
+  realm's database and must have no endpoint a game client can reach.
+
+`ephemeral/rehearsal.py` turns one raid night's rows into the ticket's measures.
+It reads `overseer_dungeon_run_event`, `overseer_loot_council`,
+`overseer_travel_refusal` and `overseer_raid_seat` through the guard's read-only
+`query()`, using the SELECTs in `rehearsal.READS`:
+
+- raid formed to all inside: the `FORM -> ASSEMBLE` phase row to the
+  `ENTER -> HOLD` row, plus the raiders the `ASSEMBLE -> ENTER` row counts at
+  the door;
+- each wipe, numbered by attempt, and its recovery time: from the wipe row to
+  the next phase row out of `RECOVER`;
+- first pull to first boss: from the first `HOLD -> CLEAR` row to the first
+  boss row. The rows cannot split trash from the boss fight, so this time
+  covers both;
+- the loot council's drops on the raid map during the night, counted by status
+  and by who decided each one, with how long each decision took;
+- stall rows (`regroup`, `dc_skip`, `stalled`, `staging_stall`) counted by kind,
+  and the travel refusals of seated raiders during the night.
+
+`rehearsal.report_lines` writes the measures as plain sentences for the ticket.
+`eph rehearsal-report ROWS.json --family NAME` prints them: `ROWS.json` holds
+`events`, `loot`, `refusals` and `seats`, each the rows of the `READS`
+statement of that name.
+
+`eph grants-scope` runs the grant flag's scope rule
+(`rehearsal.grant_flag_carriers`) on a checkout and exits 1 when a deployment
+file outside the two example configs carries the flag.
+
+Not built here: the copy step, the rehearsal namespace and the harness that
+seats forty characters. Like the world itself, they live outside this
+repository.

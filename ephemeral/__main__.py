@@ -1,4 +1,4 @@
-"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due> ...`: the `eph` command line."""
+"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due|rehearsal-report|grants-scope> ...`: the `eph` command line."""
 
 import argparse
 import json
@@ -182,6 +182,55 @@ def _due(args):
     return 0
 
 
+def _rehearsal_report(args):
+    """One raid night's measures from the rows `rehearsal.READS` selected."""
+    from . import rehearsal
+
+    try:
+        rows = json.loads(pathlib.Path(args.rows).read_text(encoding="utf-8"))
+        m = rehearsal.measure(
+            rows.get("events") or [],
+            rows.get("loot") or [],
+            rows.get("refusals") or [],
+            seats=[s["name"] for s in rows.get("seats") or []],
+            family=args.family,
+            keyword=args.keyword,
+            map_id=args.map,
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"error: {args.rows}: {exc}")
+        return 2
+    for line in rehearsal.report_lines(m):
+        print(line)
+    return 0
+
+
+def _grants_scope(args):
+    """Name each tracked deployment file that carries a grant flag; 1 if any."""
+    import subprocess
+
+    from . import rehearsal
+
+    root = pathlib.Path(args.root)
+    out = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+    files = [p for p in out.split("\0") if p]
+
+    def read(rel):
+        path = root / rel
+        if not path.is_file():  # a submodule entry
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    bad = rehearsal.grant_flag_carriers(files, read)
+    for rel in bad:
+        print(f"{rel}: carries a grant flag outside its two example configs")
+    if not bad:
+        print(f"ok: none of {len(files)} tracked files carries a grant flag")
+    return 1 if bad else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="eph")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -352,6 +401,26 @@ def main(argv=None):
     )
     du.add_argument("--config", help=cfg_help)
     du.set_defaults(func=_guarded(_due))
+    rr = sub.add_parser(
+        "rehearsal-report",
+        help="print one rehearsal raid night's measures from the rows rehearsal.READS selected",
+    )
+    rr.add_argument(
+        "rows",
+        help='JSON file {"events": [...], "loot": [...], "refusals": [...], "seats": [...]}, '
+        "each list the rows of the READS statement of that name",
+    )
+    rr.add_argument("--family", required=True, help="the raiding family")
+    rr.add_argument("--keyword", default="moltencore", help="the raid's portal keyword")
+    rr.add_argument("--map", type=int, default=409, help="the raid's map id")
+    rr.set_defaults(func=_rehearsal_report)
+    gs = sub.add_parser(
+        "grants-scope",
+        help="fail if a tracked deployment file outside the two example configs "
+        "carries a grant flag",
+    )
+    gs.add_argument("--root", default=".", help="the repository to scan (default: .)")
+    gs.set_defaults(func=_grants_scope)
     args = parser.parse_args(argv)
     return args.func(args)
 
