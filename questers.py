@@ -71,7 +71,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
 
   * FAILED: the log holds it as failed (an escort died, a timer ran out), and
     the world rows' fact that an objective creature has spawns only off the
-    quest's map is added to the reason when it does (`_failed_reason`);
+    quest's map is added to the reason when it does (`_failed_reason`). The
+    hold is released once the quest is out of the log and its drop is a day
+    old, so the quester tries it again (`retry_failed_attempts`);
   * STALLED: its objectives (status and counters) have not moved for
     STALL_SECONDS of play while the quester was working it (`Clock`). Play is
     time online and alive between two looks, at most PLAY_GAP_SECONDS each, so
@@ -81,6 +83,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     could hunt (`_working`): nothing works that one, so its clock is the
     world's, not the quester's. A quest whose objective spawns are on its map
     but all over its level is waiting for its levels, and its clock waits too;
+    so does one whose walks were refused before they set out (a road through
+    ground far above the quester, the other side's ground, a far walk wall):
+    the way is refused for now, and the quest is not worked (`walk_refused`);
   * GIVER_MISSING: a creature is named as its giver, none is spawned, and
     no gameobject or item starts it either;
   * ENDER_MISSING: nothing is named to hand it in to, or the creature named is
@@ -99,6 +104,8 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     A quest whose objective no spawned creature is or drops is not judged on
     that alone (a script may summon it, a chest or a vendor may hold the
     item): it stalls, and its stall says so (STALLED_UNSOURCED);
+  * STALLED_INSTANCE_CHEST: every unfinished required item has chest spawns,
+    and all of those spawns are on classic instance maps outside questers' routes;
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
@@ -318,6 +325,10 @@ SOURCE_MISSING = "an objective's creature or item is never found in the world"
 STALLED_UNSOURCED = (
     STALLED
     + ", no huntable source supplies what it asks for, and questers cannot buy items from vendors"
+)
+STALLED_INSTANCE_CHEST = (
+    STALLED
+    + "; its required-item chests are only in instance maps outside questers' routes"
 )
 REFUSED_TAKE = "the quest giver would not give it"
 # A required item no creature drops, no chest holds and no take hands over: the
@@ -1324,6 +1335,36 @@ WALK_WALLS = (
 # The walls that hold a near walk as well as a far one.
 NEAR_WALLS = (classquest.HELD_REASON, classquest.ACROSS_WATER_REASON)
 
+# A WALK REFUSED BEFORE IT SET OUT IS NO WORK ON THE QUEST. The lasting spawn
+# refusals (classquest.SPAWN_REFUSALS less the short ones: a road through
+# ground far above the walker, the other side's ground, a drop, ground that
+# does not hold, a spawn off the map or out of season) say the way to the
+# objective is refused for now, and the far walk walls say the walk was never
+# started. Either way the quester never reached the objective, so its counters
+# could not move, and the stall clock does not count the pass (`walk_refused`).
+# A spawn gone from the world is not here: that is SOURCE_MISSING's fact. A
+# walk that stopped getting nearer or ended in a death went on its way and
+# still counts. Quests dropped as stalled by questers whose every walk to the
+# objective was refused this way were filed broken while other questers
+# completed them.
+ROUTE_REFUSALS = (
+    frozenset(classquest.SPAWN_REFUSALS) - classquest.SPAWN_SHORT_REFUSALS - {GONE}
+)
+
+
+def walk_refused(name, tried) -> bool:
+    """True when this quester's newest row is a spawn walk refused before it
+    set out (ROUTE_REFUSALS or a far walk wall, WALK_WALLS)."""
+    mine = [a for a in tried or () if a.name == name]
+    if not mine:
+        return False
+    age = min(a.age_minutes for a in mine)
+    newest = [a for a in mine if a.age_minutes == age]
+    return all(
+        a.failed and a.spawn and a.reason in ROUTE_REFUSALS | set(WALK_WALLS)
+        for a in newest
+    )
+
 
 def walk_wall(name, tried) -> tuple:
     """(the wall's words, minutes still to wait) when this quester's newest row
@@ -1396,6 +1437,27 @@ def retry_take_refusals(name, held, tried) -> frozenset:
         for qid, reason in held.items()
         if str(reason).startswith(REFUSED_TAKE)
         and now.get(("take", int(qid)), (0, ""))[0] < FAILS_BEFORE_BROKEN
+    )
+
+
+def retry_failed_attempts(name, held, quest_log, tried) -> frozenset:
+    """The held quests the log held as failed, now out of the log, whose drop
+    has left the rows this pass reads (a day of them): the quester takes the
+    quest again (#2100). A failed attempt is one quester's try, not a fact
+    about the quest (`ledger_state`), so it is retried at most once a day."""
+    dropped = {
+        int(found.group(2))
+        for a in tried or ()
+        if a.name == name
+        for found in [_CHAIN_ROW.match(a.command)]
+        if found and found.group(1) == "abandon"
+    }
+    return frozenset(
+        int(qid)
+        for qid, reason in held.items()
+        if str(reason).startswith(FAILED)
+        and int(qid) not in quest_log
+        and int(qid) not in dropped
     )
 
 
@@ -1685,6 +1747,8 @@ def _working(
     left=frozenset(),
     object_left=frozenset(),
     idle=frozenset(),
+    gone=None,
+    last_refused=False,
 ) -> set:
     """The quests whose stall clock runs now: the quest the quester's last move
     was for, and each quest of its log of the zone it stands in that it has
@@ -1700,18 +1764,27 @@ def _working(
     A quest it could hunt waits its turn; one it cannot hunt has nothing to
     wait for, so its clock still runs and a quest nobody can work still
     stalls (STALLED_UNSOURCED). The last move's quest runs its clock too,
-    unless it is only waiting for the quester's levels (`_awaiting_levels`)."""
+    unless it is only waiting for the quester's levels (`_awaiting_levels`).
+
+    A REFUSED ROAD IS A WAIT, NOT A STALL. A spawn whose walk was refused for
+    the way to it (`left_spawns`) still stands in the world, so only the
+    `gone` spawns are taken from the zone's quests when the clock asks whether
+    anyone could hunt them; the last move's quest runs no clock while
+    `last_refused` (`walk_refused`): its walk never set out. `gone` None
+    reads `left` as before."""
+    absent = left if gone is None else gone
     out = {
         qid
         for qid in member.quest_log
         if (
             cat.facts.get(qid) is not None
             and cat.facts[qid].zone == member.zone
-            and _unhuntable(cat, member, qid, left, object_left, idle)
+            and _unhuntable(cat, member, qid, absent, object_left, idle)
         )
     }
     if (
         last_quest
+        and not last_refused
         and int(last_quest) in member.quest_log
         and not _awaiting_levels(cat, member, int(last_quest), left, object_left, idle)
     ):
@@ -1795,6 +1868,69 @@ def _chested(quest) -> bool:
     return any(
         u.verb == classquest.USE_OBJECT and u.item and u.spots for u in quest.uses
     )
+
+
+def _unfinished_item_objectives(member, qid: int, quest) -> tuple:
+    """The required items the quester still lacks for `qid`."""
+    progress = member.quest_item_objectives.get(qid, {})
+    return tuple(
+        item for item, count in quest.items if int(progress.get(item, 0)) < count
+    )
+
+
+def _has_non_chest_item_source(quest, item) -> bool:
+    """Whether a required item can drop, is supplied, or has another use."""
+    return (
+        item in quest.droppable
+        or item in quest.provided
+        or item in quest.held
+        or any(
+            use.item == item and use.verb != classquest.USE_OBJECT for use in quest.uses
+        )
+    )
+
+
+def _item_chests_are_off_route_instances(member, quest, item) -> bool:
+    """Whether every chest for `item` is on an instance map outside this route."""
+    spots = tuple(
+        spot
+        for use in quest.uses
+        if use.verb == classquest.USE_OBJECT and use.item == item
+        for spot in use.spots
+    )
+    return bool(spots) and all(
+        int(spot.map_id) in classic.CLASSIC_INSTANCE_MAPS
+        and (member.map_id is None or int(spot.map_id) != int(member.map_id))
+        for spot in spots
+    )
+
+
+def _only_instance_chest_source(member, qid: int, quest) -> bool:
+    """Whether each unfinished item objective has chest spawns only in classic
+    instance maps outside the quester's routes."""
+    if quest.kills or quest.objects or quest.fields or not quest.items:
+        return False
+    missing = _unfinished_item_objectives(member, qid, quest)
+    return bool(missing) and all(
+        not _has_non_chest_item_source(quest, item)
+        and _item_chests_are_off_route_instances(member, quest, item)
+        for item in missing
+    )
+
+
+def explain_instance_stalls(cat, member, held) -> dict:
+    """Replace held generic stall reasons when the catalogue proves their only
+    unfinished item sources are chests inside classic instances."""
+    out = dict(held or {})
+    for qid, reason in out.items():
+        quest = cat.quest(qid)
+        if (
+            quest
+            and str(reason).startswith(STALLED)
+            and _only_instance_chest_source(member, qid, quest)
+        ):
+            out[qid] = STALLED_INSTANCE_CHEST
+    return out
 
 
 def chest_spots(member, qid: int, quest: classquest.Quest) -> tuple:
@@ -1894,6 +2030,8 @@ def failures(
         left_spawns(member.name, tried),
         object_spawns_left(cat, member.name, tried),
         fruitless_entries(member.name, tried),
+        gone=gone,
+        last_refused=walk_refused(member.name, tried),
     )
     # A quester whose hunts are refused for bag room is not working a quest:
     # its clock waits for the sale (`needs_sale`).
@@ -1921,6 +2059,10 @@ def failures(
             prog,
             _vendor_item(quest, member.quest_item_objectives.get(qid, {})),
         )
+        if reason.startswith(STALLED) and _only_instance_chest_source(
+            member, qid, quest
+        ):
+            reason = STALLED_INSTANCE_CHEST
         if reason.startswith(STALLED):
             fields = _held_objective_fields(member, qid, quest)
             destination = classquest.cross_map(member, fields)

@@ -18,6 +18,7 @@ import familyclass
 import guildcorps
 import guildjobs
 import guildroute
+import nowstatus
 from test_guildsocial_bridge import bridge
 from test_classquest_item_start import (
     TOME_DWARF,
@@ -456,11 +457,11 @@ class TheBridgeKeepsAnErrandMemberOutOfTheFamilyList(
 class TheStepStartRechecksTheErrand(unittest.TestCase):
     """An errand that began after the idle snapshot blocks the step at the insert."""
 
-    def _plan(self):
-        step = guildcorps.Step("Dwarf", classquest.ACTION, 1, "take", rows=())
+    def _plan(self, action):
+        step = guildcorps.Step("Dwarf", action, 1, "take", rows=())
         return mock.Mock(steps=[step])
 
-    def _start(self, errands):
+    def _start(self, errands, action=classquest.ACTION):
         runner = bridge.Bridge.__new__(bridge.Bridge)
         runner._guild_run_names = set()
         runner._job_steps = {}
@@ -468,16 +469,40 @@ class TheStepStartRechecksTheErrand(unittest.TestCase):
         runner._mail_walk_task_done = mock.Mock()
         runner._run_job_step = mock.Mock()
         with (
-            mock.patch.dict(bridge._TOWN_ERRANDS, errands, clear=False),
+            mock.patch.object(bridge, "_TOWN_ERRANDS", errands),
             mock.patch.object(bridge.asyncio, "create_task") as ct,
             mock.patch.object(bridge, "_shadow_class_step"),
         ):
-            n = runner._start_guild_job_steps(self._plan(), 0.0, CAP, True)
+            n = runner._start_guild_job_steps(self._plan(action), 0.0, CAP, True)
         return n, ct.call_count
 
     def test_a_member_on_an_active_errand_is_not_started(self):
         n, tasks = self._start({("Boss", "Dwarf"): mock.Mock(active=True)})
         self.assertEqual((n, tasks), (0, 0))
+
+    def test_a_late_errand_names_the_class_quest_hold_on_the_roster(self):
+        errands = {("Boss", "Dwarf"): mock.Mock(active=True)}
+        for action in (classquest.ACTION, classquest.CROSS_ACTION, "farm"):
+            with self.subTest(action=action):
+                with self.assertLogs(bridge.log, level="INFO") as logs:
+                    self.assertEqual(self._start(errands, action), (0, 0))
+                tap = nowstatus.NowTap()
+                for record in logs.records:
+                    tap.handle(record)
+                expected = (
+                    []
+                    if action == "farm"
+                    else [
+                        nowstatus.Step(
+                            "Dwarf",
+                            "character",
+                            nowstatus.CLASS_QUEST_HELD,
+                            "Waiting for a class quest",
+                            "the member began a town errand",
+                        )
+                    ]
+                )
+                self.assertEqual(tap.drain(), expected)
 
     def test_a_member_with_no_errand_is_started(self):
         n, tasks = self._start({("Boss", "Dwarf"): mock.Mock(active=False)})

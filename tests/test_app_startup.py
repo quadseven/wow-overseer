@@ -118,11 +118,11 @@ class FirstRouteStartup(unittest.TestCase):
             ],
         )
 
-    def test_family_and_guild_routes_wait_for_the_realm_read(self):
+    def test_family_guild_and_gaming_routes_wait_for_the_realm_read(self):
         got = run(
             "const events = [];"
             "const realm = M.load('/api/realm');"
-            "const routes = ['#/now/family/cave', '#/guilds/cave'].map((hash) => "
+            "const routes = ['#/now/family/cave', '#/guilds/cave', '#/gaming'].map((hash) => "
             "S.waitForRouteRealm(hash, false, realm).then(() => { events.push(hash); }));"
             "await new Promise((resolve) => setTimeout(resolve, 0));"
             "const before = {events: events.slice(), fetches: globalThis.__fetches.slice()};"
@@ -132,7 +132,9 @@ class FirstRouteStartup(unittest.TestCase):
         )
         self.assertEqual(got["before"]["events"], [])
         self.assertEqual(got["before"]["fetches"], ["/dev/api/realm"])
-        self.assertEqual(got["after"], ["#/now/family/cave", "#/guilds/cave"])
+        self.assertEqual(
+            got["after"], ["#/now/family/cave", "#/guilds/cave", "#/gaming"]
+        )
 
     def test_saved_realm_lists_let_family_routes_start_during_refresh(self):
         got = run(

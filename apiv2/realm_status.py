@@ -8,7 +8,16 @@ serving pod's own service account, and the maintenance notice that
 
     {checked_at, state, alert, summary, worldserver: {up, desired_replicas,
      ready_replicas, started_at, image_digest, restart_count, down_since},
-     notice, last_notice, last_restart_reason, overrun_seconds, unmeasured}
+     notice, last_notice, last_restart_reason, rollout_at, overrun_seconds,
+     unmeasured}
+
+A planned rollout (a new image, or a rollout restart) creates a new
+ReplicaSet; a crash, or a pod recreated by the same ReplicaSet, does not. So
+when the ReplicaSet that owns the live pod was created inside the restart
+window, `rollout_at` is that time, and STARTING and RESTARTED (with no notice
+to explain them) say "planned rollout" instead of reading like a crash
+(#3479). The ReplicaSet read is best-effort: refused or failed, the answer is
+exactly what it was without it.
 
 `state`:
 
@@ -95,6 +104,21 @@ def fetch() -> tuple[dict, list]:
     return dep, pods.get("items") or []
 
 
+def _owner_name(pod: dict | None) -> str | None:
+    for ref in _dig(pod, "metadata", "ownerReferences") or []:
+        if ref.get("kind") == "ReplicaSet" and ref.get("name"):
+            return ref["name"]
+    return None
+
+
+def fetch_owner(pod: dict | None) -> dict | None:
+    """The ReplicaSet that owns `pod`, or None when it names none."""
+    name = _owner_name(pod)
+    if not name:
+        return None
+    return _get("/apis/apps/v1/namespaces/%s/replicasets/%s" % (_namespace(), name))
+
+
 def _time(text) -> datetime | None:
     return realmmaint.parse_time(text) if text else None
 
@@ -148,6 +172,19 @@ def _down_since(deployment: dict, notice: dict | None) -> str | None:
 
 def _clock(when: datetime) -> str:
     return when.strftime("%H:%M UTC")
+
+
+def _rollout_at(replicaset: dict | None, now, window: int) -> datetime | None:
+    """When the live pod's ReplicaSet was created, if inside the window."""
+    born = _time(_dig(replicaset, "metadata", "creationTimestamp"))
+    if born and timedelta(0) <= now - born <= timedelta(seconds=window):
+        return born
+    return None
+
+
+def _rollout_text(rollout: datetime, digest: str | None) -> str:
+    image = " (image %s)" % digest[:19] if digest else ""
+    return "planned rollout at %s%s" % (_clock(rollout), image)
 
 
 def _summary(
@@ -216,8 +253,10 @@ def build_status(
     pods: list,
     now: datetime,
     restart_window: int = DEFAULT_RESTART_WINDOW,
+    replicaset: dict | None = None,
 ) -> dict:
-    """Cluster objects in, the route's JSON out. Pure."""
+    """Cluster objects in, the route's JSON out. Pure. `replicaset` is the
+    live pod's owner when it could be read."""
     annotations = _dig(deployment, "metadata", "annotations") or {}
     notice = realmmaint.parse_notice(annotations.get(realmmaint.NOTICE_KEY))
     last = realmmaint.parse_notice(annotations.get(realmmaint.LAST_KEY))
@@ -232,23 +271,31 @@ def build_status(
     else:
         state, overrun = _down_state(pod, desired, notice, now)
     statuses = _dig(pod, "status", "containerStatuses") or []
+    digest = _digest(pod, deployment)
+    rollout = _rollout_at(replicaset, now, restart_window)
+    summary = _summary(state, notice, reason, overrun, now)
+    if rollout and state == "STARTING":
+        summary = "Realm is starting after a %s." % _rollout_text(rollout, digest)
+    elif rollout and state == "RESTARTED" and not reason:
+        summary = "Realm restarted recently: %s." % _rollout_text(rollout, digest)
     return {
         "checked_at": realmmaint.iso(now),
         "state": state,
         "alert": state in ALERT_STATES,
-        "summary": _summary(state, notice, reason, overrun, now),
+        "summary": summary,
         "worldserver": {
             "up": up,
             "desired_replicas": desired,
             "ready_replicas": int(_dig(deployment, "status", "readyReplicas") or 0),
             "started_at": realmmaint.iso(started) if started else None,
-            "image_digest": _digest(pod, deployment),
+            "image_digest": digest,
             "restart_count": sum(int(s.get("restartCount") or 0) for s in statuses),
             "down_since": None if up else _down_since(deployment, notice),
         },
         "notice": notice,
         "last_notice": last,
         "last_restart_reason": reason,
+        "rollout_at": realmmaint.iso(rollout) if rollout else None,
         "overrun_seconds": overrun if state == "OVERRUN" else None,
         "unmeasured": {},
     }
@@ -264,6 +311,7 @@ def unknown(why: str, now: datetime) -> dict:
         "notice": None,
         "last_notice": None,
         "last_restart_reason": None,
+        "rollout_at": None,
         "overrun_seconds": None,
         "unmeasured": {"state": why},
     }
@@ -274,7 +322,16 @@ def read_state(now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     try:
         deployment, pods = fetch()
-        return build_status(deployment, pods, now, restart_window())
+    except Exception as err:  # noqa: BLE001 - an unreadable cluster is UNKNOWN, not a 500
+        log.warning("realm status unreadable: %s", err)
+        return unknown("The cluster API read failed: %s" % err, now)
+    owner = None
+    try:
+        owner = fetch_owner(_live_pod(pods))
+    except Exception as err:  # noqa: BLE001 - best-effort: no rollout reading, same answer
+        log.info("realm status: owner ReplicaSet unreadable: %s", err)
+    try:
+        return build_status(deployment, pods, now, restart_window(), replicaset=owner)
     except Exception as err:  # noqa: BLE001 - an unreadable cluster is UNKNOWN, not a 500
         log.warning("realm status unreadable: %s", err)
         return unknown("The cluster API read failed: %s" % err, now)

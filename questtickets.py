@@ -15,7 +15,9 @@ Reopening an issue is the brain's call, never this pass's.
 
 BOUNDED. Each pass files at most MAX_PER_PASS issues and retires at most
 MAX_RETIRE_PER_PASS open issues whose quests have completion evidence and
-only quester-bound refusals. Retired tickets keep their ledger links.
+only quester-bound rows (refusals and stalls, QUESTER_BOUND, and a timed
+quest's bare failures, TIMED_FAILURE_REASON). Retired
+tickets keep their ledger links.
 
 NO CREDENTIAL, NO PASS. `client_from_env` answers None until the App's Secret
 is mounted and the three settings below name it, and the bridge then skips.
@@ -101,6 +103,31 @@ NO_OBJECTIVES_NOTE = (
     "with the hunt, loot, use and hand-in moves questers make, and the stored "
     "rows name no other way it completes."
 )
+STALL_REASON = "its objectives did not move for 2 hours of play"
+STALL_SUMMARY = (
+    "One quester's objectives did not move for 2 hours of play. That stall "
+    "does not establish that the quest cannot be finished."
+)
+STALL_REASON_NOTE = (
+    "The stored stall reason records one quester's attempt; it does not show "
+    "that the quest cannot be finished."
+)
+# A STALL IS ONE QUESTER'S HOURS, NOT A FACT ABOUT THE QUEST (#1867). Every
+# stall reason the quester pass writes begins with STALL_REASON (questers
+# STALLED, STALLED_UNSOURCED and the blocked-route suffix), and the pass itself
+# reads such a row as LEDGER_STALLED, never as the quest being broken. Where
+# another quester completed the quest, a stall says no more than a refusal:
+# the quest can be finished, and that quester's clock did not see it move.
+# Many such stalls were judged by stall clocks since replaced (#1809, #2678).
+QUESTER_BOUND = QUESTER_REFUSALS + (STALL_REASON,)
+# A TIMED QUEST'S FAILURE IS ONE QUESTER'S CLOCK TOO (#2291). The ledger writes
+# questledger.FAILED_REASON for a quest the log holds as failed, and the log
+# fails a quest with a TimeAllowed when its time runs out (A Hunter's Boast,
+# quest 257, allows 900 seconds; its failed rows came 13 and 16 minutes after
+# the ledger first saw it in the log). Where another quester completed such a quest, a bare failure says
+# no more than a stall. A failure the quester pass wrote with a world note
+# (questers._failed_reason) is not bare, and still files.
+TIMED_FAILURE_REASON = questledger.FAILED_REASON
 # The stored take reason from questers._giver_failure and the module's
 # QuestErrandRefusal. The module uses different reasons for an object
 # starter and for a quest without a starter relation.
@@ -110,6 +137,20 @@ ALREADY_IN_LOG_NOTE = (
     "The take refusal records that the quest was already in the character's "
     "quest log at the time. It is a log-state observation, not evidence that "
     "the quest's objectives cannot be completed."
+)
+# The stored hand-in reason when the core's CanRewardQuest refused a quest the
+# quester's log held complete with its taker in reach (questers.REFUSED_TURN_IN
+# and the module's QUEST_CORE_WILL_NOT_REWARD, which it marks retryable).
+REWARD_REFUSAL_REASON = (
+    "the turn-in NPC would not take it: the core will not reward it now"
+)
+REWARD_REFUSAL_NOTE = (
+    "At that hand-in, the quester's log held the quest complete and the "
+    "turn-in NPC was in reach, but the core's reward check refused it; the "
+    "module counts that refusal as retryable. The check can turn on the "
+    "quester's own state at that moment, such as whether the chosen reward "
+    "fits in its bags. The stored rows do not show which part of the check "
+    "refused, so the refusal is not evidence that the quest cannot be finished."
 )
 TICKET_SQL = (
     "SELECT ticket FROM overseer_quest_ledger "
@@ -186,15 +227,22 @@ def _quest_ticket(group, quest: int, ticket_for) -> tuple[int | None, bool]:
     return None, False
 
 
-def _quester_bound(group) -> bool:
-    """Every broken row of the quest is a refusal to one quester."""
-    return all(str(r.get("reason") or "").startswith(QUESTER_REFUSALS) for r in group)
+def _quester_bound(group, timed=False) -> bool:
+    """Every broken row of the quest is one quester's: a refusal to it, a
+    stall of its clock (QUESTER_BOUND), or, on a timed quest, a bare failure
+    in the log (TIMED_FAILURE_REASON)."""
+    return all(
+        reason.startswith(QUESTER_BOUND) or (timed and reason == TIMED_FAILURE_REASON)
+        for reason in (str(r.get("reason") or "") for r in group)
+    )
 
 
-def plan(rows, ticket_for=None, completed=()) -> Plan:
+def plan(rows, ticket_for=None, completed=(), timed=()) -> Plan:
     """What a pass does with the broken rows of the ledger. A quest in
     `completed` (some quester finished it) whose broken rows are all
-    quester-bound refusals qualifies for retirement if it has a ticket."""
+    quester-bound (refusals and stalls, and bare failures when the quest is
+    in `timed`) qualifies for retirement if it has a ticket, and files
+    nothing if it has none."""
     by_quest: dict = {}
     for row in rows or ():
         by_quest.setdefault(int(row["quest"]), []).append(row)
@@ -202,7 +250,7 @@ def plan(rows, ticket_for=None, completed=()) -> Plan:
     for quest, group in sorted(by_quest.items()):
         filed, has_filing = _quest_ticket(group, quest, ticket_for)
         tickets = [r["ticket"] for r in group if r.get("ticket") is not None]
-        works = quest in completed and _quester_bound(group)
+        works = quest in completed and _quester_bound(group, quest in timed)
         if filed is not None:
             if len(tickets) < len(group):
                 copies.append((quest, filed))
@@ -270,9 +318,24 @@ def _objectives(row) -> str:
     )
 
 
-def title(quest: int, info) -> str:
-    return "Quest %d is broken: %s" % (
+def _has_stall(rows) -> bool:
+    return any(_is_stall_reason(str(row.get("reason") or "")) for row in rows or ())
+
+
+def _is_stall_reason(reason: str) -> bool:
+    return reason == STALL_REASON or reason.startswith(STALL_REASON + ";")
+
+
+def _stall_only(rows) -> bool:
+    reasons = [str(row.get("reason") or "") for row in rows or ()]
+    return bool(reasons) and all(_is_stall_reason(reason) for reason in reasons)
+
+
+def title(quest: int, info, rows=()) -> str:
+    state = "stalled" if _stall_only(rows) else "is broken"
+    return "Quest %d %s: %s" % (
         quest,
+        state,
         info.title if info else "not in the catalogue",
     )
 
@@ -355,16 +418,31 @@ def _no_objectives_note(info, rows) -> str:
 def body(quest: int, info, rows, objectives, site: str) -> str:
     """The issue body. `site` is the site's public base; without one the
     Quests page is named by its route, since no host may be guessed."""
+    rows = list(rows or ())
     counts = {int(r["guid"]): r for r in objectives or ()}
+    stalled = _has_stall(rows)
+    stall_only = _stall_only(rows)
+    why = (
+        STALL_SUMMARY
+        if stall_only
+        else (
+            "The questers found this quest cannot be finished, and a broken quest "
+            "stays broken until a ticket reaches someone who can fix it."
+        )
+    )
+    what = (
+        "Check this stalled attempt against the world rows and fix any confirmed blocker."
+        if stall_only
+        else "Find out why this quest cannot be finished, and fix it."
+    )
     lines = [
         "## Why",
         "",
-        "The questers found this quest cannot be finished, and a broken quest "
-        "stays broken until a ticket reaches someone who can fix it.",
+        why,
         "",
         "## What",
         "",
-        "Find out why this quest cannot be finished, and fix it.",
+        what,
         "",
         "- Quest: %d, %s" % (quest, info.title if info else "not in the catalogue"),
         "- Zone: %s" % (info.zone_name if info and info.zone_name else "not measured"),
@@ -408,6 +486,10 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         ]
     if already_in_log:
         lines += ["", ALREADY_IN_LOG_NOTE]
+    if any(row.get("reason") == REWARD_REFUSAL_REASON for row in rows):
+        lines += ["", REWARD_REFUSAL_NOTE]
+    if stalled:
+        lines += ["", STALL_REASON_NOTE]
     lines += [
         "",
         "## Acceptance criteria",
@@ -502,8 +584,15 @@ def run(
     logs it. A timed-out filing stays at FILING so it is not retried before a
     person looks. unlinked lists issues filed but not linked under the epic."""
     ticket_for = getattr(store, "ticket", None)
+    catalogue = tuple(catalogue or ())
     done = store.completed() if hasattr(store, "completed") else ()
-    todo = plan(store.broken(), ticket_for=ticket_for, completed=frozenset(done))
+    timed = frozenset(q.id for q in catalogue if getattr(q, "time_allowed", 0) > 0)
+    todo = plan(
+        store.broken(),
+        ticket_for=ticket_for,
+        completed=frozenset(done),
+        timed=timed,
+    )
     for quest, ticket in todo.copies:
         store.take(quest, ticket)
     # Record the pass before GitHub writes so a restart respects the daily
@@ -517,7 +606,7 @@ def run(
         text = body(quest, info, rows, store.objectives(quest), site)
         store.take(quest, FILING)
         try:
-            number = client.file(title(quest, info), text)
+            number = client.file(title(quest, info, rows), text)
         except Exception as exc:
             if not _is_timeout(exc):
                 store.release(quest)
