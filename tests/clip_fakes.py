@@ -8,11 +8,16 @@ reading as an empty answer.
 
 import contextlib
 import http.client
+import re
 import threading
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
 import map_server
+
+# The tests' own stub of the driver (see _stub_modules), which raises the real
+# library's error classes.
+from _stub_modules import PYMYSQL
 
 
 def clip_row(**over):
@@ -35,11 +40,59 @@ def clip_row(**over):
     return row
 
 
-class FakeLedger:
-    """overseer_clip behind `_connect`. Every statement is kept in `asked`."""
+def fact_row(**over):
+    """One row of the shelf's item read, with exactly the columns the real
+    statement selects (the fake refuses a row that lacks one and drops one the
+    statement does not select, so the test cannot hand the shelf a field the
+    query would never return)."""
+    row = {
+        "event_id": 1,
+        "subject_id": 4242,
+        "subject_quality": 4,
+        "map": 0,
+        "zone": 0,
+        "displayid": 777,
+        "run_id": None,
+    }
+    row.update(over)
+    return row
 
-    def __init__(self, rows=()):
+
+def _selected(sql):
+    """The column names a SELECT statement returns: the alias after AS, else
+    the name after the last dot, split on the top level commas."""
+    head = sql[len("SELECT ") :]
+    depth, start, parts = 0, 0, []
+    for i, ch in enumerate(head):
+        depth += ch == "("
+        depth -= ch == ")"
+        if depth:
+            continue
+        if ch == ",":
+            parts.append(head[start:i])
+            start = i + 1
+        elif head[i : i + 6] == " FROM ":
+            parts.append(head[start:i])
+            break
+    names = []
+    for part in parts:
+        part = part.strip()
+        alias = re.search(r" AS (\w+)$", part)
+        names.append(alias.group(1) if alias else part.split(".")[-1].strip("`"))
+    return names
+
+
+class FakeLedger:
+    """overseer_clip behind `_connect`. Every statement is kept in `asked`.
+
+    `facts` are the rows of the shelf's overseer_event read (fact_row), kept
+    apart from the ledger rows; `no_runs` answers a statement that names
+    overseer_dungeon_run the way a realm without that table does (1146)."""
+
+    def __init__(self, rows=(), facts=(), no_runs=False):
         self.rows = [dict(r) for r in rows]
+        self.facts = [dict(f) for f in facts]
+        self.no_runs = no_runs
         self.asked = []
         self._answer = []
 
@@ -61,7 +114,18 @@ class FakeLedger:
     def execute(self, sql, params=()):
         params = tuple(params or ())
         self.asked.append((sql, params))
+        if "FROM overseer_event e" in sql:
+            if self.no_runs and "overseer_dungeon_run" in sql:
+                raise PYMYSQL.err.ProgrammingError(1146, "no overseer_dungeon_run")
+            names = _selected(sql)
+            self._answer = [
+                {n: f[n] for n in names} for f in self.facts if f["event_id"] in params
+            ]
+            return
         rows = list(self.rows)
+        shelf = (
+            "ORDER BY event_at DESC, id DESC LIMIT" in sql and "state = 'ready'" in sql
+        )
         if "state = 'ready'" in sql:
             rows = [r for r in rows if r["state"] == "ready"]
         if "state IN ('no_view', 'failed')" in sql:
@@ -72,6 +136,9 @@ class FakeLedger:
             rows = [r for r in rows if r["event_key"] in params]
         if "ORDER BY event_at DESC" in sql:
             rows.sort(key=lambda r: r["event_at"], reverse=True)
+        if shelf:
+            names = _selected(sql)
+            rows = [{n: r[n] for n in names} for r in rows]
         self._answer = rows
 
     def fetchall(self):
