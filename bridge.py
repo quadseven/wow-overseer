@@ -4824,7 +4824,8 @@ _STRAY_RECENT_SQL = (
     "AND created_at > NOW() - INTERVAL 1 DAY GROUP BY target_name"
 )
 # The module's answer to each member's newest leave row: a refusal there
-# (a battleground or finder group this verb may not break up) means no
+# (a battleground or finder group this verb may not break up, or a module
+# that knows no `leave-group` verb) means no
 # further row can take, so strayfollow backs off on the named reason
 # instead of counting blind rows (wow-overseer#2589).
 _STRAY_REFUSAL_SQL = (

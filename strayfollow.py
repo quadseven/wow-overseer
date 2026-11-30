@@ -20,7 +20,10 @@ keeps the clock and writes the rows.
 
 THE MODULE'S OWN ANSWER DECIDES THE BACKOFF. A leave row the module refused
 (the group is a battleground or dungeon finder group, which this verb may
-not break up) can never take for that group, however often it is asked, so
+not break up, or the module knows no `leave-group` verb at all: the pinned
+mod-overseer's guild verbs are form, view, shortlist, invite, remove, tabard,
+bank and raid, so it ends every such row with status 'error' and says so in
+the detail) can never take for that group, however often it is asked, so
 the bridge reads the newest row's status and detail back (`refusals`:
 name -> the module's named reason) and the pass neither asks that member
 again nor guesses at the cause: the one log line names the refusal the

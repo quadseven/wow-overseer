@@ -213,10 +213,6 @@ class TheBridgePass(unittest.TestCase):
         self.assertIn("overseer_roster", sql)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheRefusal(unittest.TestCase):
     GUILDS = frozenset({"Cave", "Bonkers"})
     REASON = "the group is a dungeon finder group"
@@ -263,3 +259,58 @@ class TheRefusal(unittest.TestCase):
         self.assertEqual(out.get("Chop"), self.REASON)
         self.assertNotIn("Egg", out)
         self.assertIn("battleground", out.get("Fizz", ""))
+
+
+# The pinned module's DoGuild knows no `leave-group` verb, so it ends every
+# such row with status 'error' and this detail (mod-overseer
+# src/overseer_decisions.h, GuildRefusal::NoVerb): the leave can never take.
+NO_VERB = (
+    "a guild row must begin with form, view, shortlist, invite, remove, "
+    "tabard, bank or raid"
+)
+
+
+class ALeaveThatNeverTakes(unittest.TestCase):
+    """The pass run cycle after cycle against a member who stays grouped:
+    the rows it writes, the module's answer to each, and the log."""
+
+    GUILDS = frozenset({"Cave", "Bonkers"})
+
+    def run_cycles(self, answer, cycles=48):
+        f = follower()
+        since, written, told, newest = {}, [], [], []
+        now = 0.0
+        for _ in range(cycles):
+            since = sf.track(since, [f], now)
+            recent = {}
+            if written:
+                recent["Chop"] = int((now - written[-1]) // 60)
+            tries = {"Chop": len(written)} if written else {}
+            refusals = sf.refusals_from_rows(newest)
+            rows, _ = sf.plan([f], since, now, recent, self.GUILDS, tries, refusals)
+            for line in sf.gave_up([f], since, now, tries, self.GUILDS, refusals):
+                if line not in told:
+                    told.append(line)
+            if rows:
+                written.append(now)
+                newest = [dict(target_name="Chop", **answer)]
+            now += 10 * 60.0
+        return written, told
+
+    def test_the_modules_refusal_stops_the_pass_after_one_row_and_names_it(self):
+        written, told = self.run_cycles({"status": "error", "detail": NO_VERB})
+        self.assertEqual(len(written), 1)
+        self.assertEqual(len(told), 1)
+        self.assertIn("Chop is still in the group of Stranger", told[0])
+        self.assertIn("the module refused the leave (%s)" % NO_VERB, told[0])
+
+    def test_an_unanswered_leave_stops_after_max_tries_and_says_so(self):
+        written, told = self.run_cycles({"status": "pending", "detail": ""})
+        self.assertEqual(len(written), sf.MAX_TRIES)
+        self.assertEqual(len(told), 1)
+        self.assertIn("after %d leave-group rows" % sf.MAX_TRIES, told[0])
+        self.assertIn("the leave did not take", told[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
