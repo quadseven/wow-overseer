@@ -2914,13 +2914,18 @@ def junk_sales(member, kept, action="gear") -> tuple:
 def sale_spares_step(step, row) -> bool:
     """Whether a sell row that was not served leaves the rest of `step` to run.
 
-    A supply trip sells junk first to make room, then buys. The guild loot
-    policy refuses a sell row for any stack it files for a route other than the
-    vendor, and a refused row is not written at all; if that ended the step,
-    the walk to the vendor would arrive and nothing would be bought. The sale is
-    only room-making: a buy that finds no room is refused by the world itself.
-    Every other step keeps its rule that a row which fails ends it."""
-    return step.action == restsupply.ACTION and row.kind == "sell"
+    A supply trip and a class reagent trip (#2622) sell junk first to make
+    room, then buy. The guild loot policy refuses a sell row for any stack it
+    files for a route other than the vendor, and a refused row is not written
+    at all; if that ended the step, the walk to the vendor would arrive and
+    nothing would be bought. The sale is only room-making: a buy that finds no
+    room is refused by the world itself. Every other step keeps its rule that a
+    row which fails ends it."""
+    return step.action in _SALE_SPARED_ACTIONS and row.kind == "sell"
+
+
+# The steps whose sell rows only make room for the buys behind them.
+_SALE_SPARED_ACTIONS = frozenset({restsupply.ACTION, classreagents.ACTION})
 
 
 def sale_notes(stacks) -> tuple:
@@ -5552,13 +5557,19 @@ def _commit_roster_step(member, step, inputs, state):
                 inputs.campaign,
             ),
         )
-        if crossing is None:
-            return
-        step = crossing
+        if crossing is not None:
+            step = crossing
+            state.notes.append(
+                "%s takes its boat off the isle instead of waiting" % member.name
+            )
+        else:
+            step = profession_instead(member, step, inputs, state)
+            if step is None:
+                return
+            state.notes.append(
+                "%s walks to learn an assigned trade instead of waiting" % member.name
+            )
         state.lines[member.name] = step.said
-        state.notes.append(
-            "%s takes its boat off the isle instead of waiting" % member.name
-        )
         started, allowance = _allowance(step, state.counters, inputs.per_guild)
     started[member.guild] = started.get(member.guild, 0) + 1
     state.busy.add(member.name)
@@ -6229,6 +6240,39 @@ def isle_crossing_first(m, leveling, recent, cap, room=True, loop=None, campaign
     if not _level_crossing(step) or not _room_for(room, step):
         return None
     return step, doing
+
+
+def profession_instead(m, refused, inputs, state):
+    """The profession errand a member starts in place of a step the commit
+    refused, or None: refused for a fight, offline or already walking, the
+    refused step was itself the errand, it lacks no assigned trade, or the
+    errand's own allowance (PROFESSION_STEPS_PER_GUILD) is used up.
+
+    A seat whose first rung (its bag trip, say) is refused on a used-up
+    allowance writes no row, so no cooldown starts and the same rung is
+    refused again next pass: without this the seat would never reach the
+    profession errand below it, while the errand's own allowance stood
+    unused. Learning a trade needs no bag room."""
+    if is_profession_errand(refused):
+        return None
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    step, _note = _profession_first(
+        m,
+        state.assigned,
+        _offer_for(inputs.pvp, m.name),
+        inputs.pending,
+        inputs.recent,
+        inputs.cap,
+    )
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if _step_refusal(m, state.busy, started, allowance, step):
+        return None
+    if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):
@@ -8242,7 +8286,7 @@ def refused_spawns(name, recent) -> frozenset:
     return frozenset(refused_marks(name, recent))
 
 
-def productive_entries(name, recent, minutes) -> dict:
+def reached_hunt_entries(name, recent, minutes) -> dict:
     """creature entry -> minutes since the member's newest hunt of it that made
     a kill, within `minutes`: a pack that gave kills is reachable."""
     out = {}
@@ -8252,33 +8296,30 @@ def productive_entries(name, recent, minutes) -> dict:
     return out
 
 
-# A member's hunts in a row at one pack that killed and left the stall clock
-# running unmoved stop restarting it (wow-overseer#2188). One or two are the
-# ground being worked (a full bag, a slow drop); a run of them is a pack that
-# does not give the quest what it asks. Loot is no evidence: the module counts
-# every item looted, grey and vendor trash included, and lists only notable
-# entries, so a pack that drops greys but not the quest item looted something
-# every time. The quest's own counters are the evidence, and Hunts.observe already
-# restarts the clock when they move.
-BARREN_HUNT_ROWS = 3
-
-
-def barren_hunt_rows(name, recent) -> int:
-    """How many of the member's newest hunts that made a kill were at one
-    creature, in a row, newest first: the count stops at the first kill row of
-    another creature (a rerolled pack starts its own count)."""
-    kills = sorted(
-        (r for r in recent or () if r.name == name and r.entry and r.kills > 0),
-        key=lambda r: r.age_minutes,
-    )
-    if not kills:
+def _quest_loot_row(name, quest, entry, recent) -> int:
+    """ID of the newest recent class hunt that looted an objective drop."""
+    wanted = {item for item, creature in quest.drops if creature == entry}
+    if not wanted:
         return 0
-    count = 0
-    for r in kills:
-        if r.entry != kills[0].entry:
-            break
-        count += 1
-    return count
+
+    newest = 0
+    for row in recent or ():
+        if (
+            row.name != name
+            or row.action != classquest.ACTION
+            or row.entry != entry
+            or row.status not in ("applied", "unchanged")
+            or row.row_id <= newest
+            or row.age_minutes >= classquest.HUNT_STALL_MINUTES
+            or _before_epoch(row)
+        ):
+            continue
+        # The read keeps only the head of result; read a complete loot array
+        # even when the rest was cut. loot_count includes all loot (#2188).
+        found = re.search(r'"loot_items":\[((?:\d+,)*\d+)\]', row.result)
+        if found and any(int(item) in wanted for item in found[1].split(",")):
+            newest = row.row_id
+    return newest
 
 
 def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
@@ -8293,7 +8334,7 @@ def class_avoid(m, book, recent, hunts=None, now=0.0) -> tuple:
     avoid, off = hunts.state(m.name, now) if hunts else ({}, frozenset())
     marks = refused_marks(m.name, recent)
     if marks and book is not None:
-        killed = productive_entries(m.name, recent, classquest.SPAWN_REFUSED_MINUTES)
+        killed = reached_hunt_entries(m.name, recent, classquest.SPAWN_REFUSED_MINUTES)
         entries = classquest.spawn_entries(book)
         marks = {
             g: age
@@ -8935,21 +8976,18 @@ def _class_move(m, book, recent, hunts, now):
     """(move or None, blocked sentences): classquest.next_move, with a hunt
     that has stalled sent to another pack, or given up (HUNT_STALL_MINUTES).
 
-    A hunt that killed restarts the stall clock, except after BARREN_HUNT_ROWS
-    of them in a row at one pack: then the clock runs, and the pack is rerolled
-    or the quest given up (Hunts.observe, which restarts the clock by itself
-    when the quest's counters move)."""
-    if (
-        hunts
-        and productive_entries(m.name, recent, classquest.HUNT_STALL_MINUTES)
-        and barren_hunt_rows(m.name, recent) < BARREN_HUNT_ROWS
-    ):
-        hunts.productive(m.name, now)
+    The quest's counters and verified drops advance the clock. Kills alone
+    show the pack is reachable (class_avoid)."""
     m = with_walls(m, recent)
     avoid, off = class_avoid(m, book, recent, hunts, now)
     move, blocked = classquest.next_move(book, m, avoid, off)
     if not hunts or move is None or move.kind not in (classquest.HUNT, classquest.USE):
         return move, blocked
+    loot_row = (
+        _quest_loot_row(m.name, book.quests[move.quest], move.spot.entry, recent)
+        if move.kind == classquest.HUNT
+        else 0
+    )
     verdict = hunts.observe(
         m.name,
         move.quest,
@@ -8957,6 +8995,7 @@ def _class_move(m, book, recent, hunts, now):
         move.spot,
         now,
         failed_class_walks(m.name, recent),
+        loot_row=loot_row,
     )
     if verdict:
         avoid, off = class_avoid(m, book, recent, hunts, now)
@@ -9613,6 +9652,59 @@ FOLLOW_UPS_PER_CYCLE = 3
 def is_take_row(command) -> bool:
     """Whether a corps row is a `take quest:<id>`."""
     return re.match(r"take quest:\d+\b", str(command or "")) is not None
+
+
+# A TAKE OR A HAND-IN IS WRITTEN ONLY WITH ITS GIVER IN REACH (#3150). The
+# module takes or hands in a quest only with a creature or object of the
+# quest's relations within SPAWN_WALK_ARRIVE_YARDS (20) of the member, and a
+# refusal for no giver in reach counts toward questers.FAILS_BEFORE_BROKEN. A
+# walk whose own result puts the member past that reach is not an arrival for
+# a quest row (`quest_walk_short`). A giver on a path can walk out of reach
+# between the walk's arrival and the row, so a quest row refused for a giver
+# out of reach walks to it QUEST_ROW_REWALKS more time(s) and asks again (the
+# walk follows the living creature).
+QUEST_ROW_REACH_YARDS = 20.0
+QUEST_ROW_REWALKS = 1
+OUT_OF_REACH_REFUSALS = frozenset(
+    {
+        "no giver of that quest in reach",
+        "no taker of that quest in reach",
+        "no object that gives that quest in reach",
+        "no object that takes that quest in reach",
+    }
+)
+
+
+def is_reach_row(command) -> bool:
+    """Whether a row is a `take quest:` or `turnin quest:`, which the module
+    answers only with the quest's giver or taker in reach."""
+    return re.match(r"(take|turnin) quest:\d+\b", str(command or "")) is not None
+
+
+def quest_walk_short(step, answer) -> bool:
+    """Whether a step's walk arrived, by its own result, farther from its goal
+    than a take or hand-in reaches, and the step's first row is one. An arrival
+    that says no yards is trusted."""
+    if not step.rows or not is_reach_row(step.rows[0].command):
+        return False
+    yards = getattr(answer, "yards", None)
+    return (
+        answer.state == guildroute.ARRIVED
+        and yards is not None
+        and float(yards) > QUEST_ROW_REACH_YARDS
+    )
+
+
+def out_of_reach_refusal(answer) -> bool:
+    """Whether a quest row's answer is the module's refusal for no giver or
+    taker in reach."""
+    if not isinstance(answer, dict):
+        return False
+    try:
+        body = json.loads(answer.get("result") or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(body, dict) and body.get("reason") in OUT_OF_REACH_REFUSALS
 
 
 def is_chain_row(command) -> bool:

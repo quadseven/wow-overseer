@@ -194,14 +194,14 @@ class Filing(unittest.TestCase):
         self.assertEqual(text.count("Last objective counts: not in the log now"), 2)
         self.assertEqual(
             text.count(
-                "The take was refused because no living creature linked to the quest "
-                "matched within the 20-yard arrival radius at that time."
+                "At that take, the quest command found no live creature giver within "
+                "its 20-yard arrival radius."
             ),
             1,
         )
         self.assertIn(
-            "This explains the ledger reason, but the stored rows do not distinguish "
-            "a missing, distant, dead, or otherwise unavailable creature.",
+            "The stored rows explain the refusal but do not identify why the lookup "
+            "found no giver.",
             text,
         )
         self.assertNotIn(
@@ -435,9 +435,74 @@ class QuesterBoundRefusalTest(unittest.TestCase):
         rows = [self.refused(328, "the turn-in NPC would not take it: no object")]
         self.assertEqual([q for q, _ in qt.plan(rows).new], [328])
 
-    def test_a_stall_on_a_completed_quest_still_files(self):
+    def test_a_stall_on_a_completed_quest_files_nothing(self):
+        # A stall is one quester's two hours (questers.STALLED, #1867): where
+        # another quester completed the quest it says nothing about the quest.
         rows = [self.refused(348, "its objectives did not move for 2 hours of play")]
+        self.assertEqual(qt.plan(rows, completed={348}).new, ())
+
+    def test_an_unsourced_stall_on_a_completed_quest_files_nothing(self):
+        rows = [
+            self.refused(
+                348,
+                "its objectives did not move for 2 hours of play, no huntable "
+                "source supplies what it asks for, and questers cannot buy "
+                "items from vendors",
+            )
+        ]
+        self.assertEqual(qt.plan(rows, completed={348}).new, ())
+
+    def test_a_stall_still_files_when_nobody_completed_it(self):
+        rows = [self.refused(348, "its objectives did not move for 2 hours of play")]
+        self.assertEqual([q for q, _ in qt.plan(rows).new], [348])
+
+    def test_a_stall_beside_a_world_fact_on_a_completed_quest_still_files(self):
+        rows = [
+            self.refused(348, "its objectives did not move for 2 hours of play"),
+            self.refused(348, "the turn-in NPC is not in the world", 9),
+        ]
         self.assertEqual([q for q, _ in qt.plan(rows, completed={348}).new], [348])
+
+    def test_a_failure_on_a_completed_quest_still_files(self):
+        rows = [self.refused(348, ql.FAILED_REASON)]
+        self.assertEqual([q for q, _ in qt.plan(rows, completed={348}).new], [348])
+
+    def test_a_timed_failure_on_a_completed_quest_files_nothing(self):
+        # A Hunter's Boast (257) allows 900 seconds. The log holds a timed quest
+        # as failed when its time runs out: one quester's clock, and two other
+        # questers completed it (#2291).
+        rows = [
+            self.refused(257, ql.FAILED_REASON),
+            self.refused(257, ql.FAILED_REASON, 9),
+        ]
+        self.assertEqual(qt.plan(rows, completed={257}, timed={257}).new, ())
+
+    def test_a_timed_failure_still_files_when_nobody_completed_it(self):
+        rows = [self.refused(258, ql.FAILED_REASON)]
+        self.assertEqual([q for q, _ in qt.plan(rows, timed={258}).new], [258])
+
+    def test_a_failure_with_a_world_note_on_a_timed_quest_still_files(self):
+        # questers._failed_reason adds world facts to FAILED (an objective that
+        # spawns only off the quest's map): that is not the timer alone.
+        reason = (
+            ql.FAILED_REASON + "; its objective creature 1194 has no spawn on "
+            "the quest's map (6 on other maps)"
+        )
+        rows = [self.refused(257, reason)]
+        self.assertEqual(
+            [q for q, _ in qt.plan(rows, completed={257}, timed={257}).new], [257]
+        )
+
+    def test_run_reads_timed_quests_from_the_catalogue(self):
+        store = Store([self.refused(257, ql.FAILED_REASON)])
+        store.completed = lambda: [257]
+        timed = types.SimpleNamespace(id=257, time_allowed=900)
+        out = qt.run(store, qt.Client(FakeGitHub()), [timed])
+        self.assertEqual(out["filed"], 0)
+        store = Store([self.refused(257, ql.FAILED_REASON)])
+        store.completed = lambda: [257]
+        out = qt.run(store, qt.Client(FakeGitHub()), [])
+        self.assertEqual(out["filed"], 1)
 
     def test_run_reads_completed_from_the_store(self):
         store = Store([self.refused(353, "the quest giver would not give it: x")])
@@ -465,6 +530,41 @@ class Retirement(unittest.TestCase):
         self.assertEqual(todo.retire, ((101, 2001), (104, 2004)))
         self.assertEqual(todo.copies, ((101, 2001), (104, 2004)))
         self.assertEqual(todo.stuck, (105,))
+        self.assertEqual(todo.new, ())
+
+    def test_plan_retires_a_completed_quest_whose_rows_are_stalls_and_refusals(self):
+        stall = "its objectives did not move for 2 hours of play"
+        refusal = "the quest giver would not give it: no giver of that quest in reach"
+        rows = [
+            dict(row(255, ticket=2290), reason=stall),
+            dict(row(246, ticket=2288), reason=stall),
+            dict(row(246, guid=8, ticket=2288), reason=refusal),
+            dict(row(25, ticket=1728), reason=stall),
+            dict(row(348, ticket=3019), reason=stall),
+            dict(
+                row(348, guid=8, ticket=3019),
+                reason="the quest giver is not in the world",
+            ),
+        ]
+        todo = qt.plan(rows, completed={255, 246, 348})
+        self.assertEqual(todo.retire, ((246, 2288), (255, 2290)))
+        self.assertEqual(todo.new, ())
+
+    def test_plan_retires_a_completed_timed_quest_whose_rows_are_failures(self):
+        # Quest 257 (#2291): two questers completed it; its broken rows are two
+        # timed-out failures and one reward refusal.
+        rows = [
+            dict(row(257, ticket=2291), reason=ql.FAILED_REASON),
+            dict(row(257, guid=8, ticket=2291), reason=ql.FAILED_REASON),
+            dict(
+                row(257, guid=9, ticket=2291),
+                reason="the turn-in NPC would not take it: the core will not "
+                "reward it now",
+            ),
+            dict(row(212, ticket=2100), reason=ql.FAILED_REASON),
+        ]
+        todo = qt.plan(rows, completed={257, 212}, timed={257})
+        self.assertEqual(todo.retire, ((257, 2291),))
         self.assertEqual(todo.new, ())
 
     def test_run_closes_at_most_ten_open_tickets_with_completion_evidence(self):
