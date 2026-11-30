@@ -45,10 +45,16 @@ class TheOnCallLine(unittest.TestCase):
 
     def test_the_sentence_is_logged_with_the_member_and_the_place(self):
         self.ns["_log_on_call_lines"](
-            _Plan({"Hrunt": "Hrunt waits on call at the meeting stone at Blackrock Mountain"})
+            _Plan(
+                {
+                    "Hrunt": "Hrunt waits on call at the meeting stone at Blackrock Mountain"
+                }
+            )
         )
         self.assertEqual(
-            ["guild jobs: Hrunt waits on call at the meeting stone at Blackrock Mountain"],
+            [
+                "guild jobs: Hrunt waits on call at the meeting stone at Blackrock Mountain"
+            ],
             self.said(),
         )
 
@@ -57,19 +63,25 @@ class TheOnCallLine(unittest.TestCase):
             _Plan({"Hrunt": "waits on call at the meeting stone at Blackrock Mountain"})
         )
         self.assertEqual(
-            ["guild jobs: Hrunt waits on call at the meeting stone at Blackrock Mountain"],
+            [
+                "guild jobs: Hrunt waits on call at the meeting stone at Blackrock Mountain"
+            ],
             self.said(),
         )
 
     def test_the_walking_and_standing_forms_are_one_line(self):
-        walking = {"Hrunt": "Hrunt waits on call at the meeting stone at Blackrock Mountain"}
+        walking = {
+            "Hrunt": "Hrunt waits on call at the meeting stone at Blackrock Mountain"
+        }
         standing = {"Hrunt": "waits on call at the meeting stone at Blackrock Mountain"}
         self.ns["_log_on_call_lines"](_Plan(walking))
         self.ns["_log_on_call_lines"](_Plan(standing))
         self.assertEqual(1, len(self.said()), self.log.lines)
 
     def test_many_polls_with_the_same_state_log_one_line(self):
-        plan = _Plan({"Hrunt": "waits on call at the meeting stone at Blackrock Mountain"})
+        plan = _Plan(
+            {"Hrunt": "waits on call at the meeting stone at Blackrock Mountain"}
+        )
         for _ in range(12):
             self.ns["_log_on_call_lines"](plan)
         self.assertEqual(1, len(self.said()), self.log.lines)
@@ -143,13 +155,13 @@ def _members(job="raid prep"):
 
 class TheRaidPrepCycleLine(unittest.TestCase):
     def prep_lines(self, log):
-        return [l for l in log.lines if l.startswith("raid prep:")]
+        return [line for line in log.lines if line.startswith("raid prep:")]
 
     def test_one_line_names_the_family_and_the_passes(self):
         log = _Log()
         _drive(_members(), log)
         lines = self.prep_lines(log)
-        starts = [l for l in lines if "cycle" in l]
+        starts = [line for line in lines if "cycle" in line]
         self.assertEqual(1, len(starts), lines)
         self.assertIn("family 'Grug'", starts[0])
         self.assertIn("mail", starts[0])
@@ -166,13 +178,13 @@ class TheRaidPrepCycleLine(unittest.TestCase):
         log = _Log()
         bridge = _drive(_members(), log)
         self.assertTrue(raidprep.plan(_members(), mail_items=0).why_not)
-        self.assertEqual(1, len([l for l in log.lines if "cycle" in l]))
+        self.assertEqual(1, len([line for line in log.lines if "cycle" in line]))
         self.assertEqual(3, len(bridge.calls))
 
     def test_one_drive_is_one_line_with_no_report_line_duplicated(self):
         log = _Log()
         _drive(_members(), log)
-        self.assertEqual(1, len([l for l in log.lines if "cycle" in l]))
+        self.assertEqual(1, len([line for line in log.lines if "cycle" in line]))
 
 
 if __name__ == "__main__":

@@ -817,12 +817,18 @@ PINS = {
                 "between summons",
             ),
             bridge_info(
-                "%s: %s", "guild jobs", "Swoleblood answers a summon at Blackrock Mountain"
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood answers a summon at Blackrock Mountain",
             ),
             # Another line of the plan log that names a door.
             bridge_info(
                 "guild jobs: %s: %d natural of %d placed; trades %s; doors %s",
-                "Grug", 3, 5, "none", "Swoleblood Blackrock Mountain",
+                "Grug",
+                3,
+                5,
+                "none",
+                "Swoleblood Blackrock Mountain",
             ),
         ),
     ),
@@ -836,9 +842,7 @@ PINS = {
                     raidprep.RaidPrepPlan(profession_gaps=(("Grug", "Alchemy", 1, 75),))
                 ),
             ),
-            bridge_info(
-                "%s", raidprep.report(raidprep.RaidPrepPlan(why_not="Nobody"))
-            ),
+            bridge_info("%s", raidprep.report(raidprep.RaidPrepPlan(why_not="Nobody"))),
             # Another family's cycle.
             bridge_info(RAID_PREP_CYCLE, "Zug", 5),
         ),
