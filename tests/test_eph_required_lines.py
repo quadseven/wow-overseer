@@ -180,6 +180,16 @@ RUN_OVER = (
 )
 
 
+GUILD_RUN_QUEUED = (
+    "overseer: GUILD FINDER RUN {} - '{}' leads '{}', '{}', '{}', '{}' into finder "
+    "dungeon {} ('{}', map {}); after the role check the group is in state {}{}{}"
+)
+ARRIVAL_DECREE = "raid-order-seats-arrive-at-door"
+RAID_WALK = (
+    "overseer: raid run for family '{}' is walking '{}' to the {} door from map {}"
+)
+
+
 def flight_report(**errand):
     """The second argument of the bridge's flight line, as flightlearn writes it."""
     return flightlearn.report(flightlearn.Errand(**errand))
@@ -686,6 +696,118 @@ PINS = {
             ),
         ),
     ),
+    # The queue line of a guild finder run, which names the tank and the four
+    # seats it leads. Written at WARN, so the world's module logger keeps it.
+    ("guild-brd-keyed-wing", "the-guild-run-was-queued-with-five-named-seats"): Pin(
+        writers=(
+            module(
+                "WARN",
+                GUILD_RUN_QUEUED,
+                7,
+                "Grug",
+                "Ugga",
+                "Zug",
+                "Workwork",
+                "Hrunt",
+                30,
+                "blackrock-depths",
+                230,
+                3,
+                "",
+                "",
+            ),
+        ),
+        ignores=(
+            module(
+                "WARN",
+                GUILD_RUN_QUEUED,
+                7,
+                "Grug",
+                "Ugga",
+                "Zug",
+                "Workwork",
+                "Hrunt",
+                34,
+                "maraudon-orange",
+                349,
+                3,
+                "",
+                "",
+            ),
+            module(
+                "WARN",
+                "overseer: GUILD FINDER RUN {} ('{}', '{}') is over - {}: {}. {} death(s), {} "
+                "of {} bosses, {}s inside",
+                7,
+                "Grug",
+                "blackrock-depths",
+                "cleared",
+                "the finder finished",
+                0,
+                1,
+                19,
+                600,
+            ),
+        ),
+    ),
+    # The bridge's order line, then the module's per-seat walk line.
+    (ARRIVAL_DECREE, "the-order-line-names-how-each-away-raider-arrives"): Pin(
+        writers=(
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [
+                        {"name": "Grug", "how": raidrun.THERE, "by": ""},
+                        {"name": "Zug", "how": raidrun.WALK, "by": ""},
+                    ],
+                ),
+            ),
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [
+                        {"name": "Grug", "how": raidrun.THERE, "by": ""},
+                        {"name": "Zug", "how": raidrun.SUMMON, "by": "Hrunt"},
+                    ],
+                ),
+            ),
+        ),
+        ignores=(
+            # Everyone at the door: nobody to name.
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [{"name": "Grug", "how": raidrun.THERE, "by": ""}],
+                ),
+            ),
+            # Another raid's order.
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.UPPER_SPIRE,
+                    [{"name": "Zug", "how": raidrun.WALK, "by": ""}],
+                ),
+            ),
+        ),
+    ),
+    (ARRIVAL_DECREE, "a-raider-was-walked-to-the-door"): Pin(
+        writers=(module("INFO", RAID_WALK, "Grug", "Zug", "Molten Core", 1),),
+        ignores=(
+            module("INFO", RAID_WALK, "Grug", "Zug", "Upper Blackrock Spire", 1),
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' goes in without {} raider(s) "
+                "still away from the {} door: {}",
+                "Grug",
+                1,
+                "Molten Core",
+                "Zug",
+            ),
+        ),
+    ),
 }
 
 
@@ -728,12 +850,18 @@ ALL_PINS = PINS | BRIDGE_PINS
 # Decrees whose header still says a criterion was narrowed for want of a
 # positive log check, and why `at_least` does not restore it from this repo.
 STILL_NARROWED = {
-    # The line is bridge text. These decrees are bridge-on, and since #3062 the
-    # judge reads the bridge sidecar's log on a bridge-on decree, so a pattern
-    # pinned to the bridge call can now restore them; that is not done here.
-    "guild-brd-keyed-wing": "bridge line, not yet restored",
-    "raid-order-seats-arrive-at-door": "bridge line, not yet restored",
-    "raid-prep-mail-and-bank-cycle": "bridge line, not yet restored",
+    # Bridge lines on a bridge-on decree, which the judge reads since #3062.
+    # raid-order-seats-arrive-at-door: the arrival (762) and walking (765)
+    # criteria are restored; the on-call line (890) is a status sentence
+    # (guildjobs._on_call_step) that no bridge call logs, so it stays narrowed.
+    # raid-prep-mail-and-bank-cycle: _drive_raid_prep logs "raid prep: ..." only
+    # when raidprep.plan finds a profession gap (it is called with no mail, so
+    # the "guild-bank deposit pass will run" branch is unreachable), and the
+    # decree arranges no professions. The mail and bank sub-pass lines depend on
+    # the leader or individual walk the pass takes. A line would have to be
+    # added to _drive_raid_prep itself, at its start, naming the family.
+    "raid-order-seats-arrive-at-door": "the issue 890 on-call sentence is written to no log",
+    "raid-prep-mail-and-bank-cycle": "no line is logged on every run of the decree",
     # The line is written by the dungeon module, whose source is not in this repo.
     "blackfathom-gelihast-stranded-rescue": "dungeon module source not here",
     "brd-ale-run-rested-party": "dungeon module source not here",
@@ -895,6 +1023,7 @@ RESTORED = {
     "aimed-quest-complete-handin",
     "dungeon-member-leaves-and-rejoins",
     "gnomeregan-exit-hearth-on-cooldown",
+    "guild-brd-keyed-wing",
     "leader-boards-lady-mehley",
     "majordomo-reflect-hold",
     "raid-durability-before-each-boss",
