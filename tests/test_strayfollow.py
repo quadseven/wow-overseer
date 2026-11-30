@@ -6,8 +6,10 @@ leader, every errand of theirs held because a follower walks with its group.
 """
 
 import pathlib
+import re
 import unittest
 
+import modsource
 import strayfollow as sf
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -261,13 +263,17 @@ class TheRefusal(unittest.TestCase):
         self.assertIn("battleground", out.get("Fizz", ""))
 
 
-# The pinned module's DoGuild knows no `leave-group` verb, so it ends every
-# such row with status 'error' and this detail (mod-overseer
-# src/overseer_decisions.h, GuildRefusal::NoVerb): the leave can never take.
-NO_VERB = (
-    "a guild row must begin with form, view, shortlist, invite, remove, "
-    "tabard, bank or raid"
-)
+def module_no_verb() -> str:
+    """The pinned module's own refusal for a guild row it has no verb for
+    (mod-overseer src/overseer_decisions.h, GuildRefusal::NoVerb), read from
+    the submodule and not copied here, so the fixture cannot drift from the
+    text the module actually writes into the row's detail."""
+    header = modsource.read(modsource.DECISIONS_H)
+    block = header.split("namespace GuildRefusal", 1)[1]
+    found = re.search(r'NoVerb\s*=\s*"([^"]*)"', block)
+    if not found:
+        raise AssertionError("GuildRefusal::NoVerb not found in the module")
+    return found.group(1)
 
 
 class ALeaveThatNeverTakes(unittest.TestCase):
@@ -297,12 +303,20 @@ class ALeaveThatNeverTakes(unittest.TestCase):
             now += 10 * 60.0
         return written, told
 
+    def test_the_pinned_module_has_no_leave_group_verb(self):
+        # The premise of the next test: the module's DoGuild ends every
+        # `leave-group` row with status 'error' and this detail.
+        no_verb = module_no_verb()
+        self.assertIn("a guild row must begin with", no_verb)
+        self.assertNotIn("leave", no_verb)
+
     def test_the_modules_refusal_stops_the_pass_after_one_row_and_names_it(self):
-        written, told = self.run_cycles({"status": "error", "detail": NO_VERB})
+        no_verb = module_no_verb()
+        written, told = self.run_cycles({"status": "error", "detail": no_verb})
         self.assertEqual(len(written), 1)
         self.assertEqual(len(told), 1)
         self.assertIn("Chop is still in the group of Stranger", told[0])
-        self.assertIn("the module refused the leave (%s)" % NO_VERB, told[0])
+        self.assertIn("the module refused the leave (%s)" % no_verb, told[0])
 
     def test_an_unanswered_leave_stops_after_max_tries_and_says_so(self):
         written, told = self.run_cycles({"status": "pending", "detail": ""})
