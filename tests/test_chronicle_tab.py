@@ -100,7 +100,11 @@ class BothFamiliesAndNoGearInTheWay(unittest.TestCase):
         runs = self.server[self.server.index("def _fetch_family_runs") :]
         runs = runs[: runs.index("def _fetch_achievements")]
         self.assertIn("WHERE leader_name IN ({holes})", runs)
-        self.assertIn("run_rows = _fetch_family_runs(rd, names, holes)", self.server)
+        # The clip scan narrows this read to its candidates' maps (#2251);
+        # the leader filter above still holds for every caller.
+        self.assertIn(
+            "run_rows = _fetch_family_runs(rd, names, holes, maps)", self.server
+        )
 
 
 class NotableLootIsTheModulesSentence(unittest.TestCase):
