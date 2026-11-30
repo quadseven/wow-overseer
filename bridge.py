@@ -27244,10 +27244,19 @@ class Bridge(discord.Client):
         return False
 
     async def _death_party_meet_walk(self, start, name: str) -> bool:
-        """Walk one helper to the leader; True when it arrived in time."""
+        """Walk one helper to the creature spawn nearest the leader
+        (deathparty.meet_command: the module has no walk to a member); True
+        when it arrived in time."""
         cap = self._guild_walk_cap()
-        row = guildcorps.Row("job", deathparty.meet_command(start), "",
-                             deathparty.SOURCE)
+        spawn = await asyncio.to_thread(_death_party_meet_spawn, start.leader)
+        if spawn is None:
+            log.info("death party: ask %d: no creature spawn stands within %d "
+                     "yards of %s to walk %s to", start.ask_id,
+                     int(deathparty.MEET_SPAWN_YARDS), start.leader, name)
+            return False
+        row = guildcorps.Row(
+            "job", deathparty.meet_command(spawn, guildroute.errand_cap_word(cap)),
+            "", deathparty.SOURCE)
 
         def insert():
             return _insert_corps_row(name, row)
@@ -48930,6 +48939,37 @@ def _fetch_death_discs() -> list:
         log.warning("death discs: the death table could not be read (%s); "
                     "walks are not checked against it", exc.args[:1])
         return []
+
+
+# The death party's meeting spawn (#2277): the creature spawn nearest the
+# leader's fresh snapshot position on its own map, within
+# deathparty.MEET_SPAWN_YARDS (the bound is passed squared).
+_DEATH_PARTY_SPAWN_SQL = (
+    "SELECT cr.guid AS guid FROM overseer_snapshot s "
+    "JOIN acore_world.creature cr ON cr.map = s.map_id "
+    "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "WHERE s.name = %s AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "AND " + towntrip.REAL_SPAWN_SQL + " "
+    "AND POW(cr.position_x - s.pos_x, 2) + POW(cr.position_y - s.pos_y, 2) <= %s "
+    "ORDER BY POW(cr.position_x - s.pos_x, 2) + POW(cr.position_y - s.pos_y, 2) "
+    "LIMIT 1"
+)
+
+
+def _death_party_meet_spawn(leader: str) -> int | None:
+    """The guid of the creature spawn the helper walks to so it stands beside
+    `leader`, or None: no fresh snapshot row, no spawn in range, or an
+    unreadable table (the meeting then fails and the ask is released)."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_DEATH_PARTY_SPAWN_SQL,
+                        (leader, deathparty.MEET_SPAWN_YARDS ** 2))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        log.warning("death party: the meeting spawn near %s could not be read "
+                    "(%s)", leader, exc.args[:1])
+        return None
+    return int(row["guid"]) if row and row.get("guid") else None
 
 
 _KEYWORD_SPAWN_SQL = (
