@@ -213,6 +213,13 @@ class TheHold(unittest.TestCase):
         p = questers.plan(cat, member, clock_without_hold, 60.0, last_quest=40)
         self.assertEqual([row.quest for row in p.broken], [40])
 
+    def test_a_boat_hold_on_an_unobserved_quest_leaves_the_clock_empty(self):
+        clock = questers.Clock()
+        clock.pause("Mirra", 40, 60.0)
+        self.assertEqual(clock.dump(), {})
+        self.assertEqual(clock.played("Mirra", 40), 0.0)
+        self.assertEqual(clock.observe("Mirra", 40, (1, 0), 120.0, True), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
