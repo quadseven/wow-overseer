@@ -3,16 +3,16 @@
 # attunement state set.
 # Scope: five seats carry the attunement state (one guild member per crafting role, five distinct guids
 # required by the first precondition, so a role that resolves to the same member twice ends INVALID). The
-# seated count of the run row and the log lines naming the member are not asserted: the first is not a column
-# a decree can read as a number and the second is text a decree can only forbid. Issue 811 (a guild member
+# seated count of the run row is not read (it is not a column a decree can read as a number); the line
+# that names the five seats is required, and pinned to its emitter by tests/test_eph_required_lines.py. Issue 811 (a guild member
 # takes the Dark Iron Legacy quest and carries the Shadowforge Key) is not arranged here: it needs the bridge
 # itself to choose the take, which a decree cannot show, so no ghost, take command or key check is in this
-# decree. The naming line: wow-overseer#2767.
+# decree.
 # Fix: wow-overseer pull 1966.
 decree: v1
 id: guild-brd-keyed-wing
 proves:
-  - {repo: quadseven/wow-overseer, issue: 783, criterion: "a BRD guild run whose five seats all have the attunement quest done goes through Gerstahn and on, with bosses_done above 1 (the seat count of the row is not asserted here)"}
+  - {repo: quadseven/wow-overseer, issue: 783, criterion: "a BRD guild run whose five seats all have the attunement quest done goes through Gerstahn and on, with bosses_done above 1 (the seat count of the row is not read), and the run's queue line names the five seats"}
 fix: {repo: quadseven/wow-overseer, commit: "9885acc6e64a3776a41950eeebf945aa08c546e9"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
@@ -49,3 +49,6 @@ observe:
     sql: |
       SELECT id, bosses_done FROM overseer_guild_run WHERE keyword = 'blackrock-depths' AND created_at >= @t0 AND bosses_done > 1
     expect: {rows: ">= 1"}
+  - name: the-guild-run-was-queued-with-five-named-seats
+    role: check
+    log: {pattern: "GUILD FINDER RUN [0-9]+ - '[^']+' leads '[^']+', '[^']+', '[^']+', '[^']+' into finder dungeon [0-9]+ \\('blackrock-depths', map 230\\)", expect: {at_least: 1}}
