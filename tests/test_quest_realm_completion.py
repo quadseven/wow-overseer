@@ -105,11 +105,20 @@ class TheQuestersCanFinishThem(unittest.TestCase):
         )
         seen = []
         held = {2829: 0, 2828: 0, 2830: 0}
-        for item in (2829, 2828, 2830):
+        drops = {e: i for i, e in cat.quest(354).drops}
+        for _round in range(3):
             move, rows = hunt_row(cat, holding(354, items=dict(held)))
-            seen.append(move.spot.entry)
-            self.assertIn("item:%d count:1" % move.spot.entry and "count:1", rows[0])
-            held[next(i for i, e in cat.quest(354).drops if e == move.spot.entry)] = 1
+            entry = move.spot.entry
+            seen.append(entry)
+            self.assertEqual(
+                rows,
+                [
+                    "hunt-spawn creature:%d item:%d count:1 max:480"
+                    % (entry, drops[entry])
+                ],
+            )
+            self.assertEqual(held[drops[entry]], 0)
+            held[drops[entry]] = 1
         self.assertEqual(sorted(seen), [1654, 1655, 1656])
         done = holding(354, log=questers.STATUS_COMPLETE, items=held)
         self.assertEqual(
