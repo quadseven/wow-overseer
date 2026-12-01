@@ -2584,7 +2584,10 @@ def _hand_in(
     due |= {qid for qid in complete if qid in member.quest_log and qid not in skip}
     # A quest whose reward has already been given (it appears in quests_done) should
     # not be handed in again, as this would produce a refused turn-in and eventually
-    # mark the quest broken unnecessarily.
+    # mark the quest broken unnecessarily. quests_done contains quests that the
+    # bridge's memory has recorded as rewarded; a quest may appear in quests_done
+    # after it has been completed and its reward claimed once, even if it can be
+    # taken and completed again later.
     due = {qid for qid in due if qid not in member.quests_done}
     ready = []
     for qid in due:

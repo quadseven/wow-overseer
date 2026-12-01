@@ -124,13 +124,13 @@ class TheHandInWaitsForTheSale(unittest.TestCase):
         self.assertTrue(questers.needs_sale(mirra(free_slots=0), [reward_refused()]))
 
 
-class AnOwnedUniqueRewardIsSettled(unittest.TestCase):
+class ACompletedQuestIsSettled(unittest.TestCase):
     """A complete quest whose reward was already given is settled, not re-offered.
 
-    A repeatable quest whose unique reward (item_template.maxcount) the quester
-    already owns is handed in, refused for the owned reward, and only then asked
-    again every pass until it is filed broken. The hand-in must recognize the
-    owned reward and settle the quest instead of retrying the refused turn-in."""
+    Once a quest has been completed and its reward given, the hand-in need not
+    run again even though the quest can be taken and completed again. A complete
+    quest that already sits in quests_done is dropped from the hand-in path, so a
+    refused turn-in it cannot need never repeats to file a broken quest."""
 
     def test_a_complete_quest_with_an_already_given_reward_is_not_ree_offered(self):
         member = mirra(
