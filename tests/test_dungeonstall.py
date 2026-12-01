@@ -1700,9 +1700,7 @@ class TheDoorWedgeReads(unittest.TestCase):
         """Only a dead leader is judged: the leader's own walk or hold is
         the restart slope's and the breaker's to judge, not a member hold."""
         clock = [1000.0]
-        judge = self.judge(
-            (0, (self.member("Zug", "on an errand of its own"),)), clock
-        )
+        judge = self.judge((0, (self.member("Zug", "on an errand of its own"),)), clock)
         self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
         clock[0] += stall.DEAD_SECONDS + stall.HOLD_SECONDS
         self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
