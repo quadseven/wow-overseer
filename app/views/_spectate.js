@@ -36,10 +36,11 @@ function operatorOn(read) { return !!(read && read.data && read.data.enabled); }
 function onWords(sp) {
   switch (sp && sp.state) {
     case "arrived": return "Now watching";
+    case "moving": return "Heading to";
     case "held": return "Waiting to move";
-    case "failed": return "Could not move";
+    case "failed": return "Could not reach";
     case "refused": return "Cannot watch";
-    default: return "On its way";
+    default: return "Waiting to watch";
   }
 }
 
@@ -63,7 +64,7 @@ export function control(run, spRead, opRead) {
   return html`<div class="sp-ctl"><button type="button" class="btn btn-secondary sp-btn" data-spectate-run="${id}"><i class="ph ph-video-camera" aria-hidden="true"></i>${other ? "Watch instead" : "Watch"}</button>${other ? html`<span class="muted sp-hint">The camera is on another group.${wait(sp)}</span>` : ""}</div>`;
 }
 
-// A Watch button on one character (a roster row, a family card, a map list).
+// A Watch button on one character (a roster row, a family card, a member profile).
 // The same states as a run's button, in less room: the reason it is disabled
 // is the button's title, and the one status line (notice()) says why a click
 // failed. `spRead` and `opRead` are peek() or ctx.get() results.
@@ -84,19 +85,21 @@ export function charButton(name, spRead, opRead) {
 }
 
 // A Jump in button for one live group: `order` is what /api/live gave, either
-// {run} or {character}. Same states as the buttons above.
-export function jumpButton(order, spRead, opRead) {
+// {run} or {character}. Same states as the buttons above. Pass `mini = false`
+// for a full 44px action-row button.
+export function jumpButton(order, spRead, opRead, mini = true) {
   const sp = camera(spRead);
   const byRun = order && order.run !== undefined;
   const icon = html`<i class="ph ph-video-camera" aria-hidden="true"></i>`;
+  const size = mini ? " sp-mini" : "";
   const on = sp && sp.active && (byRun ? sp.run === Number(order.run) : sp.character === order.character);
-  if (on) return html`<span class="sp-on sp-mini" data-state="${sp.arrived ? "on" : "pending"}"><i class="ph-fill ph-video-camera" aria-hidden="true"></i>${onWords(sp)}</span>`;
+  if (on) return html`<span class="${"sp-on" + size}" data-state="${sp.arrived ? "on" : "pending"}"><i class="ph-fill ph-video-camera" aria-hidden="true"></i>${onWords(sp)}</span>`;
   if (!sp || !operatorOn(opRead)) {
     const why = !sp ? "The camera has not been read yet." : "Operator actions are off on this site, so the camera cannot be pointed from here.";
-    return html`<button type="button" class="btn btn-secondary sp-btn sp-mini" disabled title="${why}">${icon}Jump in</button>`;
+    return html`<button type="button" class="${"btn btn-secondary sp-btn" + size}" disabled title="${why}">${icon}Jump in</button>`;
   }
-  if (byRun) return html`<button type="button" class="btn btn-secondary sp-btn sp-mini" data-spectate-run="${Number(order.run)}">${icon}Jump in</button>`;
-  return html`<button type="button" class="btn btn-secondary sp-btn sp-mini" data-spectate-char="${String(order.character || "")}">${icon}Jump in</button>`;
+  if (byRun) return html`<button type="button" class="${"btn btn-secondary sp-btn" + size}" data-spectate-run="${Number(order.run)}">${icon}Jump in</button>`;
+  return html`<button type="button" class="${"btn btn-secondary sp-btn" + size}" data-spectate-char="${String(order.character || "")}">${icon}Jump in</button>`;
 }
 
 // The one status line a view with Watch buttons carries, so a refusal (the
@@ -110,27 +113,67 @@ function label(runs, id) {
   return r ? r.guild + " in " + (r.place || r.keyword || "a dungeon") : "run " + id;
 }
 
+function firstLiveGroup(liveRead) {
+  const d = liveRead && liveRead.data;
+  if (!d) return null;
+  const all = [].concat(d.dungeons || [], d.raids || [], d.battlegrounds || []);
+  return all[0] || null;
+}
+
+function idleCard(sp, spRead, opRead, liveRead) {
+  if (!operatorOn(opRead)) {
+    return html`<div class="card sp-stage">
+<span class="g-name"><i class="ph ph-video-camera-slash" aria-hidden="true"></i> Camera off: operator actions are off.</span>
+<span class="muted sp-note">Operator actions are off on this site, so the camera cannot be pointed from here.</span>
+<div class="sp-idle-act"><a class="btn btn-secondary sp-btn" href="#/operator">Operator</a></div>
+</div>`;
+  }
+  const first = firstLiveGroup(liveRead);
+  const action = first
+    ? jumpButton(first.order, spRead, opRead, false)
+    : sp.stream
+      ? html`<button type="button" class="btn btn-secondary sp-btn" data-scroll-live>See Live now</button>`
+      : html`<a class="btn btn-secondary sp-btn" href="#/operator">Operator</a>`;
+  const labelFirst = first ? (first.guild ? first.guild + " | " + (first.place || first.title) : first.title || first.place) : "";
+  if (sp.stream) {
+    const note = labelFirst ? "Jump into " + labelFirst + ", or pick a group in Live now." : "Press Watch on a character or Jump in on a live group to point it.";
+    return html`<div class="card sp-stage">
+<span class="g-name"><i class="ph ph-video-camera" aria-hidden="true"></i> Camera on, not following anyone.</span>
+<span class="muted sp-note">${note}</span>
+<div class="sp-idle-act">${action}</div>
+</div>`;
+  }
+  const note = labelFirst ? "No stream address yet. Jump into " + labelFirst + " or check Operator." : "The Watcher has no stream address right now.";
+  return html`<div class="card sp-stage">
+<span class="g-name"><i class="ph ph-video-camera-slash" aria-hidden="true"></i> Camera off.</span>
+<span class="muted sp-note">${note}</span>
+<div class="sp-idle-act">${action}</div>
+</div>`;
+}
+
 // The camera's own card: what it is on, why it is not showing yet, the picture,
 // and (when `opRead` says operator actions are on) a Stop button. Always carries
 // the status line, so a refusal has somewhere to be read. With `idle` set, an
 // unwatched camera still draws a card, saying so, instead of nothing.
-export function stage(spRead, runs, opRead, idle) {
+export function stage(spRead, runs, opRead, idle, liveRead) {
   const sp = camera(spRead);
   const status = html`<p class="sp-msg" role="status" data-spectate-msg>${message}</p>`;
   if (!sp || !sp.active) {
     if (!idle || !sp) return html`<div class="sp-region">${status}</div>`;
-    return html`<div class="sp-region">${status}<div class="card sp-stage"><span class="g-name"><i class="ph ph-video-camera" aria-hidden="true"></i> The Watcher is not watching anyone.</span><span class="muted sp-note">Press Watch on a character or Jump in on a live group to point it.</span></div></div>`;
+    return html`<div class="sp-region">${status}${idleCard(sp, spRead, opRead, liveRead)}</div>`;
   }
   const on = sp.run ? label(runs, sp.run) : sp.character || sp.spec;
   const who = sp.target && sp.target !== sp.character ? html` Following ${sp.target}.` : "";
   const arrived = !!sp.arrived;
-  const head = arrived ? "Now watching" : sp.state === "failed" ? "Could not reach" : sp.state === "refused" ? "Cannot watch" : sp.state === "held" ? "Waiting to move to" : sp.state === "moving" ? "Heading to" : "Waiting to watch";
+  const head = sp.state === "held" ? "Waiting to move to" : onWords(sp);
   const way = !arrived && sp.character && sp.target && sp.state === "moving" ? html`<p class="muted sp-note">The Watcher is on its way to ${sp.target}. Until it arrives the picture shows wherever it is now.</p>` : "";
   // The director's latest word, which is the reason when the Watcher is not
   // moving (no target yet, or its moves are held).
   const reach = !arrived && (sp.state === "failed" || sp.state === "refused") && sp.reason ? html`<p class="muted sp-note">Could not reach ${on}: ${sp.reason}</p>` : "";
-  const why = reach ? "" : !sp.note ? "" : !sp.target ? html`<p class="muted sp-note">Waiting: ${sp.note}</p>` : html`<p class="muted sp-note">Latest from the camera: ${sp.note}</p>`;
+  const why = !sp.note ? "" : !sp.target ? html`<p class="muted sp-note">Waiting: ${sp.note}</p>` : html`<p class="muted sp-note">Latest from the camera: ${sp.note}</p>`;
+  const noteLine = reach || way || why;
   const stop = operatorOn(opRead) ? html`<button type="button" class="btn btn-secondary sp-btn sp-stop" data-spectate-stop><i class="ph ph-stop" aria-hidden="true"></i>Stop watching</button>` : "";
+  const dwell = wait(sp);
   // Not the wall's `data-stream`: Now's wall moves a family picture into every
   // slot carrying that, and one in here covered the whole page.
   const picture = sp.stream
@@ -138,8 +181,8 @@ export function stage(spRead, runs, opRead, idle) {
     : html`<p class="muted sp-note">The camera has no stream address yet.</p>`;
   return html`<div class="sp-region">${status}<div class="card sp-stage" aria-live="polite">
 <span class="g-name"><i class="ph-fill ph-video-camera" aria-hidden="true"></i> ${head} ${on}.${arrived ? who : ""}</span>
-${way}${reach}${why}${picture}${stop}
-<span class="muted sp-note">This is the camera's view, an invisible observer that follows the target. The interface on screen belongs to the camera, not to any of them.${wait(sp)}</span>
+${noteLine}${picture}${stop}${dwell ? html`<span class="muted sp-note">${dwell.trim()}</span>` : ""}
+<details class="sp-about"><summary>About the Watcher</summary><p class="muted sp-note">This is the camera's view, an invisible observer that follows the target. The interface on screen belongs to the camera, not to any of them.</p></details>
 </div></div>`;
 }
 
@@ -174,6 +217,13 @@ export function bind(main) {
   main.querySelectorAll("button[data-spectate-run], button[data-spectate-char], button[data-spectate-stop]").forEach((b) => {
     b.addEventListener("click", () => { order(b); });
   });
+  main.querySelectorAll("[data-scroll-live]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const target = typeof document.getElementById === "function" ? document.getElementById("live-now") : null;
+      const still = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: still ? "auto" : "smooth" });
+    });
+  });
   const slot = main.querySelector("[data-spectate-slot]");
   // A view with no Watcher slot (or a renderer that answers every selector
   // with something that is not an element) has no picture to place.
@@ -205,7 +255,7 @@ export function bind(main) {
   }
 }
 
-function stopPicture() {
+export function stopPicture() {
   if (kept.player && kept.url) kept.player.stop();
   kept.url = "";
 }
