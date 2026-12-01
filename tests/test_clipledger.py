@@ -1067,5 +1067,103 @@ class StoryViewNoteTests(unittest.TestCase):
         self.assertNotIn("view_note", clip["clip"])
 
 
+class LootFactsTests(unittest.TestCase):
+    def test_a_fact_row_becomes_entry_quality_icon_and_context(self):
+        facts = clipledger.loot_facts(
+            [
+                {
+                    "event_id": 9,
+                    "subject_id": 4242,
+                    "subject_quality": 4,
+                    "map": 36,
+                    "zone": 0,
+                    "displayid": 777,
+                    "first_seen": NOW,
+                }
+            ],
+            {777: "inv_sword_01"},
+            {36: "Test Mines"},
+            {},
+            [
+                {
+                    "id": 4,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=9),
+                    "ended_at": NOW - timedelta(hours=8),
+                },
+                {
+                    "id": 5,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+                {
+                    "id": 6,
+                    "map_id": 33,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+            ],
+        )
+        self.assertEqual(
+            {
+                "loot:9": {
+                    "entry": 4242,
+                    "quality": 4,
+                    "icon": "inv_sword_01",
+                    "context": "Test Mines run 5",
+                }
+            },
+            facts,
+        )
+
+    def test_a_field_the_read_could_not_fill_is_left_out(self):
+        facts = clipledger.loot_facts(
+            [
+                {
+                    "event_id": 9,
+                    "subject_id": 0,
+                    "subject_quality": None,
+                    "map": 1,
+                    "zone": 99,
+                    "displayid": None,
+                }
+            ],
+            {},
+            {},
+            {},
+        )
+        self.assertEqual({"loot:9": {}}, facts)
+
+    def test_only_ready_loot_clips_name_an_event(self):
+        rows = [
+            {
+                "kind": "loot",
+                "state": "ready",
+                "file_name": "a.mp4",
+                "event_key": "loot:3",
+            },
+            {
+                "kind": "loot",
+                "state": "failed",
+                "file_name": None,
+                "event_key": "loot:4",
+            },
+            {
+                "kind": "boss_kill",
+                "state": "ready",
+                "file_name": "b.mp4",
+                "event_key": "boss_kill:5",
+            },
+            {
+                "kind": "loot",
+                "state": "ready",
+                "file_name": "c.mp4",
+                "event_key": "loot:x",
+            },
+        ]
+        self.assertEqual([3], clipledger.loot_event_ids(rows))
+
+
 if __name__ == "__main__":
     unittest.main()

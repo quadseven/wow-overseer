@@ -167,7 +167,7 @@ class AQueuedLowerEntryEndsBetweenRuns(unittest.TestCase):
         self.assertEqual(due.finish, 88)
         self.assertIn("outgrown Maraudon (the purple wing)", due.reason)
         self.assertIn("tops out at 55", due.reason)
-        self.assertFalse(due.dry)
+        self.assertTrue(due.finish_without_replacement)
 
     def test_inside_the_dungeon_the_run_goes_on(self):
         """Never cancel a run under way: the entry ends at the next pass after

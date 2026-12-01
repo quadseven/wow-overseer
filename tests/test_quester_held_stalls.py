@@ -56,6 +56,49 @@ class AStallJudgedByTheOldClock(unittest.TestCase):
         )
 
 
+class AStallJudgedBeforeTheRouteAndBagFixes(unittest.TestCase):
+    """A memo written under the #1809 key was judged by a clock that still ran
+    while every hunt was refused for a full bag (#2678) and while every walk to
+    the objective was refused for the road (#3441). Such a stall is dropped
+    once and judged again by the current clock; world facts stay held."""
+
+    def held(self):
+        value = dict(OLD)
+        value[bridge.QUESTER_STALL_CLOCK_KEY] = 1809
+        with mock.patch.object(bridge, "_memo_read", memos({"Hoofa": value})):
+            _clock, broken = bridge._quester_memos()
+        return broken["Hoofa"]
+
+    def test_the_current_clock_is_the_route_fix(self):
+        self.assertEqual(3441, bridge.QUESTER_STALL_CLOCK)
+
+    def test_its_stalls_are_not_held(self):
+        held = self.held()
+        self.assertNotIn(34, held)
+        self.assertNotIn(101, held)
+
+    def test_its_world_facts_stay_held(self):
+        held = self.held()
+        self.assertEqual(questers.UNSUPPORTED_OBJECTIVE, held[35])
+        self.assertEqual(questers.ENDER_MISSING, held[77])
+
+    def test_the_drop_names_the_clock_that_judged_it(self):
+        value = dict(OLD)
+        value[bridge.QUESTER_STALL_CLOCK_KEY] = 1809
+        with (
+            mock.patch.object(bridge, "_memo_read", memos({"Hoofa": value})),
+            self.assertLogs(bridge.log, "INFO") as said,
+        ):
+            bridge._quester_memos()
+        self.assertTrue(
+            any(
+                "Hoofa no longer holds 2 stall(s) judged before the #3441 clock" in line
+                for line in said.output
+            ),
+            said.output,
+        )
+
+
 class AStallJudgedByTheCurrentClock(unittest.TestCase):
     def test_is_still_held(self):
         value = dict(OLD)
