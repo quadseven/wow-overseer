@@ -3,12 +3,13 @@
 The ticket's world rows: QuestLevel 40, MinLevel 30, Arathi Highlands;
 required item 4551 (Or'Kalar's Head) x1, dropped by creature entry 2773.
 
-Nothing in those rows stops a quester: the quest is item-only with a spawned
-dropper, so it takes, hunts the dropper and hands the head in. Item 4551
-has a creature that drops it with a spawn, so two hours of stillness is the
-plain STALLED reason, not STALLED_UNSOURCED, and no reason string is keyed
-on this quest's id: the lane cannot read the live world, and such strings
-have claimed causes the world database contradicts (#1953).
+Nothing in those rows stops a quester: the quest is item-only, so it takes,
+hunts the dropper and hands the head in. The rows name the drop (creature
+2773) but not its spawn; the spawn below is a fixture assumption, not a read
+of the live world. With a spawn, two hours of stillness is the plain STALLED
+reason, not STALLED_UNSOURCED. No reason string is keyed on this quest's id:
+the lane cannot read the live world, and such strings have claimed causes
+the world database contradicts (#1953).
 
 The giver, ender, creature level, spawn guid and coordinates are fixture-only:
 the ticket lists no giver, ender or spawn detail. The rows are shaped as
@@ -96,8 +97,8 @@ class CanFinishTheRealThreat(unittest.TestCase):
         )
 
     def test_two_idle_hours_give_the_plain_stall_not_unsourced(self):
-        # Item 4551 has a creature dropper spawned in the world, so two hours
-        # of stillness is the plain STALLED reason, not STALLED_UNSOURCED.
+        # The fixture gives creature 2773 a spawn, so two hours of stillness is
+        # the plain STALLED reason, not STALLED_UNSOURCED.
         cat = real_threat_world()
         reason = questers._broken_reason(
             cat.quest(THREAT),
