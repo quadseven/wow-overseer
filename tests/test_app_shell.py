@@ -775,6 +775,16 @@ class PhoneShellAndSearch(unittest.TestCase):
     SPECTATE_CSS = (APP / "views" / "spectate.css").read_text(encoding="utf-8")
     SHELL = (APP / "shell.js").read_text(encoding="utf-8")
 
+    def test_phone_tab_bar_is_one_row_for_any_number_of_sections(self):
+        # A fixed column count wrapped the seventh section (Gaming) onto a
+        # second row, under the iOS toolbar (#3475).
+        nav = re.findall(r'\{ key: "([a-z]+)", label:', self.SHELL)
+        self.assertGreater(len(nav), 6)
+        rules = re.findall(r"\.tabbar\s*\{([^}]*)\}", self.CSS)
+        self.assertTrue(any("grid-auto-flow: column" in r for r in rules), rules)
+        for rule in rules:
+            self.assertNotRegex(rule, r"grid-template-columns:\s*repeat\(\d")
+
     def test_phone_now_drops_topbar_and_puts_controls_in_stage_strip(self):
         self.assertIn(
             ".stage:not([hidden])[data-compact] + .topbar { display: none; }", self.CSS

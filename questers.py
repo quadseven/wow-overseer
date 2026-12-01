@@ -104,6 +104,8 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     A quest whose objective no spawned creature is or drops is not judged on
     that alone (a script may summon it, a chest or a vendor may hold the
     item): it stalls, and its stall says so (STALLED_UNSOURCED);
+  * STALLED_INSTANCE_CHEST: every unfinished required item has chest spawns,
+    and all of those spawns are on classic instance maps outside questers' routes;
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
@@ -323,6 +325,10 @@ SOURCE_MISSING = "an objective's creature or item is never found in the world"
 STALLED_UNSOURCED = (
     STALLED
     + ", no huntable source supplies what it asks for, and questers cannot buy items from vendors"
+)
+STALLED_INSTANCE_CHEST = (
+    STALLED
+    + "; its required-item chests are only in instance maps outside questers' routes"
 )
 REFUSED_TAKE = "the quest giver would not give it"
 # A required item no creature drops, no chest holds and no take hands over: the
@@ -637,7 +643,7 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
 
 
 def _logs_by_guid(log_rows, rewarded_rows) -> tuple:
-    """Status, total, objective and item counters, and rewards by guid."""
+    """Status, total, creature/object and item progress, and rewards by guid."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = {}, {}, {}, {}, {}
     for r in log_rows or ():
         guid, qid = _int(r.get("guid")), _int(r.get("quest"))
@@ -646,7 +652,7 @@ def _logs_by_guid(log_rows, rewarded_rows) -> tuple:
         objectives = {
             abs(_int(r.get("npc%d" % i))): _int(r.get("mobcount%d" % i))
             for i in range(1, 5)
-            if _int(r.get("npc%d" % i))
+            if _int(r.get("npc%d" % i)) != 0
         }
         objectives_by.setdefault(guid, {})[qid] = objectives
         item_objectives = {
@@ -811,7 +817,7 @@ def catalogue(
     `chest_rows` (classquest.CHEST_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
     name the chests that hold a required item no creature drops, the gameobjects
     a negative RequiredNpcOrGo names, and where they stand: each such quest
-    carries a USE_OBJECT use (`object_spots`).
+    carries a USE_OBJECT use (`chest_spots`, `_nearest_gameobject_use`).
     """
     rows = list(quest_rows or ())
     book = classquest.build(
@@ -1074,7 +1080,8 @@ class Member:
     quests_done: frozenset = frozenset()
     # quest id -> the sum of its objective counters
     quest_progress: dict = field(default_factory=dict)
-    # quest id -> creature entry -> its objective counter
+    # quest id -> RequiredNpcOrGo entry -> its objective counter; gameobject
+    # entries are positive here even though the world row stores them negative.
     quest_objectives: dict = field(default_factory=dict)
     # Free general bag slots (bag_pressure.general_bag_room); None when not
     # read, and a provided item's slot is then not judged (#1732).
@@ -1686,7 +1693,27 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         and not _object_sourced(quest)
     ):
         return False
+    if _group_only(member, quest):
+        return False
     return not _exclusive_closed(cat, member, quest)
+
+
+def _group_only(member, quest) -> bool:
+    """True when the quest can be met only at elites and the quester does not
+    outlevel it enough to kill one alone.
+
+    A QUEST WHOSE EVERY SOURCE IS ELITE IS A GROUP'S, NOT A LONE QUESTER'S
+    (2026-12-01). The hunt walks one quester to the elite and no group ever
+    follows it (classquest.solo_fields keeps the elites of such a quest as its
+    only fields). On the dev realm 66 of the 2830 quests the questers may take
+    are met only at elites; one of them has ever been rewarded, to a single
+    character. Mor'Ladim (quest 228, Duskwood, elite 30) was rewarded to nobody
+    while 619 characters finished the quest before it, and four questers each
+    abandoned it. A quester that outlevels the quest by the solo gap
+    (classquest.outlevels_for_solo, #1094) takes it as before."""
+    return classquest._elite_only(quest) and not classquest.outlevels_for_solo(
+        member, quest
+    )
 
 
 def _before_met(member, signed) -> bool:
@@ -1805,7 +1832,7 @@ def _unhuntable(
     it leaves for now, or on a map `_hunt` crosses to: the other classic
     continent, or the starting isles its side's boat reaches, which
     classquest.cross_map knows and far_map does not) and no gameobject to use
-    for a short item or object objective (`object_spots`).
+    for a short item or object objective (`_nearest_object`).
 
     A quest whose objective spawns stand on the quester's map but every one
     over its level is not unhuntable: it waits for the quester's levels, so
@@ -1879,9 +1906,82 @@ def _object_sourced(quest) -> bool:
     )
 
 
+def _unfinished_item_objectives(member, qid: int, quest) -> tuple:
+    """The required items the quester still lacks for `qid`."""
+    progress = member.quest_item_objectives.get(qid, {})
+    return tuple(
+        item for item, count in quest.items if int(progress.get(item, 0)) < count
+    )
+
+
+def _has_non_chest_item_source(quest, item) -> bool:
+    """Whether a required item can drop, is supplied, or has another use."""
+    return (
+        item in quest.droppable
+        or item in quest.provided
+        or item in quest.held
+        or any(
+            use.item == item and use.verb != classquest.USE_OBJECT for use in quest.uses
+        )
+    )
+
+
+def _item_chests_are_off_route_instances(member, quest, item) -> bool:
+    """Whether every chest for `item` is on an instance map outside this route."""
+    spots = tuple(
+        spot
+        for use in quest.uses
+        if use.verb == classquest.USE_OBJECT and use.item == item
+        for spot in use.spots
+    )
+    return bool(spots) and all(
+        int(spot.map_id) in classic.CLASSIC_INSTANCE_MAPS
+        and (member.map_id is None or int(spot.map_id) != int(member.map_id))
+        for spot in spots
+    )
+
+
+def _only_instance_chest_source(member, qid: int, quest) -> bool:
+    """Whether each unfinished item objective has chest spawns only in classic
+    instance maps outside the quester's routes."""
+    if quest.kills or quest.objects or quest.fields or not quest.items:
+        return False
+    missing = _unfinished_item_objectives(member, qid, quest)
+    return bool(missing) and all(
+        not _has_non_chest_item_source(quest, item)
+        and _item_chests_are_off_route_instances(member, quest, item)
+        for item in missing
+    )
+
+
+def explain_instance_stalls(cat, member, held) -> dict:
+    """Replace held generic stall reasons when the catalogue proves their only
+    unfinished item sources are chests inside classic instances."""
+    out = dict(held or {})
+    for qid, reason in out.items():
+        quest = cat.quest(qid)
+        if (
+            quest
+            and str(reason).startswith(STALLED)
+            and _only_instance_chest_source(member, qid, quest)
+        ):
+            out[qid] = STALLED_INSTANCE_CHEST
+    return out
+
+
 def chest_spots(member, qid: int, quest: classquest.Quest) -> tuple:
-    """(Use, spawn) for each spawned chest holding an item the quester still
-    needs, using that item's own objective counter."""
+    """(Use, gameobject spawn) of every chest that holds an item of the quest the
+    quester has not yet got in full: its own counter for that item is short.
+
+    AN ITEM ONLY A CHEST HOLDS WAS NEVER WORKED (2026-11-15). Furlbrow's Pocket
+    Watch (quest 64) is looted from a wardrobe, the Hinterlands Honey Ripple (77)
+    from a supply crate and each Fragment of Uncovering the Past (299) from a
+    buried relic: no creature drops any of them, so the quest had no objective
+    spawn to hunt and every quester that took one stood still for two hours and
+    filed it broken. The class quests already click a chest for such an item
+    (`use-gameobject`, classquest.USE_OBJECT); the questers now do the same.
+    A negative RequiredNpcOrGo is the same kind of work, used at its own spawn
+    (`_nearest_gameobject_use`)."""
     progress = member.quest_item_objectives.get(qid, {})
     wanted = dict(quest.items)
     out = []
@@ -1892,37 +1992,6 @@ def chest_spots(member, qid: int, quest: classquest.Quest) -> tuple:
             continue
         out.extend((use, _object_spawn(spot)) for spot in use.spots)
     return tuple(out)
-
-
-def objective_spots(member, qid: int, quest: classquest.Quest) -> tuple:
-    """(Use, spawn) for each spawned gameobject objective still incomplete."""
-    progress = member.quest_objectives.get(qid, {})
-    short = {
-        entry for entry, count in quest.objects if int(progress.get(entry, 0)) < count
-    }
-    out = []
-    for use in quest.uses:
-        if use.verb != classquest.USE_OBJECT or use.item:
-            continue
-        if not any(entry in short for entry in use.targets):
-            continue
-        out.extend((use, _object_spawn(spot)) for spot in use.spots)
-    return tuple(out)
-
-
-def object_spots(member, qid: int, quest: classquest.Quest) -> tuple:
-    """(Use, gameobject spawn) of each spawned gameobject that supplies a short
-    item or gameobject objective of the quest.
-
-    An item only a chest holds was never worked (2026-11-15). Furlbrow's Pocket
-    Watch (quest 64) is looted from a wardrobe, the Hinterlands Honey Ripple (77)
-    from a supply crate and each Fragment of Uncovering the Past (299) from relics
-    and loose soil: no creature drops any of them, so the quest had no objective
-    spawn to hunt and every quester that took one stood still for two hours and
-    filed it broken. A negative RequiredNpcOrGo is the same kind of work: the
-    class quests already click its gameobject (`use-gameobject`,
-    classquest.USE_OBJECT); the questers now do the same."""
-    return chest_spots(member, qid, quest) + objective_spots(member, qid, quest)
 
 
 def _object_spawn(spot) -> ObjectSpawn:
@@ -1936,10 +2005,11 @@ def _object_spawn(spot) -> ObjectSpawn:
 
 
 def _nearest_object(member, qid, quest, object_left=frozenset()):
-    """(Use, spawn) of the nearest gameobject the quester can walk to, or None."""
+    """(Use, spawn) of the nearest chest or gameobject objective the quester
+    can walk to (`_nearest_chest`, `_nearest_gameobject_use`), or None."""
     candidates = (
         _nearest_chest(member, qid, quest, object_left),
-        _nearest_gameobject(member, objective_spots(member, qid, quest), object_left),
+        _nearest_gameobject_use(member, qid, quest, object_left),
     )
     reachable = tuple(candidate for candidate in candidates if candidate is not None)
     if not reachable:
@@ -1965,6 +2035,22 @@ def _nearest_gameobject(member, candidates, object_left):
     if not here:
         return None
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
+
+
+def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
+    """(Use, spawn) of the nearest gameobject objective the quester can use,
+    or None. A gameobject objective (USE_OBJECT with item 0, such as the
+    Cache of Explosives) is worked by walking to its spawn and using it, not
+    by hunting a creature or opening a chest."""
+    progress = member.quest_objectives.get(qid, {})
+    candidates = []
+    for use in quest.uses:
+        if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
+            continue
+        if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
+            continue
+        candidates.extend((use, _object_spawn(spot)) for spot in use.spots)
+    return _nearest_gameobject(member, candidates, object_left)
 
 
 def _fields_gone(quest, gone) -> bool:
@@ -2045,6 +2131,10 @@ def failures(
             prog,
             _vendor_item(quest, member.quest_item_objectives.get(qid, {})),
         )
+        if reason.startswith(STALLED) and _only_instance_chest_source(
+            member, qid, quest
+        ):
+            reason = STALLED_INSTANCE_CHEST
         if reason.startswith(STALLED):
             fields = _held_objective_fields(member, qid, quest)
             destination = classquest.cross_map(member, fields)
@@ -2564,18 +2654,22 @@ def _hunt(
 ):
     """The hunt at the nearest objective spawn within the quester's level of
     an incomplete quest it holds, or a crossing to one on the other classic
-    continent. A nearby hunt always takes priority over a crossing. A spawned
-    gameobject that supplies a short item or object objective is a USE move,
-    and the nearest of the hunts and the gameobjects is the move."""
+    continent. A nearby hunt always takes priority over a crossing. A chest
+    or required gameobject objective is a USE move at its spawn, and the
+    nearest of the hunts and uses is the move."""
     hunts = []
     crossings = []
-    objects = []
+    chests = []
+    uses = []
     for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
         if _quest_complete(quest, STATUS_INCOMPLETE, member.quest_progress.get(qid, 0)):
             continue
-        gameobject = _nearest_object(member, qid, quest, object_left)
-        if gameobject is not None:
-            objects.append((_yards(member, gameobject[1]), qid, quest, gameobject))
+        chest = _nearest_chest(member, qid, quest, object_left)
+        if chest is not None:
+            chests.append((_yards(member, chest[1]), qid, quest, chest))
+        use = _nearest_gameobject_use(member, qid, quest, object_left)
+        if use is not None:
+            uses.append((_yards(member, use[1]), qid, quest, use))
         fields = tuple(
             spot
             for spot in _held_objective_fields(member, qid, quest)
@@ -2594,16 +2688,23 @@ def _hunt(
         to_map = classquest.cross_map(member, fields)
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
-    if objects and (
-        not hunts or min(objects, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
+    all_uses = chests + uses
+    if all_uses and (
+        not hunts or min(all_uses, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
     ):
-        _d, _q, quest, (use, spot) = min(objects, key=_by_yards)
-        said = "%s %s %s for %s" % (
-            member.name,
-            "opens" if use.item else "uses",
-            spot.name or ("a chest" if use.item else "its objective"),
-            quest.title,
-        )
+        _d, _q, quest, (use, spot) = min(all_uses, key=_by_yards)
+        if use.item:
+            said = "%s opens %s for %s" % (
+                member.name,
+                spot.name or "a chest",
+                quest.title,
+            )
+        else:
+            said = "%s uses %s for %s" % (
+                member.name,
+                spot.name or "its objective",
+                quest.title,
+            )
         move = _move(classquest.USE, member, quest, spot, said)
         return replace(move, use=use)
     if not hunts:
@@ -2659,7 +2760,8 @@ def stalled_holds_with_actionable_objectives(
         )
         if (
             _nearest(member, fields, left) is not None
-            or _nearest_object(member, qid, quest, object_left) is not None
+            or _nearest_chest(member, qid, quest, object_left) is not None
+            or _nearest_gameobject_use(member, qid, quest, object_left) is not None
         ):
             retry.add(qid)
             continue

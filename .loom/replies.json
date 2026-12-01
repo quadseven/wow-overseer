@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "PRRT_kwDOUg1iIc69BhCm",
+    "reply": "This round removes `object_spots` and `objective_spots` from questers.py. main had already added `_nearest_gameobject_use`, which reads `use.targets` from the no-item USE_OBJECT uses that classquest builds for a negative RequiredNpcOrGo (`classquest.Use.targets`). `_nearest_object` now picks the nearer of `_nearest_chest` and `_nearest_gameobject_use`, and `_nearest_gameobject_use` reuses `_nearest_gameobject` for the reachability filter. The catalogue docstring now points at `chest_spots` and `_nearest_gameobject_use`. tests/test_questers_chests.py now calls `chest_spots` where it used to call `object_spots`.",
+    "resolve": true
+  }
+]

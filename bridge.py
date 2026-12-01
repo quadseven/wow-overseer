@@ -4823,23 +4823,34 @@ _STRAY_RECENT_SQL = (
     "FROM overseer_command WHERE source LIKE %s "
     "AND created_at > NOW() - INTERVAL 1 DAY GROUP BY target_name"
 )
+# The module's answer to each leave row of the last day, newest first, so
+# strayfollow.cause names why a leave did not take.
+_STRAY_ANSWER_SQL = (
+    "SELECT target_name, status, detail FROM overseer_command "
+    "WHERE source LIKE %s AND created_at > NOW() - INTERVAL 1 DAY "
+    "ORDER BY id DESC LIMIT 2000"
+)
 
 
 def _fetch_stray_followers() -> tuple:
     """(followers, name -> minutes since its last leave row, name -> leave rows
-    in the last day) for strayfollow."""
+    in the last day, name -> the module's answer to the newest) for
+    strayfollow."""
     guilds = sorted(raidteams.GROUPS)
     if not guilds:
-        return (), {}, {}
+        return (), {}, {}, {}
     sql = _STRAY_FOLLOWERS_SQL.format(guilds=",".join(["%s"] * len(guilds)))
+    source = strayfollow.SOURCE + ":%"
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, guilds)
         followers = strayfollow.followers_from_rows(cur.fetchall())
-        cur.execute(_STRAY_RECENT_SQL, (strayfollow.SOURCE + ":%",))
+        cur.execute(_STRAY_RECENT_SQL, (source,))
         asked = cur.fetchall()
+        cur.execute(_STRAY_ANSWER_SQL, (source,))
+        answers = strayfollow.answers_from_rows(cur.fetchall())
     recent = {str(r["target_name"]): int(r["age"]) for r in asked}
     tries = {str(r["target_name"]): int(r["tries"]) for r in asked}
-    return followers, recent, tries
+    return followers, recent, tries, answers
 
 
 # THE RARE NODES AND THE RIDERS' READS (memberloop.py). The world does not
@@ -6768,7 +6779,14 @@ def _door_wedge_ages(leader: str, members, clock_id: int) -> dict:
     restore_memos = globals().get("_restore_door_hold_memos")
     if restore_memos is not None:
         restore_memos(now)
-    states = {member.name: member.state for member in members if member.name != leader}
+    # The leader is judged only when dead (#3283): its own walk or hold is the
+    # restart slope's and the breaker's to judge, but a dead leader leaves the
+    # run with nobody to lead it, like any other dead member.
+    states = {
+        member.name: member.state
+        for member in members
+        if member.name != leader or member.state == "dead"
+    }
     clock_keys = [key for key in _DOOR_HOLD_SINCE if key[0] == leader]
     positions = {}
     if clock_keys:
@@ -6791,7 +6809,7 @@ def _door_wedge_ages(leader: str, members, clock_id: int) -> dict:
 
     ages = {}
     for member in members:
-        if member.name == leader:
+        if member.name == leader and member.state != "dead":
             continue
         if member.state != "dead" and member.state not in (
             "on an errand of its own",
@@ -7585,6 +7603,23 @@ _MOVEMENT_HEARTHED = (
     "AND status NOT IN ('error', 'unchanged') AND created_at > NOW() - INTERVAL "
     + str(jev_movement.HEARTH_COOLDOWN_SECONDS) + " SECOND "
     "AND target_name IN (%s)")
+
+
+def _train_hearth_reads(names: list) -> tuple:
+    """(name -> hearthstone map, names that hearthed inside the hour) for the
+    class trainer pass's stranded members (classtrain.plan's `binds` and
+    `hearthed`). An unreadable read is no bind, so no hearth is planned.
+    Reads only."""
+    if not names:
+        return {}, frozenset()
+    try:
+        reads = _movement_reads(list(names))
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("%s hearthstone binds are unreadable; no hearth is planned",
+                      classtrain.LOG_PREFIX)
+        return {}, frozenset()
+    binds = {name: int(point.map) for name, point in reads["binds"].items()}
+    return binds, frozenset(reads["hearthed"])
 
 
 def _movement_reads(names: list) -> dict:
@@ -15276,6 +15311,11 @@ class Bridge(discord.Client):
         decided = await self._jev_guild(
             decided, gear_rows, equipped, family_names, roster)
         _log_capped("guild route", decided.notes)
+        # EVERY WHITE WEAPON AT 50 AND UP NAMES WHY IT STAYS (#2372), one
+        # line each, uncapped: the cap above hid them behind a hundred notes.
+        _log_changed("white weapons", bag_pressure.white_weapon_reasons(
+            gear_rows, equipped, family_names, roster, decided.grants,
+        ), capped=False)
         if not decided.grants:
             return
         positions = await asyncio.to_thread(_fetch_positions, names)
@@ -20553,8 +20593,9 @@ class Bridge(discord.Client):
             log.info("questers: the world's quests are unread; no quester moves")
             return
         names = sorted(raidteams.quester_names())
-        members, tried, ledger, hunts_open, crossings = await asyncio.to_thread(
-            _fetch_quester_facts, names)
+        members, tried, ledger, hunts_open, crossings, ledger_reasons = (
+            await asyncio.to_thread(_fetch_quester_facts, names)
+        )
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
@@ -20574,6 +20615,7 @@ class Bridge(discord.Client):
         kept = await asyncio.to_thread(_KEEP.now) if full else None
         for m in members:
             held = self._quester_broken.setdefault(m.name, {})
+            held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
             retry_stalls = questers.stalled_holds_with_actionable_objectives(
                 cat, m, held, tried, crossings, judged
@@ -20595,10 +20637,12 @@ class Bridge(discord.Client):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose failed "
                          "attempt was dropped over a day ago", m.name, qid)
-            known =questers.known_broken(m.name, held, ledger)
+            known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(cat, m, self._quester_clock, now, known, tried,
                                  self._quester_last.get(m.name, 0), crossings)
-            await self._quester_ledger(m, plan, held, ledger, mono)
+            await self._quester_ledger(
+                m, plan, held, ledger, ledger_reasons, mono
+            )
             self._quester_judged[m.name] = questers.judged_stalls(
                 judged, retry_stalls, plan.broken, held, m.quest_log)
             # Leftovers are destroyed first: no walk, and a slot back at once.
@@ -20616,11 +20660,15 @@ class Bridge(discord.Client):
                                 self._quester_broken, now)
         await asyncio.to_thread(_quester_judged_write, self._quester_judged, now)
 
-    async def _quester_ledger(self, m, plan, held: dict, ledger: dict, mono: float) -> None:
+    async def _quester_ledger(
+        self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
+    ) -> None:
         """Hold what this pass found broken in `held` (the bridge memo's quest
         id -> reason for this quester), and write each held quest the ledger
         does not say is broken. A durable finding replaces a transient ledger
-        reason, which describes one quester's attempt rather than the world."""
+        reason, which describes one quester's attempt rather than the world.
+        A changed durable reason is written even when the ledger already has a
+        broken row, so a specific explanation replaces an older generic one."""
         for b in plan.broken:
             prior = held.get(b.quest)
             durable = (
@@ -20637,22 +20685,24 @@ class Bridge(discord.Client):
                          m.name, b.title or b.quest, b.quest, b.reason)
                 held[b.quest] = b.ledger_reason
         for qid, reason in sorted(held.items()):
-            old = ledger.get((m.name, qid))
+            key = (m.name, qid)
+            old = ledger.get(key)
+            old_reason = ledger_reasons.get(key)
             found = next((b for b in plan.broken if b.quest == qid), None)
-            refresh_transient = (
-                old == questers.LEDGER_STALLED
-                and found is not None
-                and questers.ledger_state("broken", found.ledger_reason)
-                == questers.LEDGER_BROKEN
-            )
-            if (questers.ledger_says_broken(old) and not refresh_transient) or (
-                mono < self._quester_unledgered
+            if (
+                not _quester_ledger_row_needs_write(
+                    key, old, old_reason, reason, ledger_reasons, found
+                )
+                or mono < self._quester_unledgered
             ):
                 continue
             if not await asyncio.to_thread(_record_quest_broken, found or questers.Broken(
                     m.name, qid, "", reason, held=qid in m.quest_log)):
                 # No ledger yet (#923): asked again in an hour, not every pass.
                 self._quester_unledgered = mono + 3600
+            else:
+                ledger[key] = questers.LEDGER_BROKEN
+                ledger_reasons[key] = reason
 
     def _quester_start(self, m, plan, cat, cap: float, mono: float, hunt: bool,
                        sale=None) -> bool:
@@ -21378,13 +21428,9 @@ class Bridge(discord.Client):
             t.name in stranded for t in trainees
             if t.online and t.due.affords(t.money) and t.name not in busy
         )
-        trainer_spawns = (
-            await asyncio.to_thread(_class_trainer_spawns)
-            if needs_crossing else None
-        )
-        cross_recent = (
-            await asyncio.to_thread(_guild_cross_rows)
-            if needs_crossing else ()
+        trainer_spawns, cross_recent, binds, hearthed = (
+            await self._train_crossing_reads(stranded, walkers)
+            if needs_crossing else (None, (), {}, frozenset())
         )
         walks, notes = classtrain.plan(
             trainees, walkers,
@@ -21395,12 +21441,28 @@ class Bridge(discord.Client):
                 levels=levels, walkers=walkers),
             busy,
             cap=self._guild_walk_cap(), stranded=stranded,
-            trainer_spawns=trainer_spawns, cross_recent=cross_recent)
+            trainer_spawns=trainer_spawns, cross_recent=cross_recent,
+            binds=binds, hearthed=hearthed)
         _log_capped("guild training", notes)
         started = 0
         for walk in walks:
             started += await self._start_train_walk(walk, now)
         log.info("%s%s", classtrain.pass_line(trainees, started), _family_label(cohort))
+
+    @staticmethod
+    async def _train_crossing_reads(stranded, walkers) -> tuple:
+        """(trainer spawns, crossing rows, hearth binds, recent hearths) for a
+        training pass with a stranded member. A stranded member's hearthstone
+        may be its way to a trainer map where no boat sails
+        (classtrain.ISLAND_ZONES, #2640); with the spawns unread no hearth can
+        be judged, so the binds are not read."""
+        trainer_spawns = await asyncio.to_thread(_class_trainer_spawns)
+        cross_recent = await asyncio.to_thread(_guild_cross_rows)
+        if trainer_spawns is None:
+            return trainer_spawns, cross_recent, {}, frozenset()
+        binds, hearthed = await asyncio.to_thread(
+            _train_hearth_reads, [n for n in stranded if n in walkers])
+        return trainer_spawns, cross_recent, binds, hearthed
 
     async def _guild_respec_once(self, cohort=None) -> None:
         """Walk the paladins the owner sent to Holy to a class trainer for the
@@ -21943,7 +22005,7 @@ class Bridge(discord.Client):
         if not source:
             return False
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        hold = retrygate.hold(rows)
+        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source))
         said = getattr(self, "_retry_said", None)
         if said is None:
             said = self._retry_said = {}
@@ -22239,7 +22301,10 @@ class Bridge(discord.Client):
                 if spawn_walks else {})
         # A hunter's first pet (hunterpet.py): the beasts around each hunter
         # that knows Tame Beast and has none.
-        pets = await self._job_pet_offers(members, facts["recent"])
+        # The seats outside the lineup are offered it too (#3499).
+        pets = await self._job_pet_offers(
+            list(members) + list(facts.get("class_candidates") or ()),
+            facts["recent"])
         # A carried weapon that waits on a weapon skill (#793).
         weapons = await self._job_weapon_offers(members, facts["recent"])
         mail = await asyncio.to_thread(_job_mail_commands, members)
@@ -22648,6 +22713,7 @@ class Bridge(discord.Client):
             log.info("guild jobs: %s", line)
         for line in guildjobs.profession_lines(members, plan):
             log.info("guild jobs: %s", line)
+        _log_on_call_lines(plan)
         self._log_stranded_knights(members, plan)
         for name, reason in sorted(plan.class_holds.items()):
             log.info("guild class quest: %s held: %s", name, reason)
@@ -27012,10 +27078,19 @@ class Bridge(discord.Client):
         return False
 
     async def _death_party_meet_walk(self, start, name: str) -> bool:
-        """Walk one helper to the leader; True when it arrived in time."""
+        """Walk one helper to the creature spawn nearest the leader
+        (deathparty.meet_command: the module has no walk to a member); True
+        when it arrived in time."""
         cap = self._guild_walk_cap()
-        row = guildcorps.Row("job", deathparty.meet_command(start), "",
-                             deathparty.SOURCE)
+        spawn = await asyncio.to_thread(_death_party_meet_spawn, start.leader)
+        if spawn is None:
+            log.info("death party: ask %d: no creature spawn stands within %d "
+                     "yards of %s to walk %s to", start.ask_id,
+                     int(deathparty.MEET_SPAWN_YARDS), start.leader, name)
+            return False
+        row = guildcorps.Row(
+            "job", deathparty.meet_command(spawn, guildroute.errand_cap_word(cap)),
+            "", deathparty.SOURCE)
 
         def insert():
             return _insert_corps_row(name, row)
@@ -30783,15 +30858,17 @@ class Bridge(discord.Client):
         told: set = set()
         while not self.is_closed():
             try:
-                followers, recent, tries = await asyncio.to_thread(
+                followers, recent, tries, answers = await asyncio.to_thread(
                     _fetch_stray_followers)
                 now = time.monotonic()
                 since = strayfollow.track(since, followers, now)
                 guilds = frozenset(raidteams.GROUPS)
                 rows, lines = strayfollow.plan(
-                    followers, since, now, recent, guilds, tries)
-                # One line a member, not one a cycle, for a member given up.
-                for line in strayfollow.gave_up(followers, since, now, tries, guilds):
+                    followers, since, now, recent, guilds, tries, answers)
+                # One line a member, not one a cycle, for a member given up,
+                # naming the cause from the module's answer.
+                for line in strayfollow.gave_up(
+                        followers, since, now, tries, guilds, answers):
                     if line not in told:
                         told.add(line)
                         log.info("stray followers: %s", line)
@@ -31193,6 +31270,13 @@ class Bridge(discord.Client):
         """
         try:
             members = await asyncio.to_thread(_raidprep_members)
+            # ONE LINE A CYCLE, BEFORE ANY PASS (#2767). The report below is
+            # written only when the plan finds a profession gap, and the three
+            # passes run whatever the plan says, so a cycle with no gap left no
+            # trace that it ran. This names the family and what the cycle does.
+            log.info("raid prep: family '%s' cycle: mail pass, craft pass, "
+                     "guild bank deposit pass (%d member(s))",
+                     bonds.head_of_family(), len(members))
             plan = raidprep.plan(members, mail_items=0)
             if not plan.why_not:
                 log.info("%s", raidprep.report(plan))
@@ -33017,7 +33101,7 @@ def _fetch_wearers(names: list) -> list:
 _FAMILY_EQUIPPED_SQL = (
     "SELECT c.name AS name, c.class AS class_id, c.level AS level, "
     "ci.slot AS equipment_slot, it.InventoryType AS inventory_type, "
-    "it.ItemLevel AS item_level, "
+    "it.ItemLevel AS item_level, it.Quality AS quality, it.name AS item_name, "
     "COALESCE(((it.holy_res > 0 OR it.fire_res > 0 OR it.nature_res > 0 "
     "OR it.frost_res > 0 OR it.shadow_res > 0 OR it.arcane_res > 0) "
     "AND it.dmg_max1 <= 0 AND it.RandomProperty = 0 AND it.RandomSuffix = 0 "
@@ -33042,7 +33126,7 @@ _FAMILY_EQUIPPED_SQL = (
 _FAMILY_EQUIPPED_ROLES_SQL = (
     "SELECT c.name AS name, c.class AS class_id, c.level AS level, "
     "ci.slot AS equipment_slot, it.InventoryType AS inventory_type, "
-    "it.ItemLevel AS item_level, "
+    "it.ItemLevel AS item_level, it.Quality AS quality, it.name AS item_name, "
     "COALESCE(((it.holy_res > 0 OR it.fire_res > 0 OR it.nature_res > 0 "
     "OR it.frost_res > 0 OR it.shadow_res > 0 OR it.arcane_res > 0) "
     "AND it.dmg_max1 <= 0 AND it.RandomProperty = 0 AND it.RandomSuffix = 0 "
@@ -38800,6 +38884,24 @@ def _log_loop_lines(lines) -> None:
     dev realm, with ninety other notes ahead of them in the same pass."""
     for line in lines or ():
         log.info("guild jobs: %s", line)
+
+
+def _log_on_call_lines(plan) -> None:
+    """Log each summoner's on-call sentence when it changes (#2767).
+
+    The sentence is a status string from guildjobs._on_call_step, in the plan's
+    per-member lines; before this nothing wrote it to the log, so a decree could
+    not require it. A walking summoner's line carries the name, a standing one
+    does not, so the name is added to the standing form and both read the same.
+    Written through _log_changed: a poll that finds the same state logs nothing.
+    """
+    notes = []
+    for name, line in sorted((getattr(plan, "lines", None) or {}).items()):
+        line = str(line or "")
+        if "waits on call at the meeting stone at" not in line:
+            continue
+        notes.append(line if line.startswith(name + " ") else "%s %s" % (name, line))
+    _log_changed("guild jobs", notes, ("on call",), capped=False)
 
 
 # THE LINES A PASS REPEATS UNCHANGED (#1142). Measured read-only on the dev
@@ -45536,6 +45638,21 @@ QUESTER_JUDGED_MEMO = "quester_stall_judged"
 QUESTER_HUNTS = int(os.environ.get("QUESTER_HUNTS", "2"))
 
 
+def _quester_ledger_row_needs_write(
+    key, old, old_reason, reason, ledger_reasons, found
+) -> bool:
+    """Whether a held row adds a fact or replaces a less specific one."""
+    already_broken = questers.ledger_says_broken(old)
+    refresh_transient = (
+        old == questers.LEDGER_STALLED
+        and found is not None
+        and questers.ledger_state("broken", found.ledger_reason)
+        == questers.LEDGER_BROKEN
+    )
+    reason_changed = key in ledger_reasons and old_reason != reason
+    return not (already_broken and not refresh_transient and not reason_changed)
+
+
 def _quester_catalogue():
     """questers.Catalogue of every quest a quester may take, read once per
     process (quests do not change while a realm runs); None while unread."""
@@ -45576,17 +45693,17 @@ def _quester_catalogue():
 
 
 def _fetch_quester_facts(names: list) -> tuple:
-    """(questers.Member rows, questers.Attempt rows, ledger state by (name,
-    quest), the realm's open hunt rows or None, guildjobs.Recent crossing rows)
-    for the questers on the realm. A ledger the realm does not have yet (#923)
-    reads as empty."""
+    """Questers, attempts, ledger states and reasons, hunt rows, and crossings.
+
+    The ledger state and reason maps are keyed by (name, quest). A ledger the
+    realm does not have yet (#923) reads as empty."""
     if not names:
-        return [], (), {}, None, ()
+        return [], (), {}, None, (), {}
     marks = ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
         rows = _job_read(cur, "questers", questers.MEMBERS_SQL.format(names=marks), list(names))
         if not rows:
-            return [], (), {}, None, ()
+            return [], (), {}, None, (), {}
         guids = ",".join(str(int(r["guid"])) for r in rows)
         log_rows = _job_read(cur, "quester quest logs", questers.LOG_SQL.format(guids=guids))
         done_rows = _job_read(cur, "quester rewarded quests",
@@ -45606,8 +45723,18 @@ def _fetch_quester_facts(names: list) -> tuple:
     states = {(str(r["name"]), int(r["quest"])): questers.ledger_state(r.get("state"),
                                                                       r.get("reason"))
               for r in ledger}
-    return (members, questers.attempts(recent), states, hunts,
-            guildjobs.recent_from_rows(crossings))
+    reasons = {
+        (str(r["name"]), int(r["quest"])): str(r.get("reason") or "")
+        for r in ledger
+    }
+    return (
+        members,
+        questers.attempts(recent),
+        states,
+        hunts,
+        guildjobs.recent_from_rows(crossings),
+        reasons,
+    )
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).
@@ -48675,6 +48802,37 @@ def _fetch_death_discs() -> list:
         log.warning("death discs: the death table could not be read (%s); "
                     "walks are not checked against it", exc.args[:1])
         return []
+
+
+# The death party's meeting spawn (#2277): the creature spawn nearest the
+# leader's fresh snapshot position on its own map, within
+# deathparty.MEET_SPAWN_YARDS (the bound is passed squared).
+_DEATH_PARTY_SPAWN_SQL = (
+    "SELECT cr.guid AS guid FROM overseer_snapshot s "
+    "JOIN acore_world.creature cr ON cr.map = s.map_id "
+    "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "WHERE s.name = %s AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "AND " + towntrip.REAL_SPAWN_SQL + " "
+    "AND POW(cr.position_x - s.pos_x, 2) + POW(cr.position_y - s.pos_y, 2) <= %s "
+    "ORDER BY POW(cr.position_x - s.pos_x, 2) + POW(cr.position_y - s.pos_y, 2) "
+    "LIMIT 1"
+)
+
+
+def _death_party_meet_spawn(leader: str) -> int | None:
+    """The guid of the creature spawn the helper walks to so it stands beside
+    `leader`, or None: no fresh snapshot row, no spawn in range, or an
+    unreadable table (the meeting then fails and the ask is released)."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_DEATH_PARTY_SPAWN_SQL,
+                        (leader, deathparty.MEET_SPAWN_YARDS ** 2))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        log.warning("death party: the meeting spawn near %s could not be read "
+                    "(%s)", leader, exc.args[:1])
+        return None
+    return int(row["guid"]) if row and row.get("guid") else None
 
 
 _KEYWORD_SPAWN_SQL = (

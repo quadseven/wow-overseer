@@ -1,0 +1,63 @@
+# A raid seat that knows a class spell whose reagent it does not carry walks to a friendly vendor and buys the reagent
+# with its own gold (wow-overseer issue 2622). Cronk is a Cave shaman in the raid lineup, past level 30, who knows
+# Reincarnation (spell 20608) and carries no Ankh (item 17030) in the template. Before the fix no pass bought a class
+# reagent, so the seat stays without one.
+# Scope: this shows ONE shaman seat buying and holding its reagent within one hour. It does NOT show the ticket's
+# population read ("missing class reagents" falling from 35 of 80 seats), nor the paladin half of the box, so the
+# criterion below names the single-seat claim and does not match the issue's checkbox text; a pass posts evidence and
+# ticks nothing. The seat is placed beside a vendor that sells the Ankh (Alyssa Eva, one spawn); 20 gold is granted so
+# the class spell reserve is not what stops the buy, and two backpack slots are freed so the Ankh has room.
+# The reagent list comes from the realm's spell data at run time, so only the buy row's source and the bag are read.
+# The act waits for the cast to be online. No act is given: the guild job pass is the bridge's own, and whether it
+# drives this seat in a proving world is shown only by a run: a seat that is never driven leaves the buy row absent in
+# both arms, and that must be read as an unreached scenario, not as a disproof.
+# Fix: wow-overseer pull 2690 (squash commit below).
+decree: v1
+id: class-reagent-errand-buys-an-ankh
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2622, criterion: "a raid shaman seat that knows Reincarnation and carries no Ankh buys one at a vendor and holds it within one hour (single seat; the paladin seat and the realm-wide count are not asserted here)"}
+fix: {repo: quadseven/wow-overseer, commit: "1f776602a11e9ce830aaac2de105bcce79159795"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Cronk
+    set: {alive: true, free_backpack_slots: 2, money: 200000, at: {creature: "Alyssa Eva"}}
+    ceiling: "20 gold so the class spell reserve does not stop the buy, two freed backpack slots and position; no level, gear or item"
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-shaman-knows-reincarnation
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_spell WHERE guid = @Cronk AND spell = 20608
+    expect: {scalar: "= 1"}
+  - name: the-shaman-carries-no-ankh-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory i JOIN item_instance n ON n.guid = i.item
+      WHERE i.guid = @Cronk AND n.itemEntry = 17030
+    expect: {scalar: "= 0"}
+  - name: a-class-reagent-buy-row-was-written-for-the-seat
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Cronk' AND kind = 'buy' AND source = 'guildjobs:classreagents:Cronk' AND command LIKE 'entry:17030 %' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-buy-was-served
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Cronk' AND kind = 'buy' AND source = 'guildjobs:classreagents:Cronk' AND command LIKE 'entry:17030 %' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: ">= 1"}
+  - name: the-shaman-holds-an-ankh-at-the-end
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_inventory i JOIN item_instance n ON n.guid = i.item
+      WHERE i.guid = @Cronk AND n.itemEntry = 17030
+    expect: {scalar: ">= 1"}

@@ -17,6 +17,7 @@ from unittest import mock
 from _stub_modules import PYMYSQL, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
+    import armory
     import guildgear
     import map_server
     from tests.test_vclient import get, realm_of
@@ -90,6 +91,32 @@ class TheRows(unittest.TestCase):
         self.assertEqual((m["worn"], m["empty"], m["presence"]), (0, 17, "dead"))
         self.assertIsNone(m["weakest"])
         self.assertEqual(m["avg_item_level"], 0.0)
+
+    def test_the_weakest_verdict_is_the_armorys_one_threshold(self):
+        # #3372: the Members card reads the same flagged verdict the member
+        # page does (armory.weakest_payload), not a second gap of its own.
+        rows = [worn("Tank", s, 58, class_id=1, level=60) for s in range(19)]
+        rows = [r for r in rows if r["slot"] != 15] + [
+            worn("Tank", 15, 30, class_id=1, level=60)
+        ]
+        (m,) = guildgear.members_from_rows(rows)
+        verdict = m["weakest_verdict"]
+        self.assertTrue(verdict["flagged"])
+        self.assertEqual((verdict["slot"], verdict["item_level"]), ("main hand", 30))
+        self.assertGreaterEqual(verdict["shortfall"], armory.WEAKEST_FLAG)
+
+    def test_a_slot_a_little_behind_is_not_flagged(self):
+        rows = [worn("Even", s, 55, class_id=1, level=60) for s in range(19)]
+        (m,) = guildgear.members_from_rows(rows)
+        self.assertFalse(m["weakest_verdict"]["flagged"])
+        # Nothing behind its level at all: no verdict, so no badge.
+        level = [worn("Ahead", s, 50, class_id=1) for s in range(19)]
+        (m,) = guildgear.members_from_rows(level)
+        self.assertIsNone(m["weakest_verdict"])
+
+    def test_no_class_read_has_no_verdict(self):
+        (m,) = guildgear.members_from_rows([worn("Nobody", 4, 10, class_id=None)])
+        self.assertIsNone(m["weakest_verdict"])
 
     def test_both_guilds_come_back_in_name_order(self):
         rows = [worn("A", 15, 10), worn("B", 15, 10, guild_name="Bonkers")]
