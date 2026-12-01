@@ -20837,9 +20837,15 @@ class Bridge(discord.Client):
             sale = (questers.destroy_step(m, carried.get(m.name, ()), kept, cat, sold,
                                           tried, _quester_destroy_guard(m.name))
                     if m.name in full else None)
-            if sale is None and m.name in full:
+            if sale is None and m.name in full and await self._quester_may_sell(
+                    m.name, mono):
+                guard = _quester_sale_guard(m.name)
                 sale = questers.sell_step(m, carried.get(m.name, ()), worn.get(m.name),
-                                          kept, cat, sold, cap, tried)
+                                          kept, cat, sold, cap, tried, guard)
+                if sale is None and guard.refused:
+                    # Nothing the loot policy lets go: judged again after the
+                    # sale's cooldown, not every pass (#1813).
+                    self._quester_unsold[m.name] = mono
             if self._quester_start(m, plan, cat, cap, mono, hunt_verb and hunts_left > 0,
                                    sale):
                 hunts_left -= 1
@@ -20891,6 +20897,30 @@ class Bridge(discord.Client):
             else:
                 ledger[key] = questers.LEDGER_BROKEN
                 ledger_reasons[key] = reason
+
+    async def _quester_may_sell(self, name: str, mono: float) -> bool:
+        """Whether a full quester's sale is judged this pass (#1813).
+
+        A SALE THE RETRY GATE HOLDS DOES NOT TAKE THE MOVE'S PLACE. The step
+        runner asks the shared retry gate (retrygate.py) before it writes the
+        sale walk, and a held walk writes nothing, so no sale row starts
+        SELL_COOLDOWN_MINUTES: the next pass chose the same held sale again,
+        in the move's place, for up to three hours. Over 2026-11-28 to
+        2026-12-01 the questers chose 4,935 sales and wrote 1,314 walks; the
+        other passes did nothing at all. Held, the quester makes its move.
+        A quester whose last sale found nothing the loot policy lets go is not
+        judged again inside SELL_COOLDOWN_MINUTES either."""
+        unsold = getattr(self, "_quester_unsold", None)
+        if unsold is None:
+            unsold = self._quester_unsold = {}
+        last = unsold.get(name)
+        if last is not None and mono - last < questers.SELL_COOLDOWN_MINUTES * 60:
+            return False
+        unsold.pop(name, None)
+        walk = guildcorps.Row("buy", "walk-to-vendor any", "",
+                              guildjobs.source_for(questers.SELL_WALK_ACTION, name))
+        probe = guildcorps.Step(name, questers.SELL_ACTION, 0, "", walk=walk)
+        return not await self._retry_held("questers", probe)
 
     def _quester_start(self, m, plan, cat, cap: float, mono: float, hunt: bool,
                        sale=None) -> bool:
@@ -38068,6 +38098,21 @@ def _quester_destroy_guard(holder: str):
     def allowed(stack) -> bool:
         command = "guid:%d count:%d" % (int(stack.guid), int(stack.count))
         return _loot_policy_blocks(holder, command, "destroy") is None
+    return allowed
+
+
+def _quester_sale_guard(holder: str):
+    """The shared loot-policy guard for a quester's sell rows (#1813): a stack
+    passes only when `lootpolicy.allowed` says a `sell` row may be written for
+    it, the same read `_insert_corps_row` makes before it writes one, so the
+    sale plans only rows the writer will write. `refused` says whether any
+    stack was refused."""
+    def allowed(stack) -> bool:
+        ok = _loot_policy_blocks(holder, "guid:%d" % int(stack.guid), "sell") is None
+        if not ok:
+            allowed.refused = True
+        return ok
+    allowed.refused = False
     return allowed
 
 
