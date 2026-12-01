@@ -35,6 +35,14 @@ anchors:
     z: 260.68
     o: -2.766
     provenance: {source: acore_world.gameobject, ref: "guid 427 (Meeting Stone, entry 179584)", observed: "2026-11-15", note: "the Blackrock Mountain stone beside Franclorn Forgewright"}
+  moltencore-raid-staging:
+    map: 0
+    zone: 0
+    x: -7508.32
+    y: -1039.74
+    z: 180.912
+    o: 3.83972
+    provenance: {source: acore_world.areatrigger_teleport, ref: "2890 (Molten Core exit landing)", observed: "2026-11-27", note: "the raid module's staging point, outside the entry trigger"}
   # Copied from game-written rows on 2026-11-15; provenance on each entry.
   theramore-pier-guard:
     map: 1
@@ -87,3 +95,12 @@ anchors:
     z: -67.2965
     o: 0.0
     provenance: {source: overseer_snapshot, ref: "row for Zug, 2026-11-16", observed: "2026-11-16", note: "the lower Undercity floor where the family's town errand was held; orientation not recorded"}
+  # Copied from a game-written row on 2026-11-30; provenance on the entry.
+  ironforge-tar-pedestal:
+    map: 0
+    zone: 1537
+    x: -4895.82
+    y: -957.056
+    z: 501.538
+    o: 2.05949
+    provenance: {source: acore_world.creature, ref: "guid 95908 (entry 26741, [DND] TAR Pedestal - General Goods)", observed: "2026-11-30", note: "an Arena Tournament dummy in Ironforge that carries the vendor flag; the nearest real vendor spawn on the map is about 20 yards away, and the spawn is held out of the world by game event 31"}

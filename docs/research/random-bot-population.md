@@ -65,6 +65,22 @@ playerbots for ordinary quest and grind XP. The census cannot establish
 whether questing, travel or combat also stalled XP in the 40 to 60 band.
 [Guild leveling](../../guildlevel.py) and [bridge scheduler](../../bridge.py).
 
+## Bots on map 530 have no teleport destination
+
+Random bots on map 530, where the blood elf and draenei starting lands are, stand still far more often than bots on other maps. Low-level blood elves are also left standing in The North Sea (zone 3455). [Issue](https://github.com/quadseven/wow-overseer/issues/2614).
+
+The realm sets `Playerbots.RandomBotMaps = 0,1`. According to the ticket's read of the pinned module, `RandomPlayerbotMgr::RandomTeleportByLocations` in `src/Bot/RandomPlayerbotMgr.cpp` removes every teleport location on a map outside that list. As a result, playerbots never sends a bot on map 530 anywhere. This change did not re-read that file, and how bots end up in the sea was not read either. The guild jobs pass hearths a guild member that has stood still (`guildjobs.stood_still_step`). No pass checked bots outside the managed guilds.
+
+Chosen plan: the `_start_land_hearth_loop` pass in the bridge (`standstill.start_land_*`). It finds bots on map 530 that are outside the roster and the managed guilds and stand in a starting land or The North Sea. When such a bot has stood still for 30 minutes, the pass writes a `kind='hearth'` row so the bot uses its own hearthstone. Each bot gets at most one hearth per hour, and each pass writes at most 25 rows. The stone is used only when it lands in a starting land or on a classic continent, so no bot of any level is sent into Outland. The pass grants no level, item or teleport.
+
+Rejected options:
+
+- Adding 530 to `Playerbots.RandomBotMaps`. The pinned list has no level filter, so a bot of level 58 or higher could be teleported into Outland. The ticket rules out a config flip alone.
+- Adding a level filter to the playerbots map list. This needs a patch to the fork and a worldserver roll. It also still teleports bots instead of moving them by their own means.
+- A start-zone exit by the overseer's own travel (orb to Undercity, boat to Auberdine). The stuck bots are low level and belong in their starting zones. A crossing would take them away from content at their level. It could come later for bots that have outgrown the starting lands.
+
+Patch 0027 in the module (a neighboring zone's grind spot) gives a destination to a bot that is already in a starting zone. It does not reach a bot standing in the sea. This pass brings that bot back to land, where patch 0027 applies.
+
 ## Factory refills attempt warriors and paladins first
 
 `RandomPlayerbotFactory::CreateRandomBots` walks class IDs from

@@ -573,7 +573,8 @@ class WalkAnswer:
     without arriving (`retryable` says whether a later run may try again).
     UNSUPPORTED: the worldserver does not know the walk row at all.
     FAR_UNSUPPORTED: it knows the walk but not a far cap (#633). `combat` is
-    True when a fight ended the walk.
+    True when a fight ended the walk. `yards` is how far the arrival's result
+    put the bot from what it reached (`reached.yards`), None when it says not.
     """
 
     state: str
@@ -581,6 +582,7 @@ class WalkAnswer:
     mailbox: str = ""
     retryable: bool = False
     combat: bool = False
+    yards: float | None = None
 
 
 def _result_of(result) -> dict:
@@ -709,7 +711,12 @@ def _arrival(holder, body) -> WalkAnswer:
             "%s's walk row read 'applied' without an arrival in its result" % holder,
         )
     box = str(reached["name"])
-    return WalkAnswer(ARRIVED, "%s stands at %s" % (holder, box), mailbox=box)
+    yards = reached.get("yards")
+    if isinstance(yards, bool) or not isinstance(yards, (int, float)):
+        yards = None
+    return WalkAnswer(
+        ARRIVED, "%s stands at %s" % (holder, box), mailbox=box, yards=yards
+    )
 
 
 def _refusal(holder, status, detail, body, far, goal="a mailbox") -> WalkAnswer:

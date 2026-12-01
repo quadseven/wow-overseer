@@ -20,10 +20,12 @@ landed.
 """
 
 import asyncio
+import pathlib
 import unittest
 
 import deathloop
 import guildjobs
+import retrygate
 from test_classquest_follow_up import _Loop
 from test_guildlevel_open_quests import (
     HILLSBRAD,
@@ -157,6 +159,62 @@ class TheHearthIsAskedAgainInsideItsStep(unittest.TestCase):
         _, _, recalled = self.drive("recall")
         self.assertFalse(used._follow_up_event().is_set())
         self.assertTrue(recalled._follow_up_event().is_set())
+
+
+class TheSharedGateDoesNotGiveUpOnAStoppedHearth(unittest.TestCase):
+    """The shared retry gate gave the escape up for three hours (#2138).
+
+    Read on the dev realm over the 14 days to 2026-12-01: 66 times, for 49
+    members, the hearth source ran five refusals in a row whose newest was a
+    passing one (moving 50, in combat 11, already casting 5) and was then not
+    asked again for 100 minutes or more; those members died 233 times in the
+    three hours after. The bridge log of 2026-11-29 00:34 has it in one line:
+    "Mirra gives up on guildjobs:hearth:Mirra for 145 minutes after 5
+    refusal(s) in a row: character is in combat", while Mirra stood in its
+    death loop. The guild jobs pass's own cooldown already treats these
+    answers as passing; the gate the step runner asks first did not."""
+
+    def gate(self, rows, source=None):
+        source = source or guildjobs.source_for("hearth", NAME)
+        return retrygate.hold(rows, passing=guildjobs.retry_passing(source))
+
+    def test_a_run_of_passing_hearth_refusals_holds_nothing(self):
+        for reason in sorted(guildjobs.PASSING_HEARTH_REASONS):
+            rows = [
+                hearth_row(1 + 3 * i, reason=reason)
+                for i in range(retrygate.GIVE_UP_AFTER + 1)
+            ]
+            self.assertIsNone(self.gate(rows), reason)
+
+    def test_a_lasting_hearth_refusal_still_gives_up(self):
+        rows = [
+            hearth_row(1 + 3 * i, reason="hearthstone is on cooldown")
+            for i in range(retrygate.GIVE_UP_AFTER)
+        ]
+        self.assertEqual(self.gate(rows).kind, retrygate.GAVE_UP)
+
+    def test_passing_refusals_neither_count_nor_end_a_lasting_run(self):
+        lasting = "hearthstone is on cooldown"
+        rows = [hearth_row(1, reason=IN_COMBAT)] + [
+            hearth_row(2 + i, reason=lasting) for i in range(retrygate.GIVE_UP_AFTER)
+        ]
+        hold = self.gate(rows)
+        self.assertEqual(hold.kind, retrygate.GAVE_UP)
+        self.assertEqual(hold.reason, lasting)
+
+    def test_another_source_in_a_fight_still_gives_up(self):
+        source = guildjobs.source_for("gear", NAME)
+        self.assertEqual(guildjobs.retry_passing(source), frozenset())
+        rows = [hearth_row(1 + 3 * i) for i in range(retrygate.GIVE_UP_AFTER)]
+        self.assertEqual(self.gate(rows, source).kind, retrygate.GAVE_UP)
+
+    def test_the_bridge_gate_reads_the_passing_answers_of_the_source(self):
+        bridge = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
+            encoding="utf-8"
+        )
+        start = bridge.index("async def _retry_held(")
+        body = bridge[start : bridge.index("\n    async def ", start + 1)]
+        self.assertIn("passing=guildjobs.retry_passing(source)", body)
 
 
 if __name__ == "__main__":
