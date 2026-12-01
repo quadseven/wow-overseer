@@ -21,7 +21,6 @@ import guildroute
 from test_guildlevel_bind import hub, inn_of, inn_rows
 from test_guildlevel_open_quests import (
     HINTERLANDS,
-    KALIMDOR,
     QUESTS,
     SILITHUS,
     WINTERSPRING,
