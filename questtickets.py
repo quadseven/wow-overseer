@@ -72,13 +72,6 @@ COMPLETION_SQL = (
     "SELECT COUNT(*) AS questers, MAX(finished) AS newest "
     "FROM overseer_quest_ledger WHERE quest = %s AND state = %s"
 )
-# THE REALM'S OWN COMPLETIONS. A quest no quester has finished may still be
-# finished by other characters on the same realm, under the same world rows
-# (spawns, drops, giver, ender). The core stores no completion time for them.
-REWARDED_SQL = (
-    "SELECT quest, COUNT(*) AS n FROM character_queststatus_rewarded "
-    "WHERE quest IN ({holes}) GROUP BY quest"
-)
 # A refusal the world gave one quester at its place and in its bags: the take or
 # the hand-in was turned down ("no giver in reach", "not eligible", "the core
 # will not reward it now"). Where another quester has completed the quest, such
@@ -584,17 +577,6 @@ class SqlStore:
         row = self.cur.fetchone()
         return int(row["questers"]), row["newest"]
 
-    def rewarded(self, quests) -> dict:
-        """{quest: characters rewarded it} for those of `quests` the realm's
-        characters have been rewarded, whoever they are."""
-        quests = sorted({int(q) for q in quests})
-        if not quests:
-            return {}
-        self.cur.execute(
-            REWARDED_SQL.format(holes=",".join(["%s"] * len(quests))), quests
-        )
-        return {int(r["quest"]): int(r["n"]) for r in self.cur.fetchall()}
-
     def objectives(self, quest: int) -> list:
         self.cur.execute(OBJECTIVES_SQL, (quest,))
         return list(self.cur.fetchall())
@@ -634,24 +616,6 @@ def _is_timeout(exc: Exception) -> bool:
     return False
 
 
-def realm_completions(store, broken, done, catalogue) -> dict:
-    """{quest: characters rewarded it} for each broken quest no quester has
-    finished that other characters of the realm have, and that a lone
-    character may do: a quest the catalogue holds and does not suggest a
-    group for. Such a quest's world rows let it be finished, so a quester's
-    stall or refusal on it is that quester's own hour (#1867, #3322)."""
-    ask = getattr(store, "rewarded", None)
-    quests = {int(r["quest"]) for r in broken or ()} - set(done)
-    if ask is None or not quests:
-        return {}
-    solo = {
-        q.id
-        for q in catalogue
-        if q.id in quests and int(getattr(q, "group", 0) or 0) <= 1
-    }
-    return {q: n for q, n in ask(solo).items() if n > 0}
-
-
 def run(
     store,
     client,
@@ -665,14 +629,12 @@ def run(
     person looks. unlinked lists issues filed but not linked under the epic."""
     ticket_for = getattr(store, "ticket", None)
     catalogue = tuple(catalogue or ())
-    done = frozenset(store.completed() if hasattr(store, "completed") else ())
+    done = store.completed() if hasattr(store, "completed") else ()
     timed = frozenset(q.id for q in catalogue if getattr(q, "time_allowed", 0) > 0)
-    broken = store.broken()
-    realm = realm_completions(store, broken, done, catalogue)
     todo = plan(
-        broken,
+        store.broken(),
         ticket_for=ticket_for,
-        completed=done | frozenset(realm),
+        completed=frozenset(done),
         timed=timed,
     )
     for quest, ticket in todo.copies:
@@ -702,9 +664,6 @@ def run(
         count, newest = store.completion(quest)
         if count and client.retire(ticket, quest, count, newest):
             retired += 1
-        elif not count and quest in realm:
-            if client.retire(ticket, quest, realm[quest], None, realm=True):
-                retired += 1
     unlinked, client.unlinked = client.unlinked, []
     return {
         "filed": filed,
@@ -758,16 +717,9 @@ class Client:
         return int(made["number"])
 
     def retire(
-        self,
-        number: int,
-        quest: int,
-        count: int,
-        newest: datetime | None,
-        realm: bool = False,
+        self, number: int, quest: int, count: int, newest: datetime | None
     ) -> bool:
-        """Close an open issue once its quest completion is documented.
-        `realm` says the count is characters of the realm, none of them a
-        quester, as the core records no time for those."""
+        """Close an open issue once its quest completion is documented."""
         path = f"/issues/{number}"
         issue = self.github.call("GET", path, ok=(200, 404))
         if issue.status == 404 or issue.json()["state"] != "open":
@@ -778,13 +730,6 @@ class Client:
             if newest is not None
             else "The newest completion time is unknown."
         )
-        if realm:
-            questers = "character" if count == 1 else "characters"
-            when = (
-                "None of them is a quester, so the stored stall or refusal "
-                "rows are one quester's own hours, and the world rows let the "
-                "quest be finished. The core records no completion time."
-            )
         # A comment can succeed even when the close fails. Reuse it on retry.
         marker = f"<!-- questtickets: retired quest={quest} -->"
         text = f"Quest {quest} was completed by {count} {questers}. {when}\n\n{marker}"

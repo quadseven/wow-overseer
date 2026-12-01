@@ -58,7 +58,6 @@ QUESTS_SQL = (
     "SELECT t.ID AS quest, t.LogTitle AS title, t.QuestLevel AS level, "
     "t.MinLevel AS min_level, t.QuestSortID AS sort, t.AllowableRaces AS races, "
     "t.StartItem AS provided_item, t.TimeAllowed AS time_allowed, "
-    "t.SuggestedGroupNum AS grp, "
     + "".join(
         "t.RequiredItemId%d AS item%d, t.RequiredItemCount%d AS item_count%d, "
         % (i, i, i, i)
@@ -168,8 +167,6 @@ class Quest:
     # TimeAllowed in seconds, 0 when untimed: the log fails a timed quest whose
     # time runs out (questtickets reads such a failure as one quester's, #2291).
     time_allowed: int = 0
-    # SuggestedGroupNum: 0 or 1 is a quest for one character.
-    group: int = 0
 
     def view(self) -> dict:
         return {
@@ -283,7 +280,6 @@ def build(quest_rows, giver_rows) -> tuple:
                 classes=_int(row.get("classes")),
                 follows=_int(row.get("follows")),
                 time_allowed=_int(row.get("time_allowed")),
-                group=_int(row.get("grp")),
                 maps=frozenset(
                     by_quest.get(quest_id, {}).get("start", set())
                     | by_quest.get(quest_id, {}).get("end", set())
