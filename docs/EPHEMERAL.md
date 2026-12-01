@@ -78,14 +78,21 @@ decree can actually reach its scenario; only a run can.
 
 The input is an open `awaiting-live-check` ticket whose fix is merged and whose
 live box says what to watch for. The output is one decree and one `Proof:` line.
-The gate is mechanical: `python3 -m ephemeral lint --strict` clean, then a
-`submit --dry-run` that exits 0 (see Runner). Whether the scenario is reached is
-shown only by a run, so write the decree to fail loudly when it is not.
+The offline gate is `python3 -m ephemeral lint --strict` clean, which needs
+no cluster. The `submit --dry-run` that follows it (see Runner) is not offline:
+it reads the runner config and a control history file, both supplied by whoever
+runs the runner and neither in this repository. Without them, drive the dry run
+through the repository's fakes (see "A dry run without the runner config"
+below) and leave the first real dry run to whoever submits. Whether the scenario
+is reached is shown only by a run, so write the decree to fail loudly when it
+is not.
 
 1. Read the ticket's live box and decide first whether a run can show it.
    Check the list under "What a run can and cannot prove". If it cannot (a
    client-driven character, a population effect, hours of wall clock), write no
-   decree: comment on the ticket saying which line rules it out.
+   decree: comment on the ticket saying which line rules it out. The list under
+   "What a decree cannot show" below names more cases than that section does;
+   check it before writing anything.
 2. Choose the smallest cast that can reach the scenario. A named character
    (`who: Zug`) is one row; `family:<name>` is every enabled member of that
    roster (`members_of` in `ephemeral/compiler.py`), and each cast member is
@@ -100,7 +107,18 @@ shown only by a run, so write the decree to fail loudly when it is not.
 4. Place characters by anchor, never by coordinate. Use a key already in
    `data/decrees/anchors.yaml`, or `at: {creature: "<Name>"}` and the other
    anchor kinds listed under "Rules lint enforces". A `pending` anchor is
-   refused by the seed compiler, so do not choose one.
+   refused by the seed compiler, so do not choose one. A creature or gameobject
+   `at` must resolve to exactly one spawn of a template with that exact name
+   (`place` and `one` in `ephemeral/compiler.py`), and each `set.items` name must
+   match exactly one `item_template` row (`_items`). A name with many spawns
+   needs a captured anchor in `data/decrees/anchors.yaml`, copied from a
+   game-written row with its provenance, as PR 3513 did for
+   `ironforge-tar-pedestal`. Choosing names and anchors therefore needs a
+   read-only look at the world data. `submit` never compiles the seed, so a dry
+   run does not check any of this; a name matching zero or several rows is a
+   `SeedError` when the world seeds, which is INVALID (`seedrun.py`). A name
+   that resolves to the wrong row cannot pass either: the batch goes on only if
+   every control run is FAIL and every treatment run PASS (see `dispatch`).
 5. Start every decree that has an `act` with a start precondition that waits for
    the cast:
 
@@ -114,7 +132,10 @@ shown only by a run, so write the decree to fail loudly when it is not.
    is read before the roster has logged in.
 6. Add a second precondition that witnesses the starting state the ticket needs
    (the bag is empty, the character stands near the anchor, the quest is in the
-   log), and another at `when: end` that shows the act reached the character
+   log; for a gather, farm or loot decree, set `free_backpack_slots` on the
+   cast member, because the family starts with full backpacks and an item has
+   nowhere to land: `_free_backpack` in `ephemeral/compiler.py` says so, and
+   `_items` refuses a grant with no free slot), and another at `when: end` that shows the act reached the character
    (a `command` row delivered, the character moved). A precondition that fails
    makes the run INVALID, so a control that merely did nothing is never a pass.
 7. Write checks that fail on the control image for the reason the ticket names,
@@ -122,13 +143,81 @@ shown only by a run, so write the decree to fail loudly when it is not.
    treatment pair only if the control was FAIL and the treatment PASS (see
    `dispatch`), so a check that also passes on the control stops the batch.
    Assert state the game core or the bridge wrote (rows, log lines), as the
-   section on proof requires, and never only a status flag.
+   section on proof requires, and never only a status flag. A bridge log line a
+   check requires or caps must be pinned in `tests/test_eph_required_lines.py`
+   (see the section on log assertions); PR 3512 added `FARM_PINS` there for the
+   farm dwell and per-pick lines.
 8. Name the fix by its squash merge on the default branch in `fix.commit`, not
    by the pull request's own branch commit: fix presence is read by asking
    whether that commit is an ancestor of each image's pin (see `submit`).
 9. Put the decree in `data/decrees/<id>.yaml`, add `Proof: decree <id>` on a
    line of its own in the ticket body (the format `ephemeral/due.py` reads), and
-   open a pull request with the decree only.
+   open a pull request with the decree only. If the decree proves only part of
+   a box, write `criterion` narrower than the box (see "Proving less than the
+   box" below).
+
+### What a decree cannot show
+
+Stop early on these. A decree sets world server config and the seeded state in
+`SET_KEYS` (`ephemeral/lint.py`) and acts only through `_ACT_KINDS` there; the
+world's bridge sidecar runs headless on the template's image. For each case the
+right output is a comment on the ticket headed "cannot be shown by a decree"
+that names what would show it, and no decree.
+
+- Anything gated by a bridge environment switch. `world.config` is merged into
+  the world's override files (`ephemeral/confmerge.py`, `FILES`); no decree key
+  sets a bridge environment variable.
+- A bridge restart. No act restarts the bridge or the worldserver.
+- Anything that starts from operator chat. The acts are `roster`, `command`,
+  `travel_guard`, `raid_order` and `quest_aim`; none posts operator chat text.
+- Anything needing hours of wall clock. A run lasts its `duration` and
+  seeded timestamps test only the seeded path.
+- Population-wide reads (a count across all questers or all families over a day).
+  The world has `random_bots: 0` and only the cast is logged in, so a decree can
+  show one character or a small group, never the population.
+- Anything needing guild bank or vault contents, guild ranks or allowances. No
+  `set` key seeds them.
+
+### A dry run without the runner config
+
+`submit --dry-run` reads the runner config and the control history, so a decree
+author without them drives the same function through the fakes in
+`tests/eph_fakes.py` (`make_cfg`, `FakeCluster`, `FakeGh`), as
+`tests/test_eph_submit.py` does:
+
+1. Build the config, cluster and gh fakes, and point `FakeGh` at the repo's
+   `default_branch` and at `compare/<fix.commit>...main` answering `ahead`.
+2. Write a control history file with one entry that carries a `bridge` digest
+   and a `bridge_commit` that lacks the fix. For a decree whose fix is in the
+   bridge repo, answer `compare/<fix.commit>...<that commit>` with `behind` and
+   have the `image_env` argument return that commit for the control bridge and
+   a commit with the fix for the treatment bridge. Serve the module dist at the
+   entry's `pin` (see `Base.dist`), because `--control auto` reads it.
+3. Call `submit.submit(cfg, kube, gh, decree_path, {"control": "auto",
+   "control_history": <file>, "dry_run": True}, resolves=lambda ref: True,
+   image_env=...)`.
+
+It exits 0 and prints `dry run: 6 runs ... nothing created`, with no Job made.
+This proves that the decree lints against the schema snapshot, that its class,
+config and bridge setting render a Job from the template, and that
+`--control auto` finds a past image set without the fix and the fix is absent
+from the control and present in the treatment. It does not prove that names and
+anchors resolve in the world data (the seed is not compiled), that the real
+runner config and history file accept the decree, or that the scenario is
+reached. Say in the pull request that the first real dry run is still owed by
+whoever submits.
+
+### Proving less than the box
+
+The collector ticks a box only on an exact criterion match: a decree's `criterion`
+must match the full text of exactly one issue checkbox, up to case, whitespace
+and a leading `Live:` (see Runner, `collect`). When a decree proves only part of
+a box, or one character as the analogue of a population box, write a criterion
+that names the narrower claim and matches no checkbox. A pass then posts
+evidence and ticks nothing. Say so in the decree header. The decree
+`full-bag-quester-sells-and-frees-a-slot` does this for the 24 hour population
+read of its ticket, and `farm-kill-drop-fills-bags-with-silk-cloth` for the bags
+half of a two-part box.
 
 Lessons from the runs so far:
 
@@ -143,6 +232,13 @@ Lessons from the runs so far:
   `smith-without-a-hammer-buys-one` puts the family head on its job with a
   separate `roster` step because a named cast member is not part of `family:zug`.
   Name the head again wherever the family-wide step must reach it.
+- Questers are not in `overseer_roster`, so a `family:` selector never reaches
+  them (`family` in `ephemeral/resolve.py` joins the roster). Name the quester in
+  `cast` by exact character name (`members_of` takes one `characters` row), as
+  PR 3513 does for Kellan, and read its starting bag state from the template's
+  own rows with a start precondition. The state the decree starts from is what
+  the world's copy of the realm holds for that character; `free_backpack_slots`
+  edits only that copy.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
