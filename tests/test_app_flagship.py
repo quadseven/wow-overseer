@@ -457,6 +457,7 @@ class TheBankCategories(unittest.TestCase):
         )
         files = {
             "views/economy.js": app_file("views/economy.js"),
+            "models/time.js": app_file("models/time.js"),
             "ui.js": app_file("ui.js"),
             "router.js": app_file("router.js"),
             "families.js": app_file("families.js"),
@@ -556,10 +557,13 @@ class TheRunSeats(unittest.TestCase):
 
     def test_every_seat_list_uses_the_chips(self):
         now = app_file("views/now.js")
+        now_live = app_file("views/now/live.js")
         guild = app_file("views/guild.js")
-        self.assertIn("${seatChips(r)}", now)
+        self.assertIn("seatChips(r)", now_live)
         self.assertIn("${seatChips(r)}", guild)
-        self.assertNotIn('(r.members || []).map((m) => m.name).join(", ")', now + guild)
+        self.assertNotIn(
+            '(r.members || []).map((m) => m.name).join(", ")', now + now_live + guild
+        )
 
     def test_a_seat_is_a_44px_tap_on_a_touch_screen(self):
         css = re.sub(r"/\*.*?\*/", "", app_file("app.css"), flags=re.S)
