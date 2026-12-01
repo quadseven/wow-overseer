@@ -44,7 +44,7 @@ Horde, which is where a Draenei or a Blood Elf player goes from 10 to 20.
 
 A ROAMING ELITE (#3500). A member walks and quests alone, so a hub whose
 roaming hostile elites reach near its level (levelroute.lone_roamer: Un'Goro's
-devilsaurs, elite 54 to 56, killed 44 members 418 times in 14 days) is never
+devilsaurs, elite 54 to 56) is never
 chosen for it, and a member standing in such a zone has outgrown it
 (`roamer_why`, read by the level step beside `outgrown`).
 

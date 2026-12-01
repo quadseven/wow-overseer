@@ -1,9 +1,8 @@
 """A roaming elite is not left to a lone member (#3500).
 
-Over the 14 days to 2026-12-01 the elite devilsaurs of Un'Goro Crater
-(Devilsaur, Ironhide Devilsaur and Tyrant Devilsaur, levels 54 to 56) killed 44
-members 418 times, one of them 36 times in ten hours at level 53, nearly all
-with no job and no quest aim: the member had been walked to Marshal's Refuge
+The elite devilsaurs of Un'Goro Crater (Devilsaur, Ironhide Devilsaur and
+Tyrant Devilsaur, levels 54 to 56) kill lone members with no job and no quest
+aim: the member had been walked to Marshal's Refuge
 by its level band, and nothing that chose the hub weighed the devilsaurs that
 walk the crater. These tests hold that a lone member of 53 is neither sent to
 Un'Goro nor left there, and that a full group still may go.
@@ -64,7 +63,7 @@ DEVILSAURS = levelroute.cells(
 # The same elites standing in a camp: nothing roams.
 CAMP = levelroute.cells([danger_row(54, 0), danger_row(55, 0, dx=1200.0)])
 
-FIVE = ("Haggo", "Grunt", "Liner", "Tusk", "Mog")
+FIVE = ("Ash", "Birch", "Cedar", "Tusk", "Mog")
 
 
 def family(names, level=53):
@@ -146,7 +145,7 @@ def world(spawns=DEVILSAURS):
 
 def member(**over):
     base = dict(
-        name="Haggo",
+        name="Ash",
         guild="Cave",
         role=guildjobs.RAIDER,
         level=53,
