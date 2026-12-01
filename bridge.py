@@ -20649,9 +20649,15 @@ class Bridge(discord.Client):
             sale = (questers.destroy_step(m, carried.get(m.name, ()), kept, cat, sold,
                                           tried, _quester_destroy_guard(m.name))
                     if m.name in full else None)
-            if sale is None and m.name in full:
+            if sale is None and m.name in full and await self._quester_may_sell(
+                    m.name, mono):
+                guard = _quester_sale_guard(m.name)
                 sale = questers.sell_step(m, carried.get(m.name, ()), worn.get(m.name),
-                                          kept, cat, sold, cap, tried)
+                                          kept, cat, sold, cap, tried, guard)
+                if sale is None and guard.refused:
+                    # Nothing the loot policy lets go: judged again after the
+                    # sale's cooldown, not every pass (#1813).
+                    self._quester_unsold[m.name] = mono
             if self._quester_start(m, plan, cat, cap, mono, hunt_verb and hunts_left > 0,
                                    sale):
                 hunts_left -= 1
@@ -20703,6 +20709,30 @@ class Bridge(discord.Client):
             else:
                 ledger[key] = questers.LEDGER_BROKEN
                 ledger_reasons[key] = reason
+
+    async def _quester_may_sell(self, name: str, mono: float) -> bool:
+        """Whether a full quester's sale is judged this pass (#1813).
+
+        A SALE THE RETRY GATE HOLDS DOES NOT TAKE THE MOVE'S PLACE. The step
+        runner asks the shared retry gate (retrygate.py) before it writes the
+        sale walk, and a held walk writes nothing, so no sale row starts
+        SELL_COOLDOWN_MINUTES: the next pass chose the same held sale again,
+        in the move's place, for up to three hours. Over 2026-11-28 to
+        2026-12-01 the questers chose 4,935 sales and wrote 1,314 walks; the
+        other passes did nothing at all. Held, the quester makes its move.
+        A quester whose last sale found nothing the loot policy lets go is not
+        judged again inside SELL_COOLDOWN_MINUTES either."""
+        unsold = getattr(self, "_quester_unsold", None)
+        if unsold is None:
+            unsold = self._quester_unsold = {}
+        last = unsold.get(name)
+        if last is not None and mono - last < questers.SELL_COOLDOWN_MINUTES * 60:
+            return False
+        unsold.pop(name, None)
+        walk = guildcorps.Row("buy", "walk-to-vendor any", "",
+                              guildjobs.source_for(questers.SELL_WALK_ACTION, name))
+        probe = guildcorps.Step(name, questers.SELL_ACTION, 0, "", walk=walk)
+        return not await self._retry_held("questers", probe)
 
     def _quester_start(self, m, plan, cat, cap: float, mono: float, hunt: bool,
                        sale=None) -> bool:
@@ -22324,13 +22354,23 @@ class Bridge(discord.Client):
             _fetch_mount_facts, list(members) + list(family_members))
         family_danger = await asyncio.to_thread(
             _family_danger, family_members, facts.get("class_book"), facts["recent"])
+        # THE LOOT POLICY'S READ, BEFORE THE PLAN (#1592): the sale plans list
+        # only what a sell row may be written for. An unread policy plans as
+        # before; the row writer still refuses what the policy keeps.
+        try:
+            sale_ok = await asyncio.to_thread(_guild_sale_policy, members)
+        except (pymysql.err.MySQLError, OSError):
+            log.exception("guild jobs: the loot policy could not be read for the "
+                          "sale plan; the sales are planned without it this pass")
+            sale_ok = {}
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
         # Every awaited input is read above, so this timer measures only the
         # synchronous plan, the stretch that once blocked the gateway 40 s.
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
-            members, masters=facts["masters"], crafters=facts["crafters"],
+            members, sale_ok=sale_ok,
+            masters=facts["masters"], crafters=facts["crafters"],
             fields=fields, doors=doors, pending=facts["pending"],
             kept=kept,
             recent=facts["recent"], busy=busy, cap=cap,
@@ -37835,11 +37875,71 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell"):
         return lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
     classes = _guild_classes() if rows else frozenset()
     for row in rows:
-        verdict = _policy_verdict(holder, row, classes)
-        if not lootpolicy.allowed(verdict, kind):
+        verdict = _policy_refusal(holder, row, classes, kind)
+        if verdict is not None:
             log.info("%s", lootpolicy.kept_line(row, holder, verdict, kind))
             return verdict
     return None
+
+
+def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
+    """The verdict that refuses a `kind` row for this item, or None when the
+    policy lets it go: the one test the row writers and the guild sale plan
+    (`_guild_sale_policy`) share."""
+    verdict = _policy_verdict(holder, row, classes)
+    return None if lootpolicy.allowed(verdict, kind) else verdict
+
+
+# How long the policy's read of one carried stack is reused by the guild sale
+# plan: the row writer asks the policy again for every row it writes.
+_SALE_POLICY_SECONDS = 120.0
+_SALE_POLICY_CHUNK = 500
+_SALE_POLICY_READ: dict = {}
+
+
+def _guild_sale_policy(members, now=None) -> dict:
+    """holder name -> the guids of its carried stacks a `sell` row may be
+    written for (#1592), read for the guild sale plan.
+
+    ONE POLICY, ASKED BEFORE THE PLAN. The row writer refuses a sell row the
+    policy does not let go (`_loot_policy_blocks`) and the first refused row
+    ends a step, so a plan that listed the priciest stack first, an uncommon
+    gem or a green piece, wrote nothing. This asks the same
+    `_policy_refusal` for every gray or common stack, and every stack a raid
+    seat's item plan sells, that a member with tight bags carries
+    (`guildjobs.sale_candidates`), in a few batched reads instead of one per
+    stack (the plan runs on the event loop and reads no database). A stack
+    whose facts could not be read is left out, never blessed. Reads are kept
+    for _SALE_POLICY_SECONDS. A failed read raises."""
+    now = time.monotonic() if now is None else now
+    wanted: dict = {}
+    for m in members:
+        for c in guildjobs.sale_candidates(m):
+            wanted[int(c.guid)] = m.name
+    stale = [
+        guid
+        for guid, holder in wanted.items()
+        if (_SALE_POLICY_READ.get(guid) or (None, -1e9, False))[0] != holder
+        or now - _SALE_POLICY_READ[guid][1] >= _SALE_POLICY_SECONDS
+    ]
+    if stale:
+        classes = _guild_classes()
+        for at in range(0, len(stale), _SALE_POLICY_CHUNK):
+            chunk = stale[at:at + _SALE_POLICY_CHUNK]
+            found = {int(r["item_guid"]): r for r in _fetch_epic_facts(chunk)}
+            for guid in chunk:
+                row = found.get(guid)
+                holder = wanted[guid]
+                ok = row is not None and _policy_refusal(
+                    holder, row, classes, "sell") is None
+                _SALE_POLICY_READ[guid] = (holder, now, ok)
+    by_holder: dict = {m.name: set() for m in members if guildjobs.sale_candidates(m)}
+    for guid, holder in wanted.items():
+        if _SALE_POLICY_READ[guid][2]:
+            by_holder[holder].add(guid)
+    for guid in [g for g in _SALE_POLICY_READ if g not in wanted]:
+        del _SALE_POLICY_READ[guid]
+    return {name: frozenset(guids) for name, guids in by_holder.items()}
 
 
 def _quest_log_holds(holder: str, command: str) -> bool:
@@ -37880,6 +37980,21 @@ def _quester_destroy_guard(holder: str):
     def allowed(stack) -> bool:
         command = "guid:%d count:%d" % (int(stack.guid), int(stack.count))
         return _loot_policy_blocks(holder, command, "destroy") is None
+    return allowed
+
+
+def _quester_sale_guard(holder: str):
+    """The shared loot-policy guard for a quester's sell rows (#1813): a stack
+    passes only when `lootpolicy.allowed` says a `sell` row may be written for
+    it, the same read `_insert_corps_row` makes before it writes one, so the
+    sale plans only rows the writer will write. `refused` says whether any
+    stack was refused."""
+    def allowed(stack) -> bool:
+        ok = _loot_policy_blocks(holder, "guid:%d" % int(stack.guid), "sell") is None
+        if not ok:
+            allowed.refused = True
+        return ok
+    allowed.refused = False
     return allowed
 
 
