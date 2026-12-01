@@ -17,6 +17,7 @@ PURE: rows in, rows out. No database, no clock.
 
 from __future__ import annotations
 
+import armory
 import raidroles
 import wealth
 from panel import CLASS_COLOURS, _CLASS_NAMES, _EQUIPMENT_SLOT_NAMES
@@ -97,6 +98,21 @@ def _weakest(worn: dict):
     return weakest
 
 
+def _weakest_verdict(row: dict, worn: dict):
+    """The armory's judged weakest slot and its flag (armory.weakest_payload),
+    or None. `weakest` above is the lowest worn piece, rings and trinkets
+    included, for the gear list's own column; this is the one warning
+    threshold the member page and its header chip read (#3372), so the
+    Members card badges exactly what the member page tags."""
+    slots = [
+        {"slot": slot, "empty": False, "item_level": w["item_level"]}
+        for slot, w in worn.items()
+    ]
+    return armory.weakest_payload(
+        row.get("name"), row.get("class_id"), row.get("level"), slots
+    )
+
+
 def _strip(worn: dict) -> list:
     """One cell per stat slot, in paper-doll order: the worn item's quality,
     or None for an empty slot. The quality strip the gear hub draws."""
@@ -146,6 +162,7 @@ def _member(row: dict, worn: dict) -> dict:
         "empty_slots": empty_slots,
         "weapon": weapon,
         "weakest": _weakest(worn),
+        "weakest_verdict": _weakest_verdict(row, worn),
         "gold": wealth.coins(row.get("money")),
         "presence": _presence(row),
         "online": bool(row.get("online")),

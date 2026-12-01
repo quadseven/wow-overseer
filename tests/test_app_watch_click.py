@@ -109,12 +109,12 @@ class TheStopAndTheTile(unittest.TestCase):
 
     def test_an_idle_tile_says_so_and_draws_no_picture(self):
         m = self.mk(cam(), ON, idle=True)
-        self.assertIn("not watching anyone", m)
+        self.assertIn("not following anyone", m)
         self.assertNotIn("data-spectate-slot", m)
         self.assertNotIn("data-spectate-stop", m)
 
     def test_an_idle_card_is_not_drawn_unless_asked_for(self):
-        self.assertNotIn("not watching anyone", self.mk(cam(), ON, idle=False))
+        self.assertNotIn("not following anyone", self.mk(cam(), ON, idle=False))
 
 
 @needs_node
@@ -183,7 +183,13 @@ LIVE = {
 
 def live_section(read, sp=None, op=ON):
     files = {k: (v if v is not None else app_file(k)) for k, v in FILES.items()}
-    files["views/now/live.js"] = app_file("views/now/live.js")
+    for path in (
+        "views/now/live.js",
+        "views/_runs.js",
+        "models/time.js",
+        "models/guildruns.js",
+    ):
+        files[path] = app_file(path)
     out = run_node(
         files,
         "globalThis.window = { addEventListener() {} };\n"
@@ -198,11 +204,13 @@ def live_section(read, sp=None, op=ON):
 class TheLiveList(unittest.TestCase):
     def test_each_kind_is_listed_with_progress_and_a_jump_in_button(self):
         m = live_section({"data": LIVE})
-        self.assertIn("Dungeon: Bonkers - Scarlet Monastery", m)
+        self.assertIn("Bonkers - Scarlet Monastery", m)
         self.assertIn("Raid: Molten Core", m)
         self.assertIn("Battleground: Warsong Gulch", m)
         self.assertIn("1 of 4 bosses down", m)
-        self.assertIn("Tanky (tank)", m)
+        self.assertIn("seat-chips", m)
+        self.assertIn("Tanky", m)
+        self.assertIn('aria-label="tank"', m)
         self.assertIn("3 tanks, 8 healers", m)
         self.assertEqual(m.count("Jump in"), 3)
         self.assertIn('data-spectate-run="285"', m)
@@ -268,8 +276,8 @@ class TheWiring(unittest.TestCase):
         self.assertNotIn("m.present ? charButton", src)
         self.assertIn("charButton(m.name", src)
 
-    def test_the_character_lists_carry_the_button_and_bind_it(self):
-        for view in ("members", "family", "map", "member"):
+    def test_roster_family_and_member_views_carry_and_bind_watch(self):
+        for view in ("members", "family", "member"):
             src = app_file("views/%s.js" % view)
             for needle in ("charButton(", "bindWatch(", "WATCH_READ"):
                 self.assertIn(needle, src, view + " " + needle)

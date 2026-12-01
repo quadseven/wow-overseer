@@ -7,13 +7,16 @@ refused row aged out of the job's one-day recent read and the walk was
 planned again while the map had not changed.
 """
 
+import asyncio
 import json
+import os
 import pathlib
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 import classquest
+import familyclass
 import guildjobs
 import guildroute
 from test_classquest import book as class_quest_book
@@ -251,6 +254,72 @@ class TheBridgePlansUnassignedCandidates(unittest.IsolatedAsyncioTestCase):
             "Unplaced",
             {step.holder for step in result.steps if step.action == classquest.ACTION},
         )
+
+    async def test_a_class_only_cohort_dispatches_its_quest(self):
+        for source, role in (
+            ("class_candidates", guildjobs.UNASSIGNED),
+            ("family_members", guildjobs.FAMILY),
+        ):
+            with self.subTest(source=source):
+                candidate = member(
+                    "Candidate",
+                    role=role,
+                    level=55,
+                    race=2,
+                    map_id=1,
+                    x=186.0,
+                    y=-3597.0,
+                    quests_done=frozenset({1505}),
+                )
+                facts = dict(
+                    members=[],
+                    masters={},
+                    crafters={},
+                    stones=(),
+                    recent=(),
+                    pending=(),
+                    class_book=class_quest_book(),
+                    **{source: (candidate,)},
+                )
+                connection = mock.MagicMock()
+                cursor = connection.__enter__.return_value.cursor.return_value
+                cursor.__enter__.return_value.fetchall.return_value = []
+                with (
+                    mock.patch.multiple(
+                        bridge.discord,
+                        Intents=mock.Mock(),
+                        AllowedMentions=mock.Mock(),
+                        create=True,
+                    ),
+                    mock.patch.dict(os.environ, {familyclass.ENV_SWITCH: "on"}),
+                    mock.patch.multiple(
+                        bridge,
+                        _names_of=mock.Mock(return_value=(candidate.name,)),
+                        _fetch_job_facts=mock.Mock(return_value=facts),
+                        _connect=mock.Mock(return_value=connection),
+                        _fetch_queue_roster=mock.Mock(
+                            return_value=[
+                                {"name": candidate.name, "family": candidate.name}
+                            ]
+                        ),
+                        _kept_with_bank_policy=lambda *_: {},
+                        _guild_campaign_door=lambda *_: "",
+                        _job_leveling=lambda _: None,
+                        _TOWN_ERRANDS={},
+                    ),
+                ):
+                    runner = bridge.Bridge(frozenset())
+                    with mock.patch.object(
+                        runner, "_run_job_step", new_callable=mock.AsyncMock
+                    ) as run:
+                        await runner._guild_jobs_once()
+                        await asyncio.gather(*runner._mail_walk_tasks)
+
+                run.assert_awaited_once()
+                step, _cap = run.await_args.args
+                self.assertEqual(
+                    (step.holder, step.action), (candidate.name, classquest.ACTION)
+                )
 
 
 if __name__ == "__main__":

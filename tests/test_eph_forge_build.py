@@ -354,6 +354,16 @@ class Plan(unittest.TestCase):
         conf = (self.dir / "work" / "dbimport.conf").as_posix()
         self.assertEqual(argv[-2:], ("-c", conf))
 
+    def test_db_import_writes_nothing_outside_the_workdir(self) -> None:
+        # A pod has only its workdir and /tmp writable. dbimport's file appender
+        # opens LogsDir + DBImport.log (the dist leaves LogsDir empty, so the
+        # read-only working directory), and a missing schema would make it ask on
+        # stdin and write create_table.sql into that working directory.
+        env = dict(next(s for s in self.plan("full") if s.name == "db-import").env)
+        workdir = (self.dir / "work").as_posix()
+        self.assertTrue(env["AC_LOGS_DIR"].startswith(workdir + "/"), env)
+        self.assertEqual(env["AC_DISABLE_INTERACTIVE"], "1")
+
     def test_the_server_must_exit_before_the_datadir_is_packaged(self) -> None:
         names = self.names("full")
         self.assertLess(names.index("shutdown"), names.index("server-exit"))
@@ -775,6 +785,33 @@ class WriteDbimportConf(unittest.TestCase):
             target = root / "work" / "dbimport.conf"
             build.write_dbimport_conf((str(exe),), target)
             self.assertEqual(target.read_text(), "LoginDatabaseInfo=x\n")
+
+    def test_finds_the_dist_file_the_image_keeps_in_ref_etc(self) -> None:
+        # The core's image ships the defaults in env/ref/etc and leaves
+        # env/dist/etc empty; only its entrypoint (not run here) copies them.
+        with tempfile.TemporaryDirectory() as tmp:
+            env = pathlib.Path(tmp) / "env"
+            (env / "dist" / "bin").mkdir(parents=True)
+            (env / "dist" / "etc").mkdir()
+            (env / "ref" / "etc").mkdir(parents=True)
+            exe = env / "dist" / "bin" / "dbimport"
+            exe.write_text("")
+            (env / "ref" / "etc" / "dbimport.conf.dist").write_text('LogsDir = ""\n')
+            target = pathlib.Path(tmp) / "work" / "dbimport.conf"
+            build.write_dbimport_conf((str(exe),), target)
+            self.assertEqual(target.read_text(), 'LogsDir = ""\n')
+
+    def test_the_logs_dir_is_made_with_the_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            exe = root / "dbimport"
+            exe.write_text("")
+            (root / "dbimport.conf.dist").write_text("x\n")
+            logs = root / "work" / "logs"
+            build.write_dbimport_conf(
+                (str(exe),), root / "work" / "dbimport.conf", logs
+            )
+            self.assertTrue(logs.is_dir())
 
     def test_no_dist_file_is_a_failed_step(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
