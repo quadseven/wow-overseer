@@ -34,7 +34,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      followhold.py \
      learnaim.py reagentplan.py recipebook.py \
      craftpleas.py materials.py \
-     gear.py gearorigin.py itemsource.py handover.py \
+     gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wealth.py questlog.py modelviewer.py \
      relay.py digest.py \
      achievements.py recap.py agenda.py eye.py decree.py priorities.py operatorhold.py meter.py zone_danger.py \

@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "PRRT_kwDOUg1iIc69BhCm",
+    "reply": "The finding does not hold against the code. `classquest.Use` declares `targets: tuple = ()` (classquest.py:976), and `classquest.build` creates a no-item `USE_OBJECT` for each negative RequiredNpcOrGo with that entry as its target (classquest.py:1384, `Use(USE_OBJECT, 0, count, (entry,), spots)`). This round merged main's quest 633 fix into this branch: `questers.objective_spots` is now the one place that reads those uses, `_nearest_object` covers both chests and gameobject objectives, and main's separate `_nearest_gameobject_use` was folded into it. tests/test_questers_chests.py (quest 498) and tests/test_quest_633_the_thandol_span.py exercise that path end to end through `classquest.build`.",
+    "resolve": true
+  }
+]

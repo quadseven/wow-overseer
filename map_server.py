@@ -1800,21 +1800,35 @@ def _fetch_questlog(names=None) -> dict:
             "done_rows": done_rows, "party_rows": party_rows}
 
 
-def _fetch_family_runs(rd, names, holes) -> list:
+def _narrow_to_maps(column: str, maps) -> tuple:
+    """(SQL, params) narrowing a read to `maps`, or ("", ()) for no narrowing.
+    The SQL is placeholders only; the map ids are bound by the driver."""
+    if maps is None:
+        return "", ()
+    ids = tuple(sorted({int(m) for m in maps}))
+    if not ids:
+        # IN () is not valid SQL; no map means no row can match.
+        return " AND 1 = 0", ()
+    return " AND %s IN (%s)" % (column, ", ".join(["%s"] * len(ids))), ids
+
+
+def _fetch_family_runs(rd, names, holes, maps=None) -> list:
     """The family's own dungeon runs, newest first, or [] on a realm whose
     schema predates overseer_dungeon_run (error 1146).
 
     BY LEADER, IN THE SQL. overseer_dungeon_run has no family column, and
     with two families in one world an unfiltered read would put one family's
     runs in the other's chapter. `holes` is placeholders only, one per name.
+    `maps`, when given, keeps only the runs on those dungeon maps (#2251).
     """
+    on_maps, map_ids = _narrow_to_maps("map_id", maps)
     try:
         return rd.must(
             "SELECT id, leader_name, map_id, state, started_at, "  # noqa: S608
             "last_progress_at, ended_at, ended_reason "
-            f"FROM overseer_dungeon_run WHERE leader_name IN ({holes}) "
+            f"FROM overseer_dungeon_run WHERE leader_name IN ({holes}){on_maps} "
             "ORDER BY started_at DESC LIMIT 500",
-            tuple(names),
+            (*names, *map_ids),
         )
     except realmread.Gap as gap:
         if gap.code != realmread.MISSING_TABLE:
@@ -1834,7 +1848,7 @@ _CHRONICLE_DEATHS = (
 )
 
 
-def _fetch_achievements(names=None) -> dict:
+def _fetch_achievements(names=None, maps=None) -> dict:
     """What the family has done: runs, events, deaths, and the world rows
     that name what they gained.
 
@@ -1848,11 +1862,15 @@ def _fetch_achievements(names=None) -> dict:
     _achievements) or from bonds via family.roster(), never from the request.
 
     RUNS ARE THE FAMILY'S OWN, by leader (_fetch_family_runs).
+
+    `maps`, when given, narrows the runs and the events to those maps: the
+    clip scan's first-clear read (#2251). The Chronicle passes none.
     """
     names = family.roster() if names is None else list(names)
     holes = ", ".join(["%s"] * len(names))
+    on_maps, map_ids = _narrow_to_maps("map", maps)
     with realmread.Session(_connect) as rd:
-        run_rows = _fetch_family_runs(rd, names, holes)
+        run_rows = _fetch_family_runs(rd, names, holes, maps)
         # S608 on the three below: `holes` is a run of placeholders sized
         # by the roster, and every VALUE is bound by the driver. Deaths
         # come from overseer_death, the un-coalesced record, so the
@@ -1870,13 +1888,13 @@ def _fetch_achievements(names=None) -> dict:
             "SELECT character_name, kind, subject_id, subject_name, detail, "  # noqa: S608
             "level, map, zone, first_seen, last_seen, occurrences, "
             "item_guid, via, source FROM overseer_event "
-            f"WHERE kind <> 'death' AND character_name IN ({holes}) "
+            f"WHERE kind <> 'death' AND character_name IN ({holes}){on_maps} "
             "ORDER BY first_seen ASC LIMIT 20000",
-            tuple(names),
+            (*names, *map_ids),
             fallback="SELECT character_name, kind, subject_id, subject_name, detail, "  # noqa: S608
             "level, map, zone, first_seen, last_seen, occurrences "
             "FROM overseer_event "
-            f"WHERE kind <> 'death' AND character_name IN ({holes}) "
+            f"WHERE kind <> 'death' AND character_name IN ({holes}){on_maps} "
             "ORDER BY first_seen ASC LIMIT 20000",
             what="Chronicle event source fields",
         )
@@ -4627,9 +4645,14 @@ def _read_clip_candidates(roster: list, minutes: int = _CLIP_LOOT_MINUTES) -> di
     }
 
 
-def _read_clip_history(roster: list) -> dict:
-    """The Chronicle's history, for deciding whether a candidate is a first."""
-    f = _fetch_achievements(roster)
+def _read_clip_history(roster: list, maps) -> dict:
+    """The history that decides whether a candidate is a first: the family's
+    runs and events on the candidates' dungeon maps only (#2251). A first
+    clear is per map and family, and a run's card binds only events on its
+    own map, so nothing off these maps can change the decision; the whole
+    Chronicle read cost about 0.6 s a tick and, capped at its oldest 20,000
+    events, held none of a recent run on a busy realm."""
+    f = _fetch_achievements(roster, maps)
     return {"event_rows": f["event_rows"], "cleared_runs": _cleared_run_cards(f)}
 
 
@@ -4658,7 +4681,7 @@ def _read_boss_kills(roster: list, subjects: list) -> list:
 
 
 _CLIP_SHELF_SQL = (
-    "SELECT id, kind, `character`, event_at, state, file_name, detail"
+    "SELECT id, kind, `character`, event_key, event_at, state, file_name, detail"
     " FROM overseer_clip"
     " WHERE state = 'ready' AND file_name IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
@@ -4668,6 +4691,26 @@ _CLIP_MISSED_SQL = (
     "SELECT state, event_at FROM overseer_clip"
     " WHERE state IN ('no_view', 'failed') AND event_at IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
+)
+
+# What the shelf adds to a loot clip: the item, its quality and display id (the
+# icon is that id looked up in ITEMS.icons, as the Inventory view does), the
+# map and zone it dropped in, and when. The run is the dungeon run open on that
+# map at that time, matched in clipledger.run_at from a second read: the two
+# overseer tables sit in different collation groups, so no statement joins them
+# (tests/test_collation_split.py). A realm without overseer_dungeon_run gets no
+# run, and the context names the dungeon alone.
+_CLIP_FACTS_SQL = (
+    "SELECT e.id AS event_id, e.subject_id, e.subject_quality, e.map, e.zone,"
+    " e.first_seen, it.displayid"
+    " FROM overseer_event e"
+    " LEFT JOIN acore_world.item_template it ON it.entry = e.subject_id"
+    " WHERE e.id IN ({holes})"
+)
+_CLIP_FACT_RUNS_SQL = (
+    "SELECT id, map_id, started_at, ended_at FROM overseer_dungeon_run"
+    " WHERE map_id IN ({holes}) AND (ended_at IS NULL OR ended_at >= %s)"
+    " ORDER BY started_at DESC LIMIT 500"
 )
 
 _LEDGER_DOWN = object()
@@ -4739,7 +4782,11 @@ def scan_clips() -> dict:
     cleared = []
     # History is needed only to decide a boss or dungeon first.
     if found["run_rows"] or any(e["kind"] == "boss_kill" for e in events):
-        history = _read_clip_history(roster)
+        maps = {r["map_id"] for r in found["run_rows"]} | {
+            e["map"] for e in events
+            if e["kind"] == "boss_kill" and e.get("map") is not None
+        }
+        history = _read_clip_history(roster, maps)
         # The history read selects no id, so rows are matched on what they
         # say: who, what kind, which subject, and when.
         def natural(e):
@@ -7787,14 +7834,33 @@ class Handler(BaseHTTPRequestHandler):
         Only clips in a ready row, each with its kind, character, event time
         and the URL the file is served at, plus `view_owner`, the member whose
         live view the clip shows (the subject unless the ledger detail names
-        the leader or a party member). A realm with no ledger yet answers
-        an empty shelf. A failed read answers 503 (_answer).
+        the leader or a party member). A loot clip also carries its item's
+        `entry`, `quality`, `icon` and where it dropped (`context`). A realm
+        with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
         rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
                              what="the clip shelf")
         lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
                              what="the clip shelf")
-        return 200, clipledger.shelf([*rows, *lost])
+        ids = clipledger.loot_event_ids(rows)
+        facts = {}
+        if ids:
+            holes = ", ".join(["%s"] * len(ids))
+            fact_rows = ctx.read.rows(
+                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+                tuple(ids),
+                what="the clip shelf items")
+            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+            runs = (ctx.read.rows(
+                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                    holes=", ".join(["%s"] * len(maps))),
+                (*maps, min(firsts)),
+                what="the clip shelf runs") if maps and firsts else [])
+            facts = clipledger.loot_facts(
+                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+                recap.zone_names(GEO.continents), runs)
+        return 200, clipledger.shelf([*rows, *lost], facts)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""

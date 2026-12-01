@@ -187,17 +187,9 @@ def facts(guid, quest_needed, quality=1, item_class=QUEST):
 
 def run_pass_with_facts(member, carried, by_guid):
     """The bridge pass with the REAL loot-policy guard over canned item facts."""
-    from test_questers_bridge import bridge
     from test_questers_sell import run_pass
 
-    def read(guids):
-        return [by_guid[g] for g in guids if g in by_guid]
-
-    with (
-        mock.patch.object(bridge, "_fetch_epic_facts", read),
-        mock.patch.object(bridge, "_guild_classes", lambda: frozenset({5})),
-    ):
-        return run_pass(member, carried)
+    return run_pass(member, carried, facts=by_guid)
 
 
 class TheBridgeDestroysBeforeItSells(unittest.TestCase):
@@ -213,8 +205,11 @@ class TheBridgeDestroysBeforeItSells(unittest.TestCase):
         self.assertEqual(rows(step), ["destroy guid:10 count:1"])
 
     def test_with_no_leftover_the_sale_still_goes(self):
+        # The sale's own stack passes the same guard, as a gray (#1813).
         run, _asked = run_pass_with_facts(
-            quester(level=2, x=0.0, free_slots=0), (GREY,), {}
+            quester(level=2, x=0.0, free_slots=0),
+            (GREY,),
+            {1: facts(1, 0, quality=0, item_class=4)},
         )
         (step,) = run.started
         self.assertEqual(step.action, questers.SELL_ACTION)

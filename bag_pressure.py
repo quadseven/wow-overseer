@@ -12,6 +12,7 @@ import places
 import raidlineup
 import raidroles
 import travel
+import whiteweapon
 
 # The trade-range judgement, re-exported for `handover` (#189) so there is one
 # opinion about "standing together" and gear keeps its single importer.
@@ -3149,6 +3150,21 @@ def guild_routes_from_rows(gear_rows, equipped_rows, family_names, members):
     return gear.route_plan(
         guild_route_holdings(gear_rows),
         guild_route_candidates(equipped_rows, members, family_names),
+    )
+
+
+def white_weapon_reasons(gear_rows, equipped_rows, family_names, members, grants=()):
+    """whiteweapon.reasons over the guild route's rows and routes (#2372):
+    one named reason per white weapon worn at 50 and up, from gear.py's
+    one opinion of who gains what."""
+    return whiteweapon.reasons(
+        equipped_rows,
+        guild_route_candidates(equipped_rows, members, family_names),
+        guild_route_holdings(gear_rows),
+        grants,
+        gain_of=gear.upgrade_gain,
+        wears=gear.would_wear,
+        clear_gain=gear.CLEAR_GAIN,
     )
 
 

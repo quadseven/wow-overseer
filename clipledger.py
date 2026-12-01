@@ -791,34 +791,141 @@ def repeats(rows: Iterable[Mapping]) -> dict:
     return out
 
 
-def shelf(rows: Iterable[Mapping]) -> dict:
+LOOT_KEY_PREFIX = "loot:"
+
+
+def loot_event_ids(rows: Iterable[Mapping]) -> list:
+    """The overseer_event ids behind the ready loot clips, from their ledger
+    keys ("loot:<event id>"), for the one read that names each item."""
+    ids = set()
+    for r in rows:
+        key = str(r.get("event_key") or "")
+        if (
+            r.get("kind") == "loot"
+            and r.get("state") == "ready"
+            and r.get("file_name")
+            and key.startswith(LOOT_KEY_PREFIX)
+            and key[len(LOOT_KEY_PREFIX) :].isdigit()
+        ):
+            ids.add(int(key[len(LOOT_KEY_PREFIX) :]))
+    return sorted(ids)
+
+
+def run_at(fact: Mapping, runs: Iterable[Mapping]):
+    """The id of the dungeon run on the fact's map that was open when the item
+    dropped (newest start wins), or None."""
+    at, best = fact.get("first_seen"), None
+    for r in runs:
+        if r.get("map_id") != fact.get("map") or at is None or r["started_at"] > at:
+            continue
+        if r.get("ended_at") is not None and r["ended_at"] < at:
+            continue
+        if best is None or r["started_at"] > best["started_at"]:
+            best = r
+    return best["id"] if best else None
+
+
+def context_line(fact: Mapping, dungeons: Mapping, zones: Mapping) -> str:
+    """Where a loot drop happened, in words: the dungeon and its run for a
+    dungeon drop, the zone for an open-world one, or "" when neither is known."""
+    dungeon = dungeons.get(fact.get("map"))
+    if dungeon:
+        run = fact.get("run_id")
+        return "%s run %s" % (dungeon, run) if run else str(dungeon)
+    return str(zones.get(fact.get("zone")) or "")
+
+
+def loot_facts(
+    fact_rows: Iterable[Mapping],
+    icons: Mapping,
+    dungeons: Mapping,
+    zones: Mapping,
+    runs: Iterable[Mapping] = (),
+) -> dict:
+    """What the shelf adds to a loot clip, by ledger key: the item entry, its
+    quality, its icon name (the display id looked up in the same icon table the
+    Inventory view draws from) and the context line (the run is found among
+    `runs`). A field the read could not
+    fill is left out."""
+    out: dict = {}
+    runs = list(runs)
+    for r in fact_rows:
+        fact: dict = {}
+        if isinstance(r.get("subject_id"), int) and r["subject_id"] > 0:
+            fact["entry"] = r["subject_id"]
+        if isinstance(r.get(LOOT_QUALITY_KEY), int):
+            fact["quality"] = r[LOOT_QUALITY_KEY]
+        icon = icons.get(r.get("displayid")) if r.get("displayid") is not None else None
+        if icon:
+            fact["icon"] = icon
+        context = context_line({**r, "run_id": run_at(r, runs)}, dungeons, zones)
+        if context:
+            fact["context"] = context
+        out[LOOT_KEY_PREFIX + str(r["event_id"])] = fact
+    return out
+
+
+def _collapse(clips: list) -> list:
+    """Fold a run of the same item into one card with its count.
+
+    Neighbours in the newest-first list that share kind, character, subject and
+    a known context (one item dropped more than once in one run or zone) become
+    the newest clip with `count` and `earlier`, the other clips' urls and times.
+    A drop with no known context is never folded: nothing says it is the same
+    run, and two real drops must not read as one."""
+    out: list = []
+    for clip in clips:
+        last = out[-1] if out else None
+        if (
+            last is not None
+            and clip.get("context")
+            and clip["subject"]
+            and (last["kind"], last["character"], last["subject"], last.get("context"))
+            == (clip["kind"], clip["character"], clip["subject"], clip["context"])
+        ):
+            last["count"] = last.get("count", 1) + 1
+            last.setdefault("earlier", []).append(
+                {"url": clip["url"], "at": clip["at"]}
+            )
+        else:
+            out.append(clip)
+    return out
+
+
+def shelf(rows: Iterable[Mapping], facts: Mapping | None = None) -> dict:
     """The /api/clips payload: ready rows with a file, newest event first, and
     the moments missed per day (`missed`). A clip of an item its character
-    caught more than once carries `nth` and `of`."""
+    caught more than once carries `nth` and `of`. `facts` is loot_facts: a loot
+    clip with an entry there also carries `entry`, `quality`, `icon` and
+    `context`, and drops of one item in one place fold into a card with a
+    `count`."""
     rows = list(rows)
+    facts = facts or {}
     again = repeats(rows)
     ready = [r for r in rows if r.get("state") == "ready" and r.get("file_name")]
     ready.sort(
         key=lambda r: (str(_iso(r.get("event_at")) or ""), r["id"]), reverse=True
     )
+    clips = [
+        {
+            "id": r["id"],
+            "kind": r["kind"],
+            "character": r["character"],
+            "view_owner": view_owner(r),
+            "subject": subject(r),
+            "at": _iso(r.get("event_at")),
+            "url": clip_url(r["file_name"]),
+            **(facts.get(r.get("event_key")) or {}),
+            **(
+                {"nth": again[r["id"]][0], "of": again[r["id"]][1]}
+                if r["id"] in again and again[r["id"]][1] > 1
+                else {}
+            ),
+        }
+        for r in ready[:SHELF_LIMIT]
+    ]
     return {
-        "clips": [
-            {
-                "id": r["id"],
-                "kind": r["kind"],
-                "character": r["character"],
-                "view_owner": view_owner(r),
-                "subject": subject(r),
-                "at": _iso(r.get("event_at")),
-                "url": clip_url(r["file_name"]),
-                **(
-                    {"nth": again[r["id"]][0], "of": again[r["id"]][1]}
-                    if r["id"] in again and again[r["id"]][1] > 1
-                    else {}
-                ),
-            }
-            for r in ready[:SHELF_LIMIT]
-        ],
+        "clips": _collapse(clips),
         "missed": missed(rows),
         "empty": SHELF_EMPTY,
     }
