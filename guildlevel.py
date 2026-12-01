@@ -42,6 +42,12 @@ in the starting lands is offered their second zone's hub as well: Blood Watch
 on Bloodmyst Isle for the Alliance, Tranquillien in the Ghostlands for the
 Horde, which is where a Draenei or a Blood Elf player goes from 10 to 20.
 
+A ROAMING ELITE (#3500). A member walks and quests alone, so a hub whose
+roaming hostile elites reach near its level (levelroute.lone_roamer: Un'Goro's
+devilsaurs, elite 54 to 56, killed 44 members 418 times in 14 days) is never
+chosen for it, and a member standing in such a zone has outgrown it
+(`roamer_why`, read by the level step beside `outgrown`).
+
 LEAVING MAP 530 (`EXITS`, `BOAT_EXITS`). A Draenei leaves by the boat from
 Valaar's Berth on Azuremyst Isle to Auberdine in Darkshore; a Blood Elf by the
 Orb of Translocation in Silvermoon City to the Undercity. walk-to-spawn refuses
@@ -730,6 +736,16 @@ def outgrown(level, race, map_id, zone_id, bands, opens=None) -> str:
     return ""
 
 
+def roamer_why(level, zone_id, roamers) -> str:
+    """Why a lone member of `level` is not left in hub zone `zone_id`, whose
+    roaming elites `roamers` (zone id -> level, levelroute.roamers) reach near
+    its level, or "" (#3500). A guild member's level walk is always alone."""
+    roamer = int((roamers or {}).get(int(zone_id or 0), 0))
+    if not levelroute.lone_roamer(int(level), roamer):
+        return ""
+    return "%s: %s" % (levelroute.zone_name(zone_id), levelroute.roamer_note(roamer))
+
+
 def hub_home_outgrown(level, home_zone, bands) -> bool:
     """Whether a hearthstone bound in `home_zone` is in a levelling hub zone of
     the member's side (`bands`: zone id -> (floor, ceiling, quest count)) whose
@@ -857,6 +873,7 @@ def choose(
     opens=None,
     nodes=None,
     avoid=None,
+    roamers=None,
 ) -> Choice:
     """The hub a member of this level and race is walked to from `map_id`.
 
@@ -869,7 +886,9 @@ def choose(
     orbs_from) lands on, and from a continent, on the ground its side's
     zeppelin or boat lands on (`Choice.cross_to`); see the module docstring.
     A hub in zone `avoid` (a zone the member keeps dying in, deathloop.py) is
-    never chosen.
+    never chosen, and neither is one whose roaming elites (`roamers`, zone id ->
+    level, levelroute.roamers) a lone member is kept from
+    (levelroute.lone_roamer).
     """
     team = side_of(race)
     if not team:
@@ -879,6 +898,7 @@ def choose(
     if avoid:
         avoided = {int(avoid)} if isinstance(avoid, int) else {int(z) for z in avoid}
         fitting = [f for f in fitting if f.hub.zone_id not in avoided]
+    fitting = [f for f in fitting if not roamer_why(level, f.hub.zone_id, roamers)]
     if not fitting:
         return Choice(refused="no %s hub fits level %d" % (team, level))
     ground = ground_of(team, map_id, zone_id)
@@ -1230,6 +1250,8 @@ class World:
     inns     hub key -> HubMaster of its innkeeper (`hub_inns`)
     quests   side -> {quest id: Quest} (`quest_book`), None while unread, which
              judges every zone by its band alone
+    roamers  side -> levelroute.roamers for that side: zone id -> the level of
+             the roaming elites around its hub, empty while the spawns are unread
     """
 
     bands: dict
@@ -1238,14 +1260,22 @@ class World:
     orbs: dict = field(default_factory=dict)
     inns: dict = field(default_factory=dict)
     quests: dict | None = None
+    roamers: dict = field(default_factory=dict)
 
 
 def world(
-    quest_rows, master_rows, roster=(), orb_rows=(), inn_rows=(), fact_rows=None
+    quest_rows,
+    master_rows,
+    roster=(),
+    orb_rows=(),
+    inn_rows=(),
+    fact_rows=None,
+    spawns=None,
 ) -> World | None:
     """The World off levelroute.QUESTS_SQL's rows, the flight-master rows, the
-    orb's gameobject rows, the innkeeper rows and QUEST_FACTS_SQL's rows, or
-    None while the quests are unread (no step is taken from no bands)."""
+    orb's gameobject rows, the innkeeper rows, QUEST_FACTS_SQL's rows and
+    levelroute's spawn cells, or None while the quests are unread (no step is
+    taken from no bands)."""
     if quest_rows is None:
         return None
     return World(
@@ -1258,4 +1288,8 @@ def world(
         orbs=orbs_from(orb_rows),
         inns=hub_inns(inn_rows),
         quests=quest_book(quest_rows, fact_rows),
+        roamers={
+            team: levelroute.roamers(spawns or (), team)
+            for team in (levelroute.HORDE, levelroute.ALLIANCE)
+        },
     )
