@@ -13,7 +13,7 @@ import unittest
 import classic
 import classquest
 import questers
-from test_questers import WESTFALL, ended, giver, mirra, quest, spawn
+from test_questers import ORC, WESTFALL, ended, giver, mirra, quest, spawn
 
 WATCH, WARDROBE = 841, 290
 SILVERPINE = 130
@@ -23,6 +23,10 @@ ARUGAL_FOLLY, REMEDY, ARUGAL_CHEST = 422, 3155, 1571
 SHADOWFANG_KEEP = 33
 # Fixture-only entries: the ticket does not include the giver or spawn rows.
 WILD_GIVER, WILD_CHEST = 9002, 9003
+TIRISFAL = 85
+FIELDS_OF_GRIEF, PUMPKIN, PUMPKIN_PATCH = 365, 2846, 375
+# Fixture-only giver: the ticket for quest 365 does not list its giver rows.
+GRIEF_GIVER = 9004
 
 
 def chest_spawn(guid, entry, x, y, map_id=0):
@@ -445,6 +449,101 @@ class AChestThatOpenedNothingIsLeftForAWhile(unittest.TestCase):
             heirloom_world(), holder(), last_quest=0, object_left=left
         )
         self.assertIn(64, working)
+
+
+def fields_of_grief_world(pumpkins=True):
+    """Quest 365 from its world rows: item 2846 (Tirisfal Pumpkin) x10, held
+    by gameobject 375 (classquest.CHEST_SQL's shape), no creature dropper.
+    The giver row and the spawn positions are fixtures: the ticket lists no
+    giver and no coordinates."""
+    grief = quest(FIELDS_OF_GRIEF, TIRISFAL, 7, min_level=4, title="Fields of Grief")
+    grief.update(item1=PUMPKIN, item_count1=10)
+    return questers.catalogue(
+        [grief],
+        [
+            giver(FIELDS_OF_GRIEF, "start", 9365, GRIEF_GIVER, 0, 0, name="Giver"),
+            giver(FIELDS_OF_GRIEF, "end", 9365, GRIEF_GIVER, 0, 0, name="Giver"),
+        ],
+        [],
+        [],
+        [{"quest": FIELDS_OF_GRIEF, "kind": "creature", "entry": GRIEF_GIVER}],
+        [ended(FIELDS_OF_GRIEF, GRIEF_GIVER)],
+        chest_rows=[{"item": PUMPKIN, "entry": PUMPKIN_PATCH}],
+        object_rows=(
+            [
+                chest_spawn(3650 + i, PUMPKIN_PATCH, 200.0 + 20.0 * i, 0.0)
+                for i in range(3)
+            ]
+            if pumpkins
+            else []
+        ),
+    )
+
+
+def grief_holder(pumpkins_got=0):
+    return mirra(
+        level=7,
+        race=ORC,
+        zone_id=TIRISFAL,
+        quest_log={FIELDS_OF_GRIEF: questers.STATUS_INCOMPLETE},
+        quest_progress={FIELDS_OF_GRIEF: pumpkins_got},
+        quest_item_objectives={FIELDS_OF_GRIEF: {PUMPKIN: pumpkins_got}},
+    )
+
+
+def stall_verdict(cat):
+    holder = grief_holder()
+    clock = questers.Clock()
+    plan = questers.plan(cat, holder, clock, 0.0, last_quest=FIELDS_OF_GRIEF)
+    for minute in range(1, 13):
+        plan = questers.plan(
+            cat, holder, clock, 600.0 * minute, last_quest=FIELDS_OF_GRIEF
+        )
+    return [(b.quest, b.reason) for b in plan.broken]
+
+
+class FieldsOfGrief(unittest.TestCase):
+    """Quest 365 (#3072): its pumpkins are gameobject loot only. Stored stalls
+    say no source supplies them; with a spawned pumpkin the quester takes the
+    quest, opens the pumpkin and hands in ten."""
+
+    def test_a_quester_takes_opens_the_pumpkin_and_hands_in(self):
+        cat = fields_of_grief_world()
+        take = questers.plan(
+            cat, mirra(level=7, race=ORC, zone_id=TIRISFAL), questers.Clock(), 0.0
+        )
+        self.assertEqual(
+            (take.move.kind, take.move.quest), (classquest.TAKE, FIELDS_OF_GRIEF)
+        )
+
+        holder = grief_holder()
+        use = questers.plan(cat, holder, questers.Clock(), 0.0)
+        self.assertEqual(
+            (use.move.kind, use.move.quest), (classquest.USE, FIELDS_OF_GRIEF)
+        )
+        self.assertEqual(use.move.spot.guid, 3650)
+        step = questers.step_for(holder, use.move, 0, cat.quest(FIELDS_OF_GRIEF))
+        self.assertEqual(step.rows[0].command, "use-gameobject %d" % PUMPKIN_PATCH)
+
+        hand_in = questers.plan(cat, grief_holder(10), questers.Clock(), 0.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest),
+            (classquest.TURN_IN, FIELDS_OF_GRIEF),
+        )
+
+    def test_a_stall_with_a_spawned_pumpkin_names_no_missing_source(self):
+        self.assertEqual(
+            stall_verdict(fields_of_grief_world()),
+            [(FIELDS_OF_GRIEF, questers.STALLED)],
+        )
+
+    def test_with_no_pumpkin_spawn_the_quest_is_not_taken_and_stalls_unsourced(self):
+        cat = fields_of_grief_world(pumpkins=False)
+        member = mirra(level=7, race=ORC, zone_id=TIRISFAL)
+        self.assertFalse(questers.open_to(cat, member, FIELDS_OF_GRIEF))
+        self.assertEqual(
+            stall_verdict(cat), [(FIELDS_OF_GRIEF, questers.STALLED_UNSOURCED)]
+        )
 
 
 if __name__ == "__main__":

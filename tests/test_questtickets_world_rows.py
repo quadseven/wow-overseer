@@ -550,10 +550,14 @@ class WorldRows(unittest.TestCase):
         )
         self.assertNotIn("stored rows confirm the creature relation", ticket)
 
-    def test_fields_of_grief_rows_show_a_source_so_a_quester_can_finish(self):
-        # The world rows mirror the brief: item 2846 (Tirisfal Pumpkin) x10,
-        # sourced from gameobject loot entry 375. No creature drops it and no
-        # vendor sells it, but a gameobject loots it, so a quester can finish.
+    def fields_of_grief_ticket(self, pumpkin_spawns):
+        # The quest, item and gameobject loot rows mirror the world rows the
+        # ticket lists: item 2846 (Tirisfal Pumpkin) x10, gameobject loot entry
+        # 375, no dropper, reward or vendor. The spawn rows take the shape of
+        # questcatalogue.OBJECT_COUNTS_SQL; their count is a fixture, since the
+        # ticket does not list one. The ledger reasons are the stored ones the
+        # ticket lists (questers.STALLED_UNSOURCED, its older creature-only
+        # wording, and the module's take refusals).
         row = quest_row(
             quest=365,
             title="Fields of Grief",
@@ -576,78 +580,64 @@ class WorldRows(unittest.TestCase):
                 qc.OBJECT_LOOT_SQL.format(ids=ids): [
                     {"item": 2846, "entry": 375},
                 ],
+                qc.OBJECT_COUNTS_SQL.format(ids="375"): (
+                    [{"entry": 375, "map": 0, "n": pumpkin_spawns}]
+                    if pumpkin_spawns
+                    else []
+                ),
             },
         )
+        old_unsourced = (
+            "its objectives did not move for 2 hours of play, and no spawned "
+            "creature is or drops what it asks for"
+        )
+        reasons = (
+            ("Mortane", qt.NO_GIVER_IN_REACH),
+            ("Hoofa", qt.NO_GIVER_IN_REACH),
+            ("Morwick", "the quest giver would not give it: already in the quest log"),
+            ("Grakk", old_unsourced),
+            ("Zinja", questers.STALLED_UNSOURCED),
+            ("Tahomi", old_unsourced),
+        )
         rows = [
-            {
-                "quest": 365,
-                "guid": 7,
-                "character_name": "Mortane",
-                "reason": qt.NO_GIVER_IN_REACH,
-            },
-            {
-                "quest": 365,
-                "guid": 8,
-                "character_name": "Hoofa",
-                "reason": qt.NO_GIVER_IN_REACH,
-            },
-            {
-                "quest": 365,
-                "guid": 9,
-                "character_name": "Morwick",
-                "reason": "the quest giver would not give it: already in the quest log",
-            },
-            {
-                "quest": 365,
-                "guid": 10,
-                "character_name": "Grakk",
-                "reason": "its objectives did not move for 2 hours of play, and no spawned creature is or drops what it asks for",
-            },
-            {
-                "quest": 365,
-                "guid": 11,
-                "character_name": "Zinja",
-                "reason": "its objectives did not move for 2 hours of play, no huntable source supplies what it asks for, and questers cannot buy items from vendors",
-            },
-            {
-                "quest": 365,
-                "guid": 12,
-                "character_name": "Tahomi",
-                "reason": "its objectives did not move for 2 hours of play, and no spawned creature is or drops what it asks for",
-            },
+            {"quest": 365, "guid": guid, "character_name": name, "reason": reason}
+            for guid, (name, reason) in enumerate(reasons, start=7)
         ]
-        ticket = qt.body(365, catalogue[0], rows, [], "")
+        return qt.body(365, catalogue[0], rows, [], "")
+
+    def test_fields_of_grief_lists_the_pumpkin_spawns_and_explains_each_reason(self):
+        ticket = self.fields_of_grief_ticket(pumpkin_spawns=12)
 
         self.assertIn("QuestLevel: 7; MinLevel: 4", ticket)
         self.assertIn("Zone: Tirisfal Glades", ticket)
         self.assertIn(
-            "Required item 2846 x10 (Tirisfal Pumpkin): gameobject loot entries 375",
+            "Required item 2846 x10 (Tirisfal Pumpkin): gameobject loot entries 375 "
+            "(12 spawn(s))",
             ticket,
         )
         self.assertNotIn("no source in the world rows", ticket)
         self.assertEqual(ticket.count("Reason: " + qt.NO_GIVER_IN_REACH), 2)
-        self.assertEqual(
-            ticket.count(
-                "Reason: the quest giver would not give it: already in the quest log"
-            ),
-            1,
-        )
-        self.assertIn(
-            "The take was refused because no living creature linked to the quest "
-            "matched within the 20-yard arrival radius at that time.",
-            ticket,
-        )
-        self.assertIn(
-            "This explains the ledger reason, but the stored rows do not distinguish "
-            "a missing, distant, dead, or otherwise unavailable creature.",
-            ticket,
-        )
-        self.assertIn(
-            "The take refusal records that the quest was already in the character's "
-            "quest log at the time. It is a log-state observation, not evidence that "
-            "the quest's objectives cannot be completed.",
-            ticket,
-        )
+        self.assertIn("found no live creature giver within its 20-yard", ticket)
+        self.assertIn(qt.ALREADY_IN_LOG_NOTE, ticket)
+        self.assertIn(qt.SPAWNED_LOOT_NOTE, ticket)
+        self.assertNotIn("no quester can loot them", ticket)
+
+    def test_fields_of_grief_with_no_pumpkin_spawn_says_why_no_one_can(self):
+        ticket = self.fields_of_grief_ticket(pumpkin_spawns=0)
+
+        self.assertIn("gameobject loot entries 375 (0 spawn(s))", ticket)
+        self.assertIn(qt.UNSPAWNED_LOOT_NOTE % "2846", ticket)
+        self.assertNotIn(qt.SPAWNED_LOOT_NOTE, ticket)
+
+    def test_a_no_source_stall_without_gameobject_loot_adds_no_note(self):
+        row = quest_row(quest=365, item1=2846, item_count1=10)
+        info = self.catalogue(row, {})[0]
+        rows = [{"quest": 365, "guid": 7, "reason": questers.STALLED_UNSOURCED}]
+        ticket = qt.body(365, info, rows, [], "")
+
+        self.assertIn("no source in the world rows", ticket)
+        self.assertNotIn(qt.SPAWNED_LOOT_NOTE, ticket)
+        self.assertNotIn("no quester can loot them", ticket)
 
 
 if __name__ == "__main__":

@@ -135,6 +135,34 @@ CHESTED_UNSOURCED_NOTE = (
 # the quest can be finished, and that quester's clock did not see it move.
 # Many such stalls were judged by stall clocks since replaced (#1809, #2678).
 QUESTER_BOUND = QUESTER_REFUSALS + (STALL_REASON,)
+# A STALL THAT SAYS NO SOURCE IS READ AGAINST THE CHESTS (#3072). The quester
+# pass writes questers.STALLED_UNSOURCED for a stalled quest whose item no
+# spawned creature drops and no spawned chest holds; stored rows also carry an
+# older wording that names creatures only. Fields of Grief (quest 365) lists
+# its pumpkins as gameobject loot and no dropper, so its ticket now says
+# whether those gameobjects have spawns: with spawns, the quester pass opens
+# them (questers.chest_spots) and the stall is one quester's attempt; with
+# none, no quester can loot the item from them.
+UNSOURCED_STALL_WORDS = (
+    "no huntable source supplies what it asks for",
+    "no spawned creature is or drops what it asks for",
+)
+SPAWNED_LOOT_NOTE = (
+    "A stored stall says no source supplies what the quest asks for, but the "
+    "gameobject loot entries listed for each required item above have spawns "
+    "in the world. The quester pass opens a spawned gameobject that holds an "
+    "item it still lacks (the module's use-gameobject row), and it writes "
+    "'no huntable source supplies what it asks for' only when it reads no "
+    "spawn of such a gameobject; the older wording 'no spawned creature is or "
+    "drops what it asks for' names creatures only. Either way the stall "
+    "records one quester's attempt, not an item no quester can loot."
+)
+UNSPAWNED_LOOT_NOTE = (
+    "A stored stall says no source supplies what the quest asks for, and the "
+    "world rows agree for required item(s) %s: the gameobject loot entries "
+    "listed for them have no spawn in the world, so no quester can loot them "
+    "from a gameobject."
+)
 # A TIMED QUEST'S FAILURE IS ONE QUESTER'S CLOCK TOO (#2291). The ledger writes
 # questledger.FAILED_REASON for a quest the log holds as failed, and the log
 # fails a quest with a TimeAllowed when its time runs out (A Hunter's Boast,
@@ -398,7 +426,9 @@ def _world_rows(info) -> list[str]:
             source.append("rewarded by quests " + ", ".join(map(str, item["rewards"])))
         if item.get("objects"):
             source.append(
-                "gameobject loot entries " + ", ".join(map(str, item["objects"]))
+                "gameobject loot entries "
+                + ", ".join(map(str, item["objects"]))
+                + _object_spawn_count(item)
             )
         if item["vendors"]:
             source.append(
@@ -428,6 +458,41 @@ def _world_rows(info) -> list[str]:
     if not getattr(info, "items", ()) and not getattr(info, "objectives", ()):
         lines.append("- No required item or creature/object rows.")
     return lines + [""]
+
+
+def _object_spawn_count(item) -> str:
+    """The spawn count of an item's gameobject loot entries, as " (N
+    spawn(s))", or "" when the catalogue did not count them."""
+    if "object_spawns" not in item:
+        return ""
+    return " (%d spawn(s))" % int(item["object_spawns"])
+
+
+def _unsourced_stall(reason: str) -> bool:
+    return reason.startswith(STALL_REASON) and any(
+        words in reason for words in UNSOURCED_STALL_WORDS
+    )
+
+
+def _unsourced_stall_note(info, rows) -> str:
+    """The note on a stored stall that says no source supplies the quest's
+    item, read against the gameobject loot the world rows list for its items.
+    "" when no such stall is stored, or no item lists counted gameobject loot."""
+    if info is None or not any(
+        _unsourced_stall(str(row.get("reason") or "")) for row in rows or ()
+    ):
+        return ""
+    looted = [
+        item
+        for item in getattr(info, "items", ())
+        if item.get("objects") and "object_spawns" in item
+    ]
+    if not looted:
+        return ""
+    unspawned = [item["id"] for item in looted if not item["object_spawns"]]
+    if unspawned:
+        return UNSPAWNED_LOOT_NOTE % ", ".join(map(str, unspawned))
+    return SPAWNED_LOOT_NOTE
 
 
 def _no_objectives_note(info, rows) -> str:
@@ -506,9 +571,9 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
             "  - Reason: %s" % reason,
             "  - Last objective counts: %s" % _objectives(counts.get(int(row["guid"]))),
         ]
-    note = _no_objectives_note(info, rows)
-    if note:
-        lines += ["", note]
+    for note in (_no_objectives_note(info, rows), _unsourced_stall_note(info, rows)):
+        if note:
+            lines += ["", note]
     if no_giver_in_reach:
         note = (
             "At that take, the quest command found no live creature giver within "
