@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "PRRT_kwDOUg1iIc686uez",
+    "reply": "Checked against the current code: there is no non-test defect to fix for quest 455. The ticket's world rows give both creature objectives spawns (Dragonmaw Scout 2103 x8 and Dragonmaw Grunt 2102 x6, 17 each on the quest's map), and the quester pass routes them: the test shows the hunt-spawn for 2103, then for 2102, then the turn-in, and questledger.changes moving the stalled row to completed on reward. The stored reason is questers.STALLED, one quester's two idle hours; questers.py::ledger_state already reads that row as LEDGER_STALLED and known_broken does not hold the quest broken for it, and questtickets.body already adds STALL_SUMMARY and STALL_REASON_NOTE for such rows. This round adds tests in tests/test_quest_455_algaz_gauntlet.py pinning those two readings for quest 455's rows, which is what explains the ledger reason (criteria 1 and 3 are Live checks the station verifies). Same shape as the merged quest 691 change (#3511).",
+    "resolve": true
+  }
+]
