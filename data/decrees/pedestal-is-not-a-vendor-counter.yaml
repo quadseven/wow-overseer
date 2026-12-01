@@ -1,0 +1,62 @@
+# A family standing at a decorative vendor pedestal is not read as at a vendor counter, so no sale is written
+# there and refused "vendor not in range" (wow-overseer issue 2220). The "[DND] TAR Pedestal" dummies are Arena
+# Tournament creatures the world database flags as vendors; the core never spawns them (game event 31 never
+# runs), so a sale beside one is always refused. The anchor is the Ironforge General Goods pedestal, about 20
+# yards from the nearest real vendor spawn, a distance the 8 yard counter box cannot bridge.
+# The family is the template's own Grug family: its head and members carry full backpacks, so the vendor errand is
+# due at once. Before the fix the bridge read the pedestal as the counter and wrote sell rows that came back
+# "vendor not in range"; after it the family is sent to a real vendor.
+# Scope: this shows no sell row for the family is refused "vendor not in range" in the window, and that sell rows
+# were written at all (so the check is not vacuous). It does NOT show the ticket's second live box (a Blackrock
+# Depths family's post-run hold clears within 20 minutes), and it does not read the bridge's reading line for the
+# nearest vendor. A refusal that has another cause (a real counter reached at its edge) would fail the treatment
+# too, which a run would show.
+# The family is grouped around Grug and put on the quest job so the errand pass runs; the act waits for the cast
+# to be online, because a job row for a character who is not online is refused.
+# Fix: wow-overseer pull 2221 (squash commit below).
+decree: v1
+id: pedestal-is-not-a-vendor-counter
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2220, criterion: "a family standing at a TAR pedestal is not read as at a counter: no sell row for it is refused vendor not in range (the post-run bag hold box is not asserted here)"}
+fix: {repo: quadseven/wow-overseer, commit: "19cde0586b74b10050f063b5d45857ad11df5346"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: family:grug
+    set: {alive: true, at: {captured: ironforge-tar-pedestal}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: family:grug, leader: Grug}
+act:
+  - at: 0s
+    roster: {who: family:grug, job: "quest"}
+observe:
+  - name: the-family-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-head-has-no-free-bag-slot
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory i JOIN characters c ON c.guid = i.guid WHERE c.name = 'Grug' AND i.bag = 0 AND i.slot BETWEEN 23 AND 38
+    expect: {scalar: ">= 16"}
+  - name: the-family-stands-on-map-0
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (@cast) AND map_id = 0
+    expect: {scalar: ">= 1"}
+  - name: sell-rows-were-written-for-the-family
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'sell' AND target_name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: no-sell-row-was-refused-out-of-range
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'sell' AND target_name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND created_at >= @t0 AND detail LIKE '%vendor not in range%'
+    expect: {scalar: "= 0"}

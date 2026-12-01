@@ -1,0 +1,67 @@
+# A quester whose general bags are full is sent to a vendor, sells what it has no use for, and ends with a free
+# slot (wow-overseer issue 1813). Kellan is a quester (a guild quester, not a roster member) who carries a full
+# backpack and no worn bag in the template, so his free general slots read 0, under questers.SELL_FLOOR (1).
+# Before the fix nothing wrote a sell row for a quester, so a full-bag quester stayed full.
+# Two plain grey stacks are granted so a stack the vendor buys is certainly there (the template's own
+# backpack may hold only things a quester keeps): `free_backpack_slots` deletes the two highest-slot stacks,
+# the grants refill those slots, and the backpack is full again, so the starting state is the same as the template's.
+# Scope: this shows one full-bag quester selling within one sell cycle (SELL_COOLDOWN_MINUTES is 20) and gaining
+# a slot. It does NOT show the ticket's 24 hour population read ("no quester sits at 0 free slots for more than
+# one sell cycle" across all questers), so the criterion below names the single-quester claim and does not match
+# the issue's checkbox text; a pass posts evidence and ticks nothing. Whether the bridge drives a quester in a
+# proving world at all is shown only by a run: a quester that is never driven leaves the sell rows absent in both
+# arms, and that must be read as an unreached scenario, not as a disproof.
+# The act waits for the cast to be online. No act is given: the quester pass is the bridge's own.
+# Fix: wow-overseer pull 1821 (squash commit below).
+decree: v1
+id: full-bag-quester-sells-and-frees-a-slot
+proves:
+  - {repo: quadseven/wow-overseer, issue: 1813, criterion: "a quester with full general bags is sent to a vendor, sells a stack it has no use for and ends with a free slot within one sell cycle (single quester; the 24 hour population read is not asserted here)"}
+fix: {repo: quadseven/wow-overseer, commit: "6410a59269785f2b11e05fa8ed8bb22f96262d2c"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 40m
+cast:
+  - who: Kellan
+    set:
+      alive: true
+      free_backpack_slots: 2
+      items:
+        - {name: "Tarnished Silver Necklace"}
+        - {name: "Chipped Boar Tusk"}
+    ceiling: "two grey vendor-junk stacks refilling the two backpack slots the world's copy frees; nothing else granted"
+observe:
+  - name: the-quester-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-backpack-is-full
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory WHERE guid = @Kellan AND bag = 0 AND slot BETWEEN 23 AND 38
+    expect: {scalar: "= 16"}
+  - name: no-worn-bag-adds-room
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory WHERE guid = @Kellan AND bag = 0 AND slot BETWEEN 19 AND 22
+    expect: {scalar: "= 0"}
+  - name: a-sell-row-was-written-for-the-quester
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Kellan' AND kind = 'sell' AND source LIKE 'guildjobs:quester-sell:%' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: a-sale-was-served
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Kellan' AND kind = 'sell' AND source LIKE 'guildjobs:quester-sell:%' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: ">= 1"}
+  - name: the-quester-ends-with-a-free-slot
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_inventory WHERE guid = @Kellan AND bag = 0 AND slot BETWEEN 23 AND 38
+    expect: {scalar: "<= 15"}
