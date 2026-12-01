@@ -360,7 +360,12 @@ def load(read) -> tuple:
         vendors = rows_for(VENDOR_SQL, item_ids)
         object_loot = rows_for(OBJECT_LOOT_SQL, item_ids)
         spawns = rows_for(SPAWN_COUNTS_SQL, objective_ids)
-        object_spawns = rows_for(OBJECT_COUNTS_SQL, objective_ids)
+        # A chest's spawns are counted with the object objectives': a required
+        # item only a gameobject holds can be looted only where one stands.
+        loot_entries = {int(r["entry"]) for r in object_loot}
+        object_spawns = rows_for(
+            OBJECT_COUNTS_SQL, sorted(set(objective_ids) | loot_entries)
+        )
         by_id = {int(r["quest"]): r for r in quest_rows}
 
         def evidence(rows, key):
@@ -398,6 +403,9 @@ def load(read) -> tuple:
                             "rewards": sorted(reward_by_item.get(item, ())),
                             "vendors": sorted(vendor_by_item.get(item, ())),
                             "objects": sorted(object_by_item.get(item, ())),
+                            "object_spawns": _object_spawn_total(
+                                object_by_item.get(item, ()), spawn_by_entry
+                            ),
                         }
                     )
             for i in range(1, 5):
@@ -429,6 +437,13 @@ def load(read) -> tuple:
     if quest_rows and giver_rows:
         _CATALOGUE = found
     return found
+
+
+def _object_spawn_total(entries, spawn_by_entry) -> int:
+    """The spawns, on every map, of the gameobject entries that hold an item."""
+    return sum(
+        int(r["n"]) for e in entries for r in spawn_by_entry.get((e, "object"), ())
+    )
 
 
 def forget() -> None:
