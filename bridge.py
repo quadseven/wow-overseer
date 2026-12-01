@@ -36668,7 +36668,8 @@ def _policy_refused_pairs(sales) -> frozenset:
     return frozenset(refused)
 
 
-async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
+async def _queue_route_sales(route_sales, holders, candidates,
+                             insert=None) -> tuple:
     """Carry these holders' item plan route sales out (#1977).
 
     Through the same `_insert_sell` the ordinary rows use: a row the
@@ -36678,8 +36679,11 @@ async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
     and the insert does not dedupe, so a route sale for a guid already
     a candidate is left to the candidate. Returns (rows written, rows
     considered). Looked up: the economy tests load this pass in
-    isolation.
+    isolation. `insert` is the pass's own guarded insert
+    (`_insert_when_at_counter`); the route's rows are written last, so they
+    are the ones a holder has most often walked away from (#2220).
     """
+    insert = insert or _insert_sell
     vendor_mod = globals().get("itemplan_vendor")
     taken = {candidate.item_guid for candidate in candidates}
     wrote = asked = 0
@@ -36690,12 +36694,64 @@ async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
         if not mine or vendor_mod is None:
             continue
         report = await asyncio.to_thread(
-            vendor_mod.carry_out, mine, _insert_sell)
+            vendor_mod.carry_out, mine, insert)
         for line in report.lines:
             log.info("%s", line)
         wrote += len(report.carried)
         asked += len(mine)
     return wrote, asked
+
+
+# THE SNAPSHOT'S OWN REFRESH CADENCE, in seconds: a holder's position is
+# rewritten about every five, so asking again sooner learns nothing.
+_COUNTER_RECHECK_SECONDS = 5.0
+
+
+def _insert_when_at_counter(insert, towns):
+    """Wrap a sell insert so a row is written only while its holder is still
+    at a counter (#2220).
+
+    THE MEASUREMENT. Over 30 hours on the dev realm the economy pass wrote 97
+    sell rows for family members and the world refused 55 of them `vendor not
+    in range`, each with the nearest living vendor 10 to 28 yards off (or none
+    within 30). The pass reads where every holder stands once, at its start;
+    each row then costs about a second and a half in the loot-policy checks,
+    so a holder read at a counter is written to minutes later, and the item
+    plan route's rows go last of all. A sell row is executed within a second
+    or two of being written, so the position that matters is the one at the
+    write.
+
+    `towns` is what the pass read for each holder; the holders it read at a
+    counter are the ones judged again here. Every other holder
+    keeps the route it had: the leader walking to a counter (#297) was never
+    read at one, and judging it here would change what `_report_vendor_claim`
+    sees. A row left unwritten returns 0, which every caller already treats as
+    "asked again next pass". The read is repeated at most once per
+    `_COUNTER_RECHECK_SECONDS` per holder, not once per row.
+    """
+    holders = {name for name, town in towns.items() if town.vendor}
+    reads: dict = {}
+    left: set = set()
+
+    def write(candidate):
+        holder = candidate.holder
+        if holder not in holders:
+            return insert(candidate)
+        now = time.monotonic()
+        seen = reads.get(holder)
+        if seen is None or now - seen[0] >= _COUNTER_RECHECK_SECONDS:
+            seen = (now, bool(_fetch_town(holder).vendor))
+            reads[holder] = seen
+        if seen[1]:
+            return insert(candidate)
+        if holder not in left:
+            left.add(holder)
+            log.info(
+                "economy: %s is no longer at a counter, so its remaining "
+                "sale row(s) wait for the next pass (#2220)", holder)
+        return 0
+
+    return write
 
 
 # Where each member stood when its sell rows were last written, so the next
@@ -36849,6 +36905,9 @@ async def _queue_vendor_sales(
     # Looked up: the economy tests load this pass in isolation, without
     # the route helper defined.
     route_fn = globals().get("_queue_route_sales")
+    # Each row is written only while its holder still stands at a counter
+    # (#2220). Looked up: the economy tests load this pass in isolation.
+    guard = globals().get("_insert_when_at_counter", lambda write, towns: write)
     refusals = await asyncio.to_thread(
         _recent_range_refusals, item_plan.RANGE_BACKOFF_SECONDS)
     # Looked up: the economy tests load this pass in isolation.
@@ -36910,8 +36969,9 @@ async def _queue_vendor_sales(
                          holder, len(plan.write), held)
                 continue
             _SALE_WRITE_SPOT[holder] = standing
+        insert = guard(_insert_sell, holder_town)
         for candidate in plan.write:
-            if await asyncio.to_thread(_insert_sell, candidate):
+            if await asyncio.to_thread(insert, candidate):
                 inserted += 1
         log.info(
             "economy: holder=%s queued %d/%d vendor sale(s), held back %s",
@@ -36927,7 +36987,8 @@ async def _queue_vendor_sales(
     if route_fn is not None:
         wrote, asked = await route_fn(
             route_sales, served + sorted(route_only & queue_holders),
-            candidates)
+            candidates,
+            insert=guard(_insert_sell, holder_town))
         inserted += wrote
         considered += asked
     globals().setdefault("_VENDOR_STRANDED", {"count": 0})["count"] = stranded
