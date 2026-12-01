@@ -1687,7 +1687,27 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
+    if _group_only(member, quest):
+        return False
     return not _exclusive_closed(cat, member, quest)
+
+
+def _group_only(member, quest) -> bool:
+    """True when the quest can be met only at elites and the quester does not
+    outlevel it enough to kill one alone.
+
+    A QUEST WHOSE EVERY SOURCE IS ELITE IS A GROUP'S, NOT A LONE QUESTER'S
+    (2026-12-01). The hunt walks one quester to the elite and no group ever
+    follows it (classquest.solo_fields keeps the elites of such a quest as its
+    only fields). On the dev realm 66 of the 2830 quests the questers may take
+    are met only at elites; one of them has ever been rewarded, to a single
+    character. Mor'Ladim (quest 228, Duskwood, elite 30) was rewarded to nobody
+    while 619 characters finished the quest before it, and four questers each
+    abandoned it. A quester that outlevels the quest by the solo gap
+    (classquest.outlevels_for_solo, #1094) takes it as before."""
+    return classquest._elite_only(quest) and not classquest.outlevels_for_solo(
+        member, quest
+    )
 
 
 def _before_met(member, signed) -> bool:
