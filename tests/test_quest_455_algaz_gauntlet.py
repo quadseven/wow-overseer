@@ -1,4 +1,10 @@
-"""Quest 455's two creature objectives are routable from its world rows.
+"""Quest 455 can be finished, and its stored ledger reason is explained.
+
+This is the answer to #3221's criteria, so the change is test-only. A
+quester can finish the quest: both creature objectives route to hunts and
+the reward moves the ledger row to completed with no reason. The ledger
+reason is explained: it is the stall clock's reason, which the quester pass
+and the ticket body already read as one attempt, not a broken quest.
 
 The ticket's world rows show nothing that stops a quester: Dragonmaw Scout
 (2103) x8 and Dragonmaw Grunt (2102) x6 each have 17 spawns on the quest's

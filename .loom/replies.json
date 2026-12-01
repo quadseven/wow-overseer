@@ -1,7 +1,0 @@
-[
-  {
-    "thread": "PRRT_kwDOUg1iIc686uez",
-    "reply": "No code fix is needed here, because the world rows show no defect. The ticket allows the answer \"or the ticket says why no one can\" / \"the ledger reason is ... explained\", and this PR gives that answer, backed by tests. Both creature objectives have spawns: Dragonmaw Scout 2103 x8 and Dragonmaw Grunt 2102 x6 each have 17 on the quest's map. The quester pass hunts 2103, then 2102, then hands the quest in, and questledger.py::changes moves the row to completed with an empty reason on reward. The stored reason is questers.STALLED (questers.py:278). That reason records one quester spending two idle hours, not a fact about the quest. questers.py::ledger_state already reads it as LEDGER_STALLED, questers.py::known_broken does not hold the quest broken for it, and questtickets.py::body adds STALL_SUMMARY and STALL_REASON_NOTE (questtickets.py:107-111) to explain it on the ticket. tests/test_quest_455_algaz_gauntlet.py pins each of these for quest 455's rows. Adding a non-test change would mean making up a cause the world rows do not show, and the ticket rules that out (#1953). The merged quest 691 change (#3511) was the same test-only shape. Criteria 1 and 3 are Live checks, and the station verifies them after this ships.",
-    "resolve": false
-  }
-]
