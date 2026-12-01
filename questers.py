@@ -1981,6 +1981,31 @@ def _nearest_chest(member, qid, quest, object_left=frozenset()):
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
 
 
+def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
+    """(Use, spawn) of the nearest gameobject objective the quester can use,
+    or None. A gameobject objective (USE_OBJECT with item 0, such as the
+    Cache of Explosives) is worked by walking to its spawn and using it, not
+    by hunting a creature or opening a chest."""
+    progress = member.quest_objectives.get(qid, {})
+    here = []
+    for use in quest.uses:
+        if use.verb != classquest.USE_OBJECT or use.item != 0:
+            continue
+        if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
+            continue
+        for spot in use.spots:
+            if (
+                spot.guid not in object_left
+                and member.placed
+                and int(spot.map_id) == int(member.map_id)
+                and not on_other_sides_ground(member, spot)
+            ):
+                here.append((use, spot))
+    if not here:
+        return None
+    return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
+
+
 def _fields_gone(quest, gone) -> bool:
     """Every spawn of the objective was refused as not in the world."""
     return bool(quest.fields) and all(s.guid in gone for s in quest.fields)
@@ -2585,12 +2610,16 @@ def _hunt(
     hunts = []
     crossings = []
     chests = []
+    uses = []
     for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
         if _quest_complete(quest, STATUS_INCOMPLETE, member.quest_progress.get(qid, 0)):
             continue
         chest = _nearest_chest(member, qid, quest, object_left)
         if chest is not None:
             chests.append((_yards(member, chest[1]), qid, quest, chest))
+        use = _nearest_gameobject_use(member, qid, quest, object_left)
+        if use is not None:
+            uses.append((_yards(member, use[1][1]), qid, quest, use))
         fields = tuple(
             spot
             for spot in _held_objective_fields(member, qid, quest)
@@ -2609,15 +2638,23 @@ def _hunt(
         to_map = classquest.cross_map(member, fields)
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
-    if chests and (
-        not hunts or min(chests, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
+    all_uses = chests + uses
+    if all_uses and (
+        not hunts or min(all_uses, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
     ):
-        _d, _q, quest, (use, spot) = min(chests, key=_by_yards)
-        said = "%s opens %s for %s" % (
-            member.name,
-            spot.name or "a chest",
-            quest.title,
-        )
+        _d, _q, quest, (use, spot) = min(all_uses, key=_by_yards)
+        if use.item:
+            said = "%s opens %s for %s" % (
+                member.name,
+                spot.name or "a chest",
+                quest.title,
+            )
+        else:
+            said = "%s uses %s for %s" % (
+                member.name,
+                spot.name or "its objective",
+                quest.title,
+            )
         move = _move(classquest.USE, member, quest, spot, said)
         return replace(move, use=use)
     if not hunts:
