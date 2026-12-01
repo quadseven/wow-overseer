@@ -1062,6 +1062,17 @@ def passing_hearth_row(r) -> bool:
     )
 
 
+def retry_passing(source) -> frozenset:
+    """The refusals the shared retry gate (retrygate.hold) leaves out for a
+    step whose first row is `source`: this pass's hearth asks again on the
+    short clock after a fight, a move or a cast in flight stopped it
+    (PASSING_HEARTH_REASONS), so the gate must not give it up for hours
+    (#2138). Empty for every other source."""
+    if action_of(source) == "hearth":
+        return PASSING_HEARTH_REASONS
+    return frozenset()
+
+
 def _refused_for_room(r) -> bool:
     """Whether the module refused this row for bag room."""
     said = "%s %s %s" % (r.result, r.reason, r.refusal)
