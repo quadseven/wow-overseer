@@ -1,5 +1,6 @@
-# Tharn holds Sunken Treasure, a scripted event quest. The quester pass must
-# record the event reason and drop it at once, not wait two hours to stall.
+# The cast quester is given Sunken Treasure, a scripted event quest, by the
+# set below. The quester pass must record the event reason and drop it at
+# once, not wait two hours to stall.
 # fix.commit is the squash merge on main, filled in after the merge.
 decree: v1
 id: quest-665-scripted-event-reason
