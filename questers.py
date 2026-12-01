@@ -170,6 +170,7 @@ import guildjobs
 import guildlevel
 import guildroute
 import levelroute
+import lootpolicy
 import questlog
 import vendorsale
 import weaponskill
@@ -2907,7 +2908,17 @@ def needs_sale(member, tried=()) -> bool:
     return member.free_slots is not None and int(member.free_slots) <= SELL_FLOOR
 
 
-def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()):
+def policy_may_sell(stack) -> bool:
+    """Whether the guild loot policy could ever let a sell row go for this
+    stack: only a gray or a common one (lootpolicy.decide files every
+    uncommon or better item under another route, and its writer refuses the
+    row). Asked before the bridge's per-item read of the policy."""
+    return int(stack.quality) <= lootpolicy.COMMON
+
+
+def sell_step(
+    member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
+):
     """The guildcorps.Step that sends a quester with full bags to a vendor, or
     None: its bags have room or are unread, it is offline, dead or unplaced,
     its last sale is younger than SELL_COOLDOWN_MINUTES, the reservations are
@@ -2918,7 +2929,17 @@ def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()
     keep.py reservations, `recent` guildjobs.Recent rows of the questers' own
     sources. What it sells is guildjobs.vendor_stacks with every item a quest
     of the catalogue needs, hands over or uses protected. `tried` is its
-    Attempt rows: a take refused for bag room sends it too (#1992)."""
+    Attempt rows: a take refused for bag room sends it too (#1992).
+
+    ONLY WHAT THE LOOT POLICY LETS GO (#1813). Every sell row passes the guild
+    loot policy before it is written (bridge._loot_policy_blocks, #2723), and
+    the first row it refuses ends the step. The sale used to plan the
+    priciest stacks first, an uncommon gem or a green piece the policy keeps,
+    so from 2026-11-16 every walk arrived and sold nothing while the white
+    goods behind them stayed. A stack above common quality is never planned
+    (`policy_may_sell`), and `guard(stack)`, the bridge's read of the same
+    policy for a `sell` row, drops the rest it refuses before the MAX_SALES
+    cut. Unset, nothing more is dropped here; the row writer asks again."""
     if not needs_sale(member, tried) or kept is None:
         return None
     if not member.online or not member.alive or not member.placed:
@@ -2927,7 +2948,10 @@ def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()
         return None
     seller = _seller(member, carried, worn)
     stacks = guildjobs.vendor_stacks(
-        seller, kept, guildjobs._protected_entries(cat.book)
+        seller,
+        kept,
+        guildjobs._protected_entries(cat.book),
+        allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
     )
     if not stacks:
         return None

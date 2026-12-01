@@ -2868,9 +2868,13 @@ def vendor_judge(member, protected=frozenset()) -> vendorsale.Judge:
     )
 
 
-def vendor_stacks(member, kept, protected=frozenset()) -> list:
+def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     """The stacks this member sells at the counter, priciest first, at most
-    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold."""
+    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold.
+
+    `allow(stack)`, when given, is asked before the MAX_SALES cut: a stack it
+    refuses is left out, so the cut keeps the stacks a sell row can be written
+    for (questers.sell_step passes the guild loot policy, #1813)."""
     judge = vendor_judge(member, protected)
     second_best = vendorsale.redundant_upgrades(member.carried, judge)
     second_best |= vendorsale.cloth_overflow(member.carried, judge)
@@ -2890,6 +2894,8 @@ def vendor_stacks(member, kept, protected=frozenset()) -> list:
         and not _kept(member.name, c, kept)
         and int(c.guid) not in member.swapped_out
     ]
+    if allow is not None:
+        own = [c for c in own if allow(c)]
     return sorted(
         own,
         key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)),
