@@ -2942,7 +2942,7 @@ def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     the guild members' make-room, sale and seat sale walks arrived 630 times
     and wrote 4 sell rows. When the pass holds the policy's read of this
     member (`sale_policy`), a stack it does not list is left out before the
-    cut, for every caller of this function."""
+    cut, for every caller that passes no `allow` of its own."""
     if allow is None and member.name in _SALE_POLICY:
         allow = functools.partial(policy_allows, member)
     judge = vendor_judge(member, protected)

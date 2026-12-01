@@ -22359,7 +22359,7 @@ class Bridge(discord.Client):
         # before; the row writer still refuses what the policy keeps.
         try:
             sale_ok = await asyncio.to_thread(_guild_sale_policy, members)
-        except Exception:
+        except (pymysql.err.MySQLError, OSError):
             log.exception("guild jobs: the loot policy could not be read for the "
                           "sale plan; the sales are planned without it this pass")
             sale_ok = {}
