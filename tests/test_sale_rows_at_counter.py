@@ -1,0 +1,219 @@
+"""A sell row is written only while its holder still stands at a counter.
+
+Refs #2220. Over 30 hours on the dev realm the economy pass wrote 97 sell rows
+for family members and the world refused 55 of them "vendor not in range",
+every one with the nearest living vendor 10 to 28 yards away (or none within
+30). The pass read where each holder stood ONCE, at its start, and then spent
+about a second and a half per row on the loot-policy checks, so a holder read
+at a counter was written to minutes later, after it had walked on. The item
+plan route's rows are written last of all, after every other holder's, so they
+were the stalest: one family member was refused the same three route stacks in
+four passes out of four.
+
+The fix reads the holder again immediately before each write (at the
+snapshot's own refresh cadence) and leaves the row for the next pass when the
+holder has left the counter.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+import sys
+import types
+import unittest
+from unittest import mock
+
+from _stub_modules import PYMYSQL, fresh_import
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+import bag_pressure  # noqa: E402
+import itemplan_vendor as vendor  # noqa: E402
+
+
+def import_bridge():
+    discord = types.ModuleType("discord")
+    discord.Client = object
+    return fresh_import("bridge", discord=discord, pymysql=PYMYSQL)
+
+
+def grey(holder, guid):
+    return bag_pressure.SellCandidate(
+        holder=holder,
+        item_guid=guid,
+        count=1,
+        item=bag_pressure.ItemForSale(quality=0, sell_price=5),
+    )
+
+
+def route_sale(holder, guid):
+    return vendor.Sale(
+        holder=holder,
+        name="Held Stack",
+        count=1,
+        copper=400,
+        key=(holder, guid),
+        candidate=grey(holder, guid),
+    )
+
+
+class Clock:
+    """A fake monotonic clock the insert advances, as the real one does."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+class TheGuardedInsert(unittest.TestCase):
+    def setUp(self):
+        self.bridge = import_bridge()
+        self.clock = Clock()
+        self.written = []
+        self.reads = []
+        self.at_counter = {"Ana": True}
+
+    def guard(self, holders=("Ana",)):
+        bridge = self.bridge
+
+        def insert(candidate):
+            self.written.append(candidate.item_guid)
+            self.clock.now += 1.5
+            return 1
+
+        def town(name):
+            self.reads.append(name)
+            return types.SimpleNamespace(vendor=self.at_counter.get(name, False))
+
+        patches = (
+            mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "time", self.clock),
+            mock.patch.object(bridge, "log", mock.Mock()),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        towns = {name: types.SimpleNamespace(vendor=True) for name in holders}
+        return bridge._insert_when_at_counter(insert, towns)
+
+    def test_a_row_is_written_while_the_holder_is_still_at_the_counter(self):
+        write = self.guard()
+        self.assertTrue(write(grey("Ana", 1)))
+        self.assertEqual([1], self.written)
+
+    def test_a_holder_that_walked_off_since_the_pass_read_gets_no_row(self):
+        write = self.guard()
+        self.at_counter["Ana"] = False
+        self.assertFalse(write(grey("Ana", 1)))
+        self.assertEqual([], self.written)
+
+    def test_a_holder_that_leaves_part_way_through_loses_the_rest(self):
+        write = self.guard()
+        for guid in range(1, 4):
+            self.assertTrue(write(grey("Ana", guid)))
+        self.at_counter["Ana"] = False
+        self.clock.now += 10
+        self.assertFalse(write(grey("Ana", 4)))
+        self.assertFalse(write(grey("Ana", 5)))
+        self.assertEqual([1, 2, 3], self.written)
+
+    def test_the_holder_is_read_again_once_the_snapshot_can_have_changed(self):
+        write = self.guard()
+        for guid in range(1, 9):
+            write(grey("Ana", guid))
+        # Eight rows at 1.5 seconds each: a read at the start, then one for
+        # about every five seconds of writing, never one per row.
+        self.assertGreaterEqual(len(self.reads), 2)
+        self.assertLess(len(self.reads), 8)
+
+    def test_a_holder_the_pass_did_not_read_at_a_counter_is_left_alone(self):
+        # The leader walking to a counter (#297) was never read at one; its
+        # rows keep the route they had.
+        write = self.guard(holders=("Ana",))
+        self.assertTrue(write(grey("Lead", 9)))
+        self.assertEqual([9], self.written)
+        self.assertEqual([], self.reads)
+
+
+class TheSalePass(unittest.TestCase):
+    """The real `_queue_vendor_sales` against a world that moves on."""
+
+    def setUp(self):
+        self.bridge = import_bridge()
+
+    def run_pass(self, candidates, route_sales, leaves_after_rows):
+        """`Bea` leaves the counter once `leaves_after_rows` rows are written."""
+        bridge = self.bridge
+        written, clock = [], Clock()
+
+        async def no_reading(*args):
+            return None
+
+        def insert(candidate):
+            written.append((candidate.holder, candidate.item_guid))
+            clock.now += 1.5
+            return 1
+
+        def town(name):
+            gone = name == "Bea" and len(written) >= leaves_after_rows
+            return types.SimpleNamespace(vendor=not gone)
+
+        fake_log = types.SimpleNamespace(
+            info=lambda msg, *a: None, warning=lambda msg, *a: None
+        )
+        with (
+            mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_insert_sell", side_effect=insert),
+            mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
+            mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
+            mock.patch.object(bridge, "_log_sale_reading", no_reading),
+            mock.patch.object(bridge, "_SALE_WRITE_SPOT", {}),
+            mock.patch.object(bridge, "time", clock),
+            mock.patch.object(bridge, "log", fake_log),
+        ):
+            inserted = asyncio.run(
+                bridge._queue_vendor_sales(
+                    tuple(candidates),
+                    "Lead",
+                    False,
+                    "trip",
+                    (),
+                    route_sales=tuple(route_sales),
+                )
+            )
+        return inserted, written
+
+    def test_a_route_sale_for_a_holder_that_moved_on_is_not_written(self):
+        # Ana's ordinary rows take the pass past the time Bea walked off; Bea
+        # was at a counter when the pass read her, and is not when her route
+        # row would be written.
+        ana = [grey("Ana", n) for n in range(1, 9)]
+        inserted, written = self.run_pass(
+            ana, [route_sale("Bea", 50)], leaves_after_rows=4
+        )
+        self.assertNotIn(("Bea", 50), written)
+        self.assertEqual(8, inserted)
+
+    def test_a_route_sale_for_a_holder_still_at_the_counter_is_written(self):
+        ana = [grey("Ana", n) for n in range(1, 9)]
+        inserted, written = self.run_pass(
+            ana, [route_sale("Bea", 50)], leaves_after_rows=10**6
+        )
+        self.assertIn(("Bea", 50), written)
+        self.assertEqual(9, inserted)
+
+    def test_a_later_holders_ordinary_rows_stop_when_it_moved_on(self):
+        rows = [grey("Ana", n) for n in range(1, 5)] + [
+            grey("Bea", n) for n in range(10, 20)
+        ]
+        inserted, written = self.run_pass(rows, [], leaves_after_rows=7)
+        bea = [guid for holder, guid in written if holder == "Bea"]
+        self.assertLess(len(bea), 10)
+        self.assertEqual(inserted, len(written))
+
+
+if __name__ == "__main__":
+    unittest.main()
