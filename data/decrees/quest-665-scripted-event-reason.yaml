@@ -1,0 +1,57 @@
+# Tharn holds Sunken Treasure. A quester must explain the event gate in its
+# ledger rather than wait for objective progress.
+decree: v1
+id: quest-665-scripted-event-reason
+proves: 3495
+box: "A test or a ledger row shows it"
+fix: {repo: quadseven/wow-overseer, commit: "6fc037d4a8ce97d92a72d92f099e307ba57d4ed1"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 15m
+cast:
+  - who: Tharn
+    set: {quests: {665: incomplete}}
+    ceiling: "one incomplete quest log entry; no level, gear or gold"
+act: []
+observe:
+  - name: fixture-matches-the-ticket-world-rows
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM acore_world.quest_template q
+      LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID
+      WHERE q.ID = 665 AND q.QuestLevel = 40 AND q.MinLevel = 35
+        AND COALESCE(a.SpecialFlags, 0) = 2
+        AND NOT EXISTS (SELECT 1 FROM acore_world.areatrigger_involvedrelation r WHERE r.quest = q.ID)
+        AND q.RequiredNpcOrGo1 = 0 AND q.RequiredNpcOrGo2 = 0
+        AND q.RequiredNpcOrGo3 = 0 AND q.RequiredNpcOrGo4 = 0
+        AND q.RequiredItemId1 = 0 AND q.RequiredItemId2 = 0
+        AND q.RequiredItemId3 = 0 AND q.RequiredItemId4 = 0
+        AND q.RequiredItemId5 = 0 AND q.RequiredItemId6 = 0
+    expect: {scalar: "= 1"}
+  - name: no-prior-ledger-row-for-this-quester
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_quest_ledger l
+      JOIN characters c ON c.guid = l.guid
+      WHERE c.name = 'Tharn' AND l.quest = 665
+    expect: {scalar: "= 0"}
+  - name: quest-is-in-the-questers-log
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus s
+      JOIN characters c ON c.guid = s.guid
+      WHERE c.name = 'Tharn' AND s.quest = 665 AND s.status = 3
+    expect: {scalar: "= 1"}
+  - name: quester-recorded-the-scripted-event-reason
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_quest_ledger l
+      JOIN characters c ON c.guid = l.guid
+      WHERE c.name = 'Tharn' AND l.quest = 665 AND l.state = 'broken'
+        AND l.reason = 'the quest completes only by a scripted event no lone quester drives'
+        AND l.finished >= @t0
+    expect: {scalar: "= 1"}

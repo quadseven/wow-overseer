@@ -1652,7 +1652,14 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
     )
 
 
-def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
+def open_to(
+    cat: Catalogue,
+    member,
+    quest_id,
+    broken=frozenset(),
+    *,
+    include_scripted_event=False,
+) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
     quest before it, its exclusive group, and not done, held or broken."""
     qid = int(quest_id)
@@ -1683,6 +1690,8 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     if not _reputation_ok(member, facts):
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
+        return False
+    if facts.scripted_event and not include_scripted_event:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
@@ -1731,12 +1740,30 @@ def _reputation_ok(member, facts: Facts) -> bool:
     )
 
 
-def in_reach(cat: Catalogue, member, zone, broken=frozenset()) -> list:
-    """The quest ids of `zone` the quester may take now, in id order."""
+def in_reach(
+    cat: Catalogue,
+    member,
+    zone,
+    broken=frozenset(),
+    *,
+    include_scripted_event=False,
+) -> list:
+    """The quest ids of `zone` the quester may take now, in id order.
+
+    `include_scripted_event` is for `_takes` to record why a quest is skipped;
+    callers choosing a quest leave it false.
+    """
     return [
         qid
         for qid, facts in sorted(cat.facts.items())
-        if facts.zone == int(zone) and open_to(cat, member, qid, broken)
+        if facts.zone == int(zone)
+        and open_to(
+            cat,
+            member,
+            qid,
+            broken,
+            include_scripted_event=include_scripted_event,
+        )
     ]
 
 
@@ -2094,6 +2121,8 @@ def _failed_reason(quest, facts: Facts) -> str:
     Name objective creatures that only spawn off-map, or explain when the rows
     provide no required objective or supported use for a quester to work.
     """
+    if facts.scripted_event:
+        return SCRIPTED_EVENT
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
     if classhunt.wanted(quest) == 0 and not quest.uses:
         notes.append(NO_OBJECTIVES)
@@ -2117,6 +2146,8 @@ def _broken_reason(
     it is due a turn-in, not a drop (#1085)."""
     if status == STATUS_FAILED:
         return _failed_reason(quest, facts)
+    if facts.scripted_event:
+        return SCRIPTED_EVENT
     if quest.id in (35, 109):
         return UNSUPPORTED_OBJECTIVE
     if quest.id == 93 and status == STATUS_INCOMPLETE and (2683, 6) in quest.items:
@@ -2562,7 +2593,9 @@ def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
     refused = refusals(member.name, tried)
     never_held = []
     takes = []
-    for qid in in_reach(cat, member, member.zone, skip):
+    for qid in in_reach(
+        cat, member, member.zone, skip, include_scripted_event=True
+    ):
         why = _giver_failure(cat, member, qid, gone, refused)
         if why:
             never_held.append(Broken(member.name, qid, cat.quest(qid).title, why))
