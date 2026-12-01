@@ -899,7 +899,35 @@ BRIDGE_PINS = {
         writers=(REFUSED_ORDER,), ignores=(ACCEPTED_ORDER, OTHER_SEAT_REFUSED)
     ),
 }
-ALL_PINS = PINS | BRIDGE_PINS
+FARM_LINE = "farm: %s %s: %s"
+FARM_DWELL = bridge_info(
+    FARM_LINE,
+    "Zug's family",
+    "wait",
+    "dwelling at a mining skill spawn for 0 of 120 seconds so the bots gather it",
+)
+FARM_HOP = bridge_info(
+    FARM_LINE,
+    "Zug's family",
+    "hop",
+    "hopping 80 yards to the next mining skill spawn in zone 17, 0 gathered so far",
+)
+FARM_NO_MATERIAL = bridge_info(
+    "farm: %s end: job=%s names no material", "Zug's family", "farm"
+)
+FARM_PICK = bridge_info(
+    "farm: %s picked %d %s (%d gathered, %d held)", "Zug's family", 3, "Mageroyal", 3, 3
+)
+FARM_PINS = {
+    (
+        "farm-dwells-at-a-node-before-hopping",
+        "the-bridge-logged-a-dwell-at-a-node",
+    ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
+    ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
+        writers=(FARM_PICK,), ignores=(FARM_HOP, FARM_DWELL, FARM_NO_MATERIAL)
+    ),
+}
+ALL_PINS = PINS | BRIDGE_PINS | FARM_PINS
 
 # Decrees whose header still says a criterion was narrowed for want of a
 # positive log check, and why `at_least` does not restore it from this repo.

@@ -1,0 +1,84 @@
+# One family on the farm job for a named herb gathers at least 20 of it in one session and the job ends by
+# itself, with no deaths while it farms (wow-overseer issue 2417). The control has no farm job (`farm` is
+# not implemented there, so setting it turns nothing on): the bags stay empty of the herb and the job row
+# stays on `farm` for ever. Mageroyal (item 785) is the herb: it needs Herbalism 50, the Zug family's
+# herbalist is far above that, and it grows in the Barrens where the family starts, beside Gazlowe. The
+# family is grouped around Zug so the followers walk with the leader (a solo headless bot has no master).
+# The act waits for the cast to be online, because a job row for a character who is not online is refused.
+# Four backpack slots are freed for every member so twenty picks have somewhere to land. The farm order
+# ends on its own at its count of 20 or at its 90 minute time box, so the run lasts two hours.
+# Scope: at least 20 Mageroyal held at the end, none at the start; no farm job left on any member at the
+# end; no death row for a member since the act clock started; and the bridge's per-pick line at least once.
+# Fix: wow-overseer pull 2437.
+decree: v1
+id: farm-job-gathers-a-named-herb-and-ends
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 2417
+    criterion: "Live: one family on `job='farm'` for a named herb gathers at least 20 of it in one session, logged per pick, and the job ends by itself."
+  - repo: quadseven/wow-overseer
+    issue: 2417
+    criterion: "Live: no death rate rise while farming (death table watched during the first session)."
+fix: {repo: quadseven/wow-overseer, commit: "957b3daa6b70a80542796bf0d0923cc957596511"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 2h
+cast:
+  - who: family:zug
+    set: {alive: true, free_backpack_slots: 4, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position and free backpack slots"
+arrange:
+  - group: {members: family:zug, leader: Zug}
+act:
+  - at: 0s
+    roster: {who: family:zug, job: "farm:785"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-family-starts-in-the-barrens
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (@cast) AND map_id = 1
+    expect: {scalar: "= 5"}
+  - name: somebody-can-pick-mageroyal
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_skills WHERE guid IN (@cast) AND skill = 182 AND value >= 50
+    expect: {scalar: ">= 1"}
+  - name: no-mageroyal-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COALESCE(SUM(count), 0) FROM item_instance WHERE owner_guid IN (@cast) AND itemEntry = 785
+    expect: {scalar: "= 0"}
+  - name: the-farm-order-was-delivered
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'job' AND command LIKE 'farm%' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: twenty-mageroyal-were-gathered
+    role: check
+    when: end
+    sql: |
+      SELECT COALESCE(SUM(count), 0) FROM item_instance WHERE owner_guid IN (@cast) AND itemEntry = 785
+    expect: {scalar: ">= 20"}
+  - name: the-bridge-logged-a-pick
+    role: check
+    log: {pattern: "farm: .* picked [0-9]+ .+ \\([0-9]+ gathered, [0-9]+ held\\)", expect: {at_least: 1}}
+  - name: the-job-ended-by-itself
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster WHERE name IN (SELECT name FROM characters WHERE guid IN (@cast)) AND job LIKE 'farm%'
+    expect: {scalar: "= 0"}
+  - name: nobody-died-while-farming
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_death WHERE character_guid IN (@cast) AND created_at >= @t0
+    expect: {scalar: "= 0"}
