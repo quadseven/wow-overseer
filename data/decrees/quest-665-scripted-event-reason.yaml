@@ -1,10 +1,11 @@
-# Tharn holds Sunken Treasure. A quester must explain the event gate in its
-# ledger rather than wait for objective progress.
+# Tharn holds Sunken Treasure, a scripted event quest. The quester pass must
+# record the event reason and drop it at once, not wait two hours to stall.
+# fix.commit is the squash merge on main, filled in after the merge.
 decree: v1
 id: quest-665-scripted-event-reason
 proves: 3495
 box: "A test or a ledger row shows it"
-fix: {repo: quadseven/wow-overseer, commit: "6fc037d4a8ce97d92a72d92f099e307ba57d4ed1"}
+fix: {repo: quadseven/wow-overseer, commit: TODO}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 15m
@@ -14,6 +15,10 @@ cast:
     ceiling: "one incomplete quest log entry; no level, gear or gold"
 act: []
 observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
   - name: fixture-matches-the-ticket-world-rows
     role: precondition
     when: start
