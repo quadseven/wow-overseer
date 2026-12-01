@@ -104,3 +104,12 @@ anchors:
     z: 501.538
     o: 2.05949
     provenance: {source: acore_world.creature, ref: "guid 95908 (entry 26741, [DND] TAR Pedestal - General Goods)", observed: "2026-11-30", note: "an Arena Tournament dummy in Ironforge that carries the vendor flag; the nearest real vendor spawn on the map is about 20 yards away, and the spawn is held out of the world by game event 31"}
+  # Copied from a game-written row on 2026-12-01; provenance on the entry.
+  acherus-runeforge:
+    map: 609
+    zone: 4298
+    x: 2493.57
+    y: -5642.81
+    z: 420.643
+    o: 2.14675
+    provenance: {source: acore_world.gameobject, ref: "guid 65918 (entry 190557, Runeforge)", observed: "2026-12-01", note: "the Acherus Runeforge a death knight's class step walked to on 2026-11-28; the zone is the one the knights' own character rows carry"}
