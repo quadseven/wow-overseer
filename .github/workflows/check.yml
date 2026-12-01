@@ -49,36 +49,14 @@ on:
       - '.github/scripts/unittest_parallel.py'
       - 'ruff.toml'
       - 'tests/requirements.txt'
+  # EVERY pull request, no path filter, on purpose. `check verdict` below is
+  # meant to be a required check, and a required check whose workflow never
+  # starts sits at "expected" and blocks every pull request outside the
+  # filter. So the workflow always runs, and the `changes` job decides
+  # whether unittest and lint do. Its SUITE_PATHS is the push list above as
+  # regexes, one per glob in the same order: add a path to both, or
+  # tests/test_workflow_paths.py fails.
   pull_request:
-    paths:
-      - '**.py'
-      - '**.json'
-      - 'UPSTREAM-PINS.env'
-      - 'patches/**'
-      - 'wow-addons/**'
-      - 'mod-overseer'
-      - 'app/**'
-      - 'docs/**'
-      - '*.html'
-      - '*.css'
-      - '*.js'
-      - 'README.md'
-      - 'AGENTS.md'
-      - 'manifest.webmanifest'
-      - 'Dockerfile'
-      - 'data/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - '.loom/**'
-      - '.dockerignore'
-      - '.github/workflows/check.yml'
-      - '.github/workflows/build.yml'
-      - '.github/scripts/compile_check.py'
-      - '.github/scripts/check_mod_overseer_pin.py'
-      - '.github/scripts/check_fork_pin_parity.py'
-      - '.github/scripts/unittest_parallel.py'
-      - 'ruff.toml'
-      - 'tests/requirements.txt'
   workflow_dispatch:
 
 permissions:
@@ -89,7 +67,96 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Replaces the pull_request path filter (see `on:`). `suites` is true when
+  # the pull request touches a listed path. A push to main already passed
+  # the push filter and a dispatch is deliberate, so both are true. Fails
+  # closed: if the diff cannot be computed this job fails, the suites skip,
+  # and `check verdict` fails because `changes` did not succeed.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      suites: ${{ steps.scope.outputs.suites }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          # Full history, so the PR head and its merge base are both present
+          # for the three-dot diff. No submodules: the diff names the
+          # mod-overseer pin as the single path `mod-overseer`.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "event is $EVENT, not a pull request: running every suite"
+            echo "suites=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # One ERE per push-filter glob, same order: `**` is `.*`, `*` is
+          # `[^/]*`, `.` is escaped, and the whole is anchored at both ends.
+          SUITE_PATHS=(
+            '.*\.py'
+            '.*\.json'
+            'UPSTREAM-PINS\.env'
+            'patches/.*'
+            'wow-addons/.*'
+            'mod-overseer'
+            'app/.*'
+            'docs/.*'
+            '[^/]*\.html'
+            '[^/]*\.css'
+            '[^/]*\.js'
+            'README\.md'
+            'AGENTS\.md'
+            'manifest\.webmanifest'
+            'Dockerfile'
+            'data/.*'
+            'scripts/.*'
+            'tests/.*'
+            '\.loom/.*'
+            '\.dockerignore'
+            '\.github/workflows/check\.yml'
+            '\.github/workflows/build\.yml'
+            '\.github/scripts/compile_check\.py'
+            '\.github/scripts/check_mod_overseer_pin\.py'
+            '\.github/scripts/check_fork_pin_parity\.py'
+            '\.github/scripts/unittest_parallel\.py'
+            'ruff\.toml'
+            'tests/requirements\.txt'
+          )
+          SUITE_RE="^($(IFS='|'; echo "${SUITE_PATHS[*]}"))\$"
+          # Three dots: what the PR changed since it left the base branch,
+          # not what the base branch gained since. A failed diff ends the
+          # step here (set -e), which is the fail-closed path. --no-renames:
+          # a rename out of a listed path still lists the old path. -z: names
+          # come raw, not C-quoted, so a non-ASCII name still matches.
+          # Under pipefail a failed git fails the assignment, and set -e stops.
+          CHANGED=$(git diff -z --no-renames --name-only "$BASE_SHA...$HEAD_SHA" | tr '\0' '\n')
+          # File names are PR-controlled: a name starting with `::` would
+          # be read as a workflow command, so the list prints with command
+          # processing stopped under a token the PR cannot know.
+          STOP_TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$STOP_TOKEN"
+          echo "files changed by this PR:"
+          printf '%s\n' "$CHANGED" | sed 's/^/  /'
+          echo "::$STOP_TOKEN::"
+          suites=false
+          # A here-string, not a pipe: grep -q exits on the first match, and
+          # under pipefail the writer's SIGPIPE would turn a match into false.
+          if grep -Eq "$SUITE_RE" <<< "$CHANGED"; then suites=true; fi
+          echo "suites=$suites"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+
   unittest:
+    needs: changes
+    if: needs.changes.outputs.suites == 'true'
     uses: quadseven/infra-public/.github/workflows/check.python.yml@3d7eb0b00e8bfe949783d772ab777100182ab05d
     with:
       runner: ubuntu-latest
@@ -119,6 +186,8 @@ jobs:
     # pre-commit hook pins (infra#995). No submodules: mod-overseer lints in
     # its own repo. ruff.toml keeps the formatter off the two files the
     # source-shape tests read as text.
+    needs: changes
+    if: needs.changes.outputs.suites == 'true'
     uses: quadseven/infra-public/.github/workflows/check.python.yml@3d7eb0b00e8bfe949783d772ab777100182ab05d
     with:
       runner: ubuntu-latest
@@ -127,3 +196,24 @@ jobs:
       ruff-version: "0.15.10"
       test-cmd: ""
       timeout-minutes: 5
+
+  # The one check meant to be required. It runs on every pull request and
+  # passes only when every job above reached `success`, or with a logged skip
+  # when `changes` found no listed path. A cancelled or skipped suite is not a
+  # pass. The rules live in .github/scripts/ci_verdict.py.
+  verdict:
+    name: check verdict
+    needs: [changes, unittest, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci_verdict.py
+          sparse-checkout-cone-mode: false
+      - name: Every job must reach success
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_verdict.py
