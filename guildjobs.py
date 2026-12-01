@@ -5340,6 +5340,7 @@ def _plan_ordered_member(member, inputs, state):
             state.notes,
             state.helps,
             state.ask_yields,
+            _offer_for(inputs.pets, member.name),
         )
         if why:
             state.class_holds[member.name] = why
@@ -5922,8 +5923,10 @@ def _plan_class_only_member(
     notes,
     helps,
     ask_yields,
+    pet=None,
 ):
-    """Offer an unassigned seat only its class step, returning a hold reason."""
+    """Offer an unassigned seat its class step, then a hunter's first pet (a
+    class tool, #3499), returning a hold reason. Nothing else is offered here."""
     step, doing, note = class_step(
         member, book, recent, cap, hunts, now, far, kept, crafters, master
     )
@@ -5935,6 +5938,12 @@ def _plan_class_only_member(
     lines[member.name] = doing or "Idle"
     if note:
         notes.append(note)
+    if step is None and not asked:
+        step, said, pet_note = _pet_first(member, pet, recent, cap, far)
+        if pet_note:
+            notes.append(pet_note)
+        if step is not None:
+            lines[member.name] = said
     if step is None:
         return ""
     started, allowance = _allowance(step, counters, per_guild)
@@ -7585,8 +7594,6 @@ def inn_step(m, world, recent, cap, loop=None):
     )
     if m.name in getattr(world, "roster", ()):
         return None
-    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
-        return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
         return None
     # THE HOME'S ZONE, NOT ITS AREA (#2006). Once a member binds at an inn the
@@ -7600,6 +7607,17 @@ def inn_step(m, world, recent, cap, loop=None):
         getattr(m, "home_y", None),
         m.home_zone,
     )
+    # THE CAP GUARD (#724, #3501). A member at the level cap does not level, so
+    # the bind is for the walk that follows its level: it stays put, except
+    # where its home is a levelling hub it has outgrown (the zone's quests top
+    # out below its level, guildlevel.hub_home_outgrown), which it only hearths
+    # back into, among elites of its own level (320 level 60 deaths in The
+    # Hinterlands, #3501), or where its home is in its death loop's zone.
+    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
+        sides = getattr(world, "bands", {}) or {}
+        team = guildlevel.side_of(m.race)
+        if not guildlevel.hub_home_outgrown(m.level, home, sides.get(team, {})):
+            return None
     inn, hub = guildlevel.bind_inn(
         m.level,
         m.race,

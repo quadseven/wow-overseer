@@ -74,6 +74,86 @@ Lint holds a few of these lines now (grants need a `ceiling`, no literal
 coordinates, a bridge-repo fix needs the bridge on). It does not check whether a
 decree can actually reach its scenario; only a run can.
 
+## Writing a decree for a ticket
+
+The input is an open `awaiting-live-check` ticket whose fix is merged and whose
+live box says what to watch for. The output is one decree and one `Proof:` line.
+The gate is mechanical: `python3 -m ephemeral lint --strict` clean, then a
+`submit --dry-run` that exits 0 (see Runner). Whether the scenario is reached is
+shown only by a run, so write the decree to fail loudly when it is not.
+
+1. Read the ticket's live box and decide first whether a run can show it.
+   Check the list under "What a run can and cannot prove". If it cannot (a
+   client-driven character, a population effect, hours of wall clock), write no
+   decree: comment on the ticket saying which line rules it out.
+2. Choose the smallest cast that can reach the scenario. A named character
+   (`who: Zug`) is one row; `family:<name>` is every enabled member of that
+   roster (`members_of` in `ephemeral/compiler.py`), and each cast member is
+   seeded and must log in, so extra members cost startup time and judge polls.
+   Pick the member whose template state already matches the ticket (the right
+   class, skill, position or lack of an item) and seed only what differs, each
+   grant under a `ceiling`.
+3. Choose the shortest `duration` that covers the last act plus the last
+   observation. The act clock starts after the cast is online, so the wait for
+   login (up to `START_WAIT_SECONDS` in `ephemeral/judge.py`, ten minutes) is not
+   part of it. Lint reads the value with `duration_seconds` (`30s`, `7m`, `1h`).
+4. Place characters by anchor, never by coordinate. Use a key already in
+   `data/decrees/anchors.yaml`, or `at: {creature: "<Name>"}` and the other
+   anchor kinds listed under "Rules lint enforces". A `pending` anchor is
+   refused by the seed compiler, so do not choose one.
+5. Start every decree that has an `act` with a start precondition that waits for
+   the cast:
+
+       - name: cast-online
+         role: precondition
+         when: start
+         online: cast
+
+   The judge holds every act until all resolved cast members have `online = 1`
+   (`_evaluate_cast_online` in `ephemeral/judge.py`). Without it the first act
+   is read before the roster has logged in.
+6. Add a second precondition that witnesses the starting state the ticket needs
+   (the bag is empty, the character stands near the anchor, the quest is in the
+   log), and another at `when: end` that shows the act reached the character
+   (a `command` row delivered, the character moved). A precondition that fails
+   makes the run INVALID, so a control that merely did nothing is never a pass.
+7. Write checks that fail on the control image for the reason the ticket names,
+   not for a side effect. The batch continues past its first control and
+   treatment pair only if the control was FAIL and the treatment PASS (see
+   `dispatch`), so a check that also passes on the control stops the batch.
+   Assert state the game core or the bridge wrote (rows, log lines), as the
+   section on proof requires, and never only a status flag.
+8. Name the fix by its squash merge on the default branch in `fix.commit`, not
+   by the pull request's own branch commit: fix presence is read by asking
+   whether that commit is an ancestor of each image's pin (see `submit`).
+9. Put the decree in `data/decrees/<id>.yaml`, add `Proof: decree <id>` on a
+   line of its own in the ticket body (the format `ephemeral/due.py` reads), and
+   open a pull request with the decree only.
+
+Lessons from the runs so far:
+
+- An act before login is refused. A command or job row for a character who is
+  not online is refused ("target not online", as the decree comments record it),
+  and the effect never lands. `online: cast` is the guard (see step 5); the decrees
+  `door-continent-exit-hearth`, `smith-without-a-hammer-buys-one` and
+  `take-quest-started-by-an-item` all carry the comment that explains it.
+- A character named on its own in `cast` is taken out of any `family:` entry of
+  that cast (`_resolve_cast` in `ephemeral/compiler.py`), so a family selector
+  does not cover it. The same holds for an act's `who: family:<name>`: the decree
+  `smith-without-a-hammer-buys-one` puts the family head on its job with a
+  separate `roster` step because a named cast member is not part of `family:zug`.
+  Name the head again wherever the family-wide step must reach it.
+- A decree cannot take an item away. Nothing in `set` removes a named item:
+  `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
+  sits in the highest backpack slots, not an item you choose. To test a missing
+  item, pick a character who lacks it in the template and add a precondition
+  that witnesses the empty bag, so a template that later hands them one is
+  INVALID. `smith-without-a-hammer-buys-one` does exactly this with Zug.
+- At the pinned mod-playerbots commit a solo headless bot has no master, so the
+  `go` bot command does nothing; group the family around a leader (`arrange.group`) when the ticket's
+  behaviour needs it. The comment in
+  `ground-move-is-not-flown-in-a-straight-line` records the measurement.
+
 ## How it complements fidelity (#2281) and liveproof (#2125)
 
 - The fidelity suite (#2281) replays captured realm truth offline in CI. It is

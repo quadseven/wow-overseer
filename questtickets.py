@@ -112,6 +112,21 @@ STALL_REASON_NOTE = (
     "The stored stall reason records one quester's attempt; it does not show "
     "that the quest cannot be finished."
 )
+# questers.STALLED_UNSOURCED. The pass writes it only when the quest is not
+# chested (questers._chested): no chest use for a required item has a spawn in
+# the rows it read. Where the world rows name a gameobject loot source for
+# every required item, that is the one way the reason arises (#3494).
+UNSOURCED_STALL_REASON = (
+    STALL_REASON
+    + ", no huntable source supplies what it asks for, and questers cannot buy items from vendors"
+)
+CHESTED_UNSOURCED_NOTE = (
+    "The world rows above name a gameobject loot source for every required "
+    "item. The quester pass opens a spawned chest for such an item "
+    "(use-gameobject), and it stores the 'no huntable source' stall only when "
+    "the chest spawns it read held none of these chests. The loot rows above "
+    "are template rows: they do not show whether those chests are spawned."
+)
 # A STALL IS ONE QUESTER'S HOURS, NOT A FACT ABOUT THE QUEST (#1867). Every
 # stall reason the quester pass writes begins with STALL_REASON (questers
 # STALLED, STALLED_UNSOURCED and the blocked-route suffix), and the pass itself
@@ -429,6 +444,17 @@ def _no_objectives_note(info, rows) -> str:
     return ""
 
 
+def _chested_unsourced(info, rows) -> bool:
+    """A stored UNSOURCED_STALL_REASON on a quest whose world rows name a
+    gameobject loot source for every required item (CHESTED_UNSOURCED_NOTE)."""
+    items = getattr(info, "items", ()) if info is not None else ()
+    return (
+        bool(items)
+        and all(item.get("objects") for item in items)
+        and any(row.get("reason") == UNSOURCED_STALL_REASON for row in rows)
+    )
+
+
 def body(quest: int, info, rows, objectives, site: str) -> str:
     """The issue body. `site` is the site's public base; without one the
     Quests page is named by its route, since no host may be guessed."""
@@ -504,6 +530,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         lines += ["", ALREADY_IN_LOG_NOTE]
     if any(row.get("reason") == REWARD_REFUSAL_REASON for row in rows):
         lines += ["", REWARD_REFUSAL_NOTE]
+    if _chested_unsourced(info, rows):
+        lines += ["", CHESTED_UNSOURCED_NOTE]
     if stalled:
         lines += ["", STALL_REASON_NOTE]
     lines += [
