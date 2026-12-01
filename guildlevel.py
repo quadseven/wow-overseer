@@ -730,6 +730,18 @@ def outgrown(level, race, map_id, zone_id, bands, opens=None) -> str:
     return ""
 
 
+def hub_home_outgrown(level, home_zone, bands) -> bool:
+    """Whether a hearthstone bound in `home_zone` is in a levelling hub zone of
+    the member's side (`bands`: zone id -> (floor, ceiling, quest count)) whose
+    quests top out below `level` (#3501). A capital, a starting land, a zone
+    with no band and a home that cannot be read are not: they are where a
+    capped member's hearth belongs or cannot be judged."""
+    if not home_zone:
+        return False
+    band = (bands or {}).get(int(home_zone))
+    return band is not None and int(level) > int(band[1])
+
+
 # THE LEVEL CENSUS (#780). Whether members still stand where their quests have
 # run out was counted by hand against the realm database: 13 of 46 members at
 # 20+ stood in a hub zone with fewer than MIN_OPEN open quests on 2026-10-10.

@@ -179,6 +179,61 @@ class TheBackoff(unittest.TestCase):
             self.assertEqual(lines, ())
 
 
+class TheNamedCause(unittest.TestCase):
+    """A member whose leave-group never takes: the pass backs off and the log
+    names the cause from the module's answer to the last row."""
+
+    GUILDS = frozenset({"Cave", "Bonkers"})
+    FINDER = ("error", "Chop is in a battleground or dungeon finder group")
+
+    def pass_(self, tries, answer):
+        answers = {"Chop": answer} if answer else {}
+        args = ([follower()], {"Chop": 0.0}, 10**6)
+        rows, _ = sf.plan(
+            *args, {"Chop": sf.COOLDOWN_MINUTES}, self.GUILDS, tries, answers
+        )
+        lines = sf.gave_up(*args, tries, self.GUILDS, answers)
+        return rows, lines
+
+    def test_the_cause_of_each_answer_is_named(self):
+        self.assertIn("finder", sf.cause(self.FINDER))
+        self.assertIn("refused", sf.cause(("refused", "leader is protected")))
+        self.assertIn("leader is protected", sf.cause(("error", "leader is protected")))
+        self.assertIn("still grouped", sf.cause(("applied", "")))
+        self.assertIn("not answered", sf.cause(("pending", None)))
+        self.assertIn("not read", sf.cause(None))
+
+    def test_a_finder_refusal_backs_off_after_one_row(self):
+        rows, lines = self.pass_({"Chop": 1}, self.FINDER)
+        self.assertEqual(rows, ())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("finder", lines[0])
+        self.assertIn("Stranger", lines[0])
+
+    def test_a_leave_that_never_takes_backs_off_after_max_tries_with_its_cause(self):
+        took = ("applied", "")
+        for n in range(sf.MAX_TRIES):
+            rows, lines = self.pass_({"Chop": n}, took if n else None)
+            self.assertEqual(len(rows), 1, n)
+            self.assertEqual(lines, (), n)
+        rows, lines = self.pass_({"Chop": sf.MAX_TRIES}, took)
+        self.assertEqual(rows, ())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("still grouped", lines[0])
+        self.assertIn("%d leave-group rows" % sf.MAX_TRIES, lines[0])
+
+    def test_answers_keep_the_newest_row_per_member(self):
+        answers = sf.answers_from_rows(
+            [
+                {"target_name": "Chop", "status": "error", "detail": "finder group"},
+                {"target_name": "Chop", "status": "applied", "detail": ""},
+                {"target_name": "Hokk", "status": "pending", "detail": None},
+            ]
+        )
+        self.assertEqual(answers["Chop"], ("error", "finder group"))
+        self.assertEqual(answers["Hokk"], ("pending", ""))
+
+
 class FromRows(unittest.TestCase):
     def test_rows_become_followers(self):
         (f,) = sf.followers_from_rows([row()])
@@ -203,6 +258,12 @@ class TheBridgePass(unittest.TestCase):
         self.assertIn("strayfollow.plan(", body)
         self.assertIn("strayfollow.gave_up(", body)
         self.assertIn("tries", body)
+        self.assertIn("answers", body)
+        fetch = BRIDGE.split("def _fetch_stray_followers(", 1)[1][:1200]
+        self.assertIn("_STRAY_ANSWER_SQL", fetch)
+        self.assertIn("strayfollow.answers_from_rows(", fetch)
+        answer_sql = BRIDGE.split("_STRAY_ANSWER_SQL = (", 1)[1][:400]
+        self.assertIn("ORDER BY id DESC", answer_sql)
         self.assertIn("_insert_guild, r.name, r.command, r.source", body)
         self.assertIn('log.info("stray followers: %s (row %d)"', body)
         sql = BRIDGE.split("_STRAY_FOLLOWERS_SQL = (", 1)[1][:1500]

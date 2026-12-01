@@ -167,7 +167,7 @@ class Realm:
             raise RuntimeError("the realm read failed")
         return self.candidates
 
-    def read_history(self, roster):
+    def read_history(self, roster, maps=()):
         self.history_reads += 1
         return self.history
 

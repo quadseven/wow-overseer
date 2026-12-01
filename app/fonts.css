@@ -140,6 +140,10 @@
   content: "\e266";
 }
 
+.ph.ph-game-controller:before {
+  content: "\e26e";
+}
+
 .ph.ph-gauge:before {
   content: "\e628";
 }
@@ -192,6 +196,10 @@
   content: "\e3d4";
 }
 
+.ph.ph-pulse:before {
+  content: "\e000";
+}
+
 .ph.ph-question:before {
   content: "\e3e8";
 }
@@ -200,16 +208,16 @@
   content: "\e750";
 }
 
+.ph.ph-scroll:before {
+  content: "\eb7a";
+}
+
 .ph.ph-skull:before {
   content: "\e916";
 }
 
 .ph.ph-sort-descending:before {
   content: "\e446";
-}
-
-.ph.ph-sparkle:before {
-  content: "\e6a2";
 }
 
 .ph.ph-speaker-slash:before {
@@ -228,16 +236,24 @@
   content: "\e472";
 }
 
+.ph.ph-sword:before {
+  content: "\e5ba";
+}
+
+.ph.ph-user-list:before {
+  content: "\e73c";
+}
+
+.ph.ph-users-three:before {
+  content: "\e68e";
+}
+
 .ph.ph-video-camera:before {
   content: "\e4da";
 }
 
 .ph.ph-video-camera-slash:before {
   content: "\e4dc";
-}
-
-.ph.ph-warning:before {
-  content: "\e4e0";
 }
 
 .ph.ph-warning-circle:before {
@@ -276,6 +292,10 @@
   content: "\e18a";
 }
 
+.ph-fill.ph-coins:before {
+  content: "\e78e";
+}
+
 .ph-fill.ph-crown-simple:before {
   content: "\e616";
 }
@@ -294,6 +314,10 @@
 
 .ph-fill.ph-first-aid:before {
   content: "\e56e";
+}
+
+.ph-fill.ph-game-controller:before {
+  content: "\e26e";
 }
 
 .ph-fill.ph-ghost:before {
@@ -324,6 +348,14 @@
   content: "\e3d2";
 }
 
+.ph-fill.ph-pulse:before {
+  content: "\e000";
+}
+
+.ph-fill.ph-scroll:before {
+  content: "\eb7a";
+}
+
 .ph-fill.ph-shield:before {
   content: "\e40a";
 }
@@ -350,6 +382,14 @@
 
 .ph-fill.ph-trophy:before {
   content: "\e67e";
+}
+
+.ph-fill.ph-user-list:before {
+  content: "\e73c";
+}
+
+.ph-fill.ph-users-three:before {
+  content: "\e68e";
 }
 
 .ph-fill.ph-video-camera:before {
