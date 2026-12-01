@@ -4681,7 +4681,7 @@ def _read_boss_kills(roster: list, subjects: list) -> list:
 
 
 _CLIP_SHELF_SQL = (
-    "SELECT id, kind, `character`, event_at, state, file_name, detail"
+    "SELECT id, kind, `character`, event_key, event_at, state, file_name, detail"
     " FROM overseer_clip"
     " WHERE state = 'ready' AND file_name IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
@@ -4691,6 +4691,26 @@ _CLIP_MISSED_SQL = (
     "SELECT state, event_at FROM overseer_clip"
     " WHERE state IN ('no_view', 'failed') AND event_at IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
+)
+
+# What the shelf adds to a loot clip: the item, its quality and display id (the
+# icon is that id looked up in ITEMS.icons, as the Inventory view does), the
+# map and zone it dropped in, and when. The run is the dungeon run open on that
+# map at that time, matched in clipledger.run_at from a second read: the two
+# overseer tables sit in different collation groups, so no statement joins them
+# (tests/test_collation_split.py). A realm without overseer_dungeon_run gets no
+# run, and the context names the dungeon alone.
+_CLIP_FACTS_SQL = (
+    "SELECT e.id AS event_id, e.subject_id, e.subject_quality, e.map, e.zone,"
+    " e.first_seen, it.displayid"
+    " FROM overseer_event e"
+    " LEFT JOIN acore_world.item_template it ON it.entry = e.subject_id"
+    " WHERE e.id IN ({holes})"
+)
+_CLIP_FACT_RUNS_SQL = (
+    "SELECT id, map_id, started_at, ended_at FROM overseer_dungeon_run"
+    " WHERE map_id IN ({holes}) AND (ended_at IS NULL OR ended_at >= %s)"
+    " ORDER BY started_at DESC LIMIT 500"
 )
 
 _LEDGER_DOWN = object()
@@ -7814,14 +7834,33 @@ class Handler(BaseHTTPRequestHandler):
         Only clips in a ready row, each with its kind, character, event time
         and the URL the file is served at, plus `view_owner`, the member whose
         live view the clip shows (the subject unless the ledger detail names
-        the leader or a party member). A realm with no ledger yet answers
-        an empty shelf. A failed read answers 503 (_answer).
+        the leader or a party member). A loot clip also carries its item's
+        `entry`, `quality`, `icon` and where it dropped (`context`). A realm
+        with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
         rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
                              what="the clip shelf")
         lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
                              what="the clip shelf")
-        return 200, clipledger.shelf([*rows, *lost])
+        ids = clipledger.loot_event_ids(rows)
+        facts = {}
+        if ids:
+            holes = ", ".join(["%s"] * len(ids))
+            fact_rows = ctx.read.rows(
+                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+                tuple(ids),
+                what="the clip shelf items")
+            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+            runs = (ctx.read.rows(
+                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                    holes=", ".join(["%s"] * len(maps))),
+                (*maps, min(firsts)),
+                what="the clip shelf runs") if maps and firsts else [])
+            facts = clipledger.loot_facts(
+                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+                recap.zone_names(GEO.continents), runs)
+        return 200, clipledger.shelf([*rows, *lost], facts)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
