@@ -45,7 +45,8 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
      the nearest quest giver first;
   4. work a quest it holds: open the nearest chest that holds an item it still
-     lacks (`chest_spots`, the module's `use-gameobject` row), or walk to the
+     lacks (`chest_spots`, the module's `use-gameobject` row; one it just
+     opened is passed over until it respawns, `emptied_chest_spawns`), or walk to the
      nearest objective spawn at most
      classquest.OVERLEVEL_MAX levels over it and hunt its creature there with
      the module's `hunt-spawn` row, as a class hunt does (`step_for`);
@@ -389,6 +390,21 @@ FRUITLESS_MINUTES = 120
 # as a quest nobody can work does.
 CHEST_UNCHANGED_USES = 3
 CHEST_UNCHANGED_MINUTES = 90
+# AN OPENED CHEST IS GONE UNTIL IT RESPAWNS (#3072). Fields of Grief (quest
+# 365) asks for ten Tirisfal Pumpkins, one from each pumpkin it opens
+# (gameobject loot entry 375). The module opens only a spawned chest of the
+# entry (FindNearestGameObject, spawned only), so beside one just opened the
+# use is refused in one of these words, and the quester was sent back to the
+# same spawn every pass. A newest use of an entry refused so, inside
+# EMPTIED_CHEST_MINUTES, leaves that entry's spawns within USE_NEAR of where
+# the quester stands, and it walks to the next one.
+EMPTIED_CHEST_REFUSALS = frozenset(
+    {
+        "no such target within reach on this map",
+        "the target is too far to use the item or object",
+    }
+)
+EMPTIED_CHEST_MINUTES = 30
 _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 # A hand-in the world refused FAILS_BEFORE_BROKEN times is held this long after
 # its last refusal before it is tried once more, the hold doubling with each
@@ -1270,12 +1286,50 @@ def unchanged_chest_spawns(cat: Catalogue, name, tried) -> frozenset:
     )
 
 
-def object_spawns_left(cat: Catalogue, name, tried) -> frozenset:
+def _emptied_entries(name, tried) -> set:
+    """The chest entries whose newest use by this quester, inside
+    EMPTIED_CHEST_MINUTES, was refused in EMPTIED_CHEST_REFUSALS' words."""
+    newest = {}
+    for a in tried or ():
+        if a.name != name or not a.use_entry:
+            continue
+        if a.use_entry not in newest or a.age_minutes < newest[a.use_entry].age_minutes:
+            newest[a.use_entry] = a
+    return {
+        entry
+        for entry, a in newest.items()
+        if a.age_minutes < EMPTIED_CHEST_MINUTES and a.reason in EMPTIED_CHEST_REFUSALS
+    }
+
+
+def emptied_chest_spawns(cat: Catalogue, member, tried) -> frozenset:
+    """The chest spawn ids the quester stands beside (classquest.USE_NEAR) of
+    an entry whose newest use was refused as having no spawned chest in reach
+    (`_emptied_entries`): the one it opened is gone until it respawns."""
+    entries = _emptied_entries(member.name, tried)
+    if not entries or not member.placed:
+        return frozenset()
+    return frozenset(
+        spot.guid
+        for quest in cat.book.quests.values()
+        for use in quest.uses
+        if use.verb == classquest.USE_OBJECT and use.item
+        for spot in use.spots
+        if int(spot.entry) in entries
+        and int(spot.map_id) == int(member.map_id)
+        and _yards(member, spot) <= classquest.USE_NEAR
+    )
+
+
+def object_spawns_left(cat: Catalogue, member, tried) -> frozenset:
     """The gameobject spawn ids this quester leaves for now: the ones
-    `left_spawns` names, and the chests that opened nothing
-    (`unchanged_chest_spawns`)."""
-    return left_spawns(name, tried, OBJECT_KIND) | unchanged_chest_spawns(
-        cat, name, tried
+    `left_spawns` names, the chests that opened nothing
+    (`unchanged_chest_spawns`) and the opened chest it stands beside
+    (`emptied_chest_spawns`)."""
+    return (
+        left_spawns(member.name, tried, OBJECT_KIND)
+        | unchanged_chest_spawns(cat, member.name, tried)
+        | emptied_chest_spawns(cat, member, tried)
     )
 
 
@@ -2028,7 +2082,7 @@ def failures(
         member,
         last_quest,
         left_spawns(member.name, tried),
-        object_spawns_left(cat, member.name, tried),
+        object_spawns_left(cat, member, tried),
         fruitless_entries(member.name, tried),
         gone=gone,
         last_refused=walk_refused(member.name, tried),
@@ -2435,7 +2489,7 @@ def next_move(
     hand_skip = turn_in_held(member.name, tried, member.free_slots) | {
         b.quest for b in found if b.reason in (ENDER_MISSING, OBJECT_ENDER_MISSING)
     }
-    object_left = object_spawns_left(cat, member.name, tried)
+    object_left = object_spawns_left(cat, member, tried)
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
     if move is not None:
         return move, "", []
@@ -2654,7 +2708,7 @@ def stalled_holds_with_actionable_objectives(
         return frozenset()
     left = left_spawns(member.name, tried)
     idle = fruitless_entries(member.name, tried)
-    object_left = object_spawns_left(cat, member.name, tried)
+    object_left = object_spawns_left(cat, member, tried)
     retry = set()
     for qid, reason in held.items():
         if not str(reason).startswith(STALLED) or qid in judged:

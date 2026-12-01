@@ -447,5 +447,122 @@ class AChestThatOpenedNothingIsLeftForAWhile(unittest.TestCase):
         self.assertIn(64, working)
 
 
+TIRISFAL, FIELDS_OF_GRIEF, PUMPKIN, PUMPKIN_CHEST = 85, 365, 2846, 375
+UNDEAD, ROGUE = 5, 4
+# Fixture-only entries and spawns: the ticket names the quest, the item and the
+# chest entry (questcatalogue.OBJECT_LOOT_SQL's row), not the giver or where
+# the pumpkins stand. Shapes are questers.QUESTS_SQL's, classquest.CHEST_SQL's
+# and classquest.OBJECT_SPAWNS_SQL's.
+GRIEF_GIVER, NEAR_PUMPKIN, NEXT_PUMPKIN = 9365, 3651, 3652
+
+
+def fields_of_grief_world():
+    grief = quest(FIELDS_OF_GRIEF, TIRISFAL, 7, min_level=4, title="Fields of Grief")
+    grief.update(item1=PUMPKIN, item_count1=10)
+    return questers.catalogue(
+        [grief],
+        [
+            giver(FIELDS_OF_GRIEF, "start", 9366, GRIEF_GIVER, 0, 0, name="Giver"),
+            giver(FIELDS_OF_GRIEF, "end", 9366, GRIEF_GIVER, 0, 0, name="Giver"),
+        ],
+        [],
+        [],
+        [{"quest": FIELDS_OF_GRIEF, "kind": "creature", "entry": GRIEF_GIVER}],
+        [ended(FIELDS_OF_GRIEF, GRIEF_GIVER)],
+        chest_rows=[{"item": PUMPKIN, "entry": PUMPKIN_CHEST}],
+        object_rows=[
+            chest_spawn(NEAR_PUMPKIN, PUMPKIN_CHEST, 200.0, 0.0),
+            chest_spawn(NEXT_PUMPKIN, PUMPKIN_CHEST, 230.0, 0.0),
+        ],
+    )
+
+
+def pumpkin_picker(**kw):
+    """An Undead quester beside the nearer pumpkin with three of ten counted."""
+    base = dict(
+        level=7,
+        race=UNDEAD,
+        class_id=ROGUE,
+        zone_id=TIRISFAL,
+        x=200.0,
+        y=0.0,
+        quest_log={FIELDS_OF_GRIEF: questers.STATUS_INCOMPLETE},
+        quest_progress={FIELDS_OF_GRIEF: 3},
+        quest_item_objectives={FIELDS_OF_GRIEF: {PUMPKIN: 3}},
+    )
+    base.update(kw)
+    return mirra(**base)
+
+
+def pumpkin_use(age, status, reason=""):
+    """A `use-gameobject 375` row of the quester's own, `age` minutes old."""
+    return questers.Attempt(
+        "Mirra",
+        "use-gameobject %d" % PUMPKIN_CHEST,
+        status,
+        reason=reason,
+        age_minutes=age,
+    )
+
+
+NO_TARGET = "no such target within reach on this map"
+TOO_FAR = "the target is too far to use the item or object"
+
+
+class AnOpenedChestIsNotWaitedBeside(unittest.TestCase):
+    """Fields of Grief (quest 365) asks for ten Tirisfal Pumpkins (item 2846),
+    each looted from a pumpkin (gameobject loot entry 375). An opened chest
+    is gone until it respawns, and the module opens only a spawned one, so a
+    use beside it is refused; the quester stood at the same spawn and asked
+    again every pass, its counter still, instead of going to the next one."""
+
+    def plan(self, tried):
+        cat = fields_of_grief_world()
+        member = pumpkin_picker()
+        p = questers.plan(cat, member, questers.Clock(), 0.0, tried=tried)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.USE, FIELDS_OF_GRIEF))
+        return cat, member, p
+
+    def test_with_nothing_tried_the_nearer_pumpkin_is_opened(self):
+        _cat, _member, p = self.plan(())
+        self.assertEqual(p.move.spot.guid, NEAR_PUMPKIN)
+
+    def test_no_pumpkin_in_reach_sends_the_quester_to_the_next_one(self):
+        cat, member, p = self.plan((pumpkin_use(2, "refused", NO_TARGET),))
+        self.assertEqual(p.move.spot.guid, NEXT_PUMPKIN)
+        step = questers.step_for(member, p.move, 0, cat.quest(FIELDS_OF_GRIEF))
+        self.assertTrue(
+            step.walk.command.startswith("walk-to-spawn gameobject:%d" % NEXT_PUMPKIN)
+        )
+        self.assertEqual(step.rows[0].command, "use-gameobject %d" % PUMPKIN_CHEST)
+
+    def test_a_pumpkin_too_far_sends_the_quester_to_the_next_one(self):
+        _cat, _member, p = self.plan((pumpkin_use(2, "refused", TOO_FAR),))
+        self.assertEqual(p.move.spot.guid, NEXT_PUMPKIN)
+
+    def test_a_use_that_went_through_since_keeps_the_nearer_pumpkin(self):
+        tried = (pumpkin_use(1, "applied"), pumpkin_use(2, "refused", NO_TARGET))
+        _cat, _member, p = self.plan(tried)
+        self.assertEqual(p.move.spot.guid, NEAR_PUMPKIN)
+
+    def test_an_old_refusal_keeps_the_nearer_pumpkin(self):
+        old = questers.EMPTIED_CHEST_MINUTES + 1
+        _cat, _member, p = self.plan((pumpkin_use(old, "refused", NO_TARGET),))
+        self.assertEqual(p.move.spot.guid, NEAR_PUMPKIN)
+
+    def test_a_refusal_about_the_quester_keeps_the_nearer_pumpkin(self):
+        moving = pumpkin_use(2, "refused", "character is moving")
+        _cat, _member, p = self.plan((moving,))
+        self.assertEqual(p.move.spot.guid, NEAR_PUMPKIN)
+
+    def test_away_from_the_opened_pumpkin_it_is_not_passed_over(self):
+        member = pumpkin_picker(x=100.0)
+        tried = (pumpkin_use(2, "refused", NO_TARGET),)
+        self.assertEqual(
+            questers.emptied_chest_spawns(fields_of_grief_world(), member, tried),
+            frozenset(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

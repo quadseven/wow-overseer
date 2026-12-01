@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "PRRT_kwDOUg1iIc681Zyd",
+    "reply": "Fixed with a runtime change. questers.py now has emptied_chest_spawns, folded into object_spawns_left: when a quester's newest use-gameobject at a chest entry was refused because no spawned chest was in reach or it was too far (inside EMPTIED_CHEST_MINUTES), the planner skips that entry's spawns within USE_NEAR of the quester and walks it to the next one. Before this, a quester that had just opened a pumpkin (gameobject loot entry 375, which stays despawned until it respawns) was sent back to the same spawn every pass. tests/test_questers_chests.py::AnOpenedChestIsNotWaitedBeside builds quest 365 from its world rows (item 2846 x10, chest entry 375) and fails without the change. The ledger reasons are covered in the PR body: Grakk's and Tahomi's wording predates the chest read, and Zinja's STALLED_UNSOURCED is what the code returned before it read chests.",
+    "resolve": true
+  }
+]
