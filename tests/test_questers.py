@@ -2830,7 +2830,28 @@ class ScriptedEventQuest(unittest.TestCase):
         self.assertEqual(p.broken[0].quest, self.QUEST_665)
         self.assertEqual(p.broken[0].reason, questers.SCRIPTED_EVENT)
         # The quest should be abandoned
-        self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, self.QUEST_665))
+        self.assertEqual(
+            (p.move.kind, p.move.quest), (classquest.ABANDON, self.QUEST_665)
+        )
+
+    def test_a_failed_scripted_event_quest_is_broken_with_scripted_event_reason(self):
+        """If a scripted event quest has FAILED status, it should be broken
+        with SCRIPTED_EVENT reason, not FAILED + NO_OBJECTIVES."""
+        cat = self._cat_with_scripted_quest()
+        member = mirra(
+            level=40,
+            zone_id=self.ARATHI,
+            quest_log={self.QUEST_665: questers.STATUS_FAILED},
+        )
+        p = questers.plan(cat, member, questers.Clock(), 0.0)
+        # The quest should be broken with SCRIPTED_EVENT reason
+        self.assertEqual(len(p.broken), 1)
+        self.assertEqual(p.broken[0].quest, self.QUEST_665)
+        self.assertEqual(p.broken[0].reason, questers.SCRIPTED_EVENT)
+        # The quest should be abandoned
+        self.assertEqual(
+            (p.move.kind, p.move.quest), (classquest.ABANDON, self.QUEST_665)
+        )
 
     def test_a_scripted_event_quest_with_area_trigger_is_not_scripted(self):
         """A quest with the event flag but also an area trigger is not a

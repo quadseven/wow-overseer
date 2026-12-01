@@ -2096,6 +2096,8 @@ def _failed_reason(quest, facts: Facts) -> str:
     Name objective creatures that only spawn off-map, or explain when the rows
     provide no required objective or supported use for a quester to work.
     """
+    if facts.scripted_event:
+        return SCRIPTED_EVENT
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
     if classhunt.wanted(quest) == 0 and not quest.uses:
         notes.append(NO_OBJECTIVES)
