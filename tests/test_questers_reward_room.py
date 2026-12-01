@@ -124,5 +124,30 @@ class TheHandInWaitsForTheSale(unittest.TestCase):
         self.assertTrue(questers.needs_sale(mirra(free_slots=0), [reward_refused()]))
 
 
+class AnOwnedUniqueRewardIsSettled(unittest.TestCase):
+    """A complete quest whose reward was already given is settled, not re-offered.
+
+    A repeatable quest whose unique reward (item_template.maxcount) the quester
+    already owns is handed in, refused for the owned reward, and only then asked
+    again every pass until it is filed broken. The hand-in must recognize the
+    owned reward and settle the quest instead of retrying the refused turn-in."""
+
+    def test_a_complete_quest_with_an_already_given_reward_is_not_ree_offered(self):
+        member = mirra(
+            quests_done=frozenset({1}),
+            quest_log={1: questers.STATUS_COMPLETE},
+        )
+        p = questers.plan(world(), member, questers.Clock(), 0.0)
+        self.assertNotEqual(
+            (p.move.kind if p.move else None, p.move and p.move.quest),
+            (classquest.TURN_IN, 1),
+        )
+
+    def test_a_complete_quest_not_yet_given_the_reward_is_still_aimed(self):
+        member = complete_member()
+        p = questers.plan(world(), member, questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move and p.move.quest), (classquest.TURN_IN, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

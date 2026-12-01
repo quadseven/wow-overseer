@@ -2582,6 +2582,10 @@ def _hand_in(
         and _quest_complete(cat.quest(qid), status, member.quest_progress.get(qid, 0))
     }
     due |= {qid for qid in complete if qid in member.quest_log and qid not in skip}
+    # A quest whose reward has already been given (it appears in quests_done) should
+    # not be handed in again, as this would produce a refused turn-in and eventually
+    # mark the quest broken unnecessarily.
+    due = {qid for qid in due if qid not in member.quests_done}
     ready = []
     for qid in due:
         quest = cat.quest(qid)
