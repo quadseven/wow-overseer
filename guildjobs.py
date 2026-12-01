@@ -5340,6 +5340,7 @@ def _plan_ordered_member(member, inputs, state):
             state.notes,
             state.helps,
             state.ask_yields,
+            _offer_for(inputs.pets, member.name),
         )
         if why:
             state.class_holds[member.name] = why
@@ -5922,8 +5923,10 @@ def _plan_class_only_member(
     notes,
     helps,
     ask_yields,
+    pet=None,
 ):
-    """Offer an unassigned seat only its class step, returning a hold reason."""
+    """Offer an unassigned seat its class step, then a hunter's first pet (a
+    class tool, #3499), returning a hold reason. Nothing else is offered here."""
     step, doing, note = class_step(
         member, book, recent, cap, hunts, now, far, kept, crafters, master
     )
@@ -5935,6 +5938,12 @@ def _plan_class_only_member(
     lines[member.name] = doing or "Idle"
     if note:
         notes.append(note)
+    if step is None and not asked:
+        step, said, pet_note = _pet_first(member, pet, recent, cap, far)
+        if pet_note:
+            notes.append(pet_note)
+        if step is not None:
+            lines[member.name] = said
     if step is None:
         return ""
     started, allowance = _allowance(step, counters, per_guild)
