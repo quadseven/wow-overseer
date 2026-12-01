@@ -1,7 +1,0 @@
-[
-  {
-    "thread": "PRRT_kwDOUg1iIc681Zyd",
-    "reply": "Fixed with a code change, not just a test. questcatalogue.py now counts the spawns of each required item's gameobject loot entries (_object_spawn_total). questtickets.py shows that count on the world-row line and adds a note when a stored stall says no source supplies the item (_unsourced_stall_note, SPAWNED_LOOT_NOTE, UNSPAWNED_LOOT_NOTE). That covers the Grakk, Tahomi and Zinja reasons on quest 365: if the pumpkins (gameobject 375) have spawns, the ticket says the quester pass opens them and the stall is one quester's attempt. If they have none, the ticket says why no quester can loot them. tests/test_questtickets_world_rows.py tests both cases. tests/test_questers_chests.py::FieldsOfGrief shows that with a spawned pumpkin a quester takes the quest, sends use-gameobject 375 and hands in ten. The stale giver-note assertion in the earlier test is replaced with the wording on main.",
-    "resolve": true
-  }
-]
