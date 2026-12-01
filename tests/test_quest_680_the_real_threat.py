@@ -2,18 +2,21 @@
 
 The ticket's world rows: QuestLevel 40, MinLevel 30, Arathi Highlands;
 required item 4551 (Or'Kalar's Head) x1, dropped by creature entry 2773.
+Those rows do not report whether or where that creature is spawned. This
+fixture adds a spawn to exercise the existing planner path when the listed
+dropper is available; it cannot establish the live spawn state.
 
-Nothing in those rows stops a quester: the quest is item-only with a spawned
-dropper, so it takes, hunts the dropper and hands the head in. Item 4551
-has a creature that drops it with a spawn, so two hours of stillness is the
-plain STALLED reason, not STALLED_UNSOURCED, and no reason string is keyed
-on this quest's id: the lane cannot read the live world, and such strings
-have claimed causes the world database contradicts (#1953).
+With that fixture, a quester can take the item-only quest, hunt the dropper,
+and hand in the head. The two-hour reason is the generic STALLED reason, and
+the ledger reader treats that reason as one attempt rather than a durable
+block. No cause is keyed on this quest's id; the lane cannot read the live
+world, and such strings have claimed causes the world database contradicts
+(#1953).
 
 The giver, ender, creature level, spawn guid and coordinates are fixture-only:
-the ticket lists no giver, ender or spawn detail. The rows are shaped as
-questers.catalogue reads them (QUESTS_SQL, GIVERS_SQL, LOOT_SQL and
-SPAWNS_SQL) through the helpers of test_questers.
+the ticket lists no giver, ender or spawn detail. The fixture rows use the
+helpers of test_questers, following the QUESTS_SQL, GIVERS_SQL, LOOT_SQL and
+SPAWNS_SQL shapes read by questers.catalogue.
 """
 
 import unittest
@@ -73,9 +76,12 @@ class CanFinishTheRealThreat(unittest.TestCase):
 
     def test_it_hunts_the_dropper_when_short(self):
         cat = real_threat_world()
-        move = questers.plan(cat, holder(), questers.Clock(), 0.0).move
+        member = holder()
+        move = questers.plan(cat, member, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.HUNT, THREAT))
         self.assertEqual(move.spot.entry, HEAD_DROPPER)
+        step = questers.step_for(member, move, 99, quest=cat.quest(THREAT))
+        self.assertIn("item:%d count:1" % ORKLARS_HEAD, step.rows[0].command)
 
     def test_it_hands_in_when_full(self):
         cat = real_threat_world()
@@ -96,8 +102,8 @@ class CanFinishTheRealThreat(unittest.TestCase):
         )
 
     def test_two_idle_hours_give_the_plain_stall_not_unsourced(self):
-        # Item 4551 has a creature dropper spawned in the world, so two hours
-        # of stillness is the plain STALLED reason, not STALLED_UNSOURCED.
+        # This fixture has a spawned dropper, so two hours of stillness is the
+        # plain STALLED reason, not STALLED_UNSOURCED.
         cat = real_threat_world()
         reason = questers._broken_reason(
             cat.quest(THREAT),
@@ -109,10 +115,10 @@ class CanFinishTheRealThreat(unittest.TestCase):
         )
         self.assertEqual(reason, questers.STALLED)
         self.assertNotEqual(reason, questers.STALLED_UNSOURCED)
-        self.assertEqual(
-            questers.LEDGER_STALLED,
-            questers.ledger_state("broken", reason),
-        )
+        state = questers.ledger_state("broken", reason)
+        self.assertEqual(questers.LEDGER_STALLED, state)
+        ledger = {("Morwick", THREAT): state}
+        self.assertEqual(frozenset(), questers.known_broken("Morwick", {}, ledger))
 
 
 if __name__ == "__main__":
