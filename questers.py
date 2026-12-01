@@ -643,16 +643,16 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
 
 
 def _logs_by_guid(log_rows, rewarded_rows) -> tuple:
-    """Status, total, creature and item objective progress, and rewards by guid."""
+    """Status, total, creature/object and item progress, and rewards by guid."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = {}, {}, {}, {}, {}
     for r in log_rows or ():
         guid, qid = _int(r.get("guid")), _int(r.get("quest"))
         log_by.setdefault(guid, {})[qid] = _int(r.get("status"))
         progress_by.setdefault(guid, {})[qid] = _int(r.get("progress"))
         objectives = {
-            _int(r.get("npc%d" % i)): _int(r.get("mobcount%d" % i))
+            abs(_int(r.get("npc%d" % i))): _int(r.get("mobcount%d" % i))
             for i in range(1, 5)
-            if _int(r.get("npc%d" % i)) > 0
+            if _int(r.get("npc%d" % i)) != 0
         }
         objectives_by.setdefault(guid, {})[qid] = objectives
         item_objectives = {
@@ -1079,7 +1079,8 @@ class Member:
     quests_done: frozenset = frozenset()
     # quest id -> the sum of its objective counters
     quest_progress: dict = field(default_factory=dict)
-    # quest id -> creature entry -> its objective counter
+    # quest id -> RequiredNpcOrGo entry -> its objective counter; gameobject
+    # entries are positive here even though the world row stores them negative.
     quest_objectives: dict = field(default_factory=dict)
     # Free general bag slots (bag_pressure.general_bag_room); None when not
     # read, and a provided item's slot is then not judged (#1732).
@@ -1804,8 +1805,8 @@ def _unhuntable(
     (`_hunt`'s own choice: a solo field within its level, on its map, not one
     it leaves for now, or on a map `_hunt` crosses to: the other classic
     continent, or the starting isles its side's boat reaches, which
-    classquest.cross_map knows and far_map does not) and no chest to open
-    for an item of it (`chest_spots`).
+    classquest.cross_map knows and far_map does not), chest to open, or
+    required gameobject objective to use.
 
     A quest whose objective spawns stand on the quester's map but every one
     over its level is not unhuntable: it waits for the quester's levels, so
@@ -1818,6 +1819,8 @@ def _unhuntable(
     if quest is None:
         return True
     if _nearest_chest(member, qid, quest, object_left) is not None:
+        return False
+    if _nearest_gameobject_use(member, qid, quest, object_left) is not None:
         return False
     solo = _solo_targets(member, qid, quest, idle)
     fields = classquest.within_level(member, solo)
@@ -1989,7 +1992,7 @@ def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
     progress = member.quest_objectives.get(qid, {})
     here = []
     for use in quest.uses:
-        if use.verb != classquest.USE_OBJECT or use.item != 0:
+        if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
             continue
         if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
             continue
@@ -2000,7 +2003,7 @@ def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
                 and int(spot.map_id) == int(member.map_id)
                 and not on_other_sides_ground(member, spot)
             ):
-                here.append((use, spot))
+                here.append((use, _object_spawn(spot)))
     if not here:
         return None
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
@@ -2605,8 +2608,8 @@ def _hunt(
     """The hunt at the nearest objective spawn within the quester's level of
     an incomplete quest it holds, or a crossing to one on the other classic
     continent. A nearby hunt always takes priority over a crossing. A chest
-    that holds an item it still lacks is a USE move at the chest, and the
-    nearest of the hunts and the chests is the move."""
+    or required gameobject objective is a USE move at its spawn, and the
+    nearest of the hunts and uses is the move."""
     hunts = []
     crossings = []
     chests = []
@@ -2619,7 +2622,7 @@ def _hunt(
             chests.append((_yards(member, chest[1]), qid, quest, chest))
         use = _nearest_gameobject_use(member, qid, quest, object_left)
         if use is not None:
-            uses.append((_yards(member, use[1][1]), qid, quest, use))
+            uses.append((_yards(member, use[1]), qid, quest, use))
         fields = tuple(
             spot
             for spot in _held_objective_fields(member, qid, quest)
@@ -2711,6 +2714,7 @@ def stalled_holds_with_actionable_objectives(
         if (
             _nearest(member, fields, left) is not None
             or _nearest_chest(member, qid, quest, object_left) is not None
+            or _nearest_gameobject_use(member, qid, quest, object_left) is not None
         ):
             retry.add(qid)
             continue
