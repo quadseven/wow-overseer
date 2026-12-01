@@ -146,7 +146,9 @@ class AnOwnedUniqueRewardIsSettled(unittest.TestCase):
     def test_a_complete_quest_not_yet_given_the_reward_is_still_aimed(self):
         member = complete_member()
         p = questers.plan(world(), member, questers.Clock(), 0.0)
-        self.assertEqual((p.move.kind, p.move and p.move.quest), (classquest.TURN_IN, 1))
+        self.assertEqual(
+            (p.move.kind, p.move and p.move.quest), (classquest.TURN_IN, 1)
+        )
 
 
 if __name__ == "__main__":
