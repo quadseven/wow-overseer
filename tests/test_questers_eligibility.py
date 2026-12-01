@@ -95,15 +95,17 @@ def link(qid, next_id=0, breadcrumb_for=0, exclusive=0, chain_next=0):
 class AProvidedItemNeedsABagSlot(unittest.TestCase):
     """CanAddQuest: a quest that hands over an item (StartItem) cannot be
     taken while the item cannot be stored. Every quester of #1732 and #1716
-    stood with 0 free bag slots (Bromli 0/22, Kellan 0/16, Hulani 0/16)."""
+    stood with 0 free bag slots (Bromli 0/22, Kellan 0/16, Hulani 0/16). The
+    quester is within questers.WORTH_BELOW of the quest, so its level does not
+    keep the quest out of reach on its own."""
 
     def test_westfall_stew_waits_for_a_free_slot(self):
         cat = catalogue(
             [row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE, provided0=2832)]
         )
-        full = member("Bromli", DWARF, 29, WESTFALL, free_slots=0)
+        full = member("Bromli", DWARF, 14, WESTFALL, free_slots=0)
         self.assertNotIn(36, questers.in_reach(cat, full, WESTFALL))
-        room = member("Bromli", DWARF, 29, WESTFALL, free_slots=1)
+        room = member("Bromli", DWARF, 14, WESTFALL, free_slots=1)
         self.assertIn(36, questers.in_reach(cat, room, WESTFALL))
 
     def test_a_rogues_deal_waits_for_a_free_slot(self):
@@ -124,12 +126,12 @@ class AProvidedItemNeedsABagSlot(unittest.TestCase):
             [row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE, provided0=2832)]
         )
         self.assertIn(
-            36, questers.in_reach(cat, member("Bromli", DWARF, 29, WESTFALL), WESTFALL)
+            36, questers.in_reach(cat, member("Bromli", DWARF, 14, WESTFALL), WESTFALL)
         )
 
     def test_a_quest_with_no_provided_item_needs_no_slot(self):
         cat = catalogue([row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE)])
-        full = member("Bromli", DWARF, 29, WESTFALL, free_slots=0)
+        full = member("Bromli", DWARF, 14, WESTFALL, free_slots=0)
         self.assertIn(36, questers.in_reach(cat, full, WESTFALL))
 
 
@@ -160,12 +162,12 @@ class AQuestNamedAsNextIsAPrerequisite(unittest.TestCase):
                 link(1084, next_id=1082, exclusive=-1083),
             ],
         )
-        pindle = member("Pindle", NIGHT_ELF, 29, STONETALON)
+        pindle = member("Pindle", NIGHT_ELF, 26, STONETALON)
         self.assertNotIn(1082, questers.in_reach(cat, pindle, STONETALON))
-        one = member("Pindle", NIGHT_ELF, 29, STONETALON, quests_done=frozenset({1083}))
+        one = member("Pindle", NIGHT_ELF, 26, STONETALON, quests_done=frozenset({1083}))
         self.assertNotIn(1082, questers.in_reach(cat, one, STONETALON))
         both = member(
-            "Pindle", NIGHT_ELF, 29, STONETALON, quests_done=frozenset({1083, 1084})
+            "Pindle", NIGHT_ELF, 26, STONETALON, quests_done=frozenset({1083, 1084})
         )
         self.assertIn(1082, questers.in_reach(cat, both, STONETALON))
 
@@ -571,11 +573,12 @@ class Quest131DeliveringDaffodils(unittest.TestCase):
     MinLevel. The mirror read MinLevel only, so a quester over the cap walked
     to the giver, was refused "not eligible" three times, and filed Delivering
     Daffodils broken. The level 25 cap below is a fixture value, not read off
-    the live world row."""
+    the live world row, and so are the quest levels: each is within
+    questers.WORTH_BELOW of the quester, so only the cap decides."""
 
     def test_a_quester_over_the_max_level_does_not_walk_to_the_giver(self):
         cat = catalogue(
-            [row(131, "Delivering Daffodils", REDRIDGE, 15, 13, ALLIANCE, max_level=25)]
+            [row(131, "Delivering Daffodils", REDRIDGE, 21, 13, ALLIANCE, max_level=25)]
         )
         over = member("Bromli", DWARF, 26, REDRIDGE)
         self.assertNotIn(131, questers.in_reach(cat, over, REDRIDGE))
@@ -583,7 +586,7 @@ class Quest131DeliveringDaffodils(unittest.TestCase):
         self.assertIn(131, questers.in_reach(cat, at_cap, REDRIDGE))
 
     def test_no_max_level_is_no_cap(self):
-        cat = catalogue([row(131, "Delivering Daffodils", REDRIDGE, 15, 13, ALLIANCE)])
+        cat = catalogue([row(131, "Delivering Daffodils", REDRIDGE, 57, 13, ALLIANCE)])
         self.assertIn(
             131, questers.in_reach(cat, member("Bromli", DWARF, 60, REDRIDGE), REDRIDGE)
         )
