@@ -2774,7 +2774,8 @@ class ASummonedObjectEnder(unittest.TestCase):
 class ScriptedEventQuest(unittest.TestCase):
     """Quest 665, Sunken Treasure, is a scripted event quest in Arathi Highlands.
     It has SpecialFlags=2 (EXPLORATION_OR_EVENT_FLAG) and no area trigger.
-    The world rows list no required item or creature/object objectives.
+    The ticket's supplied read-only world rows list no required item or
+    creature/object objectives.
     Questers should not take it, and if held, it should be broken with SCRIPTED_EVENT."""
 
     ARATHI = 45
@@ -2852,6 +2853,18 @@ class ScriptedEventQuest(unittest.TestCase):
         self.assertEqual(
             (p.move.kind, p.move.quest), (classquest.ABANDON, self.QUEST_665)
         )
+
+    def test_a_failed_scripted_event_quest_keeps_its_world_reason(self):
+        cat = self._cat_with_scripted_quest()
+        member = mirra(
+            level=40,
+            zone_id=self.ARATHI,
+            quest_log={self.QUEST_665: questers.STATUS_FAILED},
+        )
+        p = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(len(p.broken), 1)
+        self.assertEqual(p.broken[0].quest, self.QUEST_665)
+        self.assertEqual(p.broken[0].reason, questers.SCRIPTED_EVENT)
 
     def test_a_scripted_event_quest_with_area_trigger_is_not_scripted(self):
         """A quest with the event flag but also an area trigger is not a

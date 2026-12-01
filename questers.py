@@ -1652,7 +1652,14 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
     )
 
 
-def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
+def open_to(
+    cat: Catalogue,
+    member,
+    quest_id,
+    broken=frozenset(),
+    *,
+    include_scripted_event=False,
+) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
     quest before it, its exclusive group, and not done, held or broken."""
     qid = int(quest_id)
@@ -1684,7 +1691,7 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
-    if facts.scripted_event:
+    if facts.scripted_event and not include_scripted_event:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
@@ -1733,12 +1740,30 @@ def _reputation_ok(member, facts: Facts) -> bool:
     )
 
 
-def in_reach(cat: Catalogue, member, zone, broken=frozenset()) -> list:
-    """The quest ids of `zone` the quester may take now, in id order."""
+def in_reach(
+    cat: Catalogue,
+    member,
+    zone,
+    broken=frozenset(),
+    *,
+    include_scripted_event=False,
+) -> list:
+    """The quest ids of `zone` the quester may take now, in id order.
+
+    `include_scripted_event` is for `_takes` to record why a quest is skipped;
+    callers choosing a quest leave it false.
+    """
     return [
         qid
         for qid, facts in sorted(cat.facts.items())
-        if facts.zone == int(zone) and open_to(cat, member, qid, broken)
+        if facts.zone == int(zone)
+        and open_to(
+            cat,
+            member,
+            qid,
+            broken,
+            include_scripted_event=include_scripted_event,
+        )
     ]
 
 
@@ -2568,7 +2593,9 @@ def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
     refused = refusals(member.name, tried)
     never_held = []
     takes = []
-    for qid in in_reach(cat, member, member.zone, skip):
+    for qid in in_reach(
+        cat, member, member.zone, skip, include_scripted_event=True
+    ):
         why = _giver_failure(cat, member, qid, gone, refused)
         if why:
             never_held.append(Broken(member.name, qid, cat.quest(qid).title, why))
