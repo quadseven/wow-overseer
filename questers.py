@@ -1684,6 +1684,8 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
+    if facts.scripted_event:
+        return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
     return not _exclusive_closed(cat, member, quest)
@@ -2117,6 +2119,8 @@ def _broken_reason(
     it is due a turn-in, not a drop (#1085)."""
     if status == STATUS_FAILED:
         return _failed_reason(quest, facts)
+    if facts.scripted_event:
+        return SCRIPTED_EVENT
     if quest.id in (35, 109):
         return UNSUPPORTED_OBJECTIVE
     if quest.id == 93 and status == STATUS_INCOMPLETE and (2683, 6) in quest.items:
