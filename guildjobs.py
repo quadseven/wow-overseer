@@ -7585,8 +7585,6 @@ def inn_step(m, world, recent, cap, loop=None):
     )
     if m.name in getattr(world, "roster", ()):
         return None
-    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
-        return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
         return None
     # THE HOME'S ZONE, NOT ITS AREA (#2006). Once a member binds at an inn the
@@ -7600,6 +7598,17 @@ def inn_step(m, world, recent, cap, loop=None):
         getattr(m, "home_y", None),
         m.home_zone,
     )
+    # THE CAP GUARD (#724, #3501). A member at the level cap does not level, so
+    # the bind is for the walk that follows its level: it stays put, except
+    # where its home is a levelling hub it has outgrown (the zone's quests top
+    # out below its level, guildlevel.hub_home_outgrown), which it only hearths
+    # back into, among elites of its own level (320 level 60 deaths in The
+    # Hinterlands, #3501), or where its home is in its death loop's zone.
+    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
+        sides = getattr(world, "bands", {}) or {}
+        team = guildlevel.side_of(m.race)
+        if not guildlevel.hub_home_outgrown(m.level, home, sides.get(team, {})):
+            return None
     inn, hub = guildlevel.bind_inn(
         m.level,
         m.race,
