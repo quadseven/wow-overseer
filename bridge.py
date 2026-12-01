@@ -6779,7 +6779,14 @@ def _door_wedge_ages(leader: str, members, clock_id: int) -> dict:
     restore_memos = globals().get("_restore_door_hold_memos")
     if restore_memos is not None:
         restore_memos(now)
-    states = {member.name: member.state for member in members if member.name != leader}
+    # The leader is judged only when dead (#3283): its own walk or hold is the
+    # restart slope's and the breaker's to judge, but a dead leader leaves the
+    # run with nobody to lead it, like any other dead member.
+    states = {
+        member.name: member.state
+        for member in members
+        if member.name != leader or member.state == "dead"
+    }
     clock_keys = [key for key in _DOOR_HOLD_SINCE if key[0] == leader]
     positions = {}
     if clock_keys:
@@ -6802,7 +6809,7 @@ def _door_wedge_ages(leader: str, members, clock_id: int) -> dict:
 
     ages = {}
     for member in members:
-        if member.name == leader:
+        if member.name == leader and member.state != "dead":
             continue
         if member.state != "dead" and member.state not in (
             "on an errand of its own",
