@@ -877,6 +877,15 @@ CHEST_SQL = (
     "WHERE l.Item IN ({items})"
 )
 
+# The resource nodes (gameobject type 2: mining, herbalism) whose loot holds a
+# required item. These are not chests but are gathered by using the gameobject.
+RESOURCE_LOOT_SQL = (
+    "SELECT l.Item AS item, g.entry AS entry "
+    "FROM acore_world.gameobject_loot_template l "
+    "JOIN acore_world.gameobject_template g ON g.type = 2 AND g.Data1 = l.Entry "
+    "WHERE l.Item IN ({items})"
+)
+
 # Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
 # focus), with its height: a death knight on the ground below Acherus is told
 # from one beside the sword chest or the Runeforge by height alone
@@ -1298,10 +1307,10 @@ def _sources(r) -> tuple:
 
 
 def _chest_fetch(item, aims):
-    """The USE_OBJECT that gets `item` from the chests that hold it, None when
-    no chest does."""
-    _item_aims, chests, _creature_spawns, object_spawns = aims[:4]
-    found = chests.get(item, ())
+    """The USE_OBJECT that gets `item` from the chests or resource nodes that
+    hold it, None when no source does."""
+    _item_aims, chests, resource_loot, _creature_spawns, object_spawns = aims[:5]
+    found = tuple(chests.get(item, ())) + tuple(resource_loot.get(item, ()))
     if not found:
         return None
     spots = tuple(s for g in found for s in object_spawns.get(g, ()))
@@ -1311,9 +1320,10 @@ def _chest_fetch(item, aims):
 def _item_use(item, provided, aims):
     """The Use of one item the member uses: beside a spell-focus gameobject
     (USE_HERE), or on a creature (USE_ITEM); None when it has no target. An
-    item the take does not hand over carries the chest it is fetched from."""
-    item_aims, _chests, creature_spawns, object_spawns = aims[:4]
-    focus = aims[4] if len(aims) > 4 else {}
+    item the take does not hand over carries the chest or resource node it is
+    fetched from."""
+    item_aims, _chests, _resource_loot, creature_spawns, object_spawns = aims[:5]
+    focus = aims[5] if len(aims) > 5 else {}
     handed = item in provided
     fetch = None if handed else _chest_fetch(item, aims)
     foci = focus.get(item, ())
@@ -1342,14 +1352,23 @@ def _scripted_focus(item, creature_spawns) -> tuple:
 
 def _uses(r, items, provided, droppers, aims) -> tuple:
     """The Uses of one quest: items used beside a forge or on creatures (each
-    fetched first from a chest when the take does not hand it over), chests
-    that hold a required item no creature drops, and gameobject objectives.
+    fetched first from a chest or resource node when the take does not hand it
+    over), chests and resource nodes that hold a required item no creature
+    drops, and gameobject objectives.
 
-    `aims` is (item -> creature entries, item -> chest entries, spawns by
-    creature entry, spawns by gameobject entry, item -> spell-focus
-    gameobject entries, creature -> its summoners and rank). `provided` holds
-    what the take hands over and what that holds (HELD_SQL)."""
-    _item_aims, chests, creature_spawns, object_spawns = aims[:4]
+    `aims` is (item -> creature entries, item -> chest entries, item -> resource
+    node entries, spawns by creature entry, spawns by gameobject entry, item ->
+    spell-focus gameobject entries, creature -> its summoners and rank).
+    `provided` holds what the take hands over and what that holds (HELD_SQL)."""
+    _item_aims, chests, resource_loot, creature_spawns, object_spawns = aims[:5]
+    # Combine chest and resource node sources for USE_OBJECT
+    object_sources = {}
+    for k, v in chests.items():
+        object_sources.setdefault(k, []).extend(v)
+    for k, v in resource_loot.items():
+        object_sources.setdefault(k, []).extend(v)
+    # Convert to tuples for Use constructor
+    object_sources = {k: tuple(v) for k, v in object_sources.items()}
     out = []
     required = [i for i, _n in items]
     for item in dict.fromkeys([*provided, *_sources(r), *required]):
@@ -1365,7 +1384,7 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
             creature_spawns.get(e) for e in droppers.get(item, ())
         ):
             continue
-        found = chests.get(item, ())
+        found = object_sources.get(item, ())
         if found:
             spots = tuple(s for g in found for s in object_spawns.get(g, ()))
             out.append(Use(USE_OBJECT, item, count, found, spots))
@@ -1393,11 +1412,11 @@ def _mainhand_cast(qid, aims):
     one or the forge's gameobject rows were not read."""
     if qid not in MAINHAND_CASTS:
         return None
-    focus = aims[4] if len(aims) > 4 else {}
+    focus = aims[5] if len(aims) > 5 else {}
     foci = focus.get((CAST_MAINHAND, qid), ())
     if not foci:
         return None
-    object_spawns = aims[3]
+    object_spawns = aims[4]
     # The core requires a Runeforge within 10 yards. Finish at eight yards
     # to leave room for movement between arrival and the cast.
     spots = tuple(replace(s, near=8) for g in foci for s in object_spawns.get(g, ()))
@@ -1487,6 +1506,7 @@ def build(
     trained_rows=(),
     use_rows=(),
     chest_rows=(),
+    resource_loot_rows=(),
     object_rows=(),
     focus_rows=(),
     start_rows=None,
@@ -1501,13 +1521,13 @@ def build(
     `giver_rows` are GIVERS_SQL's, `spawn_rows` SPAWNS_SQL's for every creature
     an objective names (a creature to kill, one that drops a required item, or
     one an item is used on) and `loot_rows` LOOT_SQL's. `use_rows` are
-    USE_ITEMS_SQL's, `chest_rows` CHEST_SQL's and `object_rows`
-    OBJECT_SPAWNS_SQL's: with none of them no quest has a use, as on a world
-    read before the verbs existed. `start_rows` are STARTERS_SQL's: the quests a
-    gameobject or an item starts. `summon_rows` are SUMMONERS_SQL's over the
-    objective creatures, and `held_rows` HELD_SQL's over the items the takes
-    hand over. `condition_rows` are CONDITIONS_SQL's: what each quest needs
-    rewarded before it is offered (Quest.needs).
+    USE_ITEMS_SQL's, `chest_rows` CHEST_SQL's, `resource_loot_rows`
+    RESOURCE_LOOT_SQL's and `object_rows` OBJECT_SPAWNS_SQL's: with none of them
+    no quest has a use, as on a world read before the verbs existed. `start_rows`
+    are STARTERS_SQL's: the quests a gameobject or an item starts. `summon_rows`
+    are SUMMONERS_SQL's over the objective creatures, and `held_rows` HELD_SQL's
+    over the items the takes hand over. `condition_rows` are CONDITIONS_SQL's:
+    what each quest needs rewarded before it is offered (Quest.needs).
     isle_orb_rows are spawns of the Undercity Orb that brings Blood Elves to
     map 530.
     """
@@ -1518,6 +1538,7 @@ def build(
     aims = (
         _targets(use_rows),
         _targets(chest_rows, "item", "entry"),
+        _targets(resource_loot_rows, "item", "entry"),
         by_entry,
         _spawns_by_entry(object_rows),
         _focus_targets(focus_rows),

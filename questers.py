@@ -803,6 +803,7 @@ def catalogue(
     ender_rows,
     link_rows=(),
     chest_rows=(),
+    resource_loot_rows=(),
     object_rows=(),
     condition_rows=(),
 ):
@@ -814,9 +815,9 @@ def catalogue(
     Only the classic world: a quest is kept when its zone holds a quest whose
     giver is spawned on a classic continent, or is one of the starting lands.
 
-    `chest_rows` (classquest.CHEST_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
-    name the chests that hold a required item no creature drops and where they
-    stand: each such quest carries a USE_OBJECT use (`chest_spots`).
+    `chest_rows` (classquest.CHEST_SQL's), `resource_loot_rows` (classquest.RESOURCE_LOOT_SQL's)
+    and `object_rows` (OBJECT_SPAWNS_SQL's) name the chests and resource nodes that hold a required item
+    no creature drops and where they stand: each such quest carries a USE_OBJECT use (`chest_spots`).
     """
     rows = list(quest_rows or ())
     book = classquest.build(
@@ -825,6 +826,7 @@ def catalogue(
         spawn_rows,
         loot_rows,
         chest_rows=chest_rows,
+        resource_loot_rows=resource_loot_rows,
         object_rows=object_rows,
         start_rows=start_rows,
         every=True,

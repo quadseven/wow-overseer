@@ -45668,8 +45668,12 @@ def _quester_catalogue():
         givers = _job_read(cur, "quester quest givers", classquest.GIVERS_SQL.format(quests=qids))
         items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
         loot = _class_rows(cur, "quester quest loot", classquest.LOOT_SQL, "items", items)
+        # Resource nodes (mining, herbalism) are gameobject type 2, not chests (type 3).
+        # Read them separately so quests with mining/herbalism objectives get USE_OBJECT.
+        resource_loot = _class_rows(cur, "quester quest resource loot",
+                                    classquest.RESOURCE_LOOT_SQL, "items", items)
         entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                   if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
+                   if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot} | {int(r["entry"]) for r in resource_loot}
         spawns = _class_rows(cur, "quester quest spawns", classquest.SPAWNS_SQL, "entries",
                              entries)
         starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
@@ -45680,11 +45684,17 @@ def _quester_catalogue():
         # An item no creature drops may sit in a chest: read the chests that
         # hold a required item and where they stand, so the questers open them.
         chests = _class_rows(cur, "quester quest chests", classquest.CHEST_SQL, "items", items)
+        # Also read resource node spawns (mining/herbalism nodes) for USE_OBJECT.
+        resource_nodes = _class_rows(cur, "quester quest resource spawns",
+                                     classquest.OBJECT_SPAWNS_SQL, "entries",
+                                     {int(r["entry"]) for r in resource_loot})
         objects = _class_rows(cur, "quester quest chest spawns",
                               classquest.OBJECT_SPAWNS_SQL, "entries",
                               {int(r["entry"]) for r in chests})
+        # Combine chest spawns and resource node spawns
+        all_objects = list(objects) + list(resource_nodes)
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, objects, conditions)
+                                            links, chests, resource_loot, all_objects, conditions)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
