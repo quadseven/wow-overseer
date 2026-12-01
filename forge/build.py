@@ -206,6 +206,7 @@ def plan(cfg: Config, classes: dict[str, TableClass]) -> list[Step]:
         ]
     )
     dbimport_conf = cfg.workdir / DBIMPORT_CONF
+    dbimport_logs = cfg.workdir / "logs"
     datadir_flag = shlex.quote(f"--datadir={datadir.as_posix()}")
     start = (
         f"mysqld {flags} --initialize-insecure {datadir_flag} && "
@@ -219,6 +220,11 @@ def plan(cfg: Config, classes: dict[str, TableClass]) -> list[Step]:
             f"{cfg.mysql_host};{port};root;;acore_characters",
         ),
         ("AC_UPDATES_ENABLE_DATABASES", "7"),
+        # The dist leaves LogsDir empty, so the file appender would open its log
+        # in the working directory, which is read-only in a pod.
+        ("AC_LOGS_DIR", dbimport_logs.as_posix()),
+        # Never ask on stdin; the schemas exist by then (create-databases).
+        ("AC_DISABLE_INTERACTIVE", "1"),
     )
 
     steps = [
@@ -245,7 +251,9 @@ def plan(cfg: Config, classes: dict[str, TableClass]) -> list[Step]:
         ),
         Step(
             "dbimport-conf",
-            fn=lambda: write_dbimport_conf(cfg.db_import_cmd, dbimport_conf),
+            fn=lambda: write_dbimport_conf(
+                cfg.db_import_cmd, dbimport_conf, dbimport_logs
+            ),
         ),
         Step(
             "db-import",
@@ -329,12 +337,18 @@ def plan(cfg: Config, classes: dict[str, TableClass]) -> list[Step]:
     return steps
 
 
-def write_dbimport_conf(db_import_cmd: Sequence[str], target: pathlib.Path) -> None:
-    """Write dbimport.conf from the dist file shipped beside the binary.
+def write_dbimport_conf(
+    db_import_cmd: Sequence[str],
+    target: pathlib.Path,
+    logs_dir: pathlib.Path | None = None,
+) -> None:
+    """Write dbimport.conf from the dist file shipped with the binary.
 
     The image entrypoint normally does this; the forge calls the binary directly.
-    Database addresses come from AC_* environment overrides, so the dist defaults
-    are enough.
+    Database addresses and the logs dir come from AC_* environment overrides, so
+    the dist defaults are enough. The core's image keeps the defaults in
+    env/ref/etc and leaves env/dist/etc empty (its entrypoint copies them across),
+    so that is looked at too: nothing outside the workdir is written.
     """
     exe = shutil.which(db_import_cmd[0]) or db_import_cmd[0]
     base = pathlib.Path(exe).resolve().parent
@@ -342,10 +356,13 @@ def write_dbimport_conf(db_import_cmd: Sequence[str], target: pathlib.Path) -> N
         base / DBIMPORT_DIST,
         base.parent / "etc" / DBIMPORT_DIST,
         base / "etc" / DBIMPORT_DIST,
+        base.parent.parent / "ref" / "etc" / DBIMPORT_DIST,
     ):
         if candidate.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidate, target)
+            if logs_dir is not None:
+                logs_dir.mkdir(parents=True, exist_ok=True)
             return
     raise StepFailed(f"dbimport-conf: no {DBIMPORT_DIST} found beside {exe}")
 

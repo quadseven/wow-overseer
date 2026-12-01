@@ -51,6 +51,17 @@ class ThePageUsesItsOwnFonts(unittest.TestCase):
         self.assertEqual(missing, set())
         self.assertEqual(len(present), sum(map(len, icons_in_sources(HERE).values())))
 
+    def test_every_section_icon_is_in_both_weights(self):
+        # The tab bar and sidebar build "ph" / "ph-fill" + " ph-" + icon, a
+        # class no literal scan sees, so five tabs drew no icon (#3475).
+        shell = (APP / "shell.js").read_text(encoding="utf-8")
+        nav = re.findall(r'\{ key: "[a-z]+",[^}]*icon: "([a-z0-9-]+)"', shell)
+        self.assertGreater(len(nav), 0)
+        used = icons_in_sources(HERE)
+        for name in nav:
+            self.assertIn(name, used["ph"], name)
+            self.assertIn(name, used["ph-fill"], name)
+
     def test_glyph_scanner_ignores_the_generated_font_stylesheet(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
