@@ -106,6 +106,7 @@ PURE MODULE: rows in, steps and sentences out. No MySQL, no clock.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -136,6 +137,7 @@ import guildtrades
 import guineapig
 import hunterpet
 import keep
+import lootpolicy
 import mountbuy
 import purse
 import pvpgear
@@ -2868,13 +2870,81 @@ def vendor_judge(member, protected=frozenset()) -> vendorsale.Judge:
     )
 
 
+# THE GUILD LOOT POLICY'S READ OF ONE PLAN PASS (#1592): holder name -> the
+# guids of the carried stacks a `sell` row may be written for. The bridge reads
+# it with the policy the row writer asks (bridge._guild_sale_policy) before the
+# plan runs, and `sale_policy` holds it for the plan alone, because the plan is
+# synchronous and reads no database. A member the read does not name is
+# planned as before.
+_SALE_POLICY: dict = {}
+
+
+@contextlib.contextmanager
+def sale_policy(allowed_by_holder):
+    """Hold the loot policy's read of this pass for the plan inside the block."""
+    global _SALE_POLICY
+    held, _SALE_POLICY = _SALE_POLICY, dict(allowed_by_holder or {})
+    try:
+        yield
+    finally:
+        _SALE_POLICY = held
+
+
+# A member whose bags stand at or under this many free slots is judged by the
+# sale policy's read: the sales that matter to it are the ones for room.
+SALE_POLICY_FREE_SLOTS = 8
+
+
+def sale_candidates(member) -> tuple:
+    """The stacks whose `sell` row the loot policy must be asked about before
+    the plan lists them: priced gray and common stacks the member carries, and
+    every stack its raid seat's item plan sells (lootpolicy.decide files each
+    uncommon or better item under another route, so only the plan's own sales
+    can name one). Empty for a member whose bags are not tight."""
+    free = member.free_slots
+    if free is None or not (
+        loot_room_short(member) or int(free) <= SALE_POLICY_FREE_SLOTS
+    ):
+        return ()
+    own = [
+        c
+        for c in (member.carried or ())
+        if int(c.quality) <= lootpolicy.COMMON and int(c.sell_price) > 0
+    ]
+    have = {int(c.guid) for c in own}
+    own += [
+        c
+        for c in (member.plan_sales or ())
+        if int(c.sell_price) > 0 and int(c.guid) not in have
+    ]
+    return tuple(own)
+
+
+def policy_allows(member, stack) -> bool:
+    """Whether the policy's read of this pass lets a sell row go for `stack`.
+    True for a member the read does not name."""
+    allowed = _SALE_POLICY.get(member.name)
+    return allowed is None or int(stack.guid) in allowed
+
+
 def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     """The stacks this member sells at the counter, priciest first, at most
     MAX_SALES: every one vendorsale lets go that overseer_keep does not hold.
 
     `allow(stack)`, when given, is asked before the MAX_SALES cut: a stack it
     refuses is left out, so the cut keeps the stacks a sell row can be written
-    for (questers.sell_step passes the guild loot policy, #1813)."""
+    for (questers.sell_step passes the guild loot policy, #1813).
+
+    PLANS ONLY WHAT THE LOOT POLICY LETS GO (#1592). Every sell row passes the
+    guild loot policy (#2723) and the first row it refuses ends the step, so a
+    pricier uncommon gem or green piece in front of the white goods meant a
+    walk that arrived and sold nothing: in the 71 hours to 2026-12-01 15:40Z
+    the guild members' make-room, sale and seat sale walks arrived 630 times
+    and wrote 4 sell rows. When the pass holds the policy's read of this
+    member (`sale_policy`), a stack it does not list is left out before the
+    cut, for every caller of this function."""
+    if allow is None and member.name in _SALE_POLICY:
+        allow = functools.partial(policy_allows, member)
     judge = vendor_judge(member, protected)
     second_best = vendorsale.redundant_upgrades(member.carried, judge)
     second_best |= vendorsale.cloth_overflow(member.carried, judge)
@@ -5014,7 +5084,14 @@ def _on_call_step(m, door, recent, cap, shards):
     )
 
 
-def plan(
+def plan(members, *, sale_ok=None, **kwargs):
+    """`_plan`, with the loot policy's read of this pass (`sale_policy`, #1592)
+    held for it: `sale_ok` is bridge._guild_sale_policy's answer."""
+    with sale_policy(sale_ok):
+        return _plan(members, **kwargs)
+
+
+def _plan(
     members,
     *,
     masters=None,
@@ -9276,7 +9353,11 @@ def _room_material_sale(m, said, kept, book, cap, need):
     value stacks a vendor buys, as many as the move needs. A player out of
     room sells its meat at the next vendor; it does not throw it away."""
     priced = sorted(
-        (c for c in _room_materials(m, kept, book) if int(c.sell_price) > 0),
+        (
+            c
+            for c in _room_materials(m, kept, book)
+            if int(c.sell_price) > 0 and policy_allows(m, c)
+        ),
         key=lambda c: (int(c.sell_price) * int(c.count), int(c.guid)),
     )[: max(1, int(need))]
     return _room_vendor_step(m, said, priced, cap)
