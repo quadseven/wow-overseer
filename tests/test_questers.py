@@ -848,6 +848,44 @@ class Broken(unittest.TestCase):
             )
         self.assertEqual(reason, questers.NO_OBJECTIVES)
 
+    def test_stone_of_the_tides_empty_world_rows_are_explained_after_a_stall(self):
+        quest_id, zone = 578, 33
+        # The quest fields mirror the ticket's rows; the giver records below
+        # are synthetic so this test isolates the missing objective rows.
+        row = quest(
+            quest_id,
+            zone,
+            37,
+            min_level=32,
+            prev=616,
+            title="The Stone of the Tides",
+        )
+        row["npc_count1"] = 0
+        cat = world(
+            extra_quests=[row],
+            extra_givers=[
+                giver(quest_id, "start", 5780, 578, 0, 0),
+                giver(quest_id, "end", 5780, 578, 0, 0),
+            ],
+        )
+        member = mirra(
+            name="Quester A",
+            level=37,
+            zone_id=zone,
+            quests_done=frozenset({616}),
+            quest_log={quest_id: questers.STATUS_INCOMPLETE},
+        )
+
+        world_quest = cat.quest(quest_id)
+        self.assertEqual((world_quest.kills, world_quest.items), ((), ()))
+        p, _clock = self._play(member, 120, cat=cat)
+
+        self.assertEqual(
+            [(broken.quest, broken.reason) for broken in p.broken],
+            [(quest_id, questers.NO_OBJECTIVES)],
+        )
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, quest_id))
+
     def test_failed_trial_of_the_lake_explains_its_missing_objectives(self):
         # Fixture values are the ticket's world rows; quest() defaults all
         # required objective columns to empty.
