@@ -111,6 +111,10 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
+  * OBJECT_OBJECTIVE: the same two hours, on a quest whose only objectives
+    are required gameobjects (a negative RequiredNpcOrGo) with no use verb to
+    work them. A quest that has a use is never called objective-free: it
+    stalls like any other when it does not move;
   * REFUSED_TAKE / REFUSED_TURN_IN: the world refused the take or the hand-in
     FAILS_BEFORE_BROKEN times in a day, with its own words appended;
   * CANNOT_TURN_IN: the world refused the hand-in once and said no retry
@@ -284,6 +288,11 @@ OFF_HOME_MAP = (
 )
 STALLED = "its objectives did not move for 2 hours of play"
 NO_OBJECTIVES = "the world rows define no required creature, item, or object objective a quester can work"
+# A quest whose only objectives are required gameobjects (a negative
+# RequiredNpcOrGo) and that has no use-gameobject to work them: the rows DO
+# define objectives, so NO_OBJECTIVES would misreport it, but no quester verb
+# works one (classquest.blocker_of, OBJECT).
+OBJECT_OBJECTIVE = "its required objective is a gameobject, which no quester verb works"
 SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
 GIVER_MISSING = "the quest giver is not in the world"
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
@@ -2185,7 +2194,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
     if classhunt.wanted(quest) == 0 and not quest.uses:
-        notes.append(NO_OBJECTIVES)
+        notes.append(OBJECT_OBJECTIVE if quest.objects else NO_OBJECTIVES)
     return "; ".join([FAILED, *notes])
 
 
@@ -2281,8 +2290,17 @@ def _broken_reason(
         status == STATUS_INCOMPLETE
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
+        and not quest.uses
     ):
-        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
+        if facts.scripted_event:
+            return SCRIPTED_EVENT
+        # classhunt.wanted counts kills and items only, so a quest whose
+        # objectives are gameobjects (or a use) reads as zero here. A quest
+        # with a use has work a quester does, and falls through to the stall
+        # below if it does not move, as _failed_reason already treats it.
+        # With none, name what the rows say rather than claiming they define
+        # no objective.
+        return OBJECT_OBJECTIVE if quest.objects else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
