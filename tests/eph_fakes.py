@@ -329,12 +329,16 @@ class FakeCluster:
         job = self.objs.pop((kind, ns, name), None)
         if job and kind == "jobs":
             uid = job["metadata"]["uid"]
+            orphan = "--cascade=orphan" in rest
             for key, o in list(self.objs.items()):
-                if any(
-                    r.get("uid") == uid
-                    for r in o["metadata"].get("ownerReferences", [])
-                ):
-                    del self.objs[key]
+                refs = o["metadata"].get("ownerReferences", [])
+                if any(r.get("uid") == uid for r in refs):
+                    if orphan:
+                        o["metadata"]["ownerReferences"] = [
+                            r for r in refs if r.get("uid") != uid
+                        ]
+                    else:
+                        del self.objs[key]
         return 0, "", ""
 
 

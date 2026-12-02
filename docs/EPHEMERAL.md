@@ -620,6 +620,18 @@ naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
 
+A queued Job is bound to a node by its client-data claim, fixed at submit time,
+and a suspended Job's volumes cannot change. When the Job's own node refuses it
+for a node reason (at its world cap, short of disk, short of memory) and another
+configured node that takes its class would admit it on this pass, the dispatcher
+moves it: it deletes the Job with its dependents orphaned and waits for the name
+to be free, so the run ConfigMap survives, creates the Job again under the same
+name with the other node's claim, still suspended, and starts it. Nodes with the
+most free world slots are tried first. If the create fails, the Job is created
+again on its old node. A quota refusal never moves a Job. A batch can therefore
+run its arms on different nodes. The runner setting `relocate_waiting` (default
+true) turns this off.
+
 `withdraw` drops a batch that should not run (a wrong decree, a superseded fix
 commit, a batch submitted twice) without `kubectl delete`. It creates one request
 ConfigMap, `eph-withdraw-<batch-id>`, labelled `eph/withdraw`. On its next pass the
@@ -636,11 +648,12 @@ deleted. Finished Jobs are left to the Job's own `ttlSecondsAfterFinished`.
 The dispatcher's ServiceAccount Role is part of the cluster manifests, outside this
 repository. `dispatch.DISPATCHER_RULES` lists what the code asks of the API, and a
 test holds every call inside it. Compared with the earlier dispatcher, the new
-permission is `delete` on `configmaps`, in the ephemeral namespace only. The Role
-must grant exactly these verbs and no others:
+permissions are `get` and `create` on `jobs`, in the ephemeral namespace only, for
+moving a queued Job (`kubectl delete --wait` reads the Job until it is gone). The
+Role must grant exactly these verbs and no others:
 
 - `leases.coordination.k8s.io`: `get`, `create`, `update`
-- `jobs`: `list`, `patch`, `delete`
+- `jobs`: `get`, `list`, `create`, `patch`, `delete`
 - `configmaps`: `list`, `create`, `delete`
 - `pods`, `resourcequotas`: `list`
 - `nodes/proxy`: `get`
