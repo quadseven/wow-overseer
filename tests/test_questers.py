@@ -2,6 +2,7 @@
 and a quest that stops progressing is broken with its reason."""
 
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import classhunt
@@ -894,6 +895,42 @@ class Broken(unittest.TestCase):
                 {},
             )
         self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def _gameobject_quest(self):
+        # Quest 2988's rows: a signed (gameobject) RequiredNpcOrGo and no kill
+        # or item. The planner gives it a use-gameobject verb.
+        row = quest(2988, ELWYNN, 15, prev=302, title="Witherbark Cages", kill=-144066)
+        cat = world(extra_quests=[row])
+        world_quest = cat.quest(2988)
+        self.assertEqual((world_quest.kills, world_quest.items), ((), ()))
+        self.assertTrue(world_quest.objects and world_quest.uses)
+        return cat, world_quest
+
+    def _stall_reason(self, cat, world_quest):
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            return questers._broken_reason(
+                world_quest,
+                cat.facts[world_quest.id],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+            )
+
+    def test_a_quest_with_a_gameobject_use_is_not_called_objective_free(self):
+        cat, world_quest = self._gameobject_quest()
+        reason = self._stall_reason(cat, world_quest)
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertEqual(reason, questers.STALLED)
+
+    def test_required_gameobjects_with_no_use_verb_say_so(self):
+        cat, world_quest = self._gameobject_quest()
+        bare = replace(world_quest, uses=())
+        self.assertEqual(self._stall_reason(cat, bare), questers.OBJECT_OBJECTIVE)
+        self.assertEqual(
+            questers._failed_reason(bare, cat.facts[bare.id]),
+            questers.FAILED + "; " + questers.OBJECT_OBJECTIVE,
+        )
 
     def test_stone_of_the_tides_empty_world_rows_are_explained_after_a_stall(self):
         quest_id, zone = 578, 33
