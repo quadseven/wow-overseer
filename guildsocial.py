@@ -79,6 +79,7 @@ import gearupgrades
 import guildrun
 import guildsaid
 import jev
+import preraid
 import raidroles
 import recap
 
@@ -551,7 +552,8 @@ def drop_gain(drop: dict, gear: dict, spec: str, level: int) -> tuple:
 
 
 def index_drops(encounter_rows: list, loot_rows: list) -> dict:
-    """map id -> [(loot row, boss name)], each boss's drop once."""
+    """map id -> [(loot row, boss name)], each item once per wing: wings share a
+    map id, and a door serves only its own wing's drops (_drops_at, #3532)."""
     boss_name: dict = {}
     bosses_on: dict = {}
     for row in encounter_rows:
@@ -565,13 +567,33 @@ def index_drops(encounter_rows: list, loot_rows: list) -> dict:
     for map_id, creatures in bosses_on.items():
         seen = set()
         for creature in sorted(creatures):
+            wing = _wing_of(map_id, creature)
             for row in loot.get(creature, []):
                 item = int(row.get("Item") or 0)
-                if item in seen:
+                if (wing, item) in seen:
                     continue
-                seen.add(item)
+                seen.add((wing, item))
                 out.setdefault(map_id, []).append((row, boss_name[creature]))
     return out
+
+
+def _wing_of(map_id: int, creature: int) -> str | None:
+    """The door keyword whose wing a boss stands in (preraid.WING_BOSSES), None
+    on a map with one door or for a boss that table does not list."""
+    for keyword, bosses in preraid.WING_BOSSES.get(map_id, {}).items():
+        if creature in bosses:
+            return keyword
+    return None
+
+
+def _drops_at(door, drops_by_map: dict) -> list:
+    """The drops reachable through this door: its map's, less another wing's.
+    A boss in no listed wing stays credited to every door of its map."""
+    return [
+        (row, boss)
+        for row, boss in drops_by_map.get(door.map_id, [])
+        if _wing_of(door.map_id, int(row.get("creature") or 0)) in (None, door.keyword)
+    ]
 
 
 def level_doors(level: int, all_doors: list, faction: str) -> list:
@@ -595,7 +617,7 @@ def needs_for(
     for door in doors:
         best = None
         if spec:
-            for drop, _boss in drops_by_map.get(door.map_id, []):
+            for drop, _boss in _drops_at(door, drops_by_map):
                 gain, index = drop_gain(drop, mate.gear, spec, member.level)
                 if index is None:
                     continue
