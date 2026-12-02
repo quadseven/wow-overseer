@@ -11,6 +11,7 @@ import questcatalogue
 import questers
 
 ELWYNN, NORTHSHIRE, WESTFALL, REDRIDGE, DUSKWOOD = 12, 9, 40, 44, 10
+BADLANDS = 15
 HUMAN, ORC = 1, 2
 PRIEST, WARRIOR = 5, 1
 ALLIANCE_MASK, HORDE_MASK = 1101, 690
@@ -1288,6 +1289,46 @@ class Broken(unittest.TestCase):
         reason = next(reason for qid, reason in self.found if qid == 8)
         self.assertIn("questers cannot buy items from vendors", reason)
 
+    def test_coolant_heads_prevail_stall_names_its_unsourced_item(self):
+        # Ticket 3561's stored quest fields: Badlands, QuestLevel 37,
+        # MinLevel 35 and RequiredItemId1 3829 x1. The helper-built fixture
+        # has no drop, chest, provided-item or use rows for item 3829. The
+        # synthetic giver rows only put this quest in the catalogue.
+        coolant_heads = quest(
+            713,
+            BADLANDS,
+            37,
+            min_level=35,
+            title="Coolant Heads Prevail",
+        )
+        coolant_heads.update(item1=3829, item_count1=1)
+        cat = world(
+            extra_quests=[coolant_heads],
+            extra_givers=[
+                giver(713, "start", 1713, 1713, 0, 0),
+                giver(713, "end", 1713, 1713, 0, 0),
+            ],
+        )
+        holder = mirra(
+            level=37,
+            zone_id=BADLANDS,
+            quest_log={713: questers.STATUS_INCOMPLETE},
+            quest_item_objectives={713: {3829: 0}},
+            quests_done=frozenset({1, 2, 3, 4, 5, 6, 7, 20, 21, 30, 31}),
+        )
+
+        self.assertEqual(cat.quest(713).items, ((3829, 1),))
+        self.assertEqual(classquest.unsourced_items(cat.quest(713)), ((3829, 1),))
+        self._play(holder, 120, cat=cat)
+
+        reason = next(reason for qid, reason in self.found if qid == 713)
+        self.assertEqual(
+            reason,
+            "its objectives did not move for 2 hours of play, requires item 3829, "
+            "which no creature drops, no chest holds and no quest hands over; "
+            "questers cannot buy items from vendors",
+        )
+
     def test_defias_brotherhood_names_the_missing_wileys_note_source(self):
         defias = quest(
             132,
@@ -1498,8 +1539,8 @@ class Broken(unittest.TestCase):
     def test_an_unsourced_item_quest_names_no_invented_cause(self):
         # Quest 64 once carried a hard-coded reason that no creature drops its
         # item. The world rows say a wardrobe holds it (test_questers_chests),
-        # so with no source read at all the generic unsourced stall is the only
-        # reason the catalogue supports, and it names no quest.
+        # so with no source read at all the catalogue supports only the
+        # item's unsourced reason, which names no quest.
         heirloom = quest(64, WESTFALL, 12, title="The Forgotten Heirloom")
         heirloom.update(item1=841, item_count1=1)
         cat = world(
@@ -1522,7 +1563,7 @@ class Broken(unittest.TestCase):
         for i in range(1, 13):
             p = questers.plan(cat, member, clock, 600.0 * i)
         self.assertEqual([b.quest for b in p.broken], [64])
-        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED)
+        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED_ITEM % 841)
 
     def test_quest_91_solomons_law_stall_names_no_invented_cause(self):
         # Quest 91 (Solomon's Law) once carried a hard-coded reason that the
@@ -2243,7 +2284,7 @@ class VendorOnlyItemQuest(unittest.TestCase):
             {},
             vendor_item=COARSE_THREAD,
         )
-        self.assertEqual(reason, questers.STALLED_UNSOURCED)
+        self.assertEqual(reason, questers.STALLED_UNSOURCED_ITEM % COARSE_THREAD)
 
     def test_a_stall_with_a_huntable_objective_and_no_vendor_item_stays_stalled(self):
         cat = thread_world()

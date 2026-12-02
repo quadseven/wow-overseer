@@ -344,6 +344,9 @@ UNSOURCED_ITEM = (
     "requires item %d, which no creature drops, no chest holds and no quest "
     "hands over; questers cannot buy items from vendors"
 )
+# A held quest keeps the stall prefix so the ledger treats it as a retryable
+# attempt, and names the missing item's source rows so the reason is specific.
+STALLED_UNSOURCED_ITEM = STALLED + ", " + UNSOURCED_ITEM
 REFUSED_TURN_IN = "the turn-in NPC would not take it"
 # The module refused the hand-in and marked it never retryable (#19 in
 # quadseven/mod-overseer): the world names nothing that takes the quest in,
@@ -2273,6 +2276,8 @@ def _broken_reason(
     unsourced = bool(vendor_item) or (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
+    if vendor_item:
+        return STALLED_UNSOURCED_ITEM % vendor_item
     return STALLED_UNSOURCED if unsourced else STALLED
 
 
