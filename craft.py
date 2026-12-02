@@ -1561,8 +1561,16 @@ RECIPES: dict = {
             "135 - also the reagent Hi-Explosive Bomb needs later. "
             "max_skill was 150, past its own grey of 145",
         ),
-        # 145-174 deliberately empty - Whirring Bronze Gizmo / Bronze
-        # Framework / Explosive Sheep, see the module-level comment above.
+        Recipe(
+            3953,
+            "Bronze Framework",
+            min_skill=145,
+            max_skill=174,
+            focus=0,
+            note="2x Bronze Bar (2841) -> 1x Bronze Framework; trainer-taught at "
+            "145, grey 195, needs no focus; Bronze Bars come from Smelt Bronze "
+            "(2659) in Mining; fills the 145-174 hole #774 named",
+        ),
         Recipe(
             12585,
             "Solid Blasting Powder",
@@ -1678,7 +1686,7 @@ RECIPES: dict = {
             2657,
             "Smelt Copper",
             min_skill=1,
-            max_skill=69,
+            max_skill=64,
             focus=3,
             note="1x Copper Ore (2770) -> 1x Copper Bar (2840); "
             "RequiresSpellFocus = 3 (Forge), which bridge._forge_once "
@@ -1686,7 +1694,21 @@ RECIPES: dict = {
             "which is why this ships while infra#3617's Anvil-gated "
             "Blacksmithing recipes do not). AcquireMethod = 1: granted "
             "with Apprentice Mining, so no trainer visit is needed and "
-            "no trainer_spell row exists for it",
+            "no trainer_spell row exists for it. max_skill clipped to 64 "
+            "so it does not collide with Smelt Bronze at 65-114; Smelt "
+            "Copper is grey at 70 and the character has nothing to cast "
+            "at 65-69 until they learn Smelt Bronze from a trainer.",
+        ),
+        Recipe(
+            2659,
+            "Smelt Bronze",
+            min_skill=65,
+            max_skill=114,
+            focus=3,
+            note="1x Copper Bar (2840), 1x Tin Bar (3576) -> 1x Bronze Bar "
+            "(2841); trainer-taught (AcquireMethod 0, grey 115), needs a "
+            "Mining trainer visit before DriveCraft will cast it; closes the "
+            "Bronze Bar half of the 145-174 Engineering hole",
         ),
         Recipe(
             14891,

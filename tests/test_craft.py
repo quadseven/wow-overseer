@@ -92,6 +92,7 @@ MEASURED_FOCUS = {
     3931: 0,
     3973: 0,
     3938: 1,
+    3953: 0,
     3945: 0,
     12585: 0,
     12590: 1,
@@ -104,6 +105,7 @@ MEASURED_FOCUS = {
     19795: 1,
     # MINING - the smelts have explicit focus routes
     2657: 3,
+    2659: 3,
     14891: 543,
     # COOKING
     2538: 4,
@@ -240,6 +242,7 @@ MEASURED_BANDS = {
     3931: (1, 90, 105),
     3973: (1, 110, 140),
     3938: (1, 105, 155),
+    3953: (145, 145, 195),
     3945: (1, 125, 145),
     12585: (1, 175, 195),
     12590: (1, 175, 215),
@@ -252,6 +255,7 @@ MEASURED_BANDS = {
     19795: (1, 295, 315),
     # MINING
     2657: (1, 25, 70),
+    2659: (65, 65, 115),
     14891: (1, 300, 310),
     # COOKING
     2538: (1, 45, 85),
@@ -907,12 +911,13 @@ class EngineeringRecipeForTests(unittest.TestCase):
         self.assertIsNotNone(recipe)
         self.assertEqual(recipe.spell_id, 3945)  # Heavy Blasting Powder
 
-    def test_the_explosive_sheep_chain_gap_answers_none(self):
-        # 145-174: Whirring Bronze Gizmo / Bronze Framework / Explosive Sheep
-        # collide with Heavy Blasting Powder's own skill window and cannot
-        # all be stocked by this module's one-recipe-per-bracket model - see
-        # craft.py's module-level comment.
-        self.assertIsNone(craft.recipe_for(goals.SKILL_IDS["engineering"], 160))
+    def test_bronze_framework_fills_the_145_174_bracket(self):
+        # The 145-174 hole #774 named is closed: Bronze Framework
+        # (spell 3953, taught at 145, grey 195, needs no focus) eats
+        # Bronze Bars from Smelt Bronze (2659) in Mining.
+        recipe = craft.recipe_for(goals.SKILL_IDS["engineering"], 160)
+        self.assertIsNotNone(recipe)
+        self.assertEqual(recipe.spell_id, 3953)
 
 
 class ToolRecipeTests(unittest.TestCase):
@@ -1603,19 +1608,23 @@ class SpellFocusTests(unittest.TestCase):
 
     def test_the_trainer_taught_smelts_are_deliberately_absent(self):
         """Only Smelt Copper is `AcquireMethod = 1` - granted with Apprentice
-        Mining. The other nine are taught by a Mining trainer, and nothing in
-        this repo sends anybody to one for an individual recipe, so naming one
-        would make DriveCraft drop the errand with its "does not know the
-        recipe ... a planner bug" WARN. Bronze and Steel are absent for a
-        different reason again: both consume two smelted bars and a character
-        holds one craft_spell, so neither can ever be stocked."""
+        Mining. The other eight trainer-taught smelts are absent from
+        RECIPES because nothing in this repo sends a character to a Mining
+        trainer for an individual recipe, so naming one would make DriveCraft
+        drop the errand with its "does not know the recipe ... a planner bug"
+        WARN.         Bronze and Steel are absent for a different reason again: both
+        consume two smelted bars and a character holds one craft_spell, so
+        neither can ever be stocked. Smelt Bronze (2659) is the exception:
+        it ships so the 145-174 Engineering rung can consume Bronze Bars;
+        the family still needs a Mining trainer visit to hold the spell."""
         named = {
             recipe.spell_id for recipes in craft.RECIPES.values() for recipe in recipes
         }
-        for spell in (2658, 2659, 3304, 3307, 3308, 3569, 10097, 10098, 16153):
+        for spell in (2658, 3304, 3307, 3308, 3569, 10097, 10098, 16153):
             with self.subTest(spell=spell):
                 self.assertNotIn(spell, named)
         self.assertIn(2657, named)
+        self.assertIn(2659, named)
 
     def test_craft_errand_never_answers_with_a_smelt(self):
         """The two readers stay separate.
@@ -1635,11 +1644,14 @@ class SpellFocusTests(unittest.TestCase):
         self.assertEqual(craft.smelt_errand("Og", {"tailoring": 1}), 0)
 
     def test_smelt_errand_is_zero_above_the_one_shipped_bracket(self):
-        """Mining 70 is grey for Smelt Copper and the next bracket is
-        trainer-gated and deliberately unshipped, so this answers nothing
-        rather than naming a spell the character does not hold."""
-        self.assertEqual(craft.smelt_errand("Grug", {"mining": 70}), 0)
-        self.assertEqual(craft.smelt_errand("Grug", {"mining": 69}), 2657)
+        """Smelt Copper covers 1-64 (grey at 70, clipped to 64 to avoid the
+        Smelt Bronze bracket at 65-114). At mining 65-114, smelt_errand names
+        Smelt Bronze (2659) - the character still needs a Mining trainer visit
+        to hold it, but the errand names it. Above 114, nothing."""
+        self.assertEqual(craft.smelt_errand("Grug", {"mining": 70}), 2659)
+        self.assertEqual(craft.smelt_errand("Grug", {"mining": 69}), 2659)
+        self.assertEqual(craft.smelt_errand("Grug", {"mining": 64}), 2657)
+        self.assertEqual(craft.smelt_errand("Grug", {"mining": 115}), 0)
 
     def test_focus_for_reads_the_table_so_callers_do_not(self):
         self.assertEqual(craft.focus_for(2657), 3)
