@@ -417,13 +417,6 @@ class Dispatcher:
                 self._stats[key] = None
         return self._stats[key]
 
-    def _rolling_reserved_deployment(self, node):
-        """Return the first guarded deployment currently rolling on `node`, or None."""
-        for ref in getattr(node, "reserved_deployments", ()):
-            if not self._deployment_ready(ref):
-                return ref
-        return None
-
     def _deployment_ready(self, ref):
         """True when a guarded Deployment has all desired replicas ready."""
         key = ("deploy", ref)
