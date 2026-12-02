@@ -24,13 +24,16 @@ from . import anchors as anchors_mod
 from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
 from .ghx import GhError
 from .dispatch import finished as job_finished
-from .dispatch import node_free_memory
+from .dispatch import read_node_memory
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
 REALM_RANGE = range(100, 200)
 # Boot (15 min) plus the judge's bounded wait for the family to log in (10 min).
 BASE_DEADLINE_PAD = 25 * 60
+# The dispatcher republishes free memory every tick (under a minute); a map
+# older than this means no dispatcher is running, so the picker ignores it.
+NODE_MEMORY_MAX_AGE = 15 * 60
 _KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.]*$")
 _PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 BRIDGE = "bridge"  # the sidecar's container name in the template
@@ -561,7 +564,7 @@ def submit(
     if not _LABEL.match(decree_id):
         raise SubmitError("decree id is not a label-safe name")
     klass = world["class"]
-    node = _pick_node(cfg, klass, args.get("node"), kube)
+    node = _pick_node(cfg, klass, args.get("node"), kube, now=clock())
     template, classes, used = read_template(kube)
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
@@ -707,7 +710,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
     return presence
 
 
-def _pick_node(cfg, klass, wanted, kube=None):
+def _pick_node(cfg, klass, wanted, kube=None, now=None):
     if wanted:
         n = cfg.nodes.get(wanted)
         if n is None:
@@ -727,15 +730,21 @@ def _pick_node(cfg, klass, wanted, kube=None):
     # Spread runs by free memory instead of piling every one on the first node
     # listed (a node out of memory leaves its worlds Pending). A node at its
     # cap of worlds is left for the others; unreadable stats keep config order.
+    # Free memory is what the dispatcher last published (eph-node-memory), so
+    # the submitter needs no cluster-scoped read; a node it could not read, or
+    # a map older than NODE_MEMORY_MAX_AGE, is left out.
+    free = read_node_memory(
+        kube, time.time() if now is None else now, NODE_MEMORY_MAX_AGE
+    )
     try:
         counts = _worlds_per_node(cfg, kube)
-        room = [
-            (node_free_memory(kube, name), name)
-            for name in eligible
-            if counts.get(name, 0) < cfg.nodes[name].max_worlds
-        ]
     except (KubeError, KeyError, TypeError, ValueError):
         return eligible[0]
+    room = [
+        (free[name], name)
+        for name in eligible
+        if name in free and counts.get(name, 0) < cfg.nodes[name].max_worlds
+    ]
     if not room:
         return eligible[0]
     # Most free memory wins; ties keep config order (max keeps the first).
