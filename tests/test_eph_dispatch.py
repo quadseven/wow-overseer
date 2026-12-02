@@ -445,6 +445,33 @@ class EarlyStopTest(Base):
         self._pair("INVALID", "PASS")
         self.assertNotIn(("jobs", "wow-ephemeral", "eph-abc123-t2"), self.c.objs)
 
+    def _later_runs(self, age):
+        for rid, arm in (("abc123-c2", "control"), ("abc123-t2", "treatment")):
+            self.add(rid, arm, age=age)
+
+    def test_runs_whose_first_pair_is_gone_are_removed(self):
+        # No Job and no result for either first run: nothing can ever release these.
+        self._later_runs(age=3600)
+        self.tick()
+        for rid in ("abc123-c2", "abc123-t2"):
+            self.assertNotIn(("jobs", "wow-ephemeral", f"eph-{rid}"), self.c.objs)
+            self.assertIn(
+                ("configmaps", "wow-ephemeral", f"eph-result-{rid}"), self.c.objs
+            )
+        self.assertTrue(any("can never start" in line for line in self.logs))
+
+    def test_one_lost_first_run_strands_the_rest(self):
+        self.add("abc123-t1", "treatment", suspend=False)
+        self._later_runs(age=3600)
+        self.tick()
+        self.assertNotIn(("jobs", "wow-ephemeral", "eph-abc123-c2"), self.c.objs)
+
+    def test_a_batch_still_being_submitted_is_left_alone(self):
+        self._later_runs(age=60)
+        self.tick()
+        self.assertTrue(self.suspended("abc123-c2"))
+        self.assertTrue(self.suspended("abc123-t2"))
+
 
 class SynthesisTest(Base):
     def test_a_finished_job_without_a_result_becomes_invalid(self):
@@ -939,7 +966,8 @@ class CleanupTest(Base):
                     )
                 )
             elif verb == "get" and rest[0] == "--raw":
-                used.add(("get", "nodes/proxy"))
+                proxied = "/proxy/" in rest[1]
+                used.add(("get", "nodes/proxy" if proxied else "nodes"))
             elif verb == "get":
                 named = len(rest) > 1 and not rest[1].startswith("-")
                 used.add(("get" if named else "list", rest[0]))
