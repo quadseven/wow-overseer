@@ -1660,6 +1660,11 @@ KIND_ASK_DOOR = "guild_ask_door"
 def door_criteria(post: Post) -> dict:
     """keyword -> what asking for that door means, with its record."""
     out = {}
+    best_item = (
+        post.options[0].need.item
+        if post.options and post.options[0].need is not None
+        else ""
+    )
     for option in post.options:
         door, need = option.door, option.need
         gain = ask_reason(need) or "experience at this level"
@@ -1667,14 +1672,19 @@ def door_criteria(post: Post) -> dict:
             gain += "; it drops %s, a raid recipe nobody in the guild knows" % (
                 option.recipe
             )
+        serves_best = door.keyword == post.target or (
+            best_item and need is not None and need.item == best_item
+        )
+        need_tag = " (serves the asker's stated best need)" if serves_best else ""
         out[door.keyword] = (
-            "%s, for levels %d to %d; the asker would gain %s; record for groups "
+            "%s, for levels %d to %d; the asker would gain %s%s; record for groups "
             "of shape %s at band %s: %s"
             % (
                 door.place,
                 door.floor,
                 door.ceiling,
                 gain,
+                need_tag,
                 post.shape,
                 post.band,
                 option.record.words(),
@@ -1689,6 +1699,8 @@ def door_state(post: Post) -> dict:
         "asker": post.asker,
         "level_band": post.band,
         "group_shape": post.shape,
+        "stated_best_need": post.reason or "experience at this level",
+        "stated_best_need_door": post.target,
         "how_runs_are_judged": (
             "cleared = the dungeon finder marks the dungeon finished; a wipe, an "
             "abandoned run or a timeout is a failure; a group the finder turns "
@@ -1704,9 +1716,10 @@ def door_question(post: Post) -> dict:
             "guild chat to run a dungeon with it. Choose the dungeon it should "
             "ask for: one a group of this shape can clear and get into, where it "
             "gains the most. Each option says what the asker would gain and how "
-            "groups of this shape have done there. Prefer a dungeon with a good "
-            "record; a dungeon groups of this shape keep wiping in, or that the "
-            "dungeon finder keeps turning away, is a poor ask whatever it drops.",
+            "groups of this shape have done there. Rank the asker's stated best "
+            "need ahead of historical clear rate among eligible doors: prefer a "
+            "door that serves the stated best need unless groups of this shape "
+            "keep wiping there or the dungeon finder keeps turning them away.",
             door_criteria(post),
         )
     }
