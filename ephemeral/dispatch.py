@@ -417,19 +417,22 @@ class Dispatcher:
                 self._stats[key] = None
         return self._stats[key]
 
+    def _rolling_reserved_deployment(self, node):
+        """Return the first guarded deployment currently rolling on `node`, or None."""
+        for ref in getattr(node, "reserved_deployments", ()):
+            if not self._deployment_ready(ref):
+                return ref
+        return None
+
     def _deployment_ready(self, ref):
         """True when a guarded Deployment has all desired replicas ready."""
         key = ("deploy", ref)
         if key not in self._stats:
             ns, name = ref.split("/", 1)
             try:
-                dep = self.kube.get(
-                    "deployments", name, namespace=ns, missing_ok=True
-                )
+                dep = self.kube.get("deployments", name, namespace=ns, missing_ok=True)
             except KubeError as exc:
-                self.log(
-                    f"deployment {ref} unreadable ({type(exc).__name__}): {exc}"
-                )
+                self.log(f"deployment {ref} unreadable ({type(exc).__name__}): {exc}")
                 self._stats[key] = False
                 return False
             if dep is None:
@@ -445,10 +448,15 @@ class Dispatcher:
             obs_gen = status.get("observedGeneration")
             gen = meta.get("generation")
             stale = gen is not None and obs_gen is not None and obs_gen < gen
-            self._stats[key] = (
-                (not stale) and ready >= desired and available >= desired
-            )
+            self._stats[key] = (not stale) and ready >= desired and available >= desired
         return self._stats[key]
+
+    def _rolling_reserved_deployment(self, node):
+        """Return the first guarded deployment currently rolling on `node`, or None."""
+        for ref in getattr(node, "reserved_deployments", ()):
+            if not self._deployment_ready(ref):
+                return ref
+        return None
 
     def _quota(self):
         items = self.kube.list("resourcequotas")
@@ -865,9 +873,9 @@ class Dispatcher:
             return False, f"node does not take class {job_class(j)!r}", True
         if per_node.get(node.name, 0) >= node.max_worlds:
             return False, f"node is at its cap of {node.max_worlds}", False
-        for ref in getattr(node, "reserved_deployments", ()):
-            if not self._deployment_ready(ref):
-                return False, f"deployment {ref} is rolling on {node.name}", False
+        rolling = self._rolling_reserved_deployment(node)
+        if rolling is not None:
+            return False, f"deployment {rolling} is rolling on {node.name}", False
         if quota is None:
             return False, "the namespace quota could not be read", False
         for field, (hard, used) in quota.items():

@@ -1120,7 +1120,10 @@ class RelocateTest(Base):
         self.assertFalse(self.suspended("ddddd0-c1"))
         self.assertEqual(self.claim("ddddd0-c1"), "client-data-b")
         self.assertTrue(
-            any("deployment loom/loom-station is rolling on node-a" in m for m in self.logs)
+            any(
+                "deployment loom/loom-station is rolling on node-a" in m
+                for m in self.logs
+            )
         )
 
     def test_rolling_reserved_deployment_holds_when_no_other_node_fits(self):
@@ -1147,7 +1150,10 @@ class RelocateTest(Base):
         self.tick()
         self.assertTrue(self.suspended("ddddd2-c1"))
         self.assertTrue(
-            any("deployment loom/loom-station is rolling on node-b" in m for m in self.logs)
+            any(
+                "deployment loom/loom-station is rolling on node-b" in m
+                for m in self.logs
+            )
         )
         # Once the rollout settles, the world starts on node-b.
         self.c.put(
