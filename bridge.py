@@ -44882,7 +44882,9 @@ FARM_STAND_MEMO_KIND = "farm_stand"
 
 def _farm_memo_subject(cohort, state: dict) -> str:
     """Stable subject for one family, job and farm-order start time."""
-    return "%s|%s|%d" % (getattr(cohort, "key", cohort) or "",
+    family = (cohort.get("key") if isinstance(cohort, dict)
+              else getattr(cohort, "key", cohort))
+    return "%s|%s|%d" % (family or "",
                          state["job"], int(state["started"]))
 
 

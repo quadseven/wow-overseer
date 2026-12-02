@@ -867,6 +867,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
                 "_farm_order",
                 "_farm_reads_for",
                 "_farm_reads",
+                "_farm_memo_subject",
             ),
         )
         fake = types.SimpleNamespace(
