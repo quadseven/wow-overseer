@@ -49,6 +49,15 @@ class TheVerdict(unittest.TestCase):
         self.assertTrue(gate.is_economy("economy"))
         self.assertTrue(gate.is_economy("bag pressure"))
 
+    def test_ground_walk_passes_are_held_by_recall_and_instance(self):
+        # Ground-aim writers ("guild route", "gather") are released by
+        # _recall_door_errands, so they must also honor the recall cooldown
+        # and instance guard (#2280).
+        for claimant in ("guild route", "gather"):
+            self.assertTrue(gate.is_economy(claimant), claimant)
+            self.assertEqual(gate.RECALL_COOLDOWN, gate.decide(1060.0, 1000.0, claimant).reason)
+            self.assertEqual(gate.INSIDE_INSTANCE, gate.decide(1060.0, None, claimant, inside_instance=True).reason)
+
     def test_an_aim_that_is_not_the_economys_is_never_held(self):
         for claimant in sorted(gate.OTHER_CLAIMANTS):
             got = gate.decide(1060.0, 1000.0, claimant, inside_instance=True)
