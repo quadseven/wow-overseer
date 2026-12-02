@@ -2,6 +2,8 @@
 # approved seats and raid jobs, even with an under-level member. With the fix it
 # names that member and leaves the order queued, with neither write.
 # Control bridge: 2c739ea3e223cff6fbafcf49aeb9a941fd56c93d.
+# The door is the raid module's own: on map 0 in Blackrock Mountain, staged at the way-out landing
+# of areatrigger_teleport 2890 (anchor moltencore-raid-staging). No instance is arranged.
 decree: v1
 id: molten-core-order-refuses-unavailable
 proves:
@@ -12,10 +14,10 @@ runs: {control: 3, treatment: 3}
 duration: 5m
 cast:
   - who: Grug
-    set: {level: 60, alive: true, at: {areatrigger: 2886}}
+    set: {level: 60, alive: true, at: {captured: moltencore-raid-staging}}
     ceiling: "level 60 and position in the disposable world"
   - who: Ugga
-    set: {level: 49, alive: true, at: {areatrigger: 2886}}
+    set: {level: 49, alive: true, at: {captured: moltencore-raid-staging}}
     ceiling: "level 49 and position in the disposable world"
 act:
   - at: 0s
