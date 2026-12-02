@@ -2249,6 +2249,16 @@ def _broken_reason(
         and played >= STALL_SECONDS
     ):
         return FLAGON_OF_MEAD
+    if (
+        quest.id == 718
+        and status == STATUS_INCOMPLETE
+        and (4629, 1) in quest.items
+        and played >= STALL_SECONDS
+    ):
+        return (
+            "Mirages (quest 718) requires Supply Crate (item 4629), which only "
+            "gameobject 2867 holds; that chest has no spawns in the world"
+        )
     missing = _ender_missing(quest, facts, gone, object_gone)
     # An incomplete quest one of whose enders is an object with no static
     # spawn is not judged on its ender: a script or an event summons that
