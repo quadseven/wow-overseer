@@ -1,0 +1,48 @@
+# A family member with a standing travel aim dies; with the fix the bridge
+# re-judges the aim and releases it if it crosses a death cell (wow-overseer
+# issue 2539). Zug has a standing craft aim; Grug is seeded dead at the same
+# spot. Without the fix the aim stands until the lease expires; with it the
+# bridge releases it on the next pass.
+# Scope: one family, one standing aim, one pre-seeded death. The "two deaths on
+# the walk" half of the live box is not asserted here (requires two death
+# events during a run, which a decree cannot trigger).
+# Fix: wow-overseer pull for #2539, squash commit f72541e4.
+decree: v1
+id: standing-aim-released-after-death
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 2539
+    criterion: "a standing travel aim is released when a member dies on its walk (single pre-seeded death; two-death live half not asserted here)"
+fix: {repo: quadseven/wow-overseer, commit: "f72541e4"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 30m
+cast:
+  - who: Zug
+    set: {alive: true, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Grug
+    set: {alive: false, corpse_at: {creature: "Gazlowe"}, at: {graveyard: nearest}}
+    ceiling: "nothing granted; the death is the scenario"
+  - who: family:zug
+    set: {alive: true, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+act:
+  - at: 0s
+    roster: {who: family:zug, job: "craft"}
+observe:
+  - name: zug-and-family-are-online
+    role: precondition
+    when: start
+    online: cast
+  - name: grug-is-dead
+    role: precondition
+    when: start
+    sql: "SELECT COUNT(*) FROM corpse WHERE guid = @Grug"
+    expect: {scalar: "= 1"}
+  - name: zugs-standing-aim-is-released
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster WHERE name = 'Zug' AND enabled = 1 AND travel_npc IS NOT NULL AND travel_npc <> ''
+    expect: {scalar: "= 0"}

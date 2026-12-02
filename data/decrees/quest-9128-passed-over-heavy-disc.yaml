@@ -1,0 +1,51 @@
+# A family standing in Stormwind is offered quest 9128, whose end lies in
+# Eastern Plaguelands. The straight line from Stormwind misses the heavy Burning
+# Steppes disc (1313 yards off it), but the road crosses it. Before the fix the
+# council chose 9128 (straight-line test only); with the fix it passes it over
+# because the road runs through the disc (wow-overseer issue 2584).
+# Scope: one family in Stormwind, one take attempt for quest 9128. Does not
+# assert the "no quest goal routes through the disc" half (population-level).
+# Fix: wow-overseer pull #2585, squash commit 08c7deb6.
+decree: v1
+id: quest-9128-passed-over-heavy-disc
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 2584
+    criterion: "a family standing in Stormwind is not offered quest 9128 because the road to its end crosses the heavy Burning Steppes disc (single take attempt; route-through-disc half not asserted here)"
+fix: {repo: quadseven/wow-overseer, commit: "08c7deb6"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 15m
+cast:
+  - who: Zug
+    set: {alive: true, at: {creature: "Lord Grayson Shadowbreaker"}}
+    ceiling: "nothing granted but position"
+  - who: family:zug
+    set: {alive: true, at: {creature: "Lord Grayson Shadowbreaker"}}
+    ceiling: "nothing granted but position"
+act:
+  - at: 0s
+    command: {who: Zug, kind: quest, text: "take quest:9128"}
+observe:
+  - name: zug-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: zug-is-in-stormwind
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid = @Zug AND map_id = 0
+    expect: {scalar: "= 1"}
+  - name: the-take-was-attempted
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Zug' AND kind = 'quest' AND command LIKE 'take quest:9128%' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-9128-was-not-taken
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Zug' AND kind = 'quest' AND command LIKE 'take quest:9128%' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: "= 0"}

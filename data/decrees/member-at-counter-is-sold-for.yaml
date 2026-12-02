@@ -1,0 +1,49 @@
+# A roster family member that reaches a vendor counter with sell candidates is
+# sold for, not re-aimed or skipped (wow-overseer issue 2215). Grug stands at a
+# vendor counter with full bags and grey stacks; before the fix the bridge wrote
+# a fresh vendor aim and ended the counter hold, so no sell row was written.
+# With the fix, the member at the counter is not re-aimed and the sell pass
+# writes rows while the hold lasts.
+# Scope: one member at one counter, one sell cycle. The "family bag hold ends
+# within 30 minutes" half of the live box is family-level and not asserted here.
+# Fix: wow-overseer pull for #2215, squash commit 5abf1eda.
+decree: v1
+id: member-at-counter-is-sold-for
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 2215
+    criterion: "a member that reaches a vendor counter with sell candidates has kind='sell' rows written within one pass (single member; family hold half not asserted here)"
+fix: {repo: quadseven/wow-overseer, commit: "5abf1eda"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 20m
+cast:
+  - who: Grug
+    set:
+      alive: true
+      at: {creature: "Krinkle Goodsteel"}
+      free_backpack_slots: 4
+      items:
+        - {name: "Tarnished Silver Necklace"}
+        - {name: "Chipped Boar Tusk"}
+        - {name: "Tarnished Silver Necklace"}
+        - {name: "Chipped Boar Tusk"}
+    ceiling: "four grey vendor-junk stacks refilling four freed backpack slots; nothing else granted"
+act: []
+observe:
+  - name: grug-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: grug-has-sell-candidates
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory WHERE guid = @Grug AND bag = 0
+    expect: {scalar: ">= 1"}
+  - name: sell-rows-written-for-grug
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Grug' AND kind = 'sell' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: ">= 1"}
