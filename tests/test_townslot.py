@@ -2712,8 +2712,7 @@ class TheBlockerNamesWhoIsInTheWay(unittest.TestCase):
     STAGING = "at:0:-7508.3,-1039.7,180.9"
 
     def test_an_orphan_aim_under_the_campaign_is_named_the_campaigns(self):
-        # #2087: the Molten Core staging point read "unknown carrying" for 18
-        # hours of a campaign, and the live check counted it as non-campaign.
+        # #2087: a campaign's own staging aim must not read as "unknown".
         slot = townslot.Slot()
         slot.holder = townslot.Holder(
             claimant="", character="Grug", aim=self.STAGING, since=0.0
