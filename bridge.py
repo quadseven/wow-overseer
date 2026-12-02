@@ -30449,8 +30449,20 @@ class Bridge(discord.Client):
             state.get("visited"),
         )
         gathered = await self._farm_count(cohort, state, got, who)
+        prior_stand = state.get("stand")
         step = farmjob.decide(_farm_order(job, item, skill, got["name"], state),
                               _farm_reads_for(state, got, gathered))
+        if state.get("stand") != prior_stand:
+            subject = _farm_memo_subject(cohort, state)
+            stand = farmjob.stand_memo(state.get("stand"))
+            if stand is None:
+                await asyncio.to_thread(_memo_delete, FARM_STAND_MEMO_KIND, subject)
+            else:
+                await asyncio.to_thread(
+                    _memo_upsert, FARM_STAND_MEMO_KIND, subject, stand,
+                    state["started"], state["started"] +
+                    2 * farmjob.TIME_BOX_SECONDS + 3600,
+                )
         log.info("farm: %s %s: %s", who, step.action, step.line)
         await self._farm_act(cohort, leader, state, step, got["levels"], job)
         # GROUP UP ONLY WHEN THE STEP NEEDS AN INSTANCE (#2498). The order is
@@ -30660,9 +30672,13 @@ class Bridge(discord.Client):
                 (state.get("deaths_since") or state.get("started") or begun)
                 if same_renewed else begun
             )
+            subject = _farm_memo_subject({"key": slot},
+                                         {"job": job, "started": begun})
+            saved = (await asyncio.to_thread(_memo_read, FARM_STAND_MEMO_KIND)).get(subject)
+            stand = farmjob.restore_stand_memo(saved[0]) if saved else None
             state = {"job": job, "started": begun, "deaths_since": deaths_since,
                      "baseline": None, "held": None, "visited": {}, "aim": "",
-                     "walking": None}
+                     "walking": None, "stand": stand}
             self._farm_state[slot] = state
         return state
 
@@ -30677,8 +30693,7 @@ class Bridge(discord.Client):
         """
         held = int(got["held"])
         if state["baseline"] is None:
-            subject = "%s|%s|%d" % (getattr(cohort, "key", None) or "",
-                                     state["job"], int(state["started"]))
+            subject = _farm_memo_subject(cohort, state)
             memo = (await asyncio.to_thread(_memo_read, FARM_MEMO_KIND)).get(subject)
             if memo is not None and isinstance(memo[0], dict) and "baseline" in memo[0]:
                 state["baseline"] = int(memo[0]["baseline"])
@@ -44861,6 +44876,14 @@ FARM_SOURCE = "overseer:farm"
 FARM_RETELL_SECONDS = 300.0
 # The memo kind that keeps a farm order's starting count across a restart.
 FARM_MEMO_KIND = "farm_baseline"
+# The leader's node-dwell clock must also survive a bridge restart.
+FARM_STAND_MEMO_KIND = "farm_stand"
+
+
+def _farm_memo_subject(cohort, state: dict) -> str:
+    """Stable subject for one family, job and farm-order start time."""
+    return "%s|%s|%d" % (getattr(cohort, "key", cohort) or "",
+                         state["job"], int(state["started"]))
 
 
 def _family_farming(names) -> bool:
