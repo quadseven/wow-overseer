@@ -161,6 +161,43 @@ class TheBridgeMethod(unittest.TestCase):
         self.assertEqual([], acted)
         self.assertEqual([freeorders.FARM_REFUSAL], sent)
 
+    def test_an_unknown_item_asks_and_writes_nothing(self):
+        sent, written = [], []
+
+        class Channel:
+            async def send(self, line):
+                sent.append(line)
+
+        async def call(fn, prompt, system=""):
+            return '{"tool":"campaign","family":"Zug","dungeon":"deadmines","runs":0,"item":"NoSuchThing"}'
+
+        world = FakeWorld([])
+        ns = _load(
+            ["_free_order", "_set_queue"],
+            {
+                "asyncio": asyncio,
+                "campaignqueue": campaignqueue,
+                "core": core,
+                "freeorders": freeorders,
+                "log": _Log(),
+                "llmpool": types.SimpleNamespace(call=call),
+                "pymysql": types.SimpleNamespace(err=types.SimpleNamespace(MySQLError=RuntimeError)),
+                "_ask_llm": lambda *a: "",
+                "_fetch_queue_roster": world.fetch_roster,
+                "_queue_item_candidates": lambda entries: {},
+                "_write_queue": lambda *a: written.append(a),
+            },
+        )
+
+        async def act_on(decision, channel):
+            if isinstance(decision, core.QueueDirective):
+                await ns["_set_queue"](me, decision, channel)
+
+        me = types.SimpleNamespace(_act_on=act_on)
+        asyncio.run(ns["_free_order"](me, core.FreeOrder("run deadmines until NoSuchThing drops", SRC), Channel()))
+        self.assertEqual([], written)
+        self.assertTrue(any("NoSuchThing" in line for line in sent), sent)
+
 
 if __name__ == "__main__":
     unittest.main()
