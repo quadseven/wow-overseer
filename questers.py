@@ -2278,7 +2278,7 @@ def _broken_reason(
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
     ):
-        return NO_OBJECTIVES
+        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
