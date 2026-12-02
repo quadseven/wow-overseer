@@ -1852,6 +1852,12 @@ class Slot:
         why it could not be aimed names whichever of them is in its way.
         """
         holder = self.holder
+        if holder is not None and not holder.claimant and self.campaign:
+            # AN ORPHAN AIM ON A LEADER THE CAMPAIGN OWNS IS THE CAMPAIGN'S
+            # (#2087). The coordinator's staging aims are `at:` points and its
+            # town trip writes `vendor`; neither is in this ledger, so naming
+            # it "unknown" counted a campaign hold as somebody else's.
+            return "the campaign (%s) carrying %r" % (self.campaign, holder.aim)
         if holder is not None:
             return "%s carrying %r" % (holder.claimant or "unknown", holder.aim)
         r = self.reservation
