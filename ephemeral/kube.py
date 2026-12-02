@@ -84,6 +84,12 @@ class Kubectl:
         out = self._run(self._argv("get", "--raw", path, namespace=""))
         return self._json(out, f"raw {path}")
 
+    def logs(self, pod, container, tail):
+        """The last `tail` lines one container of a pod wrote (pods/log get)."""
+        return self._run(
+            self._argv("logs", pod, "-c", container, f"--tail={int(tail)}")
+        )
+
     def dry_run_json(self, text):
         """Let kubectl turn manifest text into one JSON object, creating nothing."""
         out = self._run(

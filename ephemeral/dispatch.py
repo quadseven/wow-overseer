@@ -56,6 +56,34 @@ _MUL = {
     "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
 }  # fmt: skip
 _REQUIRED_QUOTA = ("requests.cpu", "requests.memory")
+# A world that wrote no result: the log lines kept per container, and the seed
+# steps whose tails are always kept (see Dispatcher._failure_logs).
+FAILURE_LOG_LINES = 40
+LOG_LINE_CHARS = 300
+DIAGNOSTIC_CONTAINERS = ("seed", "seed-conf")
+
+
+def _failed_container(pod):
+    """{name, state} of the first container that exited non-zero or never finished."""
+    status = pod.get("status") or {}
+    unfinished = None
+    for key in ("initContainerStatuses", "containerStatuses"):
+        for c in status.get(key) or []:
+            state = c.get("state") or {}
+            done = state.get("terminated") or (c.get("lastState") or {}).get(
+                "terminated"
+            )
+            if done and done.get("exitCode", 0) != 0:
+                return {
+                    "name": c.get("name", ""),
+                    "state": f"exited {done.get('exitCode')} ({done.get('reason', '')})",
+                }
+            if not state.get("terminated") and unfinished is None:
+                kind = next(iter(state), "unknown")
+                unfinished = {"name": c.get("name", ""), "state": f"was {kind}"}
+    return unfinished
+
+
 _OPTIONAL_QUOTA = (
     "requests.ephemeral-storage",
     "limits.memory",
@@ -516,7 +544,45 @@ class Dispatcher:
             if not rid or not done or rid in verdicts:
                 continue
             reason = f"no result was written: job {done['type']} ({done.get('reason', '')}: {done.get('message', '')})"
-            self._record_invalid(j, rid, reason, verdicts)
+            logs = self._failure_logs(j)
+            failed = logs.get("failed_container")
+            if failed:
+                reason += f"; container {failed['name']} {failed['state']}"
+            self._record_invalid(j, rid, reason, verdicts, logs=logs)
+
+    def _failure_logs(self, job):
+        """Why a world wrote no result: the failed container's log tail, plus the seed steps'.
+
+        Read before the Job is removed, because its pods (and their logs) go with it.
+        The seed and seed-conf tails are kept whatever failed: a world that boots on
+        a config the seed-conf step dropped or a seed that refused looks like a
+        world that never reached its scenario. Never raises.
+        """
+        name = job["metadata"]["name"]
+        try:
+            pods = self.kube.list("pods", selector=f"job-name={name}")
+        except KubeError as exc:
+            return {"error": f"pods unreadable: {exc}"[:LOG_LINE_CHARS]}
+        if not pods:
+            return {"error": "no pod is left to read (a deadline removes them)"}
+        pod = pods[-1]
+        pod_name = pod["metadata"]["name"]
+        out = {"pod_containers": []}
+        failed = _failed_container(pod)
+        if failed:
+            out["failed_container"] = failed
+        wanted = [c for c in DIAGNOSTIC_CONTAINERS if c != (failed or {}).get("name")]
+        if failed:
+            wanted.insert(0, failed["name"])
+        for container in wanted:
+            try:
+                text = self.kube.logs(pod_name, container, FAILURE_LOG_LINES)
+            except KubeError as exc:
+                lines = [f"log unreadable: {exc}"[:LOG_LINE_CHARS]]
+            else:
+                lines = [ln[:LOG_LINE_CHARS] for ln in (text or "").splitlines()]
+            out["pod_containers"].append({"name": container, "tail": lines})
+        return out
 
     @staticmethod
     def _pull_failure(pod):

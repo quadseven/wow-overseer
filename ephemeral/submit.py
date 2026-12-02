@@ -70,6 +70,10 @@ class SubmitError(Exception):
     """The decree cannot be submitted as written."""
 
 
+class NoControlError(SubmitError):
+    """`--control auto` found the fix in every past image set: no control can exist."""
+
+
 def parse_duration(text):
     m = _DURATION.match(str(text))
     if not m:
@@ -380,6 +384,8 @@ def _control_auto(gh, decree, args, resolves, deltas):
         entry = controlauto.pick_control(
             history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix
         )
+    except controlauto.NoControlError as exc:
+        raise NoControlError(f"--control auto: {exc}") from exc
     except controlauto.AutoError as exc:
         raise SubmitError(f"--control auto: {exc}") from exc
     pin = entry["bridge_commit" if bridge_fix else "pin"]
@@ -567,12 +573,31 @@ def submit(
         raise SubmitError(f"the template has no numbers for class {klass}")
     live_images, pins, base_files = read_live(cfg, kube)
     live_bridge = read_bridge_image(cfg, kube) if bridge_on else None
-    files, deltas, required = _config_for(world, base_files, bridge_on)
+    files, deltas, required = _config_for(
+        world, base_files, bridge_on, named_cast(decree)
+    )
     arms = ["control", "treatment"] if arm_arg == "both" else [arm_arg]
     entry = {}
+    no_control = False
     if args.get("control") is not None and "control" in arms:
         resolves = resolves or default_resolves(cfg, kube)
-        args, entry = _control_auto(gh, decree, args, resolves, deltas)
+        try:
+            args, entry = _control_auto(gh, decree, args, resolves, deltas)
+        except NoControlError as exc:
+            # THE NO-CONTROL RULE. The fix predates every image set the history
+            # holds, so a control can never be found and asking again each tick
+            # changes nothing. The treatment arm runs alone: a FAIL is
+            # `disproven`, three PASSes are `pass-uncontrolled` (evidence, the
+            # issue stays open), and the decree stops coming due.
+            if arm_arg != "both":
+                raise
+            arms, no_control = ["treatment"], True
+            args = {k: v for k, v in args.items() if k != "control"}
+            deltas.append(
+                f"control arm: none ({exc}; fix {decree['fix']['commit']} predates every "
+                "image set in the control history), so the treatment arm runs alone and "
+                "the batch can at best be pass-uncontrolled"
+            )
     # The module pin: the selected history entry's, else --control-pin. For a fix
     # in the bridge repository --control-pin is a bridge commit, not a module one.
     bridge_fix = decree["fix"]["repo"].endswith("/wow-overseer")
@@ -641,6 +666,7 @@ def submit(
         "template_image": template_ref,
         "fix": decree["fix"], "runs_wanted": {a: decree["runs"][a] for a in arms},
         "presence": presence, "fidelity_deltas": deltas, "runs": runs,
+        "no_control": no_control,
     }  # fmt: skip
     if args.get("dry_run"):
         out(
@@ -657,12 +683,41 @@ def submit(
     return record
 
 
-def _config_for(world, base_files, bridge_on=False):
+HEADLESS_KEY = "Overseer.HeadlessRoster"
+
+
+def named_cast(decree):
+    """The cast entries that name one character, in cast order (no selectors)."""
+    out = []
+    for entry in decree.get("cast") or []:
+        who = str(entry.get("who", ""))
+        if who and not who.startswith(("family:", "guild:")) and who not in out:
+            out.append(who)
+    return out
+
+
+def _headless_with(current, names):
+    """`current` (a HeadlessRoster value) with `names` appended, or None when all are listed."""
+    listed = [n.strip() for n in str(current or "").strip('"').split(",") if n.strip()]
+    added = [n for n in names if n not in listed]
+    return (",".join(listed + added), added) if added else (None, [])
+
+
+def _config_for(world, base_files, bridge_on=False, cast_names=()):
     changes = dict(BASELINE)
     bots = int(world.get("random_bots", 0))
     changes["Playerbots.MinRandomBots"] = bots
     changes["Playerbots.MaxRandomBots"] = bots
     changes.update(world.get("config") or {})
+    # A proving world logs in only the module's headless roster (the template
+    # leaves no random bot to log in), so each named cast member is listed there;
+    # the seed gives one who is off the roster a family-of-one row.
+    current = changes.get(HEADLESS_KEY)
+    if current is None:
+        current = confmerge.parse(base_files.get("overseer", "")).get(HEADLESS_KEY)
+    headless, added = _headless_with(current, cast_names)
+    if headless is not None:
+        changes[HEADLESS_KEY] = headless
     try:
         files, deltas = confmerge.merge(base_files, changes)
     except confmerge.ConfError as exc:
@@ -676,6 +731,13 @@ def _config_for(world, base_files, bridge_on=False):
         f"random bots: {bots}",
         "clients: none (every character is headless)",
     ]
+    if added:
+        deltas.append(
+            "cast logged in by the headless roster: " + ", ".join(added)
+            + " (the live realm keeps them online as guild random bots; a proving"
+            " world has none, so the seed adds any of them that is off the roster"
+            " as a family of one with the job rest)"
+        )  # fmt: skip
     return files, deltas, set(changes)
 
 

@@ -455,6 +455,48 @@ class SynthesisTest(Base):
         self.assertEqual(cm["metadata"]["labels"]["eph/verdict"], "INVALID")
         self.assertIn("no result", json.loads(cm["data"]["result.json"])["reasons"][0])
 
+    def test_a_world_that_failed_keeps_the_failed_container_and_seed_logs(self):
+        # The pods go with the Job, so the cause is read before anything removes it.
+        self.add("abc997-c1", "control", suspend=False, finished="Failed")
+        pod = "eph-abc997-c1-x1y2z"
+        self.c.put("pods", "wow-ephemeral", pod, {
+            "metadata": {"labels": {"job-name": "eph-abc997-c1"}},
+            "status": {"initContainerStatuses": [
+                {"name": "seed", "state": {"terminated": {"exitCode": 0}}},
+                {"name": "seed-conf", "state": {"terminated": {
+                    "exitCode": 1, "reason": "Error"}}},
+                {"name": "worldserver", "state": {"waiting": {
+                    "reason": "PodInitializing"}}},
+            ]},
+        })  # fmt: skip
+        lines = "\n".join(f"line {i}" for i in range(100))
+        self.c.pod_logs[(pod, "seed-conf")] = (
+            lines + "\noverride key not present in mod_overseer.conf.dist: X"
+        )
+        self.c.pod_logs[(pod, "seed")] = "applied 4 statements"
+        self.tick()
+        res = json.loads(
+            self.c.objs[("configmaps", "wow-ephemeral", "eph-result-abc997-c1")][
+                "data"
+            ]["result.json"]
+        )
+        self.assertIn("container seed-conf exited 1", res["reasons"][0])
+        tails = {c["name"]: c["tail"] for c in res["logs"]["pod_containers"]}
+        self.assertEqual(list(tails), ["seed-conf", "seed"])
+        self.assertEqual(len(tails["seed-conf"]), dispatch.FAILURE_LOG_LINES)
+        self.assertIn("not present", tails["seed-conf"][-1])
+        self.assertEqual(tails["seed"], ["applied 4 statements"])
+
+    def test_a_world_with_no_pod_left_says_so(self):
+        self.add("abc996-c1", "control", suspend=False, finished="Failed")
+        self.tick()
+        res = json.loads(
+            self.c.objs[("configmaps", "wow-ephemeral", "eph-result-abc996-c1")][
+                "data"
+            ]["result.json"]
+        )
+        self.assertIn("no pod is left", res["logs"]["error"])
+
     def test_an_existing_result_is_not_overwritten(self):
         self.add("abc998-c1", "control", suspend=False, finished="Complete")
         self.result("abc998-c1", "PASS")

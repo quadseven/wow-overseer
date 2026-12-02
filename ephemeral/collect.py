@@ -26,6 +26,7 @@ from .kube import KubeError
 
 LABEL_WAITING = "awaiting-live-check"
 LABEL_READY = "ready-for-agent"
+INVALID_LINE_CHARS = 600  # one INVALID run's reasons in the runner log
 APPROVE_MARK = "<!-- fleet:review v1 verdict="
 
 
@@ -203,6 +204,12 @@ class Collector:
             self.out(
                 f"{rec['decree_id']} batch {rec['batch']}: {d['outcome']} ({d['reason']})"
             )
+            # An INVALID run says why in the runner log, not only in a ConfigMap
+            # that is pruned once the batch is decided.
+            for run in d["runs"]:
+                if run["verdict"] == "INVALID":
+                    why = "; ".join((res.get(run["run_id"]) or {}).get("reasons") or [])
+                    self.out(f"  {run['run_id']} INVALID: {why[:INVALID_LINE_CHARS]}")
             if d["outcome"] == "pending" or not post:
                 continue
             notes = self._act(rec, d, res)

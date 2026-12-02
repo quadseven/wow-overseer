@@ -168,6 +168,7 @@ class FakeCluster:
         self.node_stats = {}
         self.node_memory = {}  # node -> allocatable memory text
         self.node_pods = {}  # node -> pod objects bound there
+        self.pod_logs = {}  # (pod, container) -> log text
         self.seq = 0
         self.now = "2026-11-15T10:00:00Z"
         self.fail = {}
@@ -281,6 +282,18 @@ class FakeCluster:
             if k not in labels or (v and labels[k] != v):
                 return False
         return True
+
+    def v_logs(self, ns, rest, _in):
+        pod, container = rest[0], rest[rest.index("-c") + 1]
+        text = self.pod_logs.get((pod, container))
+        if text is None:
+            return (
+                1,
+                "",
+                f'Error from server (BadRequest): container "{container}" not found',
+            )
+        tail = int(next(a for a in rest if a.startswith("--tail=")).split("=", 1)[1])
+        return 0, "\n".join(text.splitlines()[-tail:]), ""
 
     def v_create(self, ns, rest, text):
         if "--dry-run=client" in rest:
