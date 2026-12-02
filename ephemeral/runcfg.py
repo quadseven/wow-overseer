@@ -54,6 +54,8 @@ class Config:
     image_pull_grace_seconds: int = 10 * 60
     result_keep_days: int = 14
     queue_max_age_seconds: int = 24 * 3600
+    # Move a waiting Job its node refuses to a node that admits it (dispatch.py).
+    relocate_waiting: bool = True
     template_pull_secret: str = ""
 
 
@@ -95,6 +97,8 @@ def _check(cfg):
         raise ConfigError("source_namespace (the base realm's namespace) is required")
     if not cfg.results_dir:
         raise ConfigError("results_dir is required")
+    if not isinstance(cfg.relocate_waiting, bool):
+        raise ConfigError("relocate_waiting must be true or false")
     if int(cfg.queue_max_age_seconds) < 1:
         raise ConfigError("queue_max_age_seconds must be at least 1")
     if not 1 <= int(cfg.min_free_percent) <= 90:
