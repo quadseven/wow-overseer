@@ -181,6 +181,7 @@ class TheLevel(unittest.TestCase):
         self.assertEqual(classquest.OVERLEVEL_MAX, 3)
         self.assertEqual(hunt_target(self.plan(self.spawns(10, 17), level=15)), 12197)
         self.assertEqual(hunt_target(self.plan(self.spawns(10, 18), level=15)), 4788)
+        self.assertEqual(hunt_target(self.plan(self.spawns(10, 19), level=15)), 4788)
 
     def test_a_level_the_world_does_not_give_is_no_reason_to_skip(self):
         result = self.plan(self.spawns(0, 0), level=15)
