@@ -55,7 +55,9 @@ class TheVerdict(unittest.TestCase):
         # and instance guard (#2280).
         for claimant in ("guild route", "gather"):
             self.assertTrue(gate.is_economy(claimant), claimant)
-            self.assertEqual(gate.RECALL_COOLDOWN, gate.decide(1060.0, 1000.0, claimant).reason)
+            self.assertEqual(
+                gate.RECALL_COOLDOWN, gate.decide(1060.0, 1000.0, claimant).reason
+            )
             self.assertEqual(
                 gate.INSIDE_INSTANCE,
                 gate.decide(1060.0, None, claimant, inside_instance=True).reason,
