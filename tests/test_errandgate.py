@@ -56,7 +56,10 @@ class TheVerdict(unittest.TestCase):
         for claimant in ("guild route", "gather"):
             self.assertTrue(gate.is_economy(claimant), claimant)
             self.assertEqual(gate.RECALL_COOLDOWN, gate.decide(1060.0, 1000.0, claimant).reason)
-            self.assertEqual(gate.INSIDE_INSTANCE, gate.decide(1060.0, None, claimant, inside_instance=True).reason)
+            self.assertEqual(
+                gate.INSIDE_INSTANCE,
+                gate.decide(1060.0, None, claimant, inside_instance=True).reason,
+            )
 
     def test_an_aim_that_is_not_the_economys_is_never_held(self):
         for claimant in sorted(gate.OTHER_CLAIMANTS):
