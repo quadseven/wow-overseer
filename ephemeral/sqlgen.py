@@ -164,7 +164,7 @@ class Builder:
         }  # fmt: skip
         names = ", ".join(f"`{c}`" for c in row)
         vals = ", ".join(quote(v) for v in row.values())
-        sql = f"INSERT INTO `{WRITE_DB}`.`{ROSTER_TABLE}` ({names}) VALUES ({vals})"
+        sql = f"INSERT INTO `{WRITE_DB}`.`{ROSTER_TABLE}` ({names}) VALUES ({vals})"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies
         return self._finish("insert", ROSTER_TABLE, sql)
 
     def delete(self, table, where):

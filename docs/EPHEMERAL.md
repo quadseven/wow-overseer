@@ -243,7 +243,8 @@ Lessons from the runs so far:
   seats and bankers online as guild random bots, but a proving world runs no
   random bots, and the lean template renames their accounts out of the random-bot
   range. Before #3596 every such cast member stayed offline and the run ended
-  INVALID at `online: cast`. Now submit adds each named cast member to
+  INVALID at its `online: cast` start precondition, with the reason "is waiting
+  for cast members to log in". Now submit adds each named cast member to
   `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
   roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
   family set to its own name, not a lead, job `rest`). The module then logs it in
@@ -630,7 +631,7 @@ That result names the first container that exited non-zero, or the first that
 never finished, and keeps `logs`: the last 40 lines of that container and of the
 `seed` and `seed-conf` steps, read before the Job and its pods go (this needs
 `get` on `pods/log`). A Job that hit its deadline has no pod left, and `logs`
-says so. A judge INVALID at `online: cast` keeps the module log lines that name
+says so. A judge INVALID at an `online: cast` precondition keeps the module log lines that name
 each missing member, and `collect` prints every INVALID run's reasons under its
 batch line, so the runner log says why after the result ConfigMap is pruned.
 A started Job whose pod has waited on an image pull failure (`ErrImagePull`,
