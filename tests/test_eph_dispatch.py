@@ -74,6 +74,8 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg = make_cfg(self.tmp.name)
+        # The rules below are each node's own; RelocateTest turns moves back on.
+        self.cfg.relocate_waiting = False
         self.c = FakeCluster()
         self.c.now = iso()
         self.kube = kube.Kubectl("wow-ephemeral", runner=self.c)
@@ -907,6 +909,153 @@ class CleanupTest(Base):
             {r for v, r in dispatch.DISPATCHER_RULES if v == "delete"},
             {"jobs", "configmaps"},
         )
+
+
+class RelocateTest(Base):
+    """A waiting Job its own node refuses moves to a node that admits it."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.relocate_waiting = True
+
+    def claim(self, rid):
+        spec = self.c.objs[("jobs", "wow-ephemeral", f"eph-{rid}")]["spec"]
+        return dispatch.job_claim({"spec": spec})
+
+    def owned_run_cm(self, rid):
+        uid = self.c.objs[("jobs", "wow-ephemeral", f"eph-{rid}")]["metadata"]["uid"]
+        self.c.put("configmaps", "wow-ephemeral", f"eph-run-{rid}", {"metadata": {
+            "labels": {"eph/run": rid},
+            "ownerReferences": [{"kind": "Job", "name": f"eph-{rid}", "uid": uid}],
+        }, "data": {"decree.yaml": "id: d"}})  # fmt: skip
+
+    def test_a_job_its_full_node_refuses_moves_to_a_free_node_and_starts(self):
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        waiting = self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        waiting["spec"]["selector"] = {"matchLabels": {"controller-uid": "u1"}}
+        waiting["spec"]["template"]["metadata"] = {"labels": {
+            "controller-uid": "u1", "job-name": "eph-bbbbb1-c1", "eph/run": "bbbbb1-c1"}}  # fmt: skip
+        self.c.put("jobs", "wow-ephemeral", "eph-bbbbb1-c1", waiting)
+        self.owned_run_cm("bbbbb1-c1")
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb1-c1"])
+        self.assertFalse(self.suspended("bbbbb1-c1"))
+        self.assertEqual(self.claim("bbbbb1-c1"), "client-data-a")
+        moved = self.c.objs[("jobs", "wow-ephemeral", "eph-bbbbb1-c1")]
+        self.assertNotIn("selector", moved["spec"])
+        self.assertEqual(
+            moved["spec"]["template"]["metadata"]["labels"], {"eph/run": "bbbbb1-c1"}
+        )
+        self.assertEqual(moved["metadata"]["labels"]["eph/arm"], "control")
+        # The run inputs survive the move: orphaned, not cascaded.
+        self.assertIn(("configmaps", "wow-ephemeral", "eph-run-bbbbb1-c1"), self.c.objs)
+        cm = self.c.objs[("configmaps", "wow-ephemeral", "eph-run-bbbbb1-c1")]
+        self.assertEqual(cm["metadata"]["ownerReferences"], [])
+        deletes = [a for a, _ in self.c.calls if "delete" in a and "eph-bbbbb1-c1" in a]
+        self.assertTrue(deletes)
+        self.assertIn("--cascade=orphan", deletes[0])
+        self.assertIn("--wait=true", deletes[0])
+        self.assertIn(
+            "bbbbb1-c1: moved from node-b to node-a (node is at its cap of 1)",
+            self.logs,
+        )
+
+    def test_the_running_world_is_never_moved(self):
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        self.tick()
+        self.assertEqual(self.claim("bbbbb0-c1"), "client-data-b")
+        self.assertFalse(any("delete" in a for a, _ in self.c.calls))
+
+    def test_a_full_world_never_moves_to_a_lean_only_node(self):
+        for i in range(5):
+            self.add(f"aaaa0{i}-c1", "control", suspend=False, started=-600)
+        self.add("aaaa10-c1", "control", klass="full", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("aaaa10-c1"))
+        self.assertEqual(self.claim("aaaa10-c1"), "client-data-a")
+
+    def test_nothing_moves_when_no_other_node_admits_it(self):
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        self.free(node_a=0.1)  # node-a would drop under 20 percent free disk
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb1-c1"))
+        self.assertEqual(self.claim("bbbbb1-c1"), "client-data-b")
+
+    def test_a_quota_refusal_is_not_the_nodes_and_moves_nothing(self):
+        self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][
+            "hard"
+        ]["requests.cpu"] = "100m"
+        self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertEqual(self.claim("bbbbb1-c1"), "client-data-b")
+        self.assertFalse(any("delete" in a for a, _ in self.c.calls))
+
+    def test_off_when_the_config_says_so(self):
+        self.cfg.relocate_waiting = False
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb1-c1"))
+        self.assertEqual(self.claim("bbbbb1-c1"), "client-data-b")
+
+    def test_a_failed_create_puts_the_job_back_on_its_node(self):
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        self.c.fail["client-data-a"] = 1
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb1-c1"))
+        self.assertEqual(self.claim("bbbbb1-c1"), "client-data-b")
+        self.assertTrue(any("moving to node-a failed" in m for m in self.logs))
+        self.assertIn("bbbbb1-c1: put back on node-b", self.logs)
+
+    def test_the_config_switch_must_be_a_boolean(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 1}},
+        }  # fmt: skip
+        self.assertTrue(runcfg.from_dict(raw).relocate_waiting)
+        self.assertFalse(
+            runcfg.from_dict({**raw, "relocate_waiting": False}).relocate_waiting
+        )
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "relocate_waiting": "yes"})
+
+    def test_a_move_stays_inside_the_declared_dispatcher_rules(self):
+        self.add(
+            "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
+        )
+        self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        verbs = set()
+        for argv, text in self.c.calls:
+            a = argv[1:]
+            while a and a[0] in ("--kubeconfig", "-n"):
+                a = a[2:]
+            if a[0] == "create" and '"kind": "Job"' in (text or ""):
+                verbs.add(("create", "jobs"))
+            if a[0] == "delete" and a[1] == "jobs":
+                verbs.add(("delete", "jobs"))
+                # kubectl delete --wait polls the Job by name until it is gone.
+                verbs.add(("get", "jobs"))
+        self.assertEqual(
+            verbs, {("create", "jobs"), ("delete", "jobs"), ("get", "jobs")}
+        )
+        self.assertLessEqual(verbs, dispatch.DISPATCHER_RULES)
 
 
 if __name__ == "__main__":

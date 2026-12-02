@@ -108,7 +108,11 @@ class Kubectl:
             self._argv("patch", kind, name, "--type=merge", "-p", json.dumps(patch))
         )
 
-    def delete(self, kind, name):
-        self._run(
-            self._argv("delete", kind, name, "--ignore-not-found=true", "--wait=false")
-        )
+    def delete(self, kind, name, cascade=None, wait=False):
+        """`cascade` is kubectl's --cascade (background, foreground, orphan);
+        `wait` blocks until the object is gone, so its name can be reused."""
+        args = ["delete", kind, name, "--ignore-not-found=true"]
+        if cascade:
+            args.append(f"--cascade={cascade}")
+        args.append("--wait=true" if wait else "--wait=false")
+        self._run(self._argv(*args))

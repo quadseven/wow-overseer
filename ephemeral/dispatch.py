@@ -29,8 +29,17 @@ A started world whose pod has waited on an image pull failure for longer than
 `image_pull_grace_seconds` gets an INVALID result naming the image and is
 deleted, so one bad image cannot hold a node slot and the queue head until the
 Job's deadline. A pod list that cannot be read skips only this check.
+
+A waiting Job is bound to a node by its client-data claim, fixed at submit time,
+and a suspended Job's volumes cannot change. When its own node refuses it for a
+node reason (the node is at its cap, or lacks the disk or memory) and another
+configured node that takes its class would admit it this tick, the Job is moved:
+deleted with its dependents orphaned (the run ConfigMap survives), created again
+under the same name with the other node's claim, still suspended, then started.
+`relocate_waiting: false` in the runner config turns this off.
 """
 
+import copy
 import json
 import os
 import re
@@ -72,6 +81,8 @@ DISPATCHER_RULES = frozenset(
         ("get", "nodes/proxy"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
+        ("get", "jobs"),
+        ("create", "jobs"),
         ("patch", "jobs"),
         ("delete", "jobs"),
         ("list", "pods"),
@@ -148,6 +159,46 @@ def job_claim(job):
         if "persistentVolumeClaim" in v:
             return v["persistentVolumeClaim"].get("claimName")
     return None
+
+
+# Labels and fields the API server adds to a Job it created. A Job sent back
+# with them is refused (the selector names the old uid), so a move drops them.
+_JOB_SERVER_LABELS = (
+    "controller-uid",
+    "batch.kubernetes.io/controller-uid",
+    "job-name",
+    "batch.kubernetes.io/job-name",
+)
+# _fits refusals that belong to the Job's node, so another node may take it.
+NODE_REFUSALS = ("node is at its cap", "disk", "memory")
+
+
+def moved_job(job, claim):
+    """A create-ready copy of a waiting Job whose client-data claim is `claim`."""
+    old = job_claim(job)
+    meta = job.get("metadata") or {}
+    out = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            k: copy.deepcopy(meta[k])
+            for k in ("name", "namespace", "labels", "annotations")
+            if k in meta
+        },
+        "spec": copy.deepcopy(job["spec"]),
+    }
+    spec = out["spec"]
+    spec.pop("selector", None)
+    spec.pop("manualSelector", None)
+    spec["suspend"] = True
+    labels = (spec.get("template", {}).get("metadata") or {}).get("labels") or {}
+    for key in _JOB_SERVER_LABELS:
+        labels.pop(key, None)
+    for v in spec["template"]["spec"].get("volumes", []):
+        pvc = v.get("persistentVolumeClaim")
+        if pvc is not None and pvc.get("claimName") == old:
+            pvc["claimName"] = claim
+    return out
 
 
 def _job_quota_usage(job, field):
@@ -637,6 +688,12 @@ class Dispatcher:
             ok, why, never = self._fits(
                 j, quota, used_extra, per_node, reserved, reserved_mem
             )
+            if not ok and not never and why.startswith(NODE_REFUSALS):
+                moved = self._relocate(
+                    j, why, quota, used_extra, per_node, reserved, reserved_mem
+                )
+                if moved is not None:
+                    j, ok = moved, True
             if ok:
                 self.kube.patch_merge("jobs", name, {"spec": {"suspend": False}})
                 node = self.claim_node[job_claim(j)].name
@@ -653,6 +710,52 @@ class Dispatcher:
                     self.log(f"{rid}: has waited {int(waited)}s, nothing may skip it")
                     break
         return started
+
+    def _relocate(self, j, why, quota, used_extra, per_node, reserved, reserved_mem):
+        """Move a waiting Job its node refuses to a node that admits it now.
+
+        Returns the Job as created on the new node (still suspended), or None
+        when no node takes it or the move could not be made."""
+        if not getattr(self.cfg, "relocate_waiting", True):
+            return None
+        name, rid = j["metadata"]["name"], runids.run_of_job(j)
+        here = self.claim_node.get(job_claim(j))
+        order = list(self.cfg.nodes.values())
+        # The node with the most free slots first; config order breaks a tie.
+        order.sort(key=lambda n: per_node.get(n.name, 0) - n.max_worlds)
+        for node in order:
+            if node is here or node.name in self.cfg.never_nodes:
+                continue
+            if job_class(j) not in node.classes:
+                continue
+            moved = moved_job(j, node.claim)
+            fits, _, _ = self._fits(
+                moved, quota, used_extra, per_node, reserved, reserved_mem
+            )
+            if not fits:
+                continue
+            try:
+                # Orphan, never cascade: the run ConfigMap is owned by this Job,
+                # and the moved Job needs it. --wait: the name must be free.
+                self.kube.delete("jobs", name, cascade="orphan", wait=True)
+            except KubeError as exc:
+                self.log(f"{rid}: not moved, the delete failed: {exc}")
+                return None
+            try:
+                made = self.kube.create(moved)
+            except KubeError as exc:
+                self.log(f"{rid}: moving to {node.name} failed: {exc}")
+                try:
+                    self.kube.create(moved_job(j, job_claim(j)))
+                    self.log(f"{rid}: put back on {here.name if here else '?'}")
+                except KubeError as again:
+                    self.log(f"{rid}: LOST, it could not be put back: {again}")
+                return None
+            self.log(
+                f"{rid}: moved from {here.name if here else '?'} to {node.name} ({why})"
+            )
+            return made
+        return None
 
     def _fits(self, j, quota, used_extra, per_node, reserved, reserved_mem=None):
         cfg = self.cfg
