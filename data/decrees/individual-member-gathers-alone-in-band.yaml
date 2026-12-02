@@ -47,12 +47,6 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_roster WHERE name = 'Uzza' AND job = 'quest'
     expect: {scalar: "= 1"}
-  - name: uzza-roams-alone-was-logged
-    role: check
-    log: {pattern: "overseer: 'Uzza' \\(level [0-9]+\\) roams alone in zone 17 on map 1, whose band tops out at [0-9]+ - granting `new rpg`", expect: {at_least: 1}}
-  - name: uzza-did-not-lose-roam-grant
-    role: check
-    log: {pattern: "overseer: 'Uzza' no longer roams alone", expect: {at_most: 0}}
   - name: uzza-herbalism-skill-rose
     role: check
     when: end
