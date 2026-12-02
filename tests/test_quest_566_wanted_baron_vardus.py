@@ -10,17 +10,19 @@ ticket gives are:
 
 The brief gives the dropper, not its spawns. The fixture places one spawn of
 creature 2306 so that the quest has an objective to offer; its guid, position
-and level are fixture placeholders, not read from the world, and the tests
-read none of them. A quester is offered the quest from three levels under its
-level (levelroute.ABOVE), and no lower; a quester that took it then stalled
-reads as one attempt, not a broken quest. The hunt path is not pinned here,
-because it needs the creature's real spawns, which the ticket does not give.
-No cause is keyed on a quest id: the lane cannot read the live world, and such
-strings have claimed causes the world database contradicts (#1953).
+and level are fixture placeholders, not read from the world. The regression
+exercises the fixture path through taking the quest, targeting its item drop,
+and handing it in after the item counter completes; it cannot establish the
+live spawn or route. A quester is offered the quest from three levels under
+its level (levelroute.ABOVE), and no lower. A ledger stall remains one
+attempt, not a fact about the quest. No cause is keyed on a quest id: the lane
+cannot read the live world, and such strings have claimed causes the world
+database contradicts (#1953).
 """
 
 import unittest
 
+import classquest
 import questers
 from test_questers import giver, mirra, quest, spawn, world
 
@@ -41,7 +43,9 @@ def vardus_world():
             giver(QUEST_ID, "start", 91970 + QUEST_ID, 92480 + QUEST_ID, 0, 0),
             giver(QUEST_ID, "end", 91970 + QUEST_ID, 92480 + QUEST_ID, 0, 0),
         ],
-        extra_spawns=[spawn(7566, VARDUS, 100.0, 0.0, name="Baron Vardus")],
+        extra_spawns=[
+            spawn(7566, VARDUS, 100.0, 0.0, level=LEVEL, name="Baron Vardus")
+        ],
         extra_loot=[{"item": ITEM, "entry": VARDUS}],
     )
 
@@ -59,6 +63,39 @@ class WantedBaronVardus(unittest.TestCase):
         cat = vardus_world()
         self.assertFalse(questers.open_to(cat, quester(LEVEL - ABOVE - 1), QUEST_ID))
         self.assertFalse(questers.open_to(cat, quester(MIN_LEVEL), QUEST_ID))
+
+    def test_a_quester_takes_hunts_and_hands_in_the_item_quest(self):
+        cat = vardus_world()
+        fresh = quester(LEVEL)
+        move = questers.plan(cat, fresh, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.TAKE, QUEST_ID))
+
+        holding = questers.Member(
+            **{
+                **fresh.__dict__,
+                "quest_log": {QUEST_ID: questers.STATUS_INCOMPLETE},
+            }
+        )
+        move = questers.plan(cat, holding, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
+        self.assertEqual(move.spot.entry, VARDUS)
+        step = questers.step_for(holding, move, 99, quest=cat.quest(QUEST_ID))
+        self.assertEqual(
+            step.rows[0].command,
+            "hunt-spawn creature:%d item:%d count:1 max:%d"
+            % (VARDUS, ITEM, 480),
+        )
+
+        completed = questers.Member(
+            **{
+                **holding.__dict__,
+                "quest_log": {QUEST_ID: questers.STATUS_COMPLETE},
+                "quest_progress": {QUEST_ID: 1},
+                "quest_item_objectives": {QUEST_ID: {ITEM: 1}},
+            }
+        )
+        move = questers.plan(cat, completed, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, QUEST_ID))
 
     def test_a_stall_in_the_ledger_is_one_attempt_not_a_fact_about_the_quest(self):
         cat = vardus_world()
