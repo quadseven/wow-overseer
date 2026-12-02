@@ -1,7 +1,7 @@
 """check.yml and build.yml trigger on every file their jobs depend on (#1845).
 
-Both workflows carry `paths` filters. A pull request that touches only files
-outside those filters runs no tests and builds no image, so the next pull
+Both workflows are scoped by path. A pull request that touches only files
+outside that scope runs no tests and builds no image, so the next pull
 request that does match goes red for a change it did not make. Two gaps of
 that kind existed: check.yml skipped app/, index.html, docs/, README.md and
 other files that test modules read as text, and build.yml skipped app/,
@@ -10,6 +10,12 @@ which the Dockerfile copies into the image.
 These tests read both workflows as text (the suite is stdlib only, so no YAML
 parser) and match real tracked files against the filters with GitHub's glob
 rules: `**` crosses directories, `*` does not.
+
+check.yml runs on every pull request so that its `check verdict` job can be
+a required check. Its pull request scope is the `changes` job's SUITE_PATHS,
+one regex per push-filter glob in the same order. `CheckClassifierTest` holds
+the two to one list, glob for glob, and checks the regex against every
+tracked file.
 
 They also hold the two check.python.yml callers in check.yml to one pinned
 SHA, so a bump cannot reach one job and miss the other.
@@ -76,6 +82,50 @@ def _matches(path, patterns):
     return any(_glob_regex(p).match(path) for p in patterns)
 
 
+def _glob_ere(pattern):
+    """A push-filter glob as the ERE check.yml's `changes` job spells it."""
+    if not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
+        raise AssertionError(f"{pattern!r}: no ERE rule for this glob syntax")
+    out = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == ".":
+            out.append(r"\.")
+            i += 1
+        else:
+            out.append(pattern[i])
+            i += 1
+    return "".join(out)
+
+
+def _suite_paths(text):
+    """The single-quoted entries of the `SUITE_PATHS=( ... )` array in check.yml."""
+    m = re.search(r"^\s+SUITE_PATHS=\(\n(.*?)^\s+\)\s*$", text, re.M | re.S)
+    if not m:
+        raise AssertionError("check.yml has no SUITE_PATHS array")
+    out = []
+    for line in m.group(1).splitlines():
+        entry = re.fullmatch(r"\s+'([^']+)'\s*", line)
+        if not entry:
+            raise AssertionError(f"unexpected SUITE_PATHS line: {line!r}")
+        out.append(entry.group(1))
+    return out
+
+
+def _suite_regex(text):
+    """SUITE_RE as the job builds it: the entries joined by `|`, anchored at
+    both ends. Use it with fullmatch, which is what `^(...)$` means to grep."""
+    if 'SUITE_RE="^($(IFS=\'|\'; echo "${SUITE_PATHS[*]}"))\\$"' not in text:
+        raise AssertionError("check.yml no longer builds SUITE_RE the expected way")
+    return re.compile("(" + "|".join(_suite_paths(text)) + ")")
+
+
 def _tracked(*pathspecs):
     out = subprocess.run(
         ["git", "ls-files", "--", *pathspecs],
@@ -135,10 +185,12 @@ class CheckPathsTest(unittest.TestCase):
         self.text = CHECK_YML.read_text(encoding="utf-8")
 
     def _assert_covered(self, paths):
-        for event in ("push", "pull_request"):
-            patterns = _trigger_paths(self.text, event)
-            missed = [p for p in paths if not _matches(p, patterns)]
-            self.assertEqual(missed, [], f"check.yml on.{event} skips these")
+        patterns = _trigger_paths(self.text, "push")
+        missed = [p for p in paths if not _matches(p, patterns)]
+        self.assertEqual(missed, [], "check.yml on.push skips these")
+        suite_re = _suite_regex(self.text)
+        missed = [p for p in paths if not suite_re.fullmatch(p)]
+        self.assertEqual(missed, [], "check.yml's changes job skips these on a PR")
 
     def test_files_the_tests_read_trigger_check(self):
         for path in self.READ_AS_TEXT:
@@ -170,12 +222,6 @@ class CheckPathsTest(unittest.TestCase):
         self.assertTrue(tracked, "git ls-files found nothing to check")
         self._assert_covered(tracked)
 
-    def test_push_and_pull_request_filters_agree(self):
-        self.assertEqual(
-            _trigger_paths(self.text, "push"),
-            _trigger_paths(self.text, "pull_request"),
-        )
-
     def test_one_pinned_sha_for_check_python(self):
         shas = re.findall(
             r"uses: quadseven/infra-public/\.github/workflows/check\.python\.yml@(\S+)",
@@ -197,6 +243,67 @@ class CheckPathsTest(unittest.TestCase):
             self.assertIn(
                 name.lower(), self.text.lower(), f"{name} unnamed in check.yml"
             )
+
+
+class CheckClassifierTest(unittest.TestCase):
+    """The `changes` job's SUITE_PATHS stands in for a pull_request filter."""
+
+    def setUp(self):
+        self.text = CHECK_YML.read_text(encoding="utf-8")
+        self.push = _trigger_paths(self.text, "push")
+        self.suite_re = _suite_regex(self.text)
+
+    def test_pull_request_has_no_path_filter(self):
+        # A required check whose workflow never starts sits at "expected".
+        block = re.search(r"^  pull_request:(.*?)^  \S", self.text, re.M | re.S)
+        self.assertIsNotNone(block, "check.yml no longer runs on pull_request")
+        self.assertNotIn("paths", block.group(1))
+
+    def test_suite_paths_are_the_push_filter_glob_for_glob(self):
+        self.assertEqual(_suite_paths(self.text), [_glob_ere(p) for p in self.push])
+
+    def test_classifier_agrees_with_the_push_filter_on_every_tracked_path(self):
+        # git ls-files lists the submodule as the single path `mod-overseer`,
+        # the same name `git diff --name-only` gives a pin bump.
+        tracked = _tracked()
+        self.assertIn("mod-overseer", tracked)
+        differ = [
+            p
+            for p in tracked
+            if bool(self.suite_re.fullmatch(p)) != _matches(p, self.push)
+        ]
+        self.assertEqual(differ, [])
+
+    def test_glob_semantics(self):
+        cases = {
+            "x.py": True,
+            "a/b/c.py": True,
+            "wow-addons/PartyStatus/data.json": True,
+            "index.html": True,
+            "app/index.html": True,
+            "tools/page.html": False,
+            "tools/site.js": False,
+            "mod-overseer": True,
+            "mod-overseer/src/mod_overseer.cpp": False,
+            "README.md": True,
+            "docs/README.md": True,
+            "liveproof/README.md": False,
+            ".loom/validation.conf": True,
+            ".github/workflows/check.yml": True,
+            ".github/workflows/check.leak-scan.yml": False,
+            "UPSTREAM-PINSxenv": False,
+            "Dockerfile.dev": False,
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(bool(self.suite_re.fullmatch(path)), expected)
+                self.assertEqual(_matches(path, self.push), expected)
+
+    def test_glob_ere_rejects_syntax_it_cannot_translate(self):
+        for pattern in ("data/[ab]/**", "!docs/**", "a?b", "x+y"):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(AssertionError):
+                    _glob_ere(pattern)
 
 
 class BuildPathsTest(unittest.TestCase):

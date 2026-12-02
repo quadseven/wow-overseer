@@ -239,6 +239,20 @@ Lessons from the runs so far:
   own rows with a start precondition. The state the decree starts from is what
   the world's copy of the realm holds for that character; `free_backpack_slots`
   edits only that copy.
+- Only the headless roster logs anybody in. The live realm keeps questers, raid
+  seats and bankers online as guild random bots, but a proving world runs no
+  random bots, and the lean template renames their accounts out of the random-bot
+  range. Before #3596 every such cast member stayed offline and the run ended
+  INVALID at its `online: cast` start precondition, with the reason "is waiting
+  for cast members to log in". Now submit adds each named cast member to
+  `Overseer.HeadlessRoster` in both arms, and the seed gives one who has no
+  roster row a family-of-one row (`Builder.roster_login` in `ephemeral/sqlgen.py`:
+  family set to its own name, not a lead, job `rest`). The module then logs it in
+  as a headless bot, and a fidelity delta names it. That row makes the character
+  a roster member for the run, so `quest_aim` and the `roster` act reach it. A
+  bridge pass that skips roster family members also skips it, so a decree that
+  depends on such a pass must say so. A `guild:` selector member is not added:
+  name the character instead.
 - A decree cannot take an item away. Nothing in `set` removes a named item:
   `spells_remove` drops spells only, and `free_backpack_slots` deletes whatever
   sits in the highest backpack slots, not an item you choose. To test a missing
@@ -341,8 +355,11 @@ A ticket names its decree with one body line, `Proof: decree <id>`, on a line of
 its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
 whose Proof line names a decree that is on the default branch, proves that issue
 (either `proves` form), and has no files yet under `<results_dir>/<id>/` (no
-submission record and no result). It prints `owner/name#N <id>` oldest first and
-writes nothing.
+submission record and no result). A decree whose every batch was decided
+`unclear` (an INVALID run, or fix presence unverified) posts nothing, so it comes
+due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A pending
+batch, any other outcome or an unreadable decision keeps it off the list. It
+prints `owner/name#N <id>` oldest first and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
 run first; a decree whose dry run or submit fails is skipped with the reason
@@ -613,12 +630,31 @@ fit, but nothing skips a head that has waited 30 minutes. Runs after the first
 control and treatment pair start only if the pair was control FAIL then
 treatment PASS; any other first pair stops the batch and removes its waiting
 Jobs. A finished Job with no result gets an INVALID result recorded for it.
+That result names the first container that exited non-zero, or the first that
+never finished, and keeps `logs`: the last 40 lines of that container and of the
+`seed` and `seed-conf` steps, read before the Job and its pods go (this needs
+`get` on `pods/log`). A Job that hit its deadline has no pod left, and `logs`
+says so. A judge INVALID at an `online: cast` precondition keeps the module log lines that name
+each missing member, and `collect` prints every INVALID run's reasons under its
+batch line, so the runner log says why after the result ConfigMap is pruned.
 A started Job whose pod has waited on an image pull failure (`ErrImagePull`,
 `ImagePullBackOff`, `InvalidImageName`, `ErrImageNeverPull`) for longer than the
 runner setting `image_pull_grace_seconds` (default 600) gets an INVALID result
 naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
+
+A queued Job is bound to a node by its client-data claim, fixed at submit time,
+and a suspended Job's volumes cannot change. When the Job's own node refuses it
+for a node reason (at its world cap, short of disk, short of memory) and another
+configured node that takes its class would admit it on this pass, the dispatcher
+moves it: it deletes the Job with its dependents orphaned and waits for the name
+to be free, so the run ConfigMap survives, creates the Job again under the same
+name with the other node's claim, still suspended, and starts it. Nodes with the
+most free world slots are tried first. If the create fails, the Job is created
+again on its old node. A quota refusal never moves a Job. A batch can therefore
+run its arms on different nodes. The runner setting `relocate_waiting` (default
+true) turns this off.
 
 `withdraw` drops a batch that should not run (a wrong decree, a superseded fix
 commit, a batch submitted twice) without `kubectl delete`. It creates one request
@@ -636,11 +672,12 @@ deleted. Finished Jobs are left to the Job's own `ttlSecondsAfterFinished`.
 The dispatcher's ServiceAccount Role is part of the cluster manifests, outside this
 repository. `dispatch.DISPATCHER_RULES` lists what the code asks of the API, and a
 test holds every call inside it. Compared with the earlier dispatcher, the new
-permission is `delete` on `configmaps`, in the ephemeral namespace only. The Role
-must grant exactly these verbs and no others:
+permissions are `get` and `create` on `jobs`, in the ephemeral namespace only, for
+moving a queued Job (`kubectl delete --wait` reads the Job until it is gone). The
+Role must grant exactly these verbs and no others:
 
 - `leases.coordination.k8s.io`: `get`, `create`, `update`
-- `jobs`: `list`, `patch`, `delete`
+- `jobs`: `get`, `list`, `create`, `patch`, `delete`
 - `configmaps`: `list`, `create`, `delete`
 - `pods`, `resourcequotas`: `list`
 - `nodes/proxy`: `get`
@@ -785,6 +822,17 @@ does not resolve, and also checks the bridge digest when the fix is in bridge co
 Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.
+
+The no-control rule (#3596). When every history entry with a readable commit
+holds the fix, the fix predates the whole history and no control can ever be
+found, so retrying each tick changes nothing. Submit (`--arm both`, the runner's
+default) then runs the treatment arm alone and records `no_control: true` and a
+fidelity delta. The decision for such a batch is `disproven` on a valid treatment
+FAIL, `pass-uncontrolled` on three PASSes (evidence posted, the issue stays
+open), and `unclear` on an INVALID run. It is never `proven`. The batch record
+also stops the decree from coming due again. An entry whose fix state could not
+be checked still refuses, because one unreadable comparison does not show that
+the fix predates every set.
 
 A history entry can carry a `dist_inventory` from its exact worldserver image. It
 records the entry's complete `worldserver` digest reference, `platform: linux/amd64`,

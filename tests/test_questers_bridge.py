@@ -98,7 +98,14 @@ class Pass:
             _guild_walk_cap=lambda: 0,
             _start_quester_step=self._start,
         )
-        for method in ("_quester_ledger", "_quester_start"):
+        # The sale's retry gate reads this quester's sale walk rows (#1813).
+        self.retry_rows = []
+        for method in (
+            "_quester_ledger",
+            "_quester_start",
+            "_quester_may_sell",
+            "_retry_held",
+        ):
             setattr(
                 self.self,
                 method,
@@ -142,6 +149,7 @@ class Pass:
                 _fetch_quester_facts=self._facts,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
+                _retry_rows=lambda _holder, _source: list(self.retry_rows),
             ),
             mock.patch.object(bridge.asyncio, "to_thread", to_thread),
             mock.patch.object(bridge.time, "time", return_value=now),

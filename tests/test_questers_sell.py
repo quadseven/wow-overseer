@@ -190,21 +190,63 @@ class WhatAQuesterKeeps(unittest.TestCase):
         )
 
 
-def run_pass(member, carried):
-    """The bridge's quester pass over one quester, its bags read as `carried`."""
+def item_facts(c, quest_needed=None, **kw):
+    """The loot policy's facts for a carried stack (bridge._fetch_epic_facts'
+    row): unbound, every class may use it, and no quest in the log names it
+    unless it is a quest-class stack the bags read as needed."""
+    if quest_needed is None:
+        quest_needed = int(c.item_class == QUEST and c.quest_needed)
+    row = {
+        "item_guid": c.guid,
+        "entry": c.entry,
+        "name": c.name,
+        "quality": c.quality,
+        "item_class": c.item_class,
+        "subclass": c.subclass,
+        "inventory_type": c.inventory_type,
+        "required_level": c.required_level,
+        "allowable_class": c.allowable_class,
+        "item_level": c.item_level,
+        "bonding": 0,
+        "instance_flags": 0,
+        "disenchant_id": 0,
+        "disenchant_skill": 0,
+        "sell_price": c.sell_price,
+        "holder_class": 5,
+        "quest_needed": quest_needed,
+    }
+    row.update(kw)
+    return row
+
+
+def run_pass(member, carried, facts=None, retry_rows=()):
+    """The bridge's quester pass over one quester, its bags read as `carried`,
+    with the REAL loot-policy guard over `facts` (item guid -> facts row;
+    unset, each stack's own `item_facts`). `retry_rows` are its sale walk's
+    newest rows, as the shared retry gate reads them."""
     from test_questers_bridge import Pass, bridge
 
     run = Pass([member])
+    run.retry_rows = list(retry_rows)
     asked = []
+    by_guid = facts if facts is not None else {c.guid: item_facts(c) for c in carried}
 
     def bags(names):
         asked.append(list(names))
         return {member.name: tuple(carried)}, {member.name: worn()}, ()
 
-    with mock.patch.multiple(
-        bridge,
-        _fetch_quester_bags=bags,
-        _KEEP=types.SimpleNamespace(now=lambda: keep.Reservations()),
+    def read(guids):
+        return [by_guid[int(g)] for g in guids if int(g) in by_guid]
+
+    with (
+        mock.patch.multiple(
+            bridge,
+            _fetch_quester_bags=bags,
+            _KEEP=types.SimpleNamespace(now=lambda: keep.Reservations()),
+            _fetch_epic_facts=read,
+            _guild_classes=lambda: frozenset({5}),
+            _rare_wanted_by=lambda _holder, _item: (),
+        ),
     ):
         run.run()
     return run, asked

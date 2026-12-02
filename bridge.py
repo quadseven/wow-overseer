@@ -9614,6 +9614,169 @@ ACTIVITY_RESTORE_RETRY_SECONDS = 120.0
 ACTIVITY_REST_SECONDS = 20 * 60.0
 
 
+# --- run talk: party and guild chat about what happened (chat.RunTalk, #2153) --
+#
+# chat.py decides what is said; these read the rows it is decided from. One
+# pass every RUN_TALK_SECONDS reads the last RUN_TALK_MINUTES of boss kills,
+# drops, level-ups and deaths of every roster member, and the families' runs
+# that are on or just ended. A world without one of those tables or columns
+# says nothing, and the pass logs why.
+_RUN_TALK = chat.RunTalk()
+RUN_TALK_SECONDS = 30.0
+RUN_TALK_MINUTES = 15
+
+_RUN_TALK_ROSTER_SQL = (
+    "SELECT name, family FROM overseer_roster "
+    "WHERE family IS NOT NULL AND family <> ''"
+)
+# S608 on the reads below: {holes} is a run of %s sized by a count; every value
+# is bound by the driver.
+_RUN_TALK_EVENTS_SQL = (
+    "SELECT id, character_name, kind, subject_id, subject_name, subject_quality, "
+    "level, map, TIMESTAMPDIFF(SECOND, first_seen, NOW()) AS age "
+    "FROM overseer_event WHERE kind IN ('boss_kill', 'item_loot', 'level_up') "
+    "AND character_name IN ({holes}) "
+    "AND first_seen >= NOW() - INTERVAL %s MINUTE ORDER BY id LIMIT 500"
+)
+_RUN_TALK_DEATHS_SQL = (
+    "SELECT id, character_name, killer_name, map, "
+    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "
+    "FROM overseer_death WHERE character_name IN ({holes}) "
+    "AND created_at >= NOW() - INTERVAL %s MINUTE ORDER BY id LIMIT 200"
+)
+_RUN_TALK_RUNS_SQL = (
+    "SELECT id, leader_name, map_id, state, outcome, members, "
+    "CASE WHEN ended_at IS NULL THEN NULL "
+    "ELSE TIMESTAMPDIFF(SECOND, ended_at, NOW()) END AS ended_age "
+    "FROM overseer_dungeon_run WHERE leader_name IN ({holes}) "
+    "AND (state = 'active' OR ended_at >= NOW() - INTERVAL %s MINUTE)"
+)
+_RUN_TALK_GUILDS_SQL = (
+    "SELECT gm.guildid, c.name FROM guild_member gm "
+    "JOIN characters c ON c.guid = gm.guid WHERE c.name IN ({holes})"
+)
+# The guild's first kill of a boss: the lowest boss_kill row id of that boss
+# among the families' members in the guild.
+_RUN_TALK_FIRSTS_SQL = (
+    "SELECT subject_id, MIN(id) AS first_id FROM overseer_event "
+    "WHERE kind = 'boss_kill' AND character_name IN ({holes}) "
+    "AND subject_id IN ({subjects}) GROUP BY subject_id"
+)
+_RUN_TALK_INVTYPE_SQL = (
+    "SELECT InventoryType AS inventory_type FROM acore_world.item_template "
+    "WHERE entry = %s"
+)
+# What the winner wears in the slot the drop goes in, and the level it asked.
+_RUN_TALK_WORN_SQL = (
+    "SELECT w.entry, w.name, w.RequiredLevel AS level FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 AND ci.slot = %s "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template w ON w.entry = ii.itemEntry WHERE c.name = %s"
+)
+
+
+def _run_talk_holes(n: int) -> str:
+    return ",".join(["%s"] * n)
+
+
+def _run_talk_rows(cur, names: list) -> tuple:
+    """(events, deaths, runs) of `names` over the last RUN_TALK_MINUTES."""
+    holes = _run_talk_holes(len(names))
+    reads = []
+    for sql in (_RUN_TALK_EVENTS_SQL, _RUN_TALK_DEATHS_SQL, _RUN_TALK_RUNS_SQL):
+        cur.execute(sql.format(holes=holes), (*names, RUN_TALK_MINUTES))  # noqa: S608
+        reads.append([dict(row) for row in cur.fetchall()])
+    events, deaths, runs = reads
+    for run in runs:
+        run["door"] = places.map_name(run.get("map_id"))
+    return events, deaths, runs
+
+
+def _run_talk_guilds(cur, names: list) -> dict:
+    """name -> guild id, for each of `names` in a guild."""
+    cur.execute(_RUN_TALK_GUILDS_SQL.format(holes=_run_talk_holes(len(names))), names)  # noqa: S608
+    return {row["name"]: row["guildid"] for row in cur.fetchall()}
+
+
+def _run_talk_firsts(cur, events: list, guild_of: dict) -> set:
+    """The boss_kill row ids that are their guild's first kill of the boss."""
+    firsts = set()
+    for guild in set(guild_of.values()):
+        mates = [n for n, g in guild_of.items() if g == guild]
+        kills = [e for e in events if e.get("kind") == "boss_kill" and e.get("character_name") in mates]
+        subjects = sorted({int(e["subject_id"]) for e in kills})
+        if not subjects:
+            continue
+        sql = _RUN_TALK_FIRSTS_SQL.format(  # noqa: S608
+            holes=_run_talk_holes(len(mates)), subjects=_run_talk_holes(len(subjects)))
+        cur.execute(sql, (*mates, *subjects))
+        firsts |= {row["first_id"] for row in cur.fetchall()}
+    return firsts
+
+
+def _run_talk_worn(cur, event: dict) -> dict | None:
+    """{name, level} of the piece the drop's winner wears in its slot, or None."""
+    cur.execute(_RUN_TALK_INVTYPE_SQL, (event.get("subject_id"),))
+    row = cur.fetchone()
+    slot = equipscore.drive_slot(row["inventory_type"]) if row else None
+    if slot is None:
+        return None
+    cur.execute(_RUN_TALK_WORN_SQL, (slot, event.get("character_name")))
+    worn = cur.fetchone()
+    # The winner already wears the drop: nothing older is being replaced.
+    if not worn or worn.get("entry") == event.get("subject_id"):
+        return None
+    return {"name": worn["name"], "level": worn["level"]}
+
+
+def _attach_worn(cur, events: list) -> None:
+    """Give each rare-or-better drop not yet answered the piece it replaces."""
+    for event in events:
+        if (event.get("kind") == "item_loot"
+                and int(event.get("subject_quality") or 0) >= chat.RARE_QUALITY
+                and "loot:%s" % event.get("id") not in _RUN_TALK.answered):
+            event["worn"] = _run_talk_worn(cur, event)
+
+
+def _read_run_talk() -> dict | None:
+    """Everything one run talk pass reads, on one connection; None when there
+    is no roster family or this world lacks a table or column it reads."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_RUN_TALK_ROSTER_SQL)
+        family_of = {row["name"]: row["family"] for row in cur.fetchall()}
+        if not family_of:
+            return None
+        names = list(family_of)
+        try:
+            events, deaths, runs = _run_talk_rows(cur, names)
+            guild_of = _run_talk_guilds(cur, names)
+            first_kills = _run_talk_firsts(cur, events, guild_of)
+            _attach_worn(cur, events)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                log.warning("run talk: this world lacks a table or column it reads: %s", exc)
+                return None
+            raise
+    speakers: dict = {}
+    for name, guild in guild_of.items():
+        speakers.setdefault(guild, {})[name] = family_of[name]
+    return {"family_of": family_of, "events": events, "deaths": deaths, "runs": runs,
+            "guild_of": guild_of, "first_kills": first_kills, "speakers": speakers}
+
+
+def _plan_run_talk(facts: dict, now: float) -> list:
+    """[relay.SpeakCommand] for this pass: party lines, then guild lines."""
+    events, members = chat.party_events(
+        facts["events"], facts["deaths"], facts["runs"], facts["family_of"])
+    notable = chat.guild_events(facts["events"], facts["guild_of"], facts["first_kills"])
+    _RUN_TALK.prime([*events, *notable])
+    party = [relay.SpeakCommand(who, "party", text, "", chat.RUN_TALK_SOURCE)
+             for who, text, _ in _RUN_TALK.party(events, members)]
+    guild = [relay.SpeakCommand(who, "guild", text, "", chat.GUILD_TALK_SOURCE)
+             for who, text, _ in _RUN_TALK.guild(notable, facts["speakers"], now)]
+    return party + guild
+
+
 @dataclasses.dataclass(frozen=True)
 class _Pass:
     """One forever-loop the bridge starts: the Bridge coroutine method it
@@ -9639,6 +9802,7 @@ PASSES = (
     _Pass("_supervise_goals"),
     _Pass("_relay_chat", headless=False),
     _Pass("_run_report_loop", headless=False),
+    _Pass("_run_talk_loop"),
     _Pass("_hold_council"),
     _Pass("_design_tabard"),
     _Pass("_assign_trades"),
@@ -15916,6 +16080,30 @@ class Bridge(discord.Client):
                                "overseer:guildshare"),
         )
 
+    async def _run_talk_loop(self) -> None:
+        """Party and guild chat about what the families just did (#2153).
+
+        chat.RunTalk decides; _read_run_talk reads. Each line goes through
+        _insert_speak, so the speak gate's repeat rule holds for it too.
+        """
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self._run_talk_once()
+                _mark_pass_completed("run_talk")
+            except Exception:
+                log.exception("run talk pass failed; retrying next cycle")
+            await asyncio.sleep(RUN_TALK_SECONDS)
+
+    async def _run_talk_once(self) -> None:
+        facts = await asyncio.to_thread(_read_run_talk)
+        if not facts:
+            return
+        for cmd in _plan_run_talk(facts, time.monotonic()):
+            await asyncio.to_thread(_insert_speak, cmd)
+            log.info("run talk: %s says in %s: %s", cmd.target_name, cmd.channel,
+                     relay.sanitize(cmd.text))
+
     async def _guild_share_loop(self) -> None:
         """Own loop and own clock, the same reasoning _move_materials_loop
         gives for itself.
@@ -20649,9 +20837,15 @@ class Bridge(discord.Client):
             sale = (questers.destroy_step(m, carried.get(m.name, ()), kept, cat, sold,
                                           tried, _quester_destroy_guard(m.name))
                     if m.name in full else None)
-            if sale is None and m.name in full:
+            if sale is None and m.name in full and await self._quester_may_sell(
+                    m.name, mono):
+                guard = _quester_sale_guard(m.name)
                 sale = questers.sell_step(m, carried.get(m.name, ()), worn.get(m.name),
-                                          kept, cat, sold, cap, tried)
+                                          kept, cat, sold, cap, tried, guard)
+                if sale is None and guard.refused:
+                    # Nothing the loot policy lets go: judged again after the
+                    # sale's cooldown, not every pass (#1813).
+                    self._quester_unsold[m.name] = mono
             if self._quester_start(m, plan, cat, cap, mono, hunt_verb and hunts_left > 0,
                                    sale):
                 hunts_left -= 1
@@ -20703,6 +20897,30 @@ class Bridge(discord.Client):
             else:
                 ledger[key] = questers.LEDGER_BROKEN
                 ledger_reasons[key] = reason
+
+    async def _quester_may_sell(self, name: str, mono: float) -> bool:
+        """Whether a full quester's sale is judged this pass (#1813).
+
+        A SALE THE RETRY GATE HOLDS DOES NOT TAKE THE MOVE'S PLACE. The step
+        runner asks the shared retry gate (retrygate.py) before it writes the
+        sale walk, and a held walk writes nothing, so no sale row starts
+        SELL_COOLDOWN_MINUTES: the next pass chose the same held sale again,
+        in the move's place, for up to three hours. Over 2026-11-28 to
+        2026-12-01 the questers chose 4,935 sales and wrote 1,314 walks; the
+        other passes did nothing at all. Held, the quester makes its move.
+        A quester whose last sale found nothing the loot policy lets go is not
+        judged again inside SELL_COOLDOWN_MINUTES either."""
+        unsold = getattr(self, "_quester_unsold", None)
+        if unsold is None:
+            unsold = self._quester_unsold = {}
+        last = unsold.get(name)
+        if last is not None and mono - last < questers.SELL_COOLDOWN_MINUTES * 60:
+            return False
+        unsold.pop(name, None)
+        walk = guildcorps.Row("buy", "walk-to-vendor any", "",
+                              guildjobs.source_for(questers.SELL_WALK_ACTION, name))
+        probe = guildcorps.Step(name, questers.SELL_ACTION, 0, "", walk=walk)
+        return not await self._retry_held("questers", probe)
 
     def _quester_start(self, m, plan, cat, cap: float, mono: float, hunt: bool,
                        sale=None) -> bool:
@@ -22324,13 +22542,23 @@ class Bridge(discord.Client):
             _fetch_mount_facts, list(members) + list(family_members))
         family_danger = await asyncio.to_thread(
             _family_danger, family_members, facts.get("class_book"), facts["recent"])
+        # THE LOOT POLICY'S READ, BEFORE THE PLAN (#1592): the sale plans list
+        # only what a sell row may be written for. An unread policy plans as
+        # before; the row writer still refuses what the policy keeps.
+        try:
+            sale_ok = await asyncio.to_thread(_guild_sale_policy, members)
+        except (pymysql.err.MySQLError, OSError):
+            log.exception("guild jobs: the loot policy could not be read for the "
+                          "sale plan; the sales are planned without it this pass")
+            sale_ok = {}
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
         # Every awaited input is read above, so this timer measures only the
         # synchronous plan, the stretch that once blocked the gateway 40 s.
         plan_started = time.perf_counter()
         plan = guildjobs.plan(
-            members, masters=facts["masters"], crafters=facts["crafters"],
+            members, sale_ok=sale_ok,
+            masters=facts["masters"], crafters=facts["crafters"],
             fields=fields, doors=doors, pending=facts["pending"],
             kept=kept,
             recent=facts["recent"], busy=busy, cap=cap,
@@ -36440,7 +36668,8 @@ def _policy_refused_pairs(sales) -> frozenset:
     return frozenset(refused)
 
 
-async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
+async def _queue_route_sales(route_sales, holders, candidates,
+                             insert=None) -> tuple:
     """Carry these holders' item plan route sales out (#1977).
 
     Through the same `_insert_sell` the ordinary rows use: a row the
@@ -36450,8 +36679,11 @@ async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
     and the insert does not dedupe, so a route sale for a guid already
     a candidate is left to the candidate. Returns (rows written, rows
     considered). Looked up: the economy tests load this pass in
-    isolation.
+    isolation. `insert` is the pass's own guarded insert
+    (`_insert_when_at_counter`); the route's rows are written last, so they
+    are the ones a holder has most often walked away from (#2220).
     """
+    insert = insert or _insert_sell
     vendor_mod = globals().get("itemplan_vendor")
     taken = {candidate.item_guid for candidate in candidates}
     wrote = asked = 0
@@ -36462,12 +36694,64 @@ async def _queue_route_sales(route_sales, holders, candidates) -> tuple:
         if not mine or vendor_mod is None:
             continue
         report = await asyncio.to_thread(
-            vendor_mod.carry_out, mine, _insert_sell)
+            vendor_mod.carry_out, mine, insert)
         for line in report.lines:
             log.info("%s", line)
         wrote += len(report.carried)
         asked += len(mine)
     return wrote, asked
+
+
+# THE SNAPSHOT'S OWN REFRESH CADENCE, in seconds: a holder's position is
+# rewritten about every five, so asking again sooner learns nothing.
+_COUNTER_RECHECK_SECONDS = 5.0
+
+
+def _insert_when_at_counter(insert, towns):
+    """Wrap a sell insert so a row is written only while its holder is still
+    at a counter (#2220).
+
+    THE MEASUREMENT. Over 30 hours on the dev realm the economy pass wrote 97
+    sell rows for family members and the world refused 55 of them `vendor not
+    in range`, each with the nearest living vendor 10 to 28 yards off (or none
+    within 30). The pass reads where every holder stands once, at its start;
+    each row then costs about a second and a half in the loot-policy checks,
+    so a holder read at a counter is written to minutes later, and the item
+    plan route's rows go last of all. A sell row is executed within a second
+    or two of being written, so the position that matters is the one at the
+    write.
+
+    `towns` is what the pass read for each holder; the holders it read at a
+    counter are the ones judged again here. Every other holder
+    keeps the route it had: the leader walking to a counter (#297) was never
+    read at one, and judging it here would change what `_report_vendor_claim`
+    sees. A row left unwritten returns 0, which every caller already treats as
+    "asked again next pass". The read is repeated at most once per
+    `_COUNTER_RECHECK_SECONDS` per holder, not once per row.
+    """
+    holders = {name for name, town in towns.items() if town.vendor}
+    reads: dict = {}
+    left: set = set()
+
+    def write(candidate):
+        holder = candidate.holder
+        if holder not in holders:
+            return insert(candidate)
+        now = time.monotonic()
+        seen = reads.get(holder)
+        if seen is None or now - seen[0] >= _COUNTER_RECHECK_SECONDS:
+            seen = (now, bool(_fetch_town(holder).vendor))
+            reads[holder] = seen
+        if seen[1]:
+            return insert(candidate)
+        if holder not in left:
+            left.add(holder)
+            log.info(
+                "economy: %s is no longer at a counter, so its remaining "
+                "sale row(s) wait for the next pass (#2220)", holder)
+        return 0
+
+    return write
 
 
 # Where each member stood when its sell rows were last written, so the next
@@ -36621,6 +36905,9 @@ async def _queue_vendor_sales(
     # Looked up: the economy tests load this pass in isolation, without
     # the route helper defined.
     route_fn = globals().get("_queue_route_sales")
+    # Each row is written only while its holder still stands at a counter
+    # (#2220). Looked up: the economy tests load this pass in isolation.
+    guard = globals().get("_insert_when_at_counter", lambda write, towns: write)
     refusals = await asyncio.to_thread(
         _recent_range_refusals, item_plan.RANGE_BACKOFF_SECONDS)
     # Looked up: the economy tests load this pass in isolation.
@@ -36682,8 +36969,9 @@ async def _queue_vendor_sales(
                          holder, len(plan.write), held)
                 continue
             _SALE_WRITE_SPOT[holder] = standing
+        insert = guard(_insert_sell, holder_town)
         for candidate in plan.write:
-            if await asyncio.to_thread(_insert_sell, candidate):
+            if await asyncio.to_thread(insert, candidate):
                 inserted += 1
         log.info(
             "economy: holder=%s queued %d/%d vendor sale(s), held back %s",
@@ -36699,7 +36987,8 @@ async def _queue_vendor_sales(
     if route_fn is not None:
         wrote, asked = await route_fn(
             route_sales, served + sorted(route_only & queue_holders),
-            candidates)
+            candidates,
+            insert=guard(_insert_sell, holder_town))
         inserted += wrote
         considered += asked
     globals().setdefault("_VENDOR_STRANDED", {"count": 0})["count"] = stranded
@@ -37835,11 +38124,71 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell"):
         return lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
     classes = _guild_classes() if rows else frozenset()
     for row in rows:
-        verdict = _policy_verdict(holder, row, classes)
-        if not lootpolicy.allowed(verdict, kind):
+        verdict = _policy_refusal(holder, row, classes, kind)
+        if verdict is not None:
             log.info("%s", lootpolicy.kept_line(row, holder, verdict, kind))
             return verdict
     return None
+
+
+def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
+    """The verdict that refuses a `kind` row for this item, or None when the
+    policy lets it go: the one test the row writers and the guild sale plan
+    (`_guild_sale_policy`) share."""
+    verdict = _policy_verdict(holder, row, classes)
+    return None if lootpolicy.allowed(verdict, kind) else verdict
+
+
+# How long the policy's read of one carried stack is reused by the guild sale
+# plan: the row writer asks the policy again for every row it writes.
+_SALE_POLICY_SECONDS = 120.0
+_SALE_POLICY_CHUNK = 500
+_SALE_POLICY_READ: dict = {}
+
+
+def _guild_sale_policy(members, now=None) -> dict:
+    """holder name -> the guids of its carried stacks a `sell` row may be
+    written for (#1592), read for the guild sale plan.
+
+    ONE POLICY, ASKED BEFORE THE PLAN. The row writer refuses a sell row the
+    policy does not let go (`_loot_policy_blocks`) and the first refused row
+    ends a step, so a plan that listed the priciest stack first, an uncommon
+    gem or a green piece, wrote nothing. This asks the same
+    `_policy_refusal` for every gray or common stack, and every stack a raid
+    seat's item plan sells, that a member with tight bags carries
+    (`guildjobs.sale_candidates`), in a few batched reads instead of one per
+    stack (the plan runs on the event loop and reads no database). A stack
+    whose facts could not be read is left out, never blessed. Reads are kept
+    for _SALE_POLICY_SECONDS. A failed read raises."""
+    now = time.monotonic() if now is None else now
+    wanted: dict = {}
+    for m in members:
+        for c in guildjobs.sale_candidates(m):
+            wanted[int(c.guid)] = m.name
+    stale = [
+        guid
+        for guid, holder in wanted.items()
+        if (_SALE_POLICY_READ.get(guid) or (None, -1e9, False))[0] != holder
+        or now - _SALE_POLICY_READ[guid][1] >= _SALE_POLICY_SECONDS
+    ]
+    if stale:
+        classes = _guild_classes()
+        for at in range(0, len(stale), _SALE_POLICY_CHUNK):
+            chunk = stale[at:at + _SALE_POLICY_CHUNK]
+            found = {int(r["item_guid"]): r for r in _fetch_epic_facts(chunk)}
+            for guid in chunk:
+                row = found.get(guid)
+                holder = wanted[guid]
+                ok = row is not None and _policy_refusal(
+                    holder, row, classes, "sell") is None
+                _SALE_POLICY_READ[guid] = (holder, now, ok)
+    by_holder: dict = {m.name: set() for m in members if guildjobs.sale_candidates(m)}
+    for guid, holder in wanted.items():
+        if _SALE_POLICY_READ[guid][2]:
+            by_holder[holder].add(guid)
+    for guid in [g for g in _SALE_POLICY_READ if g not in wanted]:
+        del _SALE_POLICY_READ[guid]
+    return {name: frozenset(guids) for name, guids in by_holder.items()}
 
 
 def _quest_log_holds(holder: str, command: str) -> bool:
@@ -37880,6 +38229,21 @@ def _quester_destroy_guard(holder: str):
     def allowed(stack) -> bool:
         command = "guid:%d count:%d" % (int(stack.guid), int(stack.count))
         return _loot_policy_blocks(holder, command, "destroy") is None
+    return allowed
+
+
+def _quester_sale_guard(holder: str):
+    """The shared loot-policy guard for a quester's sell rows (#1813): a stack
+    passes only when `lootpolicy.allowed` says a `sell` row may be written for
+    it, the same read `_insert_corps_row` makes before it writes one, so the
+    sale plans only rows the writer will write. `refused` says whether any
+    stack was refused."""
+    def allowed(stack) -> bool:
+        ok = _loot_policy_blocks(holder, "guid:%d" % int(stack.guid), "sell") is None
+        if not ok:
+            allowed.refused = True
+        return ok
+    allowed.refused = False
     return allowed
 
 

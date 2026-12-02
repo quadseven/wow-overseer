@@ -1,6 +1,7 @@
 """`eph due` lists open waiting issues whose Proof line names a runnable decree."""
 
 import base64
+import json
 import pathlib
 import tempfile
 import unittest
@@ -78,6 +79,44 @@ class DueTest(unittest.TestCase):
             ),
             [],
         )
+
+    def batches(self, *outcomes):
+        # One batch per outcome; None leaves the batch undecided (pending).
+        d = pathlib.Path(self.cfg.results_dir) / "alpha"
+        d.mkdir(exist_ok=True)
+        for i, outcome in enumerate(outcomes):
+            (d / f"batch-b{i}.json").write_text("{}")
+            if outcome is not None:
+                (d / f"decision-b{i}.json").write_text(json.dumps({"outcome": outcome}))
+
+    def alpha_due(self):
+        return self.run_due(
+            [issue(5, "Proof: decree alpha")], {"alpha": decree("alpha", 5)}
+        )
+
+    def test_an_unclear_batch_lets_the_decree_come_due_again(self):
+        # An INVALID run posts nothing; without a retry the ticket is stuck.
+        self.batches("unclear")
+        self.assertEqual(self.alpha_due(), [(REPO, 5, "alpha")])
+
+    def test_unclear_retries_stop_at_the_limit(self):
+        self.batches(*["unclear"] * due.MAX_UNCLEAR_BATCHES)
+        self.assertEqual(self.alpha_due(), [])
+
+    def test_a_pending_or_decided_batch_keeps_its_slot(self):
+        for outcomes in (("unclear", None), ("unclear", "disproven"), ("proven",)):
+            with self.subTest(outcomes=outcomes):
+                for p in (pathlib.Path(self.cfg.results_dir) / "alpha").glob("*"):
+                    p.unlink()
+                self.batches(*outcomes)
+                self.assertEqual(self.alpha_due(), [])
+
+    def test_an_unreadable_decision_keeps_its_slot(self):
+        self.batches("unclear")
+        (pathlib.Path(self.cfg.results_dir) / "alpha" / "decision-b0.json").write_text(
+            "{"
+        )
+        self.assertEqual(self.alpha_due(), [])
 
     def test_order_is_kept_and_pull_requests_skipped(self):
         issues = [

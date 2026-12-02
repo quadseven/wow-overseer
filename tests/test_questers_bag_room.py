@@ -19,7 +19,7 @@ import keep
 import questers
 from test_questers import mirra, world
 from test_questers_bridge import Pass, bridge
-from test_questers_sell import GREY, MEAT_STACK, worn
+from test_questers_sell import GREY, MEAT_STACK, item_facts, worn
 
 
 def bag_room(qid=1, age=10, name="Mirra"):
@@ -118,10 +118,14 @@ class TheQuesterSellsAfterABagRoomRefusal(unittest.TestCase):
             asked.append(list(names))
             return {"Mirra": (GREY, MEAT_STACK)}, {"Mirra": worn()}, ()
 
+        # The sale's stacks pass the shared loot-policy guard (#1813).
+        facts = {c.guid: item_facts(c) for c in (GREY, MEAT_STACK)}
         with mock.patch.multiple(
             bridge,
             _fetch_quester_bags=bags,
             _KEEP=types.SimpleNamespace(now=lambda: keep.Reservations()),
+            _fetch_epic_facts=lambda guids: [facts[int(g)] for g in guids],
+            _guild_classes=lambda: frozenset({5}),
         ):
             run.run()
         self.assertEqual(asked, [["Mirra"]])
