@@ -431,6 +431,33 @@ class ControlAutoTest(Base):
             self.submit(CHECKED, control="manual", control_history=str(self.history))
 
 
+class PickNodeTest(Base):
+    """Without --node a run goes to the lean node with room, not the first listed."""
+
+    def test_a_node_with_room_beats_the_first_listed_node_without(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_the_first_node_wins_when_it_has_the_most_room(self):
+        self.cluster.node_memory.update({"node-a": "32Gi", "node-b": "4Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_when_stats_are_unreadable(self):
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_explicit_node_is_unchanged(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(
+            submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
+        )
+        with self.assertRaises(submit.SubmitError):
+            submit._pick_node(self.cfg, "full", "node-b", self.kube)
+
+    def test_a_class_only_one_node_takes_still_goes_there(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
+
+
 class SubmitTest(Base):
     def _run_conf(self, suffix):
         cm = next(
