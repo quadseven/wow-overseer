@@ -2177,7 +2177,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     provide no required objective or supported use for a quester to work.
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
-    if classhunt.wanted(quest) == 0 and not quest.uses:
+    if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
         notes.append(NO_OBJECTIVES)
     return "; ".join([FAILED, *notes])
 
@@ -2264,6 +2264,7 @@ def _broken_reason(
         status == STATUS_INCOMPLETE
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
+        and not quest.objects
     ):
         return NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
