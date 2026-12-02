@@ -1672,9 +1672,8 @@ def door_criteria(post: Post) -> dict:
             gain += "; it drops %s, a raid recipe nobody in the guild knows" % (
                 option.recipe
             )
-        serves_best = (
-            door.keyword == post.target
-            or (best_item and need is not None and need.item == best_item)
+        serves_best = door.keyword == post.target or (
+            best_item and need is not None and need.item == best_item
         )
         need_tag = " (serves the asker's stated best need)" if serves_best else ""
         out[door.keyword] = (
