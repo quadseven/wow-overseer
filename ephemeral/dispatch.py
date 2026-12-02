@@ -198,7 +198,7 @@ _JOB_SERVER_LABELS = (
     "batch.kubernetes.io/job-name",
 )
 # _fits refusals that belong to the Job's node, so another node may take it.
-NODE_REFUSALS = ("node is at its cap", "disk", "memory")
+NODE_REFUSALS = ("node is at its cap", "deployment ", "disk", "memory")
 
 
 def moved_job(job, claim):
@@ -415,6 +415,39 @@ class Dispatcher:
             except (KubeError, KeyError, TypeError, ValueError) as exc:
                 self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
                 self._stats[key] = None
+        return self._stats[key]
+
+    def _deployment_ready(self, ref):
+        """True when a guarded Deployment has all desired replicas ready."""
+        key = ("deploy", ref)
+        if key not in self._stats:
+            ns, name = ref.split("/", 1)
+            try:
+                dep = self.kube.get(
+                    "deployments", name, namespace=ns, missing_ok=True
+                )
+            except KubeError as exc:
+                self.log(
+                    f"deployment {ref} unreadable ({type(exc).__name__}): {exc}"
+                )
+                self._stats[key] = False
+                return False
+            if dep is None:
+                self._stats[key] = True
+                return True
+            desired = (dep.get("spec") or {}).get("replicas")
+            if desired is None:
+                desired = 1
+            meta = dep.get("metadata") or {}
+            status = dep.get("status") or {}
+            ready = status.get("readyReplicas") or 0
+            available = status.get("availableReplicas") or 0
+            obs_gen = status.get("observedGeneration")
+            gen = meta.get("generation")
+            stale = gen is not None and obs_gen is not None and obs_gen < gen
+            self._stats[key] = (
+                (not stale) and ready >= desired and available >= desired
+            )
         return self._stats[key]
 
     def _quota(self):
@@ -832,6 +865,9 @@ class Dispatcher:
             return False, f"node does not take class {job_class(j)!r}", True
         if per_node.get(node.name, 0) >= node.max_worlds:
             return False, f"node is at its cap of {node.max_worlds}", False
+        for ref in getattr(node, "reserved_deployments", ()):
+            if not self._deployment_ready(ref):
+                return False, f"deployment {ref} is rolling on {node.name}", False
         if quota is None:
             return False, "the namespace quota could not be read", False
         for field, (hard, used) in quota.items():
