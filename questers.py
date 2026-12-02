@@ -16,7 +16,8 @@ reach of a quester when:
     in, `START_AREAS`: Northshire Valley is Elwynn Forest);
   * its race and class masks hold the quester's, its minimum level is met, its
     maximum level (MaxLevel, 0 for none) is not passed, and its own level is
-    at most levelroute.ABOVE over the quester's;
+    at most levelroute.ABOVE over the quester's and at most WORTH_BELOW under
+    it (a quest whose level follows the player's is never under it);
   * the quest before it is rewarded (or held, for a negative PrevQuestID),
     including the world's quest-available conditions, and
     no quest of its exclusive group is rewarded or held. "The quest before it"
@@ -55,7 +56,8 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      only an item or a gameobject starts takes no one anywhere, and a giver
      of the other side or hostile to its own gives it nothing,
      `hostile_givers`), a zone with a quest near its level before a zone of
-     grey leftovers, the most quests first on a tie.
+     grey leftovers, the most quests first on a tie. A quest more than
+     WORTH_BELOW under the quester is in no zone's count (`under_worth`).
      The move is the take of that zone's nearest quest; a zone on the other
      continent is a `cross-to-map` row (classquest.CROSSING_VERB) first. While
      its last crossing to a continent failed and the crossing clock holds it
@@ -194,6 +196,10 @@ DESTROY_WHY = (
 # Free general bag slots at or under which a quester sells: one for the item a
 # quest hands over and one for the loot of the next kill.
 SELL_FLOOR = 1
+# The world's Quests.LowLevelHideDiff (its default, which the dev realm keeps):
+# mod-playerbots' IsQuestWorthDoing calls a quest the bot is more than this many
+# levels over not worth doing, and its quest-log trim drops it (`under_worth`).
+WORTH_BELOW = 4
 # A sale is asked again only this long after the last, sold or refused: the
 # walk and the rows run inside it, and a vendor out of reach is not asked
 # every pass.
@@ -764,6 +770,9 @@ class Facts:
     min_rep: tuple | None = None
     max_rep: tuple | None = None
     scripted_event: bool = False
+    # QuestLevel -1: the world gives the quest the player's own level, so it is
+    # never under the quester (`under_worth`).
+    scales: bool = False
 
 
 @dataclass(frozen=True)
@@ -867,6 +876,7 @@ def catalogue(
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
             scripted_event=guildlevel.scripted_event_quest(r),
+            scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
         band_rows.append(
@@ -1673,6 +1683,8 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.level > int(member.level) + levelroute.ABOVE:
         return False
+    if under_worth(member, facts) and not classquest._elite_only(quest):
+        return False
     if quest.needs:
         if not any(all(p in member.quests_done for p in way) for way in quest.needs):
             return False
@@ -1691,6 +1703,27 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     if _group_only(member, quest):
         return False
     return not _exclusive_closed(cat, member, quest)
+
+
+def under_worth(member, facts: Facts) -> bool:
+    """True when the bot's own quest-log trim drops this quest as not worth
+    doing: the quester is more than WORTH_BELOW levels over it.
+
+    A QUEST THE BOT DROPS IS NOT TAKEN (2026-12-01). mod-playerbots'
+    OrganizeQuestLog runs once fewer than two log slots are free and first
+    drops every quest IsQuestWorthDoing refuses: one the bot is more than the
+    world's Quests.LowLevelHideDiff levels over. The questers take until the
+    log is full, so the trim runs, and a take under that line was dropped and
+    taken again. From 2026-11-24 to 2026-12-01 on the dev realm, 167 of the
+    questers' 182 takes were of quests already grey to them (a level 49
+    quester took seven level 4 to 12 quests of its home zone five to eight
+    times each), and 205 of the 302 quests their logs lost without a reward
+    were under the line. A quest held and never finished that way reads as
+    broken.
+
+    A quest met only at elites is left to `_group_only`: a quester that
+    outlevels it by the solo gap takes it as before (#1094)."""
+    return not facts.scales and int(member.level) > facts.level + WORTH_BELOW
 
 
 def _group_only(member, quest) -> bool:
@@ -2213,6 +2246,16 @@ def _broken_reason(
         and played >= STALL_SECONDS
     ):
         return FLAGON_OF_MEAD
+    if (
+        quest.id == 718
+        and status == STATUS_INCOMPLETE
+        and (4629, 1) in quest.items
+        and played >= STALL_SECONDS
+    ):
+        return (
+            "Mirages (quest 718) requires Supply Crate (item 4629), which only "
+            "gameobject 2867 holds; that chest has no spawns in the world"
+        )
     missing = _ender_missing(quest, facts, gone, object_gone)
     # An incomplete quest one of whose enders is an object with no static
     # spawn is not judged on its ender: a script or an event summons that
@@ -2378,7 +2421,9 @@ def next_zone(
     levelroute.GREEN_BELOW under it) comes before a zone of grey leftovers,
     whatever their bands (#1998: Velo at 31 was sent to a level 1 quest in
     Durotar, and Morwick at 29 to a level 18 one in Redridge, because the
-    lowest band always came first)."""
+    lowest band always came first). A quest more than WORTH_BELOW under the
+    quester is in no zone's count (`under_worth`), so the grey leftovers left
+    are the elite-only quests it outlevels by the solo gap."""
     bands = cat.bands.get(side_of(member.race), {})
     floor = int(member.level) - levelroute.GREEN_BELOW
     best = None

@@ -97,8 +97,12 @@ class AGiverOfTheOtherSideGivesNothing(unittest.TestCase):
 
     def test_the_new_horde_is_not_in_reach_for_an_alliance_quester(self):
         cat = realm()
-        self.assertEqual(questers.in_reach(cat, velo(), DUROTAR), [])
-        self.assertEqual(questers.in_reach(cat, velo(race=TAUREN), DUROTAR), [787])
+        # At level 4 The New Horde (level 1) is within questers.WORTH_BELOW,
+        # so only the giver's side keeps it from the Draenei.
+        self.assertEqual(questers.in_reach(cat, velo(level=4), DUROTAR), [])
+        self.assertEqual(
+            questers.in_reach(cat, velo(level=4, race=TAUREN), DUROTAR), [787]
+        )
 
     def test_an_alliance_quester_with_nothing_left_is_not_sent_to_durotar(self):
         cat = realm()
@@ -131,9 +135,11 @@ class AZoneOfItsLevelComesBeforeGreyLeftovers(unittest.TestCase):
         p = questers.plan(cat, velo(), questers.Clock(), 0.0)
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1018))
 
-    def test_with_only_grey_leftovers_it_still_goes_to_them(self):
+    def test_with_only_leftovers_the_bot_would_drop_it_goes_nowhere(self):
+        # The level 5 quest in Dun Morogh is more than questers.WORTH_BELOW
+        # under a level 31 quester: the bot's own log trim would drop it.
         cat = realm()
-        self.assertEqual(questers.next_zone(cat, velo())[0], DUN_MOROGH)
+        self.assertEqual(questers.next_zone(cat, velo()), (0, []))
 
 
 class NoAlternationWithARefusedCrossing(unittest.TestCase):
@@ -145,8 +151,9 @@ class NoAlternationWithARefusedCrossing(unittest.TestCase):
     def plan(self, *rows):
         rows = [{**r, "target_name": "Velo"} for r in rows]
         crossings = guildjobs.recent_from_rows(rows)
+        # Level 8: the Dun Morogh leftover (5) is within questers.WORTH_BELOW.
         return questers.plan(
-            realm(), velo(), questers.Clock(), 0.0, crossings=crossings
+            realm(), velo(level=8), questers.Clock(), 0.0, crossings=crossings
         )
 
     def test_the_held_crossing_does_not_fall_back_to_the_horde_quest(self):
