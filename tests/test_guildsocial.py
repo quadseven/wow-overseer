@@ -1079,6 +1079,20 @@ class JevChoosesTheDoor(unittest.TestCase):
         self.assertEqual(fake.requests, [])
         self.assertEqual(post, one)
 
+    def test_door_question_ranks_stated_best_need_ahead_of_clear_rate(self):
+        fake = FakeJev(picks={"door": "deadmines"}, confidence=0.9)
+        post, _judgment = self.choose(fake)
+        req = fake.requests[0]
+        self.assertEqual(req["state"]["stated_best_need"], post.reason)
+        self.assertEqual(req["state"]["stated_best_need_door"], "deadmines")
+        criteria = req["questions"]["door"]["criteria"]
+        self.assertIn("serves the asker's stated best need", criteria["deadmines"])
+        self.assertNotIn("serves the asker's stated best need", criteria["wailing"])
+        self.assertIn(
+            "Rank the asker's stated best need ahead of historical clear rate",
+            req["questions"]["door"]["instructions"],
+        )
+
     def test_the_bridge_asks_before_it_writes(self):
         once = BRIDGE[BRIDGE.index("async def _guild_social_once") :]
         once = once[: once.index("async def _campaign_queue_loop")]

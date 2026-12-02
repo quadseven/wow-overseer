@@ -1,0 +1,60 @@
+# A death knight standing at a Runeforge casts its rune on its weapon, and quest 12842 (Runeforging: Preparation For
+# Battle) leaves its incomplete state (wow-overseer issue 3000; the module range fix is mod-overseer pull 1657).
+# Corvane is a level 60 knight in the Cave guild, outside the raid lineup, so the bridge plans her class step. The quest
+# is set incomplete so the starting state is the same in both arms, and she is placed at the Acherus Runeforge (a
+# captured anchor: the forge's own spawn row). Before the module fix the cast row was refused "no Runeforge is within
+# spell range" every pass; after it the row is applied.
+# Scope: one knight, within 45 minutes: a cast-spell-on-mainhand row for spell 53343 that the module applied, and the
+# quest no longer incomplete. The bridge giving the quest up after nine identical refusals (the streak half of the
+# ticket) is NOT asserted: a pass here means the cast worked, which makes that path unreachable, and the control's
+# refusals are what show it. Whether the bridge plans this knight in a proving world at all is shown only by a run: no
+# cast row in either arm is an unreached scenario, not a disproof. character_queststatus is written at the next save,
+# so the cast row is the first witness and the quest row the second.
+# Fix: mod-overseer pull 1657 (squash commit below).
+decree: v1
+id: death-knight-casts-the-runeforge-rune
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3000, criterion: "a death knight at the Acherus Runeforge casts the rune on its weapon and quest 12842 is no longer incomplete (the nine-refusal give-up is not asserted here)"}
+fix: {repo: quadseven/mod-overseer, commit: "4710910d9d53d32209c4e2b07f19d75f8e05663a"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Corvane
+    set: {alive: true, quests: {12842: incomplete}, at: {captured: acherus-runeforge}}
+    ceiling: "quest 12842 set to its in-progress state and position at the Runeforge; no level, gold, gear or item"
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-knight-starts-on-the-start-map
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid = @Corvane AND map_id = 609
+    expect: {scalar: "= 1"}
+  - name: the-quest-starts-incomplete
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus WHERE guid = @Corvane AND quest = 12842 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: the-bridge-asked-for-the-cast
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Corvane' AND kind = 'quest' AND command LIKE 'cast-spell-on-mainhand spell:53343%' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-module-applied-a-cast
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Corvane' AND kind = 'quest' AND command LIKE 'cast-spell-on-mainhand spell:53343%' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: ">= 1"}
+  - name: the-quest-is-no-longer-incomplete
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus WHERE guid = @Corvane AND quest = 12842 AND status = 3
+    expect: {scalar: "= 0"}
