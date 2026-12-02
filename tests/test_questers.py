@@ -912,7 +912,9 @@ class Broken(unittest.TestCase):
                 {},
             )
         self.assertNotEqual(reason, questers.NO_OBJECTIVES)
-        self.assertNotIn(questers.NO_OBJECTIVES, questers._failed_reason(world_quest, cat.facts[274]))
+        self.assertNotIn(
+            questers.NO_OBJECTIVES, questers._failed_reason(world_quest, cat.facts[274])
+        )
 
     def test_stone_of_the_tides_empty_world_rows_are_explained_after_a_stall(self):
         quest_id, zone = 578, 33
