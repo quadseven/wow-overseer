@@ -432,30 +432,70 @@ class ControlAutoTest(Base):
 
 
 class PickNodeTest(Base):
-    """Without --node a run goes to the lean node with room, not the first listed."""
+    """Without --node a run goes to the lean node with room, not the first listed.
+
+    Free memory comes from the eph-node-memory ConfigMap the dispatcher
+    publishes, so the submitter needs no cluster-scoped read (infra#8386)."""
+
+    NOW = 5000.0
+
+    def publish(self, at=None, **free):
+        doc = {"at": self.NOW if at is None else at,
+               "free": {k.replace("_", "-"): v for k, v in free.items()}}  # fmt: skip
+        self.cluster.put("configmaps", "wow-ephemeral", dispatch.NODE_MEMORY_CONFIGMAP,
+                         {"data": {dispatch.NODE_MEMORY_KEY: json.dumps(doc)}})  # fmt: skip
+
+    def pick(self, klass="lean", wanted=None):
+        return submit._pick_node(self.cfg, klass, wanted, self.kube, now=self.NOW)
 
     def test_a_node_with_room_beats_the_first_listed_node_without(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
-        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+        self.publish(node_a=4 * 1024**3, node_b=32 * 1024**3)
+        self.assertEqual(self.pick(), "node-b")
 
     def test_the_first_node_wins_when_it_has_the_most_room(self):
-        self.cluster.node_memory.update({"node-a": "32Gi", "node-b": "4Gi"})
-        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+        self.publish(node_a=32 * 1024**3, node_b=4 * 1024**3)
+        self.assertEqual(self.pick(), "node-a")
 
-    def test_config_order_is_kept_when_stats_are_unreadable(self):
-        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+    def test_config_order_is_kept_when_nothing_is_published(self):
+        self.assertEqual(self.pick(), "node-a")
+
+    def test_a_stale_map_is_ignored(self):
+        self.publish(
+            at=self.NOW - submit.NODE_MEMORY_MAX_AGE - 1, node_a=1, node_b=32 * 1024**3
+        )
+        self.assertEqual(self.pick(), "node-a")
+
+    def test_a_node_the_dispatcher_could_not_read_is_left_out(self):
+        self.publish(node_a=None, node_b=1024**3)
+        self.assertEqual(self.pick(), "node-b")
+
+    def test_a_node_at_its_cap_is_left_for_the_others(self):
+        self.publish(node_a=4 * 1024**3, node_b=32 * 1024**3)
+        self.cluster.put("jobs", "wow-ephemeral", "eph-aaaaaa-c1", {
+            "spec": {"suspend": True, "template": {"spec": {"volumes": [
+                {"name": "client-data", "persistentVolumeClaim": {"claimName": "client-data-b"}}]}}},
+            "status": {}})  # fmt: skip
+        self.assertEqual(self.pick(), "node-a")
+
+    def test_it_reads_no_node_and_no_cluster_wide_pod_list(self):
+        self.publish(node_a=4 * 1024**3, node_b=32 * 1024**3)
+        self.cluster.calls.clear()
+        self.pick()
+        for argv, _ in self.cluster.calls:
+            text = " ".join(argv)
+            self.assertNotIn("--raw", argv, text)
+            self.assertNotIn("pods", text)
+            self.assertIn("-n", argv, text)
 
     def test_explicit_node_is_unchanged(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
-        self.assertEqual(
-            submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
-        )
+        self.publish(node_a=4 * 1024**3, node_b=32 * 1024**3)
+        self.assertEqual(self.pick(wanted="node-a"), "node-a")
         with self.assertRaises(submit.SubmitError):
-            submit._pick_node(self.cfg, "full", "node-b", self.kube)
+            self.pick("full", "node-b")
 
     def test_a_class_only_one_node_takes_still_goes_there(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
-        self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
+        self.publish(node_a=4 * 1024**3, node_b=32 * 1024**3)
+        self.assertEqual(self.pick("full"), "node-a")
 
 
 class SubmitTest(Base):

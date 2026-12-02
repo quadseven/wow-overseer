@@ -12,7 +12,14 @@ first. A tick unsuspends a Job only when ALL of these hold:
   worlds this tick already started and worlds started before a pod exists;
 - the node would still have at least `min_free_percent` free disk after the
   Job's disk and every recently started world's disk are counted. If the node's
-  stats cannot be read, the answer is no.
+  stats cannot be read, the answer is no;
+- the node's free memory (`node_free_memory`: allocatable, less this namespace's
+  pod requests there and the kubelet-reported working set of every other pod)
+  holds the Job's requests. An unreadable figure is not a refusal.
+
+Each tick the lease holder also publishes every config node's free memory to
+the `eph-node-memory` ConfigMap, which submit's node picker reads, so neither
+account needs to list pods outside this namespace.
 
 Smaller Jobs may skip a head that does not fit (backfill), but once the head
 has waited `head_wait_seconds` nothing may skip it. Runs after the first pair of
@@ -55,6 +62,10 @@ _MUL = {
     None: 1, "m": 0.001, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4,
     "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
 }  # fmt: skip
+# Free memory per node, published each tick by the lease holder so the
+# runner's node picker can read it without any cluster-scoped grant.
+NODE_MEMORY_CONFIGMAP = "eph-node-memory"
+NODE_MEMORY_KEY = "free.json"
 _REQUIRED_QUOTA = ("requests.cpu", "requests.memory")
 _OPTIONAL_QUOTA = (
     "requests.ephemeral-storage",
@@ -79,16 +90,19 @@ DISPATCHER_RULES = frozenset(
         ("create", "leases.coordination.k8s.io"),
         ("update", "leases.coordination.k8s.io"),
         ("get", "nodes/proxy"),
+        ("get", "nodes"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
         ("get", "jobs"),
         ("create", "jobs"),
         ("patch", "jobs"),
         ("delete", "jobs"),
-        ("list", "pods"),
+        ("list", "pods"),  # this namespace only, never cluster wide
         ("list", "configmaps"),
         ("create", "configmaps"),
         ("delete", "configmaps"),
+        ("get", "configmaps"),  # eph-node-memory, before writing it
+        ("patch", "configmaps"),  # eph-node-memory
     }
 )  # fmt: skip
 
@@ -267,20 +281,58 @@ def _pod_memory(pod):
     return _spec_memory(pod.get("spec") or {})
 
 
-def node_free_memory(kube, node):
-    """Allocatable memory minus the requests of every pod bound to the node
-    that has not finished: the room the scheduler has left. Raises KubeError,
-    KeyError, TypeError or ValueError when the cluster cannot say."""
+def node_summary(kube, node):
+    """The kubelet's stats/summary for one node (nodes/proxy get)."""
+    return kube.raw(f"/api/v1/nodes/{node}/proxy/stats/summary")
+
+
+def node_free_memory(kube, node, summary=None, own_pods=None):
+    """Allocatable memory minus what is already spoken for on the node.
+
+    This namespace's unfinished pods bound to the node count their memory
+    requests, which is what the scheduler counts. Every other pod counts the
+    working set the kubelet reports for it, since the dispatcher may not read
+    pods outside its own namespace (a cluster-wide pod list would show every
+    pod spec, literal env values included). A foreign pod that requests more
+    than it uses is undercounted, so this is an estimate of the scheduler's
+    room, not its exact figure.
+
+    Reads: nodes get (allocatable), pods list in this namespace, and the
+    kubelet summary (`summary`, else fetched). Raises KubeError, KeyError,
+    TypeError or ValueError when the cluster cannot say."""
     alloc = quantity(
         kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
     )
-    pods = kube.raw(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{node}")["items"]
-    used = sum(
+    if summary is None:
+        summary = node_summary(kube, node)
+    if own_pods is None:
+        own_pods = kube.list("pods")
+    own = sum(
         _pod_memory(p)
-        for p in pods
-        if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
+        for p in own_pods
+        if (p.get("spec") or {}).get("nodeName") == node
+        and (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
     )
-    return alloc - used
+    foreign = sum(
+        int((p.get("memory") or {}).get("workingSetBytes") or 0)
+        for p in summary.get("pods") or []
+        if p["podRef"]["namespace"] != kube.namespace
+    )
+    return alloc - own - foreign
+
+
+def read_node_memory(kube, now, max_age):
+    """{node: free bytes} the dispatcher last published, or {} when the
+    ConfigMap is missing, unreadable, malformed or older than `max_age`
+    seconds. A node the dispatcher could not read is absent."""
+    try:
+        cm = kube.get("configmaps", NODE_MEMORY_CONFIGMAP, missing_ok=True)
+        doc = json.loads(((cm or {}).get("data") or {}).get(NODE_MEMORY_KEY) or "{}")
+        if now - float(doc["at"]) > max_age:
+            return {}
+        return {n: int(v) for n, v in (doc.get("free") or {}).items() if v is not None}
+    except (KubeError, KeyError, TypeError, ValueError):
+        return {}
 
 
 class Dispatcher:
@@ -365,12 +417,22 @@ class Dispatcher:
             self.log(f"could not release the dispatcher lease: {exc}")
 
     # -- cluster reads --
+    def _summary(self, node):
+        """The node's kubelet summary, read once a tick; raises when unreadable."""
+        key = ("summary", node)
+        if key not in self._stats:
+            try:
+                self._stats[key] = node_summary(self.kube, node)
+            except KubeError as exc:
+                self._stats[key] = exc
+        if isinstance(self._stats[key], Exception):
+            raise self._stats[key]
+        return self._stats[key]
+
     def _node_disk(self, node):
         if node not in self._stats:
             try:
-                fs = self.kube.raw(f"/api/v1/nodes/{node}/proxy/stats/summary")["node"][
-                    "fs"
-                ]
+                fs = self._summary(node)["node"]["fs"]
                 avail, cap = int(fs["availableBytes"]), int(fs["capacityBytes"])
                 self._stats[node] = (avail, cap) if cap > 0 and avail >= 0 else None
             except (KubeError, KeyError, TypeError, ValueError) as exc:
@@ -379,15 +441,51 @@ class Dispatcher:
         return self._stats[node]
 
     def _node_free_memory(self, node):
-        """Free memory by the scheduler's count, or None when unreadable."""
+        """Free memory (node_free_memory), or None when unreadable."""
         key = ("mem", node)
         if key not in self._stats:
             try:
-                self._stats[key] = node_free_memory(self.kube, node)
+                if "own_pods" not in self._stats:
+                    self._stats["own_pods"] = self.kube.list("pods")
+                self._stats[key] = node_free_memory(
+                    self.kube, node, self._summary(node), self._stats["own_pods"]
+                )
             except (KubeError, KeyError, TypeError, ValueError) as exc:
                 self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
                 self._stats[key] = None
         return self._stats[key]
+
+    def _publish_node_memory(self):
+        """Write every config node's free memory to the eph-node-memory
+        ConfigMap, for submit's node picker. The figure is the one this tick's
+        gate read, so a world started this tick shows up from the next tick
+        on (one interval later; the picker runs far less often). A failed
+        write is logged and the tick goes on: the picker treats a stale or
+        missing map as unreadable."""
+        free = {
+            name: self._node_free_memory(name)
+            for name in self.cfg.nodes
+            if name not in self.cfg.never_nodes
+        }
+        doc = json.dumps({"at": int(self.clock()), "free": free}, sort_keys=True)
+        data = {NODE_MEMORY_KEY: doc}
+        try:
+            if self.kube.get("configmaps", NODE_MEMORY_CONFIGMAP, missing_ok=True):
+                self.kube.patch_merge(
+                    "configmaps", NODE_MEMORY_CONFIGMAP, {"data": data}
+                )
+            else:
+                self.kube.create({
+                    "apiVersion": "v1",
+                    "kind": "ConfigMap",
+                    "metadata": {
+                        "name": NODE_MEMORY_CONFIGMAP,
+                        "namespace": self.cfg.namespace,
+                    },
+                    "data": data,
+                })  # fmt: skip
+        except KubeError as exc:
+            self.log(f"could not publish node memory: {exc}")
 
     def _quota(self):
         items = self.kube.list("resourcequotas")
@@ -429,6 +527,7 @@ class Dispatcher:
         jobs = self._early_stop(jobs, verdicts)
         started = self._admit(jobs)
         self._sweep_run_configmaps(jobs, verdicts)
+        self._publish_node_memory()
         return started
 
     @staticmethod

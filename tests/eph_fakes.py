@@ -167,7 +167,6 @@ class FakeCluster:
         self.calls = []
         self.node_stats = {}
         self.node_memory = {}  # node -> allocatable memory text
-        self.node_pods = {}  # node -> pod objects bound there
         self.seq = 0
         self.now = "2026-11-15T10:00:00Z"
         self.fail = {}
@@ -243,9 +242,13 @@ class FakeCluster:
 
     def v_get(self, ns, rest, _in):
         if rest[0] == "--raw":
-            if rest[1].startswith("/api/v1/pods?"):
-                node = rest[1].split("%3D")[-1]
-                return 0, json.dumps({"items": self.node_pods.get(node, [])}), ""
+            if rest[1].startswith("/api/v1/pods"):
+                # The proving accounts hold no cluster-wide pod list (infra#8386).
+                return (
+                    1,
+                    "",
+                    'Error from server (Forbidden): pods is forbidden: cannot list resource "pods" at the cluster scope',
+                )
             parts = rest[1].split("/")
             if len(parts) == 5:  # /api/v1/nodes/<node>
                 if parts[4] not in self.node_memory:
@@ -320,8 +323,9 @@ class FakeCluster:
         kind, name = rest[0], rest[1]
         patch = json.loads(rest[rest.index("-p") + 1])
         o = self.objs[(kind, ns, name)]
-        for k, v in patch.get("spec", {}).items():
-            o.setdefault("spec", {})[k] = v
+        for top in ("spec", "data"):
+            for k, v in patch.get(top, {}).items():
+                o.setdefault(top, {})[k] = v
         return 0, "", ""
 
     def v_delete(self, ns, rest, _in):

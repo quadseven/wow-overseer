@@ -317,20 +317,31 @@ class DiskTest(Base):
 
 
 class MemoryTest(Base):
-    """A node whose free memory cannot hold a world is not given one."""
+    """A node whose free memory cannot hold a world is not given one.
 
-    def pod(self, memory, phase="Pending"):
-        return {
-            "spec": {"containers": [{"resources": {"requests": {"memory": memory}}}]},
-            "status": {"phase": phase},
-        }
+    Free memory is allocatable, minus this namespace's pod requests on the node,
+    minus the working set the kubelet reports for every other namespace's pods:
+    the proving accounts hold no cluster-wide pod list (infra#8386)."""
+
+    def own_pod(self, name, memory, node="node-a", phase="Running"):
+        self.c.put("pods", "wow-ephemeral", name, {
+            "spec": {"nodeName": node,
+                     "containers": [{"resources": {"requests": {"memory": memory}}}]},
+            "status": {"phase": phase}})  # fmt: skip
+
+    def foreign(self, node, *working_sets):
+        self.c.node_stats[node]["pods"] = [
+            {"podRef": {"name": f"p{i}", "namespace": "other"},
+             "memory": {"workingSetBytes": ws}}
+            for i, ws in enumerate(working_sets)
+        ]  # fmt: skip
 
     def test_a_node_without_memory_for_the_world_refuses_it_and_says_why(self):
         self.free(node_a=0.9)
         job_need = dispatch.job_memory(job("aa0001-c1", "control"))
         self.assertGreater(job_need, 256 * 1024**2)  # the worldserver sidecar counts
         self.c.node_memory["node-a"] = "16Gi"
-        self.c.node_pods["node-a"] = [self.pod("14Gi", "Running")]
+        self.foreign("node-a", 14 * GIB)
         self.add("aa0001-c1", "control")
         self.tick()
         self.assertTrue(self.suspended("aa0001-c1"))
@@ -338,18 +349,41 @@ class MemoryTest(Base):
             any("memory: node lacks room for the world" in line for line in self.logs)
         )
 
+    def test_own_pods_count_their_requests_on_their_node_only(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "16Gi"
+        self.own_pod("eph-x-c1-p", "14Gi")
+        self.own_pod("eph-y-c1-p", "14Gi", node="node-b")
+        self.add("aa0006-c1", "control")
+        self.tick()
+        self.assertTrue(self.suspended("aa0006-c1"))
+        # 16Gi less node-a's own 14Gi; node-b's pod is not counted here.
+        self.assertEqual(dispatch.node_free_memory(self.kube, "node-a"), 2 * GIB)
+
+    def test_own_pods_in_the_summary_are_not_counted_twice(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "16Gi"
+        self.own_pod("eph-x-c1-p", "4Gi")
+        self.c.node_stats["node-a"]["pods"] = [
+            {"podRef": {"name": "eph-x-c1-p", "namespace": "wow-ephemeral"},
+             "memory": {"workingSetBytes": 4 * GIB}},
+            {"podRef": {"name": "q", "namespace": "other"},
+             "memory": {"workingSetBytes": 1 * GIB}},
+        ]  # fmt: skip
+        self.assertEqual(dispatch.node_free_memory(self.kube, "node-a"), 11 * GIB)
+
     def test_a_node_with_room_starts_it(self):
         self.free(node_a=0.9)
         self.c.node_memory["node-a"] = "32Gi"
-        self.c.node_pods["node-a"] = [self.pod("4Gi", "Running")]
+        self.foreign("node-a", 4 * GIB)
         self.add("aa0002-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0002-c1"))
 
-    def test_finished_pods_do_not_count_against_the_node(self):
+    def test_finished_own_pods_do_not_count_against_the_node(self):
         self.free(node_a=0.9)
         self.c.node_memory["node-a"] = "16Gi"
-        self.c.node_pods["node-a"] = [self.pod("14Gi", "Succeeded")]
+        self.own_pod("eph-z-c1-p", "14Gi", phase="Succeeded")
         self.add("aa0003-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0003-c1"))
@@ -369,6 +403,78 @@ class MemoryTest(Base):
         self.add("aa0005-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0005-c1"))
+
+    def test_it_never_lists_pods_at_cluster_scope(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "32Gi"
+        self.add("aa0007-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0007-c1"))
+        # node-a, with a node and a summary, reads cleanly; only node-b (no
+        # allocatable in the fake) may log unreadable.
+        self.assertFalse(
+            any("node memory unreadable" in m and "node-a" in m for m in self.logs)
+        )
+        self.assertEqual(
+            dispatch.read_node_memory(self.kube, self.now, 900), {"node-a": 32 * GIB}
+        )
+        pod_reads = [argv for argv, _ in self.c.calls if "pods" in " ".join(argv)]
+        self.assertTrue(pod_reads)
+        for argv in pod_reads:
+            self.assertNotIn("/api/v1/pods", " ".join(argv))
+            self.assertEqual(argv[argv.index("-n") + 1], "wow-ephemeral")
+            self.assertFalse({"-A", "--all-namespaces"} & set(argv))
+
+
+class PublishNodeMemoryTest(Base):
+    """Each tick writes free memory per config node for submit's picker."""
+
+    def published(self):
+        cm = self.c.objs[
+            ("configmaps", "wow-ephemeral", dispatch.NODE_MEMORY_CONFIGMAP)
+        ]
+        return json.loads(cm["data"][dispatch.NODE_MEMORY_KEY])
+
+    def test_a_tick_publishes_and_the_next_one_updates(self):
+        self.c.node_memory.update({"node-a": "32Gi", "node-b": "16Gi"})
+        self.tick()
+        doc = self.published()
+        self.assertEqual(doc["at"], int(self.now))
+        self.assertEqual(doc["free"], {"node-a": 32 * GIB, "node-b": 16 * GIB})
+        self.now += 45
+        self.c.node_memory["node-b"] = "8Gi"
+        self.tick()
+        doc = self.published()
+        self.assertEqual(doc["at"], int(self.now))
+        self.assertEqual(doc["free"]["node-b"], 8 * GIB)
+
+    def test_an_unreadable_node_is_published_as_null_and_skipped_by_the_reader(self):
+        self.c.node_memory["node-a"] = "32Gi"
+        self.tick()
+        self.assertIsNone(self.published()["free"]["node-b"])
+        self.assertEqual(
+            dispatch.read_node_memory(self.kube, self.now, 900), {"node-a": 32 * GIB}
+        )
+
+    def test_a_stale_or_missing_map_reads_as_nothing(self):
+        self.assertEqual(dispatch.read_node_memory(self.kube, self.now, 900), {})
+        self.c.node_memory["node-a"] = "32Gi"
+        self.tick()
+        self.assertEqual(dispatch.read_node_memory(self.kube, self.now + 901, 900), {})
+
+    def test_never_nodes_are_not_published(self):
+        self.cfg.never_nodes = ["node-b"]
+        self.tick()
+        self.assertEqual(sorted(self.published()["free"]), ["node-a"])
+
+    def test_a_failed_write_is_logged_and_the_tick_still_starts_worlds(self):
+        self.c.fail["eph-node-memory"] = 1
+        self.add("aa0008-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0008-c1"))
+        self.assertTrue(
+            any("could not publish node memory" in line for line in self.logs)
+        )
 
 
 class QueueTest(Base):
@@ -897,7 +1003,13 @@ class CleanupTest(Base):
                     )
                 )
             elif verb == "get" and rest[0] == "--raw":
-                used.add(("get", "nodes/proxy"))
+                path = rest[1]
+                if "/proxy/" in path:
+                    used.add(("get", "nodes/proxy"))
+                elif path.startswith("/api/v1/nodes/"):
+                    used.add(("get", "nodes"))
+                else:  # a cluster-wide read no declared rule covers
+                    used.add(("get", path))
             elif verb == "get":
                 named = len(rest) > 1 and not rest[1].startswith("-")
                 used.add(("get" if named else "list", rest[0]))
