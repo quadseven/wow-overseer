@@ -23,7 +23,7 @@ a spawn exactly classquest.OVERLEVEL_MAX (3) levels over the quester, while
 the module's hunt refuses a target that many levels or more over the character
 (OverseerDecisions::HuntGate, HUNT_LEVEL_GAP), so such a hunt never killed and
 its objective never moved. The ticket's rows give no creature level, so the
-levels in those tests are invented, and they name no cause for this quest.
+levels in leveled_world are invented, and they name no cause for this quest.
 """
 
 import re
@@ -48,27 +48,17 @@ def module_hunt_level_gap() -> int:
     return int(re.search(r"uint32_t levelGap\{(\d+)\}", block).group(1))
 
 
-def peril_world(drudger_level=0, guardian_level=0):
+def peril_world():
     row = quest(QUEST_ID, SILVERPINE, 21, min_level=16, title="Beren's Peril")
     row.update(npc1=DRUDGER, npc_count1=6, npc2=GUARDIAN, npc_count2=6)
     spawns = [
         spawn(
-            15160 + i,
-            DRUDGER,
-            100.0 + 10 * i,
-            0.0,
-            level=drudger_level,
-            name="Ravenclaw Drudger",
+            15160 + i, DRUDGER, 100.0 + 10 * i, 0.0, level=0, name="Ravenclaw Drudger"
         )
         for i in range(11)
     ] + [
         spawn(
-            15180 + i,
-            GUARDIAN,
-            300.0 + 10 * i,
-            0.0,
-            level=guardian_level,
-            name="Ravenclaw Guardian",
+            15180 + i, GUARDIAN, 300.0 + 10 * i, 0.0, level=0, name="Ravenclaw Guardian"
         )
         for i in range(12)
     ]
@@ -82,6 +72,35 @@ def peril_world(drudger_level=0, guardian_level=0):
         [],
         [{"quest": QUEST_ID, "kind": "creature", "entry": GIVER}],
         [{"quest": QUEST_ID, "kind": "creature", "entry": GIVER}],
+    )
+
+
+def leveled_world(drudger_level, guardian_level):
+    """Quest 516 with invented creature levels, for the hunt-gap tests only.
+
+    Its own fixture so that peril_world stays the ticket's rows unchanged: the
+    ticket gives no creature level, and these levels name no cause for it.
+    """
+    row = quest(QUEST_ID, SILVERPINE, 21, min_level=16, title="Beren's Peril")
+    row.update(npc1=DRUDGER, npc_count1=6, npc2=GUARDIAN, npc_count2=6)
+    spawns = [
+        spawn(15260 + i, DRUDGER, 100.0 + 10 * i, 0.0, level=drudger_level)
+        for i in range(3)
+    ] + [
+        spawn(15280 + i, GUARDIAN, 300.0 + 10 * i, 0.0, level=guardian_level)
+        for i in range(3)
+    ]
+    starts = [{"quest": QUEST_ID, "kind": "creature", "entry": GIVER}]
+    return questers.catalogue(
+        [row],
+        [
+            giver(QUEST_ID, "start", 9516, GIVER, 0, 0),
+            giver(QUEST_ID, "end", 9516, GIVER, 0, 0),
+        ],
+        spawns,
+        [],
+        starts,
+        list(starts),
     )
 
 
@@ -164,13 +183,13 @@ class TheHuntLevelGapIsTheModules(unittest.TestCase):
 
     def test_a_spawn_the_module_would_refuse_is_not_hunted(self):
         gap = module_hunt_level_gap()
-        cat = peril_world(drudger_level=21 + gap, guardian_level=21 + gap)
+        cat = leveled_world(drudger_level=21 + gap, guardian_level=21 + gap)
         member = quester(questers.STATUS_INCOMPLETE)
         self.assertIsNone(questers.plan(cat, member, questers.Clock(), 0.0).move)
 
     def test_a_spawn_one_under_the_gap_is_hunted(self):
         gap = module_hunt_level_gap()
-        cat = peril_world(drudger_level=21 + gap, guardian_level=21 + gap - 1)
+        cat = leveled_world(drudger_level=21 + gap, guardian_level=21 + gap - 1)
         member = quester(questers.STATUS_INCOMPLETE)
         move = questers.plan(cat, member, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
