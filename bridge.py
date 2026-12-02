@@ -11977,6 +11977,21 @@ class Bridge(discord.Client):
         # A dungeon family is inside or staging for a run: it shops for nothing.
         if not str(mode).startswith("dungeon"):
             await self._buy_fishing_poles(names, cohort, walk=False)
+        # A farm order is a gathering trip too, but it is neither `quest` nor
+        # `craft`, so the reagent pass below must not run for it. It still needs
+        # the trade's tool: without a Mining Pick the gather/loot strategies
+        # can stand beside a vein and never raise Mining. Reuse the same buyer
+        # and one-trip vendor walk used by the craft and quest modes.
+        if jobs.farm_order(mode) is not None:
+            _tool_rows, needs = await self._buy_gather_tools(names, {})
+            if needs:
+                await self._walk_for_hammers(needs, cohort)
+            log.info(
+                "craft_supply: the family is on job=%s, so gathering tools "
+                "were checked - %d vendor trip(s) still needed",
+                mode, len(needs),
+            )
+            return
         # INDIVIDUAL MODE (#2395): members that disagree are not a
         # half-landed order outside a dungeon, so the members on craft or
         # quest are bought for and the rest are left alone.
