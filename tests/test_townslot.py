@@ -2709,6 +2709,37 @@ class TheBlockerNamesWhoIsInTheWay(unittest.TestCase):
         self.assertNotIn("  ", said)
         self.assertIn("unknown", said)
 
+    STAGING = "at:0:-7508.3,-1039.7,180.9"
+
+    def test_an_orphan_aim_under_the_campaign_is_named_the_campaigns(self):
+        # #2087: a campaign's own staging aim must not read as "unknown".
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="", character="Grug", aim=self.STAGING, since=0.0
+        )
+        slot.yield_to_campaign("raid:moltencore on Grug")
+        said = slot.blocker(1.0)
+        self.assertTrue(said.startswith("the campaign (raid:moltencore on Grug)"))
+        self.assertIn(self.STAGING, said)
+        self.assertNotIn("unknown", said)
+
+    def test_an_orphan_aim_with_no_campaign_stays_unknown(self):
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="", character="Grug", aim="vendor", since=0.0
+        )
+        self.assertEqual("unknown carrying 'vendor'", slot.blocker(1.0))
+
+    def test_a_named_pass_under_the_campaign_keeps_its_name(self):
+        # A short town stop the campaign let through is that pass's, not the
+        # campaign's.
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="mail", character="Grug", aim="at:0:1,2,3", since=0.0
+        )
+        slot.yield_to_campaign("raid:moltencore on Grug")
+        self.assertEqual("mail carrying 'at:0:1,2,3'", slot.blocker(1.0))
+
     def test_a_lapsed_reservation_blocks_nothing(self):
         slot = townslot.Slot()
         slot.reserve("bags", 0.0, "x")

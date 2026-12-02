@@ -1,88 +1,160 @@
-// The gaming section (#2075): a pure aggregation of the overseer site's
-// existing public-to-the-operator reads. No new data source: families come
-// from /api/family payloads, guild readiness from /api/realm plus a roster,
-// and Major Moments from /api/loot stories. A view feeds it the payloads it
-// already fetched; this module only works out what the section prints.
+import { ready } from "../ui.js";
+import { toSeconds } from "./time.js";
 
 export const RAID_SIZE = 40;
-export const MAJOR_QUALITY = 4; // epic or better
+export const MAJOR_QUALITY = 4;
+export const REFRESH_MS = 86400000;
 
-function memberActivity(m) {
-  if (m.online === false) return "offline";
-  return m.zone || m.activity || (m.online ? "online" : "offline");
+function hasData(read) {
+  return !!read && read.data !== undefined && read.data !== null && !read.data.error;
 }
 
-// One /api/family payload per family -> {family, members} with each
-// member's name, level, class and current activity, in payload order.
-export function families(payloads) {
-  return (payloads || []).filter(Boolean).map((p) => ({
-    family: p.family || p.name || "",
-    members: (p.members || []).map((m) => ({
-      name: m.name || "",
-      level: m.level || 0,
-      class: m.class || "",
-      activity: memberActivity(m),
-    })),
-  }));
+function number(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
-// /api/realm guilds plus roster members -> a raid-readiness headline per
-// guild: how many of its members are level 60, out of a 40-man roster.
-// A member names its guild when the roster says so; a lone guild with an
-// unnamed roster reads the whole roster as its own.
-export function guilds(realm, roster) {
-  const list = (realm && realm.guilds) || [];
-  const members = roster || [];
-  return list.map((g) => {
-    const name = g.name || "";
-    const own = members.filter(
-      (m) => !m.guild || String(m.guild).toLowerCase() === name.toLowerCase()
-    );
-    const pool = members.some((m) => m.guild) || list.length === 1 ? own : [];
-    const at60 = pool.filter((m) => (m.level || 0) >= 60).length;
+function rosterMembers(read) {
+  return ready(read) && Array.isArray(read.data.members) ? read.data.members : [];
+}
+
+function memberActivity(m, rm) {
+  if (m.present === false || (m.present == null && m.online === false)) return "offline";
+  const parts = [m.zone || ""];
+  if (rm && rm.doing) parts.push(rm.doing);
+  else if (m.present) {
+    parts.push(m.condition === "dead" ? "dead" : m.combat ? "in combat"
+      : m.condition === "hurt" ? "hurt" : m.condition === "ok" ? "alive" : "");
+  }
+  return parts.filter(Boolean).join(", ") || "online";
+}
+
+export function families(reads, roster) {
+  const members = rosterMembers(roster);
+  const byName = new Map(members.filter((m) => m && m.name).map((m) => [m.name, m]));
+  return (reads || []).filter(hasData).map((read) => {
+    const p = read.data;
+    const family = p.family || p.name || "";
     return {
-      name,
-      size: g.size != null ? g.size : pool.length,
-      at60,
-      needed: Math.max(0, RAID_SIZE - at60),
-      headline: at60 + " of " + RAID_SIZE + " raid-ready (level 60)",
+      family,
+      href: family ? "#/now/family/" + encodeURIComponent(family.toLowerCase()) : "",
+      members: (Array.isArray(p.members) ? p.members : []).filter(Boolean).map((m) => {
+        const rm = byName.get(m.name);
+        return {
+          name: m.name || "",
+          level: number(m.level) ?? number(rm && rm.level),
+          class: m.class || (rm && rm.class) || "",
+          activity: memberActivity(m, rm),
+        };
+      }),
     };
   });
 }
 
-// /api/loot stories -> Major Moments: epic-or-better loot only, with the
-// winner, the source named in the story line, whether it was equipped,
-// and a link back to that guild's Chronicle, where the story lives.
-export function moments(loot) {
-  const stories = (loot && loot.stories) || [];
-  return stories
-    .filter((s) => s.item && (s.item.quality || 0) >= MAJOR_QUALITY)
-    .map((s) => {
-      const line = s.line || "";
-      const won = /^(.+?) won /.exec(line);
-      const from = / from (.+?)(?: in | and |$)/.exec(line);
-      const guild = String(s.guild || "").toLowerCase();
-      return {
-        item: s.item.name || "",
-        quality: s.item.quality,
-        winner: won ? won[1] : "",
-        source: from ? from[1] : "",
-        equipped: /equipped/i.test(line),
-        at: s.at || "",
-        line,
-        href: guild ? "#/guilds/" + guild + "/chronicle" : "",
-      };
-    });
+export function guilds(realm, roster) {
+  if (!hasData(realm) || !Array.isArray(realm.data.guilds)) return [];
+  const measured = ready(roster) && Array.isArray(roster.data.members);
+  const members = measured ? roster.data.members : [];
+  return realm.data.guilds.filter(Boolean).map((g) => {
+    const name = g.name || "";
+    const own = measured ? members.filter((m) => m && m.guild === name) : [];
+    const at60 = measured ? own.filter((m) => (number(m.level) || 0) >= 60).length : null;
+    const slug = name.toLowerCase();
+    return {
+      name,
+      family: g.family || "",
+      href: slug ? "#/guilds/" + encodeURIComponent(slug) : "",
+      size: measured ? own.length : null,
+      at60,
+      needed: measured ? Math.max(0, RAID_SIZE - at60) : null,
+      headline: measured ? at60 + " of " + RAID_SIZE + " raid-ready (level 60)"
+        : "raid readiness not measured",
+    };
+  });
 }
 
-// The section's sync state. A successful refresh stamps lastSync and
-// clears stale; a failed one keeps the last good data and its stamp, and
-// marks the section stale, so old data never reads as fresh.
-export function sync(prev, ok, at, data) {
-  if (ok) return { lastSync: at, stale: false, data: data != null ? data : prev ? prev.data : null };
+function chronicleHref(guild, kind) {
+  const slug = String(guild || "").toLowerCase();
+  return slug ? "#/guilds/" + encodeURIComponent(slug) + "/chronicle?kind=" + kind : "";
+}
+
+// Chronicle level rows are prose today; keep the milestone levels named in
+// the Gaming brief without adding another read or copying character details.
+function isLevelMilestone(text) {
+  return /\breached level (?:55|58|60)\b/i.test(text) ||
+    /\b[A-Za-z'-]+\s+(?:55|58|60)\b/.test(text);
+}
+
+function lootMoments(read) {
+  if (!hasData(read) || !Array.isArray(read.data.stories)) return [];
+  return read.data.stories
+    .filter((s) => s && s.item && (number(s.item.quality) || 0) >= MAJOR_QUALITY)
+    .map((s) => ({
+      kind: "loot",
+      item: s.item,
+      quality: number(s.item.quality),
+      qualityName: s.item.quality_name || "",
+      guild: s.guild || "",
+      line: s.line || "",
+      at: s.at || "",
+      href: chronicleHref(s.guild, "loot"),
+    }));
+}
+
+function chronicleMoments(read) {
+  if (!hasData(read) || !Array.isArray(read.data.items)) return [];
+  return read.data.items
+    .filter((entry) => entry && (entry.kind === "first_kill" || entry.kind === "clear" ||
+      (entry.kind === "level" && isLevelMilestone(entry.text || ""))))
+    .map((entry) => ({
+      kind: entry.kind,
+      guild: entry.guild || "",
+      line: entry.text || "",
+      at: entry.at || "",
+      href: chronicleHref(entry.guild, "levels"),
+    }));
+}
+
+export function moments(loot, chronicle) {
+  return [...lootMoments(loot), ...chronicleMoments(chronicle)]
+    .sort((a, b) => (toSeconds(b.at) || 0) - (toSeconds(a.at) || 0));
+}
+
+export function recap(read, realm) {
+  if (!hasData(read)) return null;
+  const data = read.data;
+  const candidates = [data, ...(Array.isArray(data.families) ? data.families : [])];
+  const chosen = candidates.find((r) => r && (r.run || r.last)) || data;
+  const run = chosen.run || chosen.last || null;
+  const family = chosen.family || data.family || "";
+  const guilds = hasData(realm) && Array.isArray(realm.data.guilds) ? realm.data.guilds : [];
+  const guild = guilds.find((g) => g && String(g.family).toLowerCase() === String(family).toLowerCase());
+  const slug = guild ? String(guild.name).toLowerCase() : "";
+  const id = run && number(run.id);
   return {
-    lastSync: prev ? prev.lastSync : null,
-    stale: true,
-    data: prev ? prev.data : null,
+    family,
+    live: !!chosen.live,
+    headline: chosen.headline || chosen.last && chosen.last.line || "",
+    dungeon: run && run.dungeon || "",
+    leader: run && run.leader || "",
+    at: run && (run.started_at || run.ended_at) || "",
+    partyLine: chosen.party_line || "",
+    progressLine: chosen.progress && chosen.progress.line || chosen.last && chosen.last.line || "",
+    href: id ? "#/runs/" + id : slug ? "#/guilds/" + encodeURIComponent(slug) + "/chronicle" : "",
   };
+}
+
+export function syncState(reads, now = Date.now()) {
+  const list = reads || [];
+  const complete = list.length > 0 && list.every(hasData);
+  const ats = list.filter(hasData).map((r) => r.at).filter((at) => Number.isFinite(at) && at > 0);
+  const lastSync = complete && ats.length === list.length ? Math.min(...ats) : null;
+  const failed = list.some((r) => r && (r.error || r.failures > 0));
+  const had = list.some(hasData);
+  const stale = (had && failed) || (lastSync !== null && now - lastSync >= REFRESH_MS);
+  const saved = !stale && list.some((r) => hasData(r) && r.saved);
+  const state = !had && failed ? "error" : stale ? "stale" : saved ? "saved"
+    : !complete ? "loading" : "fresh";
+  return { lastSync, stale, saved, failed, complete, state };
 }

@@ -27,7 +27,7 @@ observe:
       WHERE ch.guid IN (@cast)
         AND (SELECT COUNT(*) FROM character_inventory ci
              WHERE ci.guid = ch.guid
-               AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR ci.bag BETWEEN 19 AND 22))
+               AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR ci.bag IN (SELECT w.item FROM character_inventory w WHERE w.guid = ci.guid AND w.bag = 0 AND w.slot BETWEEN 19 AND 22)))
             = 16 + COALESCE((
                 SELECT SUM(t.ContainerSlots) FROM character_inventory b
                 JOIN item_instance bi ON bi.guid = b.item
@@ -39,7 +39,7 @@ observe:
             JOIN item_instance ii ON ii.guid = ci.item
             JOIN acore_world.item_template t ON t.entry = ii.itemEntry
             WHERE ci.guid = ch.guid
-              AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR ci.bag BETWEEN 19 AND 22)
+              AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) OR ci.bag IN (SELECT w.item FROM character_inventory w WHERE w.guid = ci.guid AND w.bag = 0 AND w.slot BETWEEN 19 AND 22))
               AND t.Quality = 0 AND t.SellPrice > 0
         )
     expect: {scalar: ">= 1"}

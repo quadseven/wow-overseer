@@ -15,6 +15,7 @@ QUERIES = {
         "JOIN acore_characters.characters c ON c.name = r.name "
         "WHERE LOWER(r.family) = %s AND r.enabled = 1 ORDER BY r.lead DESC, c.guid"
     ),
+    "roster": "SELECT enabled FROM acore_characters.overseer_roster WHERE name = %s",
     "guild_role": (
         "SELECT c.guid, c.name FROM acore_characters.guild g "
         "JOIN acore_characters.guild_member m ON m.guildid = g.guildid "
@@ -56,6 +57,10 @@ class Resolver:
 
     def family(self, family):
         """[(guid, name, lead)] enabled roster members of a family, leader first."""
+        raise NotImplementedError
+
+    def roster_enabled(self, name):
+        """True or False for the character's overseer_roster row, None when it has none."""
         raise NotImplementedError
 
     def guild_role(self, guild, skill_id):
@@ -129,6 +134,10 @@ class SqlResolver(Resolver):
 
     def family(self, family):
         return [(r[0], r[1], bool(r[2])) for r in self._q("family", family.lower())]
+
+    def roster_enabled(self, name):
+        rows = self._q("roster", name)
+        return bool(rows[0][0]) if rows else None
 
     def guild_role(self, guild, skill_id):
         return [tuple(r) for r in self._q("guild_role", guild, skill_id)]

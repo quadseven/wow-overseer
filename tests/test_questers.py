@@ -281,6 +281,52 @@ class EveryQuestInReach(unittest.TestCase):
         self.assertNotEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
 
 
+class AQuestTheBotDropsAsBelowItIsNotTaken(unittest.TestCase):
+    """The bot's own quest-log trim drops a quest it is more than
+    questers.WORTH_BELOW levels over, so a quester never takes one.
+
+    2026-11-24 to 2026-12-01 on the dev realm: 167 of the questers' 182 takes
+    were of quests already grey to them (a level 49 quester took seven level 4
+    to 12 quests of its home zone five to eight times each), every one was
+    dropped again by the bot's trim, and 205 of the 302 quests the questers'
+    logs lost without a reward were under that line."""
+
+    def test_a_quest_more_than_the_line_under_the_quester_is_not_in_reach(self):
+        cat = world()
+        # Level 7: Wolves Across the Border (2) is 5 under, the line is 4.
+        seven = mirra(level=7)
+        self.assertEqual(questers.in_reach(cat, seven, ELWYNN), [2, 3])
+        self.assertFalse(questers.open_to(cat, seven, 1))
+        # At the line itself the quest is still worth doing.
+        self.assertTrue(questers.open_to(cat, mirra(level=6), 1))
+
+    def test_the_plan_takes_the_quest_in_line_not_the_nearer_one_under_it(self):
+        # Wolves' giver stands where the quester stands; Kobold Camp's is 50
+        # yards off.
+        p = questers.plan(world(), mirra(level=7, x=0.0), questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 2))
+
+    def test_a_zone_whose_quests_are_all_under_the_line_is_left(self):
+        # A level 12 quester in Elwynn: every quest there is under the line,
+        # so it goes on to the next zone with a quest it may keep (Too High For
+        # Now, level 12, done).
+        member = mirra(level=12, quests_done=frozenset({7}))
+        p = questers.plan(world(), member, questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 21))
+        self.assertIn("goes on to", p.move.said)
+
+    def test_a_quest_whose_level_follows_the_quester_is_never_under_it(self):
+        # QuestLevel -1: the world gives it the player's own level.
+        cat = world(
+            extra_quests=[quest(60, ELWYNN, -1, title="Follows Your Level")],
+            extra_givers=[
+                giver(60, "start", 1060, 160, 30, 0),
+                giver(60, "end", 1060, 160, 30, 0),
+            ],
+        )
+        self.assertTrue(questers.open_to(cat, mirra(level=40), 60))
+
+
 # A zone whose band is lower than Westfall's (2026-10-19 on the dev realm:
 # Durotar for questers of 14 to 22, who had done or broken every quest a
 # creature there gives, and still held two that an item starts).
@@ -647,11 +693,12 @@ class AFailedCrossingPassesTheZoneOver(unittest.TestCase):
     zone across the sea and standing still until the clock lapses."""
 
     def setUp(self):
-        # Durotar's quest is level 10, within GREEN_BELOW of the quester's 15:
-        # a grey one would be passed over for Loch Modan (#1998).
+        # Durotar's quest is level 11, within GREEN_BELOW of the quester's 15
+        # and inside questers.WORTH_BELOW: a grey one would be passed over for
+        # Loch Modan (#1998), and one under the bot's worth line is not taken.
         self.cat = world(
             extra_quests=[
-                quest(834, DUROTAR, 10, min_level=7, title="Winds in the Desert"),
+                quest(834, DUROTAR, 11, min_level=7, title="Winds in the Desert"),
                 quest(60, LOCH_MODAN, 14, min_level=10, title="Stormpike's Order"),
             ],
             extra_givers=[
@@ -847,6 +894,44 @@ class Broken(unittest.TestCase):
                 {},
             )
         self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_stone_of_the_tides_empty_world_rows_are_explained_after_a_stall(self):
+        quest_id, zone = 578, 33
+        # The quest fields mirror the ticket's rows; the giver records below
+        # are synthetic so this test isolates the missing objective rows.
+        row = quest(
+            quest_id,
+            zone,
+            37,
+            min_level=32,
+            prev=616,
+            title="The Stone of the Tides",
+        )
+        row["npc_count1"] = 0
+        cat = world(
+            extra_quests=[row],
+            extra_givers=[
+                giver(quest_id, "start", 5780, 578, 0, 0),
+                giver(quest_id, "end", 5780, 578, 0, 0),
+            ],
+        )
+        member = mirra(
+            name="Quester A",
+            level=37,
+            zone_id=zone,
+            quests_done=frozenset({616}),
+            quest_log={quest_id: questers.STATUS_INCOMPLETE},
+        )
+
+        world_quest = cat.quest(quest_id)
+        self.assertEqual((world_quest.kills, world_quest.items), ((), ()))
+        p, _clock = self._play(member, 120, cat=cat)
+
+        self.assertEqual(
+            [(broken.quest, broken.reason) for broken in p.broken],
+            [(quest_id, questers.NO_OBJECTIVES)],
+        )
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, quest_id))
 
     def test_failed_trial_of_the_lake_explains_its_missing_objectives(self):
         # Fixture values are the ticket's world rows; quest() defaults all
