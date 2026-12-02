@@ -29,8 +29,17 @@ A started world whose pod has waited on an image pull failure for longer than
 `image_pull_grace_seconds` gets an INVALID result naming the image and is
 deleted, so one bad image cannot hold a node slot and the queue head until the
 Job's deadline. A pod list that cannot be read skips only this check.
+
+A waiting Job is bound to a node by its client-data claim, fixed at submit time,
+and a suspended Job's volumes cannot change. When its own node refuses it for a
+node reason (the node is at its cap, or lacks the disk or memory) and another
+configured node that takes its class would admit it this tick, the Job is moved:
+deleted with its dependents orphaned (the run ConfigMap survives), created again
+under the same name with the other node's claim, still suspended, then started.
+`relocate_waiting: false` in the runner config turns this off.
 """
 
+import copy
 import json
 import os
 import re
@@ -72,6 +81,8 @@ DISPATCHER_RULES = frozenset(
         ("get", "nodes/proxy"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
+        ("get", "jobs"),
+        ("create", "jobs"),
         ("patch", "jobs"),
         ("delete", "jobs"),
         ("list", "pods"),
@@ -150,6 +161,46 @@ def job_claim(job):
     return None
 
 
+# Labels and fields the API server adds to a Job it created. A Job sent back
+# with them is refused (the selector names the old uid), so a move drops them.
+_JOB_SERVER_LABELS = (
+    "controller-uid",
+    "batch.kubernetes.io/controller-uid",
+    "job-name",
+    "batch.kubernetes.io/job-name",
+)
+# _fits refusals that belong to the Job's node, so another node may take it.
+NODE_REFUSALS = ("node is at its cap", "disk", "memory")
+
+
+def moved_job(job, claim):
+    """A create-ready copy of a waiting Job whose client-data claim is `claim`."""
+    old = job_claim(job)
+    meta = job.get("metadata") or {}
+    out = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            k: copy.deepcopy(meta[k])
+            for k in ("name", "namespace", "labels", "annotations")
+            if k in meta
+        },
+        "spec": copy.deepcopy(job["spec"]),
+    }
+    spec = out["spec"]
+    spec.pop("selector", None)
+    spec.pop("manualSelector", None)
+    spec["suspend"] = True
+    labels = (spec.get("template", {}).get("metadata") or {}).get("labels") or {}
+    for key in _JOB_SERVER_LABELS:
+        labels.pop(key, None)
+    for v in spec["template"]["spec"].get("volumes", []):
+        pvc = v.get("persistentVolumeClaim")
+        if pvc is not None and pvc.get("claimName") == old:
+            pvc["claimName"] = claim
+    return out
+
+
 def _job_quota_usage(job, field):
     """Effective consumption of one pod in a namespace quota dimension."""
     if field == "pods":
@@ -189,6 +240,47 @@ def job_disk(job):
         for v in job["spec"]["template"]["spec"].get("volumes", [])
         if "emptyDir" in v and v["emptyDir"].get("sizeLimit")
     )
+
+
+def _spec_memory(spec):
+    """Memory the scheduler counts for a pod spec: the containers plus the
+    sidecar init containers (`restartPolicy: Always`), which keep running and
+    so keep their request. A world's biggest request (the worldserver) is a
+    sidecar, so counting only `containers` would miss it."""
+    want = [c for c in spec.get("containers", [])]
+    want += [
+        c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"
+    ]
+    return sum(
+        quantity(c["resources"]["requests"]["memory"])
+        for c in want
+        if (c.get("resources") or {}).get("requests", {}).get("memory")
+    )
+
+
+def job_memory(job):
+    """Memory the scheduler must find for this Job's pod."""
+    return _spec_memory(job["spec"]["template"]["spec"])
+
+
+def _pod_memory(pod):
+    return _spec_memory(pod.get("spec") or {})
+
+
+def node_free_memory(kube, node):
+    """Allocatable memory minus the requests of every pod bound to the node
+    that has not finished: the room the scheduler has left. Raises KubeError,
+    KeyError, TypeError or ValueError when the cluster cannot say."""
+    alloc = quantity(
+        kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
+    )
+    pods = kube.raw(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{node}")["items"]
+    used = sum(
+        _pod_memory(p)
+        for p in pods
+        if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
+    )
+    return alloc - used
 
 
 class Dispatcher:
@@ -285,6 +377,17 @@ class Dispatcher:
                 self.log(f"node stats unreadable ({type(exc).__name__}): {exc}")
                 self._stats[node] = None
         return self._stats[node]
+
+    def _node_free_memory(self, node):
+        """Free memory by the scheduler's count, or None when unreadable."""
+        key = ("mem", node)
+        if key not in self._stats:
+            try:
+                self._stats[key] = node_free_memory(self.kube, node)
+            except (KubeError, KeyError, TypeError, ValueError) as exc:
+                self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
+                self._stats[key] = None
+        return self._stats[key]
 
     def _quota(self):
         items = self.kube.list("resourcequotas")
@@ -575,18 +678,28 @@ class Dispatcher:
         now = self.clock()
         per_node, reserved, used_extra = self._running_reservations(jobs, quota, now)
         started = []
+        reserved_mem = {}
         for j in jobs:
             if j["spec"].get("suspend") is not True or finished(j):
                 continue
             name, rid = j["metadata"]["name"], runids.run_of_job(j)
             if name in self._held:
                 continue
-            ok, why, never = self._fits(j, quota, used_extra, per_node, reserved)
+            ok, why, never = self._fits(
+                j, quota, used_extra, per_node, reserved, reserved_mem
+            )
+            if not ok and not never and why.startswith(NODE_REFUSALS):
+                moved = self._relocate(
+                    j, why, quota, used_extra, per_node, reserved, reserved_mem
+                )
+                if moved is not None:
+                    j, ok = moved, True
             if ok:
                 self.kube.patch_merge("jobs", name, {"spec": {"suspend": False}})
                 node = self.claim_node[job_claim(j)].name
                 per_node[node] = per_node.get(node, 0) + 1
                 reserved[node] = reserved.get(node, 0) + job_disk(j)
+                reserved_mem[node] = reserved_mem.get(node, 0) + job_memory(j)
                 _reserve_quota(used_extra, j)
                 started.append(rid)
                 self.log(f"{rid}: started on {node}")
@@ -598,7 +711,53 @@ class Dispatcher:
                     break
         return started
 
-    def _fits(self, j, quota, used_extra, per_node, reserved):
+    def _relocate(self, j, why, quota, used_extra, per_node, reserved, reserved_mem):
+        """Move a waiting Job its node refuses to a node that admits it now.
+
+        Returns the Job as created on the new node (still suspended), or None
+        when no node takes it or the move could not be made."""
+        if not getattr(self.cfg, "relocate_waiting", True):
+            return None
+        name, rid = j["metadata"]["name"], runids.run_of_job(j)
+        here = self.claim_node.get(job_claim(j))
+        order = list(self.cfg.nodes.values())
+        # The node with the most free slots first; config order breaks a tie.
+        order.sort(key=lambda n: per_node.get(n.name, 0) - n.max_worlds)
+        for node in order:
+            if node is here or node.name in self.cfg.never_nodes:
+                continue
+            if job_class(j) not in node.classes:
+                continue
+            moved = moved_job(j, node.claim)
+            fits, _, _ = self._fits(
+                moved, quota, used_extra, per_node, reserved, reserved_mem
+            )
+            if not fits:
+                continue
+            try:
+                # Orphan, never cascade: the run ConfigMap is owned by this Job,
+                # and the moved Job needs it. --wait: the name must be free.
+                self.kube.delete("jobs", name, cascade="orphan", wait=True)
+            except KubeError as exc:
+                self.log(f"{rid}: not moved, the delete failed: {exc}")
+                return None
+            try:
+                made = self.kube.create(moved)
+            except KubeError as exc:
+                self.log(f"{rid}: moving to {node.name} failed: {exc}")
+                try:
+                    self.kube.create(moved_job(j, job_claim(j)))
+                    self.log(f"{rid}: put back on {here.name if here else '?'}")
+                except KubeError as again:
+                    self.log(f"{rid}: LOST, it could not be put back: {again}")
+                return None
+            self.log(
+                f"{rid}: moved from {here.name if here else '?'} to {node.name} ({why})"
+            )
+            return made
+        return None
+
+    def _fits(self, j, quota, used_extra, per_node, reserved, reserved_mem=None):
         cfg = self.cfg
         node = self.claim_node.get(job_claim(j))
         if node is None or node.name in cfg.never_nodes:
@@ -623,6 +782,18 @@ class Dispatcher:
                 f"disk: node would drop under {cfg.min_free_percent}% free",
                 False,
             )
+        # Memory: the scheduler will not place a pod on a node whose free
+        # requests cannot hold it, and `preemptionPolicy=Never` leaves it
+        # Pending for ever while it holds a world slot. An unreadable node is
+        # not a refusal here (the disk gate already refuses on its own stats).
+        need = job_memory(j)
+        if need:
+            free = self._node_free_memory(node.name)
+            if (
+                free is not None
+                and free - (reserved_mem or {}).get(node.name, 0) < need
+            ):
+                return False, "memory: node lacks room for the world", False
         return True, "", False
 
     # -- the loop --

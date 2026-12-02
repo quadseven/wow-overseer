@@ -337,6 +337,13 @@ STALLED_INSTANCE_CHEST = (
     STALLED
     + "; its required-item chests are only in instance maps outside questers' routes"
 )
+# A held quest whose objective creature is elite or rare at every spawn: a lone
+# quester cannot kill it, so the stall says so (_group_only keeps it from being
+# taken now, but a quester that took it earlier still holds it).
+STALLED_GROUP_ONLY = (
+    STALLED + "; an objective creature is elite or rare at every spawn, so it is a "
+    "group's quest and a lone quester cannot finish it"
+)
 REFUSED_TAKE = "the quest giver would not give it"
 # A required item no creature drops, no chest holds and no take hands over: the
 # quester cannot buy it from a vendor, so the quest cannot be finished (#3149).
@@ -2275,7 +2282,7 @@ def _broken_reason(
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
     ):
-        return NO_OBJECTIVES
+        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2283,6 +2290,8 @@ def _broken_reason(
     unsourced = bool(vendor_item) or (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
+    if not unsourced and classquest._elite_only(quest):
+        return STALLED_GROUP_ONLY
     return STALLED_UNSOURCED if unsourced else STALLED
 
 
