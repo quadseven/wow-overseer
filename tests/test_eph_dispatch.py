@@ -314,6 +314,61 @@ class DiskTest(Base):
         self.assertTrue(self.suspended("777777-t1"))
 
 
+class MemoryTest(Base):
+    """A node whose free memory cannot hold a world is not given one."""
+
+    def pod(self, memory, phase="Pending"):
+        return {
+            "spec": {"containers": [{"resources": {"requests": {"memory": memory}}}]},
+            "status": {"phase": phase},
+        }
+
+    def test_a_node_without_memory_for_the_world_refuses_it_and_says_why(self):
+        self.free(node_a=0.9)
+        job_need = dispatch.job_memory(job("aa0001-c1", "control"))
+        self.assertGreater(job_need, 256 * 1024**2)  # the worldserver sidecar counts
+        self.c.node_memory["node-a"] = "16Gi"
+        self.c.node_pods["node-a"] = [self.pod("14Gi", "Running")]
+        self.add("aa0001-c1", "control")
+        self.tick()
+        self.assertTrue(self.suspended("aa0001-c1"))
+        self.assertTrue(
+            any("memory: node lacks room for the world" in line for line in self.logs)
+        )
+
+    def test_a_node_with_room_starts_it(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "32Gi"
+        self.c.node_pods["node-a"] = [self.pod("4Gi", "Running")]
+        self.add("aa0002-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0002-c1"))
+
+    def test_finished_pods_do_not_count_against_the_node(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "16Gi"
+        self.c.node_pods["node-a"] = [self.pod("14Gi", "Succeeded")]
+        self.add("aa0003-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0003-c1"))
+
+    def test_worlds_admitted_this_pass_reserve_their_memory(self):
+        self.free(node_a=0.9)
+        need = dispatch.job_memory(job("aa0004-c1", "control"))
+        self.c.node_memory["node-a"] = str(need + need // 2)  # room for one, not two
+        self.add("aa0004-c1", "control", age=5)
+        self.add("aa0004-t1", "treatment", age=4)
+        self.tick()
+        started = [j for j in self.c.of("jobs") if j["spec"]["suspend"] is False]
+        self.assertEqual(len(started), 1)
+
+    def test_an_unreadable_node_is_not_a_memory_refusal(self):
+        self.free(node_a=0.9)
+        self.add("aa0005-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0005-c1"))
+
+
 class QueueTest(Base):
     def test_oldest_first(self):
         self.c.objs[("resourcequotas", "wow-ephemeral", "wow-ephemeral")]["status"][

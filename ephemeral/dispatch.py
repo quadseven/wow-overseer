@@ -191,6 +191,47 @@ def job_disk(job):
     )
 
 
+def _spec_memory(spec):
+    """Memory the scheduler counts for a pod spec: the containers plus the
+    sidecar init containers (`restartPolicy: Always`), which keep running and
+    so keep their request. A world's biggest request (the worldserver) is a
+    sidecar, so counting only `containers` would miss it."""
+    want = [c for c in spec.get("containers", [])]
+    want += [
+        c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"
+    ]
+    return sum(
+        quantity(c["resources"]["requests"]["memory"])
+        for c in want
+        if (c.get("resources") or {}).get("requests", {}).get("memory")
+    )
+
+
+def job_memory(job):
+    """Memory the scheduler must find for this Job's pod."""
+    return _spec_memory(job["spec"]["template"]["spec"])
+
+
+def _pod_memory(pod):
+    return _spec_memory(pod.get("spec") or {})
+
+
+def node_free_memory(kube, node):
+    """Allocatable memory minus the requests of every pod bound to the node
+    that has not finished: the room the scheduler has left. Raises KubeError,
+    KeyError, TypeError or ValueError when the cluster cannot say."""
+    alloc = quantity(
+        kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
+    )
+    pods = kube.raw(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{node}")["items"]
+    used = sum(
+        _pod_memory(p)
+        for p in pods
+        if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
+    )
+    return alloc - used
+
+
 class Dispatcher:
     def __init__(self, cfg, kube, clock=time.time, out=print, owner=None, on_tick=None):
         self.cfg, self.kube, self.clock, self.out = cfg, kube, clock, out
@@ -285,6 +326,17 @@ class Dispatcher:
                 self.log(f"node stats unreadable ({type(exc).__name__}): {exc}")
                 self._stats[node] = None
         return self._stats[node]
+
+    def _node_free_memory(self, node):
+        """Free memory by the scheduler's count, or None when unreadable."""
+        key = ("mem", node)
+        if key not in self._stats:
+            try:
+                self._stats[key] = node_free_memory(self.kube, node)
+            except (KubeError, KeyError, TypeError, ValueError) as exc:
+                self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
+                self._stats[key] = None
+        return self._stats[key]
 
     def _quota(self):
         items = self.kube.list("resourcequotas")
@@ -575,18 +627,22 @@ class Dispatcher:
         now = self.clock()
         per_node, reserved, used_extra = self._running_reservations(jobs, quota, now)
         started = []
+        reserved_mem = {}
         for j in jobs:
             if j["spec"].get("suspend") is not True or finished(j):
                 continue
             name, rid = j["metadata"]["name"], runids.run_of_job(j)
             if name in self._held:
                 continue
-            ok, why, never = self._fits(j, quota, used_extra, per_node, reserved)
+            ok, why, never = self._fits(
+                j, quota, used_extra, per_node, reserved, reserved_mem
+            )
             if ok:
                 self.kube.patch_merge("jobs", name, {"spec": {"suspend": False}})
                 node = self.claim_node[job_claim(j)].name
                 per_node[node] = per_node.get(node, 0) + 1
                 reserved[node] = reserved.get(node, 0) + job_disk(j)
+                reserved_mem[node] = reserved_mem.get(node, 0) + job_memory(j)
                 _reserve_quota(used_extra, j)
                 started.append(rid)
                 self.log(f"{rid}: started on {node}")
@@ -598,7 +654,7 @@ class Dispatcher:
                     break
         return started
 
-    def _fits(self, j, quota, used_extra, per_node, reserved):
+    def _fits(self, j, quota, used_extra, per_node, reserved, reserved_mem=None):
         cfg = self.cfg
         node = self.claim_node.get(job_claim(j))
         if node is None or node.name in cfg.never_nodes:
@@ -623,6 +679,18 @@ class Dispatcher:
                 f"disk: node would drop under {cfg.min_free_percent}% free",
                 False,
             )
+        # Memory: the scheduler will not place a pod on a node whose free
+        # requests cannot hold it, and `preemptionPolicy=Never` leaves it
+        # Pending for ever while it holds a world slot. An unreadable node is
+        # not a refusal here (the disk gate already refuses on its own stats).
+        need = job_memory(j)
+        if need:
+            free = self._node_free_memory(node.name)
+            if (
+                free is not None
+                and free - (reserved_mem or {}).get(node.name, 0) < need
+            ):
+                return False, "memory: node lacks room for the world", False
         return True, "", False
 
     # -- the loop --

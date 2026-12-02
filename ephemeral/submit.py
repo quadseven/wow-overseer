@@ -23,6 +23,8 @@ from urllib.parse import quote
 from . import anchors as anchors_mod
 from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
 from .ghx import GhError
+from .dispatch import finished as job_finished
+from .dispatch import node_free_memory
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
@@ -559,7 +561,7 @@ def submit(
     if not _LABEL.match(decree_id):
         raise SubmitError("decree id is not a label-safe name")
     klass = world["class"]
-    node = _pick_node(cfg, klass, args.get("node"))
+    node = _pick_node(cfg, klass, args.get("node"), kube)
     template, classes, used = read_template(kube)
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
@@ -705,7 +707,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
     return presence
 
 
-def _pick_node(cfg, klass, wanted):
+def _pick_node(cfg, klass, wanted, kube=None):
     if wanted:
         n = cfg.nodes.get(wanted)
         if n is None:
@@ -713,10 +715,44 @@ def _pick_node(cfg, klass, wanted):
         if klass not in n.classes:
             raise SubmitError(f"node {wanted!r} does not take class {klass}")
         return wanted
-    for name, n in cfg.nodes.items():
-        if klass in n.classes:
-            return name
-    raise SubmitError(f"no configured node takes class {klass}")
+    eligible = [
+        name
+        for name, n in cfg.nodes.items()
+        if klass in n.classes and name not in cfg.never_nodes
+    ]
+    if not eligible:
+        raise SubmitError(f"no configured node takes class {klass}")
+    if kube is None:
+        return eligible[0]
+    # Spread runs by free memory instead of piling every one on the first node
+    # listed (a node out of memory leaves its worlds Pending). A node at its
+    # cap of worlds is left for the others; unreadable stats keep config order.
+    try:
+        counts = _worlds_per_node(cfg, kube)
+        room = [
+            (node_free_memory(kube, name), name)
+            for name in eligible
+            if counts.get(name, 0) < cfg.nodes[name].max_worlds
+        ]
+    except (KubeError, KeyError, TypeError, ValueError):
+        return eligible[0]
+    if not room:
+        return eligible[0]
+    # Most free memory wins; ties keep config order (max keeps the first).
+    return max(room, key=lambda r: r[0])[1]
+
+
+def _worlds_per_node(cfg, kube):
+    claim_node = {n.claim: name for name, n in cfg.nodes.items()}
+    counts = {}
+    for job in kube.list("jobs"):
+        if job_finished(job):
+            continue
+        for vol in job["spec"]["template"]["spec"].get("volumes", []):
+            claim = (vol.get("persistentVolumeClaim") or {}).get("claimName")
+            if claim in claim_node:
+                counts[claim_node[claim]] = counts.get(claim_node[claim], 0) + 1
+    return counts
 
 
 def _used_realms(kube):
