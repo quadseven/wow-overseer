@@ -628,6 +628,8 @@ GUILD_GAP_SECONDS = 240
 PRIME_SECONDS = 120
 ANSWERED_KEEP = 5000
 GUILD_SAID_KEEP = 500
+SAID_SCOPES_KEEP = 64
+GUILD_SPOKE_KEEP = 64
 
 # The colors the client draws an item name in, by quality.
 _QUALITY_COLOR = {
@@ -881,6 +883,15 @@ class RunTalk:
         while len(self.answered) > ANSWERED_KEEP:
             del self.answered[next(iter(self.answered))]
 
+    def _said_for(self, scope: tuple) -> set:
+        said = self.said.get(scope)
+        if said is None:
+            said = set()
+            self.said[scope] = said
+            while len(self.said) > SAID_SCOPES_KEEP:
+                self.said.pop(next(iter(self.said)))
+        return said
+
     def prime(self, events) -> None:
         """Mark what happened before the process listened as answered."""
         if self.primed:
@@ -906,7 +917,7 @@ class RunTalk:
         return lines
 
     def _party_run(self, run, todo: list, members) -> list:
-        said = self.said.setdefault(("run", run), set())
+        said = self._said_for(("run", run))
         lines = []
         ordered = sorted(
             _with_bursts(todo), key=lambda e: _PARTY_ORDER.get(e.get("kind"), 3)
@@ -949,7 +960,7 @@ class RunTalk:
             return None
         self._answer(key)
         speaker = _guild_speaker(event, speakers)
-        said = self.said.setdefault(("guild", guild), set())
+        said = self._said_for(("guild", guild))
         line = _fresh(
             _GUILD_WORDS.get(event.get("kind"), ()), _guild_values(event), said, key
         )
@@ -959,6 +970,8 @@ class RunTalk:
         while len(said) > GUILD_SAID_KEEP:
             said.pop()
         self.guild_spoke[guild] = now
+        while len(self.guild_spoke) > GUILD_SPOKE_KEEP:
+            self.guild_spoke.pop(next(iter(self.guild_spoke)))
         return (speaker, line, guild)
 
 
