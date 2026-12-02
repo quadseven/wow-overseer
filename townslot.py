@@ -1852,6 +1852,15 @@ class Slot:
         why it could not be aimed names whichever of them is in its way.
         """
         holder = self.holder
+        if holder is not None and not holder.claimant and self.campaign:
+            # AN ORPHAN AIM ON A LEADER THE CAMPAIGN OWNS IS THE CAMPAIGN'S
+            # (#2087). The coordinator's staging aims are `at:` points and its
+            # town trip writes `vendor`; neither is in this ledger. Measured on
+            # the dev realm 2026-11-29: 19 vault lines read "unknown carrying
+            # 'at:0:-7508.3,-1039.7,180.9'", the Molten Core staging point, for
+            # 18 hours of a raid:moltencore campaign, and counted as holders
+            # other than the campaign.
+            return "the campaign (%s) carrying %r" % (self.campaign, holder.aim)
         if holder is not None:
             return "%s carrying %r" % (holder.claimant or "unknown", holder.aim)
         r = self.reservation
