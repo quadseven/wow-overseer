@@ -84,6 +84,12 @@ class Kubectl:
         out = self._run(self._argv("get", "--raw", path, namespace=""))
         return self._json(out, f"raw {path}")
 
+    def logs(self, pod, container, tail):
+        """The last `tail` lines one container of a pod wrote (pods/log get)."""
+        return self._run(
+            self._argv("logs", pod, "-c", container, f"--tail={int(tail)}")
+        )
+
     def dry_run_json(self, text):
         """Let kubectl turn manifest text into one JSON object, creating nothing."""
         out = self._run(
@@ -108,7 +114,11 @@ class Kubectl:
             self._argv("patch", kind, name, "--type=merge", "-p", json.dumps(patch))
         )
 
-    def delete(self, kind, name):
-        self._run(
-            self._argv("delete", kind, name, "--ignore-not-found=true", "--wait=false")
-        )
+    def delete(self, kind, name, cascade=None, wait=False):
+        """`cascade` is kubectl's --cascade (background, foreground, orphan);
+        `wait` blocks until the object is gone, so its name can be reused."""
+        args = ["delete", kind, name, "--ignore-not-found=true"]
+        if cascade:
+            args.append(f"--cascade={cascade}")
+        args.append("--wait=true" if wait else "--wait=false")
+        self._run(self._argv(*args))
