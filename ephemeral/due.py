@@ -2,11 +2,13 @@
 
 An issue body names its decree with one line, `Proof: decree <id>`. A ticket is
 due when that decree is on the default branch, proves that issue, and nothing
-under `<results_dir>/<decree>/` exists yet (no batch record, no result).
-Read-only: it lists, it never writes to GitHub or the cluster.
+under `<results_dir>/<decree>/` exists yet (no batch record, no result), or
+every batch there was decided `unclear` and there are fewer than
+MAX_UNCLEAR_BATCHES of them. Read-only: it lists, it never writes to GitHub or the cluster.
 """
 
 import base64
+import json
 import pathlib
 import re
 import tempfile
@@ -14,6 +16,8 @@ import tempfile
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
+# Batches decided `unclear` before a decree stops coming due (see has_submission).
+MAX_UNCLEAR_BATCHES = 3
 PROOF_RE = re.compile(
     r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.M
 )
@@ -39,8 +43,28 @@ def proves_issue(decree, repo, n):
 
 
 def has_submission(results_dir, decree_id):
+    """True while the decree's last batch still holds its slot.
+
+    A batch decided `unclear` (an INVALID run, or fix presence unverified)
+    posts nothing, so the decree comes due again until it has
+    MAX_UNCLEAR_BATCHES unclear batches. Any pending, unreadable or
+    other decided batch keeps it submitted.
+    """
     d = pathlib.Path(results_dir) / decree_id
-    return d.is_dir() and any(d.iterdir())
+    if not (d.is_dir() and any(d.iterdir())):
+        return False
+    batches = sorted(d.glob("batch-*.json"))
+    if not batches:
+        return True
+    for b in batches:
+        decision = d / f"decision-{b.stem[len('batch-') :]}.json"
+        try:
+            outcome = json.loads(decision.read_text(encoding="utf-8"))["outcome"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+        if outcome != "unclear":
+            return True
+    return len(batches) >= MAX_UNCLEAR_BATCHES
 
 
 def fetch_decree_text(gh, repo, decree_id):

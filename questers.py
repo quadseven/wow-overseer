@@ -17,7 +17,8 @@ reach of a quester when:
   * its race and class masks hold the quester's, its minimum level is met, its
     maximum level (MaxLevel, 0 for none) is not passed, and its own level is
     at most levelroute.ABOVE over the quester's and at most WORTH_BELOW under
-    it (a quest whose level follows the player's is never under it);
+    it (a quest whose level follows the player's is never under it), and any
+    RequiredSkillID is held at RequiredSkillPoints;
   * the quest before it is rewarded (or held, for a negative PrevQuestID),
     including the world's quest-available conditions, and
     no quest of its exclusive group is rewarded or held. "The quest before it"
@@ -337,6 +338,13 @@ STALLED_INSTANCE_CHEST = (
     STALLED
     + "; its required-item chests are only in instance maps outside questers' routes"
 )
+# A held quest whose objective creature is elite or rare at every spawn: a lone
+# quester cannot kill it, so the stall says so (_group_only keeps it from being
+# taken now, but a quester that took it earlier still holds it).
+STALLED_GROUP_ONLY = (
+    STALLED + "; an objective creature is elite or rare at every spawn, so it is a "
+    "group's quest and a lone quester cannot finish it"
+)
 REFUSED_TAKE = "the quest giver would not give it"
 # A required item no creature drops, no chest holds and no take hands over: the
 # quester cannot buy it from a vendor, so the quest cannot be finished (#3149).
@@ -406,10 +414,12 @@ _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 TURN_IN_RETRY_MINUTES = 6 * 60
 # The quest ledger's reason column.
 REASON_WIDTH = 255
-# Quest errands find their NPC within the walk's arrival radius (20 yards).
-# Keep questers well inside that radius even when the spawn is above or below
-# the character on uneven ground.
-QUESTER_NPC_NEAR = 12
+# Quest errands find a live NPC within 20 yards, while spawn walks end at the
+# stored spawn position. Stop near the creature spawn so movement leaves as
+# much of that search radius as possible. Keep object approaches wider to avoid
+# ending inside a large object's collision area.
+QUESTER_NPC_NEAR = 1
+QUESTER_OBJECT_NEAR = 12
 QUESTER_HUNT_NEAR = 12
 
 _FAILED = ("error", "failed", "refused", "expired")
@@ -457,6 +467,8 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
+    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
     + _ITEMS
     + _PROVIDED
@@ -492,6 +504,9 @@ LINKS_SQL = (
 REPUTATION_SQL = (
     "SELECT guid, faction, standing FROM character_reputation WHERE guid IN ({guids})"
 )
+
+# The skill gates the world enforces when accepting a quest.
+SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
 # What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
 # and every creature named as a giver whether it is spawned or not, so a giver
@@ -532,11 +547,14 @@ ENDERS_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, "
-    "c.map AS map_id, c.zone AS saved_zone, s.pos_x, s.pos_y, s.zone_id, s.health, "
+    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    "s.zone_id, s.health, s.in_combat, "
+    "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
     "FROM characters c "
     "LEFT JOIN overseer_snapshot s ON s.name = c.name "
     "AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "LEFT JOIN character_homebind hb ON hb.guid = c.guid "
     "WHERE c.name IN ({names})"
 )
 LOG_SQL = (
@@ -618,13 +636,17 @@ BROKEN_SQL = (
 )
 
 
-def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> list:
+def members_from_rows(
+    rows, log_rows, rewarded_rows, reputation_rows=None, skill_rows=None
+) -> list:
     """Member rows from MEMBERS_SQL's, LOG_SQL's and REWARDED_SQL's rows. The
     position and zone come from a fresh snapshot only, so a walk is never judged
     from an old one; with none the quester is offline or unplaced.
 
     `reputation_rows` are REPUTATION_SQL's; None (not read) leaves each
-    member's reputation unknown, and a reputation gate is then not judged."""
+    member's reputation unknown, and a reputation gate is then not judged.
+    `skill_rows` are SKILLS_SQL's; None (not read) leaves each member's skills
+    unknown, and a required-skill gate is then not judged."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = _logs_by_guid(
         log_rows, rewarded_rows
     )
@@ -634,6 +656,13 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         for r in reputation_rows:
             rep_by.setdefault(_int(r.get("guid")), {})[_int(r.get("faction"))] = _int(
                 r.get("standing")
+            )
+    skills_by = None
+    if skill_rows is not None:
+        skills_by = {}
+        for r in skill_rows:
+            skills_by.setdefault(_int(r.get("guid")), {})[_int(r.get("skill"))] = _int(
+                r.get("value")
             )
     out = []
     for r in rows or ():
@@ -648,6 +677,8 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         )
         if rep_by is not None:
             member = replace(member, reputation=rep_by.get(guid, {}))
+        if skills_by is not None:
+            member = replace(member, skills=skills_by.get(guid, {}))
         out.append(member)
     return out
 
@@ -705,6 +736,12 @@ def _member_from_row(
         zone_id=_int(r.get("zone_id") if fresh else r.get("saved_zone")),
         online=bool(_int(r.get("online"))) and fresh,
         alive=_alive(r),
+        in_combat=bool(_int(r.get("in_combat"))),
+        home_map=_int(r.get("home_map")),
+        home_zone=_int(r.get("home_zone")),
+        home_x=float(r["home_x"]) if r.get("home_x") is not None else None,
+        home_y=float(r["home_y"]) if r.get("home_y") is not None else None,
+        taxi_mask=r.get("taximask"),
         quest_log=quest_log,
         quests_done=quests_done,
         quest_progress=quest_progress,
@@ -772,6 +809,9 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
+    required_skill: int = 0
+    required_skill_points: int = 0
     scripted_event: bool = False
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
@@ -878,6 +918,8 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            required_skill=_int(r.get("required_skill")),
+            required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r),
             scales=_int(r.get("level")) < 0,
         )
@@ -1088,6 +1130,12 @@ class Member:
     zone_id: int = 0
     online: bool = False
     alive: bool = True
+    in_combat: bool = False
+    home_map: int | None = None
+    home_zone: int | None = None
+    home_x: float | None = None
+    home_y: float | None = None
+    taxi_mask: str | None = None
     # quest id -> status (1 complete, 3 incomplete), the quests in its log
     quest_log: dict = field(default_factory=dict)
     quests_done: frozenset = frozenset()
@@ -1101,6 +1149,8 @@ class Member:
     free_slots: int | None = None
     # faction id -> stored standing (REPUTATION_SQL); None when not read.
     reputation: dict | None = None
+    # skill id -> stored value (SKILLS_SQL); None when not read.
+    skills: dict | None = None
     # quest id -> required item id -> its objective counter
     quest_item_objectives: dict = field(default_factory=dict)
 
@@ -1669,7 +1719,8 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
 
 def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
-    quest before it, its exclusive group, and not done, held or broken."""
+    quest before it, its exclusive group, required skill, and not done, held or
+    broken."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -1698,6 +1749,13 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     if _chain_closed(member, facts) or _breadcrumb_closed(member, facts):
         return False
     if not _reputation_ok(member, facts):
+        return False
+    if (
+        facts.required_skill
+        and facts.required_skill_points
+        and member.skills is not None
+        and member.skills.get(facts.required_skill, 0) < facts.required_skill_points
+    ):
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
@@ -2180,7 +2238,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     provide no required objective or supported use for a quester to work.
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
-    if classhunt.wanted(quest) == 0 and not quest.uses:
+    if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
         notes.append(NO_OBJECTIVES)
     return "; ".join([FAILED, *notes])
 
@@ -2277,6 +2335,7 @@ def _broken_reason(
         status == STATUS_INCOMPLETE
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
+        and not quest.objects
     ):
         return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
@@ -2288,6 +2347,8 @@ def _broken_reason(
     )
     if vendor_item:
         return STALLED_UNSOURCED_ITEM % vendor_item
+    if not unsourced and classquest._elite_only(quest):
+        return STALLED_GROUP_ONLY
     return STALLED_UNSOURCED if unsourced else STALLED
 
 
@@ -3138,17 +3199,23 @@ def _walk_row(member, move, cap):
     """The walk to the move's spawn, None for a move with no spot."""
     if move.spot is None:
         return None
+    if move.kind in (classquest.TAKE, classquest.TURN_IN):
+        near = (
+            QUESTER_OBJECT_NEAR
+            if isinstance(move.spot, ObjectSpawn)
+            else QUESTER_NPC_NEAR
+        )
+    elif move.kind == classquest.USE:
+        near = int(classquest.USE_NEAR)
+    else:
+        near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
         OBJECT_KIND if isinstance(move.spot, ObjectSpawn) else "creature",
         int(move.spot.guid),
         int(move.spot.map_id),
         float(move.spot.x),
         float(move.spot.y),
-        near=QUESTER_NPC_NEAR
-        if move.kind in (classquest.TAKE, classquest.TURN_IN)
-        else int(classquest.USE_NEAR)
-        if move.kind == classquest.USE
-        else QUESTER_HUNT_NEAR,
+        near=near,
     )
     return guildcorps.Row(
         "job",

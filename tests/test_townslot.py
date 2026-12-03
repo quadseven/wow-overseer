@@ -602,6 +602,60 @@ class TheRefinementTheColumnAlreadyAllows(unittest.TestCase):
     A scheduler stricter than the column it guards would have made that fix
     inert, which is exactly what it was measured doing before it landed."""
 
+    def test_a_refinement_waits_when_another_pass_gave_up_the_same_aim(self):
+        slot = townslot.Slot(releasable=economy)
+        first = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=0.0,
+        )
+        slot.settle(first, True, 0.0)
+        held = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="13278",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=1.0,
+        )
+        self.assertEqual(townslot.SLOT_HOLD, held.verdict)
+        gave_up = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="13278",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=1.0 + townslot.STALL_SECONDS,
+        )
+        self.assertEqual(townslot.SLOT_GIVE_UP, gave_up.verdict)
+        slot.gave_up(gave_up, released=True, now=1.0 + townslot.STALL_SECONDS)
+        slot.adopt(
+            claimant="economy",
+            character="Grug",
+            aim="vendor",
+            now=2.0 + townslot.STALL_SECONDS,
+        )
+        d = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="vendor",
+            retaskable=("", "13278", "vendor"),
+            now=3.0 + townslot.STALL_SECONDS,
+        )
+        self.assertEqual(townslot.SLOT_WAIT, d.verdict)
+        self.assertIn("give-up hold", d.reason)
+
     def test_a_sharper_aim_may_take_the_errand_it_refines(self):
         d = decide(
             claimant="craft_supply",
@@ -2708,6 +2762,37 @@ class TheBlockerNamesWhoIsInTheWay(unittest.TestCase):
         self.assertNotIn("()", said)
         self.assertNotIn("  ", said)
         self.assertIn("unknown", said)
+
+    STAGING = "at:0:-7508.3,-1039.7,180.9"
+
+    def test_an_orphan_aim_under_the_campaign_is_named_the_campaigns(self):
+        # #2087: a campaign's own staging aim must not read as "unknown".
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="", character="Grug", aim=self.STAGING, since=0.0
+        )
+        slot.yield_to_campaign("raid:moltencore on Grug")
+        said = slot.blocker(1.0)
+        self.assertTrue(said.startswith("the campaign (raid:moltencore on Grug)"))
+        self.assertIn(self.STAGING, said)
+        self.assertNotIn("unknown", said)
+
+    def test_an_orphan_aim_with_no_campaign_stays_unknown(self):
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="", character="Grug", aim="vendor", since=0.0
+        )
+        self.assertEqual("unknown carrying 'vendor'", slot.blocker(1.0))
+
+    def test_a_named_pass_under_the_campaign_keeps_its_name(self):
+        # A short town stop the campaign let through is that pass's, not the
+        # campaign's.
+        slot = townslot.Slot()
+        slot.holder = townslot.Holder(
+            claimant="mail", character="Grug", aim="at:0:1,2,3", since=0.0
+        )
+        slot.yield_to_campaign("raid:moltencore on Grug")
+        self.assertEqual("mail carrying 'at:0:1,2,3'", slot.blocker(1.0))
 
     def test_a_lapsed_reservation_blocks_nothing(self):
         slot = townslot.Slot()

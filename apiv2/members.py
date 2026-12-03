@@ -1035,6 +1035,11 @@ def over_bound_rows(rows: list, checked_at: int | None) -> list:
     ]
 
 
+# The last refusal a filed stall carries when none is on record: the reader
+# files the stall, and no later step acts on it (see stuck_watch_updates).
+STALL_NO_RESCUE = "no rescue path acts on a filed stall"
+
+
 def stuck_watch_updates(
     rows: list,
     checked_at: int | None,
@@ -1058,9 +1063,15 @@ def stuck_watch_updates(
             last_logged is None
             or now - float(last_logged) >= STUCK_REPORT_INTERVAL_SECONDS
         )
-        refusal = re.sub(r"\s+", " ", str(refusals.get(name) or "")).strip()
-        refusal = refusal or "no refusal reason recorded"
         kind = re.sub(r"\s+", " ", str(row.get("kind") or "unknown")).strip()
+        refusal = re.sub(r"\s+", " ", str(refusals.get(name) or "")).strip()
+        # A filed stall has no rescue path to refuse it: nothing in the stuck
+        # reader's chain assigns a job, places a hold or writes a command for
+        # it (#2248). Say that, instead of the generic line that reads as a
+        # refusal nobody wrote down.
+        refusal = refusal or (
+            STALL_NO_RESCUE if kind == "stall" else "no refusal reason recorded"
+        )
         note = {
             "kind": kind,
             "last_refusal": refusal,

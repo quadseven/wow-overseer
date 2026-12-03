@@ -445,6 +445,33 @@ class EarlyStopTest(Base):
         self._pair("INVALID", "PASS")
         self.assertNotIn(("jobs", "wow-ephemeral", "eph-abc123-t2"), self.c.objs)
 
+    def _later_runs(self, age):
+        for rid, arm in (("abc123-c2", "control"), ("abc123-t2", "treatment")):
+            self.add(rid, arm, age=age)
+
+    def test_runs_whose_first_pair_is_gone_are_removed(self):
+        # No Job and no result for either first run: nothing can ever release these.
+        self._later_runs(age=3600)
+        self.tick()
+        for rid in ("abc123-c2", "abc123-t2"):
+            self.assertNotIn(("jobs", "wow-ephemeral", f"eph-{rid}"), self.c.objs)
+            self.assertIn(
+                ("configmaps", "wow-ephemeral", f"eph-result-{rid}"), self.c.objs
+            )
+        self.assertTrue(any("can never start" in line for line in self.logs))
+
+    def test_one_lost_first_run_strands_the_rest(self):
+        self.add("abc123-t1", "treatment", suspend=False)
+        self._later_runs(age=3600)
+        self.tick()
+        self.assertNotIn(("jobs", "wow-ephemeral", "eph-abc123-c2"), self.c.objs)
+
+    def test_a_batch_still_being_submitted_is_left_alone(self):
+        self._later_runs(age=60)
+        self.tick()
+        self.assertTrue(self.suspended("abc123-c2"))
+        self.assertTrue(self.suspended("abc123-t2"))
+
 
 class SynthesisTest(Base):
     def test_a_finished_job_without_a_result_becomes_invalid(self):
@@ -454,6 +481,48 @@ class SynthesisTest(Base):
         self.assertEqual(cm["data"]["verdict"], "INVALID")
         self.assertEqual(cm["metadata"]["labels"]["eph/verdict"], "INVALID")
         self.assertIn("no result", json.loads(cm["data"]["result.json"])["reasons"][0])
+
+    def test_a_world_that_failed_keeps_the_failed_container_and_seed_logs(self):
+        # The pods go with the Job, so the cause is read before anything removes it.
+        self.add("abc997-c1", "control", suspend=False, finished="Failed")
+        pod = "eph-abc997-c1-x1y2z"
+        self.c.put("pods", "wow-ephemeral", pod, {
+            "metadata": {"labels": {"job-name": "eph-abc997-c1"}},
+            "status": {"initContainerStatuses": [
+                {"name": "seed", "state": {"terminated": {"exitCode": 0}}},
+                {"name": "seed-conf", "state": {"terminated": {
+                    "exitCode": 1, "reason": "Error"}}},
+                {"name": "worldserver", "state": {"waiting": {
+                    "reason": "PodInitializing"}}},
+            ]},
+        })  # fmt: skip
+        lines = "\n".join(f"line {i}" for i in range(100))
+        self.c.pod_logs[(pod, "seed-conf")] = (
+            lines + "\noverride key not present in mod_overseer.conf.dist: X"
+        )
+        self.c.pod_logs[(pod, "seed")] = "applied 4 statements"
+        self.tick()
+        res = json.loads(
+            self.c.objs[("configmaps", "wow-ephemeral", "eph-result-abc997-c1")][
+                "data"
+            ]["result.json"]
+        )
+        self.assertIn("container seed-conf exited 1", res["reasons"][0])
+        tails = {c["name"]: c["tail"] for c in res["logs"]["pod_containers"]}
+        self.assertEqual(list(tails), ["seed-conf", "seed"])
+        self.assertEqual(len(tails["seed-conf"]), dispatch.FAILURE_LOG_LINES)
+        self.assertIn("not present", tails["seed-conf"][-1])
+        self.assertEqual(tails["seed"], ["applied 4 statements"])
+
+    def test_a_world_with_no_pod_left_says_so(self):
+        self.add("abc996-c1", "control", suspend=False, finished="Failed")
+        self.tick()
+        res = json.loads(
+            self.c.objs[("configmaps", "wow-ephemeral", "eph-result-abc996-c1")][
+                "data"
+            ]["result.json"]
+        )
+        self.assertIn("no pod is left", res["logs"]["error"])
 
     def test_an_existing_result_is_not_overwritten(self):
         self.add("abc998-c1", "control", suspend=False, finished="Complete")
@@ -897,7 +966,8 @@ class CleanupTest(Base):
                     )
                 )
             elif verb == "get" and rest[0] == "--raw":
-                used.add(("get", "nodes/proxy"))
+                proxied = "/proxy/" in rest[1]
+                used.add(("get", "nodes/proxy" if proxied else "nodes"))
             elif verb == "get":
                 named = len(rest) > 1 and not rest[1].startswith("-")
                 used.add(("get" if named else "list", rest[0]))
@@ -1056,6 +1126,115 @@ class RelocateTest(Base):
             verbs, {("create", "jobs"), ("delete", "jobs"), ("get", "jobs")}
         )
         self.assertLessEqual(verbs, dispatch.DISPATCHER_RULES)
+
+    def test_rolling_reserved_deployment_refuses_node_and_relocates(self):
+        self.cfg.nodes["node-a"].reserved_deployments = ("loom/loom-station",)
+        self.c.put(
+            "deployments",
+            "loom",
+            "loom-station",
+            {
+                "metadata": {"generation": 2},
+                "spec": {"replicas": 1},
+                "status": {
+                    "observedGeneration": 2,
+                    "readyReplicas": 0,
+                    "availableReplicas": 0,
+                },
+            },
+        )
+        self.add("ddddd0-c1", "control", claim="client-data-a", age=60)
+        self.tick()
+        self.assertFalse(self.suspended("ddddd0-c1"))
+        self.assertEqual(self.claim("ddddd0-c1"), "client-data-b")
+        self.assertTrue(
+            any(
+                "deployment loom/loom-station is rolling on node-a" in m
+                for m in self.logs
+            )
+        )
+
+    def test_rolling_reserved_deployment_holds_when_no_other_node_fits(self):
+        self.cfg.nodes["node-a"].max_worlds = 1
+        self.cfg.nodes["node-b"].reserved_deployments = ("loom/loom-station",)
+        self.add(
+            "ddddd1-c1", "control", claim="client-data-a", suspend=False, started=-600
+        )
+        self.c.put(
+            "deployments",
+            "loom",
+            "loom-station",
+            {
+                "metadata": {"generation": 3},
+                "spec": {"replicas": 1},
+                "status": {
+                    "observedGeneration": 2,
+                    "readyReplicas": 1,
+                    "availableReplicas": 1,
+                },
+            },
+        )
+        self.add("ddddd2-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("ddddd2-c1"))
+        self.assertTrue(
+            any(
+                "deployment loom/loom-station is rolling on node-b" in m
+                for m in self.logs
+            )
+        )
+        # Once the rollout settles, the world starts on node-b.
+        self.c.put(
+            "deployments",
+            "loom",
+            "loom-station",
+            {
+                "metadata": {"generation": 3},
+                "spec": {"replicas": 1},
+                "status": {
+                    "observedGeneration": 3,
+                    "readyReplicas": 1,
+                    "availableReplicas": 1,
+                },
+            },
+        )
+        self.tick()
+        self.assertFalse(self.suspended("ddddd2-c1"))
+        self.assertEqual(self.claim("ddddd2-c1"), "client-data-b")
+
+    def test_reserved_deployments_config_validation(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {
+                "n": {
+                    "claim": "c",
+                    "max_worlds": 1,
+                    "reserved_deployments": ["loom/loom-station"],
+                }
+            },
+        }  # fmt: skip
+        self.assertEqual(
+            runcfg.from_dict(raw).nodes["n"].reserved_deployments,
+            ("loom/loom-station",),
+        )
+        for bad in (["no-slash"], ["/name"], ["ns/"], "loom/loom-station", [123]):
+            with self.assertRaises(runcfg.ConfigError):
+                runcfg.from_dict(
+                    {
+                        **raw,
+                        "nodes": {
+                            "n": {
+                                "claim": "c",
+                                "max_worlds": 1,
+                                "reserved_deployments": bad,
+                            }
+                        },
+                    }
+                )
 
 
 if __name__ == "__main__":

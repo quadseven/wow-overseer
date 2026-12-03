@@ -1,0 +1,83 @@
+# A family run in Blackrock Depths where one member hearths to another continent after the party is in, and
+# the STAGED_INSIDE hold that follows does not wait 15 minutes on it (mod-overseer issue 1316, fix pull 1319).
+# Start: the family stands at the Blackrock Depths door (areatrigger 1466) with one bound instance and one
+# group, and takes the dungeon job, so the run gathers, enters and clears. The family is bound in Ratchet
+# (map 1), as in brd-four-live-members-not-split-failed. Ten minutes in, Og alone hearths. The census then stages the run with four inside and Og on another map.
+# StagedInsideBackstopSeconds gives a living member on another map STAGED_INSIDE_LIVING_MEMBER_SECONDS
+# (5 minutes) instead of the 15 minute backstop, so the attempt closes split_failed naming Og well before
+# 15 minutes. Before 1319 that hold was the full 15 minutes (runs 1260347 and 1952427 on the dev realm).
+# Scope: a hearth to another continent, the case 1319 shortened. A member hearthed to a same-map bind 1000
+# to 4000 yards from the door keeps the full hold by design (out of scope in the ticket).
+decree: v1
+id: brd-hearthed-member-does-not-hold-staged-15-minutes
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1316, criterion: "A run that hearths a member out does not leave STAGED_INSIDE waiting on it for 15 minutes."}
+fix: {repo: quadseven/mod-overseer, commit: "046d0a8bba3c1bb6f8055e648031031f707c3d7f"}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 40m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, homebind: {creature: "Gazlowe"}, at: {areatrigger: 1466}}
+    ceiling: "position, full health and a Ratchet homebind only; no levels, gear, items, or gold granted"
+arrange:
+  - instance: {map: "Blackrock Depths", as: brd, bind: family:grug}
+  - group: {members: family:grug, leader: Grug}
+act:
+  - at: 0s
+    roster: {who: family:grug, job: "dungeon:blackrock-depths"}
+  - at: 10m
+    command: {who: Og, kind: hearth, text: "hearth"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: og-is-bound-on-map-1
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_homebind hb
+      JOIN characters ch ON ch.guid = hb.guid
+      WHERE hb.guid IN (@cast) AND ch.name = 'Og' AND hb.mapId = 1
+    expect: {scalar: "= 1"}
+  - name: a-brd-run-opened
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+    expect: {scalar: ">= 1"}
+  # The scenario: the party got in and cleared, and was then staged again with a member outside.
+  - name: the-run-was-staged-after-clearing
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event c
+      JOIN overseer_dungeon_run_event s ON s.family = c.family AND s.kind = 'phase'
+        AND s.detail LIKE '%-> STAGED_INSIDE%' AND s.id > c.id
+      WHERE c.family = 'Grug' AND c.kind = 'phase' AND c.detail LIKE '%-> CLEARING%' AND c.created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: og-ended-off-the-instance
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters
+      WHERE guid IN (@cast) AND name = 'Og' AND map <> 230
+    expect: {scalar: "= 1"}
+  - name: the-hold-closed-naming-og-short-of-15-minutes
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0 AND outcome = 'split_failed'
+        AND ended_reason LIKE '%Og (%' AND ended_reason NOT LIKE '%for 15 minutes%'
+    expect: {scalar: ">= 1"}
+  - name: no-15-minute-hold
+    role: check
+    when: end
+    sql: |
+      SELECT id FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
+        AND ended_reason LIKE '%nobody else got in for 15 minutes%'
+    expect: {rows: 0}

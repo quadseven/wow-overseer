@@ -17,7 +17,9 @@ first. A tick unsuspends a Job only when ALL of these hold:
 Smaller Jobs may skip a head that does not fit (backfill), but once the head
 has waited `head_wait_seconds` nothing may skip it. Runs after the first pair of
 a batch start only when the first pair came out control FAIL, treatment PASS;
-any other first pair stops the batch and its waiting Jobs are removed.
+any other first pair stops the batch and its waiting Jobs are removed. So is a
+waiting run whose batch lost a first run, with neither a Job nor a result left
+for it: nothing could ever release it.
 
 A batch withdrawn with `eph withdraw` (a request ConfigMap this dispatcher reads)
 loses its suspended Jobs, each with an INVALID result naming the withdrawal. A
@@ -56,6 +58,34 @@ _MUL = {
     "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
 }  # fmt: skip
 _REQUIRED_QUOTA = ("requests.cpu", "requests.memory")
+# A world that wrote no result: the log lines kept per container, and the seed
+# steps whose tails are always kept (see Dispatcher._failure_logs).
+FAILURE_LOG_LINES = 40
+LOG_LINE_CHARS = 300
+DIAGNOSTIC_CONTAINERS = ("seed", "seed-conf")
+
+
+def _failed_container(pod):
+    """{name, state} of the first container that exited non-zero or never finished."""
+    status = pod.get("status") or {}
+    unfinished = None
+    for key in ("initContainerStatuses", "containerStatuses"):
+        for c in status.get(key) or []:
+            state = c.get("state") or {}
+            done = state.get("terminated") or (c.get("lastState") or {}).get(
+                "terminated"
+            )
+            if done and done.get("exitCode", 0) != 0:
+                return {
+                    "name": c.get("name", ""),
+                    "state": f"exited {done.get('exitCode')} ({done.get('reason', '')})",
+                }
+            if not state.get("terminated") and unfinished is None:
+                kind = next(iter(state), "unknown")
+                unfinished = {"name": c.get("name", ""), "state": f"was {kind}"}
+    return unfinished
+
+
 _OPTIONAL_QUOTA = (
     "requests.ephemeral-storage",
     "limits.memory",
@@ -78,6 +108,7 @@ DISPATCHER_RULES = frozenset(
         ("get", "leases.coordination.k8s.io"),
         ("create", "leases.coordination.k8s.io"),
         ("update", "leases.coordination.k8s.io"),
+        ("get", "nodes"),
         ("get", "nodes/proxy"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
@@ -91,6 +122,11 @@ DISPATCHER_RULES = frozenset(
         ("delete", "configmaps"),
     }
 )  # fmt: skip
+
+
+# A batch's Jobs are created one after another, so a first run can be missing
+# for a moment. After this long a missing one is not coming.
+LOST_FIRST_RUN_GRACE_SECONDS = 15 * 60
 
 
 class DispatchError(Exception):
@@ -170,7 +206,7 @@ _JOB_SERVER_LABELS = (
     "batch.kubernetes.io/job-name",
 )
 # _fits refusals that belong to the Job's node, so another node may take it.
-NODE_REFUSALS = ("node is at its cap", "disk", "memory")
+NODE_REFUSALS = ("node is at its cap", "deployment ", "disk", "memory")
 
 
 def moved_job(job, claim):
@@ -274,7 +310,9 @@ def node_free_memory(kube, node):
     alloc = quantity(
         kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
     )
-    pods = kube.raw(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{node}")["items"]
+    # The kubelet's own list, through the node proxy the disk read already uses:
+    # listing bound pods through the API would need pods list in every namespace.
+    pods = kube.raw(f"/api/v1/nodes/{node}/proxy/pods")["items"]
     used = sum(
         _pod_memory(p)
         for p in pods
@@ -388,6 +426,40 @@ class Dispatcher:
                 self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
                 self._stats[key] = None
         return self._stats[key]
+
+    def _deployment_ready(self, ref):
+        """True when a guarded Deployment has all desired replicas ready."""
+        key = ("deploy", ref)
+        if key not in self._stats:
+            ns, name = ref.split("/", 1)
+            try:
+                dep = self.kube.get("deployments", name, namespace=ns, missing_ok=True)
+            except KubeError as exc:
+                self.log(f"deployment {ref} unreadable ({type(exc).__name__}): {exc}")
+                self._stats[key] = False
+                return False
+            if dep is None:
+                self._stats[key] = True
+                return True
+            desired = (dep.get("spec") or {}).get("replicas")
+            if desired is None:
+                desired = 1
+            meta = dep.get("metadata") or {}
+            status = dep.get("status") or {}
+            ready = status.get("readyReplicas") or 0
+            available = status.get("availableReplicas") or 0
+            obs_gen = status.get("observedGeneration")
+            gen = meta.get("generation")
+            stale = gen is not None and obs_gen is not None and obs_gen < gen
+            self._stats[key] = (not stale) and ready >= desired and available >= desired
+        return self._stats[key]
+
+    def _rolling_reserved_deployment(self, node):
+        """Return the first guarded deployment currently rolling on `node`, or None."""
+        for ref in getattr(node, "reserved_deployments", ()):
+            if not self._deployment_ready(ref):
+                return ref
+        return None
 
     def _quota(self):
         items = self.kube.list("resourcequotas")
@@ -516,7 +588,45 @@ class Dispatcher:
             if not rid or not done or rid in verdicts:
                 continue
             reason = f"no result was written: job {done['type']} ({done.get('reason', '')}: {done.get('message', '')})"
-            self._record_invalid(j, rid, reason, verdicts)
+            logs = self._failure_logs(j)
+            failed = logs.get("failed_container")
+            if failed:
+                reason += f"; container {failed['name']} {failed['state']}"
+            self._record_invalid(j, rid, reason, verdicts, logs=logs)
+
+    def _failure_logs(self, job):
+        """Why a world wrote no result: the failed container's log tail, plus the seed steps'.
+
+        Read before the Job is removed, because its pods (and their logs) go with it.
+        The seed and seed-conf tails are kept whatever failed: a world that boots on
+        a config the seed-conf step dropped or a seed that refused looks like a
+        world that never reached its scenario. Never raises.
+        """
+        name = job["metadata"]["name"]
+        try:
+            pods = self.kube.list("pods", selector=f"job-name={name}")
+        except KubeError as exc:
+            return {"error": f"pods unreadable: {exc}"[:LOG_LINE_CHARS]}
+        if not pods:
+            return {"error": "no pod is left to read (a deadline removes them)"}
+        pod = pods[-1]
+        pod_name = pod["metadata"]["name"]
+        out = {"pod_containers": []}
+        failed = _failed_container(pod)
+        if failed:
+            out["failed_container"] = failed
+        wanted = [c for c in DIAGNOSTIC_CONTAINERS if c != (failed or {}).get("name")]
+        if failed:
+            wanted.insert(0, failed["name"])
+        for container in wanted:
+            try:
+                text = self.kube.logs(pod_name, container, FAILURE_LOG_LINES)
+            except KubeError as exc:
+                lines = [f"log unreadable: {exc}"[:LOG_LINE_CHARS]]
+            else:
+                lines = [ln[:LOG_LINE_CHARS] for ln in (text or "").splitlines()]
+            out["pod_containers"].append({"name": container, "tail": lines})
+        return out
 
     @staticmethod
     def _pull_failure(pod):
@@ -635,10 +745,17 @@ class Dispatcher:
         return decided, decided and all(first[a] == want[a] for a in arms)
 
     def _early_stop(self, jobs, verdicts):
-        """Drop waiting runs of a batch whose first pair was not control FAIL, treatment PASS."""
+        """Drop waiting runs of a batch whose first pair was not control FAIL, treatment PASS,
+        or can no longer be decided because a first run has no Job and no result."""
         gone, self._held = set(), set()
         for batch, info in self._batches(jobs, verdicts).items():
             decided, ok = self._first_pair(batch, info["arms"], verdicts)
+            present = {rid for _, rid, _ in info["members"]}
+            lost = [
+                first
+                for first in sorted(runids.run_id(batch, a, 1) for a in info["arms"])
+                if first not in present and first not in verdicts
+            ]
             for j, rid, n in info["members"]:
                 waiting = j["spec"].get("suspend") is True and not finished(j)
                 if n == 1 or not waiting or ok:
@@ -649,9 +766,26 @@ class Dispatcher:
                     self.log(
                         f"{rid}: removed, the first pair of {batch} stopped the batch"
                     )
+                elif lost and self._older_than(j, LOST_FIRST_RUN_GRACE_SECONDS):
+                    why = (
+                        f"can never start: {', '.join(lost)} of batch {batch} "
+                        "left no Job and no result, so the first pair cannot be decided"
+                    )
+                    if self._drop_waiting(j, rid, why, verdicts):
+                        gone.add(j["metadata"]["name"])
+                        self.log(f"{rid}: removed, it {why}")
+                    else:
+                        self._held.add(j["metadata"]["name"])
                 else:
                     self._held.add(j["metadata"]["name"])
         return [j for j in jobs if j["metadata"]["name"] not in gone]
+
+    def _older_than(self, job, seconds):
+        """False when the Job's age cannot be read."""
+        try:
+            return self.clock() - _ts(job["metadata"]["creationTimestamp"]) > seconds
+        except (KeyError, ValueError):
+            return False
 
     def _running_reservations(self, jobs, quota, now):
         per_node, reserved, used_extra = {}, {}, dict.fromkeys(quota or (), 0)
@@ -766,6 +900,9 @@ class Dispatcher:
             return False, f"node does not take class {job_class(j)!r}", True
         if per_node.get(node.name, 0) >= node.max_worlds:
             return False, f"node is at its cap of {node.max_worlds}", False
+        rolling = self._rolling_reserved_deployment(node)
+        if rolling is not None:
+            return False, f"deployment {rolling} is rolling on {node.name}", False
         if quota is None:
             return False, "the namespace quota could not be read", False
         for field, (hard, used) in quota.items():

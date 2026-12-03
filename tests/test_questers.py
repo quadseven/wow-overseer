@@ -896,6 +896,27 @@ class Broken(unittest.TestCase):
             )
         self.assertEqual(reason, questers.NO_OBJECTIVES)
 
+    def test_a_quest_of_required_gameobjects_is_not_called_objective_free(self):
+        row = quest(274, ELWYNN, 15, prev=302, title="Witherbark Cages")
+        row["npc1"], row["npc_count1"] = -144066, 1
+        cat = world(extra_quests=[row])
+        world_quest = cat.quest(274)
+        self.assertTrue(world_quest.objects)
+        self.assertEqual(classhunt.wanted(world_quest), 0)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[274],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+            )
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertNotIn(
+            questers.NO_OBJECTIVES, questers._failed_reason(world_quest, cat.facts[274])
+        )
+
     def test_stone_of_the_tides_empty_world_rows_are_explained_after_a_stall(self):
         quest_id, zone = 578, 33
         # The quest fields mirror the ticket's rows; the giver records below

@@ -17,6 +17,7 @@ import familytools
 import individual
 import guildcorps
 import guildjobs
+import jobs
 from towntrip import Town
 
 MINING, SKINNING = guildjobs.MINING, guildjobs.SKINNING
@@ -311,6 +312,7 @@ class SupplyPassWiring(unittest.IsolatedAsyncioTestCase):
             craft_rhythm=craft_rhythm,
             craft_supply=craft_supply,
             guildcorps=guildcorps,
+            jobs=jobs,
             _names_of=lambda cohort: ["Og"],
             individual=individual,
             _individual_family=lambda cohort=None: None,
@@ -348,6 +350,20 @@ class SupplyPassWiring(unittest.IsolatedAsyncioTestCase):
         owner = self.owner([need])
         await run(owner, None)
         self.assertIn(need, owner._walk_for_hammers.await_args.args[0])
+
+    async def test_a_farm_job_buys_and_walks_for_its_gathering_tool(self):
+        need = craft_supply.Need("Og", PICK, "Mining Pick")
+        run = load("_craft_supply_once", self.namespace(mode="farm:mining"))
+        owner = self.owner([need])
+        await run(owner, None)
+        owner._buy_gather_tools.assert_awaited_once_with(["Og"], {})
+        owner._walk_for_hammers.assert_awaited_once_with([need], None)
+
+    async def test_a_bare_farm_job_does_not_buy_gathering_tools(self):
+        run = load("_craft_supply_once", self.namespace(mode="farm"))
+        owner = self.owner([])
+        await run(owner, None)
+        owner._buy_gather_tools.assert_not_awaited()
 
     async def test_a_job_the_pass_does_not_act_on_never_buys_tools(self):
         run = load("_craft_supply_once", self.namespace(mode="dungeon:zulfarrak"))
