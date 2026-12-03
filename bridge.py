@@ -20802,15 +20802,9 @@ class Bridge(discord.Client):
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
-        try:
-            death_facts = await asyncio.to_thread(
-                _fetch_quester_death_facts, members
-            )
-        except pymysql.err.MySQLError:
-            log.exception(
-                "questers: death-loop facts unread; planning without the escape"
-            )
-            death_facts = {"loops": {}, "recent": (), "leveling": None}
+        death_facts = await asyncio.to_thread(
+            _fetch_quester_death_facts, members
+        )
         now, mono = time.time(), time.monotonic()
         self._job_steps = guildroute.live_runs(
             self._job_steps, mono, guildroute.GUILD_STEP_SECONDS)
@@ -20826,30 +20820,7 @@ class Bridge(discord.Client):
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
         for m in members:
-            loop = death_facts["loops"].get(m.name)
-            if loop is not None and int(m.zone_id or 0) == int(loop.zone):
-                if m.name in self._job_steps:
-                    log.info("questers: %s is in a death loop and waits for its active step",
-                             m.name)
-                    continue
-                found = guildjobs.death_loop_first(
-                    _quester_death_job_member(m), loop, death_facts["leveling"],
-                    death_facts["recent"], cap,
-                )
-                if found is None:
-                    log.info("questers: %s remains in its death-loop zone without an escape",
-                             m.name)
-                    continue
-                step, doing, _note, _extra = found
-                self._quester_last.pop(m.name, None)
-                log.info("questers: %s", doing)
-                if step is not None:
-                    self._job_steps[m.name] = mono
-                    try:
-                        self._start_quester_step(step, cap)
-                    except Exception:
-                        self._job_steps.pop(m.name, None)
-                        raise
+            if self._quester_death_loop_step(m, death_facts, cap, mono):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
             held.update(questers.explain_instance_stalls(cat, m, held))
@@ -20902,6 +20873,43 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_quester_memos_write, self._quester_clock,
                                 self._quester_broken, now)
         await asyncio.to_thread(_quester_judged_write, self._quester_judged, now)
+
+    def _quester_death_loop_step(self, member, death_facts, cap, mono) -> bool:
+        """Run or hold the shared escape for a quester in its death-loop zone.
+
+        Return true when this member must skip ordinary quest planning for
+        this pass, including while an escape step is already active.
+        """
+        loop = death_facts["loops"].get(member.name)
+        if loop is None or int(member.zone_id or 0) != int(loop.zone):
+            return False
+        if member.name in self._job_steps:
+            log.info(
+                "questers: %s is in a death loop and waits for its active step",
+                member.name,
+            )
+            return True
+        found = guildjobs.death_loop_first(
+            _quester_death_job_member(member), loop, death_facts["leveling"],
+            death_facts["recent"], cap,
+        )
+        if found is None:
+            log.info(
+                "questers: %s remains in its death-loop zone without an escape",
+                member.name,
+            )
+            return True
+        step, doing, _note, _extra = found
+        self._quester_last.pop(member.name, None)
+        log.info("questers: %s", doing)
+        if step is not None:
+            self._job_steps[member.name] = mono
+            try:
+                self._start_quester_step(step, cap)
+            except Exception:
+                self._job_steps.pop(member.name, None)
+                raise
+        return True
 
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
