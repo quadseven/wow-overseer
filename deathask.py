@@ -69,9 +69,11 @@ same selection the post's reason names, answers as a helper in a damage
 seat (the seat the ask wants). One yes per ask (the ask wants one
 helper), one ask answered per member per pass, and at most
 REPLIES_PER_PASS new yeses a pass, so yeses trickle the way the other
-asks' do. A member already standing as a yes on any ask is not counted
-again, a held mate does not answer, and an ask this pass expires draws
-no yes. Nothing here seats a party: that is piece 2, and the switch
+asks' do. A member standing as a yes on an ask still in play is not
+counted again (a yes left on a closed ask holds nobody, #3548), a held
+mate does not answer, and an ask this pass expires draws no yes. A new
+post names only a mate who could still say yes: not one standing, not one
+who spoke or was drawn this pass, and not one an earlier post named. Nothing here seats a party: that is piece 2, and the switch
 stays off until it lands.
 
 FILLED, NOT SEATED (#2277, piece 2 bridge). A live ask holding a yes
@@ -229,16 +231,22 @@ def expire_pass(asks, loops, now, risks=None) -> guildsocial.Pass:
     return guildsocial.Pass(expire=expires(asks, keep, now))
 
 
+def _standing(asks, ending_ids, answers) -> set:
+    """Members standing as a yes on an ask that is still in play. Expiring an
+    ask closes its row and leaves the yes on it, so a yes alone does not
+    mean the member is busy (#3548)."""
+    live = {a.id for a in asks or () if a.state in LIVE_ASKS} - set(ending_ids)
+    return {a.member for a in answers or () if a.state == YES and a.ask_id in live}
+
+
 def _replies(live_asks, ending_ids, jobs, looping, answers, held, spoken=()) -> tuple:
     """One yes per live deathloop ask that has none: the first mate
     loop_mates finds in reach for the asker, as a helper. A member
-    answers at most one ask a pass, a member already standing as a yes
-    on any ask is not counted again, and an ask ending this pass draws
-    no yes."""
-    standing = {a.member for a in answers or () if a.state == YES}
+    answers at most one ask a pass, no name in `spoken` answers, and an
+    ask ending this pass draws no yes."""
     answered = {a.ask_id for a in answers or () if a.state == YES}
     free_mates = [m for name, m in jobs.items() if name not in held]
-    spoken = set(standing) | set(spoken or ())
+    spoken = set(spoken or ())
     out = []
     for ask in sorted(live_asks, key=lambda a: a.id):
         if len(out) >= REPLIES_PER_PASS:
@@ -311,6 +319,13 @@ def plan_pass(
     for a in death_asks(asks):
         if a.state in LIVE_ASKS and a.id not in ending_ids:
             open_in[a.guild] = open_in.get(a.guild, 0) + 1
+    live_asks = [
+        a for a in death_asks(asks) if a.state in LIVE_ASKS and a.id not in ending_ids
+    ]
+    taken = _standing(asks, ending_ids, answers) | set(spoken or ())
+    replies = _replies(live_asks, ending_ids, jobs, at_risk, answers, held, taken)
+    # A post names only a mate who could still say yes to it (#3548).
+    taken |= {reply.member for reply in replies}
     free_mates = [m for name, m in jobs.items() if name not in held]
     candidates = dict(loops or ())
     candidates.update(slope)
@@ -323,10 +338,13 @@ def plan_pass(
             continue
         if open_in.get(member.guild, 0) >= MAX_OPEN_PER_GUILD:
             continue
-        found = guildjobs.loop_mates(member, free_mates, looping=at_risk)
+        found = guildjobs.loop_mates(
+            member, [m for m in free_mates if m.name not in taken], looping=at_risk
+        )
         if not found:
             continue
         mate = found[0]
+        taken.add(mate.name)
         loop = candidates[name]
         ask_line = _SLOPE_ASK_LINE if name in slope else _ASK_LINE
         posts.append(
@@ -346,10 +364,6 @@ def plan_pass(
             )
         )
         open_in[member.guild] = open_in.get(member.guild, 0) + 1
-    live_asks = [
-        a for a in death_asks(asks) if a.state in LIVE_ASKS and a.id not in ending_ids
-    ]
-    replies = _replies(live_asks, ending_ids, jobs, at_risk, answers, held, spoken)
     yes_by_ask = {a.ask_id: a.member for a in answers or () if a.state == YES}
     for reply in replies:
         yes_by_ask[reply.ask_id] = reply.member
