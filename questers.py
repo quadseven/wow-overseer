@@ -542,11 +542,14 @@ ENDERS_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, "
-    "c.map AS map_id, c.zone AS saved_zone, s.pos_x, s.pos_y, s.zone_id, s.health, "
+    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    "s.zone_id, s.health, s.in_combat, "
+    "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
     "FROM characters c "
     "LEFT JOIN overseer_snapshot s ON s.name = c.name "
     "AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "LEFT JOIN character_homebind hb ON hb.guid = c.guid "
     "WHERE c.name IN ({names})"
 )
 LOG_SQL = (
@@ -728,6 +731,12 @@ def _member_from_row(
         zone_id=_int(r.get("zone_id") if fresh else r.get("saved_zone")),
         online=bool(_int(r.get("online"))) and fresh,
         alive=_alive(r),
+        in_combat=bool(_int(r.get("in_combat"))),
+        home_map=_int(r.get("home_map")),
+        home_zone=_int(r.get("home_zone")),
+        home_x=float(r["home_x"]) if r.get("home_x") is not None else None,
+        home_y=float(r["home_y"]) if r.get("home_y") is not None else None,
+        taxi_mask=r.get("taximask"),
         quest_log=quest_log,
         quests_done=quests_done,
         quest_progress=quest_progress,
@@ -1116,6 +1125,12 @@ class Member:
     zone_id: int = 0
     online: bool = False
     alive: bool = True
+    in_combat: bool = False
+    home_map: int | None = None
+    home_zone: int | None = None
+    home_x: float | None = None
+    home_y: float | None = None
+    taxi_mask: str | None = None
     # quest id -> status (1 complete, 3 incomplete), the quests in its log
     quest_log: dict = field(default_factory=dict)
     quests_done: frozenset = frozenset()
