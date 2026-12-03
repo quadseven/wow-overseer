@@ -17,7 +17,8 @@ reach of a quester when:
   * its race and class masks hold the quester's, its minimum level is met, its
     maximum level (MaxLevel, 0 for none) is not passed, and its own level is
     at most levelroute.ABOVE over the quester's and at most WORTH_BELOW under
-    it (a quest whose level follows the player's is never under it);
+    it (a quest whose level follows the player's is never under it), and any
+    RequiredSkillID is held at RequiredSkillPoints;
   * the quest before it is rewarded (or held, for a negative PrevQuestID),
     including the world's quest-available conditions, and
     no quest of its exclusive group is rewarded or held. "The quest before it"
@@ -461,6 +462,8 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
+    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
     + _ITEMS
     + _PROVIDED
@@ -496,6 +499,9 @@ LINKS_SQL = (
 REPUTATION_SQL = (
     "SELECT guid, faction, standing FROM character_reputation WHERE guid IN ({guids})"
 )
+
+# The skill gates the world enforces when accepting a quest.
+SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
 # What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
 # and every creature named as a giver whether it is spawned or not, so a giver
@@ -622,13 +628,17 @@ BROKEN_SQL = (
 )
 
 
-def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> list:
+def members_from_rows(
+    rows, log_rows, rewarded_rows, reputation_rows=None, skill_rows=None
+) -> list:
     """Member rows from MEMBERS_SQL's, LOG_SQL's and REWARDED_SQL's rows. The
     position and zone come from a fresh snapshot only, so a walk is never judged
     from an old one; with none the quester is offline or unplaced.
 
     `reputation_rows` are REPUTATION_SQL's; None (not read) leaves each
-    member's reputation unknown, and a reputation gate is then not judged."""
+    member's reputation unknown, and a reputation gate is then not judged.
+    `skill_rows` are SKILLS_SQL's; None (not read) leaves each member's skills
+    unknown, and a required-skill gate is then not judged."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = _logs_by_guid(
         log_rows, rewarded_rows
     )
@@ -638,6 +648,13 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         for r in reputation_rows:
             rep_by.setdefault(_int(r.get("guid")), {})[_int(r.get("faction"))] = _int(
                 r.get("standing")
+            )
+    skills_by = None
+    if skill_rows is not None:
+        skills_by = {}
+        for r in skill_rows:
+            skills_by.setdefault(_int(r.get("guid")), {})[_int(r.get("skill"))] = _int(
+                r.get("value")
             )
     out = []
     for r in rows or ():
@@ -652,6 +669,8 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         )
         if rep_by is not None:
             member = replace(member, reputation=rep_by.get(guid, {}))
+        if skills_by is not None:
+            member = replace(member, skills=skills_by.get(guid, {}))
         out.append(member)
     return out
 
@@ -776,6 +795,9 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
+    required_skill: int = 0
+    required_skill_points: int = 0
     scripted_event: bool = False
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
@@ -882,6 +904,8 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            required_skill=_int(r.get("required_skill")),
+            required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r),
             scales=_int(r.get("level")) < 0,
         )
@@ -1105,6 +1129,8 @@ class Member:
     free_slots: int | None = None
     # faction id -> stored standing (REPUTATION_SQL); None when not read.
     reputation: dict | None = None
+    # skill id -> stored value (SKILLS_SQL); None when not read.
+    skills: dict | None = None
     # quest id -> required item id -> its objective counter
     quest_item_objectives: dict = field(default_factory=dict)
 
@@ -1673,7 +1699,8 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
 
 def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
-    quest before it, its exclusive group, and not done, held or broken."""
+    quest before it, its exclusive group, required skill, and not done, held or
+    broken."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -1702,6 +1729,13 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     if _chain_closed(member, facts) or _breadcrumb_closed(member, facts):
         return False
     if not _reputation_ok(member, facts):
+        return False
+    if (
+        facts.required_skill
+        and facts.required_skill_points
+        and member.skills is not None
+        and member.skills.get(facts.required_skill, 0) < facts.required_skill_points
+    ):
         return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
