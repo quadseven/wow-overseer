@@ -411,10 +411,12 @@ _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 TURN_IN_RETRY_MINUTES = 6 * 60
 # The quest ledger's reason column.
 REASON_WIDTH = 255
-# Quest errands find their NPC within the walk's arrival radius (20 yards).
-# Keep questers well inside that radius even when the spawn is above or below
-# the character on uneven ground.
-QUESTER_NPC_NEAR = 12
+# Quest errands find a live NPC within 20 yards, while spawn walks end at the
+# stored spawn position. Stop near the creature spawn so movement leaves as
+# much of that search radius as possible. Keep object approaches wider to avoid
+# ending inside a large object's collision area.
+QUESTER_NPC_NEAR = 1
+QUESTER_OBJECT_NEAR = 12
 QUESTER_HUNT_NEAR = 12
 
 _FAILED = ("error", "failed", "refused", "expired")
@@ -3192,17 +3194,23 @@ def _walk_row(member, move, cap):
     """The walk to the move's spawn, None for a move with no spot."""
     if move.spot is None:
         return None
+    if move.kind in (classquest.TAKE, classquest.TURN_IN):
+        near = (
+            QUESTER_OBJECT_NEAR
+            if isinstance(move.spot, ObjectSpawn)
+            else QUESTER_NPC_NEAR
+        )
+    elif move.kind == classquest.USE:
+        near = int(classquest.USE_NEAR)
+    else:
+        near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
         OBJECT_KIND if isinstance(move.spot, ObjectSpawn) else "creature",
         int(move.spot.guid),
         int(move.spot.map_id),
         float(move.spot.x),
         float(move.spot.y),
-        near=QUESTER_NPC_NEAR
-        if move.kind in (classquest.TAKE, classquest.TURN_IN)
-        else int(classquest.USE_NEAR)
-        if move.kind == classquest.USE
-        else QUESTER_HUNT_NEAR,
+        near=near,
     )
     return guildcorps.Row(
         "job",
