@@ -32349,7 +32349,58 @@ def _recent_share_keys(minutes: int) -> set:
         }
 
 
-def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
+# The answered share rows _answered_share_rows reads (its docstring says why
+# each part is there). `{names}` is the holders' placeholder list, filled at
+# run time; the parameters are the cap hours, the holders, the memory days,
+# the holders again, and the depth.
+#
+# THE RECENT TRIPLES ARE A DISTINCT DERIVED TABLE, JOINED, AND READ FIRST.
+# Written as a row-value `(target_name, target_arg, command) IN (subquery)`
+# (#1666), MySQL 8.4 turned the subquery into a semijoin driven from every
+# recent answered row - duplicates included - and for each one walked the
+# holder's whole share history through idx_kind_target_id (kind, target_name),
+# reading every full row to test target_arg and command. Live on 2026-12-01
+# that was 505 recent rows times 3,000 to 5,400 share rows per holder: the
+# read passed its ten second timeout every time and took the quester pass
+# and the family sharing pass down with it (timed by hand under a 15 s
+# statement limit, it never finished). Read through the time range and hash-joined
+# to the deduplicated recent set, the same rows come back in under a second.
+# JOIN_ORDER pins that order: with the derived table first, the optimizer
+# falls back to one holder-history walk per recent triple. An optimizer hint
+# that cannot be honoured is a warning, never an error.
+#
+# Only the asking holders' rows are read: _share_family_quests checks the
+# held set against grants whose holder is one of `names`, so another
+# family's triples could never change its answer.
+_ANSWERED_SHARE_SQL = (
+    "SELECT target_name, target_arg, command, status, result, age_s "
+    "FROM ("
+    "  SELECT /*+ JOIN_ORDER(o, r) */ "
+    "    o.target_name, o.target_arg, o.command, o.status, o.result, "
+    "    TIMESTAMPDIFF(SECOND, o.updated_at, NOW()) AS age_s, "
+    "    ROW_NUMBER() OVER ("
+    "      PARTITION BY o.target_name, o.target_arg, o.command, o.status, "
+    "        CASE WHEN JSON_VALID(o.result) "
+    "             THEN JSON_UNQUOTE(JSON_EXTRACT(o.result, '$.reason')) END "
+    "      ORDER BY o.updated_at DESC) AS rn "
+    "  FROM overseer_command o "
+    "  JOIN ("
+    "    SELECT DISTINCT target_name, target_arg, command FROM overseer_command "
+    "    WHERE kind = 'share' AND status IN ('delivered', 'error') "
+    "      AND updated_at > NOW() - INTERVAL %s HOUR "
+    "      AND target_name IN ({names})"
+    "  ) AS r "
+    "    ON o.target_name = r.target_name AND o.target_arg = r.target_arg "
+    "    AND o.command = r.command "
+    "  WHERE o.kind = 'share' AND o.status IN ('delivered', 'error') "
+    "    AND o.updated_at > NOW() - INTERVAL %s DAY "
+    "    AND o.target_name IN ({names})"
+    ") AS answered "
+    "WHERE rn <= %s"
+)
+
+
+def _answered_share_rows(days: int, depth: int, recent_hours: int, holders) -> list:
     """The youngest `depth` answers per (holder, taker, quest, status,
     reason) the worldserver wrote inside the window - delivered or refused
     - with the JSON it wrote and how long ago it ANSWERED, by the
@@ -32374,6 +32425,9 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
     the quiet time) is unchanged. One statement, so one snapshot: a row
     landing later is simply seen by the next pass.
 
+    `holders` are the names whose shares the caller is about to judge; only
+    their triples are read, and no holder means no read.
+
     The partition key extracts result.reason with JSON_VALID guarding
     JSON_EXTRACT (a row the worldserver never answered has NULL there,
     and JSON_EXTRACT on non-JSON is an error, not a NULL).
@@ -32382,32 +32436,20 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
     the worldserver reaches it, and the backoff clock must start at the
     refusal, not at the ask - measured from created_at, a queue delay would
     eat the quiet time. The terminal write stamps updated_at. The index
-    this reads through is 2026_09_02_00_overseer_share_backoff.sql."""
+    this reads through is 2026_09_02_00_overseer_share_backoff.sql; the
+    shape of the statement is _ANSWERED_SHARE_SQL's comment."""
+    names = sorted({str(h) for h in holders})
+    if not names:
+        return []
+    marks = ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
+        # The three key columns are always set for share rows (_insert_share
+        # writes holder, taker and command), so the join cannot drop a row
+        # over a NULL.
         readtimeout.timed_execute(
             cur, "answered share rows",
-            "SELECT target_name, target_arg, command, status, result, age_s "
-            "FROM ("
-            "  SELECT target_name, target_arg, command, status, result, "
-            "    TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_s, "
-            "    ROW_NUMBER() OVER ("
-            "      PARTITION BY target_name, target_arg, command, status, "
-            "        CASE WHEN JSON_VALID(result) "
-            "             THEN JSON_UNQUOTE(JSON_EXTRACT(result, '$.reason')) END "
-            "      ORDER BY updated_at DESC) AS rn "
-            "  FROM overseer_command "
-            "  WHERE kind = 'share' AND status IN ('delivered', 'error') "
-            "    AND updated_at > NOW() - INTERVAL %s DAY"
-            # The three key columns are always set for share rows (_insert_share
-            # writes holder, taker and command), so a NULL cannot silently
-            # exclude a triple from this row-value IN.
-            "    AND (target_name, target_arg, command) IN ("
-            "      SELECT target_name, target_arg, command FROM overseer_command "
-            "      WHERE kind = 'share' AND status IN ('delivered', 'error') "
-            "        AND updated_at > NOW() - INTERVAL %s HOUR)"
-            ") AS answered "
-            "WHERE rn <= %s",
-            (int(days), int(recent_hours), int(depth)),
+            _ANSWERED_SHARE_SQL.format(names=marks),
+            (int(recent_hours), *names, int(days), *names, int(depth)),
         )
         return [
             (
@@ -32540,6 +32582,7 @@ def _share_family_quests(names: list, zone: int = 0, label: str = "") -> questsh
             SHARE_REFUSAL_MEMORY_DAYS,
             questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),
             SHARE_BACKOFF_CAP_HOURS,
+            names,
         ),
         SHARE_RETRY_MINUTES,
         SHARE_BACKOFF_CAP_HOURS,
@@ -46145,7 +46188,18 @@ def _share_quester_quests(names: set) -> None:
     for guild in raidteams.QUESTERS:
         party = sorted(raidteams.quester_names(guild) & set(names))
         if len(party) > 1:
-            _share_family_quests(party, 0, "questers (%s): " % guild)
+            # Sharing runs after every quester's move has started, and a
+            # guild that cannot share this pass changes none of them: a failed
+            # read here is said and the pass goes on (the next guild still
+            # shares, the memos are still written). It used to take the whole
+            # quester pass down with it.
+            try:
+                _share_family_quests(party, 0, "questers (%s): " % guild)
+            except Exception:
+                readtimeout.log_pass_failure(
+                    log, "questers (%s) sharing" % guild,
+                    "questers (%s): sharing failed; the moves stand, "
+                    "retrying next cycle" % guild)
 
 
 def _record_quest_broken(broken) -> bool:
