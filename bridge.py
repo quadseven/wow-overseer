@@ -6558,6 +6558,33 @@ def _note_heads_off_job(rows_by_family: dict, keys) -> None:
             _note_off_dungeon_job(rows[0])
 
 
+def _off_dungeon_job_seconds(names: list):
+    """Seconds since the newest applied job order that put one of `names` on a
+    job other than a dungeon job, or None when there is none or it cannot be
+    read. Durable across a bridge restart, unlike _OFF_DUNGEON_JOB_AT (#2210).
+    Only applied orders count: an `unchanged` or failed order moved nobody."""
+    if not names:
+        return None
+    holes = ",".join(["%s"] * len(names))
+    sql = (
+        "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS seconds "
+        "FROM overseer_command WHERE kind = 'job' AND status = 'applied' "
+        "AND target_name IN (" + holes + ") "
+        "AND command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
+    )
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, list(names))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.warning("stall: the family's last job order off the door could not "
+                    "be read; the silence uses the other clocks")
+        return None
+    if not row or row.get("seconds") is None:
+        return None
+    return max(0, int(row["seconds"]))
+
+
 def _silent_stall(head: dict, names: list):
     """The Stuck for a family silent on the dungeon job `head` holds, or None.
 
@@ -6579,10 +6606,19 @@ def _silent_stall(head: dict, names: list):
     off_at = _OFF_DUNGEON_JOB_AT.get(head_id)
     if seconds is not None and off_at is not None:
         # The silence is the family's time ON the job: from the last pass it
-        # was held off it. A bridge restart forgets this and falls back to the
-        # longer database clock, so the first pass after a restart can still
-        # judge a hold that ended just before it as silence.
+        # was held off it.
         seconds = min(seconds, int(time.monotonic() - off_at))
+    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): Tug's family
+    # went back on its dungeon job at 19:39, the bridge restarted at 20:10, and
+    # the first pass after it read the head's whole age as silence and left the
+    # door 32 minutes into the family's time on it. The job orders survive a
+    # restart: the newest one that put a member on anything but a dungeon job
+    # is when the family last left the door. Looked up: the silence tests load
+    # this function in isolation.
+    off_db = globals().get("_off_dungeon_job_seconds")
+    left = off_db(names) if off_db is not None else None
+    if seconds is not None and left is not None:
+        seconds = min(seconds, int(left))
     # Looked up: the silence tests load this function in isolation.
     story = globals().get("_job_story")
     return dungeonstall.silent_run(
@@ -28770,8 +28806,8 @@ class Bridge(discord.Client):
         if self._attune_said.get(key) != step.line:
             log.info("attunement: %s: %s", who, step.line)
         self._attune_said[key] = step.line
-        await self._attune_carry_out(key, who, leader, own, step)
-        return step.hold_planner
+        claimed = await self._attune_carry_out(key, who, leader, own, step)
+        return step.hold_planner and (not step.aim or claimed)
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?
@@ -28791,23 +28827,25 @@ class Bridge(discord.Client):
         return True
 
     async def _attune_carry_out(self, key: str, who: str, leader: str,
-                                own: bool, step) -> None:
-        """Write the step's quest rows, and walk or release the leader."""
+                                own: bool, step) -> bool:
+        """Write quest rows, walk or release the leader, and report the claim."""
+        claimed = True
         for name, command in step.rows:
             written = await asyncio.to_thread(_insert_attunement_row, name, command)
             if written:
                 log.info("attunement: %s: wrote %s for %s (command %d)", who,
                          command, name, written)
         if step.aim:
-            await self._claim_town_slot(ATTUNE_CLAIMANT, leader,
-                                        attunestep.AIM,
-                                        cohort=None if own else key)
+            claimed = await self._claim_town_slot(
+                ATTUNE_CLAIMANT, leader, attunestep.AIM,
+                cohort=None if own else key)
         if step.release:
             released = await asyncio.to_thread(_release_trade_errand, leader,
                                                attunestep.AIM)
             if released:
                 log.info("attunement: %s: %s stands at Lothos Riftwaker, so the "
                          "walk is handed back", who, leader)
+        return claimed
 
     async def _dungeonquest_for_family(self, key, fam, rows, own) -> bool:
         if not fam or not rows:
