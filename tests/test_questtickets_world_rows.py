@@ -71,6 +71,7 @@ class WorldRows(unittest.TestCase):
         self.assertIn("Required item 1941 x1 (Cleverly Written Letter)", text)
         self.assertIn("sold by vendor entries 277", text)
         self.assertNotIn("no source in the world rows", text)
+        self.assertNotIn("The world rows show no source", text)
 
     def test_gameobject_loot_and_vendor_sale_are_sources(self):
         row = quest_row(item1=2640, item_count1=4, item2=1941, item_count2=1)
@@ -109,6 +110,65 @@ class WorldRows(unittest.TestCase):
         self.assertIn(
             "no source in the world rows", qt.body(116, catalogue[0], [], [], "")
         )
+
+    def test_dwarven_digging_explains_why_its_unsourced_item_stalls(self):
+        # These quest_template and source rows mirror the ticket: level 8,
+        # minimum level 6, and five Broken Tools (4703) with no source rows.
+        # The ledger reason is the quester pass's stored unsourced-stall value.
+        quest_id, item_id = 746, 4703
+        world_row = quest_row(
+            quest_id,
+            title="Dwarven Digging",
+            level=8,
+            min_level=6,
+            sort=215,
+            item1=item_id,
+            item_count1=5,
+        )
+        ids = str(item_id)
+        info = self.catalogue(
+            world_row,
+            {
+                qc.ITEM_NAMES_SQL.format(ids=ids): [
+                    {"entry": item_id, "name": "Broken Tools"}
+                ],
+                qc.DROP_SQL.format(ids=ids): [],
+                qc.REWARD_SQL.format(ids=ids): [],
+                qc.VENDOR_SQL.format(ids=ids): [],
+                qc.OBJECT_LOOT_SQL.format(ids=ids): [],
+            },
+        )[0]
+        ledger = [
+            {
+                "quest": quest_id,
+                "guid": 7,
+                "character_name": "Test Quester",
+                "reason": questers.STALLED_UNSOURCED,
+            }
+        ]
+
+        text = qt.body(
+            quest_id,
+            info,
+            ledger,
+            [{"guid": 7, "itemcount1": 0}],
+            "",
+        )
+
+        self.assertIn(
+            "The world rows show no source for required item Broken Tools (4703).",
+            text,
+        )
+        self.assertIn(
+            "Questers cannot buy items from vendors, so the listed rows give them "
+            "no supported way to obtain the required copies.",
+            text,
+        )
+        self.assertIn(
+            "Required item 4703 x5 (Broken Tools): no source in the world rows", text
+        )
+        self.assertIn("Reason: " + questers.STALLED_UNSOURCED, text)
+        self.assertIn("Last objective counts: all zero", text)
 
     def test_pyrewood_ambush_ticket_explains_the_event_reason(self):
         # This quest_template row mirrors the ticket's read-only world snapshot.
