@@ -30,6 +30,17 @@ act:
   - at: 0s
     roster: {who: family:grug, job: "raid:moltencore"}
 observe:
+  - name: cast-starts-at-the-outside-world-entrance
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
+      WHERE c.guid IN (@cast) AND c.map = a.target_map
+        AND POW(c.position_x - a.target_position_x, 2)
+          + POW(c.position_y - a.target_position_y, 2)
+          + POW(c.position_z - a.target_position_z, 2) <= 1600
+    expect: {scalar: ">= 5"}
   - name: the-cast-is-at-the-door-level
     role: precondition
     when: start
