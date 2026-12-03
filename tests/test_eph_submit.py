@@ -1,5 +1,6 @@
 """eph submit: suspended Jobs only, honest refusals, nothing created on a refusal."""
 
+import base64
 import io
 import json
 import pathlib
@@ -44,6 +45,16 @@ class Base(unittest.TestCase):
             }
         self.gh = ghx.Gh(self.fake_gh)
         self.decree = pathlib.Path(self.tmp.name) / "d.yaml"
+        self.dist(OLD, "Overseer.RequireClient", "Overseer.Raid.RequireHeadClient")
+
+    def dist(self, pin, *keys):
+        """Serve the module dist at `pin` with `keys` as documented defaults."""
+        text = "".join(f"#{key} = 1\n" for key in keys)
+        path = f"repos/quadseven/mod-overseer/contents/conf/mod_overseer.conf.dist?ref={pin}"
+        self.fake_gh.answers[("GET", path)] = {
+            "encoding": "base64",
+            "content": base64.b64encode(text.encode()).decode(),
+        }
 
     def clock(self):
         self.t = getattr(self, "t", 1000.0) + 1
@@ -106,10 +117,28 @@ class ControlAutoTest(Base):
             self.auto()
         self.assertEqual(self.cluster.of("jobs"), [])
 
-    def test_auto_refuses_when_every_set_has_the_fix(self):
+    def test_auto_runs_treatment_alone_when_every_set_has_the_fix(self):
+        # The no-control rule: the fix predates the whole history, so no control
+        # can ever exist. The treatment arm runs alone and the record says so.
         self.compare(OLD, "ahead")
-        with self.assertRaisesRegex(submit.SubmitError, "lacks the fix"):
+        rec = self.auto()
+        self.assertTrue(rec["no_control"])
+        self.assertEqual(rec["runs_wanted"], {"treatment": 3})
+        self.assertEqual({r["arm"] for r in rec["runs"]}, {"treatment"})
+        self.assertTrue(any("control arm: none" in d for d in rec["fidelity_deltas"]))
+        self.assertEqual(len(self.cluster.of("jobs")), 3)
+
+    def test_auto_refuses_when_the_fix_cannot_be_checked(self):
+        # An unreadable comparison is not proof the fix predates every set: refuse.
+        self.compare(OLD, "")
+        with self.assertRaisesRegex(submit.SubmitError, "could not be checked"):
             self.auto()
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_a_named_arm_is_never_widened_to_treatment_alone(self):
+        self.compare(OLD, "ahead")
+        with self.assertRaisesRegex(submit.NoControlError, "lacks the fix"):
+            self.auto(arm="control")
         self.assertEqual(self.cluster.of("jobs"), [])
 
     def test_auto_and_explicit_control_images_are_refused_together(self):
@@ -160,6 +189,20 @@ class ControlAutoTest(Base):
             c["data"]
             for c in self.cluster.of("configmaps", "wow-ephemeral")
             if c["metadata"].get("labels", {}).get("eph/run") == run
+        )
+
+    def test_auto_without_an_inventory_reads_the_entry_pin_dist(self):
+        self.dist(OLD, "Overseer.RequireClient")
+        record = self.auto()
+        keys = confmerge.parse(
+            self.inputs(record, "control")["overseer.overrides.conf"]
+        )
+        self.assertNotIn("Overseer.Raid.RequireHeadClient", keys)
+        self.assertIn(
+            "Overseer.Raid.RequireHeadClient",
+            confmerge.parse(
+                self.inputs(record, "treatment")["overseer.overrides.conf"]
+            ),
         )
 
     def test_selected_control_uses_its_inventory_and_treatment_keeps_its_bytes(self):
@@ -406,6 +449,33 @@ class ControlAutoTest(Base):
             self.submit(CHECKED, control="manual", control_history=str(self.history))
 
 
+class PickNodeTest(Base):
+    """Without --node a run goes to the lean node with room, not the first listed."""
+
+    def test_a_node_with_room_beats_the_first_listed_node_without(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_the_first_node_wins_when_it_has_the_most_room(self):
+        self.cluster.node_memory.update({"node-a": "32Gi", "node-b": "4Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_when_stats_are_unreadable(self):
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_explicit_node_is_unchanged(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(
+            submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
+        )
+        with self.assertRaises(submit.SubmitError):
+            submit._pick_node(self.cfg, "full", "node-b", self.kube)
+
+    def test_a_class_only_one_node_takes_still_goes_there(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
+
+
 class SubmitTest(Base):
     def _run_conf(self, suffix):
         cm = next(
@@ -456,6 +526,30 @@ class SubmitTest(Base):
         )  # fmt: skip
         return cm["data"][f"{group}.overrides.conf"]
 
+    def test_a_named_cast_member_is_added_to_the_headless_roster_in_both_arms(self):
+        # The world logs in only Overseer.HeadlessRoster names; a quester or raid
+        # seat named in the cast must be listed or it never logs in.
+        text = GUZZLER.replace(
+            "arrange:\n",
+            '  - who: Kellan\n    set: {alive: true}\n    ceiling: "alive only"\narrange:\n',
+            1,
+        )
+        rec = self.submit(text, **CONTROL)
+        for suffix in ("-c1", "-t1"):
+            keys = confmerge.parse(self._conf(suffix))
+            self.assertEqual(keys["Overseer.HeadlessRoster"], '"Grug,Zug,Kellan"')
+        self.assertTrue(
+            any("headless roster: Kellan" in d for d in rec["fidelity_deltas"])
+        )
+
+    def test_a_family_only_cast_leaves_the_headless_roster_alone(self):
+        rec = self.submit(**CONTROL)
+        self.assertEqual(
+            confmerge.parse(self._conf("-t1"))["Overseer.HeadlessRoster"],
+            '"Grug,Zug"',
+        )
+        self.assertFalse(any("headless roster" in d for d in rec["fidelity_deltas"]))
+
     def test_control_drop_keys_removes_them_from_the_control_arm_only(self):
         rec = self.submit(
             control_drop_keys="Overseer.HeadlessRoster,Playerbots.Enabled", **CONTROL
@@ -485,6 +579,84 @@ class SubmitTest(Base):
         keys = confmerge.parse(self._conf("-c1", "playerbots"))
         self.assertNotIn("AiPlayerbot.Enabled", keys)
         self.assertIn("AiPlayerbot.MaxRandomBots", keys)
+
+    def test_a_control_dist_that_predates_a_baseline_key_loses_it_on_the_control_arm_only(
+        self,
+    ):
+        self.dist(OLD, "Overseer.RequireClient", "Overseer.HeadlessRoster")
+        rec = self.submit(**CONTROL)
+        for suffix in ("-c1", "-c2", "-c3"):
+            keys = confmerge.parse(self._conf(suffix))
+            self.assertNotIn("Overseer.Raid.RequireHeadClient", keys)
+            self.assertIn("Overseer.RequireClient", keys)
+        for suffix in ("-t1", "-t2", "-t3"):
+            self.assertIn(
+                "Overseer.Raid.RequireHeadClient", confmerge.parse(self._conf(suffix))
+            )
+        delta = [d for d in rec["fidelity_deltas"] if "baseline keys dropped" in d]
+        self.assertEqual(len(delta), 1)
+        self.assertIn("Overseer.Raid.RequireHeadClient", delta[0])
+        self.assertNotIn("Overseer.RequireClient,", delta[0])
+        self.assertIn(OLD, delta[0])
+
+    def test_a_dist_that_has_every_baseline_key_drops_nothing(self):
+        rec = self.submit(**CONTROL)
+        self.assertFalse(
+            any("baseline keys dropped" in d for d in rec["fidelity_deltas"])
+        )
+        self.assertIn(
+            "Overseer.Raid.RequireHeadClient", confmerge.parse(self._conf("-c1"))
+        )
+
+    def test_a_decree_config_key_missing_from_the_control_dist_is_kept(self):
+        # Not a baseline key, so it is never dropped here: seed-conf keeps refusing it.
+        decree = CHECKED.replace(
+            "config: {}", 'config: {Overseer.HeadlessRoster: "Grug,Zug"}'
+        )
+        self.dist(OLD, "Overseer.RequireClient")
+        rec = self.submit(decree, **CONTROL)
+        keys = confmerge.parse(self._conf("-c1"))
+        self.assertIn("Overseer.HeadlessRoster", keys)
+        self.assertNotIn("Overseer.Raid.RequireHeadClient", keys)
+        delta = [d for d in rec["fidelity_deltas"] if "baseline keys dropped" in d]
+        self.assertNotIn("HeadlessRoster", delta[0])
+
+    def test_an_unreadable_dist_refuses_and_names_the_pin(self):
+        del self.fake_gh.answers[
+            (
+                "GET",
+                f"repos/quadseven/mod-overseer/contents/conf/mod_overseer.conf.dist?ref={OLD}",
+            )
+        ]
+        with self.assertRaisesRegex(submit.SubmitError, f"control pin {OLD}"):
+            self.submit(**CONTROL)
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_a_dist_answer_without_content_refuses(self):
+        path = f"repos/quadseven/mod-overseer/contents/conf/mod_overseer.conf.dist?ref={OLD}"
+        self.fake_gh.answers[("GET", path)] = {"type": "dir"}
+        with self.assertRaisesRegex(submit.SubmitError, f"control pin {OLD}"):
+            self.submit(**CONTROL)
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_a_key_already_named_by_drop_keys_is_not_dropped_twice(self):
+        self.dist(OLD, "Overseer.RequireClient")
+        rec = self.submit(
+            control_drop_keys="Overseer.Raid.RequireHeadClient", **CONTROL
+        )
+        self.assertFalse(
+            any("baseline keys dropped" in d for d in rec["fidelity_deltas"])
+        )
+        self.assertNotIn(
+            "Overseer.Raid.RequireHeadClient", confmerge.parse(self._conf("-c1"))
+        )
+
+    def test_the_treatment_arm_alone_reads_no_dist(self):
+        self.dist(OLD, "Overseer.RequireClient")
+        self.submit(arm="treatment")
+        self.assertFalse(
+            any("contents/conf" in " ".join(argv) for argv, _ in self.fake_gh.calls)
+        )
 
     def test_a_malformed_drop_key_is_refused_and_creates_nothing(self):
         for bad in ("Overseer.X;DROP", "", "Overseer.A,,B", "has space"):

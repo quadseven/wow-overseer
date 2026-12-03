@@ -166,6 +166,9 @@ class FakeCluster:
         self.objs = {}
         self.calls = []
         self.node_stats = {}
+        self.node_memory = {}  # node -> allocatable memory text
+        self.node_pods = {}  # node -> pod objects bound there
+        self.pod_logs = {}  # (pod, container) -> log text
         self.seq = 0
         self.now = "2026-11-15T10:00:00Z"
         self.fail = {}
@@ -241,6 +244,17 @@ class FakeCluster:
 
     def v_get(self, ns, rest, _in):
         if rest[0] == "--raw":
+            if rest[1].endswith("/proxy/pods"):
+                node = rest[1].split("/")[4]
+                return 0, json.dumps({"items": self.node_pods.get(node, [])}), ""
+            parts = rest[1].split("/")
+            if len(parts) == 5:  # /api/v1/nodes/<node>
+                if parts[4] not in self.node_memory:
+                    return 1, "", "NotFound: no node"
+                alloc = {
+                    "status": {"allocatable": {"memory": self.node_memory[parts[4]]}}
+                }
+                return 0, json.dumps(alloc), ""
             node = rest[1].split("/")[4]
             if node not in self.node_stats:
                 return 1, "", "NotFound: no stats"
@@ -268,6 +282,18 @@ class FakeCluster:
             if k not in labels or (v and labels[k] != v):
                 return False
         return True
+
+    def v_logs(self, ns, rest, _in):
+        pod, container = rest[0], rest[rest.index("-c") + 1]
+        text = self.pod_logs.get((pod, container))
+        if text is None:
+            return (
+                1,
+                "",
+                f'Error from server (BadRequest): container "{container}" not found',
+            )
+        tail = int(next(a for a in rest if a.startswith("--tail=")).split("=", 1)[1])
+        return 0, "\n".join(text.splitlines()[-tail:]), ""
 
     def v_create(self, ns, rest, text):
         if "--dry-run=client" in rest:
@@ -316,12 +342,16 @@ class FakeCluster:
         job = self.objs.pop((kind, ns, name), None)
         if job and kind == "jobs":
             uid = job["metadata"]["uid"]
+            orphan = "--cascade=orphan" in rest
             for key, o in list(self.objs.items()):
-                if any(
-                    r.get("uid") == uid
-                    for r in o["metadata"].get("ownerReferences", [])
-                ):
-                    del self.objs[key]
+                refs = o["metadata"].get("ownerReferences", [])
+                if any(r.get("uid") == uid for r in refs):
+                    if orphan:
+                        o["metadata"]["ownerReferences"] = [
+                            r for r in refs if r.get("uid") != uid
+                        ]
+                    else:
+                        del self.objs[key]
         return 0, "", ""
 
 

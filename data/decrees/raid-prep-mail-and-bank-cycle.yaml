@@ -1,16 +1,18 @@
 # A family set to job 'raid prep' runs a full gather, craft, mail and guild-bank cycle (wow-overseer
 # issue 1307). The cycle's evidence is the command log: mail rows and bank deposit rows while the mode is
-# active. No merged fix pull references this issue, so the fix commit is TODO.
+# active. The fix commit is 9aa60a3, which added the mode; no wow-overseer pull references this issue.
 # Scope: the command rows are scoped to the tested family (the target of each row is a Grug seat), so a row
-# written for any other family cannot pass. The `_drive_raid_prep` execution lines are bridge log text and a
-# log assertion is an exact count that cannot demand presence, so they are not asserted; the jobs.py
-# IMPLEMENTED line and the describe() wording are source reads a throwaway world cannot show. The mode must
+# written for any other family cannot pass. `_drive_raid_prep` logs one line at the start of each cycle naming
+# the family and the passes it runs (#2767); that line is required, pinned to its emitter by
+# tests/test_eph_required_lines.py. The "raid prep: ..." report line is not required: it is written only when a
+# profession gap exists. The jobs.py IMPLEMENTED line and the describe() wording are source reads a throwaway
+# world cannot show. The mode must
 # still be set at the end of the window, so a family that fell out of it cannot pass.
 decree: v1
 id: raid-prep-mail-and-bank-cycle
 proves:
-  - {repo: quadseven/wow-overseer, issue: 1307, criterion: "kind mail rows and bank deposit-item rows are written for the family while it is on job raid prep (the _drive_raid_prep log lines are not asserted here)"}
-fix: {repo: quadseven/wow-overseer, commit: "TODO"}
+  - {repo: quadseven/wow-overseer, issue: 1307, criterion: "kind mail rows and bank deposit-item rows are written for the family while it is on job raid prep and the bridge logs the cycle naming the family"}
+fix: {repo: quadseven/wow-overseer, commit: "9aa60a371489883b7f1bbc3baced5c88d4046c74"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 2h
@@ -52,3 +54,6 @@ observe:
       JOIN characters ch ON ch.name = c.target_name
       WHERE ch.guid IN (@cast) AND c.kind = 'bank' AND c.command LIKE 'deposit-item%' AND c.created_at >= @t0
     expect: {scalar: ">= 1"}
+  - name: the-cycle-is-logged-naming-the-family
+    role: check
+    log: {pattern: "raid prep: family 'Grug' cycle: mail pass, craft pass, guild bank deposit pass", expect: {at_least: 1}}

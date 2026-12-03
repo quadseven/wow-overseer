@@ -305,3 +305,87 @@ class BeforeABattlegroundQueue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A HUNTER OUTSIDE THE LINEUP TAMES TOO (#3499). Read on the dev realm over 14
+# days to 2026-12-01: 498 of 740 deaths of hunters in six zones were three
+# hunters with no pet; two of them know Tame Beast (spell 1515), have no
+# character_pet row, and the command log holds no hunterpet row for either, ever.
+# Both held no seat in the lineup (role UNASSIGNED), which the planner offers a
+# class step only, and the bridge read pet offers for lineup members only, so
+# the pet rung (a class tool, ahead of the ordinary jobs) never reached them.
+def seat_plan(m, **over):
+    """The pass as the bridge runs it: a class book is read (the unassigned seat
+    is offered only a class step without one), and the hunter has none owed."""
+    from test_classquest import book
+
+    over.setdefault("classes", book())
+    return plan([], class_candidates=[m], **over)
+
+
+class AHunterOutsideTheLineup(unittest.TestCase):
+    def test_it_tames_its_first_pet(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        steps = [s for s in seat_plan(m).steps if s.holder == "Grunty"]
+        self.assertEqual([s.action for s in steps], [hunterpet.ACTION])
+
+    def test_a_death_loop_escape_still_comes_first(self):
+        import deathloop
+
+        m = member(role=guildjobs.UNASSIGNED)
+        loop = deathloop.Loop(
+            name="Grunty",
+            zone=m.zone_id,
+            map_id=1,
+            deaths=7,
+            killer="Boar",
+            level=15,
+            first_age=3000,
+            last_age=120,
+        )
+        result = seat_plan(m, loops={"Grunty": loop})
+        self.assertEqual([s.action for s in result.steps], ["hearth"])
+
+    def test_it_tames_once_the_loop_has_been_left(self):
+        import deathloop
+
+        m = member(role=guildjobs.UNASSIGNED)
+        loop = deathloop.Loop(
+            name="Grunty",
+            zone=999,
+            map_id=1,
+            deaths=7,
+            killer="Boar",
+            level=15,
+            first_age=3000,
+            last_age=120,
+        )
+        result = seat_plan(m, loops={"Grunty": loop})
+        self.assertEqual([s.action for s in result.steps], [hunterpet.ACTION])
+
+    def test_one_with_a_pet_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        self.assertFalse(pet_steps(seat_plan(m, pets={})))
+
+    def test_one_in_a_fight_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED, in_combat=True)
+        self.assertFalse(pet_steps(seat_plan(m, pets={})), "no offer is read")
+        # The planner itself also refuses a fight when an offer was read.
+        self.assertFalse(pet_steps(seat_plan(m, pets={"Grunty": BEASTS})))
+
+    def test_one_inside_the_tame_cooldown_is_not_asked_again(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        row = guildjobs.Recent("Grunty", hunterpet.ACTION, 5, status="unchanged")
+        self.assertFalse(pet_steps(seat_plan(m, recent=(row,))))
+
+    def test_one_without_a_beast_in_reach_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED, map_id=0)
+        self.assertFalse(pet_steps(seat_plan(m)))
+
+    def test_the_bridge_reads_pet_offers_for_the_seats_outside_the_lineup(self):
+        source = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text()
+        self.assertIn(
+            "pets = await self._job_pet_offers(\n"
+            '            list(members) + list(facts.get("class_candidates") or ()),',
+            source,
+        )

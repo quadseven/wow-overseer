@@ -418,6 +418,11 @@ class TheBridgeDrivesIt(unittest.TestCase):
         self.assertIn("_memo_read, FARM_MEMO_KIND", self.body)
         self.assertIn("_memo_upsert, FARM_MEMO_KIND, subject", self.body)
 
+    def test_the_node_dwell_clock_is_memoized_and_restored_after_restart(self):
+        self.assertIn("_memo_upsert, FARM_STAND_MEMO_KIND, subject", self.body)
+        self.assertIn("_memo_read, FARM_STAND_MEMO_KIND", self.source)
+        self.assertIn("farmjob.restore_stand_memo(saved[0])", self.source)
+
 
 def where(map_id=0, x=0.0, y=0.0, instance=0):
     return {"map_id": map_id, "instance_id": instance, "pos_x": x, "pos_y": y}
@@ -503,6 +508,11 @@ class TheLeaderDwellsAtANode(unittest.TestCase):
             first, (near, far), leader_at(300.0, 0.0, zone=490), 140.0
         )
         self.assertEqual(moved[1], 140.0)
+
+    def test_the_stand_clock_round_trips_through_the_bridge_memo(self):
+        stand = ((1, 10.0, 20.0), 100.0)
+        self.assertEqual(farmjob.restore_stand_memo(farmjob.stand_memo(stand)), stand)
+        self.assertIsNone(farmjob.restore_stand_memo({"key": [1, 10, 20]}))
 
 
 class AFarmEndInTheProfessionLoop(unittest.TestCase):
@@ -791,6 +801,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
 
         seen_since = []
         acted = []
+        memos = {}
         spawns = (
             spawn(1000, 0, zone=490),
             spawn(2000, 0, zone=400),
@@ -811,6 +822,8 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
                 "time": types.SimpleNamespace(time=lambda: clock[0]),
                 "jobs": jobs,
                 "farmjob": farmjob,
+                "FARM_MEMO_KIND": "farm_baseline",
+                "FARM_STAND_MEMO_KIND": "farm_stand",
                 "individual": mock.MagicMock(families=mock.MagicMock(return_value=())),
                 "log": mock.MagicMock(),
                 "GATHER_DANGER_CANDIDATES": 10,
@@ -829,6 +842,13 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
                     for name in names
                 },
                 "_farm_started": lambda leader, job: started_at[0],
+                "_memo_read": lambda kind: memos.get(kind, {}),
+                "_memo_upsert": lambda kind, subject, value, since, expires: (
+                    memos.setdefault(kind, {}).__setitem__(subject, (value, since))
+                ),
+                "_memo_delete": lambda kind, subject: memos.get(kind, {}).pop(
+                    subject, None
+                ),
                 "_fetch_trade_skills": lambda names: herbalist(240),
                 "_farm_item_spawns": lambda item: list(spawns),
                 "_farm_item_name": lambda item: "Sungrass",
@@ -847,6 +867,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
                 "_farm_order",
                 "_farm_reads_for",
                 "_farm_reads",
+                "_farm_memo_subject",
             ),
         )
         fake = types.SimpleNamespace(
@@ -862,13 +883,28 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         )
         fake._farm_job_now = types.MethodType(ns["_farm_job_now"], fake)
         fake._farm_state_for = types.MethodType(ns["_farm_state_for"], fake)
-        return ns, fake, seen_since, acted
+        return ns, fake, seen_since, acted, memos
+
+    async def test_a_node_dwell_clock_survives_a_bridge_restart(self):
+        _ns, fake, _seen_since, _acted, memos = self._build_harness(
+            [], [100.0], [130.0]
+        )
+        subject = "|farm:8838|100"
+        memos["farm_stand"] = {
+            subject: ({"key": [1, 1000.0, 0.0], "since": 100.0}, 100.0)
+        }
+
+        state = await fake._farm_state_for(None, "farm:8838", "Grug")
+
+        self.assertEqual(state["stand"], ((1, 1000.0, 0.0), 100.0))
 
     async def test_renewed_order_keeps_struck_zone_and_does_not_reenter_it(self):
         death_rows = [(120.0, 490, 1), (140.0, 490, 1)]
         started_at = [100.0]
         clock = [150.0]
-        ns, fake, seen_since, acted = self._build_harness(death_rows, started_at, clock)
+        ns, fake, seen_since, acted, _memos = self._build_harness(
+            death_rows, started_at, clock
+        )
         await ns["_farm_once"](fake, None)
         self.assertEqual(acted[-1].action, farmjob.WALK)
         self.assertEqual(acted[-1].zone_id, 400)
@@ -891,7 +927,9 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         death_rows = [(120.0, 490, 1)]
         started_at = [100.0]
         clock = [150.0]
-        ns, fake, seen_since, acted = self._build_harness(death_rows, started_at, clock)
+        ns, fake, seen_since, acted, _memos = self._build_harness(
+            death_rows, started_at, clock
+        )
         await ns["_farm_once"](fake, None)
         self.assertEqual(acted[-1].action, farmjob.WALK)
         self.assertEqual(acted[-1].zone_id, 490)
@@ -911,7 +949,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         death_rows = [(110.0, 490, 1), (120.0, 490, 1), (130.0, 400, 1)]
         started_at = [100.0]
         clock = [150.0]
-        ns, fake, _seen_since, acted = self._build_harness(
+        ns, fake, _seen_since, acted, _memos = self._build_harness(
             death_rows, started_at, clock
         )
         await ns["_farm_once"](fake, None)
@@ -943,7 +981,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         death_rows = [(120.0, 490, 1)]
         started_at = [100.0]
         clock = [150.0]
-        ns, fake, _seen_since, acted = self._build_harness(
+        ns, fake, _seen_since, acted, _memos = self._build_harness(
             death_rows, started_at, clock
         )
         await ns["_farm_once"](fake, None)
@@ -964,7 +1002,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         started_at = [100.0]
         clock = [150.0]
         standing_job = ["farm:8838"]
-        ns, fake, seen_since, acted = self._build_harness(
+        ns, fake, seen_since, acted, _memos = self._build_harness(
             death_rows, started_at, clock, standing_job=standing_job
         )
         await ns["_farm_once"](fake, None)
@@ -994,7 +1032,7 @@ class RenewedOrderKeepsDeathStrikes(unittest.IsolatedAsyncioTestCase):
         started_at = [100.0]
         clock = [150.0]
         standing_job = ["farm:8838"]
-        ns, fake, seen_since, acted = self._build_harness(
+        ns, fake, seen_since, acted, _memos = self._build_harness(
             death_rows, started_at, clock, standing_job=standing_job
         )
         await ns["_farm_once"](fake, None)

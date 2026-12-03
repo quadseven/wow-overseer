@@ -1,12 +1,12 @@
 """A quester takes only a quest the world will give it (#1732, #1716).
 
 The worldserver answers a take with Player::CanTakeQuest and CanAddQuest; the
-bridge's mirror of it (questers.open_to) read race, class, level, PrevQuestID
-and a positive exclusive group only. Everything else it missed made a quester
-walk to a giver, be refused "not eligible (level, race, class, prerequisite or
-exclusive group)" three times, and file a working quest as broken. Each test
-below is one rule the mirror missed, on the world's own rows for a quest the
-realm log shows refused that way (2026-10-30 to 2026-11-03).
+bridge's mirror of it (questers.open_to) initially read race, class, level,
+PrevQuestID and a positive exclusive group only. Everything else it missed
+made a quester walk to a giver, be refused "not eligible (level, race, class,
+prerequisite or exclusive group)" three times, and file a working quest as
+broken. The world-row cases and fixture cases below exercise those missing
+gates, including RequiredSkillID and RequiredSkillPoints.
 """
 
 import contextlib
@@ -16,7 +16,7 @@ from unittest import mock
 import classquest
 import questers
 from test_guildsocial_bridge import bridge
-from test_questers import ended, giver, started
+from test_questers import ended, giver, spawn, started
 
 WESTFALL, TIRISFAL, DEATHKNELL = 40, 85, 154
 ASHENVALE, STONETALON, DESOLACE, LOCH_MODAN, WETLANDS = 331, 406, 405, 38, 11
@@ -95,15 +95,17 @@ def link(qid, next_id=0, breadcrumb_for=0, exclusive=0, chain_next=0):
 class AProvidedItemNeedsABagSlot(unittest.TestCase):
     """CanAddQuest: a quest that hands over an item (StartItem) cannot be
     taken while the item cannot be stored. Every quester of #1732 and #1716
-    stood with 0 free bag slots (Bromli 0/22, Kellan 0/16, Hulani 0/16)."""
+    stood with 0 free bag slots (Bromli 0/22, Kellan 0/16, Hulani 0/16). The
+    quester is within questers.WORTH_BELOW of the quest, so its level does not
+    keep the quest out of reach on its own."""
 
     def test_westfall_stew_waits_for_a_free_slot(self):
         cat = catalogue(
             [row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE, provided0=2832)]
         )
-        full = member("Bromli", DWARF, 29, WESTFALL, free_slots=0)
+        full = member("Bromli", DWARF, 14, WESTFALL, free_slots=0)
         self.assertNotIn(36, questers.in_reach(cat, full, WESTFALL))
-        room = member("Bromli", DWARF, 29, WESTFALL, free_slots=1)
+        room = member("Bromli", DWARF, 14, WESTFALL, free_slots=1)
         self.assertIn(36, questers.in_reach(cat, room, WESTFALL))
 
     def test_a_rogues_deal_waits_for_a_free_slot(self):
@@ -124,12 +126,12 @@ class AProvidedItemNeedsABagSlot(unittest.TestCase):
             [row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE, provided0=2832)]
         )
         self.assertIn(
-            36, questers.in_reach(cat, member("Bromli", DWARF, 29, WESTFALL), WESTFALL)
+            36, questers.in_reach(cat, member("Bromli", DWARF, 14, WESTFALL), WESTFALL)
         )
 
     def test_a_quest_with_no_provided_item_needs_no_slot(self):
         cat = catalogue([row(36, "Westfall Stew", WESTFALL, 10, 9, ALLIANCE)])
-        full = member("Bromli", DWARF, 29, WESTFALL, free_slots=0)
+        full = member("Bromli", DWARF, 14, WESTFALL, free_slots=0)
         self.assertIn(36, questers.in_reach(cat, full, WESTFALL))
 
 
@@ -160,12 +162,12 @@ class AQuestNamedAsNextIsAPrerequisite(unittest.TestCase):
                 link(1084, next_id=1082, exclusive=-1083),
             ],
         )
-        pindle = member("Pindle", NIGHT_ELF, 29, STONETALON)
+        pindle = member("Pindle", NIGHT_ELF, 26, STONETALON)
         self.assertNotIn(1082, questers.in_reach(cat, pindle, STONETALON))
-        one = member("Pindle", NIGHT_ELF, 29, STONETALON, quests_done=frozenset({1083}))
+        one = member("Pindle", NIGHT_ELF, 26, STONETALON, quests_done=frozenset({1083}))
         self.assertNotIn(1082, questers.in_reach(cat, one, STONETALON))
         both = member(
-            "Pindle", NIGHT_ELF, 29, STONETALON, quests_done=frozenset({1083, 1084})
+            "Pindle", NIGHT_ELF, 26, STONETALON, quests_done=frozenset({1083, 1084})
         )
         self.assertIn(1082, questers.in_reach(cat, both, STONETALON))
 
@@ -333,10 +335,18 @@ class TheBridgeReadsWhatTheRulesNeed(unittest.TestCase):
         (unread,) = questers.members_from_rows(rows, [], [])
         self.assertIsNone(unread.reputation)
 
+    def test_skill_rows_become_the_members_skill_values(self):
+        rows = [{"guid": 7, "name": "Gorvash", "level": 8, "race": ORC, "class_id": 1}]
+        skills = [{"guid": 7, "skill": 165, "value": 1}]
+        (member_row,) = questers.members_from_rows(rows, [], [], skill_rows=skills)
+        self.assertEqual(member_row.skills, {165: 1})
+        (unread,) = questers.members_from_rows(rows, [], [])
+        self.assertIsNone(unread.skills)
+
 
 class TheBridgeHandsTheQuesterItsRoom(unittest.TestCase):
-    """bridge._fetch_quester_facts gives each quester its free bag slots and
-    its reputation, so the rules above are judged on the live realm."""
+    """bridge._fetch_quester_facts gives each quester its free bag slots,
+    reputation, and skill values, so the rules above use observed state."""
 
     def test_free_slots_and_reputation_reach_the_member(self):
         def rows_for(sql):
@@ -352,6 +362,8 @@ class TheBridgeHandsTheQuesterItsRoom(unittest.TestCase):
                 ]
             if "character_reputation" in sql:
                 return [{"guid": 7, "faction": WARSONG_OUTRIDERS, "standing": 10}]
+            if sql == questers.SKILLS_SQL.format(guids="7"):
+                return [{"guid": 7, "skill": 165, "value": 1}]
             return []
 
         class Cur:
@@ -374,6 +386,7 @@ class TheBridgeHandsTheQuesterItsRoom(unittest.TestCase):
             members = bridge._fetch_quester_facts(["Bromli"])[0]
         self.assertEqual([(m.name, m.free_slots) for m in members], [("Bromli", 0)])
         self.assertEqual(members[0].reputation, {WARSONG_OUTRIDERS: 10})
+        self.assertEqual(members[0].skills, {165: 1})
 
     def test_the_catalogue_reads_the_links(self):
         quest = row(1082, "Update for Sentinel Thenysil", STONETALON, 22, 17, ALLIANCE)
@@ -571,11 +584,12 @@ class Quest131DeliveringDaffodils(unittest.TestCase):
     MinLevel. The mirror read MinLevel only, so a quester over the cap walked
     to the giver, was refused "not eligible" three times, and filed Delivering
     Daffodils broken. The level 25 cap below is a fixture value, not read off
-    the live world row."""
+    the live world row, and so are the quest levels: each is within
+    questers.WORTH_BELOW of the quester, so only the cap decides."""
 
     def test_a_quester_over_the_max_level_does_not_walk_to_the_giver(self):
         cat = catalogue(
-            [row(131, "Delivering Daffodils", REDRIDGE, 15, 13, ALLIANCE, max_level=25)]
+            [row(131, "Delivering Daffodils", REDRIDGE, 21, 13, ALLIANCE, max_level=25)]
         )
         over = member("Bromli", DWARF, 26, REDRIDGE)
         self.assertNotIn(131, questers.in_reach(cat, over, REDRIDGE))
@@ -583,13 +597,103 @@ class Quest131DeliveringDaffodils(unittest.TestCase):
         self.assertIn(131, questers.in_reach(cat, at_cap, REDRIDGE))
 
     def test_no_max_level_is_no_cap(self):
-        cat = catalogue([row(131, "Delivering Daffodils", REDRIDGE, 15, 13, ALLIANCE)])
+        cat = catalogue([row(131, "Delivering Daffodils", REDRIDGE, 57, 13, ALLIANCE)])
         self.assertIn(
             131, questers.in_reach(cat, member("Bromli", DWARF, 60, REDRIDGE), REDRIDGE)
         )
 
     def test_the_quest_read_carries_max_level(self):
         self.assertIn("a.MaxLevel, 0) AS max_level", questers.QUESTS_SQL)
+
+
+class AQuestRequiresItsWorldSkill(unittest.TestCase):
+    """A quest with a RequiredSkill gate is not offered to an unskilled member.
+
+    Quest 768's level, item, and count come from the ticket. The required-skill
+    values are fixture values for the quest_template fields; they are not a
+    claim about the live row, which this lane cannot read.
+    """
+
+    LIGHT_LEATHER_DROPPER = 15651
+
+    def gathering_leather(self):
+        quest = row(
+            768,
+            "Gathering Leather",
+            1638,
+            8,
+            4,
+            required_skill=165,
+            required_skill_points=1,
+            item1=2318,
+            item_count1=12,
+        )
+        source = self.LIGHT_LEATHER_DROPPER
+        quester_catalogue = questers.catalogue(
+            [quest],
+            [
+                giver(768, "start", 5768, 9768, 0.0, 0.0, map_id=1),
+                giver(768, "end", 5768, 9768, 0.0, 0.0, map_id=1),
+            ],
+            [spawn(6768, source, 20.0, 0.0, level=8, map_id=1)],
+            [{"item": 2318, "entry": source}],
+            [started(768, 9768)],
+            [ended(768, 9768)],
+        )
+        return quester_catalogue
+
+    def test_gathering_leather_is_not_in_reach_without_its_required_skill(self):
+        quester_catalogue = self.gathering_leather()
+        unskilled = member("Quester", TAUREN, 8, 1638, skills={})
+        skilled = member("Quester", TAUREN, 8, 1638, skills={165: 1})
+
+        self.assertEqual(quester_catalogue.quest(768).items, ((2318, 12),))
+        self.assertEqual(
+            quester_catalogue.quest(768).drops,
+            ((2318, self.LIGHT_LEATHER_DROPPER),),
+        )
+        self.assertEqual(quester_catalogue.facts[768].level, 8)
+        self.assertEqual(quester_catalogue.quest(768).min_level, 4)
+        self.assertEqual(quester_catalogue.facts[768].required_skill, 165)
+        self.assertEqual(quester_catalogue.facts[768].required_skill_points, 1)
+        self.assertNotIn(768, questers.in_reach(quester_catalogue, unskilled, 1638))
+        self.assertIn(768, questers.in_reach(quester_catalogue, skilled, 1638))
+        self.assertIn("a.RequiredSkillID, 0) AS required_skill", questers.QUESTS_SQL)
+        self.assertIn(
+            "a.RequiredSkillPoints, 0) AS required_skill_points", questers.QUESTS_SQL
+        )
+
+    def test_a_skilled_quester_can_take_hunt_and_turn_in_gathering_leather(self):
+        quester_catalogue = self.gathering_leather()
+        skilled = member("Quester", TAUREN, 8, 1638, skills={165: 1})
+        plan = questers.plan(quester_catalogue, skilled, questers.Clock(), 0.0)
+        self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TAKE, 768))
+
+        holder = member(
+            "Quester",
+            TAUREN,
+            8,
+            1638,
+            skills={165: 1},
+            quest_log={768: questers.STATUS_INCOMPLETE},
+            quest_item_objectives={768: {2318: 0}},
+        )
+        hunt = questers.plan(quester_catalogue, holder, questers.Clock(), 0.0).move
+        self.assertEqual((hunt.kind, hunt.quest), (classquest.HUNT, 768))
+        self.assertEqual(hunt.spot.entry, self.LIGHT_LEATHER_DROPPER)
+
+        complete = member(
+            "Quester",
+            TAUREN,
+            8,
+            1638,
+            skills={165: 1},
+            quest_log={768: questers.STATUS_COMPLETE},
+            quest_progress={768: 12},
+            quest_item_objectives={768: {2318: 12}},
+        )
+        handin = questers.plan(quester_catalogue, complete, questers.Clock(), 0.0).move
+        self.assertEqual((handin.kind, handin.quest), (classquest.TURN_IN, 768))
 
 
 if __name__ == "__main__":

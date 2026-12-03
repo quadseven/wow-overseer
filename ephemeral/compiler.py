@@ -23,6 +23,8 @@ TEN_YEARS = 10 * 365 * 24 * 3600
 GRAVEYARD_NEAREST = "nearest"
 _QUEST_STATUS = {"incomplete": 3, "complete": 1}
 _MAX_RAID = 40
+# Cast selectors that resolve to several characters; every other `who` names one.
+NAMED_CAST_EXCLUDES = ("family:", "guild:")
 
 
 @dataclass
@@ -170,7 +172,32 @@ class Compiler:
             elif kind == "raid_seats":
                 self._raid_seats(spec, by_entry)
         self._cast_rows(cast, by_entry)
+        self._roster_logins(cast, by_entry)
         return self.plan
+
+    def _roster_logins(self, cast, by_entry):
+        """Put each named cast member who is off the roster on it, so it logs in.
+
+        A proving world runs no random bots and its template takes the guild
+        members out of the random-bot accounts, so a quester or a raid seat is
+        logged in by nothing: only the module's headless roster logs anybody in,
+        and it reads enabled `overseer_roster` rows. Submit names the same
+        characters in `Overseer.HeadlessRoster` (`submit.named_cast`).
+        """
+        for entry, members in zip(cast, by_entry, strict=True):
+            if entry["who"].startswith(NAMED_CAST_EXCLUDES):
+                continue
+            for m in members:
+                enabled = self.r.roster_enabled(m.name)
+                if enabled is None:
+                    self.plan.statements.append(self.b.roster_login(m.name))
+                    self.plan.notes.append(
+                        f"{m.name} is not on the roster: added as a family of one so it logs in"
+                    )
+                elif not enabled:
+                    raise SeedError(
+                        f"{m.name} has a disabled roster row, so the world never logs it in"
+                    )
 
     def _resolve_cast(self, cast):
         by_entry = [self.members_of(entry["who"], i) for i, entry in enumerate(cast)]
@@ -284,10 +311,13 @@ class Compiler:
             )
 
     def _group(self, spec, by_entry):
+        selectors = spec["members"]
+        if isinstance(selectors, str):
+            selectors = [selectors]
         members = [
             m
             for i, e in enumerate(self.decree["cast"])
-            if e["who"] == spec["members"]
+            if e["who"] in selectors
             for m in by_entry[i]
         ]
         leader = [m for m in members if m.name == spec["leader"]]

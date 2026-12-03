@@ -16,7 +16,9 @@ reach of a quester when:
     in, `START_AREAS`: Northshire Valley is Elwynn Forest);
   * its race and class masks hold the quester's, its minimum level is met, its
     maximum level (MaxLevel, 0 for none) is not passed, and its own level is
-    at most levelroute.ABOVE over the quester's;
+    at most levelroute.ABOVE over the quester's and at most WORTH_BELOW under
+    it (a quest whose level follows the player's is never under it), and any
+    RequiredSkillID is held at RequiredSkillPoints;
   * the quest before it is rewarded (or held, for a negative PrevQuestID),
     including the world's quest-available conditions, and
     no quest of its exclusive group is rewarded or held. "The quest before it"
@@ -55,7 +57,8 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      only an item or a gameobject starts takes no one anywhere, and a giver
      of the other side or hostile to its own gives it nothing,
      `hostile_givers`), a zone with a quest near its level before a zone of
-     grey leftovers, the most quests first on a tie.
+     grey leftovers, the most quests first on a tie. A quest more than
+     WORTH_BELOW under the quester is in no zone's count (`under_worth`).
      The move is the take of that zone's nearest quest; a zone on the other
      continent is a `cross-to-map` row (classquest.CROSSING_VERB) first. While
      its last crossing to a continent failed and the crossing clock holds it
@@ -71,7 +74,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
 
   * FAILED: the log holds it as failed (an escort died, a timer ran out), and
     the world rows' fact that an objective creature has spawns only off the
-    quest's map is added to the reason when it does (`_failed_reason`);
+    quest's map is added to the reason when it does (`_failed_reason`). The
+    hold is released once the quest is out of the log and its drop is a day
+    old, so the quester tries it again (`retry_failed_attempts`);
   * STALLED: its objectives (status and counters) have not moved for
     STALL_SECONDS of play while the quester was working it (`Clock`). Play is
     time online and alive between two looks, at most PLAY_GAP_SECONDS each, so
@@ -81,6 +86,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     could hunt (`_working`): nothing works that one, so its clock is the
     world's, not the quester's. A quest whose objective spawns are on its map
     but all over its level is waiting for its levels, and its clock waits too;
+    so does one whose walks were refused before they set out (a road through
+    ground far above the quester, the other side's ground, a far walk wall):
+    the way is refused for now, and the quest is not worked (`walk_refused`);
   * GIVER_MISSING: a creature is named as its giver, none is spawned, and
     no gameobject or item starts it either;
   * ENDER_MISSING: nothing is named to hand it in to, or the creature named is
@@ -99,6 +107,8 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     A quest whose objective no spawned creature is or drops is not judged on
     that alone (a script may summon it, a chest or a vendor may hold the
     item): it stalls, and its stall says so (STALLED_UNSOURCED);
+  * STALLED_INSTANCE_CHEST: every unfinished required item has chest spawns,
+    and all of those spawns are on classic instance maps outside questers' routes;
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
@@ -163,6 +173,7 @@ import guildjobs
 import guildlevel
 import guildroute
 import levelroute
+import lootpolicy
 import questlog
 import vendorsale
 import weaponskill
@@ -186,14 +197,20 @@ DESTROY_WHY = (
 # Free general bag slots at or under which a quester sells: one for the item a
 # quest hands over and one for the loot of the next kill.
 SELL_FLOOR = 1
+# The world's Quests.LowLevelHideDiff (its default, which the dev realm keeps):
+# mod-playerbots' IsQuestWorthDoing calls a quest the bot is more than this many
+# levels over not worth doing, and its quest-log trim drops it (`under_worth`).
+WORTH_BELOW = 4
 # A sale is asked again only this long after the last, sold or refused: the
 # walk and the rows run inside it, and a vendor out of reach is not asked
 # every pass.
 SELL_COOLDOWN_MINUTES = 20
 # A hunt refused for a full bag gets a longer retry window than a sale. The
-# sale step runs first; if it cannot make room, a three-hour window keeps the
+# sale step runs first; if it cannot make room, a four-hour window keeps the
 # same refusal from recurring every pass while still retrying in bounded time.
-BAG_HUNT_RETRY_MINUTES = 3 * 60
+# Four hours keeps a day under ten asks (24*60/240 = 6), matching the corps
+# collect and shop backoffs (guildcorps.FULL_BAGS_COLLECT_MINUTES).
+BAG_HUNT_RETRY_MINUTES = 4 * 60
 # A quester's crossing row has its own source action (quest takes, hand-ins
 # and hunts are ACTION), so it shares the one crossing clock and the walls of
 # the class quest's and the level step's crossings (guildjobs.CROSS_ACTIONS).
@@ -317,6 +334,17 @@ STALLED_UNSOURCED = (
     STALLED
     + ", no huntable source supplies what it asks for, and questers cannot buy items from vendors"
 )
+STALLED_INSTANCE_CHEST = (
+    STALLED
+    + "; its required-item chests are only in instance maps outside questers' routes"
+)
+# A held quest whose objective creature is elite or rare at every spawn: a lone
+# quester cannot kill it, so the stall says so (_group_only keeps it from being
+# taken now, but a quester that took it earlier still holds it).
+STALLED_GROUP_ONLY = (
+    STALLED + "; an objective creature is elite or rare at every spawn, so it is a "
+    "group's quest and a lone quester cannot finish it"
+)
 REFUSED_TAKE = "the quest giver would not give it"
 # A required item no creature drops, no chest holds and no take hands over: the
 # quester cannot buy it from a vendor, so the quest cannot be finished (#3149).
@@ -434,6 +462,8 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
+    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
     + _ITEMS
     + _PROVIDED
@@ -469,6 +499,9 @@ LINKS_SQL = (
 REPUTATION_SQL = (
     "SELECT guid, faction, standing FROM character_reputation WHERE guid IN ({guids})"
 )
+
+# The skill gates the world enforces when accepting a quest.
+SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
 # What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
 # and every creature named as a giver whether it is spawned or not, so a giver
@@ -509,11 +542,14 @@ ENDERS_SQL = (
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, "
-    "c.map AS map_id, c.zone AS saved_zone, s.pos_x, s.pos_y, s.zone_id, s.health, "
+    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    "s.zone_id, s.health, s.in_combat, "
+    "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
     "FROM characters c "
     "LEFT JOIN overseer_snapshot s ON s.name = c.name "
     "AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "LEFT JOIN character_homebind hb ON hb.guid = c.guid "
     "WHERE c.name IN ({names})"
 )
 LOG_SQL = (
@@ -595,13 +631,17 @@ BROKEN_SQL = (
 )
 
 
-def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> list:
+def members_from_rows(
+    rows, log_rows, rewarded_rows, reputation_rows=None, skill_rows=None
+) -> list:
     """Member rows from MEMBERS_SQL's, LOG_SQL's and REWARDED_SQL's rows. The
     position and zone come from a fresh snapshot only, so a walk is never judged
     from an old one; with none the quester is offline or unplaced.
 
     `reputation_rows` are REPUTATION_SQL's; None (not read) leaves each
-    member's reputation unknown, and a reputation gate is then not judged."""
+    member's reputation unknown, and a reputation gate is then not judged.
+    `skill_rows` are SKILLS_SQL's; None (not read) leaves each member's skills
+    unknown, and a required-skill gate is then not judged."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = _logs_by_guid(
         log_rows, rewarded_rows
     )
@@ -611,6 +651,13 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         for r in reputation_rows:
             rep_by.setdefault(_int(r.get("guid")), {})[_int(r.get("faction"))] = _int(
                 r.get("standing")
+            )
+    skills_by = None
+    if skill_rows is not None:
+        skills_by = {}
+        for r in skill_rows:
+            skills_by.setdefault(_int(r.get("guid")), {})[_int(r.get("skill"))] = _int(
+                r.get("value")
             )
     out = []
     for r in rows or ():
@@ -625,21 +672,23 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         )
         if rep_by is not None:
             member = replace(member, reputation=rep_by.get(guid, {}))
+        if skills_by is not None:
+            member = replace(member, skills=skills_by.get(guid, {}))
         out.append(member)
     return out
 
 
 def _logs_by_guid(log_rows, rewarded_rows) -> tuple:
-    """Status, total, creature and item objective progress, and rewards by guid."""
+    """Status, total, creature/object and item progress, and rewards by guid."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = {}, {}, {}, {}, {}
     for r in log_rows or ():
         guid, qid = _int(r.get("guid")), _int(r.get("quest"))
         log_by.setdefault(guid, {})[qid] = _int(r.get("status"))
         progress_by.setdefault(guid, {})[qid] = _int(r.get("progress"))
         objectives = {
-            _int(r.get("npc%d" % i)): _int(r.get("mobcount%d" % i))
+            abs(_int(r.get("npc%d" % i))): _int(r.get("mobcount%d" % i))
             for i in range(1, 5)
-            if _int(r.get("npc%d" % i)) > 0
+            if _int(r.get("npc%d" % i)) != 0
         }
         objectives_by.setdefault(guid, {})[qid] = objectives
         item_objectives = {
@@ -682,6 +731,12 @@ def _member_from_row(
         zone_id=_int(r.get("zone_id") if fresh else r.get("saved_zone")),
         online=bool(_int(r.get("online"))) and fresh,
         alive=_alive(r),
+        in_combat=bool(_int(r.get("in_combat"))),
+        home_map=_int(r.get("home_map")),
+        home_zone=_int(r.get("home_zone")),
+        home_x=float(r["home_x"]) if r.get("home_x") is not None else None,
+        home_y=float(r["home_y"]) if r.get("home_y") is not None else None,
+        taxi_mask=r.get("taximask"),
         quest_log=quest_log,
         quests_done=quests_done,
         quest_progress=quest_progress,
@@ -749,7 +804,13 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
+    required_skill: int = 0
+    required_skill_points: int = 0
     scripted_event: bool = False
+    # QuestLevel -1: the world gives the quest the player's own level, so it is
+    # never under the quester (`under_worth`).
+    scales: bool = False
 
 
 @dataclass(frozen=True)
@@ -852,7 +913,10 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            required_skill=_int(r.get("required_skill")),
+            required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r),
+            scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
         band_rows.append(
@@ -1061,18 +1125,27 @@ class Member:
     zone_id: int = 0
     online: bool = False
     alive: bool = True
+    in_combat: bool = False
+    home_map: int | None = None
+    home_zone: int | None = None
+    home_x: float | None = None
+    home_y: float | None = None
+    taxi_mask: str | None = None
     # quest id -> status (1 complete, 3 incomplete), the quests in its log
     quest_log: dict = field(default_factory=dict)
     quests_done: frozenset = frozenset()
     # quest id -> the sum of its objective counters
     quest_progress: dict = field(default_factory=dict)
-    # quest id -> creature entry -> its objective counter
+    # quest id -> RequiredNpcOrGo entry -> its objective counter; gameobject
+    # entries are positive here even though the world row stores them negative.
     quest_objectives: dict = field(default_factory=dict)
     # Free general bag slots (bag_pressure.general_bag_room); None when not
     # read, and a provided item's slot is then not judged (#1732).
     free_slots: int | None = None
     # faction id -> stored standing (REPUTATION_SQL); None when not read.
     reputation: dict | None = None
+    # skill id -> stored value (SKILLS_SQL); None when not read.
+    skills: dict | None = None
     # quest id -> required item id -> its objective counter
     quest_item_objectives: dict = field(default_factory=dict)
 
@@ -1322,6 +1395,36 @@ WALK_WALLS = (
 # The walls that hold a near walk as well as a far one.
 NEAR_WALLS = (classquest.HELD_REASON, classquest.ACROSS_WATER_REASON)
 
+# A WALK REFUSED BEFORE IT SET OUT IS NO WORK ON THE QUEST. The lasting spawn
+# refusals (classquest.SPAWN_REFUSALS less the short ones: a road through
+# ground far above the walker, the other side's ground, a drop, ground that
+# does not hold, a spawn off the map or out of season) say the way to the
+# objective is refused for now, and the far walk walls say the walk was never
+# started. Either way the quester never reached the objective, so its counters
+# could not move, and the stall clock does not count the pass (`walk_refused`).
+# A spawn gone from the world is not here: that is SOURCE_MISSING's fact. A
+# walk that stopped getting nearer or ended in a death went on its way and
+# still counts. Quests dropped as stalled by questers whose every walk to the
+# objective was refused this way were filed broken while other questers
+# completed them.
+ROUTE_REFUSALS = (
+    frozenset(classquest.SPAWN_REFUSALS) - classquest.SPAWN_SHORT_REFUSALS - {GONE}
+)
+
+
+def walk_refused(name, tried) -> bool:
+    """True when this quester's newest row is a spawn walk refused before it
+    set out (ROUTE_REFUSALS or a far walk wall, WALK_WALLS)."""
+    mine = [a for a in tried or () if a.name == name]
+    if not mine:
+        return False
+    age = min(a.age_minutes for a in mine)
+    newest = [a for a in mine if a.age_minutes == age]
+    return all(
+        a.failed and a.spawn and a.reason in ROUTE_REFUSALS | set(WALK_WALLS)
+        for a in newest
+    )
+
 
 def walk_wall(name, tried) -> tuple:
     """(the wall's words, minutes still to wait) when this quester's newest row
@@ -1394,6 +1497,27 @@ def retry_take_refusals(name, held, tried) -> frozenset:
         for qid, reason in held.items()
         if str(reason).startswith(REFUSED_TAKE)
         and now.get(("take", int(qid)), (0, ""))[0] < FAILS_BEFORE_BROKEN
+    )
+
+
+def retry_failed_attempts(name, held, quest_log, tried) -> frozenset:
+    """The held quests the log held as failed, now out of the log, whose drop
+    has left the rows this pass reads (a day of them): the quester takes the
+    quest again (#2100). A failed attempt is one quester's try, not a fact
+    about the quest (`ledger_state`), so it is retried at most once a day."""
+    dropped = {
+        int(found.group(2))
+        for a in tried or ()
+        if a.name == name
+        for found in [_CHAIN_ROW.match(a.command)]
+        if found and found.group(1) == "abandon"
+    }
+    return frozenset(
+        int(qid)
+        for qid, reason in held.items()
+        if str(reason).startswith(FAILED)
+        and int(qid) not in quest_log
+        and int(qid) not in dropped
     )
 
 
@@ -1590,7 +1714,8 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
 
 def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
-    quest before it, its exclusive group, and not done, held or broken."""
+    quest before it, its exclusive group, required skill, and not done, held or
+    broken."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -1607,6 +1732,8 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.level > int(member.level) + levelroute.ABOVE:
         return False
+    if under_worth(member, facts) and not classquest._elite_only(quest):
+        return False
     if quest.needs:
         if not any(all(p in member.quests_done for p in way) for way in quest.needs):
             return False
@@ -1618,11 +1745,59 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if not _reputation_ok(member, facts):
         return False
+    if (
+        facts.required_skill
+        and facts.required_skill_points
+        and member.skills is not None
+        and member.skills.get(facts.required_skill, 0) < facts.required_skill_points
+    ):
+        return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
+    if _group_only(member, quest):
+        return False
     return not _exclusive_closed(cat, member, quest)
+
+
+def under_worth(member, facts: Facts) -> bool:
+    """True when the bot's own quest-log trim drops this quest as not worth
+    doing: the quester is more than WORTH_BELOW levels over it.
+
+    A QUEST THE BOT DROPS IS NOT TAKEN (2026-12-01). mod-playerbots'
+    OrganizeQuestLog runs once fewer than two log slots are free and first
+    drops every quest IsQuestWorthDoing refuses: one the bot is more than the
+    world's Quests.LowLevelHideDiff levels over. The questers take until the
+    log is full, so the trim runs, and a take under that line was dropped and
+    taken again. From 2026-11-24 to 2026-12-01 on the dev realm, 167 of the
+    questers' 182 takes were of quests already grey to them (a level 49
+    quester took seven level 4 to 12 quests of its home zone five to eight
+    times each), and 205 of the 302 quests their logs lost without a reward
+    were under the line. A quest held and never finished that way reads as
+    broken.
+
+    A quest met only at elites is left to `_group_only`: a quester that
+    outlevels it by the solo gap takes it as before (#1094)."""
+    return not facts.scales and int(member.level) > facts.level + WORTH_BELOW
+
+
+def _group_only(member, quest) -> bool:
+    """True when the quest can be met only at elites and the quester does not
+    outlevel it enough to kill one alone.
+
+    A QUEST WHOSE EVERY SOURCE IS ELITE IS A GROUP'S, NOT A LONE QUESTER'S
+    (2026-12-01). The hunt walks one quester to the elite and no group ever
+    follows it (classquest.solo_fields keeps the elites of such a quest as its
+    only fields). On the dev realm 66 of the 2830 quests the questers may take
+    are met only at elites; one of them has ever been rewarded, to a single
+    character. Mor'Ladim (quest 228, Duskwood, elite 30) was rewarded to nobody
+    while 619 characters finished the quest before it, and four questers each
+    abandoned it. A quester that outlevels the quest by the solo gap
+    (classquest.outlevels_for_solo, #1094) takes it as before."""
+    return classquest._elite_only(quest) and not classquest.outlevels_for_solo(
+        member, quest
+    )
 
 
 def _before_met(member, signed) -> bool:
@@ -1683,6 +1858,8 @@ def _working(
     left=frozenset(),
     object_left=frozenset(),
     idle=frozenset(),
+    gone=None,
+    last_refused=False,
 ) -> set:
     """The quests whose stall clock runs now: the quest the quester's last move
     was for, and each quest of its log of the zone it stands in that it has
@@ -1698,18 +1875,27 @@ def _working(
     A quest it could hunt waits its turn; one it cannot hunt has nothing to
     wait for, so its clock still runs and a quest nobody can work still
     stalls (STALLED_UNSOURCED). The last move's quest runs its clock too,
-    unless it is only waiting for the quester's levels (`_awaiting_levels`)."""
+    unless it is only waiting for the quester's levels (`_awaiting_levels`).
+
+    A REFUSED ROAD IS A WAIT, NOT A STALL. A spawn whose walk was refused for
+    the way to it (`left_spawns`) still stands in the world, so only the
+    `gone` spawns are taken from the zone's quests when the clock asks whether
+    anyone could hunt them; the last move's quest runs no clock while
+    `last_refused` (`walk_refused`): its walk never set out. `gone` None
+    reads `left` as before."""
+    absent = left if gone is None else gone
     out = {
         qid
         for qid in member.quest_log
         if (
             cat.facts.get(qid) is not None
             and cat.facts[qid].zone == member.zone
-            and _unhuntable(cat, member, qid, left, object_left, idle)
+            and _unhuntable(cat, member, qid, absent, object_left, idle)
         )
     }
     if (
         last_quest
+        and not last_refused
         and int(last_quest) in member.quest_log
         and not _awaiting_levels(cat, member, int(last_quest), left, object_left, idle)
     ):
@@ -1729,8 +1915,8 @@ def _unhuntable(
     (`_hunt`'s own choice: a solo field within its level, on its map, not one
     it leaves for now, or on a map `_hunt` crosses to: the other classic
     continent, or the starting isles its side's boat reaches, which
-    classquest.cross_map knows and far_map does not) and no chest to open
-    for an item of it (`chest_spots`).
+    classquest.cross_map knows and far_map does not), chest to open, or
+    required gameobject objective to use.
 
     A quest whose objective spawns stand on the quester's map but every one
     over its level is not unhuntable: it waits for the quester's levels, so
@@ -1743,6 +1929,8 @@ def _unhuntable(
     if quest is None:
         return True
     if _nearest_chest(member, qid, quest, object_left) is not None:
+        return False
+    if _nearest_gameobject_use(member, qid, quest, object_left) is not None:
         return False
     solo = _solo_targets(member, qid, quest, idle)
     fields = classquest.within_level(member, solo)
@@ -1795,6 +1983,69 @@ def _chested(quest) -> bool:
     )
 
 
+def _unfinished_item_objectives(member, qid: int, quest) -> tuple:
+    """The required items the quester still lacks for `qid`."""
+    progress = member.quest_item_objectives.get(qid, {})
+    return tuple(
+        item for item, count in quest.items if int(progress.get(item, 0)) < count
+    )
+
+
+def _has_non_chest_item_source(quest, item) -> bool:
+    """Whether a required item can drop, is supplied, or has another use."""
+    return (
+        item in quest.droppable
+        or item in quest.provided
+        or item in quest.held
+        or any(
+            use.item == item and use.verb != classquest.USE_OBJECT for use in quest.uses
+        )
+    )
+
+
+def _item_chests_are_off_route_instances(member, quest, item) -> bool:
+    """Whether every chest for `item` is on an instance map outside this route."""
+    spots = tuple(
+        spot
+        for use in quest.uses
+        if use.verb == classquest.USE_OBJECT and use.item == item
+        for spot in use.spots
+    )
+    return bool(spots) and all(
+        int(spot.map_id) in classic.CLASSIC_INSTANCE_MAPS
+        and (member.map_id is None or int(spot.map_id) != int(member.map_id))
+        for spot in spots
+    )
+
+
+def _only_instance_chest_source(member, qid: int, quest) -> bool:
+    """Whether each unfinished item objective has chest spawns only in classic
+    instance maps outside the quester's routes."""
+    if quest.kills or quest.objects or quest.fields or not quest.items:
+        return False
+    missing = _unfinished_item_objectives(member, qid, quest)
+    return bool(missing) and all(
+        not _has_non_chest_item_source(quest, item)
+        and _item_chests_are_off_route_instances(member, quest, item)
+        for item in missing
+    )
+
+
+def explain_instance_stalls(cat, member, held) -> dict:
+    """Replace held generic stall reasons when the catalogue proves their only
+    unfinished item sources are chests inside classic instances."""
+    out = dict(held or {})
+    for qid, reason in out.items():
+        quest = cat.quest(qid)
+        if (
+            quest
+            and str(reason).startswith(STALLED)
+            and _only_instance_chest_source(member, qid, quest)
+        ):
+            out[qid] = STALLED_INSTANCE_CHEST
+    return out
+
+
 def chest_spots(member, qid: int, quest: classquest.Quest) -> tuple:
     """(Use, gameobject spawn) of every chest that holds an item of the quest the
     quester has not yet got in full: its own counter for that item is short.
@@ -1838,6 +2089,31 @@ def _nearest_chest(member, qid, quest, object_left=frozenset()):
         and int(spot.map_id) == int(member.map_id)
         and not on_other_sides_ground(member, spot)
     ]
+    if not here:
+        return None
+    return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
+
+
+def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
+    """(Use, spawn) of the nearest gameobject objective the quester can use,
+    or None. A gameobject objective (USE_OBJECT with item 0, such as the
+    Cache of Explosives) is worked by walking to its spawn and using it, not
+    by hunting a creature or opening a chest."""
+    progress = member.quest_objectives.get(qid, {})
+    here = []
+    for use in quest.uses:
+        if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
+            continue
+        if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
+            continue
+        for spot in use.spots:
+            if (
+                spot.guid not in object_left
+                and member.placed
+                and int(spot.map_id) == int(member.map_id)
+                and not on_other_sides_ground(member, spot)
+            ):
+                here.append((use, _object_spawn(spot)))
     if not here:
         return None
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
@@ -1892,6 +2168,8 @@ def failures(
         left_spawns(member.name, tried),
         object_spawns_left(cat, member.name, tried),
         fruitless_entries(member.name, tried),
+        gone=gone,
+        last_refused=walk_refused(member.name, tried),
     )
     # A quester whose hunts are refused for bag room is not working a quest:
     # its clock waits for the sale (`needs_sale`).
@@ -1919,6 +2197,10 @@ def failures(
             prog,
             _vendor_item(quest, member.quest_item_objectives.get(qid, {})),
         )
+        if reason.startswith(STALLED) and _only_instance_chest_source(
+            member, qid, quest
+        ):
+            reason = STALLED_INSTANCE_CHEST
         if reason.startswith(STALLED):
             fields = _held_objective_fields(member, qid, quest)
             destination = classquest.cross_map(member, fields)
@@ -1945,10 +2227,14 @@ def _off_home(quest, facts: Facts) -> list:
 
 
 def _failed_reason(quest, facts: Facts) -> str:
-    """FAILED, with the world rows' fact about each objective creature whose
-    spawns all stand off the quest's map, so the ledger says where its
-    objective is. The game's own FAILED is kept: this names no cause."""
+    """Keep the game's FAILED status and add facts the world rows support.
+
+    Name objective creatures that only spawn off-map, or explain when the rows
+    provide no required objective or supported use for a quester to work.
+    """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
+    if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
+        notes.append(NO_OBJECTIVES)
     return "; ".join([FAILED, *notes])
 
 
@@ -2016,6 +2302,16 @@ def _broken_reason(
         and played >= STALL_SECONDS
     ):
         return FLAGON_OF_MEAD
+    if (
+        quest.id == 718
+        and status == STATUS_INCOMPLETE
+        and (4629, 1) in quest.items
+        and played >= STALL_SECONDS
+    ):
+        return (
+            "Mirages (quest 718) requires Supply Crate (item 4629), which only "
+            "gameobject 2867 holds; that chest has no spawns in the world"
+        )
     missing = _ender_missing(quest, facts, gone, object_gone)
     # An incomplete quest one of whose enders is an object with no static
     # spawn is not judged on its ender: a script or an event summons that
@@ -2034,8 +2330,9 @@ def _broken_reason(
         status == STATUS_INCOMPLETE
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
+        and not quest.objects
     ):
-        return NO_OBJECTIVES
+        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2043,6 +2340,8 @@ def _broken_reason(
     unsourced = bool(vendor_item) or (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
+    if not unsourced and classquest._elite_only(quest):
+        return STALLED_GROUP_ONLY
     return STALLED_UNSOURCED if unsourced else STALLED
 
 
@@ -2181,7 +2480,9 @@ def next_zone(
     levelroute.GREEN_BELOW under it) comes before a zone of grey leftovers,
     whatever their bands (#1998: Velo at 31 was sent to a level 1 quest in
     Durotar, and Morwick at 29 to a level 18 one in Redridge, because the
-    lowest band always came first)."""
+    lowest band always came first). A quest more than WORTH_BELOW under the
+    quester is in no zone's count (`under_worth`), so the grey leftovers left
+    are the elite-only quests it outlevels by the solo gap."""
     bands = cat.bands.get(side_of(member.race), {})
     floor = int(member.level) - levelroute.GREEN_BELOW
     best = None
@@ -2432,17 +2733,21 @@ def _hunt(
     """The hunt at the nearest objective spawn within the quester's level of
     an incomplete quest it holds, or a crossing to one on the other classic
     continent. A nearby hunt always takes priority over a crossing. A chest
-    that holds an item it still lacks is a USE move at the chest, and the
-    nearest of the hunts and the chests is the move."""
+    or required gameobject objective is a USE move at its spawn, and the
+    nearest of the hunts and uses is the move."""
     hunts = []
     crossings = []
     chests = []
+    uses = []
     for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
         if _quest_complete(quest, STATUS_INCOMPLETE, member.quest_progress.get(qid, 0)):
             continue
         chest = _nearest_chest(member, qid, quest, object_left)
         if chest is not None:
             chests.append((_yards(member, chest[1]), qid, quest, chest))
+        use = _nearest_gameobject_use(member, qid, quest, object_left)
+        if use is not None:
+            uses.append((_yards(member, use[1]), qid, quest, use))
         fields = tuple(
             spot
             for spot in _held_objective_fields(member, qid, quest)
@@ -2461,15 +2766,23 @@ def _hunt(
         to_map = classquest.cross_map(member, fields)
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
-    if chests and (
-        not hunts or min(chests, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
+    all_uses = chests + uses
+    if all_uses and (
+        not hunts or min(all_uses, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
     ):
-        _d, _q, quest, (use, spot) = min(chests, key=_by_yards)
-        said = "%s opens %s for %s" % (
-            member.name,
-            spot.name or "a chest",
-            quest.title,
-        )
+        _d, _q, quest, (use, spot) = min(all_uses, key=_by_yards)
+        if use.item:
+            said = "%s opens %s for %s" % (
+                member.name,
+                spot.name or "a chest",
+                quest.title,
+            )
+        else:
+            said = "%s uses %s for %s" % (
+                member.name,
+                spot.name or "its objective",
+                quest.title,
+            )
         move = _move(classquest.USE, member, quest, spot, said)
         return replace(move, use=use)
     if not hunts:
@@ -2526,6 +2839,7 @@ def stalled_holds_with_actionable_objectives(
         if (
             _nearest(member, fields, left) is not None
             or _nearest_chest(member, qid, quest, object_left) is not None
+            or _nearest_gameobject_use(member, qid, quest, object_left) is not None
         ):
             retry.add(qid)
             continue
@@ -2698,7 +3012,17 @@ def needs_sale(member, tried=()) -> bool:
     return member.free_slots is not None and int(member.free_slots) <= SELL_FLOOR
 
 
-def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()):
+def policy_may_sell(stack) -> bool:
+    """Whether the guild loot policy could ever let a sell row go for this
+    stack: only a gray or a common one (lootpolicy.decide files every
+    uncommon or better item under another route, and its writer refuses the
+    row). Asked before the bridge's per-item read of the policy."""
+    return int(stack.quality) <= lootpolicy.COMMON
+
+
+def sell_step(
+    member, carried, worn, kept, cat: Catalogue, recent, cap, tried=(), guard=None
+):
     """The guildcorps.Step that sends a quester with full bags to a vendor, or
     None: its bags have room or are unread, it is offline, dead or unplaced,
     its last sale is younger than SELL_COOLDOWN_MINUTES, the reservations are
@@ -2709,7 +3033,17 @@ def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()
     keep.py reservations, `recent` guildjobs.Recent rows of the questers' own
     sources. What it sells is guildjobs.vendor_stacks with every item a quest
     of the catalogue needs, hands over or uses protected. `tried` is its
-    Attempt rows: a take refused for bag room sends it too (#1992)."""
+    Attempt rows: a take refused for bag room sends it too (#1992).
+
+    ONLY WHAT THE LOOT POLICY LETS GO (#1813). Every sell row passes the guild
+    loot policy before it is written (bridge._loot_policy_blocks, #2723), and
+    the first row it refuses ends the step. The sale used to plan the
+    priciest stacks first, an uncommon gem or a green piece the policy keeps,
+    so from 2026-11-16 every walk arrived and sold nothing while the white
+    goods behind them stayed. A stack above common quality is never planned
+    (`policy_may_sell`), and `guard(stack)`, the bridge's read of the same
+    policy for a `sell` row, drops the rest it refuses before the MAX_SALES
+    cut. Unset, nothing more is dropped here; the row writer asks again."""
     if not needs_sale(member, tried) or kept is None:
         return None
     if not member.online or not member.alive or not member.placed:
@@ -2718,7 +3052,10 @@ def sell_step(member, carried, worn, kept, cat: Catalogue, recent, cap, tried=()
         return None
     seller = _seller(member, carried, worn)
     stacks = guildjobs.vendor_stacks(
-        seller, kept, guildjobs._protected_entries(cat.book)
+        seller,
+        kept,
+        guildjobs._protected_entries(cat.book),
+        allow=lambda c: policy_may_sell(c) and (guard is None or guard(c)),
     )
     if not stacks:
         return None

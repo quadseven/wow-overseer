@@ -95,16 +95,9 @@ def chip_text(markup, tone):
     return re.sub(r"<[^>]+>", "", m.group(1))
 
 
-def attention_text(markup, query):
-    m = re.search(
-        r'<a class="arow" href="#/members\?'
-        + query
-        + r'=1">.*?<span class="grow">(.*?)</span>',
-        markup,
-        re.S,
-    )
-    assert m, "no %s row in Attention" % query
-    return re.sub(r"<[^>]+>", "", m.group(1))
+def needs_note_text(markup):
+    m = re.search(r'<p class="needs-note muted">(.*?)</p>', markup, re.S)
+    return None if m is None else re.sub(r"<[^>]+>", "", m.group(1))
 
 
 def count(text, noun):
@@ -136,32 +129,30 @@ class GhostsAreOneCount(unittest.TestCase):
     def setUpClass(cls):
         cls.markup = render({"/api/v2/roster": ROSTER})["markup"]
 
-    def test_the_chip_and_the_attention_list_say_the_same_number(self):
-        on_chip = count(chip_text(self.markup, "ghost"), "ghost")
-        in_list = count(attention_text(self.markup, "ghost"), "ghost")
-        self.assertEqual(on_chip, in_list)
+    def test_the_chip_is_the_only_ghost_count_and_no_fold_attention_row_exists(self):
+        self.assertEqual(count(chip_text(self.markup, "ghost"), "ghost"), 4)
+        self.assertNotIn('class="arow"', self.markup)
 
     def test_it_is_every_corpse_and_spirit_of_both_guilds(self):
         # Not the families only, and a corpse counts with a released spirit.
         self.assertEqual(chip_text(self.markup, "ghost"), "4 ghosts")
         self.assertEqual(
-            attention_text(self.markup, "ghost"), "4 ghosts: Grug, Og, Mate, Corpse"
+            needs_note_text(self.markup), "Ghosts: Grug, Og, Mate, Corpse."
         )
 
-    def test_a_roster_not_answered_is_not_measured_in_both(self):
+    def test_a_roster_not_answered_is_not_measured(self):
         markup = render({})["markup"]
         self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
-        self.assertIn("not measured", attention_text(markup, "ghost"))
-        self.assertIsNone(count(attention_text(markup, "ghost"), "ghost"))
+        self.assertIsNone(needs_note_text(markup))
 
-    def test_a_roster_with_no_life_read_is_not_measured_in_both(self):
+    def test_a_roster_with_no_life_read_is_not_measured(self):
         unread = {
             "checked_at": 1000,
             "members": [member("Grug", None), member("Og", None)],
         }
         markup = render({"/api/v2/roster": unread})["markup"]
         self.assertEqual(chip_text(markup, "ghost"), "Ghosts not measured")
-        self.assertIsNone(count(attention_text(markup, "ghost"), "ghost"))
+        self.assertIsNone(needs_note_text(markup))
 
     def test_no_quick_timer_refreshes_the_roster_alone(self):
         # The 5 s pace reads the realm strip only; the roster and the stuck
@@ -194,7 +185,7 @@ def stuck_row(name, kind, since=400):
 
 @needs_node
 class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
-    def test_the_stall_counts_and_the_list_says_it_leads_a_stalled_family(self):
+    def test_the_stall_counts_and_the_note_says_it_leads_a_stalled_family(self):
         stuck = {
             "checked_at": 1000,
             "members": [
@@ -206,10 +197,7 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
         markup = render({"/api/v2/stuck": stuck})["markup"]
         # The Members badge counts every /api/v2/stuck row; the chip does too.
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 3)
-        self.assertEqual(
-            attention_text(markup, "stuck"),
-            "3 members stuck (1 leads a stalled family)",
-        )
+        self.assertIn("1 leads a stalled family", needs_note_text(markup))
 
     def test_two_stalls_are_said_as_two(self):
         stuck = {
@@ -217,15 +205,14 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             "members": [stuck_row("Grug", "stall"), stuck_row("Zug", "stall")],
         }
         markup = render({"/api/v2/stuck": stuck})["markup"]
-        self.assertEqual(
-            attention_text(markup, "stuck"),
-            "2 members stuck (2 lead stalled families)",
-        )
+        self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 2)
+        self.assertIn("2 lead stalled families", needs_note_text(markup))
 
     def test_no_stall_adds_nothing(self):
         stuck = {"checked_at": 1000, "members": [stuck_row("Og", "hold")]}
         markup = render({"/api/v2/stuck": stuck})["markup"]
-        self.assertEqual(attention_text(markup, "stuck"), "1 member stuck")
+        self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 1)
+        self.assertNotIn("stalled", needs_note_text(markup))
 
 
 if __name__ == "__main__":
