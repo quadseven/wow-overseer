@@ -13,6 +13,7 @@ import craft
 import craft_rhythm
 import craft_supply
 import individual
+import jobs
 import towntrip
 
 
@@ -357,6 +358,7 @@ class FamilyModeGuard(unittest.IsolatedAsyncioTestCase):
             craft_supply=craft_supply,
             _names_of=lambda cohort: ["Smith"],
             individual=individual,
+            jobs=jobs,
             _individual_family=lambda cohort=None: None,
             _standing_jobs=lambda family: {"Smith": "dungeon:zulfarrak"},
             _standin_out=lambda: set(),
