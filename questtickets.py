@@ -430,6 +430,33 @@ def _world_rows(info) -> list[str]:
     return lines + [""]
 
 
+def _unsourced_item_note(info) -> str:
+    """Explain required items with no source among the world rows shown."""
+    items = getattr(info, "items", ()) if info is not None else ()
+    missing = [
+        item
+        for item in items
+        if not (
+            item.get("provided")
+            or item.get("droppers")
+            or item.get("rewards")
+            or item.get("vendors")
+            or item.get("objects")
+        )
+    ]
+    if not missing:
+        return ""
+    label = "item" if len(missing) == 1 else "items"
+    names = ", ".join(
+        "%s (%d)" % (item.get("name") or "item", int(item["id"])) for item in missing
+    )
+    return (
+        "The world rows show no source for required %s %s. Questers cannot buy "
+        "items from vendors, so the listed rows give them no supported way to "
+        "obtain the required copies."
+    ) % (label, names)
+
+
 def _no_objectives_note(info, rows) -> str:
     """The note explaining stored reasons on a quest with no objective rows:
     a scripted event, or a stall (or its NO_OBJECTIVES successor). "" when
@@ -494,6 +521,9 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
     ]
     lines.extend(_world_rows(info))
+    unsourced_note = _unsourced_item_note(info)
+    if unsourced_note:
+        lines += [unsourced_note, ""]
     no_giver_in_reach = False
     already_in_log = False
     for row in rows:
