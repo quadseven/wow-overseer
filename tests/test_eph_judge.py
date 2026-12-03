@@ -1229,6 +1229,7 @@ class RaidOrderActTest(unittest.TestCase):
                 clock = Clock()
                 world = FakeWorld(clock)
                 world.answer("AND online = 1", [(1,), (2,)])
+                world.answer("areatrigger_teleport a ON a.ID = 2890", [(2,)])
                 world.answer("JOIN guild_member", [(2,)])
                 world.answer("status IN ('queued', 'active')", [(0,)])
                 world.answer("status IN ('pending', 'claimed', 'verifying')", [(0,)])
