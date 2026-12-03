@@ -11,6 +11,8 @@
 # The runner has no operator-order act yet, so the act below is the roster step the sibling raid decrees use
 # and the world's order is the queue entry `queue grug: moltencore first kill 1`, seeded with the run.
 # Fix: wow-overseer PR 2763 (first-kill order mode), which contains PR 2442, the seat guard for issue 2104.
+# The door is the raid module's own: on map 0 in Blackrock Mountain, staged at the way-out landing
+# of areatrigger_teleport 2890 (anchor moltencore-raid-staging). No instance is arranged.
 decree: v1
 id: raid-first-kill-forms-from-eligible-seats
 proves:
@@ -22,7 +24,7 @@ runs: {control: 3, treatment: 3}
 duration: 15m
 cast:
   - who: family:grug
-    set: {level: 60, alive: true, at: {areatrigger: 2886}}
+    set: {level: 60, alive: true, at: {captured: moltencore-raid-staging}}
     ceiling: "levels 50 to 60, throwaway world only; nothing is seeded on the organic realm"
 act:
   - at: 0s
