@@ -805,6 +805,9 @@ def _from_intent(intent: dict, steps, now_at, creatures: dict | None = None):
     restarts = _walk_restarts(steps, now_at)
     if restarts >= 3:
         return doing, restart_words(restarts), _first_restart(steps, now_at) or since
+    target = str(intent.get("current_target") or "").strip()
+    if target:
+        return doing, "the walk " + places.walk_words(target, creatures), since
     return doing, "to get there", since
 
 

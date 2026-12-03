@@ -602,6 +602,22 @@ class TheRefinementTheColumnAlreadyAllows(unittest.TestCase):
     A scheduler stricter than the column it guards would have made that fix
     inert, which is exactly what it was measured doing before it landed."""
 
+    def test_a_refinement_waits_when_another_pass_gave_up_the_same_aim(self):
+        slot = townslot.Slot(releasable=economy)
+        slot.abandon("attunement", "13278", False, 0.0)
+        slot.adopt(claimant="economy", character="Grug", aim="vendor", now=1.0)
+        d = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="vendor",
+            retaskable=("", "13278", "vendor"),
+            now=2.0,
+        )
+        self.assertEqual(townslot.SLOT_WAIT, d.verdict)
+        self.assertIn("give-up hold", d.reason)
+
     def test_a_sharper_aim_may_take_the_errand_it_refines(self):
         d = decide(
             claimant="craft_supply",
