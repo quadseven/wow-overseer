@@ -18840,13 +18840,23 @@ class Bridge(discord.Client):
                          "%s for %d seconds; it uses its own hearthstone",
                          member.name, leader, strandhearth.INSIDE_SECONDS)
                 continue
-            why = strandhearth.why_not(member, positions.get(leader), yards)
+            stranded = strandhearth.stranded_seconds(
+                watch, leader, member.name, now)
+            why = strandhearth.why_not(
+                member, positions.get(leader), yards, stranded)
             if why:
                 log.info("strand hearth: %s is %d yards from %s and not closing, "
                          "but its stone is no way back (%s)", member.name,
                          yards, leader, why)
                 skipped.append((member.name, why))
                 continue
+            if strandhearth.long_strand(
+                    member, positions.get(leader), yards, stranded):
+                log.info("strand hearth: %s has not closed on %s for %d seconds "
+                         "(past %d), so it uses its stone although its bind is "
+                         "farther from the leader than it stands; the module's "
+                         "catch-up flies it on from there (#3183)", member.name,
+                         leader, stranded, strandhearth.LONG_STRAND_SECONDS)
             await asyncio.to_thread(_insert_hearth, member.name,
                                     strandhearth.SOURCE)
             watch.pop((leader, member.name), None)
