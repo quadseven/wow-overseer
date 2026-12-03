@@ -829,6 +829,30 @@ class TheClipClearFirstness(unittest.TestCase):
         scan(store, realm)
         self.assertNotIn("clear:36:one", [write[1][3] for write in store.writes()])
 
+    def test_matching_boss_loot_without_a_credited_final_kill_is_not_a_clear(self):
+        at = NOW - timedelta(minutes=3)
+        old_card = {"map_id": 36, "dungeon": "Test Mines", "leader": "Alder", "at": at}
+        loot = dict(loot_row(), map=36, first_seen=at)
+        realm = Realm(
+            loot=[loot],
+            runs=[
+                {
+                    "id": 1,
+                    "leader_name": "Alder",
+                    "map_id": 36,
+                    "started_at": at - timedelta(minutes=20),
+                    "ended_at": at,
+                }
+            ],
+            cleared=[old_card],
+            final_clear_rows=[],
+        )
+        store = FakeStore()
+        scan(store, realm)
+        keys = [write[1][3] for write in store.writes()]
+        self.assertEqual([loot], realm.candidates["loot_rows"])
+        self.assertNotIn("clear:36:one", keys)
+
     def test_a_credited_kill_counts_even_when_its_run_outcome_is_not_cleared(self):
         at = NOW - timedelta(minutes=3)
         _result, keys, _realm = self.run_with_clear_rows(
