@@ -795,6 +795,36 @@ class WhatAMemberNeeds(unittest.TestCase):
             self.needs(mate("Auren", 20, ROGUE), self.drop(allowable_class=128)), []
         )
 
+    def test_a_wing_is_not_credited_with_another_wings_drop(self):
+        # Judgment 434319 (#3532): Scarlet Armory was tagged as serving
+        # Whitemane's Chapeau. The wings share map 189; Whitemane is the
+        # Cathedral's boss and Herod the Armory's.
+        encounters = [
+            {"map_id": 189, "creature": 3975, "name": "Herod"},
+            {"map_id": 189, "creature": 3977, "name": "High Inquisitor Whitemane"},
+        ]
+        chapeau = self.drop(
+            Item=7720,
+            creature=3977,
+            item_name="Whitemane's Chapeau",
+            item_level=44,
+            required_level=39,
+            inventory_type=1,
+        )
+        self.ENCOUNTERS = encounters
+        found = self.needs(mate("Coiffure", 40, ROGUE), chapeau)
+        keywords = [n.keyword for n in found if n.entry == 7720]
+        self.assertEqual(keywords, ["scarlet-cathedral"])
+
+    def test_one_item_two_wings_drop_is_credited_to_both(self):
+        encounters = [
+            {"map_id": 189, "creature": 3975, "name": "Herod"},
+            {"map_id": 189, "creature": 3977, "name": "High Inquisitor Whitemane"},
+        ]
+        rows = [self.drop(creature=3975), self.drop(creature=3977)]
+        kept = gs.index_drops(encounters, rows)[189]
+        self.assertEqual(sorted(row["creature"] for row, _boss in kept), [3975, 3977])
+
     def test_a_drop_above_its_level_is_no_need(self):
         self.assertEqual(
             self.needs(mate("Auren", 20, ROGUE), self.drop(required_level=25)), []

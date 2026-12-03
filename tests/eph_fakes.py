@@ -244,8 +244,8 @@ class FakeCluster:
 
     def v_get(self, ns, rest, _in):
         if rest[0] == "--raw":
-            if rest[1].startswith("/api/v1/pods?"):
-                node = rest[1].split("%3D")[-1]
+            if rest[1].endswith("/proxy/pods"):
+                node = rest[1].split("/")[4]
                 return 0, json.dumps({"items": self.node_pods.get(node, [])}), ""
             parts = rest[1].split("/")
             if len(parts) == 5:  # /api/v1/nodes/<node>

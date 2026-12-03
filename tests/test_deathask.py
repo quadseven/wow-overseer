@@ -13,11 +13,13 @@ cooldown the class quest asks use, so a repeated pass cannot spam the guild.
 
 import datetime
 import unittest
+from unittest import mock
 
 import deathask
 import deathloop
 import guildsocial as gs
 from test_guildsocial import NOW, mate
+from test_guildsocial_bridge import bridge
 
 HILLSBRAD = 267
 NEAR = (-711.0, -515.0)
@@ -618,6 +620,102 @@ class DeathSlopeAsks(unittest.TestCase):
             found = bridge._death_ask_pass(facts, [sloper, helper], {})
         self.assertEqual(len(found.posts), 1)
         self.assertEqual(found.posts[0].asker, "Sloper")
+
+
+def yes(id_, ask_id, member):
+    return gs.answer_from_row(
+        {
+            "id": id_,
+            "ask_id": ask_id,
+            "member": member,
+            "role": "dps",
+            "stance": "help",
+            "said": "",
+            "state": "yes",
+            "created_at": NOW - datetime.timedelta(minutes=30),
+        }
+    )
+
+
+class AYesOnAClosedAskHoldsNobody(unittest.TestCase):
+    """Live ask 65039 (#3548): the reason named a mate in reach and the ask
+    expired with no answer. Expiry closes the ask row and leaves its yes
+    standing, so the mate who helped once was read as busy for as long as the
+    pass read that old ask."""
+
+    def old_ask(self):
+        return ask(
+            6,
+            "Earlier",
+            state="expired",
+            created_at=NOW - datetime.timedelta(minutes=40),
+            expires_at=NOW - datetime.timedelta(minutes=30),
+        )
+
+    def test_the_named_helper_still_answers_after_an_old_yes(self):
+        looper, helper = looper_and_mate()
+        found = deathask.plan_pass(
+            {"Looper": loop_of()},
+            [looper, helper],
+            [self.old_ask(), ask(7, "Looper", reason="Helper is in reach")],
+            NOW,
+            answers=[yes(1, 6, "Helper")],
+        )
+        self.assertEqual([(r.ask_id, r.member) for r in found.replies], [(7, "Helper")])
+        self.assertEqual(found.filled, (7,))
+        cur, conn = mock.MagicMock(), mock.MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cur
+        with (
+            mock.patch.object(bridge, "_connect", return_value=conn),
+            mock.patch.object(bridge, "_insert_speak"),
+        ):
+            bridge._write_guild_social(found)
+        written = [c.args for c in cur.execute.call_args_list]
+        saved = [args for sql, args in written if sql == gs.INSERT_ANSWER_SQL]
+        self.assertEqual([row[:2] for row in saved], [(7, "Helper")])
+
+    def test_a_yes_on_a_live_ask_is_not_named_in_a_new_post(self):
+        looper, helper = looper_and_mate()
+        live = ask(6, "Earlier", state="filled")
+        found = deathask.plan_pass(
+            {"Looper": loop_of(), "Earlier": loop_of("Earlier")},
+            [looper, helper],
+            [live],
+            NOW,
+            answers=[yes(1, 6, "Helper")],
+        )
+        self.assertEqual(found.posts, ())
+
+    def test_a_mate_who_spoke_this_pass_is_not_named_in_a_new_post(self):
+        looper, helper = looper_and_mate()
+        found = deathask.plan_pass(
+            {"Looper": loop_of()}, [looper, helper], [], NOW, spoken={"Helper"}
+        )
+        self.assertEqual(found.posts, ())
+
+    def test_one_mate_is_promised_to_one_new_ask_only(self):
+        looper, helper = looper_and_mate()
+        other = mate("Other", 26, 3, at=NEAR, zone_id=HILLSBRAD)
+        found = deathask.plan_pass(
+            {"Looper": loop_of(), "Other": loop_of("Other")},
+            [looper, other, helper],
+            [],
+            NOW,
+        )
+        self.assertEqual([p.asker for p in found.posts], ["Looper"])
+
+    def test_a_mate_about_to_answer_an_open_ask_is_not_promised_again(self):
+        looper, helper = looper_and_mate()
+        waiting = mate("Waiting", 26, 3, at=NEAR, zone_id=HILLSBRAD)
+        found = deathask.plan_pass(
+            {"Looper": loop_of(), "Waiting": loop_of("Waiting")},
+            [looper, waiting, helper],
+            [ask(6, "Waiting")],
+            NOW,
+        )
+        self.assertEqual([(r.ask_id, r.member) for r in found.replies], [(6, "Helper")])
+        self.assertEqual(found.posts, ())
 
 
 if __name__ == "__main__":
