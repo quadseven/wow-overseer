@@ -604,8 +604,46 @@ class TheRefinementTheColumnAlreadyAllows(unittest.TestCase):
 
     def test_a_refinement_waits_when_another_pass_gave_up_the_same_aim(self):
         slot = townslot.Slot(releasable=economy)
-        slot.abandon("attunement", "13278", False, 0.0)
-        slot.adopt(claimant="economy", character="Grug", aim="vendor", now=1.0)
+        first = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=0.0,
+        )
+        slot.settle(first, True, 0.0)
+        held = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="13278",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=1.0,
+        )
+        self.assertEqual(townslot.SLOT_HOLD, held.verdict)
+        gave_up = slot.want(
+            claimant="attunement",
+            character="Grug",
+            aim="13278",
+            leader="Grug",
+            column="13278",
+            retaskable=("", "13278"),
+            distance=100.0,
+            now=1.0 + townslot.STALL_SECONDS,
+        )
+        self.assertEqual(townslot.SLOT_GIVE_UP, gave_up.verdict)
+        slot.gave_up(gave_up, released=True, now=1.0 + townslot.STALL_SECONDS)
+        slot.adopt(
+            claimant="economy",
+            character="Grug",
+            aim="vendor",
+            now=2.0 + townslot.STALL_SECONDS,
+        )
         d = slot.want(
             claimant="attunement",
             character="Grug",
@@ -613,7 +651,7 @@ class TheRefinementTheColumnAlreadyAllows(unittest.TestCase):
             leader="Grug",
             column="vendor",
             retaskable=("", "13278", "vendor"),
-            now=2.0,
+            now=3.0 + townslot.STALL_SECONDS,
         )
         self.assertEqual(townslot.SLOT_WAIT, d.verdict)
         self.assertIn("give-up hold", d.reason)
