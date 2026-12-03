@@ -28770,8 +28770,8 @@ class Bridge(discord.Client):
         if self._attune_said.get(key) != step.line:
             log.info("attunement: %s: %s", who, step.line)
         self._attune_said[key] = step.line
-        await self._attune_carry_out(key, who, leader, own, step)
-        return step.hold_planner
+        claimed = await self._attune_carry_out(key, who, leader, own, step)
+        return step.hold_planner and (not step.aim or claimed)
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?
@@ -28791,23 +28791,25 @@ class Bridge(discord.Client):
         return True
 
     async def _attune_carry_out(self, key: str, who: str, leader: str,
-                                own: bool, step) -> None:
-        """Write the step's quest rows, and walk or release the leader."""
+                                own: bool, step) -> bool:
+        """Write quest rows, walk or release the leader, and report the claim."""
+        claimed = True
         for name, command in step.rows:
             written = await asyncio.to_thread(_insert_attunement_row, name, command)
             if written:
                 log.info("attunement: %s: wrote %s for %s (command %d)", who,
                          command, name, written)
         if step.aim:
-            await self._claim_town_slot(ATTUNE_CLAIMANT, leader,
-                                        attunestep.AIM,
-                                        cohort=None if own else key)
+            claimed = await self._claim_town_slot(
+                ATTUNE_CLAIMANT, leader, attunestep.AIM,
+                cohort=None if own else key)
         if step.release:
             released = await asyncio.to_thread(_release_trade_errand, leader,
                                                attunestep.AIM)
             if released:
                 log.info("attunement: %s: %s stands at Lothos Riftwaker, so the "
                          "walk is handed back", who, leader)
+        return claimed
 
     async def _dungeonquest_for_family(self, key, fam, rows, own) -> bool:
         if not fam or not rows:
