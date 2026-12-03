@@ -1,0 +1,51 @@
+# A quester without the quest's required skill should not be sent to take it.
+# The precondition reads the required skill and current character skill from
+# the throwaway world's stored rows; the run is invalid if the gate is absent.
+decree: v1
+id: quest-768-gathering-leather-eligibility
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3630, criterion: "a quester without the required skill is not sent to take Gathering Leather"}
+fix: {repo: quadseven/wow-overseer, commit: "TODO"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 10m
+cast:
+  - who: Hulani
+    set: {alive: true, at: {creature: "Tamar"}, free_backpack_slots: 2}
+    ceiling: "position and two free backpack slots only"
+act:
+  - at: 0s
+    quest_aim: {who: Hulani, quest: 768}
+  - at: 0s
+    roster: {who: Hulani, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-has-an-unmet-skill-gate
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM acore_world.quest_template q
+      JOIN acore_world.quest_template_addon a ON a.ID = q.ID
+      LEFT JOIN character_skills s ON s.guid = @Hulani AND s.skill = a.RequiredSkillID
+      WHERE q.ID = 768 AND a.RequiredSkillID > 0
+        AND a.RequiredSkillPoints > COALESCE(s.value, 0)
+    expect: {scalar: "= 1"}
+  - name: quester-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Hulani' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: no-take-is-asked-for-the-unmet-skill-gate
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Hulani' AND kind = 'quest'
+        AND command LIKE 'take quest:768%' AND created_at >= @t0
+    expect: {scalar: "= 0"}

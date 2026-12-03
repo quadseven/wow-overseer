@@ -2223,8 +2223,8 @@ def _fetch_trade_skills(names: list) -> dict:
     `trades` came to mean nothing (see _TRADE_SKILL_IDS, which the council's
     own primary-only trade count still uses unchanged).
 
-    READ-ONLY, and that is the whole contract of this function. It is the only
-    place in the bridge that touches character_skills at all.
+    READ-ONLY, and that is the whole contract of this function. Quest
+    eligibility has a separate read in questers.SKILLS_SQL.
 
     LATE, BUT IT DOES CONVERGE (infra#3695). Written on the ordinary
     player-save timer, so it trails live state by minutes: Ugga crafted seven
@@ -46130,13 +46130,17 @@ def _fetch_quester_facts(names: list) -> tuple:
                               questers.REWARDED_SQL.format(guids=guids))
         rep_rows = _job_read(cur, "quester reputation",
                              questers.REPUTATION_SQL.format(guids=guids))
+        skill_rows = _job_read(cur, "quester skills",
+                               questers.SKILLS_SQL.format(guids=guids))
         recent = _job_read(cur, "quester rows", _JOB_RECENT_SQL, (QUESTER_SOURCE_LIKE,))
         crossings = _job_read(cur, "quester crossings", _JOB_RECENT_SQL,
                               (QUESTER_CROSSINGS_LIKE,))
         ledger = _job_read(cur, "quest ledger", questers.LEDGER_SQL.format(names=marks),
                            list(names))
         hunts = _hunts_open(cur)
-    members = questers.members_from_rows(rows, log_rows, done_rows, rep_rows)
+    members = questers.members_from_rows(
+        rows, log_rows, done_rows, rep_rows, skill_rows
+    )
     # A quest that hands over an item needs a free bag slot for it (#1732).
     free = _fetch_free_slots([m.name for m in members])
     members = [dataclasses.replace(m, free_slots=free.get(m.name)) for m in members]
