@@ -394,14 +394,14 @@ class TheQuesterPass(unittest.TestCase):
         ).run()
         (step,) = run.started
         self.assertEqual([r.command for r in step.rows], ["take quest:7"])
-        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:12")
+        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:1")
 
         hand_in = Pass(
             [quester(quest_log={7: questers.STATUS_COMPLETE})], cat=cat
         ).run()
         (step,) = hand_in.started
         self.assertEqual([r.command for r in step.rows], ["turnin quest:7"])
-        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:12")
+        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:1")
 
         hunt = Pass(
             [
