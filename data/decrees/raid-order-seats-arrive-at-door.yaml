@@ -4,7 +4,7 @@
 # precondition witnesses them: a world with no seats is INVALID, never a pass.
 # Half the seats start on Kalimdor, half on the Eastern Kingdoms. The order names how each raider not at
 # Blackrock Mountain arrives (summon or walk) in the bridge log (issue 762), the summoner waits on call at
-# the meeting stone of the door (issue 890, logged by the bridge), and every seated raider reaches the door before ENTER (issue 765).
+# the meeting stone of the door (issue 890, logged by the bridge), and every seated raider reaches the outside-world Molten Core entrance before ENTER (issue 765).
 # Scope: the arrival line per raider (issue 762) and the on-call line (issue 890) are bridge lines and the per-seat
 # walking line (issue 765) is a module line; all are required here and pinned to their emitters by
 # tests/test_eph_required_lines.py.
@@ -13,7 +13,7 @@
 # is written only when a seat is away, so no check here asks for it. The ENTER count on the raid timeline
 # is not built (its own mod-overseer ticket carries it), and the issue 762 box on the time from order to all
 # inside is not asserted. What is proven by rows: a summon row is applied for a seated raider and no summon was
-# refused, and at the end of the window every seated raider is inside Molten Core or within 40 yards of the door.
+# refused, and at the end of the window every seated raider is inside Molten Core or within 40 yards of the outside-world entrance.
 # Fix: wow-overseer pull 902 (summoner waits on call at the stone).
 # The door is the raid module's own: on map 0 in Blackrock Mountain, staged at the way-out landing
 # of areatrigger_teleport 2890 (anchor moltencore-raid-staging). No instance is arranged.
@@ -21,7 +21,7 @@ decree: v1
 id: raid-order-seats-arrive-at-door
 proves:
   - {repo: quadseven/wow-overseer, issue: 762, criterion: "a live summon is applied for a seated raider and the raider ends at the door by position and the bridge's order line names how each raider away from the door arrives"}
-  - {repo: quadseven/wow-overseer, issue: 765, criterion: "every seated raider ends inside Molten Core or within 40 yards of the door (the ENTER count belongs to a separate ticket) and the module logs each raider it walks to the door"}
+  - {repo: quadseven/wow-overseer, issue: 765, criterion: "every seated raider ends inside Molten Core or within 40 yards of the outside-world entrance (the ENTER count belongs to a separate ticket) and the module logs each raider it walks to the door"}
   - {repo: quadseven/wow-overseer, issue: 890, criterion: "a summon row for a seated raider is applied, no summon is refused for want of a stone and the bridge logs the summoner waiting on call at the meeting stone"}
 fix: {repo: quadseven/wow-overseer, commit: "17ee5b80848910b3142434cf71648c6270363275"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
@@ -75,7 +75,7 @@ observe:
       WHERE ch.guid IN (@cast) AND c.kind = 'summon' AND c.created_at >= @t0
         AND (c.status = 'error' OR c.detail LIKE '%no meeting stone%')
     expect: {scalar: "= 0"}
-  - name: seated-raiders-are-in-the-raid-or-at-the-door
+  - name: seated-raiders-are-in-the-raid-or-at-the-entrance
     role: check
     when: end
     sql: |
@@ -83,7 +83,9 @@ observe:
       JOIN overseer_raid_seat rs ON rs.name = ch.name
       JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
       WHERE ch.guid IN (@cast) AND rs.family IN ('Grug', 'Zug') AND ch.map <> 409
-        AND (ch.map <> a.target_map OR POW(ch.position_x - a.target_position_x, 2) + POW(ch.position_y - a.target_position_y, 2) > 1600)
+        AND (ch.map <> a.target_map OR POW(ch.position_x - a.target_position_x, 2)
+          + POW(ch.position_y - a.target_position_y, 2)
+          + POW(ch.position_z - a.target_position_z, 2) > 1600)
     expect: {scalar: "= 0"}
   - name: at-least-eight-seated-raiders-were-checked
     role: precondition
