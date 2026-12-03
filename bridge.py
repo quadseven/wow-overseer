@@ -20802,6 +20802,15 @@ class Bridge(discord.Client):
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
+        try:
+            death_facts = await asyncio.to_thread(
+                _fetch_quester_death_facts, members
+            )
+        except pymysql.err.MySQLError:
+            log.exception(
+                "questers: death-loop facts unread; planning without the escape"
+            )
+            death_facts = {"loops": {}, "recent": (), "leveling": None}
         now, mono = time.time(), time.monotonic()
         self._job_steps = guildroute.live_runs(
             self._job_steps, mono, guildroute.GUILD_STEP_SECONDS)
@@ -20817,6 +20826,31 @@ class Bridge(discord.Client):
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
         for m in members:
+            loop = death_facts["loops"].get(m.name)
+            if loop is not None and int(m.zone_id or 0) == int(loop.zone):
+                if m.name in self._job_steps:
+                    log.info("questers: %s is in a death loop and waits for its active step",
+                             m.name)
+                    continue
+                found = guildjobs.death_loop_first(
+                    _quester_death_job_member(m), loop, death_facts["leveling"],
+                    death_facts["recent"], cap,
+                )
+                if found is None:
+                    log.info("questers: %s remains in its death-loop zone without an escape",
+                             m.name)
+                    continue
+                step, doing, _note, _extra = found
+                self._quester_last.pop(m.name, None)
+                log.info("questers: %s", doing)
+                if step is not None:
+                    self._job_steps[m.name] = mono
+                    try:
+                        self._start_quester_step(step, cap)
+                    except Exception:
+                        self._job_steps.pop(m.name, None)
+                        raise
+                continue
             held = self._quester_broken.setdefault(m.name, {})
             held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
@@ -46184,6 +46218,59 @@ def _fetch_quester_facts(names: list) -> tuple:
         guildjobs.recent_from_rows(crossings),
         reasons,
     )
+
+
+def _quester_death_job_member(member):
+    """The guild-jobs view needed by its shared death-loop escape."""
+    return guildjobs.Member(
+        name=member.name,
+        guild="",
+        role=guildjobs.UNASSIGNED,
+        level=member.level,
+        class_id=member.class_id,
+        race=member.race,
+        online=member.online,
+        in_combat=member.in_combat,
+        map_id=member.map_id,
+        x=member.x,
+        y=member.y,
+        zone_id=member.zone_id,
+        alive=member.alive,
+        home_map=member.home_map,
+        home_zone=member.home_zone,
+        home_x=member.home_x,
+        home_y=member.home_y,
+        rewarded=member.quests_done,
+        taxi_nodes=flightlearn.known_nodes(member.taxi_mask),
+    )
+
+
+def _fetch_quester_death_facts(members) -> dict:
+    """The questers' death loops and the shared escape's recent rows/world."""
+    if not members:
+        return {"loops": {}, "recent": (), "leveling": None}
+    names = [m.name for m in members]
+    levels = {m.name: int(m.level or 0) for m in members}
+    map_ids = {m.name: int(m.map_id or 0) for m in members}
+    holes = ",".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        deaths = _job_deaths(cur, names)
+        recent_rows = _job_read(
+            cur, "quester death-loop actions",
+            _JOB_RECENT_SQL + " AND target_name IN (" + holes + ")",
+            (guildjobs.SOURCE + ":%", *names),
+        )
+    loops, _risks, _avoided = deathloop.judge(deaths, levels)
+    recent = guildjobs.recent_from_rows(recent_rows, map_ids)
+    if not loops:
+        return {"loops": loops, "recent": recent, "leveling": None}
+    with _connect() as conn, conn.cursor() as cur:
+        _read_job_spawns_once(cur)
+    quests, _spawns = _level_world()
+    leveling = guildlevel.world(
+        quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
+    )
+    return {"loops": loops, "recent": recent, "leveling": leveling}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).

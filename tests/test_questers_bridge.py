@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest import mock
 
+import deathloop
 import guildjobs
 import questers
 import raidteams
@@ -79,6 +80,7 @@ class Pass:
         broken=None,
         clock=None,
         judged=None,
+        death_facts=None,
     ):
         self.members = list(members)
         self.ledger = dict(ledger or {})
@@ -88,6 +90,7 @@ class Pass:
         self.clock = dict(clock or {})
         self.broken_written = None
         self.judged = dict(judged or {})
+        self.death_facts = death_facts or {"loops": {}, "recent": (), "leveling": None}
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
@@ -147,6 +150,7 @@ class Pass:
                 _quester_judged_write=self._write_judged,
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
+                _fetch_quester_death_facts=lambda _members: self.death_facts,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
@@ -159,6 +163,37 @@ class Pass:
 
 
 class TheQuesterPass(unittest.TestCase):
+    def test_a_quester_in_a_death_loop_uses_the_shared_hearth_escape(self):
+        member = quester(
+            name="Hoofa",
+            level=37,
+            map_id=0,
+            zone_id=405,
+            home_map=0,
+            home_zone=1,
+            home_x=50.0,
+            home_y=50.0,
+        )
+        loop = deathloop.Loop(
+            name="Hoofa",
+            zone=405,
+            map_id=0,
+            deaths=6,
+            killer="Raging Thunder Lizard",
+            level=37,
+            first_age=3600,
+            last_age=60,
+        )
+        run = Pass(
+            [member],
+            cat=world(),
+            death_facts={"loops": {"Hoofa": loop}, "recent": (), "leveling": None},
+        ).run(now=100.0)
+
+        self.assertEqual(len(run.started), 1)
+        self.assertEqual(run.started[0].action, "hearth")
+        self.assertIn("Hoofa hearths home", run.started[0].said)
+
     def test_a_quest_waiting_for_a_hunt_slot_does_not_stall(self):
         # The item/dropper values mirror the ticket's world rows in the
         # quest, loot and spawn row shapes read by questers and classquest.
