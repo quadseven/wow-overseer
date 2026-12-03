@@ -629,7 +629,9 @@ A small Job may skip a larger one that does not
 fit, but nothing skips a head that has waited 30 minutes. Runs after the first
 control and treatment pair start only if the pair was control FAIL then
 treatment PASS; any other first pair stops the batch and removes its waiting
-Jobs. A finished Job with no result gets an INVALID result recorded for it.
+Jobs. A waiting run older than 15 minutes whose batch has a first run with
+neither a Job nor a result gets an INVALID result and is removed, because
+nothing could release it. A finished Job with no result gets an INVALID result recorded for it.
 That result names the first container that exited non-zero, or the first that
 never finished, and keeps `logs`: the last 40 lines of that container and of the
 `seed` and `seed-conf` steps, read before the Job and its pods go (this needs
@@ -680,7 +682,8 @@ Role must grant exactly these verbs and no others:
 - `jobs`: `get`, `list`, `create`, `patch`, `delete`
 - `configmaps`: `list`, `create`, `delete`
 - `pods`, `resourcequotas`: `list`
-- `nodes/proxy`: `get`
+- `nodes`, `nodes/proxy`: `get`, on the configured nodes only (the node's
+  allocatable memory, and through the proxy its disk stats and its pods)
 
 Each dispatcher also takes a local owner lock (`~/.ephemeral/dispatch.lock`, or
 `EPH_LOCK`) recording the owner, pid and start time; the cluster Lease holder
