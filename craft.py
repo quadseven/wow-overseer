@@ -311,7 +311,8 @@ TOOL_ITEMS: dict = {
 # specific gem drop, so it stays deferred rather than shipped broken. See
 # craft_supply.py's own module docstring for the full verification.
 #
-#   145-174 (Whirring Bronze Gizmo, Bronze Framework, Explosive Sheep) -
+#   145-174: Bronze Framework is the rung (#2415). For the record of why it
+#   stood empty (Whirring Bronze Gizmo, Bronze Framework, Explosive Sheep) -
 #   verified real, but they collide with Heavy Blasting Powder for the SAME
 #   skill window instead of sitting in their own like the Mithril/Thorium
 #   chains below do (Whirring Bronze Gizmo's own trainer-verified skill floor
@@ -695,7 +696,7 @@ TOOL_ITEMS: dict = {
 # 178 yards from that same forge and Bork, Og and Grog 1,435 to 1,659 yards
 # from theirs. Nobody is inside any focus. The walk is not a formality.
 #
-# ONLY SMELT COPPER IS SHIPPED, AND `SkillLineAbility.dbc` IS WHY. Every smelt
+# WHY SMELTS ARE ADDED ONE BY ONE, AND `SkillLineAbility.dbc` IS WHY. Every smelt
 # ability sits on skill line 186 (Mining) with `MinSkillLineRank = 1`, but the
 # ninth field - AcquireMethod - separates them:
 #
@@ -722,22 +723,14 @@ TOOL_ITEMS: dict = {
 # character does not hold, with a WARN calling it "a planner bug", so naming a
 # trainer-taught smelt would be loud and wrong rather than quiet and wrong.
 #
-# THE OTHER NINE, AND WHY EACH IS DEFERRED RATHER THAN FORGOTTEN:
+# 2659 SMELT BRONZE IS IN `RECIPES` (#2415), bought from a Mining trainer by
+# the learn errand `TRAINER_RECIPES` feeds. It consumes Copper Bar and Tin Bar,
+# and Smelt Tin (3304) is no rung yet.
 #
-#   2659 Smelt Bronze and 3569 Smelt Steel consume TWO smelted bars each
-#   (Copper+Tin, Iron+Coal). A character holds ONE `craft_spell`, so it can
-#   never stand up two producers at once - the identical "this module can only
-#   stand one recipe up per skill window" argument that leaves the 151-174
-#   Engineering bracket empty above. They are not a trainer problem and adding
-#   a Mining trainer visit would not unblock them.
-#
-#   3304 Tin, 2658 Silver, 3307 Iron, 3308 Gold, 10097 Mithril, 10098
-#   Truesilver, 16153 Thorium are all `AcquireMethod = 0`: a Mining trainer
-#   teaches them and nothing in this repo sends anybody to a Mining trainer for
-#   an individual recipe (`professions.py`'s errand opens a TRADE, it does not
-#   buy a rank's worth of recipes). They become addable the day that exists,
-#   and their brackets are already measured in the table above so that pass
-#   does not have to re-derive them.
+# THE REST ARE DEFERRED. 3569 Smelt Steel consumes two smelted bars (Iron and
+# Coal). 3304 Tin, 2658 Silver, 3307 Iron, 3308 Gold, 10097 Mithril, 10098
+# Truesilver and 16153 Thorium are `AcquireMethod = 0`; their brackets are
+# measured in the table above.
 #
 # WHERE MINING SITS RELATIVE TO CRAFTING AND GATHERING, since that was
 # infra#3748's own open question. Mining STAYS in `professions.GATHERING` and
@@ -1676,11 +1669,10 @@ RECIPES: dict = {
     # entry, and here it comes from the server rather than from arithmetic over
     # a leveling guide's totals.
     #
-    # NOTHING FOLLOWS IT, ON PURPOSE. Smelt Tin's own bracket would be 70-74
-    # (trainer floor 65, grey 75) and Smelt Silver's 115-129, but both are
-    # trainer-taught and unreachable today, so `recipe_for` correctly answers
-    # None above 69 rather than naming a spell the character does not hold -
-    # exactly as it does in Tailoring's 146-174 thread gap.
+    # SMELT BRONZE FOLLOWS IT (#2415), trainer-taught at 65. Smelt Tin
+    # (3304, trainer floor 65, grey 75) is no rung yet, so no smelt here
+    # produces the Tin Bar it consumes; above 114 `recipe_for` answers None
+    # until Smelt Dark Iron.
     SKILL_IDS["mining"]: (
         Recipe(
             2657,
@@ -2924,7 +2916,9 @@ QUEST_TAUGHT = frozenset({14891})
 # bag the tailor sews (BAG_RECIPES, guildcorps.BAGS). Each is sold by the
 # ordinary trainer of its trade in each capital (trainer ids 58-60, 61-63,
 # 65-67, 72-74, 81-83 and 84-92), so the nearest trainer of the trade sells
-# it. mod-overseer's TrainOnArrival buys a trade's recipes at this price once
+# it. Smelt Bronze (trainer ids 78-80) and Bronze Framework (84-92) are
+# read from the pinned core's base trainer_spell.sql, 2026-12-04.
+# mod-overseer's TrainOnArrival buys a trade's recipes at this price once
 # a learn errand brings the member to that trainer (mod-overseer#862);
 # guildjobs.recipes_due reads this table to write that errand only when the
 # skill and the purse allow the purchase.
@@ -2939,6 +2933,8 @@ TRAINER_RECIPES: dict[int, tuple[int, int]] = {
     10841: (240, 10000),  # Heavy Mageweave Bandage
     18629: (260, 20000),  # Runecloth Bandage
     18630: (290, 20000),  # Heavy Runecloth Bandage
+    # MINING
+    2659: (65, 200),  # Smelt Bronze
     # BLACKSMITHING
     3320: (25, 100),  # Rough Grinding Stone
     3326: (75, 250),  # Coarse Grinding Stone
@@ -3005,6 +3001,7 @@ TRAINER_RECIPES: dict[int, tuple[int, int]] = {
     18402: (255, 10000),  # Runecloth Belt
     18417: (275, 12500),  # Runecloth Gloves
     # ENGINEERING
+    3953: (145, 600),  # Bronze Framework
     3922: (30, 115),  # Handful of Copper Bolts
     3923: (30, 130),  # Rough Copper Bomb
     7430: (50, 150),  # Arclight Spanner
