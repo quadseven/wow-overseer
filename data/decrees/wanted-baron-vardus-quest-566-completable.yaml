@@ -1,0 +1,53 @@
+# Quest 566 "WANTED: Baron Vardus" in Hillsbrad Foothills: Grakk, the quester
+# whose 2026-11-12 attempt stalled, starts at Tarren Mill beside the wanted
+# poster (gameobject 1763) and High Executor Darthalia (2215, the ender) with
+# the quest taken, hunts Baron Vardus (2306, level 40, one spawn on map 0
+# about 1270 yards north-east, 300 s respawn) for the Head of Baron Vardus
+# (3626, a 100 percent quest-required drop) and hands it in.
+# The live box asks for a completed row in overseer_quest_ledger for quest 566.
+# PR #3568 pins the world rows in tests (no behaviour change); this decree
+# shows whether a quester can finish the quest on the realm's image.
+decree: v1
+id: wanted-baron-vardus-quest-566-completable
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3447, criterion: "A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "a09ecceec1c03f6b6dd9882ad3ae6cf8ff52e10e"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 60m
+cast:
+  - who: Grakk
+    set: {alive: true, quests: {566: incomplete}, at: {creature: "High Executor Darthalia"}}
+    ceiling: "quest 566 status and a Tarren Mill position only; no levels, items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Grakk, quest: 566}
+  - at: 0s
+    roster: {who: Grakk, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-566-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Grakk AND quest = 566 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grakk' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-566-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 566 AND guid = @Grakk AND state = 'completed'
+    expect: {scalar: ">= 1"}

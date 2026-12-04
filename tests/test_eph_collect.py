@@ -341,6 +341,19 @@ class NotProvenTest(Base):
         self.assertEqual(self.closes(), [])
         self.assertEqual(self.ledger()[0]["verdict"], "unclear")
 
+    def test_control_pass_accepts_numeric_proves_records(self):
+        self.rec["proves"] = 12
+        self.rec["box"] = "the family leaves without a patron dying"
+        self.save(self.rec)
+        self.results(["PASS", None, None], ["PASS", None, None])
+
+        self.assertEqual(self.collect(), {"abc123": "non-discriminating"})
+        self.assertEqual(self.fg.comments, {})
+        self.assertEqual(self.closes(), [])
+        self.assertEqual(self.ledger()[0]["verdict"], "unclear")
+        self.assertEqual(self.ledger()[0]["repo"], self.cfg.decree_repo)
+        self.assertEqual(self.ledger()[0]["issue"], 12)
+
     def test_invalid_posts_nothing_and_closes_nothing(self):
         self.results(["INVALID", None, None], ["PASS", None, None])
         self.collect()

@@ -302,6 +302,7 @@ class CraftSupplyBuysForTheFilteredMembersAndWalksNobody(
                 craft_supply=craft_supply,
                 guildcorps=guildcorps,
                 individual=individual,
+                jobs=jobs,
                 _names_of=lambda cohort: ["Grug", "Og"],
                 _individual_family=lambda cohort=None: "Grug",
                 _standing_jobs=lambda family: {"Grug": "train", "Og": "craft"},

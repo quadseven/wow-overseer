@@ -42,10 +42,23 @@ class Pick(unittest.TestCase):
         self.assertEqual(got["pin"], SHA("2"))
 
     def test_unchecked_is_not_absent(self):
-        with self.assertRaises(controlauto.AutoError):
+        with self.assertRaises(controlauto.AutoError) as caught:
             controlauto.pick_control(
                 [entry("1", "a")], lambda s: "unchecked", lambda r: True
             )
+        self.assertNotIsInstance(caught.exception, controlauto.NoControlError)
+
+    def test_a_fix_older_than_every_set_says_no_control_can_exist(self):
+        h = [entry("1", "a"), entry("2", "b")]
+        with self.assertRaises(controlauto.NoControlError):
+            controlauto.pick_control(h, lambda s: "present", lambda r: True)
+
+    def test_one_unreadable_set_is_not_proof_no_control_exists(self):
+        h = [entry("1", "a"), entry("2", "b")]
+        states = {SHA("1"): "present", SHA("2"): "unchecked"}
+        with self.assertRaises(controlauto.AutoError) as caught:
+            controlauto.pick_control(h, states.get, lambda r: True)
+        self.assertNotIsInstance(caught.exception, controlauto.NoControlError)
 
     def test_empty_history_refuses(self):
         with self.assertRaisesRegex(controlauto.AutoError, "empty"):
