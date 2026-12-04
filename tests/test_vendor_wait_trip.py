@@ -546,8 +546,14 @@ class TheHeldFollowerGuardHasABound(unittest.TestCase):
             asyncio.run(take(bridge, bag_pressure.VENDOR_ERRAND_AIM, "Zug"))
         )
         slot.unreserve("town errand")
-        slot.reserve("town errand", 1199.0, "bag room")
-        bridge.now = 1202.0
+        slot.reserve("town errand", townslot.RESERVE_SECONDS - 1, "bag room")
+        # The vendor's own wait began at t=1. The town reservation is fresh,
+        # but the vendor still has one second to wait for its priority turn.
+        bridge.now = townslot.RESERVE_SECONDS
+        self.assertFalse(
+            asyncio.run(take(bridge, bag_pressure.VENDOR_ERRAND_AIM, "Zug"))
+        )
+        bridge.now = 1.0 + townslot.RESERVE_SECONDS
         self.assertTrue(
             asyncio.run(take(bridge, bag_pressure.VENDOR_ERRAND_AIM, "Zug"))
         )
