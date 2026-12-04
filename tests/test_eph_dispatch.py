@@ -654,6 +654,83 @@ class StuckPullTest(Base):
         self.assertNotIn(("jobs", "wow-ephemeral", "eph-aaa119-c1"), self.c.objs)
 
 
+class UnschedulableTest(Base):
+    """A started world the scheduler refuses for memory goes back to the queue (#3570)."""
+
+    MESSAGE = "0/10 nodes are available: 1 Insufficient memory, 9 node(s) didn't match Pod's node affinity."
+
+    def pod(self, rid, age, message=MESSAGE):
+        self.c.put("pods", "wow-ephemeral", f"eph-{rid}-x1y2z", {
+            "metadata": {"labels": {"job-name": f"eph-{rid}", "eph/arm": "control"},
+                         "creationTimestamp": iso(-age)},
+            "status": {"phase": "Pending", "conditions": [
+                {"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                 "message": message}]},
+        })  # fmt: skip
+
+    def job_obj(self, rid):
+        return self.c.objs[("jobs", "wow-ephemeral", f"eph-{rid}")]
+
+    def result_of(self, rid):
+        return self.c.objs.get(("configmaps", "wow-ephemeral", f"eph-result-{rid}"))
+
+    def test_a_world_unscheduled_for_memory_past_the_grace_is_suspended_with_its_reason(
+        self,
+    ):
+        self.add("ccc111-c1", "control", suspend=False, started=-20 * 60, age=20 * 60)
+        self.pod("ccc111-c1", age=20 * 60)
+        self.tick()
+        j = self.job_obj("ccc111-c1")
+        self.assertTrue(j["spec"]["suspend"])
+        why = j["metadata"]["annotations"]["eph/requeued"]
+        self.assertIn("unscheduled for memory", why)
+        self.assertIn("Insufficient memory", why)
+        self.assertTrue(
+            any(
+                "ccc111-c1" in line and "back in the queue" in line
+                for line in self.logs
+            )
+        )
+        # Nothing ran, so it is not an INVALID run.
+        self.assertIsNone(self.result_of("ccc111-c1"))
+
+    def test_the_requeued_world_gives_its_slot_to_the_next_waiting_job(self):
+        self.add("ccc112-c1", "control", claim="client-data-b", suspend=False,
+                 started=-20 * 60, age=20 * 60)  # fmt: skip
+        self.pod("ccc112-c1", age=20 * 60)
+        self.add("ddd222-c1", "control", claim="client-data-b", age=35 * 60)
+        self.tick()
+        self.assertTrue(self.suspended("ccc112-c1"))
+        self.assertFalse(self.suspended("ddd222-c1"))
+
+    def test_inside_the_grace_it_is_left_alone(self):
+        self.add("ccc113-c1", "control", suspend=False, started=-5 * 60)
+        self.pod("ccc113-c1", age=5 * 60)
+        self.tick()
+        self.assertFalse(self.suspended("ccc113-c1"))
+
+    def test_a_pod_unschedulable_for_another_reason_is_left_alone(self):
+        self.add("ccc114-c1", "control", suspend=False, started=-20 * 60)
+        self.pod("ccc114-c1", age=20 * 60,
+                 message="0/10 nodes are available: 1 Insufficient cpu.")  # fmt: skip
+        self.tick()
+        self.assertFalse(self.suspended("ccc114-c1"))
+
+    def test_a_refused_pod_list_skips_the_check_and_keeps_the_tick(self):
+        self.add("ccc115-c1", "control", suspend=False, started=-20 * 60)
+        self.pod("ccc115-c1", age=20 * 60)
+        self.c.fail["pods"] = 2
+        self.tick()
+        self.assertFalse(self.suspended("ccc115-c1"))
+
+    def test_the_grace_is_a_runner_setting(self):
+        self.cfg.unschedulable_grace_seconds = 60
+        self.add("ccc116-c1", "control", suspend=False, started=-5 * 60)
+        self.pod("ccc116-c1", age=5 * 60)
+        self.tick()
+        self.assertTrue(self.suspended("ccc116-c1"))
+
+
 class LeaseTest(Base):
     def test_second_dispatcher_is_refused_while_the_lease_is_live(self):
         a = dispatch.Dispatcher(
