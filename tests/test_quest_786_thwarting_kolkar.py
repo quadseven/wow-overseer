@@ -32,7 +32,7 @@ def kolkar_world():
         786, DUROTAR, 8, min_level=5, races=690, title="Thwarting Kolkar Aggression"
     )
     # Three objectives: creatures 3189, 3190, 3192 (Attack Plans), count 1 each
-    for i, (entry, name) in enumerate(KOLKAR_ATTACK_PLANS.items(), start=1):
+    for i, entry in enumerate(KOLKAR_ATTACK_PLANS, start=1):
         kolkar.update({f"npc{i}": entry, f"npc_count{i}": 1})
     return questers.catalogue(
         [kolkar],
