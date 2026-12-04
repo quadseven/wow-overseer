@@ -429,6 +429,25 @@ class WhoAnswers(unittest.TestCase):
         tank = [(r.ask_id, r.member) for r in out.replies if r.role == "tank"]
         self.assertEqual(tank, [(7, "Tanky")])
 
+    def test_two_helpers_on_one_ask_do_not_say_the_same_nonempty_line(self):
+        # Two helpers answering one ask in the same pass must not emit an
+        # identical sentence; both keep their yes replies (#3683).
+        crowd = [
+            mate("Auren", 20, ROGUE),
+            mate("Tanky", 21, WARRIOR, talent_spells=PROTECTION, has_shield=1),
+            mate("Healy", 20, PRIEST, talent_spells=HOLY),
+            mate("Ed", 19, MAGE),
+            mate("Hal", 20, WARLOCK),
+        ]
+        answers = [yes(1, 7, "Tanky", "tank"), yes(2, 7, "Healy", "healer")]
+        out = plan(crowd, asks=[ask(7, "Auren")], answers=answers)
+        lines = [r.said for r in out.replies]
+        # both seats are accepted
+        self.assertEqual(len(out.replies), 2)
+        # no nonempty line repeats across helpers on the same ask
+        spoken = [line for line in lines if line]
+        self.assertEqual(len(spoken), len(set(spoken)))
+
     def test_answers_trickle_until_the_seats_are_full(self):
         crowd = five()
         answers = [yes(1, 7, "Tanky", "tank"), yes(2, 7, "Healy", "healer")]
