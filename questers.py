@@ -102,7 +102,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     quest hands over, and the quester does not carry, is sold by vendors only
     (questers cannot buy from a vendor). The take is not made, and a held quest
     is broken as STALLED_UNSOURCED at once, even when its creature objective
-    can be hunted (#3149);
+    can be hunted (#3149). An item another quest's reward hands over
+    (RewardItem1-4) is not such an item: the take waits until the quester has
+    been rewarded one of those quests (#3469);
   * SOURCE_MISSING: the world refused every spawn of its objective as gone.
     A quest whose objective no spawned creature is or drops is not judged on
     that alone (a script may summon it, a chest or a vendor may hold the
@@ -346,8 +348,9 @@ STALLED_GROUP_ONLY = (
     "group's quest and a lone quester cannot finish it"
 )
 REFUSED_TAKE = "the quest giver would not give it"
-# A required item no creature drops, no chest holds and no take hands over: the
-# quester cannot buy it from a vendor, so the quest cannot be finished (#3149).
+# A required item no creature drops, no chest holds, no take hands over and no
+# other quest's reward hands over: the quester cannot buy it from a vendor, so
+# the quest cannot be finished (#3149, #3469).
 UNSOURCED_ITEM = (
     "requires item %d, which no creature drops, no chest holds and no quest "
     "hands over; questers cannot buy items from vendors"
@@ -440,6 +443,9 @@ _ITEMS = "".join(
 _PROVIDED = "q.StartItem AS provided0, " + "".join(
     "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
 )
+# The items a quest's reward hands over (RewardItem1-4): a required item of
+# another quest one of them hands over has a source (Quest.rewarded_by, #3469).
+_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 _ITEM_OBJECTIVES = "".join(
     "q.RequiredItemId%d AS item%d, s.itemcount%d, " % (i, i, i) for i in range(1, 7)
 )
@@ -472,6 +478,7 @@ QUESTS_SQL = (
     + _NPCS
     + _ITEMS
     + _PROVIDED
+    + _REWARD_ITEMS
     + "0 AS pad FROM acore_world.quest_template q "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE q.QuestSortID > 0 AND q.MinLevel <= "
@@ -1836,8 +1843,8 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
 
 def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
-    quest before it, its exclusive group, required skill, and not done, held or
-    broken."""
+    quest before it, its exclusive group, required skill, the reward a required
+    item comes from (`_reward_unearned`), and not done, held or broken."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -1878,7 +1885,7 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
-    if _group_only(member, quest):
+    if _reward_unearned(member, quest) or _group_only(member, quest):
         return False
     return not _exclusive_closed(cat, member, quest)
 
@@ -2492,10 +2499,24 @@ def _vendor_item(quest, item_progress) -> int:
     quest that uses an item on a creature is not judged here (`_unmet`)."""
     if any(u.verb == classquest.USE_ITEM for u in quest.uses):
         return 0
+    rewarded = {item for item, _src in quest.rewarded_by}
     for item, count in classquest.unsourced_items(quest):
-        if item_progress.get(item, 0) < count:
+        if item not in rewarded and item_progress.get(item, 0) < count:
             return item
     return 0
+
+
+def _reward_unearned(member, quest) -> bool:
+    """True when a required item only another quest's reward hands over
+    (Quest.rewarded_by) comes from a quest the quester has not been rewarded:
+    the take waits for that reward (#3469)."""
+    sources: dict = {}
+    for item, src in quest.rewarded_by:
+        sources.setdefault(item, set()).add(src)
+    return any(
+        item in sources and not sources[item] & member.quests_done
+        for item, _n in classquest.unsourced_items(quest)
+    )
 
 
 def _giver_failure(cat: Catalogue, member, qid, gone, refused):

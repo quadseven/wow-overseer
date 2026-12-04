@@ -1058,6 +1058,9 @@ class Quest:
     # (item, quest id) for each item that starts this quest and is the reward of
     # a quest of the book: 1646 is started by item 6916, the reward of 1645.
     item_from: tuple = ()
+    # (item, quest id) for each required item the reward of another quest of
+    # the book hands over: 619 needs item 4457, the reward of 703 (#3469).
+    rewarded_by: tuple = ()
 
     @property
     def spells(self) -> frozenset:
@@ -1623,8 +1626,9 @@ def _needs(rows) -> dict:
 
 
 def _with_conditions(quests, rows) -> dict:
-    """`quests` with each one's Quest.needs, and Quest.item_from: the items that
-    start it which the reward of a quest of the book hands over."""
+    """`quests` with each one's Quest.needs, Quest.item_from: the items that
+    start it which the reward of a quest of the book hands over, and
+    Quest.rewarded_by: the required items such a reward hands over."""
     needs = _needs(rows)
     given: dict = {}
     for q in quests.values():
@@ -1635,19 +1639,28 @@ def _with_conditions(quests, rows) -> dict:
         fix = {}
         if i in needs:
             fix["needs"] = needs[i]
-        from_ = tuple(
-            sorted(
-                (item, src)
-                for kind, item in q.other_starts
-                if kind == "item"
-                for src in given.get(item, ())
-                if src != i
-            )
-        )
+        starts = [item for kind, item in q.other_starts if kind == "item"]
+        from_ = _rewarded(starts, given, i)
         if from_:
             fix["item_from"] = from_
+        rewarded_by = _rewarded([item for item, _n in q.items], given, i)
+        if rewarded_by:
+            fix["rewarded_by"] = rewarded_by
         out[i] = replace(q, **fix) if fix else q
     return out
+
+
+def _rewarded(items, given, quest_id) -> tuple:
+    """(item, quest id), sorted, for each of `items` the reward of a quest
+    other than `quest_id` hands over (`given`: item -> those quests)."""
+    return tuple(
+        sorted(
+            (item, src)
+            for item in items
+            for src in given.get(item, ())
+            if src != quest_id
+        )
+    )
 
 
 def chain(book: Book, quest_id: int) -> list:
