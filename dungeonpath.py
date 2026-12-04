@@ -208,10 +208,11 @@ PORTAL_CAVEATS = {
 # reasoning line, so it carries no issue number; the citation lives here.
 #
 # Stratholme: quadseven/mod-overseer#582.
+# Said to the party (council._passed_over), so it speaks as a guildmate would:
+# the locked-exit concern, never the mechanics of how members play (#3669).
 _STRATHOLME_WITHHELD = (
-    "both Stratholme exits probably land in a yard closed by a locked gate "
-    "and a portcullis, and bots do not press buttons, so a run may never walk "
-    "out"
+    "both exits seem to lead into a yard closed by a locked gate and a "
+    "portcullis, with no known safe way back out yet"
 )
 WITHHELD_DOORS = {
     "stratholme-live": _STRATHOLME_WITHHELD,
