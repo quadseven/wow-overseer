@@ -364,6 +364,8 @@ class TheBridgeHandsTheQuesterItsRoom(unittest.TestCase):
                 return [{"guid": 7, "faction": WARSONG_OUTRIDERS, "standing": 10}]
             if sql == questers.SKILLS_SQL.format(guids="7"):
                 return [{"guid": 7, "skill": 165, "value": 1}]
+            if sql == questers.OWNED_UNIQUE_REWARDS_SQL.format(guids="7"):
+                return [{"guid": 7, "quest": 5401, "item": 12846, "maxcount": 1}]
             return []
 
         class Cur:
@@ -387,6 +389,7 @@ class TheBridgeHandsTheQuesterItsRoom(unittest.TestCase):
         self.assertEqual([(m.name, m.free_slots) for m in members], [("Bromli", 0)])
         self.assertEqual(members[0].reputation, {WARSONG_OUTRIDERS: 10})
         self.assertEqual(members[0].skills, {165: 1})
+        self.assertEqual(members[0].owned_unique_rewards, {5401: 12846})
 
     def test_the_catalogue_reads_the_links(self):
         quest = row(1082, "Update for Sentinel Thenysil", STONETALON, 22, 17, ALLIANCE)
