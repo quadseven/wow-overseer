@@ -53,6 +53,9 @@ class Config:
     head_wait_seconds: int = 30 * 60
     settle_seconds: int = 180
     image_pull_grace_seconds: int = 10 * 60
+    # A started world whose pod waits this long unscheduled for memory goes
+    # back to the queue, so its slot and quota return (dispatch.py).
+    unschedulable_grace_seconds: int = 10 * 60
     result_keep_days: int = 14
     queue_max_age_seconds: int = 24 * 3600
     # Move a waiting Job its node refuses to a node that admits it (dispatch.py).

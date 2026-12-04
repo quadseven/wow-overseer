@@ -335,6 +335,8 @@ class FakeCluster:
         o = self.objs[(kind, ns, name)]
         for k, v in patch.get("spec", {}).items():
             o.setdefault("spec", {})[k] = v
+        for k, v in (patch.get("metadata") or {}).get("annotations", {}).items():
+            o.setdefault("metadata", {}).setdefault("annotations", {})[k] = v
         return 0, "", ""
 
     def v_delete(self, ns, rest, _in):
