@@ -22564,6 +22564,13 @@ class Bridge(discord.Client):
             "dues walk": self._dues_walks,
             "hand-over run": self._guild_mail_runs,
             "crafter walk": self._crafter_walks,
+            # A class trainer walk is written for the knight about hourly and
+            # held for GUILD_STEP_SECONDS (45 minutes) even when the module
+            # refuses it at once ("no trainer ... reachable by a safe
+            # crossing"), so it starved the class quest that frees the knight
+            # (wow-overseer#3666, 2026-12-04: Brug held from 06:35 past 07:19).
+            "class trainer walk": getattr(self, "_train_walks", ()),
+            "gear fetch walk": getattr(self, "_gear_fetch_walks", ()),
         }
         freed = self._claims.freed_knights(members, self._job_steps, held)
         for name, labels in self._claims.stranded_held_labels(
@@ -46249,6 +46256,8 @@ def _fetch_quester_facts(names: list) -> tuple:
         log_rows = _job_read(cur, "quester quest logs", questers.LOG_SQL.format(guids=guids))
         done_rows = _job_read(cur, "quester rewarded quests",
                               questers.REWARDED_SQL.format(guids=guids))
+        unique_rows = _job_read(cur, "quester owned unique rewards",
+                                questers.OWNED_UNIQUE_REWARDS_SQL.format(guids=guids))
         rep_rows = _job_read(cur, "quester reputation",
                              questers.REPUTATION_SQL.format(guids=guids))
         skill_rows = _job_read(cur, "quester skills",
@@ -46262,6 +46271,11 @@ def _fetch_quester_facts(names: list) -> tuple:
     members = questers.members_from_rows(
         rows, log_rows, done_rows, rep_rows, skill_rows
     )
+    unique_by_guid = {}
+    for row in unique_rows:
+        unique_by_guid.setdefault(int(row["guid"]), {})[int(row["quest"])] = int(row["item"])
+    members = [dataclasses.replace(m, owned_unique_rewards=unique_by_guid.get(
+        int(row["guid"]), {})) for m, row in zip(members, rows)]
     # A quest that hands over an item needs a free bag slot for it (#1732).
     free = _fetch_free_slots([m.name for m in members])
     members = [dataclasses.replace(m, free_slots=free.get(m.name)) for m in members]

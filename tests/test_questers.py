@@ -1944,6 +1944,45 @@ class Broken(unittest.TestCase):
         self.assertEqual(p.broken, ())
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TURN_IN, 1))
 
+    def test_owned_unique_reward_holds_turn_in_without_marking_quest_broken(self):
+        # Quest 5401's fixed reward is item 12846, which the world limits to
+        # one copy. A previously refused hand-in must not become a bad quest.
+        cat = questers.catalogue(
+            [quest(5401, ELWYNN, 57, title="Argent Dawn Commission")],
+            [
+                giver(5401, "start", 1001, 100, 0, 0),
+                giver(5401, "end", 1001, 100, 0, 0),
+            ],
+            [],
+            [],
+            [started(5401, 100)],
+            [ended(5401, 100)],
+        )
+        member = mirra(
+            level=57,
+            quest_log={5401: questers.STATUS_COMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        refused = [
+            questers.Attempt(
+                "Mirra",
+                "turnin quest:5401",
+                "error",
+                reason=questers.REWARD_REFUSAL,
+                age_minutes=minute,
+            )
+            for minute in (30, 20, 10)
+        ]
+        held = questers.plan(cat, member, questers.Clock(), 0.0, tried=refused)
+        self.assertEqual(held.broken, ())
+        self.assertIsNone(held.move)
+        self.assertIn("quest 5401 (item 12846)", held.line)
+        self.assertIn("unique reward already owned", held.line)
+
+        freed = mirra(level=57, quest_log={5401: questers.STATUS_COMPLETE})
+        due = questers.plan(cat, freed, questers.Clock(), 0.0)
+        self.assertEqual((due.move.kind, due.move.quest), (classquest.TURN_IN, 5401))
+
     def test_an_abandon_the_world_refused_as_complete_hands_the_quest_in(self):
         # The module refused the drop with its complete words (#1085): the
         # quest goes to turn-in at once, even while its log row still says

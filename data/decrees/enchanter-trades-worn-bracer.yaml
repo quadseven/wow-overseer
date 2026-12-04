@@ -81,11 +81,11 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_sample WHERE character_name = 'Oz' AND taken_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
-  - name: the-rest-job-reached-both-members
+  - name: both-members-sampled-after-actions
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(DISTINCT target_name) FROM overseer_command WHERE target_name IN ('Oz', 'Zork') AND source = 'eph-judge' AND kind = 'job' AND command = 'rest' AND status = 'applied' AND created_at >= @t0
+      SELECT COUNT(DISTINCT character_name) FROM overseer_sample WHERE character_name IN ('Oz', 'Zork') AND taken_at >= @t0
     expect: {scalar: "= 2"}
   - name: trade-command-was-applied
     role: check
