@@ -23460,6 +23460,10 @@ class Bridge(discord.Client):
                 if step.action == classquest.ACTION:
                     self._class_hunts.give_up(step.holder, step.key, time.time())
                 return False
+            # A use that summons the quest NPC the next row takes from or hands
+            # in to changes no counter; the take or hand-in still follows (#3611).
+            if verdict.state == classuse.NOTHING and questers.summons_npc(step):
+                return True
             if verdict.state not in (classuse.RETRY, classuse.ELSEWHERE):
                 return False
             if (step.action == classquest.ACTION
@@ -46219,6 +46223,8 @@ def _quester_catalogue():
                              entries)
         starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
         ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
+        summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
+                                "entries", questers.creature_npc_entries(starts, ends))
         links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
         conditions = _job_read(cur, "quester quest conditions",
                                 classquest.CONDITIONS_SQL.format(quests=qids))
@@ -46229,7 +46235,8 @@ def _quester_catalogue():
                               classquest.OBJECT_SPAWNS_SQL, "entries",
                               {int(r["entry"]) for r in chests})
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, objects, conditions)
+                                            links, chests, objects, conditions,
+                                            summoner_rows=summoners)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
