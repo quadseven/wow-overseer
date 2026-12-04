@@ -1,0 +1,56 @@
+# Quest 547 "Humbert's Sword" in Hillsbrad Foothills (QuestLevel 30, MinLevel
+# 26): Zinja, whose take was refused "no giver of that quest in reach", starts
+# with the quest taken, hunts the creatures that drop Humbert's Sword (item
+# 3693 x1; droppers 2344, 2345, 2346 and 14275, from the ticket's world rows)
+# and hands it in. No position is seeded: the giver and ender are not in the
+# ticket's world rows, so no anchor is named for them.
+# The ledger refusals came before the take and hand-in walks stopped 1 yard
+# from the NPC's spawn instead of 12 (PR #3665), which leaves the module's
+# 20-yard reach to the walk's arrival. PR #3426 pins the world rows in tests
+# (no behavior change); this decree shows whether a quester holding the quest
+# can finish it on the realm's image. The take itself is seeded, not exercised.
+# The live box asks for a completed row in overseer_quest_ledger for quest 547.
+decree: v1
+id: humberts-sword-quest-547-completable
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3418, criterion: "A quester holding the quest can finish it (the take is seeded, not exercised)"}
+fix: {repo: quadseven/wow-overseer, commit: "a67e575403285a640a683022d0404da319bcd122"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 60m
+cast:
+  - who: Zinja
+    set: {alive: true, quests: {547: incomplete}}
+    ceiling: "quest 547 status only; no levels, items, gold, gear, or position"
+act:
+  - at: 0s
+    quest_aim: {who: Zinja, quest: 547}
+  - at: 0s
+    roster: {who: Zinja, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-547-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Zinja AND quest = 547 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Zinja' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-547-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 547 AND guid = @Zinja AND state = 'completed'
+    expect: {scalar: ">= 1"}
