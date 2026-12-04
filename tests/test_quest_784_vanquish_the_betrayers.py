@@ -44,15 +44,21 @@ def betrayers_world():
         npc3=BENEDICT,
         npc_count3=1,
     )
-    spawns = [
-        spawn(17840 + i, SAILOR, 100.0 + 10 * i, 0.0, level=0, name="Kul Tiras Sailor")
-        for i in range(29)
-    ] + [
-        spawn(17880 + i, MARINE, 500.0 + 10 * i, 0.0, level=0, name="Kul Tiras Marine")
-        for i in range(18)
-    ] + [
-        spawn(17920, BENEDICT, 800.0, 0.0, level=0, name="Lieutenant Benedict")
-    ]
+    spawns = (
+        [
+            spawn(
+                17840 + i, SAILOR, 100.0 + 10 * i, 0.0, level=0, name="Kul Tiras Sailor"
+            )
+            for i in range(29)
+        ]
+        + [
+            spawn(
+                17880 + i, MARINE, 500.0 + 10 * i, 0.0, level=0, name="Kul Tiras Marine"
+            )
+            for i in range(18)
+        ]
+        + [spawn(17920, BENEDICT, 800.0, 0.0, level=0, name="Lieutenant Benedict")]
+    )
     return questers.catalogue(
         [row],
         [
@@ -87,9 +93,7 @@ def quester(status=None, sailors=0, marines=0, benedicts=0):
 class VanquishTheBetrayers(unittest.TestCase):
     def test_the_world_rows_give_all_three_objectives_and_their_spawns(self):
         betrayers = betrayers_world().quest(QUEST_ID)
-        self.assertEqual(
-            betrayers.kills, ((SAILOR, 10), (MARINE, 8), (BENEDICT, 1))
-        )
+        self.assertEqual(betrayers.kills, ((SAILOR, 10), (MARINE, 8), (BENEDICT, 1)))
         counts = [
             sum(s.entry == e for s in betrayers.fields)
             for e in (SAILOR, MARINE, BENEDICT)
@@ -135,9 +139,7 @@ class VanquishTheBetrayers(unittest.TestCase):
 
     def test_a_quester_with_it_complete_hands_it_in_close_to_the_giver(self):
         cat = betrayers_world()
-        member = quester(
-            questers.STATUS_COMPLETE, sailors=10, marines=8, benedicts=1
-        )
+        member = quester(questers.STATUS_COMPLETE, sailors=10, marines=8, benedicts=1)
         move = questers.plan(cat, member, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, QUEST_ID))
         step = questers.step_for(member, move, 2000, cat.quest(QUEST_ID))
