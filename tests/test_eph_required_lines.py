@@ -862,64 +862,6 @@ PINS = {
             ),
         ),
     ),
-    (
-        "individual-member-gathers-alone-in-band",
-        "uzza-roams-alone-was-logged",
-    ): Pin(
-        writers=(
-            module(
-                "INFO",
-                "overseer: '{}' (level {}) roams alone in zone {} on map {}, whose "
-                "band tops out at {} - granting `new rpg`; its family is on no "
-                "dungeon or raid job and its leader does not wait for it "
-                "(individual mode, #1518)",
-                "Uzza",
-                60,
-                17,
-                1,
-                24,
-            ),
-        ),
-        ignores=(
-            module(
-                "INFO",
-                "overseer: '{}' no longer roams alone ({}) - its grant is taken "
-                "back{} (#1518)",
-                "Uzza",
-                "out of band",
-                " and it follows its leader again",
-            ),
-        ),
-    ),
-    (
-        "individual-member-gathers-alone-in-band",
-        "uzza-did-not-lose-roam-grant",
-    ): Pin(
-        writers=(
-            module(
-                "INFO",
-                "overseer: '{}' no longer roams alone ({}) - its grant is taken "
-                "back{} (#1518)",
-                "Uzza",
-                "out of band",
-                " and it follows its leader again",
-            ),
-        ),
-        ignores=(
-            module(
-                "INFO",
-                "overseer: '{}' (level {}) roams alone in zone {} on map {}, whose "
-                "band tops out at {} - granting `new rpg`; its family is on no "
-                "dungeon or raid job and its leader does not wait for it "
-                "(individual mode, #1518)",
-                "Uzza",
-                60,
-                17,
-                1,
-                24,
-            ),
-        ),
-    ),
 }
 
 
@@ -1025,6 +967,14 @@ UNPINNABLE_KINDS = {CORE, DUNGEON_MODULE, NEWER_MODULE, OUTSIDE}
 # NEWER_MODULE entry names the mod-overseer commit that added the wording: pin
 # it (and delete it here) when the submodule pin reaches that commit.
 UNPINNABLE = {
+    (
+        "individual-member-gathers-alone-in-band",
+        "uzza-roams-alone-was-logged",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
+    (
+        "individual-member-gathers-alone-in-band",
+        "uzza-did-not-lose-roam-grant",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
     (
         "alliance-brd-campaign-home",
         "alliance-named-home-refusal-was-recorded",
