@@ -21,6 +21,7 @@ import unittest.mock
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
 import campaignqueue  # noqa: E402
+import classquest  # noqa: E402
 import jobs  # noqa: E402
 import raidlineup  # noqa: E402
 import raidrun  # noqa: E402
@@ -314,6 +315,34 @@ class TheSeatsNeedCurrentEligibility(unittest.TestCase):
         self.assertIn("Grug (no current character row)", refusal)
         self.assertIn("1 of 40", refusal)
 
+    def test_a_death_knight_in_its_starting_zone_gets_no_seat(self):
+        """A raid seat would group it as a follower, which holds its walk out."""
+        lineup = raidlineup.build_lineup(GUILD, guaranteed=["Grug"])
+        rows = [dict(member, online=1, map=0) for member in GUILD]
+        knight = next(r for r in rows if r["name"] == "Grug")
+        knight.update(class_id=classquest.DEATH_KNIGHT, map=609)
+        why = "Grug (a death knight still in its starting zone)"
+        self.assertIn(why, raidrun.seat_eligibility_refusal("moltencore", lineup, rows))
+        roster = raidrun.first_kill_roster("moltencore", lineup, rows, (1, 0, 0))
+        self.assertNotIn("Grug", roster.seats)
+        self.assertIn(
+            ("Grug", "a death knight still in its starting zone"), roster.left_out
+        )
+
+    def test_a_death_knight_that_left_and_others_on_609_keep_their_seats(self):
+        lineup = raidlineup.build_lineup(GUILD, guaranteed=["Grug"])
+        rows = [dict(member, online=1, map=0) for member in GUILD]
+        knight = next(r for r in rows if r["name"] == "Grug")
+        knight.update(class_id=classquest.DEATH_KNIGHT)
+        other = next(r for r in rows if r["name"] != "Grug")
+        other.update(class_id=1, map=classquest.DEATH_KNIGHT_START_MAP)
+        self.assertEqual(
+            "", raidrun.seat_eligibility_refusal("moltencore", lineup, rows)
+        )
+
+    def test_the_seat_read_carries_the_class_and_map(self):
+        self.assertIn("c.class AS class_id, c.map", raidrun.ELIGIBILITY_SQL)
+
     def test_unselected_guild_member_does_not_block_the_approved_lineup(self):
         """Eligibility applies to selected seats, not the guild reserve pool."""
         lineup = raidlineup.build_lineup(GUILD, guaranteed=["Grug"])
@@ -400,9 +429,7 @@ def _load_drive_raid(
                 if missing_table:
                     raise MissingTable(1146, "Table doesn't exist")
                 events.append(("seat", sql.split()[0], args))
-            elif sql.startswith(
-                "SELECT c.name, c.level, c.online FROM characters c WHERE"
-            ):
+            elif sql.startswith("SELECT c.name, c.level, c.online, c.class"):
                 events.append(("eligibility", args))
             else:
                 events.append(("read", args))
