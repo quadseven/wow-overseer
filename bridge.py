@@ -2223,8 +2223,8 @@ def _fetch_trade_skills(names: list) -> dict:
     `trades` came to mean nothing (see _TRADE_SKILL_IDS, which the council's
     own primary-only trade count still uses unchanged).
 
-    READ-ONLY, and that is the whole contract of this function. It is the only
-    place in the bridge that touches character_skills at all.
+    READ-ONLY, and that is the whole contract of this function. Quest
+    eligibility has a separate read in questers.SKILLS_SQL.
 
     LATE, BUT IT DOES CONVERGE (infra#3695). Written on the ordinary
     player-save timer, so it trails live state by minutes: Ugga crafted seven
@@ -6558,6 +6558,33 @@ def _note_heads_off_job(rows_by_family: dict, keys) -> None:
             _note_off_dungeon_job(rows[0])
 
 
+def _off_dungeon_job_seconds(names: list):
+    """Seconds since the newest applied job order that put one of `names` on a
+    job other than a dungeon job, or None when there is none or it cannot be
+    read. Durable across a bridge restart, unlike _OFF_DUNGEON_JOB_AT (#2210).
+    Only applied orders count: an `unchanged` or failed order moved nobody."""
+    if not names:
+        return None
+    holes = ",".join(["%s"] * len(names))
+    sql = (
+        "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS seconds "
+        "FROM overseer_command WHERE kind = 'job' AND status = 'applied' "
+        "AND target_name IN (" + holes + ") "
+        "AND command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
+    )
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(sql, list(names))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.warning("stall: the family's last job order off the door could not "
+                    "be read; the silence uses the other clocks")
+        return None
+    if not row or row.get("seconds") is None:
+        return None
+    return max(0, int(row["seconds"]))
+
+
 def _silent_stall(head: dict, names: list):
     """The Stuck for a family silent on the dungeon job `head` holds, or None.
 
@@ -6579,10 +6606,19 @@ def _silent_stall(head: dict, names: list):
     off_at = _OFF_DUNGEON_JOB_AT.get(head_id)
     if seconds is not None and off_at is not None:
         # The silence is the family's time ON the job: from the last pass it
-        # was held off it. A bridge restart forgets this and falls back to the
-        # longer database clock, so the first pass after a restart can still
-        # judge a hold that ended just before it as silence.
+        # was held off it.
         seconds = min(seconds, int(time.monotonic() - off_at))
+    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): Tug's family
+    # went back on its dungeon job at 19:39, the bridge restarted at 20:10, and
+    # the first pass after it read the head's whole age as silence and left the
+    # door 32 minutes into the family's time on it. The job orders survive a
+    # restart: the newest one that put a member on anything but a dungeon job
+    # is when the family last left the door. Looked up: the silence tests load
+    # this function in isolation.
+    off_db = globals().get("_off_dungeon_job_seconds")
+    left = off_db(names) if off_db is not None else None
+    if seconds is not None and left is not None:
+        seconds = min(seconds, int(left))
     # Looked up: the silence tests load this function in isolation.
     story = globals().get("_job_story")
     return dungeonstall.silent_run(
@@ -9614,6 +9650,169 @@ ACTIVITY_RESTORE_RETRY_SECONDS = 120.0
 ACTIVITY_REST_SECONDS = 20 * 60.0
 
 
+# --- run talk: party and guild chat about what happened (chat.RunTalk, #2153) --
+#
+# chat.py decides what is said; these read the rows it is decided from. One
+# pass every RUN_TALK_SECONDS reads the last RUN_TALK_MINUTES of boss kills,
+# drops, level-ups and deaths of every roster member, and the families' runs
+# that are on or just ended. A world without one of those tables or columns
+# says nothing, and the pass logs why.
+_RUN_TALK = chat.RunTalk()
+RUN_TALK_SECONDS = 30.0
+RUN_TALK_MINUTES = 15
+
+_RUN_TALK_ROSTER_SQL = (
+    "SELECT name, family FROM overseer_roster "
+    "WHERE family IS NOT NULL AND family <> ''"
+)
+# S608 on the reads below: {holes} is a run of %s sized by a count; every value
+# is bound by the driver.
+_RUN_TALK_EVENTS_SQL = (
+    "SELECT id, character_name, kind, subject_id, subject_name, subject_quality, "
+    "level, map, TIMESTAMPDIFF(SECOND, first_seen, NOW()) AS age "
+    "FROM overseer_event WHERE kind IN ('boss_kill', 'item_loot', 'level_up') "
+    "AND character_name IN ({holes}) "
+    "AND first_seen >= NOW() - INTERVAL %s MINUTE ORDER BY id LIMIT 500"
+)
+_RUN_TALK_DEATHS_SQL = (
+    "SELECT id, character_name, killer_name, map, "
+    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age "
+    "FROM overseer_death WHERE character_name IN ({holes}) "
+    "AND created_at >= NOW() - INTERVAL %s MINUTE ORDER BY id LIMIT 200"
+)
+_RUN_TALK_RUNS_SQL = (
+    "SELECT id, leader_name, map_id, state, outcome, members, "
+    "CASE WHEN ended_at IS NULL THEN NULL "
+    "ELSE TIMESTAMPDIFF(SECOND, ended_at, NOW()) END AS ended_age "
+    "FROM overseer_dungeon_run WHERE leader_name IN ({holes}) "
+    "AND (state = 'active' OR ended_at >= NOW() - INTERVAL %s MINUTE)"
+)
+_RUN_TALK_GUILDS_SQL = (
+    "SELECT gm.guildid, c.name FROM guild_member gm "
+    "JOIN characters c ON c.guid = gm.guid WHERE c.name IN ({holes})"
+)
+# The guild's first kill of a boss: the lowest boss_kill row id of that boss
+# among the families' members in the guild.
+_RUN_TALK_FIRSTS_SQL = (
+    "SELECT subject_id, MIN(id) AS first_id FROM overseer_event "
+    "WHERE kind = 'boss_kill' AND character_name IN ({holes}) "
+    "AND subject_id IN ({subjects}) GROUP BY subject_id"
+)
+_RUN_TALK_INVTYPE_SQL = (
+    "SELECT InventoryType AS inventory_type FROM acore_world.item_template "
+    "WHERE entry = %s"
+)
+# What the winner wears in the slot the drop goes in, and the level it asked.
+_RUN_TALK_WORN_SQL = (
+    "SELECT w.entry, w.name, w.RequiredLevel AS level FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid AND ci.bag = 0 AND ci.slot = %s "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template w ON w.entry = ii.itemEntry WHERE c.name = %s"
+)
+
+
+def _run_talk_holes(n: int) -> str:
+    return ",".join(["%s"] * n)
+
+
+def _run_talk_rows(cur, names: list) -> tuple:
+    """(events, deaths, runs) of `names` over the last RUN_TALK_MINUTES."""
+    holes = _run_talk_holes(len(names))
+    reads = []
+    for sql in (_RUN_TALK_EVENTS_SQL, _RUN_TALK_DEATHS_SQL, _RUN_TALK_RUNS_SQL):
+        cur.execute(sql.format(holes=holes), (*names, RUN_TALK_MINUTES))  # noqa: S608
+        reads.append([dict(row) for row in cur.fetchall()])
+    events, deaths, runs = reads
+    for run in runs:
+        run["door"] = places.map_name(run.get("map_id"))
+    return events, deaths, runs
+
+
+def _run_talk_guilds(cur, names: list) -> dict:
+    """name -> guild id, for each of `names` in a guild."""
+    cur.execute(_RUN_TALK_GUILDS_SQL.format(holes=_run_talk_holes(len(names))), names)  # noqa: S608
+    return {row["name"]: row["guildid"] for row in cur.fetchall()}
+
+
+def _run_talk_firsts(cur, events: list, guild_of: dict) -> set:
+    """The boss_kill row ids that are their guild's first kill of the boss."""
+    firsts = set()
+    for guild in set(guild_of.values()):
+        mates = [n for n, g in guild_of.items() if g == guild]
+        kills = [e for e in events if e.get("kind") == "boss_kill" and e.get("character_name") in mates]
+        subjects = sorted({int(e["subject_id"]) for e in kills})
+        if not subjects:
+            continue
+        sql = _RUN_TALK_FIRSTS_SQL.format(  # noqa: S608
+            holes=_run_talk_holes(len(mates)), subjects=_run_talk_holes(len(subjects)))
+        cur.execute(sql, (*mates, *subjects))
+        firsts |= {row["first_id"] for row in cur.fetchall()}
+    return firsts
+
+
+def _run_talk_worn(cur, event: dict) -> dict | None:
+    """{name, level} of the piece the drop's winner wears in its slot, or None."""
+    cur.execute(_RUN_TALK_INVTYPE_SQL, (event.get("subject_id"),))
+    row = cur.fetchone()
+    slot = equipscore.drive_slot(row["inventory_type"]) if row else None
+    if slot is None:
+        return None
+    cur.execute(_RUN_TALK_WORN_SQL, (slot, event.get("character_name")))
+    worn = cur.fetchone()
+    # The winner already wears the drop: nothing older is being replaced.
+    if not worn or worn.get("entry") == event.get("subject_id"):
+        return None
+    return {"name": worn["name"], "level": worn["level"]}
+
+
+def _attach_worn(cur, events: list) -> None:
+    """Give each rare-or-better drop not yet answered the piece it replaces."""
+    for event in events:
+        if (event.get("kind") == "item_loot"
+                and int(event.get("subject_quality") or 0) >= chat.RARE_QUALITY
+                and "loot:%s" % event.get("id") not in _RUN_TALK.answered):
+            event["worn"] = _run_talk_worn(cur, event)
+
+
+def _read_run_talk() -> dict | None:
+    """Everything one run talk pass reads, on one connection; None when there
+    is no roster family or this world lacks a table or column it reads."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_RUN_TALK_ROSTER_SQL)
+        family_of = {row["name"]: row["family"] for row in cur.fetchall()}
+        if not family_of:
+            return None
+        names = list(family_of)
+        try:
+            events, deaths, runs = _run_talk_rows(cur, names)
+            guild_of = _run_talk_guilds(cur, names)
+            first_kills = _run_talk_firsts(cur, events, guild_of)
+            _attach_worn(cur, events)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                log.warning("run talk: this world lacks a table or column it reads: %s", exc)
+                return None
+            raise
+    speakers: dict = {}
+    for name, guild in guild_of.items():
+        speakers.setdefault(guild, {})[name] = family_of[name]
+    return {"family_of": family_of, "events": events, "deaths": deaths, "runs": runs,
+            "guild_of": guild_of, "first_kills": first_kills, "speakers": speakers}
+
+
+def _plan_run_talk(facts: dict, now: float) -> list:
+    """[relay.SpeakCommand] for this pass: party lines, then guild lines."""
+    events, members = chat.party_events(
+        facts["events"], facts["deaths"], facts["runs"], facts["family_of"])
+    notable = chat.guild_events(facts["events"], facts["guild_of"], facts["first_kills"])
+    _RUN_TALK.prime([*events, *notable])
+    party = [relay.SpeakCommand(who, "party", text, "", chat.RUN_TALK_SOURCE)
+             for who, text, _ in _RUN_TALK.party(events, members)]
+    guild = [relay.SpeakCommand(who, "guild", text, "", chat.GUILD_TALK_SOURCE)
+             for who, text, _ in _RUN_TALK.guild(notable, facts["speakers"], now)]
+    return party + guild
+
+
 @dataclasses.dataclass(frozen=True)
 class _Pass:
     """One forever-loop the bridge starts: the Bridge coroutine method it
@@ -9639,6 +9838,7 @@ PASSES = (
     _Pass("_supervise_goals"),
     _Pass("_relay_chat", headless=False),
     _Pass("_run_report_loop", headless=False),
+    _Pass("_run_talk_loop"),
     _Pass("_hold_council"),
     _Pass("_design_tabard"),
     _Pass("_assign_trades"),
@@ -11813,6 +12013,21 @@ class Bridge(discord.Client):
         # A dungeon family is inside or staging for a run: it shops for nothing.
         if not str(mode).startswith("dungeon"):
             await self._buy_fishing_poles(names, cohort, walk=False)
+        # A farm order is a gathering trip too, but it is neither `quest` nor
+        # `craft`, so the reagent pass below must not run for it. It still needs
+        # the trade's tool: without a Mining Pick the gather/loot strategies
+        # can stand beside a vein and never raise Mining. Reuse the same buyer
+        # and one-trip vendor walk used by the craft and quest modes.
+        if jobs.farm_order(mode) is not None:
+            _tool_rows, needs = await self._buy_gather_tools(names, {})
+            if needs:
+                await self._walk_for_hammers(needs, cohort)
+            log.info(
+                "craft_supply: the family is on job=%s, so gathering tools "
+                "were checked - %d vendor trip(s) still needed",
+                mode, len(needs),
+            )
+            return
         # INDIVIDUAL MODE (#2395): members that disagree are not a
         # half-landed order outside a dungeon, so the members on craft or
         # quest are bought for and the rest are left alone.
@@ -15916,6 +16131,30 @@ class Bridge(discord.Client):
                                "overseer:guildshare"),
         )
 
+    async def _run_talk_loop(self) -> None:
+        """Party and guild chat about what the families just did (#2153).
+
+        chat.RunTalk decides; _read_run_talk reads. Each line goes through
+        _insert_speak, so the speak gate's repeat rule holds for it too.
+        """
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self._run_talk_once()
+                _mark_pass_completed("run_talk")
+            except Exception:
+                log.exception("run talk pass failed; retrying next cycle")
+            await asyncio.sleep(RUN_TALK_SECONDS)
+
+    async def _run_talk_once(self) -> None:
+        facts = await asyncio.to_thread(_read_run_talk)
+        if not facts:
+            return
+        for cmd in _plan_run_talk(facts, time.monotonic()):
+            await asyncio.to_thread(_insert_speak, cmd)
+            log.info("run talk: %s says in %s: %s", cmd.target_name, cmd.channel,
+                     relay.sanitize(cmd.text))
+
     async def _guild_share_loop(self) -> None:
         """Own loop and own clock, the same reasoning _move_materials_loop
         gives for itself.
@@ -17062,6 +17301,10 @@ class Bridge(discord.Client):
             cohort=getattr(cohort, "key", None),
             distance=townslot.stop_yards("economy", await asyncio.to_thread(
                 _nearest_vendor_yards, leader)),
+            # A town errand can renew its reservation at every step while a
+            # bounded follower is left behind. Give a sustained vendor ask a
+            # turn after one reservation, ahead of the general one-hour bound.
+            priority_after=townslot.RESERVE_SECONDS,
         )
         if not aimed:
             log.info(
@@ -18637,13 +18880,23 @@ class Bridge(discord.Client):
                          "%s for %d seconds; it uses its own hearthstone",
                          member.name, leader, strandhearth.INSIDE_SECONDS)
                 continue
-            why = strandhearth.why_not(member, positions.get(leader), yards)
+            stranded = strandhearth.stranded_seconds(
+                watch, leader, member.name, now)
+            why = strandhearth.why_not(
+                member, positions.get(leader), yards, stranded)
             if why:
                 log.info("strand hearth: %s is %d yards from %s and not closing, "
                          "but its stone is no way back (%s)", member.name,
                          yards, leader, why)
                 skipped.append((member.name, why))
                 continue
+            if strandhearth.long_strand(
+                    member, positions.get(leader), yards, stranded):
+                log.info("strand hearth: %s has not closed on %s for %d seconds "
+                         "(past %d), so it uses its stone although its bind is "
+                         "farther from the leader than it stands; the module's "
+                         "catch-up flies it on from there (#3183)", member.name,
+                         leader, stranded, strandhearth.LONG_STRAND_SECONDS)
             await asyncio.to_thread(_insert_hearth, member.name,
                                     strandhearth.SOURCE)
             watch.pop((leader, member.name), None)
@@ -20599,6 +20852,9 @@ class Bridge(discord.Client):
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
+        death_facts = await asyncio.to_thread(
+            _fetch_quester_death_facts, members
+        )
         now, mono = time.time(), time.monotonic()
         self._job_steps = guildroute.live_runs(
             self._job_steps, mono, guildroute.GUILD_STEP_SECONDS)
@@ -20614,6 +20870,8 @@ class Bridge(discord.Client):
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
         for m in members:
+            if self._quester_death_loop_step(m, death_facts, cap, mono):
+                continue
             held = self._quester_broken.setdefault(m.name, {})
             held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
@@ -20665,6 +20923,43 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_quester_memos_write, self._quester_clock,
                                 self._quester_broken, now)
         await asyncio.to_thread(_quester_judged_write, self._quester_judged, now)
+
+    def _quester_death_loop_step(self, member, death_facts, cap, mono) -> bool:
+        """Run or hold the shared escape for a quester in its death-loop zone.
+
+        Return true when this member must skip ordinary quest planning for
+        this pass, including while an escape step is already active.
+        """
+        loop = death_facts["loops"].get(member.name)
+        if loop is None or int(member.zone_id or 0) != int(loop.zone):
+            return False
+        if member.name in self._job_steps:
+            log.info(
+                "questers: %s is in a death loop and waits for its active step",
+                member.name,
+            )
+            return True
+        found = guildjobs.death_loop_first(
+            _quester_death_job_member(member), loop, death_facts["leveling"],
+            death_facts["recent"], cap,
+        )
+        if found is None:
+            log.info(
+                "questers: %s remains in its death-loop zone without an escape",
+                member.name,
+            )
+            return True
+        step, doing, _note, _extra = found
+        self._quester_last.pop(member.name, None)
+        log.info("questers: %s", doing)
+        if step is not None:
+            self._job_steps[member.name] = mono
+            try:
+                self._start_quester_step(step, cap)
+            except Exception:
+                self._job_steps.pop(member.name, None)
+                raise
+        return True
 
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
@@ -22273,6 +22568,13 @@ class Bridge(discord.Client):
             "dues walk": self._dues_walks,
             "hand-over run": self._guild_mail_runs,
             "crafter walk": self._crafter_walks,
+            # A class trainer walk is written for the knight about hourly and
+            # held for GUILD_STEP_SECONDS (45 minutes) even when the module
+            # refuses it at once ("no trainer ... reachable by a safe
+            # crossing"), so it starved the class quest that frees the knight
+            # (wow-overseer#3666, 2026-12-04: Brug held from 06:35 past 07:19).
+            "class trainer walk": getattr(self, "_train_walks", ()),
+            "gear fetch walk": getattr(self, "_gear_fetch_walks", ()),
         }
         freed = self._claims.freed_knights(members, self._job_steps, held)
         for name, labels in self._claims.stranded_held_labels(
@@ -23162,6 +23464,10 @@ class Bridge(discord.Client):
                 if step.action == classquest.ACTION:
                     self._class_hunts.give_up(step.holder, step.key, time.time())
                 return False
+            # A use that summons the quest NPC the next row takes from or hands
+            # in to changes no counter; the take or hand-in still follows (#3611).
+            if verdict.state == classuse.NOTHING and questers.summons_npc(step):
+                return True
             if verdict.state not in (classuse.RETRY, classuse.ELSEWHERE):
                 return False
             if (step.action == classquest.ACTION
@@ -28515,8 +28821,8 @@ class Bridge(discord.Client):
         if self._attune_said.get(key) != step.line:
             log.info("attunement: %s: %s", who, step.line)
         self._attune_said[key] = step.line
-        await self._attune_carry_out(key, who, leader, own, step)
-        return step.hold_planner
+        claimed = await self._attune_carry_out(key, who, leader, own, step)
+        return step.hold_planner and (not step.aim or claimed)
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?
@@ -28536,23 +28842,25 @@ class Bridge(discord.Client):
         return True
 
     async def _attune_carry_out(self, key: str, who: str, leader: str,
-                                own: bool, step) -> None:
-        """Write the step's quest rows, and walk or release the leader."""
+                                own: bool, step) -> bool:
+        """Write quest rows, walk or release the leader, and report the claim."""
+        claimed = True
         for name, command in step.rows:
             written = await asyncio.to_thread(_insert_attunement_row, name, command)
             if written:
                 log.info("attunement: %s: wrote %s for %s (command %d)", who,
                          command, name, written)
         if step.aim:
-            await self._claim_town_slot(ATTUNE_CLAIMANT, leader,
-                                        attunestep.AIM,
-                                        cohort=None if own else key)
+            claimed = await self._claim_town_slot(
+                ATTUNE_CLAIMANT, leader, attunestep.AIM,
+                cohort=None if own else key)
         if step.release:
             released = await asyncio.to_thread(_release_trade_errand, leader,
                                                attunestep.AIM)
             if released:
                 log.info("attunement: %s: %s stands at Lothos Riftwaker, so the "
                          "walk is handed back", who, leader)
+        return claimed
 
     async def _dungeonquest_for_family(self, key, fam, rows, own) -> bool:
         if not fam or not rows:
@@ -30246,8 +30554,20 @@ class Bridge(discord.Client):
             state.get("visited"),
         )
         gathered = await self._farm_count(cohort, state, got, who)
+        prior_stand = state.get("stand")
         step = farmjob.decide(_farm_order(job, item, skill, got["name"], state),
                               _farm_reads_for(state, got, gathered))
+        if state.get("stand") != prior_stand:
+            subject = _farm_memo_subject(cohort, state)
+            stand = farmjob.stand_memo(state.get("stand"))
+            if stand is None:
+                await asyncio.to_thread(_memo_delete, FARM_STAND_MEMO_KIND, subject)
+            else:
+                await asyncio.to_thread(
+                    _memo_upsert, FARM_STAND_MEMO_KIND, subject, stand,
+                    state["started"], state["started"] +
+                    2 * farmjob.TIME_BOX_SECONDS + 3600,
+                )
         log.info("farm: %s %s: %s", who, step.action, step.line)
         await self._farm_act(cohort, leader, state, step, got["levels"], job)
         # GROUP UP ONLY WHEN THE STEP NEEDS AN INSTANCE (#2498). The order is
@@ -30457,9 +30777,13 @@ class Bridge(discord.Client):
                 (state.get("deaths_since") or state.get("started") or begun)
                 if same_renewed else begun
             )
+            subject = _farm_memo_subject({"key": slot},
+                                         {"job": job, "started": begun})
+            saved = (await asyncio.to_thread(_memo_read, FARM_STAND_MEMO_KIND)).get(subject)
+            stand = farmjob.restore_stand_memo(saved[0]) if saved else None
             state = {"job": job, "started": begun, "deaths_since": deaths_since,
                      "baseline": None, "held": None, "visited": {}, "aim": "",
-                     "walking": None}
+                     "walking": None, "stand": stand}
             self._farm_state[slot] = state
         return state
 
@@ -30474,8 +30798,7 @@ class Bridge(discord.Client):
         """
         held = int(got["held"])
         if state["baseline"] is None:
-            subject = "%s|%s|%d" % (getattr(cohort, "key", None) or "",
-                                     state["job"], int(state["started"]))
+            subject = _farm_memo_subject(cohort, state)
             memo = (await asyncio.to_thread(_memo_read, FARM_MEMO_KIND)).get(subject)
             if memo is not None and isinstance(memo[0], dict) and "baseline" in memo[0]:
                 state["baseline"] = int(memo[0]["baseline"])
@@ -32161,7 +32484,58 @@ def _recent_share_keys(minutes: int) -> set:
         }
 
 
-def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
+# The answered share rows _answered_share_rows reads (its docstring says why
+# each part is there). `{names}` is the holders' placeholder list, filled at
+# run time; the parameters are the cap hours, the holders, the memory days,
+# the holders again, and the depth.
+#
+# THE RECENT TRIPLES ARE A DISTINCT DERIVED TABLE, JOINED, AND READ FIRST.
+# Written as a row-value `(target_name, target_arg, command) IN (subquery)`
+# (#1666), MySQL 8.4 turned the subquery into a semijoin driven from every
+# recent answered row - duplicates included - and for each one walked the
+# holder's whole share history through idx_kind_target_id (kind, target_name),
+# reading every full row to test target_arg and command. Live on 2026-12-01
+# that was 505 recent rows times 3,000 to 5,400 share rows per holder: the
+# read passed its ten second timeout every time and took the quester pass
+# and the family sharing pass down with it (timed by hand under a 15 s
+# statement limit, it never finished). Read through the time range and hash-joined
+# to the deduplicated recent set, the same rows come back in under a second.
+# JOIN_ORDER pins that order: with the derived table first, the optimizer
+# falls back to one holder-history walk per recent triple. An optimizer hint
+# that cannot be honoured is a warning, never an error.
+#
+# Only the asking holders' rows are read: _share_family_quests checks the
+# held set against grants whose holder is one of `names`, so another
+# family's triples could never change its answer.
+_ANSWERED_SHARE_SQL = (
+    "SELECT target_name, target_arg, command, status, result, age_s "
+    "FROM ("
+    "  SELECT /*+ JOIN_ORDER(o, r) */ "
+    "    o.target_name, o.target_arg, o.command, o.status, o.result, "
+    "    TIMESTAMPDIFF(SECOND, o.updated_at, NOW()) AS age_s, "
+    "    ROW_NUMBER() OVER ("
+    "      PARTITION BY o.target_name, o.target_arg, o.command, o.status, "
+    "        CASE WHEN JSON_VALID(o.result) "
+    "             THEN JSON_UNQUOTE(JSON_EXTRACT(o.result, '$.reason')) END "
+    "      ORDER BY o.updated_at DESC) AS rn "
+    "  FROM overseer_command o "
+    "  JOIN ("
+    "    SELECT DISTINCT target_name, target_arg, command FROM overseer_command "
+    "    WHERE kind = 'share' AND status IN ('delivered', 'error') "
+    "      AND updated_at > NOW() - INTERVAL %s HOUR "
+    "      AND target_name IN ({names})"
+    "  ) AS r "
+    "    ON o.target_name = r.target_name AND o.target_arg = r.target_arg "
+    "    AND o.command = r.command "
+    "  WHERE o.kind = 'share' AND o.status IN ('delivered', 'error') "
+    "    AND o.updated_at > NOW() - INTERVAL %s DAY "
+    "    AND o.target_name IN ({names})"
+    ") AS answered "
+    "WHERE rn <= %s"
+)
+
+
+def _answered_share_rows(days: int, depth: int, recent_hours: int, holders) -> list:
     """The youngest `depth` answers per (holder, taker, quest, status,
     reason) the worldserver wrote inside the window - delivered or refused
     - with the JSON it wrote and how long ago it ANSWERED, by the
@@ -32186,6 +32560,9 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
     the quiet time) is unchanged. One statement, so one snapshot: a row
     landing later is simply seen by the next pass.
 
+    `holders` are the names whose shares the caller is about to judge; only
+    their triples are read, and no holder means no read.
+
     The partition key extracts result.reason with JSON_VALID guarding
     JSON_EXTRACT (a row the worldserver never answered has NULL there,
     and JSON_EXTRACT on non-JSON is an error, not a NULL).
@@ -32194,32 +32571,20 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int) -> list:
     the worldserver reaches it, and the backoff clock must start at the
     refusal, not at the ask - measured from created_at, a queue delay would
     eat the quiet time. The terminal write stamps updated_at. The index
-    this reads through is 2026_09_02_00_overseer_share_backoff.sql."""
+    this reads through is 2026_09_02_00_overseer_share_backoff.sql; the
+    shape of the statement is _ANSWERED_SHARE_SQL's comment."""
+    names = sorted({str(h) for h in holders})
+    if not names:
+        return []
+    marks = ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
+        # The three key columns are always set for share rows (_insert_share
+        # writes holder, taker and command), so the join cannot drop a row
+        # over a NULL.
         readtimeout.timed_execute(
             cur, "answered share rows",
-            "SELECT target_name, target_arg, command, status, result, age_s "
-            "FROM ("
-            "  SELECT target_name, target_arg, command, status, result, "
-            "    TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_s, "
-            "    ROW_NUMBER() OVER ("
-            "      PARTITION BY target_name, target_arg, command, status, "
-            "        CASE WHEN JSON_VALID(result) "
-            "             THEN JSON_UNQUOTE(JSON_EXTRACT(result, '$.reason')) END "
-            "      ORDER BY updated_at DESC) AS rn "
-            "  FROM overseer_command "
-            "  WHERE kind = 'share' AND status IN ('delivered', 'error') "
-            "    AND updated_at > NOW() - INTERVAL %s DAY"
-            # The three key columns are always set for share rows (_insert_share
-            # writes holder, taker and command), so a NULL cannot silently
-            # exclude a triple from this row-value IN.
-            "    AND (target_name, target_arg, command) IN ("
-            "      SELECT target_name, target_arg, command FROM overseer_command "
-            "      WHERE kind = 'share' AND status IN ('delivered', 'error') "
-            "        AND updated_at > NOW() - INTERVAL %s HOUR)"
-            ") AS answered "
-            "WHERE rn <= %s",
-            (int(days), int(recent_hours), int(depth)),
+            _ANSWERED_SHARE_SQL.format(names=marks),
+            (int(recent_hours), *names, int(days), *names, int(depth)),
         )
         return [
             (
@@ -32352,6 +32717,7 @@ def _share_family_quests(names: list, zone: int = 0, label: str = "") -> questsh
             SHARE_REFUSAL_MEMORY_DAYS,
             questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),
             SHARE_BACKOFF_CAP_HOURS,
+            names,
         ),
         SHARE_RETRY_MINUTES,
         SHARE_BACKOFF_CAP_HOURS,
@@ -40542,7 +40908,8 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
                | {int(r["entry"]) for r in focus_rows}
                | {int(r["entry"]) for r in summon_rows}
                | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                  if (r.get(f"npc{i}") or 0) < 0})
+                  if (r.get(f"npc{i}") or 0) < 0}
+               | classquest.released_objects(objectives))
     object_rows = _class_rows(cur, "class quest object spawns",
                               classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     return use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows
@@ -44615,6 +44982,16 @@ FARM_SOURCE = "overseer:farm"
 FARM_RETELL_SECONDS = 300.0
 # The memo kind that keeps a farm order's starting count across a restart.
 FARM_MEMO_KIND = "farm_baseline"
+# The leader's node-dwell clock must also survive a bridge restart.
+FARM_STAND_MEMO_KIND = "farm_stand"
+
+
+def _farm_memo_subject(cohort, state: dict) -> str:
+    """Stable subject for one family, job and farm-order start time."""
+    family = (cohort.get("key") if isinstance(cohort, dict)
+              else getattr(cohort, "key", cohort))
+    return "%s|%s|%d" % (family or "",
+                         state["job"], int(state["started"]))
 
 
 def _family_farming(names) -> bool:
@@ -45850,6 +46227,8 @@ def _quester_catalogue():
                              entries)
         starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
         ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
+        summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
+                                "entries", questers.creature_npc_entries(starts, ends))
         links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
         conditions = _job_read(cur, "quester quest conditions",
                                 classquest.CONDITIONS_SQL.format(quests=qids))
@@ -45860,7 +46239,8 @@ def _quester_catalogue():
                               classquest.OBJECT_SPAWNS_SQL, "entries",
                               {int(r["entry"]) for r in chests})
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, objects, conditions)
+                                            links, chests, objects, conditions,
+                                            summoner_rows=summoners)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
@@ -45882,15 +46262,26 @@ def _fetch_quester_facts(names: list) -> tuple:
         log_rows = _job_read(cur, "quester quest logs", questers.LOG_SQL.format(guids=guids))
         done_rows = _job_read(cur, "quester rewarded quests",
                               questers.REWARDED_SQL.format(guids=guids))
+        unique_rows = _job_read(cur, "quester owned unique rewards",
+                                questers.OWNED_UNIQUE_REWARDS_SQL.format(guids=guids))
         rep_rows = _job_read(cur, "quester reputation",
                              questers.REPUTATION_SQL.format(guids=guids))
+        skill_rows = _job_read(cur, "quester skills",
+                               questers.SKILLS_SQL.format(guids=guids))
         recent = _job_read(cur, "quester rows", _JOB_RECENT_SQL, (QUESTER_SOURCE_LIKE,))
         crossings = _job_read(cur, "quester crossings", _JOB_RECENT_SQL,
                               (QUESTER_CROSSINGS_LIKE,))
         ledger = _job_read(cur, "quest ledger", questers.LEDGER_SQL.format(names=marks),
                            list(names))
         hunts = _hunts_open(cur)
-    members = questers.members_from_rows(rows, log_rows, done_rows, rep_rows)
+    members = questers.members_from_rows(
+        rows, log_rows, done_rows, rep_rows, skill_rows
+    )
+    unique_by_guid = {}
+    for row in unique_rows:
+        unique_by_guid.setdefault(int(row["guid"]), {})[int(row["quest"])] = int(row["item"])
+    members = [dataclasses.replace(m, owned_unique_rewards=unique_by_guid.get(
+        int(row["guid"]), {})) for m, row in zip(members, rows)]
     # A quest that hands over an item needs a free bag slot for it (#1732).
     free = _fetch_free_slots([m.name for m in members])
     members = [dataclasses.replace(m, free_slots=free.get(m.name)) for m in members]
@@ -45909,6 +46300,59 @@ def _fetch_quester_facts(names: list) -> tuple:
         guildjobs.recent_from_rows(crossings),
         reasons,
     )
+
+
+def _quester_death_job_member(member):
+    """The guild-jobs view needed by its shared death-loop escape."""
+    return guildjobs.Member(
+        name=member.name,
+        guild="",
+        role=guildjobs.UNASSIGNED,
+        level=member.level,
+        class_id=member.class_id,
+        race=member.race,
+        online=member.online,
+        in_combat=member.in_combat,
+        map_id=member.map_id,
+        x=member.x,
+        y=member.y,
+        zone_id=member.zone_id,
+        alive=member.alive,
+        home_map=member.home_map,
+        home_zone=member.home_zone,
+        home_x=member.home_x,
+        home_y=member.home_y,
+        rewarded=member.quests_done,
+        taxi_nodes=flightlearn.known_nodes(member.taxi_mask),
+    )
+
+
+def _fetch_quester_death_facts(members) -> dict:
+    """The questers' death loops and the shared escape's recent rows/world."""
+    if not members:
+        return {"loops": {}, "recent": (), "leveling": None}
+    names = [m.name for m in members]
+    levels = {m.name: int(m.level or 0) for m in members}
+    map_ids = {m.name: int(m.map_id or 0) for m in members}
+    holes = ",".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        deaths = _job_deaths(cur, names)
+        recent_rows = _job_read(
+            cur, "quester death-loop actions",
+            _JOB_RECENT_SQL + " AND target_name IN (" + holes + ")",
+            (guildjobs.SOURCE + ":%", *names),
+        )
+    loops, _risks, _avoided = deathloop.judge(deaths, levels)
+    recent = guildjobs.recent_from_rows(recent_rows, map_ids)
+    if not loops:
+        return {"loops": loops, "recent": recent, "leveling": None}
+    with _connect() as conn, conn.cursor() as cur:
+        _read_job_spawns_once(cur)
+    quests, _spawns = _level_world()
+    leveling = guildlevel.world(
+        quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
+    )
+    return {"loops": loops, "recent": recent, "leveling": leveling}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).
@@ -45957,7 +46401,18 @@ def _share_quester_quests(names: set) -> None:
     for guild in raidteams.QUESTERS:
         party = sorted(raidteams.quester_names(guild) & set(names))
         if len(party) > 1:
-            _share_family_quests(party, 0, "questers (%s): " % guild)
+            # Sharing runs after every quester's move has started, and a
+            # guild that cannot share this pass changes none of them: a failed
+            # read here is said and the pass goes on (the next guild still
+            # shares, the memos are still written). It used to take the whole
+            # quester pass down with it.
+            try:
+                _share_family_quests(party, 0, "questers (%s): " % guild)
+            except Exception:
+                readtimeout.log_pass_failure(
+                    log, "questers (%s) sharing" % guild,
+                    "questers (%s): sharing failed; the moves stand, "
+                    "retrying next cycle" % guild)
 
 
 def _record_quest_broken(broken) -> bool:

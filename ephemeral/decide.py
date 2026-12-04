@@ -57,6 +57,7 @@ def _verdict(rec, res, run):
 
 
 REQUIRED_RUNS = {"control": 3, "treatment": 3}
+TREATMENT_ONLY = {"treatment": 3}
 
 
 def wanted_runs(rec):
@@ -118,7 +119,14 @@ def decide(rec, res):
     pres = {a: p.get("state") for a, p in rec["presence"].items()}
     treat = [v for a, v in verdicts if a == "treatment"]
     ctrl = [v for a, v in verdicts if a == "control"]
-    if wanted_runs(rec) != REQUIRED_RUNS:
+    wanted = wanted_runs(rec)
+    if rec.get("no_control") and wanted == TREATMENT_ONLY:
+        # Submit's no-control rule: the fix predates every control image, so the
+        # batch is treatment alone. It can disprove, or pass without a control.
+        outcome, reason = _early(pres, treat, []) or _settled(
+            rec, pres, treat, [], runs
+        )
+    elif wanted != REQUIRED_RUNS:
         outcome, reason = _small(rec, runs)
     else:
         outcome, reason = _early(pres, treat, ctrl) or _settled(

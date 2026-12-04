@@ -137,6 +137,7 @@ class Realm:
         cleared=(),
         open_runs=(),
         boss_rows=None,
+        final_clear_rows=None,
     ):
         # The narrow boss read. Unless a test sets it, it holds the boss kills
         # of the history rows, which is what an uncapped read would return.
@@ -155,6 +156,10 @@ class Realm:
             "cleared_runs": list(cleared),
         }
         self.history_reads = 0
+        self.clear_rows = list(
+            final_clear_rows if final_clear_rows is not None else cleared
+        )
+        self.clear_reads = []
         self.candidate_reads = 0
         self.minutes = []
         self.fail_next = False
@@ -183,6 +188,10 @@ class Realm:
             and e["subject_id"] in subjects
         ]
 
+    def read_clip_clears(self, roster, maps, families):
+        self.clear_reads.append((list(roster), sorted(maps), dict(families)))
+        return list(self.clear_rows)
+
 
 def scan(store, realm, roster=("Alder",), path_of=lambda name: "wd" + name):
     with (
@@ -190,6 +199,7 @@ def scan(store, realm, roster=("Alder",), path_of=lambda name: "wd" + name):
         mock.patch.object(map_server, "_read_clip_candidates", realm.read_candidates),
         mock.patch.object(map_server, "_read_clip_history", realm.read_history),
         mock.patch.object(map_server, "_read_boss_kills", realm.read_boss_kills),
+        mock.patch.object(map_server, "_read_clip_clears", realm.read_clip_clears),
         mock.patch.object(
             map_server,
             "_clip_who",
@@ -510,6 +520,7 @@ def scan_families(store, realm, families=None):
         mock.patch.object(map_server, "_read_clip_candidates", realm.read_candidates),
         mock.patch.object(map_server, "_read_clip_history", realm.read_history),
         mock.patch.object(map_server, "_read_boss_kills", realm.read_boss_kills),
+        mock.patch.object(map_server, "_read_clip_clears", realm.read_clip_clears),
         mock.patch.object(
             map_server,
             "_clip_who",
@@ -736,6 +747,181 @@ class TheTimer(unittest.TestCase):
         text = " ".join(logs.output)
         self.assertIn("clip scan failed", text)
         self.assertNotIn("stream sweep failed", text)
+
+
+class TheClipClearFirstness(unittest.TestCase):
+    def run_with_clear_rows(self, rows, *, families=None, ended_reason="cleared"):
+        families = families or {"one": ["Alder"]}
+        run_rows = [
+            {
+                "id": i + 1,
+                "leader_name": row["leader"],
+                "map_id": row["map_id"],
+                "started_at": row["at"] - timedelta(minutes=20),
+                "ended_at": row["at"],
+                "ended_reason": ended_reason,
+            }
+            for i, row in enumerate(rows[-2:])
+        ]
+        events = [
+            dict(kill(i + 1, 639, row["at"], who=row["leader"]), map=row["map_id"])
+            for i, row in enumerate(rows[-2:])
+        ]
+        realm = Realm(events=events, runs=run_rows, final_clear_rows=rows)
+        store = FakeStore()
+        result = (
+            scan_families(store, realm, families)
+            if len(families) > 1
+            else scan(store, realm, roster=tuple(next(iter(families.values()))))
+        )
+        keys = [write[1][3] for write in store.writes()]
+        return result, keys, realm
+
+    def test_first_final_boss_kill_is_written_when_the_event_history_has_capped_out(
+        self,
+    ):
+        at = NOW - timedelta(minutes=3)
+        result, keys, realm = self.run_with_clear_rows(
+            [{"map_id": 36, "leader": "Alder", "at": at}]
+        )
+        self.assertIn("clear:36:one", keys)
+        self.assertEqual(1, len(realm.clear_reads))
+
+    def test_an_older_final_boss_kill_outside_event_history_blocks_a_repeat(self):
+        old = NOW - timedelta(days=30)
+        recent = NOW - timedelta(minutes=3)
+        result, keys, _ = self.run_with_clear_rows(
+            [
+                {"map_id": 36, "leader": "Alder", "at": old},
+                {"map_id": 36, "leader": "Alder", "at": recent},
+            ]
+        )
+        self.assertNotIn("clear:36:one", keys)
+
+    def test_two_families_get_separate_first_clear_rows_for_one_map(self):
+        rows = [
+            {"map_id": 36, "leader": "Alder", "at": NOW - timedelta(minutes=9)},
+            {"map_id": 36, "leader": "Cedar", "at": NOW - timedelta(minutes=3)},
+        ]
+        _result, keys, _realm = self.run_with_clear_rows(rows, families=TWO_FAMILIES)
+        self.assertEqual(
+            ["clear:36:oaks", "clear:36:pines"],
+            sorted(key for key in keys if key.startswith("clear:")),
+        )
+
+    def test_a_complete_run_without_a_credited_final_boss_kill_is_not_a_clear(self):
+        at = NOW - timedelta(minutes=3)
+        old_card = {"map_id": 36, "dungeon": "Test Mines", "leader": "Alder", "at": at}
+        realm = Realm(
+            runs=[
+                {
+                    "id": 1,
+                    "leader_name": "Alder",
+                    "map_id": 36,
+                    "started_at": at - timedelta(minutes=20),
+                    "ended_at": at,
+                }
+            ],
+            cleared=[old_card],
+            final_clear_rows=[],
+        )
+        store = FakeStore()
+        scan(store, realm)
+        self.assertNotIn("clear:36:one", [write[1][3] for write in store.writes()])
+
+    def test_matching_boss_loot_without_a_credited_final_kill_is_not_a_clear(self):
+        at = NOW - timedelta(minutes=3)
+        old_card = {"map_id": 36, "dungeon": "Test Mines", "leader": "Alder", "at": at}
+        loot = dict(loot_row(), map=36, first_seen=at)
+        realm = Realm(
+            loot=[loot],
+            runs=[
+                {
+                    "id": 1,
+                    "leader_name": "Alder",
+                    "map_id": 36,
+                    "started_at": at - timedelta(minutes=20),
+                    "ended_at": at,
+                }
+            ],
+            cleared=[old_card],
+            final_clear_rows=[],
+        )
+        store = FakeStore()
+        scan(store, realm)
+        keys = [write[1][3] for write in store.writes()]
+        self.assertEqual([loot], realm.candidates["loot_rows"])
+        self.assertNotIn("clear:36:one", keys)
+
+    def test_a_credited_kill_counts_even_when_its_run_outcome_is_not_cleared(self):
+        at = NOW - timedelta(minutes=3)
+        _result, keys, _realm = self.run_with_clear_rows(
+            [{"map_id": 36, "leader": "Alder", "at": at}],
+            ended_reason="timed_out",
+        )
+        self.assertIn("clear:36:one", keys)
+
+    def test_more_than_500_newer_runs_still_find_the_earliest_clear(self):
+        rows = [
+            {"map_id": 36, "leader": "Alder", "at": NOW - timedelta(days=60)},
+            *[
+                {
+                    "map_id": 36,
+                    "leader": "Alder",
+                    "at": NOW - timedelta(days=30) + timedelta(minutes=i),
+                }
+                for i in range(501)
+            ],
+            {"map_id": 36, "leader": "Alder", "at": NOW - timedelta(minutes=3)},
+        ]
+        _result, keys, _realm = self.run_with_clear_rows(rows)
+        self.assertNotIn("clear:36:one", keys)
+
+    def test_the_deciding_read_matches_kill_time_leader_and_map_and_is_oldest_first(
+        self,
+    ):
+        sql = map_server._CLIP_CLEAR_SQL
+        self.assertIn("r.map_id = e.map", sql)
+        self.assertIn("e.first_seen >= r.started_at", sql)
+        self.assertIn("e.first_seen <= r.ended_at", sql)
+        self.assertIn("r.leader_name COLLATE utf8mb4_unicode_ci IN ({leaders})", sql)
+        self.assertIn("ORDER BY e.first_seen ASC LIMIT %s", sql)
+
+    def test_a_clear_read_at_its_cap_fails_closed_and_logs_the_read(self):
+        rows = [
+            {
+                "map_id": 36,
+                "character_name": "Alder",
+                "leader": "Alder",
+                "subject_id": 639,
+                "at": NOW - timedelta(days=i),
+            }
+            for i in range(2)
+        ]
+
+        class Reader:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def rows(self, sql, params, **kwargs):
+                if "FROM acore_world.instance_encounters" in sql:
+                    return [{"entry": 167, "creditEntry": 639, "name": "Edwin"}]
+                return rows
+
+        with (
+            mock.patch.object(map_server.realmread, "Session", return_value=Reader()),
+            mock.patch.object(
+                map_server.v2_run, "_boss_creatures", return_value=[(639, "Edwin")]
+            ),
+            mock.patch.object(map_server, "_CLIP_CLEAR_CAP", 2),
+            self.assertLogs("wow-map", level=logging.ERROR) as logs,
+        ):
+            result = map_server._read_clip_clears(["Alder"], {36}, {"one": ["Alder"]})
+        self.assertIsNone(result)
+        self.assertIn("clip final-boss clears read hit its cap", logs.output[0])
 
 
 if __name__ == "__main__":

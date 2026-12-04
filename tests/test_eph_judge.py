@@ -837,6 +837,29 @@ class CastOnlineWaitTest(unittest.TestCase):
         self.assertGreaterEqual(result["start_wait_s"], 120)
         self.assertLess(result["start_wait_s"], 130)
 
+    def test_a_member_who_never_logged_in_brings_its_log_lines(self):
+        # The run must say why: the module log lines that name the member.
+        clock = Clock()
+        world = guzzler_world(clock)
+        world.answer("FROM characters", [(1,)])
+        log = (
+            "overseer: 'Grug' is on the headless roster and is not in the world\n"
+            "unrelated line\n"
+            "overseer: 'Ugga' is named in Overseer.HeadlessRoster but no character "
+            "by that name exists - nothing to log in\n"
+        )
+        result = judge.Judge(
+            self.decree(), world, HANDOFF, log_text=lambda: log,
+            clock=clock.monotonic, sleep=clock.sleep, poll=10, run_id="run-1",
+            sha="a" * 64, arm="control", start_wait=60,
+        ).run()  # fmt: skip
+        online = named(result, "cast-online")
+        self.assertEqual(online["matched"], [log.splitlines()[2]])
+        self.assertTrue(
+            any("log lines naming them: 1" in r for r in result["reasons"]),
+            result["reasons"],
+        )
+
 
 class ScalarAndCreditTest(unittest.TestCase):
     def test_an_ambiguous_scalar_makes_the_run_invalid(self):
@@ -1206,6 +1229,7 @@ class RaidOrderActTest(unittest.TestCase):
                 clock = Clock()
                 world = FakeWorld(clock)
                 world.answer("AND online = 1", [(1,), (2,)])
+                world.answer("areatrigger_teleport a ON a.ID = 2890", [(2,)])
                 world.answer("JOIN guild_member", [(2,)])
                 world.answer("status IN ('queued', 'active')", [(0,)])
                 world.answer("status IN ('pending', 'claimed', 'verifying')", [(0,)])

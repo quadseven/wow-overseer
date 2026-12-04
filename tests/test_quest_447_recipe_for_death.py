@@ -17,8 +17,8 @@ hide, in the shape of the Wild Hearts rows (#3250):
     the quest is not taken, and the ledger row the plan records names the
     unsourced item (questers.UNSOURCED_ITEM) instead of a plain stall;
   * no dropper spawned: the quest is not open, and a quester already
-    holding it stalls with the unsourced reason
-    (questers.STALLED_UNSOURCED), which says why no one can finish it.
+    holding it stalls with an item-specific unsourced reason, which says why
+    no one can finish it.
 """
 
 import unittest
@@ -134,7 +134,7 @@ class ARecipeForDeathWithSpawnedSourcesWorks(unittest.TestCase):
             )
         self.assertEqual(
             [b.reason for b in plan.broken if b.quest == RECIPE_FOR_DEATH],
-            [questers.STALLED_UNSOURCED],
+            [questers.STALLED_UNSOURCED_ITEM % BEAR_HEART],
         )
 
 

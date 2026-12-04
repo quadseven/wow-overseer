@@ -1852,6 +1852,12 @@ class Slot:
         why it could not be aimed names whichever of them is in its way.
         """
         holder = self.holder
+        if holder is not None and not holder.claimant and self.campaign:
+            # AN ORPHAN AIM ON A LEADER THE CAMPAIGN OWNS IS THE CAMPAIGN'S
+            # (#2087). The coordinator's staging aims are `at:` points and its
+            # town trip writes `vendor`; neither is in this ledger, so naming
+            # it "unknown" counted a campaign hold as somebody else's.
+            return "the campaign (%s) carrying %r" % (self.campaign, holder.aim)
         if holder is not None:
             return "%s carrying %r" % (holder.claimant or "unknown", holder.aim)
         r = self.reservation
@@ -2114,6 +2120,28 @@ class Slot:
         cannot finish (#227); a pass that passes None is never given up on.
         """
         self.holder = _reconcile(self.holder, leader=leader, column=column, now=now)
+        # A pass may refine a generic errand into this precise aim. The give-up
+        # belongs to the aim, even when another claimant wrote the generic
+        # column, so do not let refinement put the abandoned walk straight back.
+        if (
+            self.holder is not None
+            and self.holder.aim != aim
+            and self.holder.aim in tuple(retaskable or ())
+            and any(
+                spent_aim == aim
+                and now - at < self.spent_window(spent_claimant, spent_aim)
+                for (spent_claimant, spent_aim), at in self._spent.items()
+            )
+        ):
+            self._note_wait(claimant, now)
+            return Decision(
+                verdict=SLOT_WAIT,
+                reason="%s waits: refinement to %r is within the give-up hold, "
+                "so the abandoned walk is not asked for again yet" % (claimant, aim),
+                claimant=claimant,
+                aim=aim,
+                character=character,
+            )
         stop = is_town_stop(claimant, distance)
         gate = self._gate(
             claimant=claimant,

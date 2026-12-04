@@ -1,0 +1,50 @@
+# Quest 153 "Red Leather Bandanas" in Westfall: Durga takes the quest,
+# hunts fifteen Miners' Gear bandana droppers (creatures 95, 121, 122,
+# 449, 450, 481, 502, 504, 589, 590, 6180 at 80 percent quest-required
+# drop chance), and hands them in. The live box asks for a completed row
+# in overseer_quest_ledger for quest 153. PR #3523 (stall-clock fix) is
+# already merged; this decree proves a quester can now finish it.
+decree: v1
+id: red-leather-bandanas-quest-153-completable
+proves:
+  - {repo: quadseven/wow-overseer, issue: 1933, criterion: "A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "338191fa6b361f7490d65b19cd60e74421d00ef4"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Durga
+    set: {alive: true, quests: {153: incomplete}, free_backpack_slots: 2}
+    ceiling: "quest 153 status and two free backpack slots for bandana drops; no levels, items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Durga, quest: 153}
+  - at: 0s
+    roster: {who: Durga, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-153-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Durga AND quest = 153 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-153-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 153 AND guid = @Durga AND state = 'completed'
+    expect: {scalar: ">= 1"}
