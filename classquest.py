@@ -336,6 +336,26 @@ SCRIPTED_FOCI = {103: (6252, 14370)}
 SCRIPTED_NEAR = 2
 
 
+# A CREATURE A GAMEOBJECT FREES (2026-12-04, #3666). The death knight's The
+# Endless Hunger (12848) asks for one Unworthy Initiate (29519) killed. Every
+# initiate in the Hall of Command (29519, and 29520 and 29565 to 29567, whose
+# KillCredit1 is 29519) kneels chained beside an Acherus Soul Prison, immune to
+# players and passive, so a walk to its spawn never starts a fight (the live
+# character walked at spawn 128558 and "stopped getting nearer the spawn"). The
+# prison frees it: its gossip-hello smart script stores the user and sends
+# action 20 to the Unworthy Initiate Anchor (29521) within 2 yards, which sends
+# action 21 to its initiate, which stands, turns faction 14 and attacks the
+# user. Its death credits 29519. Each names the objective creature and the
+# gameobjects whose use frees one (one spawn each, in a ring at z 417).
+RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+
+
+def released_objects(objectives) -> frozenset:
+    """The gameobject entries whose use frees one of the objective creature
+    entries `objectives` (RELEASED_KILLS), for the object spawn read."""
+    return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
+
+
 def scripted_entries() -> frozenset:
     """The creature entries whose spawns mark scripted ground, for the spawn
     read (SPAWNS_SQL)."""
@@ -1378,6 +1398,12 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         if use is not None:
             out.append(replace(use, item=item, count=count))
     for entry, count in _pairs(r, "npc", "npc_count", 4, True):
+        if entry in RELEASED_KILLS:
+            # Used, not hunted: the freed creature comes to the member.
+            freers = RELEASED_KILLS[entry]
+            spots = tuple(s for g in freers for s in object_spawns.get(g, ()))
+            out.append(Use(USE_OBJECT, 0, count, freers, spots, summons=(entry,)))
+            continue
         use = _summoned((entry,), aims)
         if use is not None:
             out.append(replace(use, count=count))
@@ -1926,6 +1952,15 @@ def _hunting(quest: Quest, member) -> bool:
     # of this set so a spawn does not make the item use unreachable.
     used = {
         entry for use in quest.uses if use.verb == USE_ITEM for entry in use.targets
+    }
+    # A creature a gameobject frees (RELEASED_KILLS) cannot be fought at its
+    # spawn: the use brings the fight.
+    used |= {
+        entry
+        for use in quest.uses
+        if use.verb == USE_OBJECT
+        for entry in use.summons
+        if entry in RELEASED_KILLS
     }
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
