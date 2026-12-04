@@ -39,6 +39,9 @@ configured node that takes its class would admit it this tick, the Job is moved:
 deleted with its dependents orphaned (the run ConfigMap survives), created again
 under the same name with the other node's claim, still suspended, then started.
 `relocate_waiting: false` in the runner config turns this off.
+A started world whose pod the scheduler keeps refusing for memory past
+`unschedulable_grace_seconds` is suspended again, freeing its slot and quota,
+with the reason on the Job; it is admitted again only where it fits.
 """
 
 import copy
@@ -498,6 +501,7 @@ class Dispatcher:
         jobs = self._withdraw(jobs, verdicts)
         jobs = self._age_out(jobs, verdicts)
         jobs = self._clear_stuck_pulls(jobs, verdicts)
+        jobs = self._requeue_unschedulable(jobs)
         jobs = self._early_stop(jobs, verdicts)
         started = self._admit(jobs)
         self._sweep_run_configmaps(jobs, verdicts)
@@ -683,6 +687,74 @@ class Dispatcher:
             gone.add(name)
             self.log(f"{rid}: removed, its image never pulled")
         return [j for j in jobs if j["metadata"]["name"] not in gone]
+
+    @staticmethod
+    def _memory_unschedulable(pod):
+        """The scheduler's message when the pod is unschedulable for memory, else None."""
+        for c in (pod.get("status") or {}).get("conditions") or []:
+            message = c.get("message") or ""
+            if (
+                c.get("type") == "PodScheduled"
+                and c.get("status") == "False"
+                and c.get("reason") == "Unschedulable"
+                and "Insufficient memory" in message
+            ):
+                return message
+        return None
+
+    def _requeue_unschedulable(self, jobs):
+        """Suspend again a started world whose pod waits for memory past the grace.
+
+        The scheduler can still refuse a world `_fits` admitted (memory taken
+        between the read and the start, wow-overseer#3570). A Job left
+        unsuspended holds a world slot and its quota while its pod waits for
+        ever, so past `unschedulable_grace_seconds` it is suspended again,
+        which deletes the waiting pod and gives the slot and quota back. The
+        reason goes on the Job (annotation `eph/requeued`) and in the log, and
+        the next tick admits it again only where it fits. It is not an
+        INVALID run: nothing ran.
+        """
+        running = {j["metadata"]["name"]: j for j in jobs if is_running(j)}
+        if not running:
+            return jobs
+        try:
+            pods = self.kube.list("pods", selector="job-name")
+        except KubeError as exc:
+            self.log(f"pods unreadable, unschedulable check skipped: {exc}")
+            return jobs
+        now, grace = self.clock(), self.cfg.unschedulable_grace_seconds
+        requeued = set()
+        for pod in pods:
+            meta = pod.get("metadata") or {}
+            name = (meta.get("labels") or {}).get("job-name")
+            j = running.get(name)
+            if j is None or name in requeued:
+                continue
+            message = self._memory_unschedulable(pod)
+            if message is None:
+                continue
+            try:
+                age = now - _ts(meta["creationTimestamp"])
+            except (KeyError, ValueError):
+                continue
+            if age <= grace:
+                continue
+            rid = runids.run_of_job(j) or name
+            why = (
+                f"unscheduled for memory for over {int(grace)}s, back in the queue "
+                f"({message[:200]})"
+            )
+            try:
+                self.kube.patch_merge("jobs", name, {
+                    "metadata": {"annotations": {"eph/requeued": why}},
+                    "spec": {"suspend": True},
+                })  # fmt: skip
+            except KubeError as exc:
+                self.log(f"{rid}: could not requeue: {exc}")
+                continue
+            requeued.add(name)
+            self.log(f"{rid}: {why}")
+        return [j for j in jobs if j["metadata"]["name"] not in requeued]
 
     def _record_invalid(self, j, rid, reason, verdicts, **extra):
         """Write the run's INVALID result ConfigMap; True once it exists."""
