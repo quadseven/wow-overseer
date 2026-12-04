@@ -143,11 +143,9 @@ DANGER_YARDS = 2500.0
 TOWN_YARDS = 400.0
 TOWN_GUARDS = 5
 
-# A ROAMING ELITE IS NOT LEFT TO A LONE MEMBER (#3500). Over the 14 days to
-# 2026-12-01 Un'Goro's devilsaurs (elite, 54 to 56) killed 44 members 418
-# times, nearly all of them alone with the bot's own AI fighting: a hub's
-# `elites` were counted but never weighed, and nothing a lone member walks to
-# read the spawns at all. A spawn roams when it walks a waypoint path
+# A ROAMING ELITE IS NOT LEFT TO A LONE MEMBER (#3500): a hub's `elites` were
+# counted but never weighed, and nothing a lone member walks to read the spawns
+# at all. A spawn roams when it walks a waypoint path
 # (creature.MovementType 2) or wanders ROAM_YARDS or more from its spawn
 # point, so it walks into a member wherever that member quests, where a camp
 # can be walked around. A hub within DANGER_YARDS of a hostile roaming elite
