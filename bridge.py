@@ -41282,13 +41282,14 @@ def _guild_campaign_door(cohort=None) -> str:
 def _job_leveling(facts):
     """guildlevel.World for the level step: levelroute's hub quests (read once
     per process by `_level_world`), the hub flight masters, the roster, the
-    Silvermoon orb, the innkeepers and the hub quests' givers and chains. None
-    while the quests are unread, which takes no level step."""
-    quests, _spawns = _level_world()
+    Silvermoon orb, the innkeepers, the hub quests' givers and chains, and the
+    roaming elites around each hub (levelroute's spawn cells). None while the
+    quests are unread, which takes no level step."""
+    quests, spawns = _level_world()
     return guildlevel.world(quests, facts.get("hub_masters"), facts.get("roster", ()),
                             orb_rows=facts.get("orbs", ()),
                             inn_rows=facts.get("inns", ()),
-                            fact_rows=facts.get("quest_facts"))
+                            fact_rows=facts.get("quest_facts"), spawns=spawns)
 
 
 def _guild_gathering_skills(member):
@@ -46219,6 +46220,11 @@ def _quester_catalogue():
             return None
         qids = ids(r["id"] for r in quests)
         givers = _job_read(cur, "quester quest givers", classquest.GIVERS_SQL.format(quests=qids))
+        givers.extend(_job_read(
+            cur,
+            "quester quest gameobject givers",
+            classquest.GAMEOBJECT_GIVERS_SQL.format(quests=qids),
+        ))
         items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
         loot = _class_rows(cur, "quester quest loot", classquest.LOOT_SQL, "items", items)
         entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)

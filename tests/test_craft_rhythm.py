@@ -235,6 +235,18 @@ class TheGatheringModeIsQuestAndNotFarm(unittest.TestCase):
         self.assertEqual(craft_rhythm.MODE_CRAFT, craft.MODE)
 
 
+class SkinningStaysOutOfNodeTrades(unittest.TestCase):
+    """wow-overseer#2269 gap 3: Skinning comes off corpses, not nodes, so
+    roaming is already the walk. It stays out of NODE_TRADES; a family short
+    only of leather roams to kill beasts, which is the skinning walk."""
+
+    def test_skinning_is_not_a_node_trade(self):
+        self.assertNotIn("skinning", craft_rhythm.NODE_TRADES)
+
+    def test_node_trades_are_only_herbalism_and_mining(self):
+        self.assertEqual(craft_rhythm.NODE_TRADES, frozenset({"herbalism", "mining"}))
+
+
 class TheThinnestReagentDecides(unittest.TestCase):
     def test_a_recipe_is_stopped_by_whichever_reagent_runs_out_first(self):
         """Ugga's real state: seven Silverleaf and no Peacebloom is not
