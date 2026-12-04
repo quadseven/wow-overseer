@@ -902,7 +902,8 @@ class Broken(unittest.TestCase):
         cat = world(extra_quests=[row])
         world_quest = cat.quest(274)
         self.assertTrue(world_quest.objects)
-        self.assertEqual(classhunt.wanted(world_quest), 0)
+        # The gameobject's counter is part of what completion asks (#3267).
+        self.assertEqual(classhunt.wanted(world_quest), 1)
         with mock.patch.object(questers, "_ender_missing", return_value=""):
             reason = questers._broken_reason(
                 world_quest,

@@ -13,10 +13,11 @@ import unittest
 import classic
 import classquest
 import questers
-from test_questers import WESTFALL, ended, giver, mirra, quest, spawn
+from test_questers import ORC, WESTFALL, ended, giver, mirra, quest, spawn
 
 WATCH, WARDROBE = 841, 290
 SILVERPINE = 130
+HILLSBRAD, RESCUE = 267, 498
 WILD_HEARTS, WORG_HEART = 429, 3164
 WORG_ENTRIES = (1765, 1766, 1923, 12431)
 ARUGAL_FOLLY, REMEDY, ARUGAL_CHEST = 422, 3155, 1571
@@ -553,6 +554,62 @@ class AChestThatOpenedNothingIsLeftForAWhile(unittest.TestCase):
             heirloom_world(), holder(), last_quest=0, object_left=left
         )
         self.assertIn(64, working)
+
+
+def rescue_world():
+    """Quest 498 (The Rescue): two gameobject objectives. The ticket gives the
+    objective entries; the guids, coordinates and giver rows are test-only."""
+    rescue = quest(RESCUE, HILLSBRAD, 22, min_level=17, title="The Rescue")
+    rescue.update(npc1=-1721, npc_count1=1, npc2=-1722, npc_count2=1)
+    return questers.catalogue(
+        [rescue],
+        [
+            giver(RESCUE, "start", 9004, 9005, 0.0, 0.0, name="Quest giver"),
+            giver(RESCUE, "end", 9004, 9005, 0.0, 0.0, name="Quest giver"),
+        ],
+        [],
+        [],
+        [{"quest": RESCUE, "kind": "creature", "entry": 9005}],
+        [ended(RESCUE, 9005)],
+        object_rows=[
+            chest_spawn(9991, 1721, 100.0, 0.0),
+            chest_spawn(9992, 1722, 200.0, 0.0),
+        ],
+    )
+
+
+def rescue_holder(done=(0, 0)):
+    return mirra(
+        level=22,
+        race=ORC,
+        zone_id=HILLSBRAD,
+        x=0.0,
+        y=0.0,
+        quest_log={RESCUE: questers.STATUS_INCOMPLETE},
+        quest_progress={RESCUE: sum(done)},
+        quest_objectives={RESCUE: {1721: done[0], 1722: done[1]}},
+    )
+
+
+class TheRescueWorksGameobjectObjectives(unittest.TestCase):
+    def move(self, done):
+        plan = questers.plan(rescue_world(), rescue_holder(done), questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+        return plan.move
+
+    def test_each_object_still_short_is_used(self):
+        first = self.move((0, 0))
+        self.assertEqual((first.kind, first.quest), (classquest.USE, RESCUE))
+        self.assertEqual(first.spot.entry, 1721)
+        second = self.move((1, 0))
+        self.assertEqual((second.kind, second.spot.entry), (classquest.USE, 1722))
+
+    def test_one_object_of_two_is_not_a_complete_quest(self):
+        self.assertEqual(self.move((1, 0)).kind, classquest.USE)
+
+    def test_both_objects_used_is_handed_in(self):
+        hand_in = self.move((1, 1))
+        self.assertEqual((hand_in.kind, hand_in.quest), (classquest.TURN_IN, RESCUE))
 
 
 if __name__ == "__main__":
