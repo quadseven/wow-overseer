@@ -1077,6 +1077,47 @@ def two_door_post():
     return out.posts[0]
 
 
+def uldaman_best_need_post_442546():
+    """Saelis's row 442546: Uldaman's item need, with a healthier RFD record."""
+    doors = {door.keyword: door for door in DOORS}
+    options = (
+        gs.DoorOption(
+            gs.Need(
+                member="Saelis",
+                keyword="uldaman",
+                item="Nordic Longshank",
+                slot="weapon",
+            ),
+            doors["uldaman"],
+            guildrun.ShapeRecord(went_in=2, cleared=0, deaths=17),
+        ),
+        gs.DoorOption(
+            gs.Need(
+                member="Saelis",
+                keyword="razorfen-downs",
+                item="Fleshhide Shoulders",
+                slot="shoulders",
+            ),
+            doors["razorfen-downs"],
+            guildrun.ShapeRecord(went_in=12, cleared=11, deaths=56, turned_away=1),
+        ),
+    )
+    post = gs.Post(
+        guild="Bonkers",
+        asker="Saelis",
+        kind=gs.KIND_DUNGEON,
+        target="",
+        target_label="",
+        roles_needed="tank,healer",
+        reason="",
+        said="",
+        options=options,
+        band="35-39",
+        shape="spec-tank/spec-healer",
+    )
+    return gs.asking_for(post, options[0])
+
+
 class JevChoosesTheDoor(unittest.TestCase):
     """#584: one Jev question per new ask with more than one door, at
     guildrun's floor; below it the best need's door stands."""
@@ -1088,9 +1129,16 @@ class JevChoosesTheDoor(unittest.TestCase):
         client = jev.Client("k", transport=fake)
         return asyncio.run(gs.choose_door(client, post or self.post(), environ={}))
 
-    def test_a_confident_answer_changes_the_door_and_the_line(self):
+    def test_a_confident_answer_may_skip_a_failing_best_need_door(self):
+        post = self.post()
+        best, *others = post.options
+        best = replace(
+            best,
+            record=guildrun.ShapeRecord(turned_away=5, streak=5),
+        )
+        post = replace(post, options=(best, *others))
         fake = FakeJev(picks={"door": "wailing"}, confidence=0.9)
-        post, judgment = self.choose(fake)
+        post, judgment = self.choose(fake, post)
         self.assertEqual(len(fake.requests), 1)
         criteria = fake.requests[0]["questions"]["door"]["criteria"]
         self.assertEqual(set(criteria), {"deadmines", "wailing"})
@@ -1106,6 +1154,19 @@ class JevChoosesTheDoor(unittest.TestCase):
         self.assertEqual(post.target, "deadmines")
         self.assertEqual(judgment.acted, jev.HEURISTIC)
         self.assertEqual(judgment.jev, "wailing")
+
+    def test_a_confident_choice_cannot_skip_a_nonfailing_best_need(self):
+        # Replay row 442546: Uldaman had only two failed runs, below the six-run
+        # failure floor, but JEV chose healthy Razorfen Downs for its clear rate.
+        post, judgment = self.choose(
+            FakeJev(picks={"door": "razorfen-downs"}, confidence=0.84),
+            uldaman_best_need_post_442546(),
+        )
+        self.assertFalse(post.options[0].record.failing)
+        self.assertEqual(judgment.jev, "razorfen-downs")
+        self.assertEqual(judgment.acted, jev.HEURISTIC)
+        self.assertEqual(post.target, "uldaman")
+        self.assertIn("Nordic Longshank", post.said)
 
     def test_an_answer_naming_a_door_not_offered_keeps_the_heuristics(self):
         # jev.parse admits only offered options; a client that returned one
