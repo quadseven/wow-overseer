@@ -231,6 +231,16 @@ class Filing(unittest.TestCase):
             text,
         )
 
+    def test_already_in_log_take_refusal_does_not_file_by_itself(self):
+        reason = "the quest giver would not give it: already in the quest log"
+        store = Store(
+            [dict(row(771, name="Hulani"), reason=reason)],
+        )
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 0)
+        self.assertEqual(self.github.issues(), [])
+        self.assertIsNone(store.rows[0]["ticket"])
+
     def test_tickets_default_to_the_open_quest_epic(self):
         with mock.patch.dict("os.environ", {}, clear=False) as env:
             env.pop("QUEST_TICKET_EPIC", None)
@@ -308,6 +318,18 @@ class Filing(unittest.TestCase):
         self.assertEqual((done["filed"], done["copied"]), (0, 1))
         self.assertEqual(self.github.issues(), [])
         self.assertEqual(store.rows[1]["ticket"], 55)
+
+    def test_already_in_log_rows_do_not_block_filing_a_real_reason(self):
+        reason = "the quest giver would not give it: already in the quest log"
+        store = Store(
+            [
+                dict(row(771, guid=7, name="Hulani"), reason=reason),
+                row(771, guid=8, name="Morwick"),
+            ]
+        )
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(len(self.github.issues()), 1)
 
     def test_client_file_timeout_propagates_timeout_error(self):
         github = FakeGitHub(timeout="/issues")

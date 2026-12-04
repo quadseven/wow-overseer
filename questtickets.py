@@ -252,6 +252,16 @@ def _quester_bound(group, timed=False) -> bool:
     )
 
 
+def _already_in_log_only(group) -> bool:
+    """Every broken row is a take refusal that found the quest already in the
+    log: a point-in-time log-state observation, not evidence the quest cannot
+    be finished."""
+    reasons = [str(r.get("reason") or "") for r in group]
+    return bool(reasons) and all(
+        reason.endswith(": " + ALREADY_IN_LOG_REFUSAL) for reason in reasons
+    )
+
+
 def plan(rows, ticket_for=None, completed=(), timed=()) -> Plan:
     """What a pass does with the broken rows of the ledger. A quest in
     `completed` (some quester finished it) whose broken rows are all
@@ -266,6 +276,7 @@ def plan(rows, ticket_for=None, completed=(), timed=()) -> Plan:
         filed, has_filing = _quest_ticket(group, quest, ticket_for)
         tickets = [r["ticket"] for r in group if r.get("ticket") is not None]
         works = quest in completed and _quester_bound(group, quest in timed)
+        in_log_only = _already_in_log_only(group)
         if filed is not None:
             if len(tickets) < len(group):
                 copies.append((quest, filed))
@@ -273,7 +284,7 @@ def plan(rows, ticket_for=None, completed=(), timed=()) -> Plan:
                 retire.append((quest, filed))
         elif has_filing:
             stuck.append(quest)
-        elif not works:
+        elif not works and not in_log_only:
             new.append((quest, tuple(group)))
     return Plan(tuple(new), tuple(copies), tuple(stuck), tuple(retire))
 
