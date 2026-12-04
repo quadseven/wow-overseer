@@ -3197,7 +3197,7 @@ def _walk_row(member, move, cap):
     if move.kind in (classquest.TAKE, classquest.TURN_IN):
         near = (
             QUESTER_OBJECT_NEAR
-            if isinstance(move.spot, ObjectSpawn)
+            if not getattr(move.spot, "creature", True)
             else QUESTER_NPC_NEAR
         )
     elif move.kind == classquest.USE:
@@ -3205,7 +3205,7 @@ def _walk_row(member, move, cap):
     else:
         near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
-        OBJECT_KIND if isinstance(move.spot, ObjectSpawn) else "creature",
+        OBJECT_KIND if not getattr(move.spot, "creature", True) else "creature",
         int(move.spot.guid),
         int(move.spot.map_id),
         float(move.spot.x),

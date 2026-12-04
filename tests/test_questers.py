@@ -73,6 +73,7 @@ def spawn(guid, entry, x, y, level=2, map_id=0, name="Wolf"):
         "name": name,
         "rank": 0,
         "level": level,
+        "creature": 1,
     }
 
 
