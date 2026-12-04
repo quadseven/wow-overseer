@@ -1,60 +1,79 @@
-# Og starts as a ghost at the mountain graveyard with his corpse inside BRD.
-# This checks the outside-ghost state while four live members remain in the run;
-# it does not claim to witness the death and release sequence.
+# Four members inside Blackrock Depths fight Magmus while the fifth is gone from the map, and the run is
+# not closed split_failed by the five minute ceiling (mod-overseer issue 1472, fix pull 1473).
+# Start: the whole family stands alive at Magmus inside one bound instance, so the dungeon job adopts the
+# run as CLEARING. Og then hearths to Ratchet on map 1. A living member on another map shortens the
+# STAGED_INSIDE patience to five minutes (StagedInsideBackstopSeconds), which is the ceiling the fix holds
+# while four inside fight or have credited a boss in the last two minutes. A ghost outside keeps the full
+# fifteen minute backstop, so the earlier start (Og dead at the mountain graveyard) could not close the
+# control inside the window, and it fired the job before login (no cast-online wait).
+# Scope: one member leaving by hearth stands in for the death and release of the live box, so the
+# criterion is narrower than the box and ticks nothing. Magmus is the only Blackrock Depths boss the judge
+# reads from the core save (gamedata.INSTANCE_ENCOUNTERS); log_encounter is written for Wrath raids only.
 decree: v1
 id: brd-four-live-members-not-split-failed
 proves:
-  - {repo: quadseven/mod-overseer, issue: 1472, criterion: "a credited BRD encounter with one outside ghost and four live members inside does not close split_failed"}
+  - {repo: quadseven/mod-overseer, issue: 1472, criterion: "four members fighting Magmus inside BRD with the fifth hearthed off the map are not closed split_failed by the five minute ceiling"}
 fix: {repo: quadseven/mod-overseer, commit: "d4c157e64c495cec30b2a1c7587eb7474d6d68ef"}
 world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
-duration: 20m
+duration: 15m
 cast:
   - who: family:grug
-    set: {alive: true, at: {creature: "Lord Roccor"}}
-    ceiling: "position only; no levels, gear, items, or gold granted"
-  - who: Og
-    set: {alive: false, corpse_at: {creature: "Lord Roccor"}, at: {graveyard: 1469}}
-    ceiling: "the dead-at-graveyard state is the scenario; nothing granted"
+    set: {alive: true, health_pct: 100, homebind: {creature: "Gazlowe"}, at: {creature: "Magmus"}}
+    ceiling: "position, full health and a Ratchet homebind only; no levels, gear, items, or gold granted"
 arrange:
   - instance: {map: "Blackrock Depths", as: brd, bind: family:grug}
   - group: {members: family:grug, leader: Grug}
 act:
+  # The judge holds every act until the cast is online (cast-online below); a job row for a character who is
+  # not online is refused, which is how the earlier start fired its job at t0 and never reached the run.
   - at: 0s
     roster: {who: family:grug, job: "dungeon:blackrock-depths"}
+  # All five are inside, so the run is adopted as CLEARING first. Og's hearth then takes one member off the
+  # map, and the census stages the run with four inside.
+  - at: 90s
+    command: {who: Og, kind: hearth, text: "hearth"}
 observe:
-  - name: og-starts-dead-outside-with-a-brd-corpse
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: five-members-start-inside-brd
     role: precondition
     when: start
     sql: |
-      SELECT COUNT(*) FROM corpse c
-      JOIN characters ch ON ch.guid = c.guid
-      JOIN acore_world.game_graveyard g ON g.ID = 1469
-      WHERE c.guid = @Og AND ch.map = g.Map
-        AND POW(ch.position_x - g.x, 2) + POW(ch.position_y - g.y, 2) <= 1600
+      SELECT COUNT(*) FROM characters
+      WHERE guid IN (@cast) AND map = 230 AND health > 0
+    expect: {scalar: "= 5"}
+  - name: og-is-bound-on-map-1
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_homebind hb
+      JOIN characters ch ON ch.guid = hb.guid
+      WHERE hb.guid IN (@cast) AND ch.name = 'Og' AND hb.mapId = 1
     expect: {scalar: "= 1"}
-  - name: four-live-members-start-inside-brd
-    role: precondition
-    when: start
-    sql: |
-      SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND guid <> @Og AND map = 230 AND health > 0
-    expect: {scalar: "= 4"}
-  - name: a-brd-run-and-encounter-were-recorded
+  - name: a-brd-run-opened
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM overseer_dungeon_run r
-      WHERE r.family = 'Grug' AND r.map_id = 230 AND r.started_at >= @t0
-        AND EXISTS (SELECT 1 FROM log_encounter le WHERE le.map = 230 AND le.time >= @t0)
+      SELECT COUNT(*) FROM overseer_dungeon_run
+      WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
     expect: {scalar: ">= 1"}
-  - name: four-live-members-remain-inside
-    role: check
+  # The scenario: the run was CLEARING and was then staged with a member outside.
+  - name: the-run-was-staged-after-clearing
+    role: precondition
     when: end
     sql: |
-      SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND guid <> @Og AND map = 230 AND health > 0
-    expect: {scalar: ">= 4"}
+      SELECT COUNT(*) FROM overseer_dungeon_run_event c
+      JOIN overseer_dungeon_run_event s ON s.family = c.family AND s.kind = 'phase'
+        AND s.detail LIKE '%-> STAGED_INSIDE%' AND s.id > c.id
+      WHERE c.family = 'Grug' AND c.kind = 'phase' AND c.detail LIKE '%CLEARING%' AND c.created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: magmus-was-credited
+    role: precondition
+    when: end
+    encounter: {instance: brd, boss: Magmus}
   - name: the-run-was-not-closed-split-failed
     role: check
     when: end

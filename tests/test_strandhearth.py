@@ -164,6 +164,60 @@ class Exit(unittest.TestCase):
         self.assertEqual(sh.why_not(m, LEADER, 1180.0), hc.BOUND_ELSEWHERE)
 
 
+class LongStrand(unittest.TestCase):
+    """A bind_farther member is not left split for hours (#3183)."""
+
+    def test_refused_before_the_long_strand(self):
+        self.assertEqual(
+            sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0),
+            sh.NO_NEARER,
+        )
+        self.assertFalse(
+            sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0)
+        )
+
+    def test_sent_after_the_long_strand(self):
+        self.assertEqual(sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS), "")
+        self.assertTrue(sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS))
+
+    def test_a_nearer_bind_is_not_called_a_long_strand(self):
+        self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
+        self.assertFalse(sh.long_strand(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS))
+
+    def test_every_other_refusal_still_refuses_after_it(self):
+        long = sh.LONG_STRAND_SECONDS * 10
+        self.assertEqual(
+            sh.why_not(able(stone=False), LEADER, 700.0, long), hc.NO_STONE
+        )
+        self.assertEqual(sh.why_not(able(alive=False), LEADER, 700.0, long), hc.DEAD)
+        self.assertEqual(
+            sh.why_not(able(cooldown=60.0), LEADER, 700.0, long), hc.ON_COOLDOWN
+        )
+        m = hc.Member(
+            name="Oz", at=None, bind=None, stone=True, cooldown=0.0, alive=True
+        )
+        self.assertEqual(sh.why_not(m, LEADER, 700.0, long), hc.BOUND_ELSEWHERE)
+
+    def test_the_watch_clock_is_the_stranded_time(self):
+        watch = {}
+        held = sh.parse_members_state(
+            "Oz|held where it stands, too far to walk back|3228"
+        )
+        sh.observe(watch, "Zug", held, 100.0)
+        sh.observe(watch, "Zug", held, 2000.0)
+        self.assertEqual(sh.stranded_seconds(watch, "Zug", "Oz", 2000.0), 1900.0)
+        self.assertEqual(sh.stranded_seconds(watch, "Zug", "Ug", 2000.0), 0.0)
+
+    def test_the_bridge_passes_the_stranded_time(self):
+        import pathlib
+
+        here = pathlib.Path(__file__).resolve().parents[1]
+        bridge = (here / "bridge.py").read_text(encoding="utf-8")
+        self.assertIn("strandhearth.stranded_seconds(", bridge)
+        self.assertIn("member, positions.get(leader), yards, stranded)", bridge)
+        self.assertIn("strandhearth.long_strand(", bridge)
+
+
 class HeldTooFar(unittest.TestCase):
     """A member the module has given up walking back is the most stranded of all.
 

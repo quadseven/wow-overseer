@@ -37,6 +37,32 @@ class TheFreedKnight(unittest.TestCase):
         for word in ("guild run", "hand-over run", "crafter walk"):
             self.assertIn(word, body)
 
+    def test_a_class_trainer_walk_does_not_hold_the_knight(self):
+        # 2026-12-04 (#3666): the hourly trainer walk the module refuses at
+        # once held Brug for its 45 minute step window, so the class quest
+        # pass met "is already on another guild walk" nearly every time.
+        body = BRIDGE.split("def _stranded_knights_freed", 1)[1].split("\n    def ", 1)[
+            0
+        ]
+        self.assertIn('"class trainer walk": getattr(self, "_train_walks", ())', body)
+        self.assertIn('"gear fetch walk": getattr(self, "_gear_fetch_walks", ())', body)
+
+    def test_a_trainer_walk_alone_frees_the_stranded_knight(self):
+        from types import SimpleNamespace
+
+        import claims
+        import classquest
+
+        knight = SimpleNamespace(
+            name="Brug",
+            online=True,
+            class_id=classquest.DEATH_KNIGHT,
+            map_id=classquest.DEATH_KNIGHT_START_MAP,
+        )
+        held = {"class trainer walk": {"Brug": 1.0}, "crafter walk": {}}
+        self.assertEqual(claims.stranded_knights([knight], {}, held), {"Brug"})
+        self.assertEqual(claims.stranded_knights([knight], {"Brug": 1.0}, held), set())
+
 
 class TheCampaignDoorRead(unittest.TestCase):
     def test_an_unread_campaign_door_does_not_fail_the_pass(self):

@@ -61,12 +61,20 @@ class FakeResolver(resolve.Resolver):
         }
         self.used = {2: {23, 24}}
         self.flags = {}
+        self.disabled = set()
 
     def characters(self, name):
         return [(self.chars[name], name)] if name in self.chars else []
 
     def family(self, family):
         return self.fam.get(family, [])
+
+    def roster_enabled(self, name):
+        if name in self.disabled:
+            return False
+        return (
+            True if any(n == name for f in self.fam.values() for _, n, _ in f) else None
+        )
 
     def guild_role(self, guild, skill_id):
         return self.guild.get((guild, skill_id), [])
@@ -1460,6 +1468,54 @@ class CompileTest(unittest.TestCase):
             self.assertNotIn("overseer_roster", s)
             self.assertNotIn("realm", s.lower())
 
+    def test_a_named_cast_member_off_the_roster_joins_it_so_it_logs_in(self):
+        # Quester and raid-seat casts never logged in: the proving world runs no
+        # random bots, so only the headless roster logs anybody in.
+        r = FakeResolver()
+        r.chars["Kellan"] = 9
+        d = doc()
+        d["cast"] = [{"who": "Kellan", "set": {"alive": True}}]
+        plan = compile_(d, r)
+        logins = [s for s in sql_of(plan) if "overseer_roster" in s]
+        self.assertEqual(
+            logins,
+            [
+                "INSERT INTO `acore_characters`.`overseer_roster` (`name`, `enabled`, "
+                "`family`, `lead`, `job`, `note`) VALUES ('Kellan', 1, 'Kellan', 0, "
+                "'rest', 'ephemeral cast login')"
+            ],
+        )
+        self.assertTrue(verify_statement(logins[0], SCHEMA))
+        self.assertTrue(any("Kellan is not on the roster" in n for n in plan.notes))
+
+    def test_a_family_member_or_selector_adds_no_roster_row(self):
+        d = doc()
+        d["cast"] = [
+            {"who": "family:zug", "set": {"alive": True}},
+            {"who": "Grug", "set": {"alive": True}},
+        ]
+        self.assertFalse([s for s in sql_of(compile_(d)) if "overseer_roster" in s])
+
+    def test_a_disabled_roster_row_is_invalid_not_silently_offline(self):
+        r = FakeResolver()
+        r.disabled.add("Grug")
+        with self.assertRaisesRegex(SeedError, "disabled roster row"):
+            compile_(doc(), r)
+
+    def test_the_roster_login_is_the_only_roster_write_the_verifier_passes(self):
+        cols = "(`name`, `enabled`, `family`, `lead`, `job`, `note`)"
+        vals = "VALUES ('Kellan', 1, 'Kellan', 0, 'rest', 'ephemeral cast login')"
+        for sql in (
+            f"REPLACE INTO `acore_characters`.`overseer_roster` {cols} {vals}",
+            "INSERT INTO `acore_characters`.`overseer_roster` (`name`, `enabled`, "
+            "`family`, `lead`, `job`, `drive_quest`) VALUES ('Kellan', 1, 'Kellan', 0, 'rest', 5)",
+            "INSERT INTO `acore_characters`.`overseer_roster` (`name`, `enabled`) "
+            "VALUES ('Kellan', 1)",
+            "UPDATE `acore_characters`.`overseer_roster` SET `enabled` = 1 WHERE `name` = 'Kellan'",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(SeedError):
+                verify_statement(sql, SCHEMA)
+
     def test_render_is_plain_sql(self):
         text = compile_(doc()).render()
         self.assertTrue(text.rstrip().endswith(";"))
@@ -1569,6 +1625,8 @@ class ScriptedCursor:
             self.rows = [(1, "Grug")]
         elif sql == resolve.QUERIES["character"]:
             self.rows = [(5, 0)]
+        elif sql == resolve.QUERIES["roster"]:
+            self.rows = [(1,)]  # Grug is on the family roster
         elif sql.startswith(("INSERT", "REPLACE", "UPDATE", "DELETE")):
             self.conn.executed.append(sql)
         else:
