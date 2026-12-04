@@ -12,9 +12,7 @@ from ephemeral import dbschema, judge, lint
 from ephemeral.miniyaml import loads
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DECREE_PATH = (
-    ROOT / "data" / "decrees" / "ground-move-past-the-point-limit-is-refused.yaml"
-)
+DECREE_PATH = ROOT / "data" / "decrees" / "ground-move-to-a-far-trainer-is-refused.yaml"
 START_X = -6632.0
 START_Y = -2178.0
 GO_XY_RE = re.compile(r"^go\s+(-?\d+(?:\.\d+)?);(-?\d+(?:\.\d+)?)$")

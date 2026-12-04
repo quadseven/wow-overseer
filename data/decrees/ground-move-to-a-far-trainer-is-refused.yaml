@@ -21,13 +21,14 @@
 # the line on the way (the ground under a moving character is not in any table); the airborne guard's own
 # line is not asserted, because the control image has no guard and a check must fail there for the same
 # reason.
-# Fresh id (issue 3279): `eph due` keys results by decree id, and batch 1bd18f of the old id
-# ground-move-is-not-flown-in-a-straight-line was decided, so the edited decree never came due again
-# under that id. Numeric proves and box let `eph report` tick the box on issue 2937.
+# Fresh id (issue 3279): `eph due` keys results by decree id, and batch 2bfe5f of the old id
+# ground-move-past-the-point-limit-is-refused was decided non-discriminating (a control run PASSed), so
+# the improved 3000-yard act never came due again under that id. This id is fresh so the rewritten decree
+# runs once; numeric proves and box let `eph report` tick the box on issue 2937.
 # Fix: mod-overseer pull 1630, named by its squash merge on main: fix presence asks whether the commit is an
 # ancestor of each image's pin, and the branch commit of the pull is an ancestor of neither.
 decree: v1
-id: ground-move-past-the-point-limit-is-refused
+id: ground-move-to-a-far-trainer-is-refused
 proves: 2937
 box: "The fix is proven in a test world, control FAIL and treatment PASS"
 fix: {repo: quadseven/mod-overseer, commit: "b4f28d4f4fb1b7e55f335f3586d11684e22e7d90"}
