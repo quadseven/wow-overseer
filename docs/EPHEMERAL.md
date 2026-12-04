@@ -262,7 +262,7 @@ Lessons from the runs so far:
 - At the pinned mod-playerbots commit a solo headless bot has no master, so the
   `go` bot command does nothing; group the family around a leader (`arrange.group`) when the ticket's
   behaviour needs it. The comment in
-  `ground-move-past-the-point-limit-is-refused` records the measurement.
+  `ground-move-to-a-far-trainer-is-refused` records the measurement.
 
 ## How it complements fidelity (#2281) and liveproof (#2125)
 
