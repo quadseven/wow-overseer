@@ -17301,6 +17301,10 @@ class Bridge(discord.Client):
             cohort=getattr(cohort, "key", None),
             distance=townslot.stop_yards("economy", await asyncio.to_thread(
                 _nearest_vendor_yards, leader)),
+            # A town errand can renew its reservation at every step while a
+            # bounded follower is left behind. Give a sustained vendor ask a
+            # turn after one reservation, ahead of the general one-hour bound.
+            priority_after=townslot.RESERVE_SECONDS,
         )
         if not aimed:
             log.info(
@@ -22564,6 +22568,13 @@ class Bridge(discord.Client):
             "dues walk": self._dues_walks,
             "hand-over run": self._guild_mail_runs,
             "crafter walk": self._crafter_walks,
+            # A class trainer walk is written for the knight about hourly and
+            # held for GUILD_STEP_SECONDS (45 minutes) even when the module
+            # refuses it at once ("no trainer ... reachable by a safe
+            # crossing"), so it starved the class quest that frees the knight
+            # (wow-overseer#3666, 2026-12-04: Brug held from 06:35 past 07:19).
+            "class trainer walk": getattr(self, "_train_walks", ()),
+            "gear fetch walk": getattr(self, "_gear_fetch_walks", ()),
         }
         freed = self._claims.freed_knights(members, self._job_steps, held)
         for name, labels in self._claims.stranded_held_labels(
@@ -23453,6 +23464,10 @@ class Bridge(discord.Client):
                 if step.action == classquest.ACTION:
                     self._class_hunts.give_up(step.holder, step.key, time.time())
                 return False
+            # A use that summons the quest NPC the next row takes from or hands
+            # in to changes no counter; the take or hand-in still follows (#3611).
+            if verdict.state == classuse.NOTHING and questers.summons_npc(step):
+                return True
             if verdict.state not in (classuse.RETRY, classuse.ELSEWHERE):
                 return False
             if (step.action == classquest.ACTION
@@ -40893,7 +40908,8 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
                | {int(r["entry"]) for r in focus_rows}
                | {int(r["entry"]) for r in summon_rows}
                | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                  if (r.get(f"npc{i}") or 0) < 0})
+                  if (r.get(f"npc{i}") or 0) < 0}
+               | classquest.released_objects(objectives))
     object_rows = _class_rows(cur, "class quest object spawns",
                               classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     return use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows
@@ -46203,6 +46219,11 @@ def _quester_catalogue():
             return None
         qids = ids(r["id"] for r in quests)
         givers = _job_read(cur, "quester quest givers", classquest.GIVERS_SQL.format(quests=qids))
+        givers.extend(_job_read(
+            cur,
+            "quester quest gameobject givers",
+            classquest.GAMEOBJECT_GIVERS_SQL.format(quests=qids),
+        ))
         items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
         loot = _class_rows(cur, "quester quest loot", classquest.LOOT_SQL, "items", items)
         entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
@@ -46211,6 +46232,8 @@ def _quester_catalogue():
                              entries)
         starts = _job_read(cur, "quester quest starters", questers.STARTERS_SQL.format(quests=qids))
         ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
+        summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
+                                "entries", questers.creature_npc_entries(starts, ends))
         links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
         conditions = _job_read(cur, "quester quest conditions",
                                 classquest.CONDITIONS_SQL.format(quests=qids))
@@ -46221,7 +46244,8 @@ def _quester_catalogue():
                               classquest.OBJECT_SPAWNS_SQL, "entries",
                               {int(r["entry"]) for r in chests})
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
-                                            links, chests, objects, conditions)
+                                            links, chests, objects, conditions,
+                                            summoner_rows=summoners)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
@@ -46243,6 +46267,8 @@ def _fetch_quester_facts(names: list) -> tuple:
         log_rows = _job_read(cur, "quester quest logs", questers.LOG_SQL.format(guids=guids))
         done_rows = _job_read(cur, "quester rewarded quests",
                               questers.REWARDED_SQL.format(guids=guids))
+        unique_rows = _job_read(cur, "quester owned unique rewards",
+                                questers.OWNED_UNIQUE_REWARDS_SQL.format(guids=guids))
         rep_rows = _job_read(cur, "quester reputation",
                              questers.REPUTATION_SQL.format(guids=guids))
         skill_rows = _job_read(cur, "quester skills",
@@ -46256,6 +46282,11 @@ def _fetch_quester_facts(names: list) -> tuple:
     members = questers.members_from_rows(
         rows, log_rows, done_rows, rep_rows, skill_rows
     )
+    unique_by_guid = {}
+    for row in unique_rows:
+        unique_by_guid.setdefault(int(row["guid"]), {})[int(row["quest"])] = int(row["item"])
+    members = [dataclasses.replace(m, owned_unique_rewards=unique_by_guid.get(
+        int(row["guid"]), {})) for m, row in zip(members, rows)]
     # A quest that hands over an item needs a free bag slot for it (#1732).
     free = _fetch_free_slots([m.name for m in members])
     members = [dataclasses.replace(m, free_slots=free.get(m.name)) for m in members]
