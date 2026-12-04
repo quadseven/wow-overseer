@@ -492,7 +492,7 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
     """#584: each new ask with two doors goes to Jev once before it is
     written, and the judgment is recorded."""
 
-    def test_the_post_is_rewritten_and_the_judgment_recorded(self):
+    def test_the_best_need_stays_and_the_judgment_recorded(self):
         post = two_door_post()
         recorded = []
         client = jev.Client(
@@ -502,8 +502,9 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
             out = asyncio.run(
                 bridge._guild_social_doors(client, gs.Pass(posts=(post,)))
             )
-        self.assertEqual(out.posts[0].target, "wailing")
+        self.assertEqual(out.posts[0].target, "deadmines")
         self.assertEqual([j.kind for j in recorded], [gs.KIND_ASK_DOOR])
+        self.assertEqual(recorded[0].acted, jev.HEURISTIC)
 
     def test_a_failure_keeps_the_heuristics_door(self):
         post = two_door_post()
