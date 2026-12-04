@@ -12,6 +12,7 @@ cooldown the class quest asks use, so a repeated pass cannot spam the guild.
 """
 
 import datetime
+import pathlib
 import unittest
 from unittest import mock
 
@@ -716,6 +717,92 @@ class AYesOnAClosedAskHoldsNobody(unittest.TestCase):
         )
         self.assertEqual([(r.ask_id, r.member) for r in found.replies], [(6, "Helper")])
         self.assertEqual(found.posts, ())
+
+
+def promised(id_, asker, helper, **kw):
+    reason = "%s is in reach to group up for the way out" % helper
+    return ask(id_, asker, reason=reason, **kw)
+
+
+def closing(id_, asker, helper):
+    return promised(id_, asker, helper, expires_at=NOW - datetime.timedelta(seconds=1))
+
+
+class TheNamedHelperAnswersItsOwnAsk(unittest.TestCase):
+    """#3548: asks closed with a mate named in reach and no yes. An older ask
+    took the nearest mate first, even the one a newer ask had named."""
+
+    def test_an_older_ask_does_not_take_a_newer_asks_named_helper(self):
+        mates = [
+            mate("Early", 26, 1, at=NEAR, zone_id=HILLSBRAD),
+            mate("Looper", 26, 3, at=NEAR, zone_id=HILLSBRAD),
+            mate("Aaa", 26, 2, at=NEAR, zone_id=HILLSBRAD),
+            mate("Zzz", 28, 4, at=NEAR, zone_id=HILLSBRAD),
+        ]
+        loops = {"Early": loop_of("Early"), "Looper": loop_of()}
+        asks = [promised(6, "Early", "Gone"), promised(7, "Looper", "Aaa")]
+        found = deathask.plan_pass(loops, mates, asks, NOW)
+        self.assertEqual(
+            [(r.ask_id, r.member) for r in found.replies], [(6, "Zzz"), (7, "Aaa")]
+        )
+
+    def test_a_post_does_not_name_a_mate_an_open_ask_still_waits_on(self):
+        looper, helper = looper_and_mate()
+        other = mate("Other", 26, 3, at=NEAR, zone_id=HILLSBRAD)
+        loops = {"Looper": loop_of(), "Other": loop_of("Other")}
+        with mock.patch.object(deathask, "REPLIES_PER_PASS", 0):
+            found = deathask.plan_pass(
+                loops, [looper, other, helper], [promised(7, "Looper", "Helper")], NOW
+            )
+        self.assertEqual(found.posts, ())
+
+
+class AnAskClosingWithNoYesSaysWhy(unittest.TestCase):
+    def reasons(self, asks, **kw):
+        looper, helper = looper_and_mate()
+        loops = kw.pop("loops", {"Looper": loop_of()})
+        mates = kw.pop("mates", [looper, helper])
+        return deathask.plan_pass(loops, mates, asks, NOW, **kw).reasons
+
+    def test_a_held_helper_is_named_with_why_it_was_held(self):
+        found = self.reasons(
+            [closing(7, "Looper", "Helper")], held={"Helper": "mid job"}
+        )
+        self.assertEqual(
+            found, ((7, "closed with no yes: Helper was not free: mid job"),)
+        )
+
+    def test_a_recovered_asker_is_named(self):
+        found = self.reasons([promised(7, "Looper", "Helper")], loops={})
+        self.assertEqual(
+            found, ((7, "closed with no yes: Looper left the death loop"),)
+        )
+
+    def test_a_helper_that_walked_off_is_named(self):
+        looper, _helper = looper_and_mate()
+        far = mate("Helper", 28, 2, at=(90000.0, 90000.0), zone_id=HILLSBRAD)
+        found = self.reasons([closing(7, "Looper", "Helper")], mates=[looper, far])
+        self.assertEqual(
+            found, ((7, "closed with no yes: Helper was no longer in reach"),)
+        )
+
+    def test_an_ask_that_drew_a_yes_keeps_its_reason(self):
+        found = self.reasons(
+            [closing(7, "Looper", "Helper")], answers=[yes(1, 7, "Helper")]
+        )
+        self.assertEqual(found, ())
+
+    def test_a_live_ask_keeps_its_promise(self):
+        found = self.reasons(
+            [promised(7, "Looper", "Helper")], held={"Helper": "mid job"}
+        )
+        self.assertEqual(found, ())
+
+    def test_the_social_pass_writes_the_death_pass_reasons(self):
+        bridge_source = (
+            pathlib.Path(deathask.__file__).parent / "bridge.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("reasons=social.reasons + death_pass.reasons", bridge_source)
 
 
 if __name__ == "__main__":

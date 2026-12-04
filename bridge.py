@@ -27250,6 +27250,7 @@ class Bridge(discord.Client):
                     expire=social.expire + death_pass.expire,
                     replies=social.replies + death_pass.replies,
                     filled=social.filled + death_pass.filled,
+                    reasons=social.reasons + death_pass.reasons,
                     notes=social.notes + death_pass.notes)
             run_id = await asyncio.to_thread(_write_guild_social, social)
         except BaseException:
