@@ -1468,6 +1468,10 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
     helpers = sum(1 for a in current if a.state == YES and a.stance == HELPS)
     carriers = sum(1 for a in current if a.state == YES and a.stance == CARRIES)
     out = []
+    # Lines already chosen for another helper on this ask are avoided too, so
+    # two helpers never emit the same nonempty sentence (#3683); both keep
+    # their yes replies. `said` carries each member's own recent wording.
+    chosen: list = []
     for _scarce, _neg, name, mate, stance, need in _candidates(
         board, ask, open_seats, spoken
     ):
@@ -1483,25 +1487,25 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
         open_seats.remove(role)
         helpers += 1 if stance == HELPS else 0
         carriers += 1 if stance == CARRIES else 0
-        out.append(
-            Reply(
-                ask.id,
-                name,
-                role,
-                stance,
-                # vary by the ask's id (#1636): the same member answering
-                # two asks does not say the identical sentence twice.
-                answer_line(
-                    name,
-                    role,
-                    stance,
-                    door,
-                    need,
-                    vary=ask.id,
-                    avoid=board.said.get(name, ()),
-                ),
-            )
+        said = board.said.get(name, ())
+        if isinstance(said, Mapping):
+            avoid = {**said, **{line: 0 for line in chosen}}
+        else:
+            avoid = [*said, *chosen]
+        line = answer_line(
+            name,
+            role,
+            stance,
+            door,
+            need,
+            # vary by the ask's id (#1636): the same member answering
+            # two asks does not say the identical sentence twice.
+            vary=ask.id,
+            avoid=avoid,
         )
+        out.append(Reply(ask.id, name, role, stance, line))
+        if line:
+            chosen.append(line)
         spoken.add(name)
     return out
 
