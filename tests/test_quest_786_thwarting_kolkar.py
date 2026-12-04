@@ -132,5 +132,21 @@ class TheQuestGiverIsInReach(unittest.TestCase):
         # Distance from walk end to giver spawn: ~1 yard, well within 20-yard radius
 
 
+class AHuntWalksToTheCreatureSpawn(unittest.TestCase):
+    """SPAWNS_SQL rows carry no `creature` column; the hunt's walk must still
+    name a creature spawn, never a gameobject with the same guid."""
+
+    def test_the_hunt_walk_names_a_creature_spawn(self):
+        cat = kolkar_world()
+        member = holder({})
+        move = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(move.kind, classquest.HUNT)
+        step = questers.step_for(member, move, 2000, cat.quest(786))
+        self.assertEqual(
+            step.walk.command,
+            "walk-to-spawn creature:%d near:12 max:2000" % move.spot.guid,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

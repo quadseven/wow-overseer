@@ -3349,22 +3349,30 @@ def destroy_step(member, carried, kept, cat: Catalogue, recent, tried=(), guard=
     )
 
 
+def _walks_to_object(move) -> bool:
+    """True when the move's spot is a gameobject spawn. Only a quest giver or
+    ender row says so by `creature` (GAMEOBJECT_GIVERS_SQL reads 0): a
+    SPAWNS_SQL creature spawn has no such column, so its flag is False too and
+    must not make a hunt walk name a gameobject (#3677)."""
+    if isinstance(move.spot, ObjectSpawn):
+        return True
+    named = move.kind in (classquest.TAKE, classquest.TURN_IN)
+    return named and not move.spot.creature
+
+
 def _walk_row(member, move, cap):
     """The walk to the move's spawn, None for a move with no spot."""
     if move.spot is None:
         return None
+    to_object = _walks_to_object(move)
     if move.kind in (classquest.TAKE, classquest.TURN_IN):
-        near = (
-            QUESTER_OBJECT_NEAR
-            if not getattr(move.spot, "creature", True)
-            else QUESTER_NPC_NEAR
-        )
+        near = QUESTER_OBJECT_NEAR if to_object else QUESTER_NPC_NEAR
     elif move.kind == classquest.USE:
         near = int(classquest.USE_NEAR)
     else:
         near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
-        OBJECT_KIND if not getattr(move.spot, "creature", True) else "creature",
+        OBJECT_KIND if to_object else "creature",
         int(move.spot.guid),
         int(move.spot.map_id),
         float(move.spot.x),
