@@ -1611,7 +1611,9 @@ def report(plan: Rhythm) -> str:
 
 # The gathering trades a walk to a field serves (#215). Skinning is left out
 # for the reason `gatheraim.lowest_gatherer` gives: it comes off corpses, so
-# roaming is already the walk.
+# roaming is already the walk. wow-overseer#2269 gap 3 decided this stays the
+# case: Skinning does not join NODE_TRADES and gets no separate walk. A family
+# short only of leather roams to kill beasts, which is the skinning walk.
 NODE_TRADES = frozenset({"herbalism", "mining"})
 
 
