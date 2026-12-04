@@ -9,6 +9,7 @@ import unittest
 import bag_pressure
 import jev_activity
 import jev_family_intent
+import townslot
 import vendor_stall
 
 
@@ -481,3 +482,72 @@ class TheHeldFollowerGuardHasABound(unittest.TestCase):
         body = body[: body.index("\n    async def ", 10)]
         self.assertIn("vendor_stall.without_left_behind(", body)
         self.assertIn("trip_names, trip_free, trip_sellable, in_run", body)
+
+    def test_vendor_trip_gets_a_turn_after_a_fresh_town_errand_reservation(self):
+        """The follower bound cannot wait behind a renewed reservation for an hour."""
+        tree = ast.parse(BRIDGE)
+        method = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_take_vendor_aim"
+        )
+        namespace = {
+            "asyncio": asyncio,
+            "bag_pressure": bag_pressure,
+            "townslot": townslot,
+            "_nearest_vendor_yards": lambda _leader: None,
+            "log": types.SimpleNamespace(info=lambda *_args: None),
+        }
+        exec(
+            compile(ast.Module(body=[method], type_ignores=[]), "bridge.py", "exec"),
+            namespace,
+        )
+
+        slot = townslot.Slot(
+            releasable=lambda aim: aim.startswith("at:") or aim == "vendor"
+        )
+        slot.reserve("town errand", 0.0, "bag room")
+        town = slot.want(
+            claimant="town errand",
+            character="Zug",
+            aim="at:0:1,2,3",
+            leader="Zug",
+            column="",
+            retaskable=("",),
+            now=0.0,
+            urgent=True,
+        )
+        slot.settle(town, True, 0.0)
+
+        class Bridge:
+            now = 1.0
+
+            async def _claim_town_slot(self, claimant, leader, aim, **kwargs):
+                decision = slot.want(
+                    claimant=claimant,
+                    character=leader,
+                    aim=aim,
+                    leader=leader,
+                    column="at:0:1,2,3",
+                    retaskable=("", "vendor"),
+                    now=self.now,
+                    urgent=kwargs["urgent"],
+                    distance=kwargs["distance"],
+                    priority_after=kwargs.get("priority_after"),
+                )
+                if decision.granted:
+                    slot.settle(decision, True, self.now)
+                return decision.granted
+
+        bridge = Bridge()
+        take = namespace["_take_vendor_aim"]
+        self.assertFalse(
+            asyncio.run(take(bridge, bag_pressure.VENDOR_ERRAND_AIM, "Zug"))
+        )
+        slot.unreserve("town errand")
+        slot.reserve("town errand", 1199.0, "bag room")
+        bridge.now = 1202.0
+        self.assertTrue(
+            asyncio.run(take(bridge, bag_pressure.VENDOR_ERRAND_AIM, "Zug"))
+        )
