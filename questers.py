@@ -2312,7 +2312,10 @@ def failures(
             continue
         # The core cannot award a second unique item. This is an inventory
         # hold, not evidence that the quest or its ender is broken.
-        if qid in member.owned_unique_rewards and _quest_complete(quest, status, prog):
+        if qid in member.owned_unique_rewards and (
+            _quest_complete(quest, status, prog)
+            or (classhunt.wanted(quest) == 0 and not quest.objects and not quest.uses)
+        ):
             continue
         reason = _broken_reason(
             quest,
