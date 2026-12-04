@@ -106,6 +106,7 @@ PURE MODULE: rows in, steps and sentences out. No MySQL, no clock.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -136,6 +137,7 @@ import guildtrades
 import guineapig
 import hunterpet
 import keep
+import lootpolicy
 import mountbuy
 import purse
 import pvpgear
@@ -1060,6 +1062,17 @@ def passing_hearth_row(r) -> bool:
         and r.status in TRAIN_FAILED
         and (r.refusal or r.reason) in PASSING_HEARTH_REASONS
     )
+
+
+def retry_passing(source) -> frozenset:
+    """The refusals the shared retry gate (retrygate.hold) leaves out for a
+    step whose first row is `source`: this pass's hearth asks again on the
+    short clock after a fight, a move or a cast in flight stopped it
+    (PASSING_HEARTH_REASONS), so the gate must not give it up for hours
+    (#2138). Empty for every other source."""
+    if action_of(source) == "hearth":
+        return PASSING_HEARTH_REASONS
+    return frozenset()
 
 
 def _refused_for_room(r) -> bool:
@@ -2857,9 +2870,81 @@ def vendor_judge(member, protected=frozenset()) -> vendorsale.Judge:
     )
 
 
-def vendor_stacks(member, kept, protected=frozenset()) -> list:
+# THE GUILD LOOT POLICY'S READ OF ONE PLAN PASS (#1592): holder name -> the
+# guids of the carried stacks a `sell` row may be written for. The bridge reads
+# it with the policy the row writer asks (bridge._guild_sale_policy) before the
+# plan runs, and `sale_policy` holds it for the plan alone, because the plan is
+# synchronous and reads no database. A member the read does not name is
+# planned as before.
+_SALE_POLICY: dict = {}
+
+
+@contextlib.contextmanager
+def sale_policy(allowed_by_holder):
+    """Hold the loot policy's read of this pass for the plan inside the block."""
+    global _SALE_POLICY
+    held, _SALE_POLICY = _SALE_POLICY, dict(allowed_by_holder or {})
+    try:
+        yield
+    finally:
+        _SALE_POLICY = held
+
+
+# A member whose bags stand at or under this many free slots is judged by the
+# sale policy's read: the sales that matter to it are the ones for room.
+SALE_POLICY_FREE_SLOTS = 8
+
+
+def sale_candidates(member) -> tuple:
+    """The stacks whose `sell` row the loot policy must be asked about before
+    the plan lists them: priced gray and common stacks the member carries, and
+    every stack its raid seat's item plan sells (lootpolicy.decide files each
+    uncommon or better item under another route, so only the plan's own sales
+    can name one). Empty for a member whose bags are not tight."""
+    free = member.free_slots
+    if free is None or not (
+        loot_room_short(member) or int(free) <= SALE_POLICY_FREE_SLOTS
+    ):
+        return ()
+    own = [
+        c
+        for c in (member.carried or ())
+        if int(c.quality) <= lootpolicy.COMMON and int(c.sell_price) > 0
+    ]
+    have = {int(c.guid) for c in own}
+    own += [
+        c
+        for c in (member.plan_sales or ())
+        if int(c.sell_price) > 0 and int(c.guid) not in have
+    ]
+    return tuple(own)
+
+
+def policy_allows(member, stack) -> bool:
+    """Whether the policy's read of this pass lets a sell row go for `stack`.
+    True for a member the read does not name."""
+    allowed = _SALE_POLICY.get(member.name)
+    return allowed is None or int(stack.guid) in allowed
+
+
+def vendor_stacks(member, kept, protected=frozenset(), allow=None) -> list:
     """The stacks this member sells at the counter, priciest first, at most
-    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold."""
+    MAX_SALES: every one vendorsale lets go that overseer_keep does not hold.
+
+    `allow(stack)`, when given, is asked before the MAX_SALES cut: a stack it
+    refuses is left out, so the cut keeps the stacks a sell row can be written
+    for (questers.sell_step passes the guild loot policy, #1813).
+
+    PLANS ONLY WHAT THE LOOT POLICY LETS GO (#1592). Every sell row passes the
+    guild loot policy (#2723) and the first row it refuses ends the step, so a
+    pricier uncommon gem or green piece in front of the white goods meant a
+    walk that arrived and sold nothing: in the 71 hours to 2026-12-01 15:40Z
+    the guild members' make-room, sale and seat sale walks arrived 630 times
+    and wrote 4 sell rows. When the pass holds the policy's read of this
+    member (`sale_policy`), a stack it does not list is left out before the
+    cut, for every caller that passes no `allow` of its own."""
+    if allow is None and member.name in _SALE_POLICY:
+        allow = functools.partial(policy_allows, member)
     judge = vendor_judge(member, protected)
     second_best = vendorsale.redundant_upgrades(member.carried, judge)
     second_best |= vendorsale.cloth_overflow(member.carried, judge)
@@ -2879,6 +2964,8 @@ def vendor_stacks(member, kept, protected=frozenset()) -> list:
         and not _kept(member.name, c, kept)
         and int(c.guid) not in member.swapped_out
     ]
+    if allow is not None:
+        own = [c for c in own if allow(c)]
     return sorted(
         own,
         key=lambda c: (-int(c.sell_price) * int(c.count), int(c.guid)),
@@ -2914,13 +3001,18 @@ def junk_sales(member, kept, action="gear") -> tuple:
 def sale_spares_step(step, row) -> bool:
     """Whether a sell row that was not served leaves the rest of `step` to run.
 
-    A supply trip sells junk first to make room, then buys. The guild loot
-    policy refuses a sell row for any stack it files for a route other than the
-    vendor, and a refused row is not written at all; if that ended the step,
-    the walk to the vendor would arrive and nothing would be bought. The sale is
-    only room-making: a buy that finds no room is refused by the world itself.
-    Every other step keeps its rule that a row which fails ends it."""
-    return step.action == restsupply.ACTION and row.kind == "sell"
+    A supply trip and a class reagent trip (#2622) sell junk first to make
+    room, then buy. The guild loot policy refuses a sell row for any stack it
+    files for a route other than the vendor, and a refused row is not written
+    at all; if that ended the step, the walk to the vendor would arrive and
+    nothing would be bought. The sale is only room-making: a buy that finds no
+    room is refused by the world itself. Every other step keeps its rule that a
+    row which fails ends it."""
+    return step.action in _SALE_SPARED_ACTIONS and row.kind == "sell"
+
+
+# The steps whose sell rows only make room for the buys behind them.
+_SALE_SPARED_ACTIONS = frozenset({restsupply.ACTION, classreagents.ACTION})
 
 
 def sale_notes(stacks) -> tuple:
@@ -4992,7 +5084,14 @@ def _on_call_step(m, door, recent, cap, shards):
     )
 
 
-def plan(
+def plan(members, *, sale_ok=None, **kwargs):
+    """`_plan`, with the loot policy's read of this pass (`sale_policy`, #1592)
+    held for it: `sale_ok` is bridge._guild_sale_policy's answer."""
+    with sale_policy(sale_ok):
+        return _plan(members, **kwargs)
+
+
+def _plan(
     members,
     *,
     masters=None,
@@ -5324,6 +5423,7 @@ def _plan_ordered_member(member, inputs, state):
             state.notes,
             state.helps,
             state.ask_yields,
+            _offer_for(inputs.pets, member.name),
         )
         if why:
             state.class_holds[member.name] = why
@@ -5552,13 +5652,19 @@ def _commit_roster_step(member, step, inputs, state):
                 inputs.campaign,
             ),
         )
-        if crossing is None:
-            return
-        step = crossing
+        if crossing is not None:
+            step = crossing
+            state.notes.append(
+                "%s takes its boat off the isle instead of waiting" % member.name
+            )
+        else:
+            step = profession_instead(member, step, inputs, state)
+            if step is None:
+                return
+            state.notes.append(
+                "%s walks to learn an assigned trade instead of waiting" % member.name
+            )
         state.lines[member.name] = step.said
-        state.notes.append(
-            "%s takes its boat off the isle instead of waiting" % member.name
-        )
         started, allowance = _allowance(step, state.counters, inputs.per_guild)
     started[member.guild] = started.get(member.guild, 0) + 1
     state.busy.add(member.name)
@@ -5900,8 +6006,10 @@ def _plan_class_only_member(
     notes,
     helps,
     ask_yields,
+    pet=None,
 ):
-    """Offer an unassigned seat only its class step, returning a hold reason."""
+    """Offer an unassigned seat its class step, then a hunter's first pet (a
+    class tool, #3499), returning a hold reason. Nothing else is offered here."""
     step, doing, note = class_step(
         member, book, recent, cap, hunts, now, far, kept, crafters, master
     )
@@ -5913,6 +6021,12 @@ def _plan_class_only_member(
     lines[member.name] = doing or "Idle"
     if note:
         notes.append(note)
+    if step is None and not asked:
+        step, said, pet_note = _pet_first(member, pet, recent, cap, far)
+        if pet_note:
+            notes.append(pet_note)
+        if step is not None:
+            lines[member.name] = said
     if step is None:
         return ""
     started, allowance = _allowance(step, counters, per_guild)
@@ -6229,6 +6343,39 @@ def isle_crossing_first(m, leveling, recent, cap, room=True, loop=None, campaign
     if not _level_crossing(step) or not _room_for(room, step):
         return None
     return step, doing
+
+
+def profession_instead(m, refused, inputs, state):
+    """The profession errand a member starts in place of a step the commit
+    refused, or None: refused for a fight, offline or already walking, the
+    refused step was itself the errand, it lacks no assigned trade, or the
+    errand's own allowance (PROFESSION_STEPS_PER_GUILD) is used up.
+
+    A seat whose first rung (its bag trip, say) is refused on a used-up
+    allowance writes no row, so no cooldown starts and the same rung is
+    refused again next pass: without this the seat would never reach the
+    profession errand below it, while the errand's own allowance stood
+    unused. Learning a trade needs no bag room."""
+    if is_profession_errand(refused):
+        return None
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    step, _note = _profession_first(
+        m,
+        state.assigned,
+        _offer_for(inputs.pvp, m.name),
+        inputs.pending,
+        inputs.recent,
+        inputs.cap,
+    )
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if _step_refusal(m, state.busy, started, allowance, step):
+        return None
+    if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):
@@ -7530,8 +7677,6 @@ def inn_step(m, world, recent, cap, loop=None):
     )
     if m.name in getattr(world, "roster", ()):
         return None
-    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
-        return None
     if _cooling(m, guildlevel.INN_ACTION, recent):
         return None
     # THE HOME'S ZONE, NOT ITS AREA (#2006). Once a member binds at an inn the
@@ -7545,6 +7690,17 @@ def inn_step(m, world, recent, cap, loop=None):
         getattr(m, "home_y", None),
         m.home_zone,
     )
+    # THE CAP GUARD (#724, #3501). A member at the level cap does not level, so
+    # the bind is for the walk that follows its level: it stays put, except
+    # where its home is a levelling hub it has outgrown (the zone's quests top
+    # out below its level, guildlevel.hub_home_outgrown), which it only hearths
+    # back into, among elites of its own level (320 level 60 deaths in The
+    # Hinterlands, #3501), or where its home is in its death loop's zone.
+    if int(m.level) >= guildlevel.LEVEL_CAP and not leaves:
+        sides = getattr(world, "bands", {}) or {}
+        team = guildlevel.side_of(m.race)
+        if not guildlevel.hub_home_outgrown(m.level, home, sides.get(team, {})):
+            return None
     inn, hub = guildlevel.bind_inn(
         m.level,
         m.race,
@@ -9197,7 +9353,11 @@ def _room_material_sale(m, said, kept, book, cap, need):
     value stacks a vendor buys, as many as the move needs. A player out of
     room sells its meat at the next vendor; it does not throw it away."""
     priced = sorted(
-        (c for c in _room_materials(m, kept, book) if int(c.sell_price) > 0),
+        (
+            c
+            for c in _room_materials(m, kept, book)
+            if int(c.sell_price) > 0 and policy_allows(m, c)
+        ),
         key=lambda c: (int(c.sell_price) * int(c.count), int(c.guid)),
     )[: max(1, int(need))]
     return _room_vendor_step(m, said, priced, cap)

@@ -17,6 +17,8 @@
 .clip-stage i { font-size: 44px; }
 .clip-stage:hover { color: var(--color-text); }
 .clip-subject { font-size: var(--fs-3); font-weight: 500; overflow-wrap: anywhere; }
+.clip-context { font-size: var(--fs-2); overflow-wrap: anywhere; }
+.clip-earlier { display: grid; }
 .clip-meta { font-size: var(--fs-1); color: var(--color-neutral-400); overflow-wrap: anywhere; }
 .clip-video { width: 100%; max-width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius-md); }
 .clip-slot { aspect-ratio: 16 / 9; }

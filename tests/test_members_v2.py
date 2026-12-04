@@ -851,6 +851,40 @@ class TheStuckWatchNote(unittest.TestCase):
         )
         self.assertEqual(updated["TestMember"]["last_logged_at"], NOW)
 
+    def test_a_filed_stall_with_no_refusal_says_no_rescue_path_acts_on_it(self):
+        since = NOW - members.STUCK_BOUND_SECONDS - 1
+        stall = stuck_row("Idler", since, "unknown: no level gained.", kind="stall")
+        hold = stuck_row("Waiter", since, "Waiting for movement.")
+
+        notes, lines = members.stuck_watch_updates([stall, hold], NOW, {}, {}, NOW)
+
+        self.assertEqual(
+            notes["Idler"]["last_refusal"], "no rescue path acts on a filed stall"
+        )
+        self.assertEqual(notes["Waiter"]["last_refusal"], "no refusal reason recorded")
+        self.assertIn(
+            "stuck guard: member=Idler kind=stall "
+            "last_refusal=no rescue path acts on a filed stall",
+            lines,
+        )
+
+    def test_a_recorded_refusal_still_wins_over_the_stall_default(self):
+        since = NOW - members.STUCK_BOUND_SECONDS - 1
+        stall = stuck_row("Idler", since, "unknown: no level gained.", kind="stall")
+
+        notes, _lines = members.stuck_watch_updates(
+            [stall], NOW, {"Idler": "no route is available"}, {}, NOW
+        )
+
+        self.assertEqual(notes["Idler"]["last_refusal"], "no route is available")
+
+    def test_an_under_bound_stall_is_not_noted(self):
+        stall = stuck_row("Idler", NOW - 60, "unknown: no level gained.", kind="stall")
+
+        notes, lines = members.stuck_watch_updates([stall], NOW, {}, {}, NOW)
+
+        self.assertEqual((notes, lines), ({}, []))
+
 
 class TheLatestRefusalReason(unittest.TestCase):
     def test_it_uses_the_newest_refusal_and_reads_its_result_reason(self):

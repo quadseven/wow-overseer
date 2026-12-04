@@ -8,6 +8,10 @@ import re
 _ICON_CLASS = re.compile(
     r"(?<![\w-])(ph-fill|ph)\s+ph-([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?![a-z0-9-])"
 )
+# The shell's NAV names a section's icon bare and draws it in both weights
+# ("ph-fill" for the current section, "ph" for the rest), so no class literal
+# names it.
+_NAV_ICON = re.compile(r'\{ key: "[a-z]+",[^}]*icon: "([a-z0-9-]+)"')
 
 
 def icons_in_sources(root: pathlib.Path | None = None) -> dict[str, set[str]]:
@@ -27,6 +31,10 @@ def icons_in_sources(root: pathlib.Path | None = None) -> dict[str, set[str]]:
             used[weight].add(name)
         if "ph ph-caret-" in text:
             used["ph"].update({"caret-up", "caret-down"})
+        if path == app / "shell.js":
+            for name in _NAV_ICON.findall(text):
+                used["ph"].add(name)
+                used["ph-fill"].add(name)
     return used
 
 

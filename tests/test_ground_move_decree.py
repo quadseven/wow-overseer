@@ -13,7 +13,7 @@ from ephemeral.miniyaml import loads
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DECREE_PATH = (
-    ROOT / "data" / "decrees" / "ground-move-is-not-flown-in-a-straight-line.yaml"
+    ROOT / "data" / "decrees" / "ground-move-past-the-point-limit-is-refused.yaml"
 )
 START_X = -6632.0
 START_Y = -2178.0
@@ -126,9 +126,12 @@ class GroundMoveDecreeTest(unittest.TestCase):
             far_dist_from_probe = math.hypot(xf - x1, yf - y1)
             self.assertGreater(
                 far_dist_from_probe,
-                300.0,
-                "far go command must exceed the 74-point (~296 yd) navmesh limit",
+                2900.0,
+                "far go command must reproduce the 3000-yard trainer route",
             )
+            far_dist_from_start = math.hypot(xf - START_X, yf - START_Y)
+            self.assertGreater(far_dist_from_start, 2900.0)
+            self.assertLess(far_dist_from_start, 3100.0)
 
     def test_unmoved_bot_is_invalid_never_pass(self):
         d = _load_decree()

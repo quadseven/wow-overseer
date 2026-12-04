@@ -592,6 +592,7 @@ def _pass(world):
             "_regroup_wait",
             "_stall_write",
             "_silent_stall",
+            "_note_off_dungeon_job",
             "_job_story",
             "_stuck_doors",
             "_planner_rows",
@@ -1677,6 +1678,32 @@ class TheDoorWedgeReads(unittest.TestCase):
         got = judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug")
         self.assertIsNotNone(got)
         self.assertIn("dead", got.why)
+
+    def test_a_dead_leader_becomes_a_verdict_past_the_bound(self):
+        """The leader is a member too (#3283): a tank leader dead at the door
+        is stood down for like any other dead member."""
+        clock = [1000.0]
+        judge = self.judge(
+            (0, (self.member("Zug", "dead"), self.member("Uzza", "following"))),
+            clock,
+        )
+        self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
+        clock[0] += stall.DEAD_SECONDS - 1
+        self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
+        clock[0] += 1
+        got = judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug")
+        self.assertIsNotNone(got)
+        self.assertIn("Zug", got.why)
+        self.assertIn("dead", got.why)
+
+    def test_a_leader_on_its_own_errand_is_still_not_a_wedged_member(self):
+        """Only a dead leader is judged: the leader's own walk or hold is
+        the restart slope's and the breaker's to judge, not a member hold."""
+        clock = [1000.0]
+        judge = self.judge((0, (self.member("Zug", "on an errand of its own"),)), clock)
+        self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
+        clock[0] += stall.DEAD_SECONDS + stall.HOLD_SECONDS
+        self.assertIsNone(judge(dict(self.HEAD), ["Zug", "Uzza"], "Zug"))
 
     def test_a_hold_that_recovers_within_walk_range_starts_a_new_clock(self):
         clock = [1000.0]

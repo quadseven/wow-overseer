@@ -30,6 +30,10 @@ import raidrun  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+_BRIDGE_FUNCTIONS = {}
+for _node in ast.walk(ast.parse(BRIDGE)):
+    if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        _BRIDGE_FUNCTIONS.setdefault(_node.name, _node)
 SERVER = (HERE / "map_server.py").read_text(encoding="utf-8")
 
 ORDER = "Ragefire Chasm 50 times, then Wailing Caverns 50 times"
@@ -345,12 +349,8 @@ class OnePassDecides(unittest.TestCase):
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
+    if name in _BRIDGE_FUNCTIONS:
+        return _BRIDGE_FUNCTIONS[name]
     raise AssertionError("%s not found in bridge.py" % name)
 
 

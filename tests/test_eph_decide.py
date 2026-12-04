@@ -93,6 +93,27 @@ class DecideTest(unittest.TestCase):
             self.outcome(rec, results(rec, treatment="PASS")), "underpowered"
         )
 
+    def no_control(self):
+        rec = record(control=0)
+        rec["no_control"] = True  # submit's rule: the fix predates every control image
+        return rec
+
+    def test_no_control_treatment_fail_is_disproven(self):
+        rec = self.no_control()
+        res = results(rec, treatment=["FAIL", None, None])
+        self.assertEqual(self.outcome(rec, res), "disproven")
+
+    def test_no_control_three_passes_are_uncontrolled_never_proven(self):
+        rec = self.no_control()
+        self.assertEqual(
+            self.outcome(rec, results(rec, treatment="PASS")), "pass-uncontrolled"
+        )
+
+    def test_no_control_waits_for_every_treatment_run(self):
+        rec = self.no_control()
+        res = results(rec, treatment=["PASS", None, None])
+        self.assertEqual(self.outcome(rec, res), "pending")
+
     def test_pass_with_every_control_invalid_is_uncontrolled(self):
         rec = record()
         res = results(rec, control="INVALID", treatment="PASS")

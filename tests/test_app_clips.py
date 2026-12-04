@@ -85,6 +85,40 @@ class TheShelf(unittest.TestCase):
         once = self.draw({"data": {"clips": CLIPS, "empty": "none"}, "loading": False})
         self.assertNotIn("clip-nth", once)
 
+    def test_a_loot_card_draws_its_item_in_the_quality_colour_with_its_icon(self):
+        loot = dict(
+            CLIPS[1],
+            entry=4242,
+            quality=4,
+            icon="inv_sword_01",
+            context="Test Mines run 42",
+        )
+        m = self.draw({"data": {"clips": [loot], "empty": "none"}, "loading": False})
+        self.assertIn("item q4", m)
+        self.assertIn("inv_sword_01.jpg", m)
+        self.assertIn("Test Mines run 42", m)
+
+    def test_a_loot_card_without_item_facts_is_the_plain_subject(self):
+        m = self.draw(
+            {"data": {"clips": [CLIPS[1]], "empty": "none"}, "loading": False}
+        )
+        self.assertIn("Test Blade", m)
+        self.assertNotIn("item q", m)
+        self.assertNotIn("clip-context", m)
+
+    def test_a_folded_card_counts_its_drops_and_keeps_every_clip_playable(self):
+        folded = dict(
+            CLIPS[1],
+            count=2,
+            context="Test Mines run 42",
+            earlier=[{"url": "/clips/clip-0-loot.mp4", "at": "2026-11-09T09:00:00"}],
+        )
+        m = self.draw({"data": {"clips": [folded], "empty": "none"}, "loading": False})
+        self.assertEqual(m.count('class="card clip-card"'), 1)
+        self.assertIn("2 drops here", m)
+        self.assertIn('data-clip="/clips/clip-1-loot.mp4"', m)
+        self.assertIn('data-clip="/clips/clip-0-loot.mp4"', m)
+
     def test_a_day_footer_counts_missed_moments_and_adds_no_card(self):
         missed = [
             {"day": "2026-11-10", "no_view": 2, "failed": 1},
@@ -205,6 +239,31 @@ class PlayInPlace(unittest.TestCase):
             " back: back.includes('data-clip-slot'), paused: !!made[0].paused}));\n"
         )
         self.assertEqual(out, {"gone": False, "back": False, "paused": True})
+
+    def test_a_playing_earlier_drop_survives_a_redraw_of_its_folded_card(self):
+        out = run(
+            'const C = await import("./views/_clips.js");\n'
+            "const made = [];\n"
+            "globalThis.document = { createElement(tag) { const e = { tag, attrs: {},"
+            " setAttribute() {}, play() {}, pause() { this.paused = true; } };"
+            " made.push(e); return e; } };\n"
+            "const old = '/clips/clip-0-loot.mp4';\n"
+            "const row = {id: 1, kind: 'loot', character: 'A', at: '2026-11-09T10:00:00',"
+            " url: '/clips/clip-1-loot.mp4', count: 2, context: 'X run 1',"
+            " earlier: [{url: old, at: '2026-11-09T09:00:00'}]};\n"
+            "let click;\n"
+            "const button = { getAttribute: () => old, addEventListener(_t, f) { click = f; },"
+            " replaceWith() {} };\n"
+            "C.shelf({data: {clips: [row]}, loading: false});\n"
+            "C.bindShelf({ querySelectorAll: (q) => (q.startsWith('button') ? [button] : []) });\n"
+            "click();\n"
+            "const again = String(C.shelf({data: {clips: [row]}, loading: false}));\n"
+            "const kept = !made[0].paused;\n"
+            "C.shelf({data: {clips: []}, loading: false});\n"
+            "console.log(JSON.stringify({slot: again.includes('data-clip-slot=\"' + old),"
+            " kept, dropped: !!made[0].paused}));\n"
+        )
+        self.assertEqual(out, {"slot": True, "kept": True, "dropped": True})
 
 
 @needs_node

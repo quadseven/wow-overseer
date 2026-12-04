@@ -1212,6 +1212,12 @@ def _drive_why(row: dict, new: tuple, old: tuple) -> str:
     )
 
 
+def drive_slot(inventory_type) -> int | None:
+    """The bag 0 equipment slot a piece of this InventoryType goes in first,
+    or None for a piece no equipment slot takes."""
+    return _DRIVE_SLOT.get(_int(inventory_type))
+
+
 def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     """(verdict, why) for one carried piece by the module's gear drive rule:
     DRIVE_WEAR, DRIVE_KEEP, DRIVE_UNDECIDED (the numbers cannot settle it) or

@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest import mock
 
+import deathloop
 import guildjobs
 import questers
 import raidteams
@@ -24,6 +25,7 @@ from test_questers import (
     spawn,
     world,
 )
+from test_questers_chests import ARUGAL_FOLLY, REMEDY, arugals_folly_world
 
 SILVERPINE = 130
 
@@ -70,26 +72,47 @@ class Pass:
     """A bridge with only what the quester pass reads, and what it wrote."""
 
     def __init__(
-        self, members, ledger=None, cat=None, broken=None, clock=None, judged=None
+        self,
+        members,
+        ledger=None,
+        ledger_reasons=None,
+        cat=None,
+        broken=None,
+        clock=None,
+        judged=None,
+        death_facts=None,
+        death_error=None,
+        active_steps=None,
     ):
         self.members = list(members)
         self.ledger = dict(ledger or {})
+        self.ledger_reasons = dict(ledger_reasons or {})
         self.cat = cat or world()
         self.broken = {name: dict(rows) for name, rows in (broken or {}).items()}
         self.clock = dict(clock or {})
         self.broken_written = None
         self.judged = dict(judged or {})
+        self.death_facts = death_facts or {"loops": {}, "recent": (), "leveling": None}
+        self.death_error = death_error
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
         self.tried = ()
         self.started, self.recorded, self.shared, self.asked = [], [], [], []
         self.self = types.SimpleNamespace(
-            _job_steps={},
+            _job_steps=dict(active_steps or {}),
             _guild_walk_cap=lambda: 0,
             _start_quester_step=self._start,
         )
-        for method in ("_quester_ledger", "_quester_start"):
+        # The sale's retry gate reads this quester's sale walk rows (#1813).
+        self.retry_rows = []
+        for method in (
+            "_quester_ledger",
+            "_quester_start",
+            "_quester_death_loop_step",
+            "_quester_may_sell",
+            "_retry_held",
+        ):
             setattr(
                 self.self,
                 method,
@@ -103,7 +126,19 @@ class Pass:
 
     def _facts(self, names):
         self.asked.append(list(names))
-        return self.members, self.tried, self.ledger, self.hunts_open, self.crossings
+        return (
+            self.members,
+            self.tried,
+            self.ledger,
+            self.hunts_open,
+            self.crossings,
+            self.ledger_reasons,
+        )
+
+    def _death_facts(self, _members):
+        if self.death_error is not None:
+            raise self.death_error
+        return self.death_facts
 
     def _write_memos(self, _clock, broken, _now):
         self.broken_written = {name: dict(rows) for name, rows in broken.items()}
@@ -112,6 +147,9 @@ class Pass:
         self.judged_written = dict(judged)
 
     def run(self, now=0.0):
+        async def to_thread(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
         with (
             mock.patch.multiple(
                 bridge,
@@ -121,16 +159,89 @@ class Pass:
                 _quester_judged_write=self._write_judged,
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
+                _fetch_quester_death_facts=self._death_facts,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
+                _retry_rows=lambda _holder, _source: list(self.retry_rows),
             ),
+            mock.patch.object(bridge.asyncio, "to_thread", to_thread),
             mock.patch.object(bridge.time, "time", return_value=now),
+            mock.patch.object(bridge.time, "monotonic", return_value=now),
         ):
             asyncio.run(bridge.Bridge._quester_once(self.self))
         return self
 
 
 class TheQuesterPass(unittest.TestCase):
+    def test_an_active_step_holds_quest_planning_in_a_death_loop(self):
+        member = quester(
+            name="Hoofa",
+            level=37,
+            map_id=0,
+            zone_id=405,
+        )
+        loop = deathloop.Loop(
+            name="Hoofa",
+            zone=405,
+            map_id=0,
+            deaths=6,
+            killer="Raging Thunder Lizard",
+            level=37,
+            first_age=3600,
+            last_age=60,
+        )
+        run = Pass(
+            [member],
+            active_steps={"Hoofa": 100.0},
+            death_facts={"loops": {"Hoofa": loop}, "recent": (), "leveling": None},
+        ).run(now=100.0)
+
+        self.assertEqual(run.started, [])
+        self.assertEqual(run.self._job_steps, {"Hoofa": 100.0})
+
+    def test_a_quester_in_a_death_loop_uses_the_shared_hearth_escape(self):
+        member = quester(
+            name="Hoofa",
+            level=37,
+            map_id=0,
+            zone_id=405,
+            home_map=0,
+            home_zone=1,
+            home_x=50.0,
+            home_y=50.0,
+        )
+        loop = deathloop.Loop(
+            name="Hoofa",
+            zone=405,
+            map_id=0,
+            deaths=6,
+            killer="Raging Thunder Lizard",
+            level=37,
+            first_age=3600,
+            last_age=60,
+        )
+        run = Pass(
+            [member],
+            cat=world(),
+            death_facts={"loops": {"Hoofa": loop}, "recent": (), "leveling": None},
+        ).run(now=100.0)
+
+        self.assertEqual(len(run.started), 1)
+        self.assertEqual(run.started[0].action, "hearth")
+        self.assertIn("Hoofa hearths home", run.started[0].said)
+
+    def test_unreadable_death_facts_rethrow_without_planning(self):
+        run = Pass(
+            [quester()],
+            death_error=bridge.pymysql.err.OperationalError("test read failure"),
+        )
+        with self.assertRaises(bridge.pymysql.err.OperationalError):
+            run.run(now=100.0)
+
+        self.assertEqual(run.started, [])
+        self.assertEqual(run.shared, [])
+        self.assertIsNone(run.broken_written)
+
     def test_a_quest_waiting_for_a_hunt_slot_does_not_stall(self):
         # The item/dropper values mirror the ticket's world rows in the
         # quest, loot and spawn row shapes read by questers and classquest.
@@ -283,14 +394,14 @@ class TheQuesterPass(unittest.TestCase):
         ).run()
         (step,) = run.started
         self.assertEqual([r.command for r in step.rows], ["take quest:7"])
-        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:12")
+        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:1")
 
         hand_in = Pass(
             [quester(quest_log={7: questers.STATUS_COMPLETE})], cat=cat
         ).run()
         (step,) = hand_in.started
         self.assertEqual([r.command for r in step.rows], ["turnin quest:7"])
-        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:12")
+        self.assertEqual(step.walk.command, "walk-to-spawn creature:1007 near:1")
 
         hunt = Pass(
             [
@@ -313,6 +424,33 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual([r.command for r in left.started[0].rows], ["take quest:2"])
         done = Pass([quester(level=5, quests_done=frozenset({1, 2, 3, 6}))]).run()
         self.assertEqual([r.command for r in done.started[0].rows], ["take quest:20"])
+
+    def test_a_held_instance_chest_stall_rewrites_the_ledger_reason(self):
+        key = ("Mirra", ARUGAL_FOLLY)
+        run = Pass(
+            [
+                quester(
+                    level=12,
+                    zone_id=SILVERPINE,
+                    quest_log={ARUGAL_FOLLY: questers.STATUS_INCOMPLETE},
+                    quest_progress={ARUGAL_FOLLY: 0},
+                    quest_item_objectives={ARUGAL_FOLLY: {REMEDY: 0}},
+                )
+            ],
+            ledger={key: questers.LEDGER_STALLED},
+            ledger_reasons={key: questers.STALLED},
+            cat=arugals_folly_world(),
+            broken={"Mirra": {ARUGAL_FOLLY: questers.STALLED}},
+        ).run()
+
+        self.assertEqual(
+            [(b.quest, b.reason) for b in run.recorded],
+            [(ARUGAL_FOLLY, questers.STALLED_INSTANCE_CHEST)],
+        )
+        self.assertEqual(
+            run.broken_written,
+            {"Mirra": {ARUGAL_FOLLY: questers.STALLED_INSTANCE_CHEST}},
+        )
 
     def test_a_crossing_the_world_refused_for_good_is_not_written_every_pass(self):
         # Two death knights in Acherus asked for Kalimdor 1,097 times in a day
@@ -446,6 +584,7 @@ class TheQuesterPass(unittest.TestCase):
                     types.SimpleNamespace(broken=(broken,)),
                     held,
                     ledger,
+                    {},
                     0.0,
                 )
             )

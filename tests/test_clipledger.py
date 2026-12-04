@@ -1067,5 +1067,201 @@ class StoryViewNoteTests(unittest.TestCase):
         self.assertNotIn("view_note", clip["clip"])
 
 
+class LootFactsTests(unittest.TestCase):
+    def test_a_fact_row_becomes_entry_quality_icon_and_context(self):
+        facts = clipledger.loot_facts(
+            [
+                {
+                    "event_id": 9,
+                    "subject_id": 4242,
+                    "subject_quality": 4,
+                    "map": 36,
+                    "zone": 0,
+                    "displayid": 777,
+                    "first_seen": NOW,
+                }
+            ],
+            {777: "inv_sword_01"},
+            {36: "Test Mines"},
+            {},
+            [
+                {
+                    "id": 4,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=9),
+                    "ended_at": NOW - timedelta(hours=8),
+                },
+                {
+                    "id": 5,
+                    "map_id": 36,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+                {
+                    "id": 6,
+                    "map_id": 33,
+                    "started_at": NOW - timedelta(hours=1),
+                    "ended_at": None,
+                },
+            ],
+        )
+        self.assertEqual(
+            {
+                "loot:9": {
+                    "entry": 4242,
+                    "quality": 4,
+                    "icon": "inv_sword_01",
+                    "context": "Test Mines run 5",
+                }
+            },
+            facts,
+        )
+
+    def test_a_field_the_read_could_not_fill_is_left_out(self):
+        facts = clipledger.loot_facts(
+            [
+                {
+                    "event_id": 9,
+                    "subject_id": 0,
+                    "subject_quality": None,
+                    "map": 1,
+                    "zone": 99,
+                    "displayid": None,
+                }
+            ],
+            {},
+            {},
+            {},
+        )
+        self.assertEqual({"loot:9": {}}, facts)
+
+    def test_only_ready_loot_clips_name_an_event(self):
+        rows = [
+            {
+                "kind": "loot",
+                "state": "ready",
+                "file_name": "a.mp4",
+                "event_key": "loot:3",
+            },
+            {
+                "kind": "loot",
+                "state": "failed",
+                "file_name": None,
+                "event_key": "loot:4",
+            },
+            {
+                "kind": "boss_kill",
+                "state": "ready",
+                "file_name": "b.mp4",
+                "event_key": "boss_kill:5",
+            },
+            {
+                "kind": "loot",
+                "state": "ready",
+                "file_name": "c.mp4",
+                "event_key": "loot:x",
+            },
+        ]
+        self.assertEqual([3], clipledger.loot_event_ids(rows))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class _OneRowCursor:
+    """Answers every read with one ledger row and records each statement."""
+
+    def __init__(self, row):
+        self.row = dict(row)
+        self.asked = []
+        self.rowcount = 1
+
+    def execute(self, sql, params=()):
+        self.asked.append((sql, tuple(params or ())))
+
+    def fetchone(self):
+        return dict(self.row)
+
+    def fetchall(self):
+        return [dict(self.row)]
+
+
+class EveryTerminalStateHasAReasonTests(unittest.TestCase):
+    """#2237: every terminal state other than ready carries a recorded reason.
+
+    Each writer of a terminal state is driven here, and the walk fails when a
+    state is added to STATES without a writer checked below."""
+
+    TERMINAL = {"no_view", "failed", "expired", "deleted"}
+
+    def test_the_walk_covers_every_terminal_state(self):
+        in_flight = {"pending", "cutting"}
+        self.assertEqual(self.TERMINAL, set(clipledger.STATES) - in_flight - {"ready"})
+
+    def test_no_view_from_the_planner_names_why(self):
+        up = {"id": 3, "character_name": "Alder", "kind": "level_up", "level": 60}
+        at = NOW - timedelta(minutes=3)
+        rows = plan(
+            loot_rows=[loot(7)],
+            event_rows=[dict(up, first_seen=at)],
+            path_of=lambda name: "",
+        )
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            self.assertEqual("no_view", row["state"])
+            self.assertTrue(row["detail"].strip(), row)
+
+    def test_failed_from_a_late_event_names_why(self):
+        (row,) = plan(
+            loot_rows=[loot(7, at=NOW - timedelta(hours=2))],
+            late_horizon=timedelta(hours=3),
+        )
+        self.assertEqual("failed", row["state"])
+        self.assertIn(clipledger.LATE_DETAIL, row["detail"])
+
+    def test_failed_from_a_timeout_names_why(self):
+        old = NOW - timedelta(hours=3)
+        rows = [
+            {"id": 1, "state": "pending", "window_end": old},
+            {"id": 2, "state": "cutting", "updated_at": old},
+        ]
+        changes = clipledger.stale_changes(rows, now=NOW)
+        self.assertEqual(["failed", "failed"], [c["to"] for c in changes])
+        self.assertTrue(all(c["detail"].strip() for c in changes))
+
+    def test_a_cutter_drop_without_a_reason_is_refused(self):
+        import clipcutter
+
+        for state in clipcutter.DROP_STATES:
+            for reason in ("", "   ", None):
+                cur = _OneRowCursor({"id": 1, "state": "cutting"})
+                status, _body = clipcutter.result(cur, "1", state, reason)
+                self.assertEqual(400, status)
+                self.assertFalse(
+                    any(sql.startswith("UPDATE") for sql, _ in cur.asked), cur.asked
+                )
+
+    def test_expired_names_the_cap_that_fired(self):
+        rows = [
+            {"id": 1, "state": "ready", "created_at": NOW - timedelta(days=40)},
+            {"id": 2, "state": "ready", "created_at": NOW - timedelta(minutes=2)},
+            {"id": 3, "state": "ready", "created_at": NOW - timedelta(minutes=1)},
+        ]
+        why = clipledger.expired_reasons(rows, now=NOW, max_count=1)
+        self.assertEqual({1, 2}, set(why))
+        self.assertTrue(all(v.startswith("expired: ") for v in why.values()))
+
+    def test_deleted_keeps_the_expiry_reason_and_adds_a_note_when_needed(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            cur = _OneRowCursor({"id": 1, "file_name": "clip-1-loot.mp4"})
+            self.assertEqual(1, clipledger.delete_expired(cur, root))
+        sql, params = cur.asked[-1]
+        # The update appends to the detail the expiry already wrote; it never
+        # replaces it, so a deleted row keeps "expired: ... cap" as its reason.
+        self.assertIn("state = 'deleted'", sql)
+        self.assertIn("CONCAT_WS('; ', NULLIF(detail, '')", sql)
+        self.assertIn("state = 'expired'", sql)
+        self.assertEqual((clipledger.FILE_MISSING_DETAIL, 1), params)

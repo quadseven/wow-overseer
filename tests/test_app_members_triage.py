@@ -200,7 +200,9 @@ ROSTER = {
 }
 
 
-def gear(name, level, cls, guild, avg, worn, empty, weapon, weakest, flags):
+def gear(
+    name, level, cls, guild, avg, worn, empty, weapon, weakest, flags, verdict=None
+):
     return {
         "name": name,
         "level": level,
@@ -214,6 +216,7 @@ def gear(name, level, cls, guild, avg, worn, empty, weapon, weakest, flags):
         "empty_slots": [],
         "weapon": weapon,
         "weakest": weakest,
+        "weakest_verdict": verdict,
         "gold": None,
         "presence": "online",
         "online": True,
@@ -240,8 +243,19 @@ GUILDGEAR = {
                     17,
                     0,
                     True,
-                    {"slot": "feet", "item_level": 45, "name": "Boots", "entry": 1},
+                    {
+                        "slot": "trinket 1",
+                        "item_level": 30,
+                        "name": "Charm",
+                        "entry": 1,
+                    },
                     [],
+                    verdict={
+                        "slot": "feet",
+                        "item_level": 45,
+                        "shortfall": 15,
+                        "flagged": False,
+                    },
                 ),
                 gear(
                     "Bork",
@@ -277,6 +291,12 @@ GUILDGEAR = {
                         "entry": 3,
                     },
                     [],
+                    verdict={
+                        "slot": "off hand",
+                        "item_level": 40,
+                        "shortfall": 20,
+                        "flagged": True,
+                    },
                 ),
                 gear(
                     "Zork",
@@ -306,6 +326,12 @@ GUILDGEAR = {
                     False,
                     {"slot": "waist", "item_level": 5, "name": "Cord", "entry": 5},
                     ["no weapon", "10 empty"],
+                    verdict={
+                        "slot": "waist",
+                        "item_level": 5,
+                        "shortfall": 34,
+                        "flagged": True,
+                    },
                 ),
             ],
         },
@@ -346,6 +372,13 @@ class TheCardBadges(unittest.TestCase):
         # levels behind his level: the weakest badge still shows.
         card = card_of(render(), "Zug")
         self.assertIn("Weakest: off hand, ilvl 40", card)
+
+    def test_the_badge_follows_the_member_pages_verdict(self):
+        # #3372: Grug's lowest piece is a trinket 30 levels behind, which the
+        # armory does not judge; the server's verdict (feet, 15 behind) is not
+        # flagged, so the card shows no weakest badge, as the member page
+        # shows no weakest tag.
+        self.assertNotIn("Weakest", card_of(render(), "Grug"))
 
     def test_a_healthy_member_has_no_badge_row(self):
         out = render()
