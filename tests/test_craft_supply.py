@@ -241,8 +241,7 @@ class ReagentErrandTests(unittest.TestCase):
         import goals
 
         cooking_spell_ids = {
-            r.spell_id
-            for r in craft.RECIPES[goals.SKILL_IDS["cooking"]]
+            r.spell_id for r in craft.RECIPES[goals.SKILL_IDS["cooking"]]
         }
         self.assertTrue(cooking_spell_ids, "cooking recipes exist")
         for spell_id in cooking_spell_ids:
