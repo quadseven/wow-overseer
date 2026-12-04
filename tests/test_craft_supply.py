@@ -230,6 +230,24 @@ class ReagentErrandTests(unittest.TestCase):
             )
             self.assertTrue(found, f"spell {spell_id} is not in craft.RECIPES")
 
+    def test_no_cooking_recipe_needs_a_vendor_reagent(self):
+        # wow-overseer#2269 gap 2: every Cooking recipe in craft.RECIPES uses
+        # gathered meat and a Cooking Fire; none needs a vendor-bought reagent,
+        # so no Cooking spell_id appears in REAGENT or REAGENTS. This is a
+        # decision, not a guess: every Cooking recipe's note names only meat
+        # item ids (e.g. "1x Stringy Wolf Meat (2672)"), all of which come off
+        # beasts the family already kills, not vendors.
+        import craft
+        import goals
+
+        cooking_spell_ids = {
+            r.spell_id for r in craft.RECIPES[goals.SKILL_IDS["cooking"]]
+        }
+        self.assertTrue(cooking_spell_ids, "cooking recipes exist")
+        for spell_id in cooking_spell_ids:
+            self.assertNotIn(spell_id, craft_supply.REAGENT)
+            self.assertNotIn(spell_id, craft_supply.REAGENTS)
+
     def test_buys_weak_flux_for_bronze_tube(self):
         # Grog's own measured holding is 0x Weak Flux (2026-09-13) - the
         # real condition that would otherwise stall Bronze Tube the same

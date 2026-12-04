@@ -15,7 +15,7 @@ cast:
       skills: {Blacksmithing: {value: 75, max: 75}}
       money: 20000                      # enough for the trainer; a grant, legal only here
       items: [{name: "Copper Bar", count: 40}]
-      at: {creature: "<the blacksmithing trainer named in the issue>"}
+      at: {creature: "Therum Deepforge"}     # an Alliance blacksmithing trainer, the cast guild's side
     ceiling: "the issue reports the crafter at 75 of 75 with mats in bags"
 act:
   - at: 0s

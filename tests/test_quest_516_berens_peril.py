@@ -17,11 +17,20 @@ the world data uses for "not given" (classquest.within_level keeps it). The
 giver, ender, spawn guids and coordinates are fixture-only. No cause is keyed
 on a quest id: the lane cannot read the live world, and such strings have
 claimed causes the world database contradicts (#1953).
+
+What the fixture can show is a rule the planner broke for any quest: it kept
+a spawn exactly classquest.OVERLEVEL_MAX (3) levels over the quester, while
+the module's hunt refuses a target that many levels or more over the character
+(OverseerDecisions::HuntGate, HUNT_LEVEL_GAP), so such a hunt never killed and
+its objective never moved. The ticket's rows give no creature level, so the
+levels in those tests are invented, and they name no cause for this quest.
 """
 
+import re
 import unittest
 
 import classquest
+import modsource
 import questers
 from test_questers import giver, mirra, quest, spawn
 
@@ -31,17 +40,35 @@ QUEST_ID, DRUDGER, GUARDIAN = 516, 1974, 1973
 GIVER = 8516
 
 
-def peril_world():
+def module_hunt_level_gap() -> int:
+    """HUNT_LEVEL_GAP as the pinned module defines it: LoneLegLimits::levelGap."""
+    text = modsource.read(modsource.DECISIONS_H)
+    assert "HUNT_LEVEL_GAP = LoneLegLimits{}.levelGap;" in text
+    block = re.search(r"struct LoneLegLimits\s*\{(.*?)\n\};", text, re.S).group(1)
+    return int(re.search(r"uint32_t levelGap\{(\d+)\}", block).group(1))
+
+
+def peril_world(drudger_level=0, guardian_level=0):
     row = quest(QUEST_ID, SILVERPINE, 21, min_level=16, title="Beren's Peril")
     row.update(npc1=DRUDGER, npc_count1=6, npc2=GUARDIAN, npc_count2=6)
     spawns = [
         spawn(
-            15160 + i, DRUDGER, 100.0 + 10 * i, 0.0, level=0, name="Ravenclaw Drudger"
+            15160 + i,
+            DRUDGER,
+            100.0 + 10 * i,
+            0.0,
+            level=drudger_level,
+            name="Ravenclaw Drudger",
         )
         for i in range(11)
     ] + [
         spawn(
-            15180 + i, GUARDIAN, 300.0 + 10 * i, 0.0, level=0, name="Ravenclaw Guardian"
+            15180 + i,
+            GUARDIAN,
+            300.0 + 10 * i,
+            0.0,
+            level=guardian_level,
+            name="Ravenclaw Guardian",
         )
         for i in range(12)
     ]
@@ -127,6 +154,27 @@ class BerensPeril(unittest.TestCase):
         self.assertEqual(state, questers.LEDGER_STALLED)
         held = questers.known_broken("Mirra", {}, {("Mirra", QUEST_ID): state})
         self.assertEqual(held, frozenset())
+
+
+class TheHuntLevelGapIsTheModules(unittest.TestCase):
+    """Invented creature levels: the ticket's rows give none."""
+
+    def test_the_planners_gap_is_the_modules_hunt_gap(self):
+        self.assertEqual(classquest.OVERLEVEL_MAX, module_hunt_level_gap())
+
+    def test_a_spawn_the_module_would_refuse_is_not_hunted(self):
+        gap = module_hunt_level_gap()
+        cat = peril_world(drudger_level=21 + gap, guardian_level=21 + gap)
+        member = quester(questers.STATUS_INCOMPLETE)
+        self.assertIsNone(questers.plan(cat, member, questers.Clock(), 0.0).move)
+
+    def test_a_spawn_one_under_the_gap_is_hunted(self):
+        gap = module_hunt_level_gap()
+        cat = peril_world(drudger_level=21 + gap, guardian_level=21 + gap - 1)
+        member = quester(questers.STATUS_INCOMPLETE)
+        move = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
+        self.assertEqual(move.spot.entry, GUARDIAN)
 
 
 if __name__ == "__main__":

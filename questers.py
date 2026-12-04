@@ -17,7 +17,8 @@ reach of a quester when:
   * its race and class masks hold the quester's, its minimum level is met, its
     maximum level (MaxLevel, 0 for none) is not passed, and its own level is
     at most levelroute.ABOVE over the quester's and at most WORTH_BELOW under
-    it (a quest whose level follows the player's is never under it);
+    it (a quest whose level follows the player's is never under it), and any
+    RequiredSkillID is held at RequiredSkillPoints;
   * the quest before it is rewarded (or held, for a negative PrevQuestID),
     including the world's quest-available conditions, and
     no quest of its exclusive group is rewarded or held. "The quest before it"
@@ -47,7 +48,7 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      the nearest quest giver first;
   4. work a quest it holds: open the nearest chest that holds an item it still
      lacks (`chest_spots`, the module's `use-gameobject` row), or walk to the
-     nearest objective spawn at most
+     nearest objective spawn fewer than
      classquest.OVERLEVEL_MAX levels over it and hunt its creature there with
      the module's `hunt-spawn` row, as a class hunt does (`step_for`);
   5. with nothing left in reach, go to the next zone (`next_zone`): the zone
@@ -101,7 +102,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     quest hands over, and the quester does not carry, is sold by vendors only
     (questers cannot buy from a vendor). The take is not made, and a held quest
     is broken as STALLED_UNSOURCED at once, even when its creature objective
-    can be hunted (#3149);
+    can be hunted (#3149). An item another quest's reward hands over
+    (RewardItem1-4) is not such an item: the take waits until the quester has
+    been rewarded one of those quests (#3469);
   * SOURCE_MISSING: the world refused every spawn of its objective as gone.
     A quest whose objective no spawned creature is or drops is not judged on
     that alone (a script may summon it, a chest or a vendor may hold the
@@ -345,12 +348,16 @@ STALLED_GROUP_ONLY = (
     "group's quest and a lone quester cannot finish it"
 )
 REFUSED_TAKE = "the quest giver would not give it"
-# A required item no creature drops, no chest holds and no take hands over: the
-# quester cannot buy it from a vendor, so the quest cannot be finished (#3149).
+# A required item no creature drops, no chest holds, no take hands over and no
+# other quest's reward hands over: the quester cannot buy it from a vendor, so
+# the quest cannot be finished (#3149, #3469).
 UNSOURCED_ITEM = (
     "requires item %d, which no creature drops, no chest holds and no quest "
     "hands over; questers cannot buy items from vendors"
 )
+# A held quest keeps the stall prefix so the ledger treats it as a retryable
+# attempt, and names the missing item's source rows so the reason is specific.
+STALLED_UNSOURCED_ITEM = STALLED + ", " + UNSOURCED_ITEM
 REFUSED_TURN_IN = "the turn-in NPC would not take it"
 # The module refused the hand-in and marked it never retryable (#19 in
 # quadseven/mod-overseer): the world names nothing that takes the quest in,
@@ -410,10 +417,12 @@ _USE_ROW = re.compile(r"^use-gameobject (\d+)\s*$")
 TURN_IN_RETRY_MINUTES = 6 * 60
 # The quest ledger's reason column.
 REASON_WIDTH = 255
-# Quest errands find their NPC within the walk's arrival radius (20 yards).
-# Keep questers well inside that radius even when the spawn is above or below
-# the character on uneven ground.
-QUESTER_NPC_NEAR = 12
+# Quest errands find a live NPC within 20 yards, while spawn walks end at the
+# stored spawn position. Stop near the creature spawn so movement leaves as
+# much of that search radius as possible. Keep object approaches wider to avoid
+# ending inside a large object's collision area.
+QUESTER_NPC_NEAR = 1
+QUESTER_OBJECT_NEAR = 12
 QUESTER_HUNT_NEAR = 12
 
 _FAILED = ("error", "failed", "refused", "expired")
@@ -434,6 +443,9 @@ _ITEMS = "".join(
 _PROVIDED = "q.StartItem AS provided0, " + "".join(
     "q.ItemDrop%d AS source%d, " % (i, i) for i in range(1, 5)
 )
+# The items a quest's reward hands over (RewardItem1-4): a required item of
+# another quest one of them hands over has a source (Quest.rewarded_by, #3469).
+_REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 _ITEM_OBJECTIVES = "".join(
     "q.RequiredItemId%d AS item%d, s.itemcount%d, " % (i, i, i) for i in range(1, 7)
 )
@@ -461,9 +473,12 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
+    "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
     + _ITEMS
     + _PROVIDED
+    + _REWARD_ITEMS
     + "0 AS pad FROM acore_world.quest_template q "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE q.QuestSortID > 0 AND q.MinLevel <= "
@@ -496,6 +511,9 @@ LINKS_SQL = (
 REPUTATION_SQL = (
     "SELECT guid, faction, standing FROM character_reputation WHERE guid IN ({guids})"
 )
+
+# The skill gates the world enforces when accepting a quest.
+SKILLS_SQL = "SELECT guid, skill, value FROM character_skills WHERE guid IN ({guids})"
 
 # What starts each quest besides a spawned creature (classquest.STARTERS_SQL),
 # and every creature named as a giver whether it is spawned or not, so a giver
@@ -532,15 +550,36 @@ ENDERS_SQL = (
     "WHERE e.quest IN ({quests})"
 )
 
+# A QUEST NPC A GAMEOBJECT SUMMONS (#3611). Some givers and enders have no
+# creature spawn by design: using a placed gameobject summons them. Sha'ni
+# Proudtusk (9136) takes 3821 and gives 3822, and only appears when Sha'ni
+# Proudtusk's Remains (gameobject 160445, spawn 4523) is used: its smart script
+# summons her on gossip hello (event 64, action 12) for 60 seconds. Each row is
+# one spawn of a gameobject whose gossip hello summons one of the creature
+# entries `{entries}` (integer ids only, filled by the bridge).
+SUMMONED_NPCS_SQL = (
+    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608
+    "o.map AS map_id, o.position_x AS x, o.position_y AS y, gt.name AS name, "
+    "o.spawntimesecs AS spawn_time "
+    "FROM acore_world.smart_scripts s "
+    "JOIN acore_world.gameobject o ON o.id = s.entryorguid "
+    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
+    "WHERE s.source_type = 1 AND s.event_type = 64 AND s.action_type = 12 "
+    "AND s.action_param1 IN ({entries})"
+)
+
 # The questers: where each stands (the snapshot, fresh within two minutes),
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
     "SELECT c.guid, c.name, c.class AS class_id, c.race, c.level, c.online, "
-    "c.map AS map_id, c.zone AS saved_zone, s.pos_x, s.pos_y, s.zone_id, s.health, "
+    "c.map AS map_id, c.zone AS saved_zone, c.taximask, s.pos_x, s.pos_y, "
+    "s.zone_id, s.health, s.in_combat, "
+    "hb.mapId AS home_map, hb.zoneId AS home_zone, hb.posX AS home_x, hb.posY AS home_y, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse "
     "FROM characters c "
     "LEFT JOIN overseer_snapshot s ON s.name = c.name "
     "AND s.updated_at > NOW() - INTERVAL 120 SECOND "
+    "LEFT JOIN character_homebind hb ON hb.guid = c.guid "
     "WHERE c.name IN ({names})"
 )
 LOG_SQL = (
@@ -556,6 +595,18 @@ LOG_SQL = (
 )
 REWARDED_SQL = (
     "SELECT guid, quest FROM character_queststatus_rewarded WHERE guid IN ({guids})"
+)
+OWNED_UNIQUE_REWARDS_SQL = (
+    "SELECT s.guid, s.quest, ii.itemEntry AS item, it.maxcount "
+    "FROM character_queststatus s "
+    "JOIN acore_world.quest_template q ON q.ID = s.quest "
+    "JOIN character_inventory ci ON ci.guid = s.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE s.guid IN ({guids}) AND s.status = 1 AND it.maxcount > 0 "
+    "AND ii.itemEntry IN (q.RewardItem1, q.RewardItem2, q.RewardItem3, q.RewardItem4) "
+    "GROUP BY s.guid, s.quest, ii.itemEntry, it.maxcount "
+    "HAVING SUM(ii.count) >= it.maxcount"
 )
 # The quest ledger (questledger.py, #923): what is recorded of each quester's
 # quests, and a broken quest written into it. A quest already in the ledger
@@ -622,13 +673,17 @@ BROKEN_SQL = (
 )
 
 
-def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> list:
+def members_from_rows(
+    rows, log_rows, rewarded_rows, reputation_rows=None, skill_rows=None
+) -> list:
     """Member rows from MEMBERS_SQL's, LOG_SQL's and REWARDED_SQL's rows. The
     position and zone come from a fresh snapshot only, so a walk is never judged
     from an old one; with none the quester is offline or unplaced.
 
     `reputation_rows` are REPUTATION_SQL's; None (not read) leaves each
-    member's reputation unknown, and a reputation gate is then not judged."""
+    member's reputation unknown, and a reputation gate is then not judged.
+    `skill_rows` are SKILLS_SQL's; None (not read) leaves each member's skills
+    unknown, and a required-skill gate is then not judged."""
     log_by, progress_by, objectives_by, item_objectives_by, done_by = _logs_by_guid(
         log_rows, rewarded_rows
     )
@@ -638,6 +693,13 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         for r in reputation_rows:
             rep_by.setdefault(_int(r.get("guid")), {})[_int(r.get("faction"))] = _int(
                 r.get("standing")
+            )
+    skills_by = None
+    if skill_rows is not None:
+        skills_by = {}
+        for r in skill_rows:
+            skills_by.setdefault(_int(r.get("guid")), {})[_int(r.get("skill"))] = _int(
+                r.get("value")
             )
     out = []
     for r in rows or ():
@@ -652,6 +714,8 @@ def members_from_rows(rows, log_rows, rewarded_rows, reputation_rows=None) -> li
         )
         if rep_by is not None:
             member = replace(member, reputation=rep_by.get(guid, {}))
+        if skills_by is not None:
+            member = replace(member, skills=skills_by.get(guid, {}))
         out.append(member)
     return out
 
@@ -709,6 +773,12 @@ def _member_from_row(
         zone_id=_int(r.get("zone_id") if fresh else r.get("saved_zone")),
         online=bool(_int(r.get("online"))) and fresh,
         alive=_alive(r),
+        in_combat=bool(_int(r.get("in_combat"))),
+        home_map=_int(r.get("home_map")),
+        home_zone=_int(r.get("home_zone")),
+        home_x=float(r["home_x"]) if r.get("home_x") is not None else None,
+        home_y=float(r["home_y"]) if r.get("home_y") is not None else None,
+        taxi_mask=r.get("taximask"),
         quest_log=quest_log,
         quests_done=quests_done,
         quest_progress=quest_progress,
@@ -755,6 +825,10 @@ class Facts:
     # A gameobject named to take it has no static spawn: a script or an event
     # summons it, so its absence says nothing of the quest (#1606).
     object_unspawned: bool = False
+    # The gameobjects whose use summons a creature named to take it or give it
+    # (SummonerSpawn, #3611): an NPC with no spawn of its own.
+    summoned_enders: tuple = ()
+    summoned_starters: tuple = ()
     # The ways the quests before it can be met (SatisfyQuestPreviousQuest):
     # each a tuple of signed quest ids that must all hold, a positive id
     # rewarded, a negative one held. Its own PrevQuestID and every quest whose
@@ -776,6 +850,9 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
+    required_skill: int = 0
+    required_skill_points: int = 0
     scripted_event: bool = False
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
@@ -786,6 +863,24 @@ class Facts:
 class ObjectSpawn(classquest.Spawn):
     """A gameobject's spawn a quest is handed in at: its walk is a walk to a
     gameobject spawn, not a creature's (#1594)."""
+
+
+@dataclass(frozen=True)
+class SummonerSpawn(ObjectSpawn):
+    """The spawn of a gameobject whose use summons a quest's giver or ender
+    (SUMMONED_NPCS_SQL, #3611): the walk ends at the object, which is used,
+    and then the take or hand-in goes to the creature it brought. `summons` is
+    that creature's entry."""
+
+    summons: int = 0
+
+
+def summons_npc(step) -> bool:
+    """True for a take or hand-in step whose use row summons its NPC: that use
+    changes no counter (classuse.NOTHING), and the take or hand-in after it
+    must still run, inside the summon's 60 seconds."""
+    move = getattr(step, "move", None)
+    return isinstance(getattr(move, "spot", None), SummonerSpawn)
 
 
 @dataclass(frozen=True)
@@ -822,6 +917,7 @@ def catalogue(
     chest_rows=(),
     object_rows=(),
     condition_rows=(),
+    summoner_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and LOOT_SQL rows for these quests, STARTERS_SQL's,
@@ -850,6 +946,9 @@ def catalogue(
     named, npc_enders, object_enders = _named(start_rows, ender_rows)
     object_spots = _object_ender_spots(ender_rows)
     summoned = _unspawned_object_enders(ender_rows)
+    summoners = _summoners(summoner_rows)
+    npc_ender_entries = _creature_entries(ender_rows)
+    npc_starter_entries = _creature_entries(start_rows)
     zones = {_int(r.get("id")): zone_of(r.get("zone")) for r in rows}
     classic_zones = _classic_zones(book, zones)
     links = _links(rows, link_rows)
@@ -874,6 +973,8 @@ def catalogue(
             ender_objects=qid in object_enders,
             object_enders=object_spots.get(qid, ()),
             object_unspawned=qid in summoned,
+            summoned_enders=_summoned_for(qid, npc_ender_entries, summoners),
+            summoned_starters=_summoned_for(qid, npc_starter_entries, summoners),
             before=links.before(qid, _int(r.get("prev_signed"))),
             provided_item=_int(r.get("provided0")),
             chain_next=_int(r.get("chain_next")),
@@ -882,6 +983,8 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            required_skill=_int(r.get("required_skill")),
+            required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r),
             scales=_int(r.get("level")) < 0,
         )
@@ -955,9 +1058,14 @@ def friendly_starters(cat: Catalogue, member, quest) -> tuple:
     """The creature spawns that give the quest which the quester's side can
     take it from (`hostile_givers`), and not on the other side's home ground."""
     hostile = cat.hostile.get(side_of(member.race), frozenset())
+    facts = cat.facts.get(quest.id)
+    # A giver a gameobject summons (#3611) is taken from at that object.
+    summoned = (
+        facts.summoned_starters if facts is not None and not quest.starters else ()
+    )
     return tuple(
         s
-        for s in quest.starters
+        for s in (*quest.starters, *summoned)
         if s.guid not in hostile and not on_other_sides_ground(member, s)
     )
 
@@ -1050,6 +1158,58 @@ def _object_ender_spots(ender_rows) -> dict:
     return {qid: tuple(spots) for qid, spots in out.items()}
 
 
+def _summoners(rows) -> dict:
+    """creature entry -> the SummonerSpawn of each gameobject spawn whose use
+    summons it, from SUMMONED_NPCS_SQL's rows."""
+    out: dict = {}
+    for r in rows or ():
+        creature, guid = _int(r.get("creature")), _int(r.get("guid"))
+        if not creature or not guid or _scripted_spawn(r):
+            continue
+        spot = SummonerSpawn(
+            guid,
+            _int(r.get("entry")),
+            _int(r.get("map_id")),
+            float(r.get("x") or 0.0),
+            float(r.get("y") or 0.0),
+            str(r.get("name") or ""),
+            summons=creature,
+        )
+        spots = out.setdefault(creature, [])
+        if spot not in spots:
+            spots.append(spot)
+    return {c: tuple(spots) for c, spots in out.items()}
+
+
+def _creature_entries(rows) -> dict:
+    """quest -> the creature entries named to give or take it, from
+    STARTERS_SQL's or ENDERS_SQL's rows (`entry`, or STARTERS_SQL's third
+    column)."""
+    out: dict = {}
+    for r in rows or ():
+        if str(r.get("kind") or "") != "creature":
+            continue
+        entry = _int(r.get("entry") or r.get("id"))
+        if entry:
+            out.setdefault(_int(r.get("quest")), set()).add(entry)
+    return out
+
+
+def _summoned_for(qid, entries, summoners) -> tuple:
+    """The SummonerSpawns that bring a creature named for quest `qid`."""
+    return tuple(s for e in sorted(entries.get(qid, ())) for s in summoners.get(e, ()))
+
+
+def creature_npc_entries(start_rows, ender_rows) -> set:
+    """Every creature entry named to give or take a quest, for the summoner
+    read (SUMMONED_NPCS_SQL)."""
+    out = set()
+    for entries in (_creature_entries(start_rows), _creature_entries(ender_rows)):
+        for named in entries.values():
+            out |= named
+    return out
+
+
 def _scripted_spawn(row) -> bool:
     """A gameobject spawn the core does not spawn by default: a negative
     spawntimesecs, in the world only once a script respawns it."""
@@ -1092,6 +1252,12 @@ class Member:
     zone_id: int = 0
     online: bool = False
     alive: bool = True
+    in_combat: bool = False
+    home_map: int | None = None
+    home_zone: int | None = None
+    home_x: float | None = None
+    home_y: float | None = None
+    taxi_mask: str | None = None
     # quest id -> status (1 complete, 3 incomplete), the quests in its log
     quest_log: dict = field(default_factory=dict)
     quests_done: frozenset = frozenset()
@@ -1105,8 +1271,12 @@ class Member:
     free_slots: int | None = None
     # faction id -> stored standing (REPUTATION_SQL); None when not read.
     reputation: dict | None = None
+    # skill id -> stored value (SKILLS_SQL); None when not read.
+    skills: dict | None = None
     # quest id -> required item id -> its objective counter
     quest_item_objectives: dict = field(default_factory=dict)
+    # Complete quest id -> fixed unique reward item already at its ownership limit.
+    owned_unique_rewards: dict = field(default_factory=dict)
 
     @property
     def zone(self) -> int:
@@ -1673,7 +1843,8 @@ def _exclusive_closed(cat: Catalogue, member, quest) -> bool:
 
 def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
     """Whether the quester may take this quest now: race, class, level, the
-    quest before it, its exclusive group, and not done, held or broken."""
+    quest before it, its exclusive group, required skill, the reward a required
+    item comes from (`_reward_unearned`), and not done, held or broken."""
     qid = int(quest_id)
     quest, facts = cat.quest(qid), cat.facts.get(qid)
     if quest is None or facts is None:
@@ -1703,11 +1874,18 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if not _reputation_ok(member, facts):
         return False
+    if (
+        facts.required_skill
+        and facts.required_skill_points
+        and member.skills is not None
+        and member.skills.get(facts.required_skill, 0) < facts.required_skill_points
+    ):
+        return False
     if facts.provided_item and member.free_slots is not None and member.free_slots < 1:
         return False
     if (quest.kills or quest.items) and not quest.fields and not _chested(quest):
         return False
-    if _group_only(member, quest):
+    if _reward_unearned(member, quest) or _group_only(member, quest):
         return False
     return not _exclusive_closed(cat, member, quest)
 
@@ -2094,8 +2272,14 @@ def _ender_spots(quest, facts, gone=frozenset(), object_gone=frozenset()) -> tup
     `gone` and, after them, its gameobject enders' (ObjectSpawn) not in
     `object_gone`. Each kind is weighed against its own spawn ids."""
     objects = facts.object_enders if facts is not None else ()
-    return tuple(s for s in quest.enders if s.guid not in gone) + tuple(
-        s for s in objects if s.guid not in object_gone
+    enders = tuple(s for s in quest.enders if s.guid not in gone)
+    # An ender with no spawn that a gameobject summons (#3611) is handed in at
+    # that object, once no spawned ender is left.
+    summoned = facts.summoned_enders if facts is not None and not quest.enders else ()
+    return (
+        enders
+        + tuple(s for s in objects if s.guid not in object_gone)
+        + tuple(s for s in summoned if s.guid not in object_gone)
     )
 
 
@@ -2135,6 +2319,13 @@ def failures(
         played = clock.observe(member.name, qid, value, now, playing and qid in working)
         quest, facts = cat.quest(qid), cat.facts.get(qid)
         if quest is None or facts is None:
+            continue
+        # The core cannot award a second unique item. This is an inventory
+        # hold, not evidence that the quest or its ender is broken.
+        if qid in member.owned_unique_rewards and (
+            _quest_complete(quest, status, prog)
+            or (classhunt.wanted(quest) == 0 and not quest.objects and not quest.uses)
+        ):
             continue
         reason = _broken_reason(
             quest,
@@ -2184,7 +2375,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     provide no required objective or supported use for a quester to work.
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
-    if classhunt.wanted(quest) == 0 and not quest.uses:
+    if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
         notes.append(NO_OBJECTIVES)
     return "; ".join([FAILED, *notes])
 
@@ -2281,6 +2472,7 @@ def _broken_reason(
         status == STATUS_INCOMPLETE
         and played >= STALL_SECONDS
         and classhunt.wanted(quest) == 0
+        and not quest.objects
     ):
         return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
@@ -2290,6 +2482,8 @@ def _broken_reason(
     unsourced = bool(vendor_item) or (
         (quest.kills or quest.items) and not quest.fields and not _chested(quest)
     )
+    if vendor_item:
+        return STALLED_UNSOURCED_ITEM % vendor_item
     if not unsourced and classquest._elite_only(quest):
         return STALLED_GROUP_ONLY
     return STALLED_UNSOURCED if unsourced else STALLED
@@ -2305,10 +2499,24 @@ def _vendor_item(quest, item_progress) -> int:
     quest that uses an item on a creature is not judged here (`_unmet`)."""
     if any(u.verb == classquest.USE_ITEM for u in quest.uses):
         return 0
+    rewarded = {item for item, _src in quest.rewarded_by}
     for item, count in classquest.unsourced_items(quest):
-        if item_progress.get(item, 0) < count:
+        if item not in rewarded and item_progress.get(item, 0) < count:
             return item
     return 0
+
+
+def _reward_unearned(member, quest) -> bool:
+    """True when a required item only another quest's reward hands over
+    (Quest.rewarded_by) comes from a quest the quester has not been rewarded:
+    the take waits for that reward (#3469)."""
+    sources: dict = {}
+    for item, src in quest.rewarded_by:
+        sources.setdefault(item, set()).add(src)
+    return any(
+        item in sources and not sources[item] & member.quests_done
+        for item, _n in classquest.unsourced_items(quest)
+    )
 
 
 def _giver_failure(cat: Catalogue, member, qid, gone, refused):
@@ -2330,7 +2538,11 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused):
         return _refused_words(REFUSED_TAKE, words)
     if any(kind != "creature" for kind, _entry in quest.other_starts):
         return ""
-    if facts.giver_named and not [s for s in quest.starters if s.guid not in gone]:
+    if (
+        facts.giver_named
+        and not [s for s in quest.starters if s.guid not in gone]
+        and not facts.summoned_starters
+    ):
         return GIVER_MISSING
     return ""
 
@@ -2535,9 +2747,11 @@ def next_move(
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
     # until its hold is over (`turn_in_held`), the module-complete ones too.
-    hand_skip = turn_in_held(member.name, tried, member.free_slots) | {
-        b.quest for b in found if b.reason in (ENDER_MISSING, OBJECT_ENDER_MISSING)
-    }
+    hand_skip = (
+        turn_in_held(member.name, tried, member.free_slots)
+        | set(member.owned_unique_rewards)
+        | {b.quest for b in found if b.reason in (ENDER_MISSING, OBJECT_ENDER_MISSING)}
+    )
     object_left = object_spawns_left(cat, member.name, tried)
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
     if move is not None:
@@ -2911,6 +3125,24 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
     else:
         rows = _move_rows(move, source)
     goal = move.spot.name if move.spot is not None else member.name
+    if isinstance(move.spot, SummonerSpawn) and move.kind in (
+        classquest.TAKE,
+        classquest.TURN_IN,
+    ):
+        # Use the object first: it summons the NPC the take or hand-in goes to.
+        use = guildcorps.Row(
+            "quest", "%s %d" % (classquest.USE_OBJECT, move.spot.entry), "", source
+        )
+        return guildcorps.Step(
+            member.name,
+            ACTION,
+            int(move.quest),
+            move.said,
+            rows=(use, *rows),
+            walk=walk,
+            goal=goal,
+            move=move,
+        )
     return guildcorps.Step(
         member.name,
         ACTION,
@@ -3142,17 +3374,23 @@ def _walk_row(member, move, cap):
     """The walk to the move's spawn, None for a move with no spot."""
     if move.spot is None:
         return None
+    if move.kind in (classquest.TAKE, classquest.TURN_IN):
+        near = (
+            QUESTER_OBJECT_NEAR
+            if not getattr(move.spot, "creature", True)
+            else QUESTER_NPC_NEAR
+        )
+    elif move.kind == classquest.USE:
+        near = int(classquest.USE_NEAR)
+    else:
+        near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
-        OBJECT_KIND if isinstance(move.spot, ObjectSpawn) else "creature",
+        OBJECT_KIND if not getattr(move.spot, "creature", True) else "creature",
         int(move.spot.guid),
         int(move.spot.map_id),
         float(move.spot.x),
         float(move.spot.y),
-        near=QUESTER_NPC_NEAR
-        if move.kind in (classquest.TAKE, classquest.TURN_IN)
-        else int(classquest.USE_NEAR)
-        if move.kind == classquest.USE
-        else QUESTER_HUNT_NEAR,
+        near=near,
     )
     return guildcorps.Row(
         "job",
@@ -3276,6 +3514,18 @@ def plan(
                     wall,
                 ),
             )
+    if move is None and member.owned_unique_rewards:
+        held = ", ".join(
+            "quest %d (item %d)" % (qid, item)
+            for qid, item in sorted(member.owned_unique_rewards.items())
+            if qid in member.quest_log
+        )
+        if held:
+            note = "%s waits to turn in %s: unique reward already owned" % (
+                member.name,
+                held,
+            )
+            why = "%s; %s" % (why, note) if why else note
     return Plan(
         member.name,
         move,

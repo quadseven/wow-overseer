@@ -26,6 +26,7 @@ from .kube import KubeError
 
 LABEL_WAITING = "awaiting-live-check"
 LABEL_READY = "ready-for-agent"
+INVALID_LINE_CHARS = 600  # one INVALID run's reasons in the runner log
 APPROVE_MARK = "<!-- fleet:review v1 verdict="
 
 
@@ -203,6 +204,12 @@ class Collector:
             self.out(
                 f"{rec['decree_id']} batch {rec['batch']}: {d['outcome']} ({d['reason']})"
             )
+            # An INVALID run says why in the runner log, not only in a ConfigMap
+            # that is pruned once the batch is decided.
+            for run in d["runs"]:
+                if run["verdict"] == "INVALID":
+                    why = "; ".join((res.get(run["run_id"]) or {}).get("reasons") or [])
+                    self.out(f"  {run['run_id']} INVALID: {why[:INVALID_LINE_CHARS]}")
             if d["outcome"] == "pending" or not post:
                 continue
             notes = self._act(rec, d, res)
@@ -238,7 +245,7 @@ class Collector:
         status, pr, commit = decree_status(self.gh, self.cfg, rec)
         notes = []
         outcome = d["outcome"]
-        for entry in rec["proves"]:
+        for entry in self._proves_entries(rec):
             repo, issue = entry.get("repo"), entry.get("issue")
             body = decide.render_comment(
                 rec, d, res, self.cfg.decree_repo, commit, entry
@@ -259,6 +266,21 @@ class Collector:
                 continue
             notes.append(self._issue(rec, d, entry, body, status, outcome))
         return notes
+
+    def _proves_entries(self, rec):
+        """Return normalized issue targets from current and legacy records."""
+        proves = rec.get("proves")
+        if isinstance(proves, int) and not isinstance(proves, bool):
+            return [
+                {
+                    "repo": self.cfg.decree_repo,
+                    "issue": proves,
+                    "criterion": rec.get("box", ""),
+                }
+            ]
+        if isinstance(proves, list):
+            return [entry for entry in proves if isinstance(entry, dict)]
+        return []
 
     def _issue(self, rec, d, entry, body, status, outcome):
         repo, n = entry["repo"], entry["issue"]
@@ -323,7 +345,7 @@ class Collector:
         """Recover posting state for decisions saved before the posted flag existed."""
         targets = [
             (e["repo"], e["issue"])
-            for e in rec["proves"]
+            for e in self._proves_entries(rec)
             if isinstance(e.get("issue"), int)
         ]
         if rec.get("decree_pr"):

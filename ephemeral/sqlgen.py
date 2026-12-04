@@ -22,6 +22,14 @@ NEVER_WRITTEN = {
     "realmlist",
     "realmcharacters",
 }
+# The one overseer_roster write a seed may make: a cast member who is not on the
+# roster joins it as a family of one, so the module's headless roster logs it in
+# (`Builder.roster_login`). Only an INSERT with exactly these columns passes
+# `verify_statement`; an UPDATE, a REPLACE or any other column is still refused.
+ROSTER_TABLE = "overseer_roster"
+ROSTER_LOGIN_COLUMNS = ("name", "enabled", "family", "lead", "job", "note")
+ROSTER_LOGIN_JOB = "rest"  # the neutral job the forge resets every roster row to
+ROSTER_LOGIN_NOTE = "ephemeral cast login"
 _SAFE_STRING = re.compile(r"^[A-Za-z0-9 _.,:\-]*$")
 _STRING = re.compile(r"'(?:[^'\\]|'')*'")
 _BACKTICKED = re.compile(r"`([^`]*)`")
@@ -136,6 +144,29 @@ class Builder:
         sql = f"UPDATE `{WRITE_DB}`.`{table}` SET {sets}{self._where(table, where)}"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies
         return self._finish("update", table, sql)
 
+    def roster_login(self, name):
+        """The roster row that logs a cast member in as a headless family of one.
+
+        The module logs in only enabled roster rows that `Overseer.HeadlessRoster`
+        names (submit adds the name there). The family is the character's own
+        name, so no family party, campaign or `family:` selector takes it in, and
+        the job is the neutral `rest` until a decree act sets one.
+        """
+        cols = self.schema.columns(ROSTER_TABLE, WRITE_DB)
+        if cols is None:
+            raise SeedError(f"unknown table {WRITE_DB}.{ROSTER_TABLE}")
+        for c in ROSTER_LOGIN_COLUMNS:
+            if c not in cols:
+                raise SeedError(f"table {ROSTER_TABLE} has no column {c!r}")
+        row = {
+            "name": name, "enabled": 1, "family": name, "lead": 0,
+            "job": ROSTER_LOGIN_JOB, "note": ROSTER_LOGIN_NOTE,
+        }  # fmt: skip
+        names = ", ".join(f"`{c}`" for c in row)
+        vals = ", ".join(quote(v) for v in row.values())
+        sql = f"INSERT INTO `{WRITE_DB}`.`{ROSTER_TABLE}` ({names}) VALUES ({vals})"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies
+        return self._finish("insert", ROSTER_TABLE, sql)
+
     def delete(self, table, where):
         sql = f"DELETE FROM `{WRITE_DB}`.`{table}`{self._where(table, where)}"  # noqa: S608 - names are schema-checked, values go through quote(), and _finish re-verifies
         return self._finish("delete", table, sql)
@@ -156,7 +187,8 @@ def verify_statement(sql, schema):
     if db != WRITE_DB:
         raise SeedError(f"statement targets database {db!r}, not {WRITE_DB}")
     cols = schema.columns(table, WRITE_DB)
-    if cols is None or table in NEVER_WRITTEN:
+    login = table == ROSTER_TABLE and _is_roster_login(op, sql[m.end() :])
+    if cols is None or (table in NEVER_WRITTEN and not login):
         raise SeedError(f"{WRITE_DB}.{table} is unknown or never written by a seed")
     bare = _without_strings(sql[m.end() :])
     _check_characters(bare)
@@ -167,6 +199,13 @@ def verify_statement(sql, schema):
     if re.search(r"[^0-9A-Za-z_ ,()=.+\-']", bare):
         raise SeedError("statement contains a character a seed may not write")
     return True
+
+
+def _is_roster_login(op, rest):
+    """True for the one INSERT shape `Builder.roster_login` makes, and nothing else."""
+    if op != "INSERT INTO":
+        return False
+    return tuple(_BACKTICKED.findall(_STRING.sub("''", rest))) == ROSTER_LOGIN_COLUMNS
 
 
 def _without_strings(rest):

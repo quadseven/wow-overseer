@@ -42,6 +42,14 @@ MIN_YARDS = 300.0
 # far from the leader; it must not land the member much FARTHER than it is.
 SLACK_YARDS = 300.0
 NO_NEARER = "bind_farther"
+# A MEMBER STRANDED THIS LONG USES ITS STONE EVEN WHEN THE BIND IS FARTHER
+# (#3183). The bind_farther refusal kept such a member split from its leader for
+# hours: nothing else moves it, and the leader cycled fetch and regroup. Its bind
+# is a town with a flight master, where the module's catch-up can take a flight
+# to the leader, which the stranded spot ("no flight that carries it") cannot.
+# Three strand windows, so a member the walk may still bring back is left to it.
+# The hourly hearth limit and the back-off keep it from looping.
+LONG_STRAND_SECONDS = 3 * STRAND_SECONDS
 
 
 # A module row older than this is a leader that no longer leads.
@@ -102,8 +110,23 @@ def observe(watch: dict, leader: str, states: dict, now: float) -> list:
     return stranded
 
 
-def why_not(member: hearthcast.Member, leader_at: dict, yards: float) -> str:
-    """Why this member's stone is no way back to the leader, or ""."""
+def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long the watch has seen `name` not closing on `leader`; 0 when unwatched."""
+    seen = watch.get((leader, name))
+    if not seen:
+        return 0.0
+    return max(0.0, now - seen[1])
+
+
+def why_not(
+    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float = 0.0
+) -> str:
+    """Why this member's stone is no way back to the leader, or "".
+
+    `stranded` is how long it has not closed (stranded_seconds). Past
+    LONG_STRAND_SECONDS a bind farther from the leader no longer refuses
+    (#3183); every other refusal still does.
+    """
     bind = member.bind
     if bind is None or bind.map != (leader_at or {}).get("map_id"):
         return hearthcast.BOUND_ELSEWHERE
@@ -120,9 +143,24 @@ def why_not(member: hearthcast.Member, leader_at: dict, yards: float) -> str:
         float(bind.x) - float(leader_at["pos_x"]),
         float(bind.y) - float(leader_at["pos_y"]),
     )
-    if away > yards + SLACK_YARDS:
+    if away > yards + SLACK_YARDS and stranded < LONG_STRAND_SECONDS:
         return NO_NEARER
     return ""
+
+
+def long_strand(
+    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float
+) -> bool:
+    """Is this stone sent only because the member has been stranded so long
+    (#3183)? True when the bind lands farther than SLACK_YARDS allows."""
+    bind = member.bind
+    if bind is None or stranded < LONG_STRAND_SECONDS:
+        return False
+    away = math.hypot(
+        float(bind.x) - float(leader_at["pos_x"]),
+        float(bind.y) - float(leader_at["pos_y"]),
+    )
+    return away > yards + SLACK_YARDS
 
 
 # A MEMBER LEFT ALONE INSIDE AN INSTANCE. The walk-back rule above sees only a
