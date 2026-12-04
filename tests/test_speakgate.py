@@ -99,6 +99,33 @@ class AStandingRequestWaitsItsInterval(unittest.TestCase):
             speakgate.SEND, g.check("Og", "party", "", "bring linen", src, 1800.0)
         )
 
+    def test_a_guild_help_ask_is_a_standing_request(self):
+        # The measured repeat (#2247): the same help ask 27 and 18 minutes
+        # apart, each past the 30-second window. It waits the standing interval.
+        g = gate()
+        src = "overseer:guildsocial"
+        line = "Keep dying in The Hinterlands, 7 times in an hour. Anyone free?"
+        self.assertEqual(
+            speakgate.SEND, g.check("Lipgloss", "guild", "", line, src, 0.0)
+        )
+        self.assertNotEqual(
+            speakgate.SEND, g.check("Lipgloss", "guild", "", line, src, 27 * 60.0)
+        )
+        self.assertEqual(
+            speakgate.SEND, g.check("Lipgloss", "guild", "", line, src, 1800.0)
+        )
+
+    def test_other_sources_keep_the_short_window(self):
+        g = gate()
+        src = "overseer:guildpug"
+        self.assertEqual(
+            speakgate.SEND, g.check("Bhinond", "guild", "", "I can tank, inv", src, 0.0)
+        )
+        self.assertEqual(
+            speakgate.SEND,
+            g.check("Bhinond", "guild", "", "I can tank, inv", src, 60.0),
+        )
+
 
 class TheSeamCountsAndLogsWhatItHolds(unittest.TestCase):
     def test_the_second_identical_line_writes_no_row_and_is_logged(self):
