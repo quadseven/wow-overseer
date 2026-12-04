@@ -366,6 +366,36 @@ def spawn_key(spawn) -> tuple:
     return (int(spawn.map_id), round(float(spawn.x), 1), round(float(spawn.y), 1))
 
 
+def stand_memo(stand):
+    """JSON-safe stand clock for keeping a dwell across bridge restarts."""
+    if not stand or not stand[0] or not stand[1]:
+        return None
+    key = tuple(stand[0])
+    if len(key) != 3:
+        return None
+    return {
+        "key": [int(key[0]), float(key[1]), float(key[2])],
+        "since": float(stand[1]),
+    }
+
+
+def restore_stand_memo(value):
+    """Restore a validated stand clock read from the bridge memo table."""
+    if not isinstance(value, dict):
+        return None
+    key = value.get("key")
+    try:
+        if not isinstance(key, (list, tuple)) or len(key) != 3:
+            return None
+        restored_key = (int(key[0]), float(key[1]), float(key[2]))
+        since = float(value["since"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if since <= 0:
+        return None
+    return restored_key, since
+
+
 def spawn_unsafe(top, levels) -> str:
     """Why one spawn's own neighbourhood is not safe to send the family to, or "".
 

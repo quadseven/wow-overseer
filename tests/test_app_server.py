@@ -309,6 +309,22 @@ class WhatsLiveStyledAndToned(unittest.TestCase):
             out,
         )
 
+    def test_every_pr_row_links_its_number(self):
+        # #3378: What's Live links every PR number, not only the ship PR's.
+        payload = whats_live_payload()
+        out = render_whats_live(payload)
+        for pr in payload["prs"]:
+            self.assertIn('href="%s"' % pr["url"], out)
+            row = out.split('href="%s"' % pr["url"], 1)[1].split("</a>", 1)[0]
+            self.assertIn("#%d" % pr["number"], row)
+
+    def test_a_pr_row_with_no_safe_url_is_plain_text(self):
+        payload = whats_live_payload()
+        payload["prs"][1]["url"] = "javascript:alert(1)"
+        out = render_whats_live(payload)
+        self.assertNotIn("javascript:", out)
+        self.assertIn("#1568 A module change", out)
+
     def test_realm_state_reads_up_not_up(self):
         out = render_whats_live(whats_live_payload())
         self.assertIn('<span class="v">Up</span>', out)

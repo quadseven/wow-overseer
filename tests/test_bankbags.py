@@ -437,3 +437,46 @@ class FullBankOfKeptSlots(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ASpareSackFillsAnEmptyBoughtSlotPastADeferredUpgrade(unittest.TestCase):
+    """#2263 live box, read on wow-dev 2026-12-02: Zrog has bought all 7 bank bag
+    slots with 6 bags in them, a full 28-slot bank, a 6-slot pouch in the bank
+    whose contents have nowhere to go, and a spare Huge Brown Sack carried in a
+    worn bag. The upgrade cannot run, so the visit places the sack."""
+
+    def zrog(self):
+        return facts(
+            name="Zrog",
+            bought=7,
+            placed=6,
+            worn=(12, 12, 14, 14),
+            bank_bags=(
+                bb.Bag(5133790, 4496, 6, used=6, contents=(1, 2, 3, 4, 5, 6)),
+                bb.Bag(56281497, 4497, 10, used=10),
+                bb.Bag(65370505, 4499, 12, used=12),
+                bb.Bag(21790032, 4499, 12, used=12),
+                bb.Bag(72680224, 4497, 10, used=8),
+                bb.Bag(77713388, 4497, 10, used=10),
+            ),
+            spare=(bb.Bag(28954541, 4499, 12),),
+            bag_free=1,
+            bank_base_free=0,
+        )
+
+    def test_the_spare_sack_goes_into_the_empty_bought_slot(self):
+        steps = bb.visit_steps(self.zrog(), floor=12)
+        self.assertEqual([s.command for s in steps], ["place-bag guid:28954541"])
+
+    def test_the_family_floor_of_twelve_still_allows_it(self):
+        family = [
+            self.zrog(),
+            facts(name="Zug", worn=(16, 14, 14, 14)),
+            facts(name="Oz", worn=(14, 14, 14, 16)),
+            facts(name="Uzza", worn=(16, 16, 14, 16)),
+        ]
+        self.assertEqual(bb.family_floor(family), 12)
+        self.assertEqual(
+            [b.guid for b in bb.placeable(self.zrog(), bb.family_floor(family))],
+            [28954541],
+        )

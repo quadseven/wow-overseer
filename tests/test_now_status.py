@@ -789,6 +789,11 @@ class TookOverCreatureAim(unittest.TestCase):
             "the errand walk took over: walking to a murloc on a town errand",
         )
 
+    def test_an_errand_wait_names_its_destination(self):
+        intent = dict(self.ROW, current_target="Gadgetzan")
+        _, waiting, _ = nowstatus._from_intent(intent, [], NOW)
+        self.assertEqual("the walk to the Gadgetzan", waiting)
+
     def test_the_card_sentence_says_the_unnamed_creature(self):
         # No fresh intent row and no restarts: the stored step is the only
         # speaker, and compose's doing comes from it alone.

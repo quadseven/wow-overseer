@@ -38,6 +38,8 @@ HORDE_ENEMY_GROUP = 2  # Horde NPC hostile mask includes Alliance (2).
 ALLIANCE = "alliance"
 DUSTWALLOW_MARSH = 15
 DARKSHORE = 148
+TELDRASSIL = 141
+DARNASSUS = 1657
 
 NO_TRAINER_RESULT = json.dumps(
     {
@@ -371,6 +373,136 @@ class StrandedTrainerCrossingPlan(unittest.TestCase):
         self.assertTrue(any("map change" in n for n in notes_none))
 
 
+class IslandMemberHearthsToTrainer(unittest.TestCase):
+    """A stranded member on Teldrassil hearths to its bind's trainer map (#2640).
+
+    Live on the dev realm 2026-11-25 to 2026-11-29, every crossing the module
+    was asked for a member on the island was refused for no transport it knows
+    (no berth at the Rut'theran stop), so funded shamans bound at their
+    starting inn on map 530 stood on the island for four days.
+    """
+
+    def _rows(self, name="Shamy"):
+        return [
+            {
+                "target_name": name,
+                "source": f"{classtrain.SOURCE}:{name}",
+                "age": 5,
+                "status": "refused",
+                "result": NO_TRAINER_RESULT,
+            }
+        ]
+
+    def _plan(self, walker, binds, hearthed=frozenset(), cross_recent=()):
+        rows = self._rows()
+        return classtrain.plan(
+            [_trainee("Shamy")],
+            {"Shamy": walker},
+            classtrain.recent_walkers(rows),
+            busy=frozenset(),
+            stranded=classtrain.stranded(rows),
+            trainer_spawns=_spawns(),
+            cross_recent=cross_recent,
+            binds=binds,
+            hearthed=hearthed,
+        )
+
+    def test_island_shaman_bound_on_a_trainer_map_hearths_instead_of_sailing(self):
+        for zone in (TELDRASSIL, DARNASSUS):
+            with self.subTest(zone=zone):
+                planned, notes = self._plan(
+                    _walker("Shamy", KALIMDOR, zone), {"Shamy": OUTLAND}
+                )
+                self.assertEqual(notes, [])
+                self.assertEqual(len(planned), 1)
+                step = planned[0]
+                self.assertIsInstance(step, classtrain.Hearth)
+                self.assertEqual(step.bind_map, OUTLAND)
+                self.assertEqual(step.kind, "hearth")
+                self.assertEqual(step.command, "use")
+                self.assertEqual(step.source, "guildtrain-hearth:Shamy")
+                self.assertIn("hearths to map 530", step.said)
+
+    def test_hearth_source_is_not_read_as_a_trainer_walk(self):
+        # The trainer walk's own reads (stranded, recent_walkers) take only
+        # `guildtrain:` rows, so the hearth row neither frees nor holds them.
+        row = {
+            "target_name": "Shamy",
+            "source": "guildtrain-hearth:Shamy",
+            "age": 1,
+            "status": "applied",
+            "result": None,
+        }
+        self.assertEqual(classtrain.stranded([row]), {})
+        self.assertNotIn("Shamy", classtrain.recent_walkers([row]))
+
+    def test_island_shaman_bound_on_map_one_still_asks_for_the_boat(self):
+        planned, _notes = self._plan(
+            _walker("Shamy", KALIMDOR, TELDRASSIL), {"Shamy": KALIMDOR}
+        )
+        self.assertEqual(len(planned), 1)
+        self.assertIsInstance(planned[0], classtrain.Cross)
+
+    def test_island_shaman_with_unread_bind_still_asks_for_the_boat(self):
+        planned, _notes = self._plan(_walker("Shamy", KALIMDOR, TELDRASSIL), {})
+        self.assertEqual(len(planned), 1)
+        self.assertIsInstance(planned[0], classtrain.Cross)
+
+    def test_mainland_shaman_with_a_boat_still_sails(self):
+        planned, _notes = self._plan(
+            _walker("Shamy", KALIMDOR, DARKSHORE), {"Shamy": OUTLAND}
+        )
+        self.assertEqual(len(planned), 1)
+        self.assertIsInstance(planned[0], classtrain.Cross)
+
+    def test_walled_mainland_shaman_hearths_when_bound_on_a_trainer_map(self):
+        wall = "no transport the module knows sails from this map to that map for this faction"
+        walls = guildjobs.recent_from_rows(
+            [
+                {
+                    "source": guildjobs.source_for(
+                        guildjobs.TRAIN_CROSS_ACTION, "Shamy"
+                    ),
+                    "target_name": "Shamy",
+                    "command": f"cross-to-map map:{m}",
+                    "status": "refused",
+                    "age": 5,
+                    "result": json.dumps(
+                        {"outcome": "refused", "reason": wall},
+                        separators=(",", ":"),
+                    ),
+                }
+                for m in (EASTERN_KINGDOMS, OUTLAND)
+            ]
+        )
+        planned, notes = self._plan(
+            _walker("Shamy", KALIMDOR, DARKSHORE),
+            {"Shamy": OUTLAND},
+            cross_recent=walls,
+        )
+        self.assertEqual(notes, [])
+        self.assertEqual(len(planned), 1)
+        self.assertIsInstance(planned[0], classtrain.Hearth)
+
+    def test_a_hearth_used_inside_the_hour_waits_for_the_stone(self):
+        planned, notes = self._plan(
+            _walker("Shamy", KALIMDOR, TELDRASSIL),
+            {"Shamy": OUTLAND},
+            hearthed=frozenset({"Shamy"}),
+        )
+        self.assertEqual(planned, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("hearthstone was used inside the hour", notes[0])
+
+    def test_an_island_member_in_combat_is_not_hearthed(self):
+        planned, notes = self._plan(
+            _walker("Shamy", KALIMDOR, TELDRASSIL, in_combat=True),
+            {"Shamy": OUTLAND},
+        )
+        self.assertEqual(planned, [])
+        self.assertTrue(any("in combat" in n for n in notes))
+
+
 def _import_bridge():
     stub = types.ModuleType("discord")
 
@@ -457,6 +589,9 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             mock.patch.object(bridge, "_guild_train_rows", return_value=train_rows),
             mock.patch.object(bridge, "_class_trainer_spawns", return_value=_spawns()),
             mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
+            mock.patch.object(
+                bridge, "_train_hearth_reads", return_value=({}, frozenset())
+            ),
             mock.patch.object(bridge, "_route_walkers", return_value=walkers),
             mock.patch.object(bridge, "_insert_crafter_row", side_effect=fake_insert),
             mock.patch.object(bot, "_guild_walkers_busy", return_value=frozenset()),
@@ -475,6 +610,63 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
                 )
             ],
         )
+
+    def test_guild_train_once_writes_hearth_row_for_island_shaman(self):
+        trainee = _trainee("Shamy", cost=500, money=2000)
+        train_rows = [
+            {
+                "target_name": "Shamy",
+                "source": f"{classtrain.SOURCE}:Shamy",
+                "age": 5,
+                "status": "refused",
+                "result": NO_TRAINER_RESULT,
+            }
+        ]
+        walkers = {"Shamy": _walker("Shamy", KALIMDOR, TELDRASSIL)}
+        inserted, asked = [], []
+
+        def fake_insert(name, command, kind, source):
+            inserted.append((name, command, kind, source))
+            return 902
+
+        def fake_binds(names):
+            asked.append(list(names))
+            return {"Shamy": OUTLAND}, frozenset()
+
+        bot = bridge.Bridge.__new__(bridge.Bridge)
+        bot._train_walks = {}
+        bot._mail_walk_unsupported_until = 0.0
+
+        with (
+            mock.patch.object(bridge, "_names_of", return_value=["Shamy"]),
+            mock.patch.object(bridge, "_fetch_trainees", return_value=[trainee]),
+            mock.patch.object(bridge, "_guild_train_rows", return_value=train_rows),
+            mock.patch.object(bridge, "_class_trainer_spawns", return_value=_spawns()),
+            mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
+            mock.patch.object(bridge, "_train_hearth_reads", side_effect=fake_binds),
+            mock.patch.object(bridge, "_route_walkers", return_value=walkers),
+            mock.patch.object(bridge, "_insert_crafter_row", side_effect=fake_insert),
+            mock.patch.object(bot, "_guild_walkers_busy", return_value=frozenset()),
+            mock.patch.object(bot, "_guild_walk_cap", return_value=5000.0),
+        ):
+            asyncio.run(bot._guild_train_once())
+
+        self.assertEqual(asked, [["Shamy"]])
+        self.assertEqual(
+            inserted, [("Shamy", "use", "hearth", "guildtrain-hearth:Shamy")]
+        )
+
+    def test_train_hearth_reads_maps_binds_and_survives_a_failed_read(self):
+        point = types.SimpleNamespace(map=OUTLAND)
+        reads = {"binds": {"Shamy": point}, "hearthed": frozenset({"Other"})}
+        with mock.patch.object(bridge, "_movement_reads", return_value=reads):
+            self.assertEqual(
+                bridge._train_hearth_reads(["Shamy"]),
+                ({"Shamy": OUTLAND}, frozenset({"Other"})),
+            )
+        with mock.patch.object(bridge, "_movement_reads", side_effect=OSError("down")):
+            self.assertEqual(bridge._train_hearth_reads(["Shamy"]), ({}, frozenset()))
+        self.assertEqual(bridge._train_hearth_reads([]), ({}, frozenset()))
 
     def test_nonretryable_refusal_holds_walk_until_map_or_level_changes(self):
         fixture = json.loads(

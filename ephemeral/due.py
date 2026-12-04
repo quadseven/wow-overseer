@@ -2,17 +2,22 @@
 
 An issue body names its decree with one line, `Proof: decree <id>`. A ticket is
 due when that decree is on the default branch, proves that issue, and nothing
-under `<results_dir>/<decree>/` exists yet (no batch record, no result).
-Read-only: it lists, it never writes to GitHub or the cluster.
+under `<results_dir>/<decree>/` exists yet (no batch record, no result), or
+every batch there was decided `unclear` and there are fewer than
+MAX_UNCLEAR_BATCHES of them. Read-only: it lists, it never writes to GitHub or the cluster.
 """
 
 import base64
+import json
 import pathlib
 import re
+import tempfile
 
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
+# Batches decided `unclear` before a decree stops coming due (see has_submission).
+MAX_UNCLEAR_BATCHES = 3
 PROOF_RE = re.compile(
     r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.M
 )
@@ -38,20 +43,51 @@ def proves_issue(decree, repo, n):
 
 
 def has_submission(results_dir, decree_id):
+    """True while the decree's last batch still holds its slot.
+
+    A batch decided `unclear` (an INVALID run, or fix presence unverified)
+    posts nothing, so the decree comes due again until it has
+    MAX_UNCLEAR_BATCHES unclear batches. Any pending, unreadable or
+    other decided batch keeps it submitted.
+    """
     d = pathlib.Path(results_dir) / decree_id
-    return d.is_dir() and any(d.iterdir())
+    if not (d.is_dir() and any(d.iterdir())):
+        return False
+    batches = sorted(d.glob("batch-*.json"))
+    if not batches:
+        return True
+    for b in batches:
+        decision = d / f"decision-{b.stem[len('batch-') :]}.json"
+        try:
+            outcome = json.loads(decision.read_text(encoding="utf-8"))["outcome"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+        if outcome != "unclear":
+            return True
+    return len(batches) >= MAX_UNCLEAR_BATCHES
 
 
-def load_decree(gh, repo, decree_id):
-    """The decree parsed from the default branch, or None when absent or unreadable."""
+def fetch_decree_text(gh, repo, decree_id):
+    """The decree's text on the default branch, or None when absent or unreadable."""
     doc = gh.api(
         f"repos/{repo}/contents/data/decrees/{decree_id}.yaml?ref=main", missing_ok=True
     )
     if not doc or doc.get("encoding") != "base64":
         return None
     try:
-        return loads(base64.b64decode(doc["content"]).decode("utf-8"))
-    except (YamlError, ValueError):
+        return base64.b64decode(doc["content"]).decode("utf-8")
+    except ValueError:
+        return None
+
+
+def load_decree(gh, repo, decree_id):
+    """The decree parsed from the default branch, or None when absent or unreadable."""
+    text = fetch_decree_text(gh, repo, decree_id)
+    if text is None:
+        return None
+    try:
+        return loads(text)
+    except YamlError:
         return None
 
 
@@ -76,3 +112,44 @@ def due(gh, cfg, repos=None):
             if proves_issue(load_decree(gh, cfg.decree_repo, did), repo, it["number"]):
                 out.append((repo, it["number"], did))
     return out
+
+
+def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
+    """Submit the first `count` due decrees, oldest issue first.
+
+    Each decree is read from the default branch and tried as a dry run first;
+    one whose dry run (or submit) raises one of `errors` is skipped with the
+    reason printed, and the next due decree takes its slot. `opts` carries the
+    submit options (`control` is forced to auto). Returns (submitted, skipped)
+    as lists of (repo, issue, decree id) and (repo, issue, decree id, reason).
+    """
+    submitted, skipped = [], []
+    if count < 1:
+        return submitted, skipped
+    args = dict(opts, control="auto")
+    dry = bool(args.get("dry_run"))
+    for repo, n, did in due(gh, cfg):
+        if len(submitted) >= count:
+            break
+        text = fetch_decree_text(gh, cfg.decree_repo, did)
+        if text is None:
+            skipped.append((repo, n, did, "decree unreadable on the default branch"))
+            out(f"skipped {repo}#{n} {did}: {skipped[-1][3]}")
+            continue
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / f"{did}.yaml"
+                path.write_text(text, encoding="utf-8")
+                submit_fn(path, dict(args, dry_run=True))
+                # The dry run took time; a racing submit may have landed meanwhile.
+                if has_submission(cfg.results_dir, did):
+                    raise ValueError("a submission appeared since the dry run")
+                if not dry:
+                    submit_fn(path, dict(args, dry_run=False))
+        except (*errors, ValueError) as exc:
+            skipped.append((repo, n, did, str(exc)))
+            out(f"skipped {repo}#{n} {did}: {exc}")
+            continue
+        submitted.append((repo, n, did))
+        out(f"{'checked' if dry else 'submitted'} {repo}#{n} {did}")
+    return submitted, skipped

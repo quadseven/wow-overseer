@@ -147,7 +147,7 @@ Last checked 2026-11-07. The bridge and site run as two deployments in the `wow-
 
 ## Contributing
 
-Changes land through a pull request. The ruleset requires `Grug - Chief` and `Grug - Elder`. `check.yml`, `build.yml` and `check.leak-scan.yml` are not required by the ruleset, but the merge gate in [AGENTS.md](AGENTS.md) binds them. `check.yml` and `build.yml` have path filters, so a Markdown-only pull request runs neither. Read AGENTS.md first: this repository is public.
+Changes land through a pull request. The ruleset requires `Grug - Chief` and `Grug - Elder`. `check.yml`, `build.yml` and `check.leak-scan.yml` are not required by the ruleset, but the merge gate in [AGENTS.md](AGENTS.md) binds them. `check.yml` runs on every pull request, but its tests and lint run only when a listed path changed; its `check verdict` job reports on every pull request either way. `build.yml` has a path filter, so a Markdown-only pull request builds nothing. Read AGENTS.md first: this repository is public.
 
 ## How it deploys
 

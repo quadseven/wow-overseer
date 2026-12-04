@@ -1,6 +1,7 @@
 """`eph due` lists open waiting issues whose Proof line names a runnable decree."""
 
 import base64
+import json
 import pathlib
 import tempfile
 import unittest
@@ -79,6 +80,44 @@ class DueTest(unittest.TestCase):
             [],
         )
 
+    def batches(self, *outcomes):
+        # One batch per outcome; None leaves the batch undecided (pending).
+        d = pathlib.Path(self.cfg.results_dir) / "alpha"
+        d.mkdir(exist_ok=True)
+        for i, outcome in enumerate(outcomes):
+            (d / f"batch-b{i}.json").write_text("{}")
+            if outcome is not None:
+                (d / f"decision-b{i}.json").write_text(json.dumps({"outcome": outcome}))
+
+    def alpha_due(self):
+        return self.run_due(
+            [issue(5, "Proof: decree alpha")], {"alpha": decree("alpha", 5)}
+        )
+
+    def test_an_unclear_batch_lets_the_decree_come_due_again(self):
+        # An INVALID run posts nothing; without a retry the ticket is stuck.
+        self.batches("unclear")
+        self.assertEqual(self.alpha_due(), [(REPO, 5, "alpha")])
+
+    def test_unclear_retries_stop_at_the_limit(self):
+        self.batches(*["unclear"] * due.MAX_UNCLEAR_BATCHES)
+        self.assertEqual(self.alpha_due(), [])
+
+    def test_a_pending_or_decided_batch_keeps_its_slot(self):
+        for outcomes in (("unclear", None), ("unclear", "disproven"), ("proven",)):
+            with self.subTest(outcomes=outcomes):
+                for p in (pathlib.Path(self.cfg.results_dir) / "alpha").glob("*"):
+                    p.unlink()
+                self.batches(*outcomes)
+                self.assertEqual(self.alpha_due(), [])
+
+    def test_an_unreadable_decision_keeps_its_slot(self):
+        self.batches("unclear")
+        (pathlib.Path(self.cfg.results_dir) / "alpha" / "decision-b0.json").write_text(
+            "{"
+        )
+        self.assertEqual(self.alpha_due(), [])
+
     def test_order_is_kept_and_pull_requests_skipped(self):
         issues = [
             issue(9, "Proof: decree b"),
@@ -118,3 +157,92 @@ class DueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubmitDueTest(unittest.TestCase):
+    """`submit --due N` submits the first N due decrees, skipping failed preflights."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cfg = SimpleNamespace(results_dir=tmp.name, decree_repo=REPO)
+        self.gh = FakeGh(
+            [issue(1, "Proof: decree alpha"), issue(2, "Proof: decree beta"),
+             issue(3, "Proof: decree gamma")],
+            {"alpha": decree("alpha", 1), "beta": decree("beta", 2), "gamma": decree("gamma", 3)},
+        )  # fmt: skip
+        self.calls = []
+        self.out = []
+
+    def fake_submit(self, fail_dry=(), fail_real=()):
+        def fn(path, opts):
+            did = pathlib.Path(path).stem
+            self.assertTrue(pathlib.Path(path).exists())
+            self.assertEqual(opts["control"], "auto")
+            self.calls.append((did, opts["dry_run"]))
+            if opts["dry_run"] and did in fail_dry:
+                raise ValueError("no control image set resolves")
+            if not opts["dry_run"] and did in fail_real:
+                raise ValueError("job refused")
+
+        return fn
+
+    def run_due(self, n, fn, opts=None):
+        return due.submit_due(
+            self.cfg, self.gh, n, opts or {}, fn, (RuntimeError,), out=self.out.append
+        )
+
+    def test_submits_first_n_oldest_first(self):
+        done, skipped = self.run_due(2, self.fake_submit())
+        self.assertEqual([d[2] for d in done], ["alpha", "beta"])
+        self.assertEqual(skipped, [])
+        self.assertEqual(
+            self.calls,
+            [("alpha", True), ("alpha", False), ("beta", True), ("beta", False)],
+        )
+
+    def test_failed_dry_run_is_skipped_and_recorded(self):
+        done, skipped = self.run_due(2, self.fake_submit(fail_dry={"alpha"}))
+        self.assertEqual([d[2] for d in done], ["beta", "gamma"])
+        self.assertEqual(skipped, [(REPO, 1, "alpha", "no control image set resolves")])
+        self.assertIn(
+            f"skipped {REPO}#1 alpha: no control image set resolves", self.out
+        )
+        self.assertNotIn(("alpha", False), self.calls)
+
+    def test_failed_submit_is_skipped_too(self):
+        done, skipped = self.run_due(1, self.fake_submit(fail_real={"alpha"}))
+        self.assertEqual([d[2] for d in done], ["beta"])
+        self.assertEqual(skipped[0][2:], ("alpha", "job refused"))
+
+    def test_dry_run_creates_nothing(self):
+        done, _ = self.run_due(1, self.fake_submit(), {"dry_run": True})
+        self.assertEqual(len(done), 1)
+        self.assertEqual(self.calls, [("alpha", True)])
+
+    def test_submission_that_appears_during_dry_run_is_skipped(self):
+        base = self.fake_submit()
+
+        def racing(path, opts):
+            base(path, opts)
+            if opts["dry_run"] and pathlib.Path(path).stem == "alpha":
+                (pathlib.Path(self.cfg.results_dir) / "alpha").mkdir()
+                (
+                    pathlib.Path(self.cfg.results_dir) / "alpha" / "batch.json"
+                ).write_text("{}")
+
+        done, skipped = self.run_due(1, racing)
+        self.assertEqual([d[2] for d in done], ["beta"])
+        self.assertEqual(skipped[0][2], "alpha")
+        self.assertNotIn(("alpha", False), self.calls)
+
+    def test_already_submitted_decree_is_not_due(self):
+        (pathlib.Path(self.cfg.results_dir) / "alpha").mkdir()
+        (pathlib.Path(self.cfg.results_dir) / "alpha" / "batch.json").write_text("{}")
+        done, _ = self.run_due(1, self.fake_submit())
+        self.assertEqual([d[2] for d in done], ["beta"])
+
+    def test_zero_or_exhausted_due_list(self):
+        self.assertEqual(self.run_due(0, self.fake_submit()), ([], []))
+        done, _ = self.run_due(9, self.fake_submit())
+        self.assertEqual(len(done), 3)

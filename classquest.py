@@ -336,6 +336,26 @@ SCRIPTED_FOCI = {103: (6252, 14370)}
 SCRIPTED_NEAR = 2
 
 
+# A CREATURE A GAMEOBJECT FREES (2026-12-04, #3666). The death knight's The
+# Endless Hunger (12848) asks for one Unworthy Initiate (29519) killed. Every
+# initiate in the Hall of Command (29519, and 29520 and 29565 to 29567, whose
+# KillCredit1 is 29519) kneels chained beside an Acherus Soul Prison, immune to
+# players and passive, so a walk to its spawn never starts a fight (the live
+# character walked at spawn 128558 and "stopped getting nearer the spawn"). The
+# prison frees it: its gossip-hello smart script stores the user and sends
+# action 20 to the Unworthy Initiate Anchor (29521) within 2 yards, which sends
+# action 21 to its initiate, which stands, turns faction 14 and attacks the
+# user. Its death credits 29519. Each names the objective creature and the
+# gameobjects whose use frees one (one spawn each, in a ring at z 417).
+RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+
+
+def released_objects(objectives) -> frozenset:
+    """The gameobject entries whose use frees one of the objective creature
+    entries `objectives` (RELEASED_KILLS), for the object spawn read."""
+    return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
+
+
 def scripted_entries() -> frozenset:
     """The creature entries whose spawns mark scripted ground, for the spawn
     read (SPAWNS_SQL)."""
@@ -1376,6 +1396,12 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         if use is not None:
             out.append(replace(use, item=item, count=count))
     for entry, count in _pairs(r, "npc", "npc_count", 4, True):
+        if entry in RELEASED_KILLS:
+            # Used, not hunted: the freed creature comes to the member.
+            freers = RELEASED_KILLS[entry]
+            spots = tuple(s for g in freers for s in object_spawns.get(g, ()))
+            out.append(Use(USE_OBJECT, 0, count, freers, spots, summons=(entry,)))
+            continue
         use = _summoned((entry,), aims)
         if use is not None:
             out.append(replace(use, count=count))
@@ -1924,6 +1950,15 @@ def _hunting(quest: Quest, member) -> bool:
     # of this set so a spawn does not make the item use unreachable.
     used = {
         entry for use in quest.uses if use.verb == USE_ITEM for entry in use.targets
+    }
+    # A creature a gameobject frees (RELEASED_KILLS) cannot be fought at its
+    # spawn: the use brings the fight.
+    used |= {
+        entry
+        for use in quest.uses
+        if use.verb == USE_OBJECT
+        for entry in use.summons
+        if entry in RELEASED_KILLS
     }
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
@@ -2874,13 +2909,15 @@ REROLL, GIVE_UP = "reroll", "giveup"
 class Hunt:
     """One member's current hunt: the quest, its progress when last seen, when
     that last changed, the packs tried without progress, and (when set) the
-    moment the quest is given up until."""
+    moment the quest is given up until. A verified loot row can refresh the
+    clock once while the saved quest counters catch up."""
 
     quest: int
     progress: int
     since: float
     tried: tuple = ()
     until: float | None = None
+    loot_row: int = 0
 
 
 class Hunts:
@@ -2915,10 +2952,13 @@ class Hunts:
         off = frozenset({hunt.quest}) if hunt.until is not None else frozenset()
         return {hunt.quest: hunt.tried}, off
 
-    def observe(self, name, quest, progress, spot, now, failed=False) -> str:
+    def observe(
+        self, name, quest, progress, spot, now, failed=False, *, loot_row=0
+    ) -> str:
         """Record one pass of a hunt toward `spot`; REROLL when it has stalled
         and another pack is to be tried, GIVE_UP when it stalled through every
-        retry, else ""."""
+        retry, else "". Verified quest loot refreshes the clock once per row
+        and keeps the tried packs until the quest counters change."""
         hunt = self._by.get(name)
         fresh = hunt is None or hunt.quest != quest
         if not fresh and hunt.until is not None:
@@ -2926,29 +2966,23 @@ class Hunts:
                 return ""
             fresh = True
         if fresh:
-            hunt = Hunt(quest, progress, now)
+            hunt = Hunt(quest, progress, now, loot_row=loot_row)
         elif progress != hunt.progress:
-            hunt = Hunt(quest, progress, now)
+            hunt = Hunt(quest, progress, now, loot_row=max(hunt.loot_row, loot_row))
+        elif loot_row > hunt.loot_row:
+            hunt = replace(hunt, since=now, loot_row=loot_row)
         idle = now - hunt.since >= HUNT_STALL_MINUTES * 60
         if not (idle or failed):
             self._by[name] = hunt
             return ""
         tried = hunt.tried + ((int(spot.map_id), float(spot.x), float(spot.y)),)
         if len(tried) > MAX_REROLLS:
-            self._by[name] = Hunt(
-                quest, progress, now, tried, now + GIVE_UP_MINUTES * 60
+            self._by[name] = replace(
+                hunt, since=now, tried=tried, until=now + GIVE_UP_MINUTES * 60
             )
             return GIVE_UP
-        self._by[name] = Hunt(quest, progress, now, tried)
+        self._by[name] = replace(hunt, since=now, tried=tried)
         return REROLL
-
-    def productive(self, name, now) -> None:
-        """Kill-only evidence can restart the clock before the first reroll.
-        Keep tried packs and hold-offs until quest progress or the existing
-        expiry rule changes them."""
-        hunt = self._by.get(name)
-        if hunt is not None and not hunt.tried and hunt.until is None:
-            self._by[name] = replace(hunt, since=now)
 
     def give_up(self, name, quest, now) -> None:
         """Give a quest up for GIVE_UP_MINUTES at once: the world refused its

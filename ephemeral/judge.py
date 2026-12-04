@@ -56,6 +56,8 @@ START_WAIT_SECONDS = 600
 MAX_SAMPLE_ROWS = 20
 MAX_MATCHED_LINES = 20
 MAX_CELL_CHARS = 300
+# Log lines kept on a cast-online precondition that never held, per run.
+MISSING_LOG_LINES = 12
 RESULT_CAP_BYTES = 256 * 1024
 # MySQL: 3024 max_execution_time, 1317 interrupted, 2013 lost connection (client read timeout)
 TIMEOUT_CODES = (3024, 1317, 2013)
@@ -535,15 +537,34 @@ class Judge:
                 max(0, min(self.poll, duration - elapsed, next_deadline - elapsed))
             )
 
+    def _lines_naming(self, names, keep=MISSING_LOG_LINES):
+        """The last log lines that name any of `names`: why a cast member never arrived.
+
+        The module says when it logs a headless roster character in and when a
+        name resolves to nobody, so these lines tell a member the world never
+        tried to log in from one that failed on the way. Never raises: an
+        unreadable log says so in place of the lines.
+        """
+        try:
+            text = self.log_text()
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not change the verdict
+            return [f"log unreadable: {exc}"[:MAX_CELL_CHARS]]
+        pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
+        hits = [ln.strip() for ln in text.splitlines() if pattern.search(ln)]
+        return [ln[:MAX_CELL_CHARS] for ln in hits[-keep:]]
+
     def _invalid_reasons(self):
         why = []
         for r in self.records.values():
             if r["role"] == "precondition" and r["status"] != "held":
                 missing = r.get("missing_members") or []
                 if missing:
+                    r["matched"] = self._lines_naming(missing)
+                    last = r["matched"][-1] if r["matched"] else "none"
                     why.append(
                         f"precondition {r['name']} is waiting for cast members to log in: "
                         + ", ".join(missing)
+                        + f" (log lines naming them: {len(r['matched'])}; last: {last})"
                     )
                 else:
                     why.append(

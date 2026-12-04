@@ -79,6 +79,7 @@ import gearupgrades
 import guildrun
 import guildsaid
 import jev
+import preraid
 import raidroles
 import recap
 
@@ -551,7 +552,8 @@ def drop_gain(drop: dict, gear: dict, spec: str, level: int) -> tuple:
 
 
 def index_drops(encounter_rows: list, loot_rows: list) -> dict:
-    """map id -> [(loot row, boss name)], each boss's drop once."""
+    """map id -> [(loot row, boss name)], each item once per wing: wings share a
+    map id, and a door serves only its own wing's drops (_drops_at, #3532)."""
     boss_name: dict = {}
     bosses_on: dict = {}
     for row in encounter_rows:
@@ -565,13 +567,33 @@ def index_drops(encounter_rows: list, loot_rows: list) -> dict:
     for map_id, creatures in bosses_on.items():
         seen = set()
         for creature in sorted(creatures):
+            wing = _wing_of(map_id, creature)
             for row in loot.get(creature, []):
                 item = int(row.get("Item") or 0)
-                if item in seen:
+                if (wing, item) in seen:
                     continue
-                seen.add(item)
+                seen.add((wing, item))
                 out.setdefault(map_id, []).append((row, boss_name[creature]))
     return out
+
+
+def _wing_of(map_id: int, creature: int) -> str | None:
+    """The door keyword whose wing a boss stands in (preraid.WING_BOSSES), None
+    on a map with one door or for a boss that table does not list."""
+    for keyword, bosses in preraid.WING_BOSSES.get(map_id, {}).items():
+        if creature in bosses:
+            return keyword
+    return None
+
+
+def _drops_at(door, drops_by_map: dict) -> list:
+    """The drops reachable through this door: its map's, less another wing's.
+    A boss in no listed wing stays credited to every door of its map."""
+    return [
+        (row, boss)
+        for row, boss in drops_by_map.get(door.map_id, [])
+        if _wing_of(door.map_id, int(row.get("creature") or 0)) in (None, door.keyword)
+    ]
 
 
 def level_doors(level: int, all_doors: list, faction: str) -> list:
@@ -595,7 +617,7 @@ def needs_for(
     for door in doors:
         best = None
         if spec:
-            for drop, _boss in drops_by_map.get(door.map_id, []):
+            for drop, _boss in _drops_at(door, drops_by_map):
                 gain, index = drop_gain(drop, mate.gear, spec, member.level)
                 if index is None:
                     continue
@@ -1446,6 +1468,10 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
     helpers = sum(1 for a in current if a.state == YES and a.stance == HELPS)
     carriers = sum(1 for a in current if a.state == YES and a.stance == CARRIES)
     out = []
+    # Lines already chosen for another helper on this ask are avoided too, so
+    # two helpers never emit the same nonempty sentence (#3683); both keep
+    # their yes replies. `said` carries each member's own recent wording.
+    chosen: list = []
     for _scarce, _neg, name, mate, stance, need in _candidates(
         board, ask, open_seats, spoken
     ):
@@ -1461,25 +1487,25 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
         open_seats.remove(role)
         helpers += 1 if stance == HELPS else 0
         carriers += 1 if stance == CARRIES else 0
-        out.append(
-            Reply(
-                ask.id,
-                name,
-                role,
-                stance,
-                # vary by the ask's id (#1636): the same member answering
-                # two asks does not say the identical sentence twice.
-                answer_line(
-                    name,
-                    role,
-                    stance,
-                    door,
-                    need,
-                    vary=ask.id,
-                    avoid=board.said.get(name, ()),
-                ),
-            )
+        said = board.said.get(name, ())
+        if isinstance(said, Mapping):
+            avoid = {**said, **{line: 0 for line in chosen}}
+        else:
+            avoid = [*said, *chosen]
+        line = answer_line(
+            name,
+            role,
+            stance,
+            door,
+            need,
+            # vary by the ask's id (#1636): the same member answering
+            # two asks does not say the identical sentence twice.
+            vary=ask.id,
+            avoid=avoid,
         )
+        out.append(Reply(ask.id, name, role, stance, line))
+        if line:
+            chosen.append(line)
         spoken.add(name)
     return out
 
@@ -1660,6 +1686,11 @@ KIND_ASK_DOOR = "guild_ask_door"
 def door_criteria(post: Post) -> dict:
     """keyword -> what asking for that door means, with its record."""
     out = {}
+    best_item = (
+        post.options[0].need.item
+        if post.options and post.options[0].need is not None
+        else ""
+    )
     for option in post.options:
         door, need = option.door, option.need
         gain = ask_reason(need) or "experience at this level"
@@ -1667,14 +1698,19 @@ def door_criteria(post: Post) -> dict:
             gain += "; it drops %s, a raid recipe nobody in the guild knows" % (
                 option.recipe
             )
+        serves_best = door.keyword == post.target or (
+            best_item and need is not None and need.item == best_item
+        )
+        need_tag = " (serves the asker's stated best need)" if serves_best else ""
         out[door.keyword] = (
-            "%s, for levels %d to %d; the asker would gain %s; record for groups "
+            "%s, for levels %d to %d; the asker would gain %s%s; record for groups "
             "of shape %s at band %s: %s"
             % (
                 door.place,
                 door.floor,
                 door.ceiling,
                 gain,
+                need_tag,
                 post.shape,
                 post.band,
                 option.record.words(),
@@ -1689,6 +1725,8 @@ def door_state(post: Post) -> dict:
         "asker": post.asker,
         "level_band": post.band,
         "group_shape": post.shape,
+        "stated_best_need": post.reason or "experience at this level",
+        "stated_best_need_door": post.target,
         "how_runs_are_judged": (
             "cleared = the dungeon finder marks the dungeon finished; a wipe, an "
             "abandoned run or a timeout is a failure; a group the finder turns "
@@ -1704,9 +1742,10 @@ def door_question(post: Post) -> dict:
             "guild chat to run a dungeon with it. Choose the dungeon it should "
             "ask for: one a group of this shape can clear and get into, where it "
             "gains the most. Each option says what the asker would gain and how "
-            "groups of this shape have done there. Prefer a dungeon with a good "
-            "record; a dungeon groups of this shape keep wiping in, or that the "
-            "dungeon finder keeps turning away, is a poor ask whatever it drops.",
+            "groups of this shape have done there. Rank the asker's stated best "
+            "need ahead of historical clear rate among eligible doors: prefer a "
+            "door that serves the stated best need unless groups of this shape "
+            "keep wiping there or the dungeon finder keeps turning them away.",
             door_criteria(post),
         )
     }

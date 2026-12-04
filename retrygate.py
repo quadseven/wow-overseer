@@ -124,12 +124,20 @@ class Hold:
         )
 
 
-def hold(rows) -> Hold | None:
+def hold(rows, passing=frozenset()) -> Hold | None:
     """The hold on a step whose newest rows (any order) are `rows`, or None
-    when it may be asked now."""
+    when it may be asked now.
+
+    A refusal whose reason is in `passing` (the caller's own list of answers
+    the next moment changes for that step, guildjobs.retry_passing) is left
+    out: it neither counts toward the run nor ends it, so a step its caller
+    already asks again on a short clock is not given up by this gate (#2138:
+    the death loop's hearth, refused in a fight, was held for three hours)."""
     history = sorted((tried(r) for r in rows or ()), key=lambda t: t.age_minutes)
     run = []
     for t in history:
+        if t.failed and t.reason in passing:
+            continue
         if not t.failed:
             break
         run.append(t)

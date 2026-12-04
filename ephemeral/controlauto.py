@@ -26,6 +26,10 @@ class AutoError(Exception):
     """The control image selection or config could not be verified."""
 
 
+class NoControlError(AutoError):
+    """Every image set in the history already holds the fix: no control can exist."""
+
+
 def pick_control(history, presence, resolves, bridge_fix=False):
     """The newest image set whose pin lacks the fix and whose digests resolve.
 
@@ -33,25 +37,36 @@ def pick_control(history, presence, resolves, bridge_fix=False):
     resolves(ref) -> True when the registry still has the digest.
     bridge_fix: the fix is in the bridge code, so the set is judged by its
     bridge_commit and the bridge image must resolve too.
-    Returns the entry. Raises AutoError when none qualifies.
+    Returns the entry. Raises AutoError when none qualifies, and NoControlError
+    when every set with a readable commit was verified to hold the fix: the fix
+    predates the whole history, so no control image can ever be found.
     """
     if not history:
         raise AutoError("the control history is empty")
     refs = ("worldserver", "dbimport") + (("bridge",) if bridge_fix else ())
-    lacking = unresolved = 0
+    lacking = unresolved = present = unchecked = 0
     for entry in history:
         commit = entry.get("bridge_commit" if bridge_fix else "pin")
         if not _SHA.match(str(commit or "")):
+            unchecked += 1
             continue
-        if presence(commit) != "absent":
+        state = presence(commit)
+        if state == "present":
+            present += 1
+        if state != "absent":
+            unchecked += state != "present"
             continue
         lacking += 1
         got = [entry.get(r) for r in refs]
         if all(g and _DIGEST_REF.match(g) and resolves(g) for g in got):
             return entry
         unresolved += 1
+    if not lacking and present and not unchecked:
+        raise NoControlError("no past image set lacks the fix")
     if not lacking:
-        raise AutoError("no past image set lacks the fix")
+        raise AutoError(
+            f"no past image set lacks the fix ({unchecked} could not be checked)"
+        )
     raise AutoError(
         f"{unresolved} past image set(s) lack the fix but their digests do not resolve"
     )
