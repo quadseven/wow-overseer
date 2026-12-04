@@ -22564,6 +22564,13 @@ class Bridge(discord.Client):
             "dues walk": self._dues_walks,
             "hand-over run": self._guild_mail_runs,
             "crafter walk": self._crafter_walks,
+            # A class trainer walk is written for the knight about hourly and
+            # held for GUILD_STEP_SECONDS (45 minutes) even when the module
+            # refuses it at once ("no trainer ... reachable by a safe
+            # crossing"), so it starved the class quest that frees the knight
+            # (wow-overseer#3666, 2026-12-04: Brug held from 06:35 past 07:19).
+            "class trainer walk": getattr(self, "_train_walks", ()),
+            "gear fetch walk": getattr(self, "_gear_fetch_walks", ()),
         }
         freed = self._claims.freed_knights(members, self._job_steps, held)
         for name, labels in self._claims.stranded_held_labels(
