@@ -1167,3 +1167,101 @@ class LootFactsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _OneRowCursor:
+    """Answers every read with one ledger row and records each statement."""
+
+    def __init__(self, row):
+        self.row = dict(row)
+        self.asked = []
+        self.rowcount = 1
+
+    def execute(self, sql, params=()):
+        self.asked.append((sql, tuple(params or ())))
+
+    def fetchone(self):
+        return dict(self.row)
+
+    def fetchall(self):
+        return [dict(self.row)]
+
+
+class EveryTerminalStateHasAReasonTests(unittest.TestCase):
+    """#2237: every terminal state other than ready carries a recorded reason.
+
+    Each writer of a terminal state is driven here, and the walk fails when a
+    state is added to STATES without a writer checked below."""
+
+    TERMINAL = {"no_view", "failed", "expired", "deleted"}
+
+    def test_the_walk_covers_every_terminal_state(self):
+        in_flight = {"pending", "cutting"}
+        self.assertEqual(self.TERMINAL, set(clipledger.STATES) - in_flight - {"ready"})
+
+    def test_no_view_from_the_planner_names_why(self):
+        up = {"id": 3, "character_name": "Alder", "kind": "level_up", "level": 60}
+        at = NOW - timedelta(minutes=3)
+        rows = plan(
+            loot_rows=[loot(7)],
+            event_rows=[dict(up, first_seen=at)],
+            path_of=lambda name: "",
+        )
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            self.assertEqual("no_view", row["state"])
+            self.assertTrue(row["detail"].strip(), row)
+
+    def test_failed_from_a_late_event_names_why(self):
+        (row,) = plan(
+            loot_rows=[loot(7, at=NOW - timedelta(hours=2))],
+            late_horizon=timedelta(hours=3),
+        )
+        self.assertEqual("failed", row["state"])
+        self.assertIn(clipledger.LATE_DETAIL, row["detail"])
+
+    def test_failed_from_a_timeout_names_why(self):
+        old = NOW - timedelta(hours=3)
+        rows = [
+            {"id": 1, "state": "pending", "window_end": old},
+            {"id": 2, "state": "cutting", "updated_at": old},
+        ]
+        changes = clipledger.stale_changes(rows, now=NOW)
+        self.assertEqual(["failed", "failed"], [c["to"] for c in changes])
+        self.assertTrue(all(c["detail"].strip() for c in changes))
+
+    def test_a_cutter_drop_without_a_reason_is_refused(self):
+        import clipcutter
+
+        for state in clipcutter.DROP_STATES:
+            for reason in ("", "   ", None):
+                cur = _OneRowCursor({"id": 1, "state": "cutting"})
+                status, _body = clipcutter.result(cur, "1", state, reason)
+                self.assertEqual(400, status)
+                self.assertFalse(
+                    any(sql.startswith("UPDATE") for sql, _ in cur.asked), cur.asked
+                )
+
+    def test_expired_names_the_cap_that_fired(self):
+        rows = [
+            {"id": 1, "state": "ready", "created_at": NOW - timedelta(days=40)},
+            {"id": 2, "state": "ready", "created_at": NOW - timedelta(minutes=2)},
+            {"id": 3, "state": "ready", "created_at": NOW - timedelta(minutes=1)},
+        ]
+        why = clipledger.expired_reasons(rows, now=NOW, max_count=1)
+        self.assertEqual({1, 2}, set(why))
+        self.assertTrue(all(v.startswith("expired: ") for v in why.values()))
+
+    def test_deleted_keeps_the_expiry_reason_and_adds_a_note_when_needed(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            cur = _OneRowCursor({"id": 1, "file_name": "clip-1-loot.mp4"})
+            self.assertEqual(1, clipledger.delete_expired(cur, root))
+        sql, params = cur.asked[-1]
+        # The update appends to the detail the expiry already wrote; it never
+        # replaces it, so a deleted row keeps "expired: ... cap" as its reason.
+        self.assertIn("state = 'deleted'", sql)
+        self.assertIn("CONCAT_WS('; ', NULLIF(detail, '')", sql)
+        self.assertIn("state = 'expired'", sql)
+        self.assertEqual((clipledger.FILE_MISSING_DETAIL, 1), params)

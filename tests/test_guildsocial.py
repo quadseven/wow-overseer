@@ -429,6 +429,25 @@ class WhoAnswers(unittest.TestCase):
         tank = [(r.ask_id, r.member) for r in out.replies if r.role == "tank"]
         self.assertEqual(tank, [(7, "Tanky")])
 
+    def test_two_helpers_on_one_ask_do_not_say_the_same_nonempty_line(self):
+        # Two helpers answering one ask in the same pass must not emit an
+        # identical sentence; both keep their yes replies (#3683).
+        crowd = [
+            mate("Auren", 20, ROGUE),
+            mate("Tanky", 21, WARRIOR, talent_spells=PROTECTION, has_shield=1),
+            mate("Healy", 20, PRIEST, talent_spells=HOLY),
+            mate("Ed", 19, MAGE),
+            mate("Hal", 20, WARLOCK),
+        ]
+        answers = [yes(1, 7, "Tanky", "tank"), yes(2, 7, "Healy", "healer")]
+        out = plan(crowd, asks=[ask(7, "Auren")], answers=answers)
+        lines = [r.said for r in out.replies]
+        # both seats are accepted
+        self.assertEqual(len(out.replies), 2)
+        # no nonempty line repeats across helpers on the same ask
+        spoken = [line for line in lines if line]
+        self.assertEqual(len(spoken), len(set(spoken)))
+
     def test_answers_trickle_until_the_seats_are_full(self):
         crowd = five()
         answers = [yes(1, 7, "Tanky", "tank"), yes(2, 7, "Healy", "healer")]
@@ -794,6 +813,36 @@ class WhatAMemberNeeds(unittest.TestCase):
         self.assertEqual(
             self.needs(mate("Auren", 20, ROGUE), self.drop(allowable_class=128)), []
         )
+
+    def test_a_wing_is_not_credited_with_another_wings_drop(self):
+        # Judgment 434319 (#3532): Scarlet Armory was tagged as serving
+        # Whitemane's Chapeau. The wings share map 189; Whitemane is the
+        # Cathedral's boss and Herod the Armory's.
+        encounters = [
+            {"map_id": 189, "creature": 3975, "name": "Herod"},
+            {"map_id": 189, "creature": 3977, "name": "High Inquisitor Whitemane"},
+        ]
+        chapeau = self.drop(
+            Item=7720,
+            creature=3977,
+            item_name="Whitemane's Chapeau",
+            item_level=44,
+            required_level=39,
+            inventory_type=1,
+        )
+        self.ENCOUNTERS = encounters
+        found = self.needs(mate("Coiffure", 40, ROGUE), chapeau)
+        keywords = [n.keyword for n in found if n.entry == 7720]
+        self.assertEqual(keywords, ["scarlet-cathedral"])
+
+    def test_one_item_two_wings_drop_is_credited_to_both(self):
+        encounters = [
+            {"map_id": 189, "creature": 3975, "name": "Herod"},
+            {"map_id": 189, "creature": 3977, "name": "High Inquisitor Whitemane"},
+        ]
+        rows = [self.drop(creature=3975), self.drop(creature=3977)]
+        kept = gs.index_drops(encounters, rows)[189]
+        self.assertEqual(sorted(row["creature"] for row, _boss in kept), [3975, 3977])
 
     def test_a_drop_above_its_level_is_no_need(self):
         self.assertEqual(

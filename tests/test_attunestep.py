@@ -298,10 +298,11 @@ class TheBridgeCarriesItOut(unittest.TestCase):
 
     def test_the_walk_goes_through_the_town_slot_with_a_long_lease(self):
         self.assertIn(
-            "await self._claim_town_slot(ATTUNE_CLAIMANT, leader,\n"
-            "                                        attunestep.AIM,",
+            "claimed = await self._claim_town_slot(\n"
+            "                ATTUNE_CLAIMANT, leader, attunestep.AIM,",
             BRIDGE,
         )
+        self.assertIn("return step.hold_planner and (not step.aim or claimed)", BRIDGE)
         self.assertIn('ATTUNE_CLAIMANT = "%s"' % attunestep.CLAIMANT, BRIDGE)
         self.assertEqual(
             BRIDGE.count("ATTUNE_CLAIMANT: TOWN_SLOT_FLIGHT_LEASE_SECONDS"), 1

@@ -7034,7 +7034,9 @@ def level_step(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
 
     Never a roster family member (levelroute walks those), never at the level
     cap, never while offline, fighting or dead, never on a way that has killed
-    it (deadly_hub_note), and at most once per COOLDOWN_MINUTES["level"]. The
+    it (deadly_hub_note), never to a hub zone whose roaming elites reach near
+    its level, which it leaves when it stands in one (guildlevel.roamer_why),
+    and at most once per COOLDOWN_MINUTES["level"]. The
     one exception to the roster refusal is a death loop's escape (#1620): a
     roster member standing in the zone it keeps dying in is walked out by
     this pass, because levelroute only puts that zone last, never out, and
@@ -7069,10 +7071,19 @@ def _level_outgrown(m, world, loop):
     opens = (
         None if at_cap else guildlevel.member_opens(world, m.race, m.level, m.rewarded)
     )
-    why = guildlevel.outgrown(
-        m.level, m.race, m.map_id, m.zone_id, bands, opens
-    ) or _loop_why(m, loop)
+    why = (
+        guildlevel.outgrown(m.level, m.race, m.map_id, m.zone_id, bands, opens)
+        or guildlevel.roamer_why(m.level, m.zone_id, _roamers(world, m))
+        or _loop_why(m, loop)
+    )
     return why, bands, opens
+
+
+def _roamers(world, m) -> dict:
+    """zone id -> the level of the roaming elites around the hub of the
+    member's side (guildlevel.World.roamers), {} while unread."""
+    sides = getattr(world, "roamers", None) or {}
+    return sides.get(guildlevel.side_of(m.race), {})
 
 
 def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
@@ -7108,6 +7119,7 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         opens=opens,
         nodes=m.taxi_nodes,
         avoid=_level_avoid(loop, avoid_zones),
+        roamers=_roamers(world, m),
     )
     if choice.refused:
         return None, "", guildlevel.refused_note(m.name, m.level, why, choice), ""
@@ -7249,6 +7261,7 @@ def death_loop_onward(m, loop, world, recent, cap):
         opens=opens,
         nodes=m.taxi_nodes,
         avoid=loop.zone,
+        roamers=_roamers(world, m),
     )
     if choice.refused or choice.orb is not None or choice.crosses:
         return None
