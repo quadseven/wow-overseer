@@ -613,3 +613,83 @@ class WorldRows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_bartolos_yeti_fur_cloak_explains_unsourced_hillmans_cloak(self):
+        # These quest_template and source rows mirror the ticket's world rows.
+        quest_id = 565
+        world_row = quest_row(
+            quest_id,
+            title="Bartolo's Yeti Fur Cloak",
+            level=34,
+            min_level=29,
+            sort=267,
+            item1=2997,
+            item_count1=1,
+            item2=2321,
+            item_count2=1,
+            item3=3719,
+            item_count3=1,
+            item4=3720,
+            item_count4=10,
+        )
+        ids = "2321, 2997, 3719, 3720"
+        info = self.catalogue(
+            world_row,
+            {
+                qc.ITEM_NAMES_SQL.format(ids=ids): [
+                    {"entry": 2321, "name": "Fine Thread"},
+                    {"entry": 2997, "name": "Bolt of Woolen Cloth"},
+                    {"entry": 3719, "name": "Hillman's Cloak"},
+                    {"entry": 3720, "name": "Yeti Fur"},
+                ],
+                qc.DROP_SQL.format(ids=ids): [
+                    {"item": 3720, "entry": 2248},
+                    {"item": 3720, "entry": 2249},
+                    {"item": 3720, "entry": 2250},
+                    {"item": 3720, "entry": 2251},
+                    {"item": 3720, "entry": 2452},
+                    {"item": 3720, "entry": 4504},
+                ],
+                qc.REWARD_SQL.format(ids=ids): [],
+                qc.VENDOR_SQL.format(ids=ids): [
+                    {"item": 2997, "entry": 16631},
+                    {"item": 2321, "entry": 777},
+                ],
+                qc.OBJECT_LOOT_SQL.format(ids=ids): [
+                    {"item": 2997, "entry": 2847},
+                ],
+            },
+        )[0]
+        ledger = [
+            {
+                "quest": quest_id,
+                "guid": 7,
+                "character_name": "Mirra",
+                "reason": questers.STALLED_UNSOURCED,
+            },
+            {
+                "quest": quest_id,
+                "guid": 8,
+                "character_name": "Kellan",
+                "reason": questers.STALLED_UNSOURCED,
+            },
+        ]
+
+        text = qt.body(quest_id, info, ledger, [], "")
+
+        self.assertIn("Quest 565, Bartolo's Yeti Fur Cloak", text)
+        self.assertIn("Zone: Hillsbrad Foothills", text)
+        self.assertIn("QuestLevel: 34; MinLevel: 29", text)
+        self.assertIn(
+            "Required item 3719 x1 (Hillman's Cloak): no source in the world rows",
+            text,
+        )
+        self.assertIn(
+            "The world rows show no source for required item Hillman's Cloak (3719).",
+            text,
+        )
+        self.assertIn("sold by vendor entries 16631", text)
+        self.assertIn("gameobject loot entries 2847", text)
+        self.assertIn("dropped by creature entries 2248", text)
+        self.assertIn("Reason: " + questers.STALLED_UNSOURCED, text)
+        self.assertIn(qt.STALL_SUMMARY, text)
