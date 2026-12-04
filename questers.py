@@ -568,6 +568,18 @@ LOG_SQL = (
 REWARDED_SQL = (
     "SELECT guid, quest FROM character_queststatus_rewarded WHERE guid IN ({guids})"
 )
+OWNED_UNIQUE_REWARDS_SQL = (
+    "SELECT s.guid, s.quest, ii.itemEntry AS item, it.maxcount "
+    "FROM character_queststatus s "
+    "JOIN acore_world.quest_template q ON q.ID = s.quest "
+    "JOIN character_inventory ci ON ci.guid = s.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE s.guid IN ({guids}) AND s.status = 1 AND it.maxcount > 0 "
+    "AND ii.itemEntry IN (q.RewardItem1, q.RewardItem2, q.RewardItem3, q.RewardItem4) "
+    "GROUP BY s.guid, s.quest, ii.itemEntry, it.maxcount "
+    "HAVING SUM(ii.count) >= it.maxcount"
+)
 # The quest ledger (questledger.py, #923): what is recorded of each quester's
 # quests, and a broken quest written into it. A quest already in the ledger
 # keeps the time it was first taken.
@@ -1150,6 +1162,8 @@ class Member:
     skills: dict | None = None
     # quest id -> required item id -> its objective counter
     quest_item_objectives: dict = field(default_factory=dict)
+    # Complete quest id -> fixed unique reward item already at its ownership limit.
+    owned_unique_rewards: dict = field(default_factory=dict)
 
     @property
     def zone(self) -> int:
@@ -2187,6 +2201,10 @@ def failures(
         quest, facts = cat.quest(qid), cat.facts.get(qid)
         if quest is None or facts is None:
             continue
+        # The core cannot award a second unique item. This is an inventory
+        # hold, not evidence that the quest or its ender is broken.
+        if qid in member.owned_unique_rewards and _quest_complete(quest, status, prog):
+            continue
         reason = _broken_reason(
             quest,
             facts,
@@ -2587,9 +2605,11 @@ def next_move(
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
     # until its hold is over (`turn_in_held`), the module-complete ones too.
-    hand_skip = turn_in_held(member.name, tried, member.free_slots) | {
-        b.quest for b in found if b.reason in (ENDER_MISSING, OBJECT_ENDER_MISSING)
-    }
+    hand_skip = (
+        turn_in_held(member.name, tried, member.free_slots)
+        | set(member.owned_unique_rewards)
+        | {b.quest for b in found if b.reason in (ENDER_MISSING, OBJECT_ENDER_MISSING)}
+    )
     object_left = object_spawns_left(cat, member.name, tried)
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
     if move is not None:
@@ -3334,6 +3354,18 @@ def plan(
                     wall,
                 ),
             )
+    if move is None and member.owned_unique_rewards:
+        held = ", ".join(
+            "quest %d (item %d)" % (qid, item)
+            for qid, item in sorted(member.owned_unique_rewards.items())
+            if qid in member.quest_log
+        )
+        if held:
+            note = "%s waits to turn in %s: unique reward already owned" % (
+                member.name,
+                held,
+            )
+            why = "%s; %s" % (why, note) if why else note
     return Plan(
         member.name,
         move,
