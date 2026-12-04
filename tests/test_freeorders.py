@@ -181,7 +181,9 @@ class TheBridgeMethod(unittest.TestCase):
                 "freeorders": freeorders,
                 "log": _Log(),
                 "llmpool": types.SimpleNamespace(call=call),
-                "pymysql": types.SimpleNamespace(err=types.SimpleNamespace(MySQLError=RuntimeError)),
+                "pymysql": types.SimpleNamespace(
+                    err=types.SimpleNamespace(MySQLError=RuntimeError)
+                ),
                 "_ask_llm": lambda *a: "",
                 "_fetch_queue_roster": world.fetch_roster,
                 "_queue_item_candidates": lambda entries: {},
@@ -194,7 +196,13 @@ class TheBridgeMethod(unittest.TestCase):
                 await ns["_set_queue"](me, decision, channel)
 
         me = types.SimpleNamespace(_act_on=act_on)
-        asyncio.run(ns["_free_order"](me, core.FreeOrder("run deadmines until NoSuchThing drops", SRC), Channel()))
+        asyncio.run(
+            ns["_free_order"](
+                me,
+                core.FreeOrder("run deadmines until NoSuchThing drops", SRC),
+                Channel(),
+            )
+        )
         self.assertEqual([], written)
         self.assertTrue(any("NoSuchThing" in line for line in sent), sent)
 
