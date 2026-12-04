@@ -17301,6 +17301,10 @@ class Bridge(discord.Client):
             cohort=getattr(cohort, "key", None),
             distance=townslot.stop_yards("economy", await asyncio.to_thread(
                 _nearest_vendor_yards, leader)),
+            # A town errand can renew its reservation at every step while a
+            # bounded follower is left behind. Give a sustained vendor ask a
+            # turn after one reservation, ahead of the general one-hour bound.
+            priority_after=townslot.RESERVE_SECONDS,
         )
         if not aimed:
             log.info(
