@@ -1983,6 +1983,38 @@ class Broken(unittest.TestCase):
         due = questers.plan(cat, freed, questers.Clock(), 0.0)
         self.assertEqual((due.move.kind, due.move.quest), (classquest.TURN_IN, 5401))
 
+    def test_owned_unique_reward_hides_refusal_for_no_objective_active_quest(self):
+        cat = questers.catalogue(
+            [quest(5401, ELWYNN, 57, title="Argent Dawn Commission")],
+            [
+                giver(5401, "start", 1001, 100, 0, 0),
+                giver(5401, "end", 1001, 100, 0, 0),
+            ],
+            [],
+            [],
+            [started(5401, 100)],
+            [ended(5401, 100)],
+        )
+        member = mirra(
+            level=57,
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        refused = [
+            questers.Attempt(
+                "Mirra",
+                "turnin quest:5401",
+                "error",
+                reason=questers.REWARD_REFUSAL,
+                age_minutes=minute,
+            )
+            for minute in (30, 20, 10)
+        ]
+        held = questers.plan(cat, member, questers.Clock(), 0.0, tried=refused)
+        self.assertEqual(held.broken, ())
+        self.assertIsNone(held.move)
+        self.assertIn("quest 5401 (item 12846)", held.line)
+
     def test_an_abandon_the_world_refused_as_complete_hands_the_quest_in(self):
         # The module refused the drop with its complete words (#1085): the
         # quest goes to turn-in at once, even while its log row still says
