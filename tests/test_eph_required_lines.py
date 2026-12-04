@@ -968,6 +968,14 @@ UNPINNABLE_KINDS = {CORE, DUNGEON_MODULE, NEWER_MODULE, OUTSIDE}
 # it (and delete it here) when the submodule pin reaches that commit.
 UNPINNABLE = {
     (
+        "individual-member-gathers-alone-in-band",
+        "uzza-roams-alone-was-logged",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
+    (
+        "individual-member-gathers-alone-in-band",
+        "uzza-did-not-lose-roam-grant",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
+    (
         "alliance-brd-campaign-home",
         "alliance-named-home-refusal-was-recorded",
     ): Unpinnable(NEWER_MODULE, "mod-overseer c85d8a8 (#1401)"),
