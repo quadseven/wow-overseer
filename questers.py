@@ -540,6 +540,24 @@ ENDERS_SQL = (
     "WHERE e.quest IN ({quests})"
 )
 
+# A QUEST NPC A GAMEOBJECT SUMMONS (#3611). Some givers and enders have no
+# creature spawn by design: using a placed gameobject summons them. Sha'ni
+# Proudtusk (9136) takes 3821 and gives 3822, and only appears when Sha'ni
+# Proudtusk's Remains (gameobject 160445, spawn 4523) is used: its smart script
+# summons her on gossip hello (event 64, action 12) for 60 seconds. Each row is
+# one spawn of a gameobject whose gossip hello summons one of the creature
+# entries `{entries}` (integer ids only, filled by the bridge).
+SUMMONED_NPCS_SQL = (
+    "SELECT s.action_param1 AS creature, o.guid AS guid, o.id AS entry, "  # noqa: S608
+    "o.map AS map_id, o.position_x AS x, o.position_y AS y, gt.name AS name, "
+    "o.spawntimesecs AS spawn_time "
+    "FROM acore_world.smart_scripts s "
+    "JOIN acore_world.gameobject o ON o.id = s.entryorguid "
+    "JOIN acore_world.gameobject_template gt ON gt.entry = o.id "
+    "WHERE s.source_type = 1 AND s.event_type = 64 AND s.action_type = 12 "
+    "AND s.action_param1 IN ({entries})"
+)
+
 # The questers: where each stands (the snapshot, fresh within two minutes),
 # its quest log with each quest's counters summed, and what it was rewarded.
 MEMBERS_SQL = (
@@ -797,6 +815,10 @@ class Facts:
     # A gameobject named to take it has no static spawn: a script or an event
     # summons it, so its absence says nothing of the quest (#1606).
     object_unspawned: bool = False
+    # The gameobjects whose use summons a creature named to take it or give it
+    # (SummonerSpawn, #3611): an NPC with no spawn of its own.
+    summoned_enders: tuple = ()
+    summoned_starters: tuple = ()
     # The ways the quests before it can be met (SatisfyQuestPreviousQuest):
     # each a tuple of signed quest ids that must all hold, a positive id
     # rewarded, a negative one held. Its own PrevQuestID and every quest whose
@@ -834,6 +856,24 @@ class ObjectSpawn(classquest.Spawn):
 
 
 @dataclass(frozen=True)
+class SummonerSpawn(ObjectSpawn):
+    """The spawn of a gameobject whose use summons a quest's giver or ender
+    (SUMMONED_NPCS_SQL, #3611): the walk ends at the object, which is used,
+    and then the take or hand-in goes to the creature it brought. `summons` is
+    that creature's entry."""
+
+    summons: int = 0
+
+
+def summons_npc(step) -> bool:
+    """True for a take or hand-in step whose use row summons its NPC: that use
+    changes no counter (classuse.NOTHING), and the take or hand-in after it
+    must still run, inside the summon's 60 seconds."""
+    move = getattr(step, "move", None)
+    return isinstance(getattr(move, "spot", None), SummonerSpawn)
+
+
+@dataclass(frozen=True)
 class Catalogue:
     """Every quest a quester may take, as a classquest.Book, with each quest's
     zone and level, and each side's zone bands."""
@@ -867,6 +907,7 @@ def catalogue(
     chest_rows=(),
     object_rows=(),
     condition_rows=(),
+    summoner_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and LOOT_SQL rows for these quests, STARTERS_SQL's,
@@ -895,6 +936,9 @@ def catalogue(
     named, npc_enders, object_enders = _named(start_rows, ender_rows)
     object_spots = _object_ender_spots(ender_rows)
     summoned = _unspawned_object_enders(ender_rows)
+    summoners = _summoners(summoner_rows)
+    npc_ender_entries = _creature_entries(ender_rows)
+    npc_starter_entries = _creature_entries(start_rows)
     zones = {_int(r.get("id")): zone_of(r.get("zone")) for r in rows}
     classic_zones = _classic_zones(book, zones)
     links = _links(rows, link_rows)
@@ -919,6 +963,8 @@ def catalogue(
             ender_objects=qid in object_enders,
             object_enders=object_spots.get(qid, ()),
             object_unspawned=qid in summoned,
+            summoned_enders=_summoned_for(qid, npc_ender_entries, summoners),
+            summoned_starters=_summoned_for(qid, npc_starter_entries, summoners),
             before=links.before(qid, _int(r.get("prev_signed"))),
             provided_item=_int(r.get("provided0")),
             chain_next=_int(r.get("chain_next")),
@@ -1002,9 +1048,14 @@ def friendly_starters(cat: Catalogue, member, quest) -> tuple:
     """The creature spawns that give the quest which the quester's side can
     take it from (`hostile_givers`), and not on the other side's home ground."""
     hostile = cat.hostile.get(side_of(member.race), frozenset())
+    facts = cat.facts.get(quest.id)
+    # A giver a gameobject summons (#3611) is taken from at that object.
+    summoned = (
+        facts.summoned_starters if facts is not None and not quest.starters else ()
+    )
     return tuple(
         s
-        for s in quest.starters
+        for s in (*quest.starters, *summoned)
         if s.guid not in hostile and not on_other_sides_ground(member, s)
     )
 
@@ -1095,6 +1146,58 @@ def _object_ender_spots(ender_rows) -> dict:
         if spot not in spots:
             spots.append(spot)
     return {qid: tuple(spots) for qid, spots in out.items()}
+
+
+def _summoners(rows) -> dict:
+    """creature entry -> the SummonerSpawn of each gameobject spawn whose use
+    summons it, from SUMMONED_NPCS_SQL's rows."""
+    out: dict = {}
+    for r in rows or ():
+        creature, guid = _int(r.get("creature")), _int(r.get("guid"))
+        if not creature or not guid or _scripted_spawn(r):
+            continue
+        spot = SummonerSpawn(
+            guid,
+            _int(r.get("entry")),
+            _int(r.get("map_id")),
+            float(r.get("x") or 0.0),
+            float(r.get("y") or 0.0),
+            str(r.get("name") or ""),
+            summons=creature,
+        )
+        spots = out.setdefault(creature, [])
+        if spot not in spots:
+            spots.append(spot)
+    return {c: tuple(spots) for c, spots in out.items()}
+
+
+def _creature_entries(rows) -> dict:
+    """quest -> the creature entries named to give or take it, from
+    STARTERS_SQL's or ENDERS_SQL's rows (`entry`, or STARTERS_SQL's third
+    column)."""
+    out: dict = {}
+    for r in rows or ():
+        if str(r.get("kind") or "") != "creature":
+            continue
+        entry = _int(r.get("entry") or r.get("id"))
+        if entry:
+            out.setdefault(_int(r.get("quest")), set()).add(entry)
+    return out
+
+
+def _summoned_for(qid, entries, summoners) -> tuple:
+    """The SummonerSpawns that bring a creature named for quest `qid`."""
+    return tuple(s for e in sorted(entries.get(qid, ())) for s in summoners.get(e, ()))
+
+
+def creature_npc_entries(start_rows, ender_rows) -> set:
+    """Every creature entry named to give or take a quest, for the summoner
+    read (SUMMONED_NPCS_SQL)."""
+    out = set()
+    for entries in (_creature_entries(start_rows), _creature_entries(ender_rows)):
+        for named in entries.values():
+            out |= named
+    return out
 
 
 def _scripted_spawn(row) -> bool:
@@ -2159,8 +2262,14 @@ def _ender_spots(quest, facts, gone=frozenset(), object_gone=frozenset()) -> tup
     `gone` and, after them, its gameobject enders' (ObjectSpawn) not in
     `object_gone`. Each kind is weighed against its own spawn ids."""
     objects = facts.object_enders if facts is not None else ()
-    return tuple(s for s in quest.enders if s.guid not in gone) + tuple(
-        s for s in objects if s.guid not in object_gone
+    enders = tuple(s for s in quest.enders if s.guid not in gone)
+    # An ender with no spawn that a gameobject summons (#3611) is handed in at
+    # that object, once no spawned ender is left.
+    summoned = facts.summoned_enders if facts is not None and not quest.enders else ()
+    return (
+        enders
+        + tuple(s for s in objects if s.guid not in object_gone)
+        + tuple(s for s in summoned if s.guid not in object_gone)
     )
 
 
@@ -2400,7 +2509,11 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused):
         return _refused_words(REFUSED_TAKE, words)
     if any(kind != "creature" for kind, _entry in quest.other_starts):
         return ""
-    if facts.giver_named and not [s for s in quest.starters if s.guid not in gone]:
+    if (
+        facts.giver_named
+        and not [s for s in quest.starters if s.guid not in gone]
+        and not facts.summoned_starters
+    ):
         return GIVER_MISSING
     return ""
 
@@ -2983,6 +3096,24 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
     else:
         rows = _move_rows(move, source)
     goal = move.spot.name if move.spot is not None else member.name
+    if isinstance(move.spot, SummonerSpawn) and move.kind in (
+        classquest.TAKE,
+        classquest.TURN_IN,
+    ):
+        # Use the object first: it summons the NPC the take or hand-in goes to.
+        use = guildcorps.Row(
+            "quest", "%s %d" % (classquest.USE_OBJECT, move.spot.entry), "", source
+        )
+        return guildcorps.Step(
+            member.name,
+            ACTION,
+            int(move.quest),
+            move.said,
+            rows=(use, *rows),
+            walk=walk,
+            goal=goal,
+            move=move,
+        )
     return guildcorps.Step(
         member.name,
         ACTION,
