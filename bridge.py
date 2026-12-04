@@ -40893,7 +40893,8 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
                | {int(r["entry"]) for r in focus_rows}
                | {int(r["entry"]) for r in summon_rows}
                | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                  if (r.get(f"npc{i}") or 0) < 0})
+                  if (r.get(f"npc{i}") or 0) < 0}
+               | classquest.released_objects(objectives))
     object_rows = _class_rows(cur, "class quest object spawns",
                               classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     return use_rows, chest_rows, object_rows, focus_rows, summon_rows, held_rows
