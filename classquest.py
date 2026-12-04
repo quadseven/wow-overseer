@@ -50,7 +50,7 @@ WHAT IT REFUSES, WITH A NAMED BLOCKER (a member never waits in silence):
            all on map 530 are a CROSS too, from the continent the member's
            side's boat there sails from (cross_map, #2052); from anywhere
            else the blocker names the way back that is missing.
-  level    every spawn of the objective is more than OVERLEVEL_MAX levels over
+  level    every spawn of the objective is OVERLEVEL_MAX or more levels over
            the member: no pack is chosen that would kill it.
 
 A HUNT LEAVES WHAT THE MODULE REFUSED. A spawn the module refused, or a walk to
@@ -336,6 +336,26 @@ SCRIPTED_FOCI = {103: (6252, 14370)}
 SCRIPTED_NEAR = 2
 
 
+# A CREATURE A GAMEOBJECT FREES (2026-12-04, #3666). The death knight's The
+# Endless Hunger (12848) asks for one Unworthy Initiate (29519) killed. Every
+# initiate in the Hall of Command (29519, and 29520 and 29565 to 29567, whose
+# KillCredit1 is 29519) kneels chained beside an Acherus Soul Prison, immune to
+# players and passive, so a walk to its spawn never starts a fight (the live
+# character walked at spawn 128558 and "stopped getting nearer the spawn"). The
+# prison frees it: its gossip-hello smart script stores the user and sends
+# action 20 to the Unworthy Initiate Anchor (29521) within 2 yards, which sends
+# action 21 to its initiate, which stands, turns faction 14 and attacks the
+# user. Its death credits 29519. Each names the objective creature and the
+# gameobjects whose use frees one (one spawn each, in a ring at z 417).
+RELEASED_KILLS = {29519: (191577, *range(191580, 191591))}
+
+
+def released_objects(objectives) -> frozenset:
+    """The gameobject entries whose use frees one of the objective creature
+    entries `objectives` (RELEASED_KILLS), for the object spawn read."""
+    return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
+
+
 def scripted_entries() -> frozenset:
     """The creature entries whose spawns mark scripted ground, for the spawn
     read (SPAWNS_SQL)."""
@@ -480,11 +500,13 @@ GIVE_UP_MINUTES = 120
 # the spawn cannot be reached.
 FAILED_WALKS = 2
 
-# NEVER A SPAWN WHOSE CREATURE IS MORE THAN THIS MANY LEVELS OVER THE MEMBER. On
+# NEVER A SPAWN WHOSE CREATURE IS THIS MANY LEVELS OR MORE OVER THE MEMBER. On
 # the dev realm on 2026-10-06 members walked to spawns and were killed on the
 # way or at them (8 of 163 class quest walks ended "died on the way to the
-# spawn"). Three is the module's own lethal gap: it holds a revived character
-# out of combat on ground reaching three levels over it.
+# spawn"). Three is the module's own lethal gap (LoneLegLimits::levelGap), and
+# its hunt refuses a target that many levels or more over the character
+# (OverseerDecisions::HuntGate, HUNT_LEVEL_GAP): a spawn exactly three over was
+# walked to and its every hunt refused, so its objective never moved (#3319).
 OVERLEVEL_MAX = 3
 
 # A MEMBER THIS MANY LEVELS OVER A QUEST'S MIN LEVEL SOLOS IT INSTEAD OF
@@ -1376,6 +1398,12 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         if use is not None:
             out.append(replace(use, item=item, count=count))
     for entry, count in _pairs(r, "npc", "npc_count", 4, True):
+        if entry in RELEASED_KILLS:
+            # Used, not hunted: the freed creature comes to the member.
+            freers = RELEASED_KILLS[entry]
+            spots = tuple(s for g in freers for s in object_spawns.get(g, ()))
+            out.append(Use(USE_OBJECT, 0, count, freers, spots, summons=(entry,)))
+            continue
         use = _summoned((entry,), aims)
         if use is not None:
             out.append(replace(use, count=count))
@@ -1925,6 +1953,15 @@ def _hunting(quest: Quest, member) -> bool:
     used = {
         entry for use in quest.uses if use.verb == USE_ITEM for entry in use.targets
     }
+    # A creature a gameobject frees (RELEASED_KILLS) cannot be fought at its
+    # spawn: the use brings the fight.
+    used |= {
+        entry
+        for use in quest.uses
+        if use.verb == USE_OBJECT
+        for entry in use.summons
+        if entry in RELEASED_KILLS
+    }
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
         return True
@@ -2410,10 +2447,11 @@ def _nearest_untried(member, spawns, avoid=()):
 
 
 def within_level(member, spawns) -> tuple:
-    """The spawns whose creature is at most OVERLEVEL_MAX levels over the
-    member; a spawn whose level the world data does not give (0) is kept."""
-    top = int(member.level) + OVERLEVEL_MAX
-    return tuple(s for s in spawns if int(s.level) <= top)
+    """The spawns whose creature is fewer than OVERLEVEL_MAX levels over the
+    member, the ones the module's hunt does not refuse; a spawn whose level
+    the world data does not give (0) is kept."""
+    gap = int(member.level) + OVERLEVEL_MAX
+    return tuple(s for s in spawns if int(s.level) < gap)
 
 
 def outlevels_for_solo(member, quest) -> bool:
@@ -2426,7 +2464,7 @@ def outlevels_for_solo(member, quest) -> bool:
 def _level_said(member, quest: Quest) -> str:
     lowest = min(int(s.level) for s in quest.fields)
     return (
-        "%s: every spawn of its objective is more than %d levels over the "
+        "%s: every spawn of its objective is %d or more levels over the "
         "member (the lowest is level %d, the member %d)"
         % (quest.title, OVERLEVEL_MAX, lowest, int(member.level))
     )

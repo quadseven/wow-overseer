@@ -31,6 +31,7 @@ import apiv2
 from apiv2 import members as v2_members
 from apiv2 import operator as v2_operator
 from apiv2 import presence as v2_presence
+from apiv2 import run as v2_run
 from apiv2._context import Context as _V2Context
 import agenda
 import appbuild
@@ -4680,6 +4681,77 @@ def _read_boss_kills(roster: list, subjects: list) -> list:
         )
 
 
+# Clears are decided by a credited final-boss kill joined to the run it landed
+# in. This read is independent of the Chronicle's 20,000 events and 500 runs.
+_CLIP_CLEAR_CAP = 5000
+_CLIP_CLEAR_SQL = (
+    "SELECT e.map AS map_id, e.character_name, e.subject_id, "
+    "e.first_seen AS at, r.leader_name AS leader, r.id AS run_id "
+    "FROM overseer_event e JOIN overseer_dungeon_run r "
+    "ON r.map_id = e.map AND e.first_seen >= r.started_at "
+    "AND (r.ended_at IS NULL OR e.first_seen <= r.ended_at) "
+    "WHERE e.kind = 'boss_kill' AND e.character_name IN ({members}) "
+    "AND r.leader_name COLLATE utf8mb4_unicode_ci IN ({leaders}) "
+    "AND e.map IN ({maps}) "
+    "AND e.subject_id IN ({bosses}) ORDER BY e.first_seen ASC LIMIT %s"
+)
+
+
+def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
+    """All credited final-boss kills matched to same-family runs.
+
+    None means the deciding read filled its cap, so this scan must write no
+    clear. Final bosses reuse the encounter order already used by run cards.
+    """
+    maps = sorted({int(map_id) for map_id in maps})
+    if not maps:
+        return []
+    family_of = {
+        str(member): str(family)
+        for family, members in families.items()
+        for member in members
+    }
+    final_bosses = {}
+    with realmread.Session(_connect) as rd:
+        for map_id in maps:
+            bosses = v2_run._boss_creatures(rd, map_id)
+            if bosses:
+                final_bosses[map_id] = int(bosses[-1][0])
+        if not final_bosses:
+            return []
+        sql = _CLIP_CLEAR_SQL.format(
+            members=", ".join(["%s"] * len(roster)),
+            leaders=", ".join(["%s"] * len(roster)),
+            maps=", ".join(["%s"] * len(final_bosses)),
+            bosses=", ".join(["%s"] * len(final_bosses)),
+        )
+        rows = rd.rows(
+            sql,
+            (*roster, *roster, *sorted(final_bosses),
+             *[final_bosses[m] for m in sorted(final_bosses)], _CLIP_CLEAR_CAP),
+            what="clip final-boss clears",
+        )
+    if len(rows) >= _CLIP_CLEAR_CAP:
+        log.error(
+            "clip final-boss clears read hit its cap of %d rows; "
+            "no clear is written on this pass",
+            _CLIP_CLEAR_CAP,
+        )
+        return None
+    return [
+        {
+            "map_id": int(row["map_id"]),
+            "leader": str(row["leader"]),
+            "at": row["at"],
+            "dungeon": "",
+        }
+        for row in rows
+        if family_of.get(str(row["character_name"]))
+        and family_of.get(str(row["character_name"]))
+        == family_of.get(str(row["leader"]))
+    ]
+
+
 _CLIP_SHELF_SQL = (
     "SELECT id, kind, `character`, event_key, event_at, state, file_name, detail"
     " FROM overseer_clip"
@@ -4783,6 +4855,8 @@ def scan_clips() -> dict:
     # History is needed only to decide a boss or dungeon first.
     if found["run_rows"] or any(e["kind"] == "boss_kill" for e in events):
         maps = {r["map_id"] for r in found["run_rows"]} | {
+            r["map_id"] for r in found.get("open_run_rows", [])
+        } | {
             e["map"] for e in events
             if e["kind"] == "boss_kill" and e.get("map") is not None
         }
@@ -4794,7 +4868,7 @@ def scan_clips() -> dict:
 
         have = {natural(e) for e in history["event_rows"]}
         events = history["event_rows"] + [e for e in events if natural(e) not in have]
-        cleared = history["cleared_runs"]
+        cleared = _read_clip_clears(roster, maps, families) or []
         # The capped history never decides a boss first. The narrow read does.
         subjects = sorted({e["subject_id"] for e in found["event_rows"]
                            if e["kind"] == "boss_kill"})

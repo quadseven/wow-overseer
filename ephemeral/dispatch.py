@@ -17,7 +17,9 @@ first. A tick unsuspends a Job only when ALL of these hold:
 Smaller Jobs may skip a head that does not fit (backfill), but once the head
 has waited `head_wait_seconds` nothing may skip it. Runs after the first pair of
 a batch start only when the first pair came out control FAIL, treatment PASS;
-any other first pair stops the batch and its waiting Jobs are removed.
+any other first pair stops the batch and its waiting Jobs are removed. So is a
+waiting run whose batch lost a first run, with neither a Job nor a result left
+for it: nothing could ever release it.
 
 A batch withdrawn with `eph withdraw` (a request ConfigMap this dispatcher reads)
 loses its suspended Jobs, each with an INVALID result naming the withdrawal. A
@@ -37,6 +39,9 @@ configured node that takes its class would admit it this tick, the Job is moved:
 deleted with its dependents orphaned (the run ConfigMap survives), created again
 under the same name with the other node's claim, still suspended, then started.
 `relocate_waiting: false` in the runner config turns this off.
+A started world whose pod the scheduler keeps refusing for memory past
+`unschedulable_grace_seconds` is suspended again, freeing its slot and quota,
+with the reason on the Job; it is admitted again only where it fits.
 """
 
 import copy
@@ -106,6 +111,7 @@ DISPATCHER_RULES = frozenset(
         ("get", "leases.coordination.k8s.io"),
         ("create", "leases.coordination.k8s.io"),
         ("update", "leases.coordination.k8s.io"),
+        ("get", "nodes"),
         ("get", "nodes/proxy"),
         ("list", "resourcequotas"),
         ("list", "jobs"),
@@ -119,6 +125,11 @@ DISPATCHER_RULES = frozenset(
         ("delete", "configmaps"),
     }
 )  # fmt: skip
+
+
+# A batch's Jobs are created one after another, so a first run can be missing
+# for a moment. After this long a missing one is not coming.
+LOST_FIRST_RUN_GRACE_SECONDS = 15 * 60
 
 
 class DispatchError(Exception):
@@ -302,7 +313,9 @@ def node_free_memory(kube, node):
     alloc = quantity(
         kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
     )
-    pods = kube.raw(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{node}")["items"]
+    # The kubelet's own list, through the node proxy the disk read already uses:
+    # listing bound pods through the API would need pods list in every namespace.
+    pods = kube.raw(f"/api/v1/nodes/{node}/proxy/pods")["items"]
     used = sum(
         _pod_memory(p)
         for p in pods
@@ -488,6 +501,7 @@ class Dispatcher:
         jobs = self._withdraw(jobs, verdicts)
         jobs = self._age_out(jobs, verdicts)
         jobs = self._clear_stuck_pulls(jobs, verdicts)
+        jobs = self._requeue_unschedulable(jobs)
         jobs = self._early_stop(jobs, verdicts)
         started = self._admit(jobs)
         self._sweep_run_configmaps(jobs, verdicts)
@@ -674,6 +688,74 @@ class Dispatcher:
             self.log(f"{rid}: removed, its image never pulled")
         return [j for j in jobs if j["metadata"]["name"] not in gone]
 
+    @staticmethod
+    def _memory_unschedulable(pod):
+        """The scheduler's message when the pod is unschedulable for memory, else None."""
+        for c in (pod.get("status") or {}).get("conditions") or []:
+            message = c.get("message") or ""
+            if (
+                c.get("type") == "PodScheduled"
+                and c.get("status") == "False"
+                and c.get("reason") == "Unschedulable"
+                and "Insufficient memory" in message
+            ):
+                return message
+        return None
+
+    def _requeue_unschedulable(self, jobs):
+        """Suspend again a started world whose pod waits for memory past the grace.
+
+        The scheduler can still refuse a world `_fits` admitted (memory taken
+        between the read and the start, wow-overseer#3570). A Job left
+        unsuspended holds a world slot and its quota while its pod waits for
+        ever, so past `unschedulable_grace_seconds` it is suspended again,
+        which deletes the waiting pod and gives the slot and quota back. The
+        reason goes on the Job (annotation `eph/requeued`) and in the log, and
+        the next tick admits it again only where it fits. It is not an
+        INVALID run: nothing ran.
+        """
+        running = {j["metadata"]["name"]: j for j in jobs if is_running(j)}
+        if not running:
+            return jobs
+        try:
+            pods = self.kube.list("pods", selector="job-name")
+        except KubeError as exc:
+            self.log(f"pods unreadable, unschedulable check skipped: {exc}")
+            return jobs
+        now, grace = self.clock(), self.cfg.unschedulable_grace_seconds
+        requeued = set()
+        for pod in pods:
+            meta = pod.get("metadata") or {}
+            name = (meta.get("labels") or {}).get("job-name")
+            j = running.get(name)
+            if j is None or name in requeued:
+                continue
+            message = self._memory_unschedulable(pod)
+            if message is None:
+                continue
+            try:
+                age = now - _ts(meta["creationTimestamp"])
+            except (KeyError, ValueError):
+                continue
+            if age <= grace:
+                continue
+            rid = runids.run_of_job(j) or name
+            why = (
+                f"unscheduled for memory for over {int(grace)}s, back in the queue "
+                f"({message[:200]})"
+            )
+            try:
+                self.kube.patch_merge("jobs", name, {
+                    "metadata": {"annotations": {"eph/requeued": why}},
+                    "spec": {"suspend": True},
+                })  # fmt: skip
+            except KubeError as exc:
+                self.log(f"{rid}: could not requeue: {exc}")
+                continue
+            requeued.add(name)
+            self.log(f"{rid}: {why}")
+        return [j for j in jobs if j["metadata"]["name"] not in requeued]
+
     def _record_invalid(self, j, rid, reason, verdicts, **extra):
         """Write the run's INVALID result ConfigMap; True once it exists."""
         labels = j["metadata"].get("labels", {})
@@ -735,10 +817,17 @@ class Dispatcher:
         return decided, decided and all(first[a] == want[a] for a in arms)
 
     def _early_stop(self, jobs, verdicts):
-        """Drop waiting runs of a batch whose first pair was not control FAIL, treatment PASS."""
+        """Drop waiting runs of a batch whose first pair was not control FAIL, treatment PASS,
+        or can no longer be decided because a first run has no Job and no result."""
         gone, self._held = set(), set()
         for batch, info in self._batches(jobs, verdicts).items():
             decided, ok = self._first_pair(batch, info["arms"], verdicts)
+            present = {rid for _, rid, _ in info["members"]}
+            lost = [
+                first
+                for first in sorted(runids.run_id(batch, a, 1) for a in info["arms"])
+                if first not in present and first not in verdicts
+            ]
             for j, rid, n in info["members"]:
                 waiting = j["spec"].get("suspend") is True and not finished(j)
                 if n == 1 or not waiting or ok:
@@ -749,9 +838,26 @@ class Dispatcher:
                     self.log(
                         f"{rid}: removed, the first pair of {batch} stopped the batch"
                     )
+                elif lost and self._older_than(j, LOST_FIRST_RUN_GRACE_SECONDS):
+                    why = (
+                        f"can never start: {', '.join(lost)} of batch {batch} "
+                        "left no Job and no result, so the first pair cannot be decided"
+                    )
+                    if self._drop_waiting(j, rid, why, verdicts):
+                        gone.add(j["metadata"]["name"])
+                        self.log(f"{rid}: removed, it {why}")
+                    else:
+                        self._held.add(j["metadata"]["name"])
                 else:
                     self._held.add(j["metadata"]["name"])
         return [j for j in jobs if j["metadata"]["name"] not in gone]
+
+    def _older_than(self, job, seconds):
+        """False when the Job's age cannot be read."""
+        try:
+            return self.clock() - _ts(job["metadata"]["creationTimestamp"]) > seconds
+        except (KeyError, ValueError):
+            return False
 
     def _running_reservations(self, jobs, quota, now):
         per_node, reserved, used_extra = {}, {}, dict.fromkeys(quota or (), 0)

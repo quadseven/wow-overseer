@@ -21,8 +21,8 @@ process because none of it changes while a realm runs:
 
   * every quest of every hub zone: level, minimum level, race and class masks;
   * every spawn on the two continents that is hostile to somebody, grouped
-    into CELL-yard cells with its level, whether it is elite, and which side
-    it belongs to.
+    into CELL-yard cells with its level, whether it is elite, which side it
+    belongs to, and whether it roams (ROAM_YARDS).
 
 From those: a zone's band, the quests a family can still do there, and, within
 DANGER_YARDS of the hub, how many hostile spawns stand well above the weakest
@@ -43,8 +43,10 @@ WHAT MAY BE CHOSEN (`options`, `refusals`). A hub of the family's side, whose
 quests start no more than council.NEAR_ENOUGH levels above the weakest
 member, that the weakest member has not outgrown, that still holds MIN_OPEN
 quests every member can take, on the continent the family stands on (the
-crossing is refused while crossing.py says it cannot be made), and whose
-flight point is not beside a town of the other side.
+crossing is refused while crossing.py says it cannot be made), whose
+flight point is not beside a town of the other side, and, for a family short
+of a full group, with no roaming hostile elite near the weakest's level
+around it (`lone_roamer`).
 
 WHICH ONE (`heuristic`). Level order: the lowest band that still has work,
 after putting last a zone where the family keeps dying (DEATHS_AVOID) or whose
@@ -140,6 +142,19 @@ DEATHS_AVOID = 6
 DANGER_YARDS = 2500.0
 TOWN_YARDS = 400.0
 TOWN_GUARDS = 5
+
+# A ROAMING ELITE IS NOT LEFT TO A LONE MEMBER (#3500): a hub's `elites` were
+# counted but never weighed, and nothing a lone member walks to read the spawns
+# at all. A spawn roams when it walks a waypoint path
+# (creature.MovementType 2) or wanders ROAM_YARDS or more from its spawn
+# point, so it walks into a member wherever that member quests, where a camp
+# can be walked around. A hub within DANGER_YARDS of a hostile roaming elite
+# of level `level - LONE_ELITE_MARGIN` or above, and the nearest hub of its
+# side to that elite (`roamers`), is refused to fewer than FULL_GROUP members
+# (`lone_roamer`); a full group fights it the way players do.
+ROAM_YARDS = 15
+LONE_ELITE_MARGIN = 2
+FULL_GROUP = 5
 
 # The spawn grid, in yards.
 CELL = 250
@@ -276,7 +291,8 @@ def team_of(level_rows) -> str:
 # --- the reads -----------------------------------------------------------
 #
 # S608 on the two statements below: the only interpolated parts are this
-# module's own integer constants (ZONES, CELL, classic.CLASSIC_CONTINENTS).
+# module's own integer constants (ZONES, CELL, ROAM_YARDS,
+# classic.CLASSIC_CONTINENTS).
 
 QUESTS_SQL = (
     "SELECT t.ID AS quest, t.QuestSortID AS zone, t.QuestLevel AS level, "  # noqa: S608
@@ -293,13 +309,15 @@ DANGER_SQL = (
     "ROUND(c.position_y / " + str(int(CELL)) + ") AS cy, ct.minlevel AS level, "
     "(ct.`rank` IN (1, 2)) AS elite, "
     "CASE WHEN (ft.FactionGroup & 2) THEN 2 WHEN (ft.FactionGroup & 4) THEN 4 "
-    "ELSE 0 END AS side, COUNT(*) AS n "
+    "ELSE 0 END AS side, COUNT(*) AS n, "
+    "(c.MovementType = 2 OR c.wander_distance >= " + str(int(ROAM_YARDS)) + ") "
+    "AS roams "
     "FROM acore_world.creature c "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
     "JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
     "WHERE c.map IN ("
     + ", ".join(str(int(m)) for m in classic.CLASSIC_CONTINENTS)
-    + ") AND (ft.EnemyGroup & 7) > 0 GROUP BY 1, 2, 3, 4, 5, 6"
+    + ") AND (ft.EnemyGroup & 7) > 0 GROUP BY 1, 2, 3, 4, 5, 6, 8"
 )
 
 DEATHS_SQL = (
@@ -346,6 +364,7 @@ class Cell:
     elite: bool
     side: int
     n: int
+    roams: bool = False
 
 
 def cells(rows) -> tuple:
@@ -367,6 +386,7 @@ def cells(rows) -> tuple:
                 elite=bool(int(row.get("elite") or 0)),
                 side=int(row.get("side") or 0),
                 n=int(row.get("n") or 0),
+                roams=bool(int(row.get("roams") or 0)),
             )
         )
     return tuple(out)
@@ -673,6 +693,52 @@ def _danger(facts: Facts, hub: Hub, level: int) -> tuple:
     return above, hostile, elites
 
 
+def _nearest_hub(c: Cell, hubs) -> Hub | None:
+    """The hub of `hubs` whose flight point is nearest the cell, on its map."""
+    best = None
+    for hub in hubs:
+        point = hub.point
+        if point is None or int(point[0]) != c.map_id:
+            continue
+        yards = math.hypot(c.x - point[1], c.y - point[2])
+        if best is None or yards < best[0]:
+            best = (yards, hub)
+    return None if best is None else best[1]
+
+
+def roamers(spawns, team: str) -> dict:
+    """zone id -> the highest level of a roaming elite hostile to `team` that
+    stands within DANGER_YARDS of that zone's hub and nearer it than any other
+    hub of the side. Kalimdor's hubs stand close enough that DANGER_YARDS
+    round Marshal's Refuge reaches Freewind Post and Cenarion Hold, and a
+    devilsaur in the crater is no danger to either."""
+    hubs = tuple(h for h in hubs_for(team) + STARTING_LAND_HUBS if h.team == team)
+    out: dict = {}
+    for c in spawns or ():
+        if not (c.roams and c.elite) or not hostile_to(c, team):
+            continue
+        hub = _nearest_hub(c, hubs)
+        if hub is not None and _near(c.map_id, c.x, c.y, hub.point, DANGER_YARDS):
+            out[hub.zone_id] = max(out.get(hub.zone_id, 0), int(c.level))
+    return out
+
+
+def lone_roamer(level: int, roamer: int, group: int = 1) -> bool:
+    """Whether a party of `group` members whose weakest is `level` is kept
+    from a hub whose roaming elites reach `roamer` (see LONE_ELITE_MARGIN)."""
+    if group >= FULL_GROUP or not roamer:
+        return False
+    return int(roamer) >= int(level) - LONE_ELITE_MARGIN
+
+
+def roamer_note(roamer: int) -> str:
+    """The refusal's words for a roaming elite of level `roamer`."""
+    return (
+        "a roaming elite of level %d walks there and the party is not a full group"
+        % (int(roamer))
+    )
+
+
 def _yards(facts: Facts, hub: Hub) -> int | None:
     point = hub.point
     if facts.here is None or point is None:
@@ -693,7 +759,7 @@ def _crossing_blocked() -> bool:
     return crossing.first_blocked_leg() is not None
 
 
-def _refusal(facts: Facts, hub: Hub, band, level: int, home, near) -> str:
+def _refusal(facts: Facts, hub: Hub, band, level: int, home, near, roam) -> str:
     """Why one hub is not offered at `level`, or ""."""
     who = facts.weakest[0] or "the weakest"
     if not hub.friendly or hub.point is None:
@@ -709,6 +775,9 @@ def _refusal(facts: Facts, hub: Hub, band, level: int, home, near) -> str:
     beside = towns_beside(hub, near)
     if beside:
         return "its flight point stands beside %s" % ", ".join(beside)
+    roamer = roam.get(hub.zone_id, 0)
+    if lone_roamer(level, roamer, len(facts.members)):
+        return roamer_note(roamer)
     opened, _done = zone_work(facts, hub.zone_id, level)
     if facts.quests is not None and opened < MIN_OPEN:
         return "done: %d quest%s left there for the family at %d" % (
@@ -728,9 +797,10 @@ def refusals(facts: Facts, level: int | None = None) -> dict:
     found = bands(facts.quests or (), team)
     near = towns(team, facts.spawns or ())
     home = _continent(facts.here[0]) if facts.here else None
+    roam = roamers(facts.spawns, team)
     out = {}
     for hub in hubs_for(team):
-        why = _refusal(facts, hub, found.get(hub.zone_id), level, home, near)
+        why = _refusal(facts, hub, found.get(hub.zone_id), level, home, near, roam)
         if why:
             out[hub.key] = why
     return out
