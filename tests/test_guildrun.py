@@ -613,10 +613,75 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         self.assertEqual(len(free), 5)
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
 
+    def test_stale_assemble_and_restage_orders_release_every_seat(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 31 * 60,
+            }
+            for phase in ("ASSEMBLE", "RESTAGE")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset())
+        self.assertEqual([r["count"] for r in released], [1, 1])
+        self.assertEqual({r["keyword"] for r in released}, {"assemble", "restage"})
+
+    def test_fresh_seat_rows_hold_even_before_progress(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "moltencore",
+                    "name": "Seat60",
+                    "seat_age_seconds": 29 * 60,
+                    "latest_phase": "ASSEMBLE",
+                    "phase_age_seconds": 29 * 60,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset({"Seat60"}))
+        self.assertEqual(released, ())
+
+    def test_recent_enter_or_later_phase_holds_old_seat_rows(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 29 * 60,
+            }
+            for phase in ("ENTER", "HOLD", "CLEAR", "RECOVER")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset({r["name"] for r in seats}))
+        self.assertEqual(released, ())
+
+    def test_stale_seats_without_phase_events_are_released(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "ubrs",
+                    "name": "Seat60",
+                    "seat_age_seconds": 9 * 24 * 60 * 60,
+                    "latest_phase": None,
+                    "phase_age_seconds": None,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset())
+        self.assertEqual(released[0]["count"], 1)
+        self.assertIn("no phase event", released[0]["reason"])
+
     def test_the_hold_follows_the_seat_rows(self):
-        """The hold is the overseer_raid_seat rows themselves: they are read
-        on every pass, so deleting them (order ended, cancelled, stood down)
-        frees the character with no state of its own to clear."""
+        """Seat rows are read on every pass, and deleting them (order ended,
+        cancelled, stood down) frees the character with no state to clear."""
         free, _ = guildrun.free_members(
             [row("A", 17, MAGE)], set(), set(), set(), seated=frozenset()
         )

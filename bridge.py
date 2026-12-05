@@ -34961,16 +34961,14 @@ def _standin_guest_names(cur) -> set:
 
 
 def _raid_seated_names(cur) -> set:
-    """The characters that hold a seat in an ordered raid (overseer_raid_seat,
-    #2105): no finder run or ask takes one while the rows stand. Empty on a
-    world without the table."""
+    """The live raid-seat rows, empty on a world without the table."""
     try:
         cur.execute(guildrun.SEATED_SQL)
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] == 1146:
-            return set()
+            return []
         raise
-    return {str(r["name"]) for r in cur.fetchall() if r.get("name")}
+    return list(cur.fetchall())
 
 
 def _active_guild_run_names() -> list:
@@ -35065,8 +35063,14 @@ def _fetch_guild_run_facts(bounds) -> dict:
         )
         family_benched = guildrun.family_seat_benched(list(cur.fetchall()))
         recipes = _guild_raid_recipes(cur, guilds)
-        all_seated = _raid_seated_names(cur)
-        seated = set(guildrun.raid_hold(all_seated, rows))
+        seat_rows = _raid_seated_names(cur)
+        live_seated, released_orders = guildrun.live_raid_seats(seat_rows)
+        seated = set(guildrun.raid_hold(live_seated, rows))
+        for order in released_orders:
+            log.info("guild runs: released raid order %s/%s: %d seat(s); %s",
+                     order["family"], order["keyword"], order["count"],
+                     order["reason"])
+        all_seated = set(live_seated)
         if all_seated - seated:
             log.info("guild runs: %d raid seat(s) below level %d are not held and "
                      "level in the dungeons: %s", len(all_seated - seated),
