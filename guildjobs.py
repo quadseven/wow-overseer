@@ -1839,6 +1839,10 @@ IN_FLIGHT_STATUSES = frozenset({"pending", "claimed", "verifying"})
 # The profession errand's own allowance per guild per pass: the rank walks and
 # the other trainer walks (TRAIN_STEPS_PER_GUILD) no longer take its slots.
 PROFESSION_STEPS_PER_GUILD = 10
+# CRAFTING HAS ITS OWN ALLOWANCE (#470). A craft cast and a vendor-reagent buy
+# shared STEPS_PER_GUILD (4) with every post, sale and farm walk of 66 members,
+# and on wow-dev on 2026-12-05 a Cave pass read "0 took a craft step".
+CRAFT_STEPS_PER_GUILD = 12
 
 
 def is_profession_errand(step) -> bool:
@@ -2013,6 +2017,12 @@ def _town_trades_step(m, trades, kept, recent, cap, crafters, master):
     step = _untaken_step(m, cap, recent)
     if step is not None:
         return step, note
+    if not _cooling(m, "reagent", recent):
+        # A raid seat buys the vendor half of its next recipe too (#470): 15
+        # of Bonkers' 16 alchemists are raid seats, all at Alchemy 1.
+        step = _reagent_or_room(m, kept, recent, cap, crafters, master)
+        if step is not None:
+            return step, note
     if _cooling(m, "craft", recent):
         return None, note
     step, why = _craft_or_room(m, kept, recent, cap, crafters, master)
@@ -2647,6 +2657,41 @@ def _craft_or_room(m, kept, recent, cap, crafters, master):
             "or destroy" % (m.name, _craft_name(step)),
         )
     return room, ""
+
+
+def _reagent_or_room(m, kept, recent, cap, crafters, master):
+    """The vendor-half buy (reagent_buy_step), or a make-room step first when
+    the member has no free bag slot for it, or None (#470).
+
+    A bought stack needs a slot as surely as a crafted one (#2401): on the dev
+    realm on 2026-12-05 every guild alchemist with herbs (Snipp, Gutsy, Coiffure)
+    read 0 free slots, so a buy would have been refused at the counter. Bags
+    not read (free_slots None) buy as before.
+    """
+    if m.moving:
+        return None
+    step = reagent_buy_step(m, cap)
+    if step is None or m.free_slots is None or int(m.free_slots) >= 1:
+        return step
+    if _cooling(m, ROOM_ACTION, recent):
+        return None
+    said = "%s makes room in its bags (0 free, 1 needed) to buy %s" % (
+        m.name,
+        _reagent_name(step),
+    )
+    return _room_ladder(m, said, 1, kept, None, cap, crafters, master)
+
+
+def _reagent_name(step) -> str:
+    """The vendor reagent a buy step buys, by name, for a sentence."""
+    for offers in craft_supply.REAGENTS.values():
+        for entry, name, _price, _n in offers:
+            if int(entry) == int(step.key):
+                return str(name)
+    for entry, name, _price in craft_supply.REAGENT.values():
+        if int(entry) == int(step.key):
+            return str(name)
+    return "item %d" % int(step.key)
 
 
 def _craft_name(step) -> str:
@@ -4958,7 +5003,7 @@ def _maintenance_step(
         if why:
             notes.append(why)
     if not _cooling(m, "reagent", recent):
-        step = reagent_buy_step(m, cap)
+        step = _reagent_or_room(m, kept, recent, cap, crafters, master)
         if step:
             return step, step.said, ""
     if not _cooling(m, "craft", recent):
@@ -5339,6 +5384,7 @@ def _plan_counters():
             "gear",
             "train",
             "profession",
+            "craft",
             "pvp",
             "level",
             "cross",
@@ -6306,6 +6352,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["level"], guildlevel.STEPS_PER_GUILD
     if step.action in ("gear", "hearth", WEAPON_ACTION):
         return counters["gear"], GEAR_STEPS_PER_GUILD
+    if step.action in ("craft", "reagent"):
+        return counters["craft"], CRAFT_STEPS_PER_GUILD
     if is_profession_errand(step):
         return counters["profession"], PROFESSION_STEPS_PER_GUILD
     if step.action == "train":
