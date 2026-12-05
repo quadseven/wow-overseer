@@ -484,17 +484,28 @@ def _held_as_follower(cur, holder: str, command: str, source: str = "") -> bool:
     written for a member somebody else leads. Logs the hold when there is one.
     A quester sale walk (`source` is questers.SELL_WALK_ACTION's, written only
     for a quester at questers.SELL_FLOOR free slots or fewer) is let through
-    for a follower, as the module's gate does (#1962), and says so.
+    for a follower, as the module's gate does (#1962), and says so. So are a
+    raid seat's bag-loop sale walk and its walk to a banker (#3745): a seat
+    follows the raid head whenever a raid order stands.
     """
     if not followhold.is_walk(command):
         return False
     group = followhold.group_from_row(_follower_group_row(cur, holder))
-    sale = guildjobs.action_of(source) == questers.SELL_WALK_ACTION
-    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale)
+    action = guildjobs.action_of(source)
+    quester_sale = action == questers.SELL_WALK_ACTION
+    seat_sale = action == guildjobs.SEAT_SELL_ACTION + "-walk"
+    bank = action == guildjobs.SEAT_BANK_ACTION + "-walk"
+    sale = quester_sale or seat_sale
+    why = _FOLLOWERS.held(holder, command, group, time.monotonic(), sale=sale, bank=bank)
+    following = group is not None and group.follows
     if why:
         log.info("follower errand: %s", why)
-    elif sale and group is not None and group.follows and followhold.is_sale_walk(command):
-        log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+    elif following and followhold.passes_following(command, sale, bank):
+        if quester_sale:
+            log.info("questers: %s is grouped as a follower and sells with full bags", holder)
+        else:
+            log.info("seat bags: %s is grouped as a follower and walks to make bag room "
+                     "(%s)", holder, command)
     return bool(why)
 
 
@@ -28186,6 +28197,12 @@ class Bridge(discord.Client):
             _TRADE_TURN.clear()
             _TRADE_TURN_NO_TOWN.clear()
             return pending
+        # A RESTART MUST NOT GIVE A YIELDED FAMILY A TRADE TURN (#3743). The
+        # yield lives in memory and the profession loop's first pass comes
+        # minutes after this one, so a family whose slice had ended (its raid
+        # or dungeon job standing) read as not yielded, and the turn wrote
+        # its job back to quest: both Molten Core orders ended that way.
+        await asyncio.to_thread(_prof_loop_seed_yield, list(pending))
         kept: dict = {}
         in_turn: set = set()
         for key, rows in pending.items():
@@ -44465,6 +44482,26 @@ def _prof_loop_keep(key: str, state) -> None:
     _memo_upsert(holdclock.PROF_LOOP_KIND, str(key),
                  holdclock.state_to_wall(state, time.monotonic(), now),
                  now, now + holdclock.KEEP_SECONDS)
+
+
+def _prof_loop_seed_yield(keys) -> None:
+    """Mark the families whose stored loop state had yielded, before the loop's
+    first pass after a restart has run for them (#3743). A family the loop has
+    already read this process keeps what that pass decided. A failed read
+    seeds nothing: the loop's own pass decides as before."""
+    named = profloop.families()
+    for key in keys:
+        if key in _PROF_LOOPS or key not in named:
+            continue
+        try:
+            _prof_loop_restore(key)
+        except Exception:
+            log.exception("profession loop: the stored state of %s could not "
+                          "be read; its yield is decided on the loop's pass", key)
+            continue
+        state = _PROF_LOOPS.get(key)
+        if state is not None and state.yielded:
+            _PROF_LOOP_YIELD.add(key)
 
 
 # The town errand's family key (sorted names) -> the loop's reason to go, read

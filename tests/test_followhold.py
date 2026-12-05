@@ -82,5 +82,31 @@ class ARefusal(unittest.TestCase):
         self.assertEqual(holds.held("Blingz", WALK, None, 160.0), "")
 
 
+class ASeatBankWalk(unittest.TestCase):
+    """A raid seat's walk to its banker is written while it follows (#3745)."""
+
+    BANK = "walk-to-spawn creature:777 max:20000"
+
+    def test_a_following_seat_s_bank_walk_is_not_held(self):
+        self.assertEqual(
+            fh.Holds().held("Cooltusk", self.BANK, FOLLOWS, 0.0, bank=True), ""
+        )
+
+    def test_only_the_spawn_walk_and_only_from_the_bank_step(self):
+        holds = fh.Holds()
+        self.assertIn("held", holds.held("Cooltusk", self.BANK, FOLLOWS, 0.0))
+        self.assertIn(
+            "held",
+            holds.held("Cooltusk", "walk-to-mailbox max:600", FOLLOWS, 0.0, bank=True),
+        )
+
+    def test_a_follower_refusal_still_holds_it(self):
+        holds = fh.Holds()
+        holds.note_answer("Cooltusk", fh.REFUSAL, 100.0)
+        self.assertIn(
+            "held", holds.held("Cooltusk", self.BANK, FOLLOWS, 160.0, bank=True)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
