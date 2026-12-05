@@ -695,7 +695,7 @@ def _member(name, row, ctx_rows) -> dict:
 # record clears, because the dying there stopped, not because the window
 # moved. The snapshot is the one the member's own zone is read from; with
 # none (an offline member, an unread snapshot) the loop stands, since
-# nothing shows the member left. The slow-loop exception was removed (#2615):
+# nothing shows the member left. The slow-loop early return was removed (#2615):
 # the quiet clock (no death in the zone for QUIET_SECONDS) bounds how long
 # a loop persists once the member has left, so slow loops clear with the
 # zone gate like any other loop. guildjobs keeps the full loop map: the
