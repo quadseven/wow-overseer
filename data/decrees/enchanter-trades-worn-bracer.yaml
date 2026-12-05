@@ -14,7 +14,7 @@ proves:
 fix: {repo: quadseven/mod-overseer, commit: "589fb14c23c61a4c78d3f609183e02650f30653c"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
-duration: 20m
+duration: 10m
 cast:
   - who: Oz
     set:
@@ -28,22 +28,31 @@ cast:
   - who: Zork
     set: {alive: true, at: {creature: "Krinkle Goodsteel"}}
     ceiling: "nothing granted but position"
+  - who: Zug
+    set: {alive: true, at: {creature: "Krinkle Goodsteel"}}
+    ceiling: "nothing granted but position"
 act:
   - at: 0s
     roster: {who: Oz, job: "rest"}
   - at: 0s
     roster: {who: Zork, job: "rest"}
+  - at: 0s
+    roster: {who: Zug, job: "rest"}
 observe:
-  - name: both-guild-members-online
+  - name: cast-online
     role: precondition
     when: start
     online: cast
-  - name: both-members-stand-together
+  - name: family-cast-starts-together
     role: precondition
     when: start
     sql: |
-      SELECT COUNT(*) FROM overseer_snapshot a JOIN overseer_snapshot b ON b.guid = @cast1
-      WHERE a.guid = @cast0 AND a.map_id = b.map_id AND SQRT(POW(a.pos_x - b.pos_x, 2) + POW(a.pos_y - b.pos_y, 2) + POW(a.pos_z - b.pos_z, 2)) < 8
+      SELECT COUNT(*) FROM overseer_snapshot a
+      JOIN overseer_snapshot b ON b.guid = @cast1
+      JOIN overseer_snapshot c ON c.guid = @cast2
+      WHERE a.guid = @cast0 AND a.map_id = b.map_id AND a.map_id = c.map_id
+        AND SQRT(POW(a.pos_x - b.pos_x, 2) + POW(a.pos_y - b.pos_y, 2) + POW(a.pos_z - b.pos_z, 2)) < 8
+        AND SQRT(POW(a.pos_x - c.pos_x, 2) + POW(a.pos_y - c.pos_y, 2) + POW(a.pos_z - c.pos_z, 2)) < 8
     expect: {scalar: "= 1"}
   - name: enchanter-has-apprentice-skill
     role: precondition
@@ -81,12 +90,23 @@ observe:
     sql: |
       SELECT COUNT(*) FROM overseer_sample WHERE character_name = 'Oz' AND taken_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
     expect: {scalar: ">= 1"}
-  - name: both-members-sampled-after-actions
+  - name: family-cast-stays-together
     role: precondition
     when: end
     sql: |
-      SELECT COUNT(DISTINCT character_name) FROM overseer_sample WHERE character_name IN ('Oz', 'Zork') AND taken_at >= @t0
-    expect: {scalar: "= 2"}
+      SELECT COUNT(*) FROM overseer_snapshot a
+      JOIN overseer_snapshot b ON b.guid = @cast1
+      JOIN overseer_snapshot c ON c.guid = @cast2
+      WHERE a.guid = @cast0 AND a.map_id = b.map_id AND a.map_id = c.map_id
+        AND SQRT(POW(a.pos_x - b.pos_x, 2) + POW(a.pos_y - b.pos_y, 2) + POW(a.pos_z - b.pos_z, 2)) < 8
+        AND SQRT(POW(a.pos_x - c.pos_x, 2) + POW(a.pos_y - c.pos_y, 2) + POW(a.pos_z - c.pos_z, 2)) < 8
+    expect: {scalar: "= 1"}
+  - name: family-cast-sampled-after-actions
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(DISTINCT character_name) FROM overseer_sample WHERE character_name IN ('Oz', 'Zork', 'Zug') AND taken_at >= @t0
+    expect: {scalar: "= 3"}
   - name: trade-command-was-applied
     role: check
     when: end
