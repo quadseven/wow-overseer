@@ -13,7 +13,16 @@ import unittest
 import classic
 import classquest
 import questers
-from test_questers import ORC, WESTFALL, ended, giver, mirra, quest, spawn
+from test_questers import (
+    HORDE_MASK,
+    ORC,
+    WESTFALL,
+    ended,
+    giver,
+    mirra,
+    quest,
+    spawn,
+)
 
 WATCH, WARDROBE = 841, 290
 SILVERPINE = 130
@@ -610,6 +619,155 @@ class TheRescueWorksGameobjectObjectives(unittest.TestCase):
     def test_both_objects_used_is_handed_in(self):
         hand_in = self.move((1, 1))
         self.assertEqual((hand_in.kind, hand_in.quest), (classquest.TURN_IN, RESCUE))
+
+
+# Quest 815 Break a Few Eggs: Cook Torka (3191) is its starter and ender, and it
+# needs three Taillasher Eggs (4890). CHEST_SQL resolves the egg to the
+# Taillasher Eggs gameobject template 3240, whose Data1 names loot entry 2495
+# (gameobject_loot_template 2495 -> item 4890). The spawn rows are fixtures.
+BREAK_A_FEW_EGGS, COOK_TORKA = 815, 3191
+TAILLASHER_EGG, TAILLASHER_EGGS = 4890, 3240
+DUROTAR = 14
+EGGS_WANTED = 3
+
+
+def break_a_few_eggs_world():
+    eggs = quest(
+        BREAK_A_FEW_EGGS,
+        DUROTAR,
+        8,
+        min_level=6,
+        races=HORDE_MASK,
+        count=0,
+        title="Break a Few Eggs",
+    )
+    eggs.update(item1=TAILLASHER_EGG, item_count1=EGGS_WANTED)
+    givers = [
+        giver(
+            BREAK_A_FEW_EGGS,
+            "start",
+            8151,
+            COOK_TORKA,
+            0.0,
+            0.0,
+            map_id=1,
+            name="Cook Torka",
+        ),
+        giver(
+            BREAK_A_FEW_EGGS,
+            "end",
+            8152,
+            COOK_TORKA,
+            0.0,
+            0.0,
+            map_id=1,
+            name="Cook Torka",
+        ),
+    ]
+    named = [{"quest": BREAK_A_FEW_EGGS, "kind": "creature", "entry": COOK_TORKA}]
+    egg_object = {
+        "guid": 8153240,
+        "entry": TAILLASHER_EGGS,
+        "map_id": 1,
+        "x": 120.0,
+        "y": 0.0,
+        "name": "Taillasher Eggs",
+        "rank": 0,
+        "level": 0,
+        "z": 0.0,
+    }
+    return questers.catalogue(
+        [eggs],
+        givers,
+        [],
+        [],
+        named,
+        named,
+        chest_rows=[{"item": TAILLASHER_EGG, "entry": TAILLASHER_EGGS}],
+        object_rows=[egg_object],
+    )
+
+
+def egg_holder(**over):
+    base = dict(
+        level=8,
+        race=ORC,
+        zone_id=DUROTAR,
+        map_id=1,
+        x=120.0,
+        y=0.0,
+    )
+    base.update(over)
+    return mirra(**base)
+
+
+class BreakAFewEggs(unittest.TestCase):
+    def test_cook_torka_gives_and_ends_it(self):
+        eggs = break_a_few_eggs_world().quest(BREAK_A_FEW_EGGS)
+        self.assertEqual({s.entry for s in eggs.starters}, {COOK_TORKA})
+        self.assertEqual({s.entry for s in eggs.enders}, {COOK_TORKA})
+
+    def test_item_4890_is_the_taillasher_eggs_chest(self):
+        eggs = break_a_few_eggs_world().quest(BREAK_A_FEW_EGGS)
+        self.assertEqual(eggs.items, ((TAILLASHER_EGG, EGGS_WANTED),))
+        self.assertEqual(eggs.drops, ())
+        (use,) = [u for u in eggs.uses if u.item == TAILLASHER_EGG]
+        self.assertEqual(
+            (use.verb, use.item, use.count),
+            (classquest.USE_OBJECT, TAILLASHER_EGG, EGGS_WANTED),
+        )
+        self.assertEqual(use.targets, (TAILLASHER_EGGS,))
+        self.assertEqual({s.entry for s in use.spots}, {TAILLASHER_EGGS})
+
+    def test_it_is_taken_three_eggs_opened_and_handed_in(self):
+        cat = break_a_few_eggs_world()
+        take = questers.plan(cat, egg_holder(), questers.Clock(), 0.0)
+        self.assertEqual(
+            (take.move.kind, take.move.quest),
+            (classquest.TAKE, BREAK_A_FEW_EGGS),
+        )
+        self.assertEqual(take.move.spot.entry, COOK_TORKA)
+
+        for have in range(EGGS_WANTED):
+            holder = egg_holder(
+                quest_log={BREAK_A_FEW_EGGS: questers.STATUS_INCOMPLETE},
+                quest_progress={BREAK_A_FEW_EGGS: have},
+                quest_item_objectives={BREAK_A_FEW_EGGS: {TAILLASHER_EGG: have}},
+            )
+            use = questers.plan(cat, holder, questers.Clock(), 0.0)
+            self.assertEqual(
+                (use.move.kind, use.move.quest),
+                (classquest.USE, BREAK_A_FEW_EGGS),
+            )
+            self.assertEqual(use.move.spot.entry, TAILLASHER_EGGS)
+            step = questers.step_for(holder, use.move, 0, cat.quest(BREAK_A_FEW_EGGS))
+            self.assertEqual(
+                step.rows[0].command, "use-gameobject %d" % TAILLASHER_EGGS
+            )
+
+        done = egg_holder(
+            quest_log={BREAK_A_FEW_EGGS: questers.STATUS_COMPLETE},
+            quest_progress={BREAK_A_FEW_EGGS: EGGS_WANTED},
+            quest_item_objectives={BREAK_A_FEW_EGGS: {TAILLASHER_EGG: EGGS_WANTED}},
+        )
+        hand_in = questers.plan(cat, done, questers.Clock(), 0.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest),
+            (classquest.TURN_IN, BREAK_A_FEW_EGGS),
+        )
+        self.assertEqual(hand_in.move.spot.entry, COOK_TORKA)
+
+    def test_a_stall_on_the_eggs_is_not_reported_unsourced(self):
+        cat = break_a_few_eggs_world()
+        reason = questers._broken_reason(
+            cat.quest(BREAK_A_FEW_EGGS),
+            cat.facts[BREAK_A_FEW_EGGS],
+            questers.STATUS_INCOMPLETE,
+            questers.STALL_SECONDS,
+            frozenset(),
+            {},
+        )
+        self.assertEqual(reason, questers.STALLED)
 
 
 if __name__ == "__main__":
