@@ -23719,6 +23719,7 @@ class Bridge(discord.Client):
                 continue
             for name in meeting.lost:
                 board.refuse(run.ask_id, name)
+                board.miss_helper(run, name, time.monotonic())
                 await asyncio.to_thread(_class_party_withdraw, run.answers.get(name))
             if meeting.lost:
                 log.info("class party: %s did not meet %s at %s; their yes is taken "
@@ -23728,6 +23729,13 @@ class Bridge(discord.Client):
             if not meeting.met:
                 run.outcome = "the meeting failed: " + meeting.why
                 board.fail(run.ask_id)
+                if meeting.lost and run.leader in arrived and not run.helpers:
+                    # Every yes missed the objective. Close this filled ask
+                    # now so the next social pass can recruit another helper.
+                    run.retry_after_miss = True
+                    log.info("class party: ask %d for %s retries with another "
+                             "helper after the meeting failed", run.ask_id,
+                             run.leader)
                 if classparty.leader_road_refused(run):
                     # THE ASKER'S OWN ROAD IS REFUSED FOR GOOD: another helper
                     # cannot open it, so the ask is given up now instead of
@@ -24016,7 +24024,7 @@ class Bridge(discord.Client):
         the members back (the board forgets the run, which frees them at once,
         and even when a write fails)."""
         board = self._class_board
-        gave_up = not formed and board.exhausted(run.ask_id)
+        gave_up = not formed and (board.exhausted(run.ask_id) or run.retry_after_miss)
         try:
             if formed:
                 await self._class_party_disband_row(run)
@@ -24025,7 +24033,7 @@ class Bridge(discord.Client):
             log.exception("class party: closing %s's party failed", run.leader)
         finally:
             now = time.monotonic()
-            if gave_up:
+            if gave_up and not run.retry_after_miss:
                 board.cool(run.leader, now, classparty.GIVE_UP_COOLDOWN_MINUTES)
                 log.info("class party: %s's ask for %s is given up after %d failures",
                          run.leader, run.title, board.failures(run.ask_id))
@@ -35416,7 +35424,7 @@ def _class_ask_pass(facts: dict, mates: list, held: dict, needs: dict,
     known = {m.name for m in mates}
     quest_mates = list(mates) + [m for m in answered if m.name not in known]
     own = classparty.ask_held({**pug_held, **held}, board)
-    refused_helper_roads = board.road_refused_helpers(quest_mates)
+    refused_helper_roads = board.road_refused_helpers(quest_mates, clock)
     quest_pass = classask.plan_pass(
         helps, quest_mates, own, asks, answers, now, partied=board.partied_asks(),
         refused=board.refused(), cooling=board.cooling(clock),

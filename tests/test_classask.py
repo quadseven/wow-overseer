@@ -218,6 +218,39 @@ class TheRolesNeeded(unittest.TestCase):
 
 
 class TheHelps(unittest.TestCase):
+    def test_a_full_asker_makes_room_before_its_next_help_ask(self):
+        rag = guildjobs.Carried(
+            guid=1, entry=2001, count=1, quality=0, sell_price=40, name="Rag"
+        )
+        member = asker(free_slots=0, carried=(rag,))
+        plan = class_plan([member], b=group_book())
+        self.assertEqual(plan.helps, ())
+        self.assertEqual([step.action for step in plan.steps], [guildjobs.ROOM_ACTION])
+        self.assertIn("makes room", plan.lines[member.name])
+
+    def test_room_does_not_cancel_a_filled_ask_already_meeting(self):
+        rag = guildjobs.Carried(
+            guid=1, entry=2001, count=1, quality=0, sell_price=40, name="Rag"
+        )
+        member = asker(free_slots=0, carried=(rag,))
+        live = guildjobs.QuestAsk("Bigzug", 2000, "filled", 2, yeses=1)
+        plan = class_plan([member], b=group_book(), asks=(live,))
+        self.assertEqual(len(plan.helps), 1)
+        self.assertFalse([s for s in plan.steps if s.action == guildjobs.ROOM_ACTION])
+
+    def test_next_ask_waits_for_room_action_to_change_the_bag_read(self):
+        rag = guildjobs.Carried(
+            guid=1, entry=2001, count=1, quality=0, sell_price=40, name="Rag"
+        )
+        member = asker(free_slots=0, carried=(rag,))
+        recent = [
+            guildjobs.Recent(name="Bigzug", action="room", age_minutes=2, status="ok")
+        ]
+        plan = class_plan([member], b=group_book(), recent=recent)
+        self.assertEqual(plan.helps, ())
+        self.assertEqual(plan.steps, ())
+        self.assertIn("makes room", plan.lines[member.name])
+
     def test_a_group_quest_with_no_other_move_is_a_help_for_two(self):
         result = class_plan([asker()], b=group_book())
         self.assertEqual(len(result.helps), 1)
