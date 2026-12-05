@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from ephemeral import due
 
 REPO = "example/repo"
+MAIN_REPO = "quadseven/wow-overseer"
+MOD_REPO = "quadseven/mod-overseer"
 
 
 class FakeGh:
@@ -19,6 +21,9 @@ class FakeGh:
 
     def api(self, path, method="GET", body=None, missing_ok=False, paginate=False):
         if "/issues?" in path:
+            if isinstance(self.issues, dict):
+                repo = path.removeprefix("repos/").split("/issues?", 1)[0]
+                return self.issues.get(repo, [])
             return self.issues
         did = path.split("/decrees/")[1].split(".yaml")[0]
         text = self.decrees.get(did)
@@ -30,12 +35,12 @@ class FakeGh:
         }
 
 
-def decree(did, issue):
-    return f'decree: v1\nid: {did}\nproves: [{{repo: {REPO}, issue: {issue}, criterion: "x"}}]\n'
+def decree(did, issue, repo=REPO):
+    return f'decree: v1\nid: {did}\nproves: [{{repo: {repo}, issue: {issue}, criterion: "x"}}]\n'
 
 
-def issue(n, body):
-    return {"number": n, "body": body}
+def issue(n, body, created_at=""):
+    return {"number": n, "body": body, "created_at": created_at}
 
 
 class DueTest(unittest.TestCase):
@@ -52,6 +57,26 @@ class DueTest(unittest.TestCase):
             [issue(5, "text\nProof: decree alpha\n")], {"alpha": decree("alpha", 5)}
         )
         self.assertEqual(got, [(REPO, 5, "alpha")])
+
+    def test_default_runner_checks_both_proof_repositories(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = SimpleNamespace(results_dir=tmp.name, decree_repo=MAIN_REPO)
+        gh = FakeGh(
+            {
+                MAIN_REPO: [issue(42, "Proof: decree main-proof", "2026-01-02")],
+                MOD_REPO: [issue(1581, "Proof: decree enchant-proof", "2026-01-01")],
+            },
+            {
+                "enchant-proof": decree("enchant-proof", 1581, repo=MOD_REPO),
+                "main-proof": decree("main-proof", 42, repo=MAIN_REPO),
+            },
+        )
+
+        self.assertEqual(
+            due.due(gh, cfg),
+            [(MOD_REPO, 1581, "enchant-proof"), (MAIN_REPO, 42, "main-proof")],
+        )
 
     def test_no_proof_line_is_skipped(self):
         self.assertEqual(
@@ -120,9 +145,9 @@ class DueTest(unittest.TestCase):
 
     def test_order_is_kept_and_pull_requests_skipped(self):
         issues = [
-            issue(9, "Proof: decree b"),
+            issue(9, "Proof: decree b", "2026-01-01"),
             {"number": 7, "body": "Proof: decree a", "pull_request": {}},
-            issue(3, "Proof: decree a"),
+            issue(3, "Proof: decree a", "2026-01-02"),
         ]
         decrees = {"a": decree("a", 3), "b": decree("b", 9)}
         self.assertEqual(
@@ -200,6 +225,18 @@ class SubmitDueTest(unittest.TestCase):
             self.calls,
             [("alpha", True), ("alpha", False), ("beta", True), ("beta", False)],
         )
+
+    def test_submit_due_includes_mod_overseer_tickets(self):
+        self.cfg.decree_repo = MAIN_REPO
+        self.gh = FakeGh(
+            {MAIN_REPO: [], MOD_REPO: [issue(1581, "Proof: decree enchant-proof")]},
+            {"enchant-proof": decree("enchant-proof", 1581, repo=MOD_REPO)},
+        )
+
+        done, skipped = self.run_due(1, self.fake_submit())
+
+        self.assertEqual(done, [(MOD_REPO, 1581, "enchant-proof")])
+        self.assertEqual(skipped, [])
 
     def test_failed_dry_run_is_skipped_and_recorded(self):
         done, skipped = self.run_due(2, self.fake_submit(fail_dry={"alpha"}))
