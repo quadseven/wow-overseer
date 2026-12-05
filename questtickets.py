@@ -35,9 +35,11 @@ from datetime import datetime
 import questledger
 import raidteams
 
-# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575;
-# a ticket filed under a closed epic fails the plan check's epic row.
-EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "1575"))
+# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575,
+# which reached GitHub's 100 sub-issue limit, so part 3 is #3758. A ticket filed
+# under a closed epic fails the plan check's epic row, and one filed under a full
+# epic is left unlinked.
+EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "3758"))
 REPO = os.environ.get("QUEST_TICKET_REPO", "quadseven/wow-overseer")
 # The station holds a ticket with no `area:` label until a person adds one
 # (#2759), so every issue filed here goes out under exactly one area. STATE
