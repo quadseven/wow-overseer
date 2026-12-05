@@ -16,6 +16,7 @@ import tempfile
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
+DEFAULT_TICKET_REPOS = ("quadseven/wow-overseer", "quadseven/mod-overseer")
 # Batches decided `unclear` before a decree stops coming due (see has_submission).
 MAX_UNCLEAR_BATCHES = 3
 PROOF_RE = re.compile(
@@ -29,11 +30,11 @@ def proof_decree(body):
     return m.group(1) if m else ""
 
 
-def proves_issue(decree, repo, n):
+def proves_issue(decree, repo, n, default_repo=None):
     """True when the decree's `proves` names issue n of repo."""
     proves = (decree or {}).get("proves")
     if isinstance(proves, int) and not isinstance(proves, bool):
-        return proves == n
+        return (default_repo is None or repo == default_repo) and proves == n
     if not isinstance(proves, list):
         return False
     for p in proves:
@@ -94,7 +95,13 @@ def load_decree(gh, repo, decree_id):
 def due(gh, cfg, repos=None):
     """[(repo, issue number, decree id)] oldest issue first."""
     out = []
-    for repo in repos or [cfg.decree_repo]:
+    if repos is None:
+        repos = (
+            DEFAULT_TICKET_REPOS
+            if cfg.decree_repo == DEFAULT_TICKET_REPOS[0]
+            else (cfg.decree_repo,)
+        )
+    for repo in repos:
         issues = (
             gh.api(
                 f"repos/{repo}/issues?state=open&labels={LABEL_WAITING}"
@@ -109,9 +116,15 @@ def due(gh, cfg, repos=None):
             did = proof_decree(it.get("body"))
             if not did or has_submission(cfg.results_dir, did):
                 continue
-            if proves_issue(load_decree(gh, cfg.decree_repo, did), repo, it["number"]):
-                out.append((repo, it["number"], did))
-    return out
+            if proves_issue(
+                load_decree(gh, cfg.decree_repo, did),
+                repo,
+                it["number"],
+                default_repo=cfg.decree_repo,
+            ):
+                out.append((it.get("created_at", ""), repo, it["number"], did))
+    out.sort()
+    return [(repo, number, did) for _, repo, number, did in out]
 
 
 def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):

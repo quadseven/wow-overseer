@@ -353,8 +353,9 @@ The numeric `proves` form names an issue in this repository and requires `box`.
 
 A ticket names its decree with one body line, `Proof: decree <id>`, on a line of
 its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
-whose Proof line names a decree that is on the default branch, proves that issue
-(either `proves` form), and has no files yet under `<results_dir>/<id>/` (no
+in `quadseven/wow-overseer` and `quadseven/mod-overseer` whose Proof line names a
+decree that is on the default branch, proves that issue (either `proves` form),
+and has no files yet under `<results_dir>/<id>/` (no
 submission record and no result). A decree whose every batch was decided
 `unclear` (an INVALID run, or fix presence unverified) posts nothing, so it comes
 due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A pending
