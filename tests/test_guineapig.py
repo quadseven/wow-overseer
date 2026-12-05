@@ -89,9 +89,10 @@ class PickingTheGuineaPigs(unittest.TestCase):
 class TheGate(unittest.TestCase):
     def test_a_corps_feature_reaches_only_that_trades_pig(self):
         f = guineapig.VENDOR_REAGENTS
-        self.assertTrue(guineapig.allows(f, ALC, frozenset({ALC})))
-        self.assertFalse(guineapig.allows(f, ALC, frozenset({TAIL})))
-        self.assertFalse(guineapig.allows(f, ALC, frozenset()))
+        corps = {f: guineapig.CORPS}
+        self.assertTrue(guineapig.allows(f, ALC, frozenset({ALC}), corps))
+        self.assertFalse(guineapig.allows(f, ALC, frozenset({TAIL}), corps))
+        self.assertFalse(guineapig.allows(f, ALC, frozenset(), corps))
 
     def test_a_family_feature_reaches_everyone(self):
         stages = {guineapig.VENDOR_REAGENTS: guineapig.FAMILY}
@@ -102,8 +103,12 @@ class TheGate(unittest.TestCase):
     def test_an_unknown_feature_reaches_nobody(self):
         self.assertFalse(guineapig.allows("nothing", ALC, frozenset({ALC})))
 
-    def test_the_vial_buy_starts_with_the_corps(self):
-        self.assertEqual(guineapig.CORPS, guineapig.FEATURES[guineapig.VENDOR_REAGENTS])
+    def test_the_vial_buy_is_promoted_to_every_crafter(self):
+        # #470: the corps stage held every alchemist but one per guild at its
+        # first rung; the stage is now family, so every crafter buys.
+        self.assertEqual(
+            guineapig.FAMILY, guineapig.FEATURES[guineapig.VENDOR_REAGENTS]
+        )
 
 
 class TheVialBuy(unittest.TestCase):
@@ -118,8 +123,14 @@ class TheVialBuy(unittest.TestCase):
         self.assertIn("Empty Vial", step.said)
         self.assertIn("guinea pig", step.said)
 
-    def test_an_alchemist_that_is_not_the_pig_buys_nothing(self):
-        self.assertIsNone(guildjobs.reagent_buy_step(alchemist(), 600))
+    def test_at_stage_corps_an_alchemist_that_is_not_the_pig_buys_nothing(self):
+        stages = {guineapig.VENDOR_REAGENTS: guineapig.CORPS}
+        self.assertIsNone(guildjobs.reagent_buy_step(alchemist(), 600, stages))
+
+    def test_at_the_live_stage_an_alchemist_that_is_not_the_pig_buys(self):
+        step = guildjobs.reagent_buy_step(alchemist(), 600)
+        self.assertEqual("reagent", step.action)
+        self.assertNotIn("guinea pig", step.said)
 
     def test_at_stage_family_every_crafter_buys(self):
         stages = {guineapig.VENDOR_REAGENTS: guineapig.FAMILY}
@@ -146,7 +157,48 @@ class TheVialBuy(unittest.TestCase):
         self.assertEqual("Chopp", result.pigs["Cave"][ALC])
         actions = {s.holder: s.action for s in result.steps}
         self.assertEqual("reagent", actions.get("Chopp"))
-        self.assertNotEqual("reagent", actions.get("Snipp"))
+        self.assertEqual("reagent", actions.get("Snipp"))
+
+
+class RoomForTheBuy(unittest.TestCase):
+    """#470: a buy with no free bag slot is refused, so room is made first."""
+
+    def test_full_bags_make_room_before_the_buy(self):
+        junk = guildjobs.Carried(
+            guid=9,
+            entry=4865,
+            count=3,
+            item_class=15,
+            subclass=0,
+            sell_price=12,
+            quality=0,
+        )
+        m = alchemist(free_slots=0)
+        m = guildjobs.Member(**{**m.__dict__, "carried": m.carried + (junk,)})
+        step = guildjobs._reagent_or_room(m, None, (), 600, {}, "Grug")
+        self.assertEqual(guildjobs.ROOM_ACTION, step.action)
+        self.assertIn("to buy Empty Vial", step.said)
+
+    def test_a_free_slot_buys_at_once(self):
+        step = guildjobs._reagent_or_room(
+            alchemist(free_slots=3), None, (), 600, {}, "Grug"
+        )
+        self.assertEqual("reagent", step.action)
+
+    def test_a_raid_seat_at_sixty_buys_its_vials(self):
+        m = alchemist("Bigmon", role=guildjobs.RAIDER, level=60, free_slots=4)
+        step, _note = guildjobs._town_trades_step(m, {}, None, (), 600, {}, "Grug")
+        self.assertEqual("reagent", step.action)
+
+
+class CraftingHasItsOwnAllowance(unittest.TestCase):
+    def test_craft_and_reagent_steps_do_not_spend_the_jobs_allowance(self):
+        counters = guildjobs._plan_counters()
+        for action in ("craft", "reagent"):
+            step = guildjobs.guildcorps.Step("Chopp", action, 1, "x")
+            counter, cap = guildjobs._allowance(step, counters, 4)
+            self.assertIs(counters["craft"], counter)
+            self.assertEqual(guildjobs.CRAFT_STEPS_PER_GUILD, cap)
 
 
 class TheBridgeLogsThem(unittest.TestCase):
