@@ -96,8 +96,11 @@ class MainStartsBothListeners(unittest.TestCase):
         self.assertEqual(
             bound,
             [
-                (("0.0.0.0", map_server.READONLY_PORT), map_server.ReadOnlyHandler),
-                (("0.0.0.0", map_server.PORT), map_server.Handler),
+                (
+                    (map_server.LISTEN_HOST, map_server.READONLY_PORT),
+                    map_server.ReadOnlyHandler,
+                ),
+                ((map_server.LISTEN_HOST, map_server.PORT), map_server.Handler),
             ],
         )
 

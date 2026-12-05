@@ -137,6 +137,10 @@ PORT = int(os.environ.get("PORT", "8080"))
 # talked into a POST, and the main port has no auth by design (see the note
 # above _FRAMES). A network policy admits such callers to this port only.
 READONLY_PORT = int(os.environ.get("READONLY_PORT", "8081"))
+# Both listeners bind every interface: in a pod the only interface outside
+# loopback is the pod network, and the Service and network policies decide
+# who reaches each port.
+LISTEN_HOST = "0.0.0.0"  # noqa: S104 - pod network; access is set by policy
 # WHERE THIS COPY IS MOUNTED. "" at the root, "/dev" under a path. Read
 # once at import exactly as PORT is, and deliberately allowed to raise:
 # basepath.py says why a value that was SET and cannot be read must stop
@@ -8159,12 +8163,12 @@ def main() -> None:
 
     # Bound before the main port, so a port clash stops the process at
     # startup rather than leaving the readers with nothing to dial.
-    readonly = ThreadingHTTPServer(("0.0.0.0", READONLY_PORT), ReadOnlyHandler)
+    readonly = ThreadingHTTPServer((LISTEN_HOST, READONLY_PORT), ReadOnlyHandler)
     threading.Thread(target=readonly.serve_forever, name="readonly-http",
                      daemon=True).start()
     log.info("serving read-only GETs on :%d", READONLY_PORT)
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = ThreadingHTTPServer((LISTEN_HOST, PORT), Handler)
     log.info("serving on :%d (threads: %s)", PORT, threading.active_count())
     server.serve_forever()
 
