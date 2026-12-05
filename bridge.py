@@ -12979,17 +12979,27 @@ class Bridge(discord.Client):
         # shopper on the other continent cannot be served by any walk the
         # leader takes - and this family has been split across an ocean
         # before. `_fetch_positions` already batches, so this is one query.
+        shopper_rows = await asyncio.to_thread(
+            _fetch_positions, sorted({n.shopper for n in needs})
+        )
         shopper_maps = {
-            name: int(row.get("map_id") or 0)
-            for name, row in (
-                await asyncio.to_thread(
-                    _fetch_positions, sorted({n.shopper for n in needs})
-                )
-            ).items()
+            name: int(row.get("map_id") or 0) for name, row in shopper_rows.items()
+        }
+        # HOW FAR EACH SHOPPER STANDS FROM THE LEADER (wow-overseer#16). A
+        # town trip escorts a member only the last 1500 yards to the counter,
+        # so a shopper further off never arrives and the trip buys nothing.
+        shopper_yards = {
+            name: math.hypot(
+                float(row.get("pos_x") or 0.0) - float(spot.get("pos_x") or 0.0),
+                float(row.get("pos_y") or 0.0) - float(spot.get("pos_y") or 0.0),
+            )
+            for name, row in shopper_rows.items()
+            if row.get("pos_x") is not None and spot.get("pos_x") is not None
         }
         trip = craft_supply.supply_trip(
             needs, spawns, leader, int(spot.get("map_id") or 0),
             shopper_maps=shopper_maps,
+            shopper_yards=shopper_yards,
         )
         # WARNING, NOT INFO, AND SAID EVERY PASS. A reagent nothing on this
         # map sells is a craft errand that can never complete where the
