@@ -1297,5 +1297,52 @@ class ThePassIsNotDarkWhileTheFamilyGathers(unittest.TestCase):
         self.assertIn("EVERY OUTCOME IS LOGGED", recruit_body)
 
 
+class TripWatchTests(unittest.TestCase):
+    """wow-overseer#16. The buy is queued by a pass of this module, and the
+    pass runs once in a cycle as long as the trip's own lease. Measured
+    2026-12-05: aimed 13:01:05, 310 yards, the family back on its dungeon job
+    at 13:08:59, and the next pass at 13:12 bought nothing.
+    """
+
+    NEEDS = [("Ujja", 3371)]
+
+    def watch(self, window=600.0, now=1000.0):
+        watch = craft_supply.TripWatch(window=window)
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=now)
+        return watch
+
+    def test_a_trip_just_aimed_is_under_way(self):
+        self.assertEqual(
+            [("Jug", "the Jug cohort", (("Ujja", 3371),))],
+            self.watch().under_way(now=1090.0),
+        )
+
+    def test_it_stops_being_watched_when_its_lease_has_run_out(self):
+        self.assertEqual([], self.watch().under_way(now=1600.0))
+
+    def test_asserting_the_same_aim_again_does_not_extend_the_watch(self):
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1500.0)
+        self.assertEqual([], watch.under_way(now=1600.0))
+
+    def test_a_trip_aimed_after_the_last_one_ran_out_is_watched_afresh(self):
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1700.0)
+        self.assertEqual(1, len(watch.under_way(now=1800.0)))
+
+    def test_a_trip_with_everything_bought_is_over(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1090.0)
+        self.assertEqual([], watch.under_way(now=1091.0))
+
+    def test_a_buy_just_made_is_remembered_for_that_shopper_and_item_only(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1000.0)
+        self.assertTrue(watch.just_bought("Ujja", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Oj", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:33710 count:5", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:3371 count:5", 2201.0))
+
+
 if __name__ == "__main__":
     unittest.main()
