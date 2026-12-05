@@ -695,20 +695,16 @@ def _member(name, row, ctx_rows) -> dict:
 # record clears, because the dying there stopped, not because the window
 # moved. The snapshot is the one the member's own zone is read from; with
 # none (an offline member, an unread snapshot) the loop stands, since
-# nothing shows the member left. guildjobs keeps the full loop map: the
-# escape's walk on and the level walk's avoidance still need the loop after
-# the member has left the zone.
+# nothing shows the member left. This applies to slow loops too (#2615):
+# the quiet clock (no death in the zone for QUIET_SECONDS) bounds how long
+# a loop persists once the member is gone. guildjobs keeps the full loop
+# map: the escape's walk on and the level walk's avoidance still need the
+# loop after the member has left the zone.
 def standing_loop(name: str, loops: dict, rows: dict):
     """The member's death loop while it still stands in that zone, else None."""
     loop = (loops or {}).get(name)
     if loop is None:
         return None
-    # A slow loop (#2615) dies once or twice an hour, so between deaths the
-    # member is routinely out of the zone (at its graveyard, on a corpse run,
-    # on the road back): a zone gate would hide most slow loops at any moment.
-    # It clears on its quiet clock or a level gain, as deathloop.loops judges.
-    if loop.slow:
-        return loop
     reading = rows["readings"].get(name) or {}
     snap = rows["snaps"].get(name) if reading.get("online") else None
     if not snap:

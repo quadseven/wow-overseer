@@ -348,8 +348,12 @@ def roster_at(rows, zone_id, life="alive", level=21):
 
 
 class TheLoopClearsOnceTheMemberLeaves(unittest.TestCase):
-    def test_a_slow_loop_still_lists_a_member_standing_in_another_zone(self):
+    def test_a_slow_loop_clears_when_the_member_leaves_the_zone(self):
         view = members.stuck_view(roster_at(slow_deaths(32), WESTFALL))
+        self.assertEqual(view["members"], [])
+
+    def test_a_slow_loop_lists_a_member_still_in_its_zone(self):
+        view = members.stuck_view(roster_at(slow_deaths(32), BARRENS))
         rows = {r["name"]: r for r in view["members"]}
         self.assertEqual(rows["Clunk"]["kind"], "death-loop")
         self.assertIn("in a day", rows["Clunk"]["blocker"])
