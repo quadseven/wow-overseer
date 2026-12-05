@@ -941,6 +941,53 @@ class SupplyTripTests(unittest.TestCase):
         self.assertEqual(trip.target, "5594")
         self.assertEqual(trip.unreachable, ())
 
+    def test_a_shopper_past_the_town_trip_walk_is_not_walked_to(self):
+        # Measured on the dev realm 2026-12-05 (wow-overseer#16): Tug was
+        # aimed at Bro'kin for Ot's Empty Vial and arrived in 87s, while Ot
+        # stood 4731 yards off. mod-overseer escorts a member only the last
+        # 1500 yards to the counter, so the trip bought nothing.
+        trip = craft_supply.supply_trip(
+            [craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial")],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP},
+            shopper_yards={"Ot": 4731.0},
+        )
+        self.assertEqual(trip.target, "")
+        self.assertEqual(len(trip.unreachable), 1)
+        self.assertIn("Ot is 4731 yards from Tug", trip.unreachable[0])
+        self.assertIn("1500 yard", trip.unreachable[0])
+
+    def test_a_far_shopper_does_not_hold_up_a_near_one(self):
+        trip = craft_supply.supply_trip(
+            [
+                craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial"),
+                craft_supply.Need("Utta", EMPTY_VIAL, "Empty Vial"),
+            ],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP, "Utta": GADGETZAN_MAP},
+            shopper_yards={"Ot": 4731.0, "Utta": 1164.0},
+        )
+        self.assertEqual(trip.target, "5594")
+        self.assertEqual(trip.shopper, "Utta")
+        self.assertEqual(len(trip.unreachable), 1)
+        self.assertIn("Ot", trip.unreachable[0])
+
+    def test_a_shopper_at_the_walk_limit_is_still_served(self):
+        trip = craft_supply.supply_trip(
+            [craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial")],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP},
+            shopper_yards={"Ot": craft_supply.TOWN_TRIP_WALK_LIMIT_YARDS},
+        )
+        self.assertEqual(trip.target, "5594")
+        self.assertEqual(trip.unreachable, ())
+
     def test_the_vendor_keyword_is_travels_own_and_not_a_fourth_copy(self):
         # The keyword this numeric aim replaces, and the one bridge's write
         # guard lets it refine. A fourth spelling is the one nobody checks.
@@ -1050,6 +1097,13 @@ class TheBridgeWalksTheLeaderToTheRightShop(unittest.TestCase):
         body = _bridge_block("    async def _aim_at_reagent_vendor(")
         self.assertIn("shopper_maps=shopper_maps", body)
         self.assertIn("_fetch_positions", body)
+
+    def test_the_bridge_passes_how_far_each_shopper_stands(self):
+        """A shopper past the town trip's escort walk never reaches the
+        counter, and the pure module can only set the need aside if told."""
+        body = _bridge_block("    async def _aim_at_reagent_vendor(")
+        self.assertIn("shopper_yards=shopper_yards", body)
+        self.assertIn("math.hypot(", body)
 
     def test_the_decision_is_the_pure_modules_and_not_the_bridges(self):
         body = _bridge_block("    async def _aim_at_reagent_vendor(")

@@ -707,6 +707,15 @@ VENDOR_ROLE = next(role for role in travel.ROLES if role == "vendor")
 # not observability.
 SHORTLIST = 3
 
+# mod-overseer's TOWN_TRIP_WALK_LIMIT_YARDS: the furthest a town trip escorts a
+# member to the leader standing at a counter. Past it the module says "that is
+# a journey and not the last few yards, so it is not escorted", and the
+# shopper never reaches the counter. Measured on the dev realm 2026-12-05
+# (wow-overseer#16): craft_supply aimed Tug at Bro'kin so Ot could buy Empty
+# Vial, Tug arrived in 87s, and Ot stood 4731 yards off, so no buy was written
+# and the next pass took the same trip again.
+TOWN_TRIP_WALK_LIMIT_YARDS = 1500.0
+
 
 @dataclass(frozen=True)
 class VendorSpawn:
@@ -859,7 +868,7 @@ def _usable(spawns, map_id: int) -> list:
 
 
 def supply_trip(
-    needs, spawns, leader: str, map_id: int, shopper_maps=None
+    needs, spawns, leader: str, map_id: int, shopper_maps=None, shopper_yards=None
 ) -> SupplyTrip:
     """Where to send the family so one outstanding reagent can be bought.
 
@@ -878,6 +887,13 @@ def supply_trip(
     purchase. Passing None skips the check, which is what the pure tests do
     when the question they are asking is not about maps; the bridge always
     passes it.
+
+    `shopper_yards` IS `{name: 2D yards from the leader}`, AND IT IS THE SAME
+    RULE ON ONE MAP. A shopper further than TOWN_TRIP_WALK_LIMIT_YARDS from the
+    leader is not escorted to the counter, so the leader arrives alone and the
+    buy never fires. Such a need is set aside with a note, like a shopper on
+    another map. A name missing from the mapping is not judged on distance;
+    passing None skips the check.
 
     THE NEAREST NEED WINS, NOT THE FIRST ONE BY NAME. Ranking on the chosen
     vendor's own distance means a shopper whose vendor is twenty yards away
@@ -927,6 +943,23 @@ def supply_trip(
                         leader,
                         int(map_id),
                         need.shopper,
+                    )
+                )
+                continue
+        if shopper_yards is not None:
+            gap = shopper_yards.get(need.shopper)
+            if gap is not None and float(gap) > TOWN_TRIP_WALK_LIMIT_YARDS:
+                unreachable.append(
+                    "%s is %d yards from %s, past the %d yard walk a town trip "
+                    "escorts a member to the counter, so a walk %s takes alone "
+                    "puts nobody who needs %s in front of a vendor"
+                    % (
+                        need.shopper,
+                        round(float(gap)),
+                        leader,
+                        int(TOWN_TRIP_WALK_LIMIT_YARDS),
+                        leader,
+                        need.label or "that reagent",
                     )
                 )
                 continue
