@@ -23,7 +23,7 @@ with stub_modules(pymysql=PYMYSQL):
     import guildsocial as gs
     import jev
     from test_guildsocial import NOW, ask, five_yeses
-    from test_guildsocial import two_door_post, uldaman_best_need_post_442546
+    from test_guildsocial import two_door_post, nonfailing_best_need_post
     from test_jev_items import FakeJev
 
 
@@ -494,17 +494,17 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
     written, and the judgment is recorded."""
 
     def test_the_best_need_stays_and_the_judgment_recorded(self):
-        post = uldaman_best_need_post_442546()
+        post = nonfailing_best_need_post()
         recorded = []
         client = jev.Client(
-            "k", transport=FakeJev(picks={"door": "razorfen-downs"}, confidence=0.84)
+            "k", transport=FakeJev(picks={"door": "wailing"}, confidence=0.9)
         )
         with mock.patch.object(bridge, "_insert_jev_judgment", recorded.append):
             out = asyncio.run(
                 bridge._guild_social_doors(client, gs.Pass(posts=(post,)))
             )
-        self.assertEqual(out.posts[0].target, "uldaman")
-        self.assertIn("Nordic Longshank", out.posts[0].said)
+        self.assertEqual(out.posts[0].target, "deadmines")
+        self.assertIn("Practice Axe", out.posts[0].said)
         self.assertEqual([j.kind for j in recorded], [gs.KIND_ASK_DOOR])
         self.assertEqual(recorded[0].acted, jev.HEURISTIC)
 

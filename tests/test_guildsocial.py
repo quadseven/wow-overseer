@@ -1077,34 +1077,34 @@ def two_door_post():
     return out.posts[0]
 
 
-def uldaman_best_need_post_442546():
-    """Saelis's row 442546: Uldaman's item need, with a healthier RFD record."""
+def nonfailing_best_need_post():
+    """A synthetic weapon need where the preferred door has little history."""
     doors = {door.keyword: door for door in DOORS}
     options = (
         gs.DoorOption(
             gs.Need(
-                member="Saelis",
-                keyword="uldaman",
-                item="Nordic Longshank",
+                member="Asker",
+                keyword="deadmines",
+                item="Practice Axe",
                 slot="weapon",
             ),
-            doors["uldaman"],
-            guildrun.ShapeRecord(went_in=2, cleared=0, deaths=17),
+            doors["deadmines"],
+            guildrun.ShapeRecord(went_in=1, cleared=0, deaths=2),
         ),
         gs.DoorOption(
             gs.Need(
-                member="Saelis",
-                keyword="razorfen-downs",
-                item="Fleshhide Shoulders",
+                member="Asker",
+                keyword="wailing",
+                item="Practice Shoulders",
                 slot="shoulders",
             ),
-            doors["razorfen-downs"],
-            guildrun.ShapeRecord(went_in=12, cleared=11, deaths=56, turned_away=1),
+            doors["wailing"],
+            guildrun.ShapeRecord(went_in=4, cleared=4, deaths=6),
         ),
     )
     post = gs.Post(
-        guild="Bonkers",
-        asker="Saelis",
+        guild="Test Guild",
+        asker="Asker",
         kind=gs.KIND_DUNGEON,
         target="",
         target_label="",
@@ -1112,8 +1112,8 @@ def uldaman_best_need_post_442546():
         reason="",
         said="",
         options=options,
-        band="35-39",
-        shape="spec-tank/spec-healer",
+        band="20-24",
+        shape="class-tank/class-healer",
     )
     return gs.asking_for(post, options[0])
 
@@ -1158,17 +1158,16 @@ class JevChoosesTheDoor(unittest.TestCase):
         self.assertEqual(judgment.jev, "wailing")
 
     def test_a_confident_choice_cannot_skip_a_nonfailing_best_need(self):
-        # Replay row 442546: Uldaman had only two failed runs, below the six-run
-        # failure floor, but JEV chose healthy Razorfen Downs for its clear rate.
+        # A synthetic low-history best-need door must remain preferred.
         post, judgment = self.choose(
-            FakeJev(picks={"door": "razorfen-downs"}, confidence=0.84),
-            uldaman_best_need_post_442546(),
+            FakeJev(picks={"door": "wailing"}, confidence=0.9),
+            nonfailing_best_need_post(),
         )
         self.assertFalse(post.options[0].record.failing)
-        self.assertEqual(judgment.jev, "razorfen-downs")
+        self.assertEqual(judgment.jev, "wailing")
         self.assertEqual(judgment.acted, jev.HEURISTIC)
-        self.assertEqual(post.target, "uldaman")
-        self.assertIn("Nordic Longshank", post.said)
+        self.assertEqual(post.target, "deadmines")
+        self.assertIn("Practice Axe", post.said)
 
     def test_an_answer_naming_a_door_not_offered_keeps_the_heuristics(self):
         # jev.parse admits only offered options; a client that returned one
