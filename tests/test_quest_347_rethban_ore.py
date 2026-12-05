@@ -135,7 +135,8 @@ class TheVeinsAreNeverPlanned(unittest.TestCase):
 
     def catalogue(self):
         quests, givers, spawns, loot = ore_rows()
-        named = [ended(q, OSLOW) for q in (BEFORE, RETHBAN_ORE)]
+        starts = [ended(q, OSLOW) for q in (BEFORE, RETHBAN_ORE)]
+        enders = [ended(BEFORE, OSLOW), ended(RETHBAN_ORE, PAXTON)]
         veins = [
             {
                 "guid": entry * 10,
@@ -155,8 +156,8 @@ class TheVeinsAreNeverPlanned(unittest.TestCase):
             givers,
             spawns,
             loot,
-            named,
-            named,
+            starts,
+            enders,
             chest_rows=[{"item": ORE, "entry": entry} for entry in VEINS],
             object_rows=veins,
         )
