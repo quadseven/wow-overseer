@@ -5534,6 +5534,23 @@ def _plan_roster_member(member, inputs, state):
     asked, yielded = class_asking(
         member, inputs.classes, inputs.hunts, inputs.now, inputs.recent, inputs.asks
     )
+    room = class_help_room(
+        member,
+        asked,
+        inputs.asks,
+        inputs.classes,
+        inputs.recent,
+        inputs.cap,
+        inputs.kept,
+        inputs.crafters,
+        master,
+    )
+    if room is not None:
+        room_step, room_doing, room_note = room
+        note = _join(note, room_note)
+        if room_step is not None or room_doing:
+            asked = []
+            step, doing = room_step, room_doing
     state.helps.extend(asked)
     state.ask_yields.extend(yielded)
     if asked:
@@ -6014,6 +6031,15 @@ def _plan_class_only_member(
         member, book, recent, cap, hunts, now, far, kept, crafters, master
     )
     asked, yielded = class_asking(member, book, hunts, now, recent, asks)
+    room = class_help_room(
+        member, asked, asks, book, recent, cap, kept, crafters, master
+    )
+    if room is not None:
+        room_step, room_doing, room_note = room
+        note = _join(note, room_note)
+        if room_step is not None or room_doing:
+            asked = []
+            step, doing = room_step, room_doing
     helps.extend(asked)
     ask_yields.extend(yielded)
     if asked:
@@ -9255,6 +9281,33 @@ def class_room_step(m, move, book, recent, cap, kept=None, crafters=None, master
             "destroy" % m.name,
         )
     return step, doing, ""
+
+
+def class_help_room(
+    m, helps, asks, book, recent, cap, kept=None, crafters=None, master=""
+):
+    """Make room before posting help for a hunt that will need loot space.
+
+    An already live ask keeps its helpers and meeting; a room errand may not
+    cancel it. Once that ask ends, a full asker makes room before recruiting
+    another party. A recent room step waits for the bags read to change.
+    """
+    for help_ in helps:
+        quest = int(help_.move.quest)
+        if any(
+            a.asker == m.name and a.quest == quest and a.state in _ASK_LIVE
+            for a in asks or ()
+        ):
+            continue
+        move = classquest.Move(
+            kind=classquest.HUNT,
+            quest=quest,
+            said="class quest %s" % help_.move.title,
+        )
+        room = class_room_step(m, move, book, recent, cap, kept, crafters, master)
+        if room is not None:
+            return room
+    return None
 
 
 def _room_ladder(m, said, need, kept, book, cap, crafters, master):

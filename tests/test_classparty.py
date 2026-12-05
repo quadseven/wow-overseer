@@ -1253,7 +1253,7 @@ class TheBridgeMeetsAtTheObjective(unittest.TestCase):
         self.assertEqual(len(this.stand_reads), classparty.MEET_READS)
         self.assertEqual(sorted(this.withdrawn), [11, 12])
         self.assertEqual(this._class_board.failures(1), 1)
-        self.assertEqual(this.settled, [(1, False, False)])
+        self.assertEqual(this.settled, [(1, False, True)])
 
     def test_a_helper_whose_walk_fails_is_withdrawn_and_barred(self):
         this = _Bridge([FORMED, answer("applied", phase="ended")], meet={"Chill": LOST})
@@ -1329,6 +1329,32 @@ class TheBridgeMeetsAtTheObjective(unittest.TestCase):
         self.assertFalse([r for r in this.rows if r[2].startswith("party-")])
         self.assertEqual(sorted(this.withdrawn), [11, 12])
         self.assertEqual(this._class_board.failures(1), 1)
+
+    def test_missed_only_helper_replans_with_another_before_the_ask_expires(self):
+        this = _Bridge([FORMED], meet={"Chill": LOST})
+        run = a_run(meeting=True)
+        run.drop(("Dread",))
+        drive(this, run)
+        self.assertEqual(this.settled, [(1, False, True)])
+        self.assertEqual(this._class_board.cooling(0.0), set())
+        barred = this._class_board.road_refused_helpers(friends(), now=0.0)
+        self.assertIn("Chill", barred[2000])
+        retry = classask.plan_pass(
+            helps_of("Bigzug"),
+            friends(),
+            {},
+            [qask(2, roles_needed="dps")],
+            [],
+            NOW,
+            road_refused_helpers=barred,
+        )
+        self.assertEqual([r.member for r in retry.replies], ["Dread"])
+        self.assertNotIn(
+            "Chill",
+            this._class_board.road_refused_helpers(
+                friends(), now=classparty.MEET_MISS_SECONDS + 1e9
+            ).get(2000, ()),
+        )
 
     def test_a_meeting_walk_that_raises_loses_only_its_member(self):
         this = _Bridge([FORMED, answer("applied", phase="ended")])
