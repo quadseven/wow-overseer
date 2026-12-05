@@ -44,13 +44,10 @@ FAMILY = "family"
 # Empty Vial, and nothing bought one.
 VENDOR_REAGENTS = "vendor-reagents"
 
-# PROMOTED TO FAMILY (2026-12-05, #470). At CORPS the buy reached one alchemist
-# per guild, and both pigs (Snipp, Gutsy) sat at 0 free bag slots behind other
-# steps from 2026-12-02 to 12-05, so no vial was bought and every guild
-# alchemist stayed at Alchemy 1 carrying 20 or more Peacebloom and Silverleaf.
-# Every rung of the Alchemy ladder eats a vendor vial, so the gate held the
-# whole trade. A crafter with no free slot now makes room for the buy first
-# (guildjobs._reagent_or_room).
+# PROMOTED TO FAMILY (#470). At CORPS the buy reached one alchemist per guild,
+# and a pig held behind other steps held the whole trade with it: every rung
+# of the Alchemy ladder eats a vendor vial. A crafter with no free slot makes
+# room for the buy first (guildjobs._reagent_or_room).
 FEATURES = {
     VENDOR_REAGENTS: FAMILY,
 }

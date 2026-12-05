@@ -104,8 +104,11 @@ class TheGate(unittest.TestCase):
         self.assertFalse(guineapig.allows("nothing", ALC, frozenset({ALC})))
 
     def test_the_vial_buy_is_promoted_to_every_crafter(self):
-        # #470: the pigs sat three days at 0 free slots and no vial was bought.
-        self.assertEqual(guineapig.FAMILY, guineapig.FEATURES[guineapig.VENDOR_REAGENTS])
+        # #470: the corps stage held every alchemist but one per guild at its
+        # first rung; the stage is now family, so every crafter buys.
+        self.assertEqual(
+            guineapig.FAMILY, guineapig.FEATURES[guineapig.VENDOR_REAGENTS]
+        )
 
 
 class TheVialBuy(unittest.TestCase):
@@ -158,13 +161,17 @@ class TheVialBuy(unittest.TestCase):
 
 
 class RoomForTheBuy(unittest.TestCase):
-    """#470: every guild alchemist with herbs read 0 free bag slots on
-    2026-12-05, so a buy would be refused at the counter."""
+    """#470: a buy with no free bag slot is refused, so room is made first."""
 
     def test_full_bags_make_room_before_the_buy(self):
         junk = guildjobs.Carried(
-            guid=9, entry=4865, count=3, item_class=15, subclass=0,
-            sell_price=12, quality=0,
+            guid=9,
+            entry=4865,
+            count=3,
+            item_class=15,
+            subclass=0,
+            sell_price=12,
+            quality=0,
         )
         m = alchemist(free_slots=0)
         m = guildjobs.Member(**{**m.__dict__, "carried": m.carried + (junk,)})

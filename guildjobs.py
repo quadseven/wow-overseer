@@ -1840,8 +1840,8 @@ IN_FLIGHT_STATUSES = frozenset({"pending", "claimed", "verifying"})
 # the other trainer walks (TRAIN_STEPS_PER_GUILD) no longer take its slots.
 PROFESSION_STEPS_PER_GUILD = 10
 # CRAFTING HAS ITS OWN ALLOWANCE (#470). A craft cast and a vendor-reagent buy
-# shared STEPS_PER_GUILD (4) with every post, sale and farm walk of 66 members,
-# and on wow-dev on 2026-12-05 a Cave pass read "0 took a craft step".
+# shared STEPS_PER_GUILD (4) with every post, sale and farm walk of a whole
+# guild, so a pass could end with no craft step at all.
 CRAFT_STEPS_PER_GUILD = 12
 
 
@@ -2018,8 +2018,9 @@ def _town_trades_step(m, trades, kept, recent, cap, crafters, master):
     if step is not None:
         return step, note
     if not _cooling(m, "reagent", recent):
-        # A raid seat buys the vendor half of its next recipe too (#470): 15
-        # of Bonkers' 16 alchemists are raid seats, all at Alchemy 1.
+        # A raid seat buys the vendor half of its next recipe too (#470):
+        # raid seats often hold the guild's crafting trades, so the buy must
+        # come before the craft.
         step = _reagent_or_room(m, kept, recent, cap, crafters, master)
         if step is not None:
             return step, note
@@ -2663,10 +2664,9 @@ def _reagent_or_room(m, kept, recent, cap, crafters, master):
     """The vendor-half buy (reagent_buy_step), or a make-room step first when
     the member has no free bag slot for it, or None (#470).
 
-    A bought stack needs a slot as surely as a crafted one (#2401): on the dev
-    realm on 2026-12-05 every guild alchemist with herbs (Snipp, Gutsy, Coiffure)
-    read 0 free slots, so a buy would have been refused at the counter. Bags
-    not read (free_slots None) buy as before.
+    A bought stack needs a slot as surely as a crafted one (#2401), and a buy
+    with none is refused at the counter. Bags not read (free_slots None) buy
+    as before.
     """
     if m.moving:
         return None
