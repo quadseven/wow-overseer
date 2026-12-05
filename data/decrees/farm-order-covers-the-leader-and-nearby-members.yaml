@@ -9,10 +9,8 @@
 # members so a pick has somewhere to land.
 # Scope: Copper Ore held by the four covered members at the end, none at the start. Zrog is left out of
 # the count because the order does not touch it. A skill-up alone is not asserted.
-# The first run (74c726) delivered the order to the four covered members and produced no ore on either
-# arm: nothing seeded a mining tool, so it could not tell the covered-member path from a missing pick.
-# Each covered member now starts with a Mining Pick, and a precondition checks one is held, so the check
-# measures this ticket's path alone.
+# Each covered member starts with a Mining Pick, and a precondition checks one is held, so a missing
+# pick cannot hide the covered-member path.
 # Fix: wow-overseer pull 2480, judged on a main that also carries pull 3606 (gathering tools).
 decree: v1
 id: farm-order-covers-the-leader-and-nearby-members
