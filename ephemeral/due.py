@@ -30,11 +30,11 @@ def proof_decree(body):
     return m.group(1) if m else ""
 
 
-def proves_issue(decree, repo, n):
+def proves_issue(decree, repo, n, default_repo=None):
     """True when the decree's `proves` names issue n of repo."""
     proves = (decree or {}).get("proves")
     if isinstance(proves, int) and not isinstance(proves, bool):
-        return proves == n
+        return (default_repo is None or repo == default_repo) and proves == n
     if not isinstance(proves, list):
         return False
     for p in proves:
@@ -116,7 +116,12 @@ def due(gh, cfg, repos=None):
             did = proof_decree(it.get("body"))
             if not did or has_submission(cfg.results_dir, did):
                 continue
-            if proves_issue(load_decree(gh, cfg.decree_repo, did), repo, it["number"]):
+            if proves_issue(
+                load_decree(gh, cfg.decree_repo, did),
+                repo,
+                it["number"],
+                default_repo=cfg.decree_repo,
+            ):
                 out.append((it.get("created_at", ""), repo, it["number"], did))
     out.sort()
     return [(repo, number, did) for _, repo, number, did in out]

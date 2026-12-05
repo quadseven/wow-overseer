@@ -78,6 +78,17 @@ class DueTest(unittest.TestCase):
             [(MOD_REPO, 1581, "enchant-proof"), (MAIN_REPO, 42, "main-proof")],
         )
 
+    def test_numeric_proves_only_names_the_decree_repository(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = SimpleNamespace(results_dir=tmp.name, decree_repo=MAIN_REPO)
+        gh = FakeGh(
+            {MOD_REPO: [issue(1581, "Proof: decree numeric-proof")]},
+            {"numeric-proof": "decree: v1\nid: numeric-proof\nproves: 1581\n"},
+        )
+
+        self.assertEqual(due.due(gh, cfg), [])
+
     def test_no_proof_line_is_skipped(self):
         self.assertEqual(
             self.run_due([issue(5, "no line")], {"alpha": decree("alpha", 5)}), []
