@@ -636,6 +636,8 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         rows = [row("Sixty", 60, MAGE), row("Fiftyfive", 55, MAGE)]
         held = guildrun.raid_hold({"Sixty", "Fiftyfive", "Elsewhere"}, rows)
         self.assertEqual(held, frozenset({"Sixty", "Elsewhere"}))
+        unread = guildrun.raid_hold({"Unread"}, [{"name": "Unread", "level": None}])
+        self.assertEqual(unread, frozenset({"Unread"}))
         free, skipped = guildrun.free_members(rows, set(), set(), set(), seated=held)
         self.assertEqual([m.name for m in free], ["Fiftyfive"])
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})

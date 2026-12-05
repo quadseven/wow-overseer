@@ -548,7 +548,9 @@ def raid_hold(seated, rows) -> frozenset:
     SEAT_HOLD_LEVEL or above. A seat with no row here (not in these guilds,
     or unread) stays held, so an unread level never frees a seat."""
     levels = {
-        str(r.get("name")): int(r.get("level") or 0)
+        str(r.get("name")): SEAT_HOLD_LEVEL
+        if r.get("level") is None
+        else int(r["level"])
         for r in rows or ()
         if r.get("name")
     }
