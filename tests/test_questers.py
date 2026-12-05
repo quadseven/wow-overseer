@@ -243,6 +243,22 @@ class EveryQuestInReach(unittest.TestCase):
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 30))
         self.assertIn("goes on to", p.move.said)
 
+    def test_the_next_zone_skips_a_zone_a_death_loop_avoids(self):
+        cat = world()
+        done = mirra(level=5, quests_done=frozenset({1, 2, 3, 6}))
+        self.assertEqual(questers.next_zone(cat, done)[0], WESTFALL)
+        zone, _opens = questers.next_zone(cat, done, avoid={WESTFALL})
+        self.assertEqual(zone, REDRIDGE)
+
+    def test_plan_goes_elsewhere_when_the_next_zone_is_a_death_loop_zone(self):
+        # A quester that hearthed out of a death loop keeps its Searing Gorge
+        # quests, so without avoidance it plans a walk straight back (#3664).
+        cat = world()
+        done = mirra(level=5, quests_done=frozenset({1, 2, 3, 6}))
+        p = questers.plan(cat, done, questers.Clock(), 0.0, avoid={WESTFALL})
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 30))
+        self.assertIn("Redridge", p.move.said)
+
     def test_a_quest_with_no_objective_spawns_is_not_offered(self):
         # Quest 99 requires killing creature 999, but no spawns for 999 are provided.
         cat = world(
