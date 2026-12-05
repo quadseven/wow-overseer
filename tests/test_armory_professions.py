@@ -100,6 +100,9 @@ class TheMemberCard(unittest.TestCase):
 
 class TheGuildRead(unittest.TestCase):
     def setUp(self):
+        # /api/guildprofessions is a shared read (#2319): each test builds its own.
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
         patch = mock.patch.object(
             map_server, "FAMILIES", realm_of(guildmates=["Guildie"])
         )
