@@ -75,7 +75,13 @@ class TheSlowReadsAreShared(unittest.TestCase):
                 self.assertGreater(stale, 0)
 
     def test_the_older_shared_reads_keep_no_window(self):
-        for path in ("/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye"):
+        for path in (
+            "/api/map",
+            "/api/wall",
+            "/api/runtimeline",
+            "/api/live",
+            "/api/eye",
+        ):
             with self.subTest(path):
                 self.assertIn(path, map_server.SHARED_GET_PATHS)
                 self.assertNotIn(path, map_server.SHARED_READ_WINDOWS)
@@ -122,7 +128,9 @@ class TheWindowThroughTheServer(unittest.TestCase):
 
         def handler(sender, _query):
             self.calls += 1
-            sender._send(200, "application/json", json.dumps(self.answers.pop(0)).encode())
+            sender._send(
+                200, "application/json", json.dumps(self.answers.pop(0)).encode()
+            )
             self.refreshed.set()
 
         routes = mock.patch.dict(map_server.Handler.GET_ROUTES, {self.PATH: handler})
@@ -150,7 +158,9 @@ class TheWindowThroughTheServer(unittest.TestCase):
         self.assertEqual(self.read(), {"n": 1})
         self.assertEqual(self.calls, 1)
 
-    def test_in_the_stale_window_the_old_answer_comes_at_once_and_one_build_refreshes(self):
+    def test_in_the_stale_window_the_old_answer_comes_at_once_and_one_build_refreshes(
+        self,
+    ):
         self.answers = [{"n": 1}, {"n": 2}]
         self.read()
         self.refreshed.clear()
