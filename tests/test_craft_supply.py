@@ -1304,27 +1304,44 @@ class TripWatchTests(unittest.TestCase):
     at 13:08:59, and the next pass at 13:12 bought nothing.
     """
 
-    def test_a_trip_just_aimed_is_due_an_earlier_look(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed("Jug", "the Jug cohort", now=1000.0)
-        self.assertEqual([("Jug", "the Jug cohort")], watch.under_way(now=1090.0))
+    NEEDS = [("Ujja", 3371)]
+
+    def watch(self, window=600.0, now=1000.0):
+        watch = craft_supply.TripWatch(window=window)
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=now)
+        return watch
+
+    def test_a_trip_just_aimed_is_under_way(self):
+        self.assertEqual(
+            [("Jug", "the Jug cohort", (("Ujja", 3371),))],
+            self.watch().under_way(now=1090.0),
+        )
 
     def test_it_stops_being_watched_when_its_lease_has_run_out(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed("Jug", "the Jug cohort", now=1000.0)
-        self.assertEqual([], watch.under_way(now=1600.0))
+        self.assertEqual([], self.watch().under_way(now=1600.0))
 
     def test_asserting_the_same_aim_again_does_not_extend_the_watch(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed("Jug", "the Jug cohort", now=1000.0)
-        watch.aimed("Jug", "the Jug cohort", now=1500.0)
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1500.0)
         self.assertEqual([], watch.under_way(now=1600.0))
 
     def test_a_trip_aimed_after_the_last_one_ran_out_is_watched_afresh(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed(None, None, now=1000.0)
-        watch.aimed(None, None, now=1700.0)
-        self.assertEqual([(None, None)], watch.under_way(now=1800.0))
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1700.0)
+        self.assertEqual(1, len(watch.under_way(now=1800.0)))
+
+    def test_a_trip_with_everything_bought_is_over(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1090.0)
+        self.assertEqual([], watch.under_way(now=1091.0))
+
+    def test_a_buy_just_made_is_remembered_for_that_shopper_and_item_only(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1000.0)
+        self.assertTrue(watch.just_bought("Ujja", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Oj", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:33710 count:5", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:3371 count:5", 2201.0))
 
 
 if __name__ == "__main__":

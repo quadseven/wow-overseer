@@ -901,6 +901,10 @@ TOWN_SLOT_REAGENT_TRIP_LEASE_SECONDS = float(
                    townslot.REAGENT_TRIP_LEASE_SECONDS)
 )
 
+# How long any buy row for a shopper and item ends the earlier look at a reagent
+# trip: longer than the world takes to save what a character holds.
+REAGENT_LOOK_QUIET_MINUTES = 20
+
 # The claimant name the gathering pass asks the column under. A constant
 # because it is written in one place and READ in another - `Slot.long_leases`
 # is keyed on it - and two spellings of the same claimant would silently give
@@ -12137,6 +12141,10 @@ class Bridge(discord.Client):
                 if note:
                     log.info("craft_supply: %s", note)
                     continue
+                watch = getattr(self, "_reagent_trips", None)
+                if errand and watch and watch.just_bought(
+                        name, errand.command, time.monotonic()):
+                    continue
                 if errand and await asyncio.to_thread(_insert_town_errand, errand):
                     queued += 1
                     log.info(
@@ -12185,7 +12193,11 @@ class Bridge(discord.Client):
                 )
                 for note in notes:
                     log.info("craft_supply: %s", note)
+                watch = getattr(self, "_reagent_trips", None)
                 for errand in errands:
+                    if watch and watch.just_bought(
+                            name, errand.command, time.monotonic()):
+                        continue
                     if await asyncio.to_thread(_insert_town_errand, errand):
                         queued += 1
                         log.info(
@@ -13033,7 +13045,9 @@ class Bridge(discord.Client):
         log.info("craft_supply: %s (aim taken=%s)", craft_supply.report(trip), aimed)
         watch = getattr(self, "_reagent_trips", None)
         if aimed and watch is not None:
-            watch.aimed(getattr(cohort, "key", None), cohort, time.monotonic())
+            watch.aimed(getattr(cohort, "key", None), cohort,
+                        [(n.shopper, int(n.entry)) for n in needs],
+                        time.monotonic())
         if not aimed:
             log.info(
                 "craft_supply: leader=%s is on an errand that a reagent trip "
@@ -13069,9 +13083,10 @@ class Bridge(discord.Client):
         The buy at the counter is queued by `_craft_supply_once`, and a cycle
         is as long as the trip's lease, so a leader that arrived could be
         handed another order before anybody bought (wow-overseer#16). A
-        family whose trip is still inside its window gets its own pass again
-        every CRAFT_SUPPLY_FOLLOW_SECONDS; 0 turns that off. With no trip
-        under way this is the one quiet wait it always was.
+        trip still inside its window gets a look for its own buy every
+        CRAFT_SUPPLY_FOLLOW_SECONDS; 0 turns that off. The look walks nobody
+        and runs no other errand. With no trip under way this is the one quiet
+        wait it always was.
         """
         follow = float(os.environ.get("CRAFT_SUPPLY_FOLLOW_SECONDS", "90"))
         left = cycle
@@ -13080,13 +13095,67 @@ class Bridge(discord.Client):
             await asyncio.sleep(step)
             left -= step
             if left <= 0 or follow <= 0:
-                return
-            for key, cohort in self._reagent_trips.under_way(time.monotonic()):
+                continue
+            for key, cohort, needs in self._reagent_trips.under_way(
+                    time.monotonic()):
                 try:
-                    await self._craft_supply_once(cohort)
+                    await self._buy_on_reagent_trip(key, cohort, needs)
                 except Exception:
                     log.exception("craft_supply: the look at family %s's trip "
                                   "failed; the cycle goes on", key or "own")
+
+    async def _buy_on_reagent_trip(self, key, cohort, needs) -> None:
+        """Queue the buy for each shopper of a trip who now stands at a counter.
+
+        At most one row per shopper and item: a row of any status written in
+        the last REAGENT_LOOK_QUIET_MINUTES ends the look for it, because
+        holdings are saved too late to say whether it was delivered.
+        """
+        job_rows = await asyncio.to_thread(_standing_jobs, key)
+        mode = craft_rhythm.standing_mode(job_rows, exempt=_standin_out())
+        if str(mode).startswith("dungeon"):
+            return
+        shoppers = sorted({name for name, _entry in needs})
+        spells = await asyncio.to_thread(_fetch_standing_crafts, shoppers)
+        recent = await asyncio.to_thread(
+            _recent_town_keys, REAGENT_LOOK_QUIET_MINUTES)
+        for name, entry in needs:
+            if name not in spells:
+                continue
+            town = await asyncio.to_thread(_fetch_town, name)
+            if entry not in town.stocks:
+                continue
+            prefix = "entry:%d " % entry
+            if any(who == name and command.startswith(prefix)
+                   for who, command in recent):
+                self._reagent_trips.bought(key, name, entry, time.monotonic())
+                continue
+            spell, money = spells[name]
+            slots = await asyncio.to_thread(_fetch_free_slots, [name])
+            pairs = [(name, entry)] + [
+                (name, reagent[0])
+                for reagent in craft_supply.REAGENTS.get(spell, ())
+            ] + _herb_pairs({name: spell})
+            counts = await asyncio.to_thread(_fetch_item_counts, pairs)
+            errands = []
+            if craft_supply.REAGENT.get(spell, (0,))[0] == entry:
+                errand, _note = craft_supply.reagent_errand(
+                    name, spell, counts.get((name, entry), 0), money,
+                    slots.get(name, 0), town,
+                    target=_vial_target(name, spell, counts))
+                errands = [errand] if errand else []
+            elif spell in craft_supply.REAGENTS:
+                held = {r[0]: counts.get((name, r[0]), 0)
+                        for r in craft_supply.REAGENTS[spell]}
+                errands, _notes = craft_supply.craft_reagent_errands(
+                    name, spell, held, money, slots.get(name, 0), town)
+            for errand in errands:
+                if not errand.command.startswith(prefix):
+                    continue
+                if await asyncio.to_thread(_insert_town_errand, errand):
+                    self._reagent_trips.bought(key, name, entry, time.monotonic())
+                    log.info("craft_supply: %s %s - %s",
+                             name, errand.command, errand.why)
 
     def _rhythm_channel(self):
         """Where an automatic job order says what it did.

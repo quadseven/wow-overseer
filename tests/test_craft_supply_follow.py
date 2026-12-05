@@ -1,4 +1,4 @@
-"""The reagent pass looks again while its own trip is under way (wow-overseer#16).
+"""A reagent trip under way is looked at again for its own buy (wow-overseer#16).
 
 bridge.py imports discord and cannot be imported here, so the two methods are
 compiled out of its source and run against fakes, as test_family_gather_tools
@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import craft_supply
 import places
+from towntrip import Town
 
 _TREE = ast.parse(
     (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
@@ -49,13 +50,13 @@ class Clock:
 
 
 class WaitingOutTheCycle(unittest.TestCase):
-    def wait(self, watch, once, follow="90"):
+    def wait(self, watch, buy, follow="90"):
         clock = Clock()
         looked = []
 
-        async def look(cohort=None):
-            looked.append((clock.now, cohort))
-            await once(cohort)
+        async def look(key, cohort, needs):
+            looked.append((clock.now, key))
+            await buy(key)
 
         log = Mock()
         run = load(
@@ -67,15 +68,18 @@ class WaitingOutTheCycle(unittest.TestCase):
                 "log": log,
             },
         )
-        owner = SimpleNamespace(_reagent_trips=watch, _craft_supply_once=look)
+        owner = SimpleNamespace(_reagent_trips=watch, _buy_on_reagent_trip=look)
         with patch.dict(os.environ, {"CRAFT_SUPPLY_FOLLOW_SECONDS": follow}):
             asyncio.run(run(owner, 600.0))
         return clock.now, looked, log
 
+    def watching(self, window=600.0):
+        watch = craft_supply.TripWatch(window=window)
+        watch.aimed("Jug", None, [("Ujja", 3371)], now=0.0)
+        return watch
+
     def test_a_trip_under_way_is_looked_at_again_inside_its_own_lease(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed(None, None, now=0.0)
-        slept, looked, _log = self.wait(watch, AsyncMock())
+        slept, looked, _log = self.wait(self.watching(), AsyncMock())
         self.assertEqual(600.0, slept)
         self.assertEqual([90, 180, 270, 360, 450, 540], [at for at, _ in looked])
 
@@ -85,25 +89,78 @@ class WaitingOutTheCycle(unittest.TestCase):
         )
         self.assertEqual((600.0, []), (slept, looked))
 
-    def test_only_the_family_on_the_trip_is_looked_at(self):
-        jug = SimpleNamespace(key="Jug")
-        watch = craft_supply.TripWatch(window=200.0)
-        watch.aimed("Jug", jug, now=0.0)
-        _slept, looked, _log = self.wait(watch, AsyncMock())
-        self.assertEqual([(90, jug), (180, jug)], looked)
-
     def test_a_failed_look_is_logged_and_the_wait_goes_on(self):
-        watch = craft_supply.TripWatch(window=200.0)
-        watch.aimed(None, None, now=0.0)
-        slept, looked, log = self.wait(watch, AsyncMock(side_effect=RuntimeError()))
+        slept, looked, log = self.wait(
+            self.watching(window=200.0), AsyncMock(side_effect=RuntimeError())
+        )
         self.assertEqual((600.0, 2), (slept, len(looked)))
         self.assertEqual(2, log.exception.call_count)
 
     def test_zero_turns_the_earlier_look_off(self):
-        watch = craft_supply.TripWatch(window=600.0)
-        watch.aimed(None, None, now=0.0)
-        slept, looked, _log = self.wait(watch, AsyncMock(), follow="0")
+        slept, looked, _log = self.wait(self.watching(), AsyncMock(), follow="0")
         self.assertEqual((600.0, []), (slept, looked))
+
+
+class TheLookBuysOnceAndNothingElse(unittest.TestCase):
+    VIAL_SPELL = 2330
+
+    def look(self, stocks=(3371,), recent=(), mode="quest", looks=1):
+        written = []
+        clock = Clock()
+
+        def insert(errand):
+            written.append((errand.member, errand.command))
+            return 1
+
+        run = load(
+            "_buy_on_reagent_trip",
+            {
+                "asyncio": SimpleNamespace(
+                    to_thread=lambda f, *a: asyncio.sleep(0, f(*a))
+                ),
+                "time": clock,
+                "log": Mock(),
+                "craft_supply": craft_supply,
+                "craft_rhythm": SimpleNamespace(standing_mode=lambda *_a, **_k: mode),
+                "REAGENT_LOOK_QUIET_MINUTES": 20,
+                "_standing_jobs": lambda _key: [],
+                "_standin_out": lambda: (),
+                "_recent_town_keys": lambda _minutes: set(recent),
+                "_fetch_standing_crafts": lambda names: {
+                    n: (self.VIAL_SPELL, 1_000_000) for n in names
+                },
+                "_fetch_free_slots": lambda names: {n: 10 for n in names},
+                "_fetch_item_counts": lambda _pairs: {},
+                "_herb_pairs": lambda _candidates: [],
+                "_vial_target": lambda *_a: craft_supply.TARGET,
+                "_fetch_town": lambda _name: Town(stocks=frozenset(stocks)),
+                "_insert_town_errand": insert,
+            },
+        )
+        watch = craft_supply.TripWatch(window=600.0)
+        watch.aimed("Jug", None, [("Ujja", 3371)], now=0.0)
+        owner = SimpleNamespace(_reagent_trips=watch)
+        for _ in range(looks):
+            for key, cohort, needs in watch.under_way(now=clock.now):
+                asyncio.run(run(owner, key, cohort, needs))
+        return written
+
+    def test_a_shopper_at_the_counter_buys(self):
+        written = self.look()
+        self.assertEqual(["Ujja"], [member for member, _ in written])
+        self.assertTrue(written[0][1].startswith("entry:3371 "))
+
+    def test_later_looks_do_not_buy_it_again(self):
+        self.assertEqual(1, len(self.look(looks=6)))
+
+    def test_a_shopper_not_yet_there_buys_nothing(self):
+        self.assertEqual([], self.look(stocks=()))
+
+    def test_a_row_already_written_lately_whatever_became_of_it_is_enough(self):
+        self.assertEqual([], self.look(recent={("Ujja", "entry:3371 count:5 max:1")}))
+
+    def test_a_family_inside_a_dungeon_job_shops_for_nothing(self):
+        self.assertEqual([], self.look(mode="dungeon:dire-maul-north"))
 
 
 class AimingStartsTheWatch(unittest.TestCase):
@@ -132,16 +189,24 @@ class AimingStartsTheWatch(unittest.TestCase):
             _reagent_trips=watch, _claim_town_slot=AsyncMock(return_value=taken)
         )
         asyncio.run(run(owner, [craft_supply.Need("Ujja", 3371, "Empty Vial")]))
-        return watch.under_way(now=1.0)
+        return [(key, needs) for key, _cohort, needs in watch.under_way(now=1.0)]
 
     def test_an_aim_that_was_taken_is_watched(self):
-        self.assertEqual([(None, None)], self.aim(True))
+        self.assertEqual([(None, (("Ujja", 3371),))], self.aim(True))
 
     def test_an_aim_that_was_refused_is_not(self):
         self.assertEqual([], self.aim(False))
 
 
 class TheLoopAndTheBridgeAreWired(unittest.TestCase):
+    def test_both_reagent_buys_of_the_full_pass_respect_a_buy_just_made(self):
+        source = next(
+            ast.unparse(n)
+            for n in ast.walk(_TREE)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_craft_supply_once"
+        )
+        self.assertEqual(2, source.count(".just_bought("))
+
     def test_the_loop_waits_through_the_watching_wait(self):
         source = next(
             ast.unparse(n)

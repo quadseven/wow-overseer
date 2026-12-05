@@ -1040,38 +1040,60 @@ def supply_trip(
 
 
 class TripWatch:
-    """Which families have a reagent trip under way, for an earlier look
+    """The reagent trips under way, for an earlier look at their own buys
     (wow-overseer#16).
 
-    THE PASS THAT AIMS IS THE PASS THAT BUYS, and it comes round once in a
-    cycle as long as the trip's own lease. A leader 310 yards from its vendor
-    can arrive, stand, and be handed another order before anybody queues the
-    buy. This remembers each aim for `window` seconds so the bridge can run
-    that family's pass again inside the trip.
+    The buy is queued by a pass that comes round once in a cycle as long as the
+    trip's own lease, so a leader 310 yards from its vendor can arrive, stand,
+    and be handed another order before anybody buys. Each aim is remembered for
+    `window` seconds with the (shopper, item) pairs it was walked for.
 
     ASSERTING AN AIM THAT IS ALREADY WATCHED CHANGES NOTHING, for the reason
     the town slot never renews a lease on re-assertion: a watch every look
     could extend would never end.
+
+    A BUY MADE HERE IS REMEMBERED FOR `quiet` SECONDS. What a character holds
+    is read from tables the world saves minutes late, so a member still at the
+    counter reads as short of what it has just bought.
     """
 
-    def __init__(self, window: float):
+    def __init__(self, window: float, quiet: float = 1200.0):
         self.window = float(window)
+        self.quiet = float(quiet)
         self._trips: dict = {}
+        self._bought: dict = {}
 
-    def aimed(self, key, cohort, now: float) -> None:
-        """Family `key`'s leader now carries a reagent trip."""
+    def aimed(self, key, cohort, needs, now: float) -> None:
+        """Family `key`'s leader now carries a trip for these (shopper, item)."""
         held = self._trips.get(key)
         if held is None or now - held[0] >= self.window:
-            self._trips[key] = (now, cohort)
+            self._trips[key] = (now, cohort, tuple(needs))
 
     def under_way(self, now: float) -> list:
-        """The (key, cohort) of every trip still inside its window."""
+        """(key, cohort, needs) of every trip inside its window with a buy left."""
         self._trips = {
             key: held
             for key, held in self._trips.items()
-            if now - held[0] < self.window
+            if held[2] and now - held[0] < self.window
         }
-        return [(key, held[1]) for key, held in self._trips.items()]
+        return [(key, held[1], held[2]) for key, held in self._trips.items()]
+
+    def bought(self, key, shopper: str, entry: int, now: float) -> None:
+        """A buy of `entry` for `shopper` is queued; stop looking for it."""
+        self._bought[(shopper, int(entry))] = now
+        held = self._trips.get(key)
+        if held:
+            left = tuple(n for n in held[2] if n != (shopper, int(entry)))
+            self._trips[key] = (held[0], held[1], left)
+
+    def just_bought(self, shopper: str, command: str, now: float) -> bool:
+        """Whether `command` buys what was bought for `shopper` moments ago."""
+        return any(
+            who == shopper
+            and command.startswith("entry:%d " % entry)
+            and now - at < self.quiet
+            for (who, entry), at in self._bought.items()
+        )
 
 
 def report(trip) -> str:
