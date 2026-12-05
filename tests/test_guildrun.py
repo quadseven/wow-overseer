@@ -630,6 +630,18 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         helper = BRIDGE[BRIDGE.index("def _raid_seated_names(") :]
         self.assertIn("guildrun.SEATED_SQL", helper[: helper.index("\ndef ")])
 
+    def test_a_seat_below_sixty_is_not_held_and_levels_in_dungeons(self):
+        """#3733: a standing raid order held its level 50-59 seats out of every
+        dungeon. Only a seat at level 60 is held; a seat with no row stays held."""
+        rows = [row("Sixty", 60, MAGE), row("Fiftyfive", 55, MAGE)]
+        held = guildrun.raid_hold({"Sixty", "Fiftyfive", "Elsewhere"}, rows)
+        self.assertEqual(held, frozenset({"Sixty", "Elsewhere"}))
+        free, skipped = guildrun.free_members(rows, set(), set(), set(), seated=held)
+        self.assertEqual([m.name for m in free], ["Fiftyfive"])
+        self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
+        fetch = BRIDGE[BRIDGE.index("def _fetch_guild_run_facts(") :]
+        self.assertIn("guildrun.raid_hold(", fetch[: fetch.index("\ndef ")])
+
     def test_no_item_level_gate_below_sixty(self):
         """#532: the item-level gate held 117 of 132 members out of the
         dungeons that gear them. Low item level alone never holds a member."""

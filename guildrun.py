@@ -532,6 +532,30 @@ FAMILY_MEMBER = "a family member"
 SEATED_IN_RAID = "seated in an ordered raid"
 SEATED_SQL = "SELECT DISTINCT name FROM overseer_raid_seat"
 
+# A SEAT BELOW 60 IS NOT HELD (2026-12-05, Refs #3733). The Molten Core order's
+# seat rows stand for as long as the order is queued, so the hold above kept
+# every seated raider out of every finder run, death ask and dungeon ask for
+# days. guildjobs leaves a seat below the cap to "its dungeon group"
+# (levelling_first), so those seats got no dungeon and no quest work at all:
+# 21 seated raiders at 50-59 sat at their levels while no Sunken Temple, BRD,
+# Blackrock Spire, Dire Maul, Stratholme or Scholomance run formed. A seat
+# levels in those dungeons; only a seat at the raid level is kept for the pull.
+SEAT_HOLD_LEVEL = 60
+
+
+def raid_hold(seated, rows) -> frozenset:
+    """The seated names the raid holds: those whose guild row is at
+    SEAT_HOLD_LEVEL or above. A seat with no row here (not in these guilds,
+    or unread) stays held, so an unread level never frees a seat."""
+    levels = {
+        str(r.get("name")): int(r.get("level") or 0)
+        for r in rows or ()
+        if r.get("name")
+    }
+    return frozenset(
+        name for name in seated if levels.get(name, SEAT_HOLD_LEVEL) >= SEAT_HOLD_LEVEL
+    )
+
 
 def why_not(
     member: Member,
