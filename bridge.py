@@ -35065,7 +35065,12 @@ def _fetch_guild_run_facts(bounds) -> dict:
         )
         family_benched = guildrun.family_seat_benched(list(cur.fetchall()))
         recipes = _guild_raid_recipes(cur, guilds)
-        seated = _raid_seated_names(cur)
+        all_seated = _raid_seated_names(cur)
+        seated = set(guildrun.raid_hold(all_seated, rows))
+        if all_seated - seated:
+            log.info("guild runs: %d raid seat(s) below level %d are not held and "
+                     "level in the dungeons: %s", len(all_seated - seated),
+                     guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated, "in_runs": in_runs,
             "seated": seated,
             "resting": resting,
