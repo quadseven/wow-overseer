@@ -677,6 +677,16 @@ class TheRiskRead(unittest.TestCase):
         )
         self.assertEqual(deathloop.avoided_zones(old, {"Clunk": 22}), {})
 
+    def test_a_slow_loop_leaves_its_zone_avoided_too(self):
+        # A dozen deaths spread over the day, never five in one hour: the slow
+        # rule lists it, and the zone is still held out (#3664).
+        slow = deaths(12, every=100, start=2, level=21)
+        loop = deathloop.loops(slow, {"Clunk": 21}, slow=True)["Clunk"]
+        self.assertTrue(loop.slow)
+        self.assertEqual(
+            deathloop.avoided_zones(slow, {"Clunk": 21}), {"Clunk": {REDRIDGE}}
+        )
+
 
 class ThePlannerIntervenesAtRisk(unittest.TestCase):
     def test_an_at_risk_member_in_the_risk_zone_gets_the_intervention_first(self):

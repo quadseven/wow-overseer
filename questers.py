@@ -2626,7 +2626,12 @@ def failed_crossings(name, crossings) -> frozenset:
 
 
 def next_zone(
-    cat: Catalogue, member, broken=frozenset(), gone=frozenset(), unsailed=frozenset()
+    cat: Catalogue,
+    member,
+    broken=frozenset(),
+    gone=frozenset(),
+    unsailed=frozenset(),
+    avoid=frozenset(),
 ):
     """(zone, its open quest ids) of the zone the quester goes to next, or
     (0, []) when no zone holds a quest in reach for it: the lowest band of
@@ -2648,7 +2653,8 @@ def next_zone(
     bands = cat.bands.get(side_of(member.race), {})
     floor = int(member.level) - levelroute.GREEN_BELOW
     best = None
-    for zone in sorted({f.zone for f in cat.facts.values()} - {member.zone}):
+    avoided = {int(z) for z in avoid or ()}
+    for zone in sorted({f.zone for f in cat.facts.values()} - {member.zone} - avoided):
         opens = [
             qid
             for qid in in_reach(cat, member, zone, broken)
@@ -2665,16 +2671,19 @@ def next_zone(
     return (best[1], best[2]) if best else (0, [])
 
 
-def _travel(cat: Catalogue, member, broken, gone, unsailed=frozenset()):
+def _travel(
+    cat: Catalogue, member, broken, gone, unsailed=frozenset(), avoid=frozenset()
+):
     """The move that takes the quester to the next zone: the take of that
     zone's nearest quest on its map, or a crossing to the continent the zone's
     quests are on; (None, why) when there is no zone to go to. A zone across
     a crossing that just failed (`unsailed`) is passed over while another zone
     is left; with none, the zone is chosen as before and its crossing waits
-    on the crossing clock (`crossing_held`)."""
-    zone, opens = next_zone(cat, member, broken, gone, unsailed)
+    on the crossing clock (`crossing_held`). A zone in `avoid` (a death loop's
+    zone, deathloop.avoided_zones) is never the next zone."""
+    zone, opens = next_zone(cat, member, broken, gone, unsailed, avoid)
     if not zone and unsailed:
-        zone, opens = next_zone(cat, member, broken, gone)
+        zone, opens = next_zone(cat, member, broken, gone, avoid=avoid)
     if not zone:
         return None, "%s has no quest in reach in any zone" % member.name
     name = levelroute.zone_name(zone)
@@ -2714,14 +2723,23 @@ def _travel(cat: Catalogue, member, broken, gone, unsailed=frozenset()):
 
 
 def next_move(
-    cat: Catalogue, member, broken=frozenset(), found=(), tried=(), crossings=()
+    cat: Catalogue,
+    member,
+    broken=frozenset(),
+    found=(),
+    tried=(),
+    crossings=(),
+    avoid=frozenset(),
 ):
     """(move or None, why there is none, quests found broken that it never
     held): the quester's next move toward every quest in reach.
 
     `broken` is the quest ids already found broken for this quester, `found`
     this pass's Broken rows for the quests it holds (`failures`), `crossings`
-    the realm's recent crossing rows (`failed_crossings`)."""
+    the realm's recent crossing rows (`failed_crossings`), and `avoid` the
+    zones a death loop leaves alone (deathloop.avoided_zones): no quest of an
+    avoided zone is taken or hunted, and the zone is not the next one."""
+    avoid = {int(z) for z in avoid or ()}
     left = left_spawns(member.name, tried)
     idle = fruitless_entries(member.name, tried)
     # Quests the module told this quester are complete: due a turn-in, never
@@ -2741,6 +2759,12 @@ def next_move(
     if move is not None:
         return move, "", []
     skip = set(broken) | {b.quest for b in found}
+    if avoid:
+        skip |= {
+            qid
+            for qid in member.quest_log
+            if qid in cat.facts and int(cat.facts[qid].zone) in avoid
+        }
     # A take just refused for bag room waits on the sale (#1992).
     take_skip = skip | bag_room_refused(member.name, tried)
     # 2. A complete quest, the nearest turn-in NPC first. One only the ledger
@@ -2757,8 +2781,11 @@ def next_move(
     if move is not None:
         return move, "", []
     # 3. A quest in reach in its zone, the nearest giver first, while the log
-    # has room.
-    takes, never_held = _takes(cat, member, take_skip, left, tried)
+    # has room. A quester standing in an avoided zone takes nothing there.
+    if avoid and int(member.zone) in avoid:
+        takes, never_held = [], []
+    else:
+        takes, never_held = _takes(cat, member, take_skip, left, tried)
     skip |= {b.quest for b in never_held}
     if takes and len(member.quest_log) < LOG_SLOTS:
         _d, _q, quest, spot = min(takes, key=_by_yards)
@@ -2794,7 +2821,7 @@ def next_move(
         )
     # 5. Nothing left in reach here: the next zone.
     unsailed = failed_crossings(member.name, crossings)
-    move, why = _travel(cat, member, skip, left, unsailed)
+    move, why = _travel(cat, member, skip, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
     return move, why, never_held
@@ -3459,6 +3486,7 @@ def plan(
     tried=(),
     last_quest=0,
     crossings=(),
+    avoid=frozenset(),
 ) -> Plan:
     """One quester's Plan for this pass. Offline, dead or unplaced, it is
     given no move, but the clock still reads its log (and counts no play).
@@ -3468,7 +3496,8 @@ def plan(
     young (guildjobs.crossing_cooling) or the module refused that map for good
     (guildjobs.class_walls), as the class quest's and the level step's are.
     A move that walks waits while the quester's newest row was refused for a
-    far walk wall (`walk_wall`)."""
+    far walk wall (`walk_wall`). `avoid` is the zones a death loop leaves
+    alone (deathloop.avoided_zones); no quest there is taken or hunted."""
     member = settled(member, tried)
     found = failures(cat, member, clock, now, tried, last_quest, crossings)
     if not member.online:
@@ -3481,7 +3510,9 @@ def plan(
         return Plan(
             member.name, None, tuple(found), "%s has no fresh position" % member.name
         )
-    move, why, never_held = next_move(cat, member, broken, found, tried, crossings)
+    move, why, never_held = next_move(
+        cat, member, broken, found, tried, crossings, avoid
+    )
     if move is not None and move.kind == classquest.CROSS:
         held = crossing_held(member.name, move, crossings)
         if held:

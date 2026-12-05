@@ -20896,8 +20896,11 @@ class Bridge(discord.Client):
                 log.info("questers: %s asks again for quest %d, whose failed "
                          "attempt was dropped over a day ago", m.name, qid)
             known = questers.known_broken(m.name, held, ledger)
-            plan = questers.plan(cat, m, self._quester_clock, now, known, tried,
-                                 self._quester_last.get(m.name, 0), crossings)
+            plan = questers.plan(
+                cat, m, self._quester_clock, now, known, tried,
+                self._quester_last.get(m.name, 0), crossings,
+                avoid=death_facts.get("avoided", {}).get(m.name, ()),
+            )
             await self._quester_ledger(
                 m, plan, held, ledger, ledger_reasons, mono
             )
@@ -46359,17 +46362,17 @@ def _fetch_quester_death_facts(members) -> dict:
             _JOB_RECENT_SQL + " AND target_name IN (" + holes + ")",
             (guildjobs.SOURCE + ":%", *names),
         )
-    loops, _risks, _avoided = deathloop.judge(deaths, levels)
+    loops, _risks, avoided = deathloop.judge(deaths, levels)
     recent = guildjobs.recent_from_rows(recent_rows, map_ids)
     if not loops:
-        return {"loops": loops, "recent": recent, "leveling": None}
+        return {"loops": loops, "recent": recent, "leveling": None, "avoided": avoided}
     with _connect() as conn, conn.cursor() as cur:
         _read_job_spawns_once(cur)
     quests, _spawns = _level_world()
     leveling = guildlevel.world(
         quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
     )
-    return {"loops": loops, "recent": recent, "leveling": leveling}
+    return {"loops": loops, "recent": recent, "leveling": leveling, "avoided": avoided}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).
