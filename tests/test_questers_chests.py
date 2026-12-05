@@ -624,8 +624,7 @@ class TheRescueWorksGameobjectObjectives(unittest.TestCase):
 # Quest 815 Break a Few Eggs: Cook Torka (3191) is its starter and ender, and it
 # needs three Taillasher Eggs (4890). CHEST_SQL resolves the egg to the
 # Taillasher Eggs gameobject template 3240, whose Data1 names loot entry 2495
-# (gameobject_loot_template 2495 -> item 4890). The live world holds 27 map-1
-# spawns of 3240 and one map-1 Cook Torka spawn.
+# (gameobject_loot_template 2495 -> item 4890). The spawn rows are fixtures.
 BREAK_A_FEW_EGGS, COOK_TORKA = 815, 3191
 TAILLASHER_EGG, TAILLASHER_EGGS = 4890, 3240
 DUROTAR = 14
