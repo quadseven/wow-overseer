@@ -5280,13 +5280,35 @@ def _split_app_build(rel: str) -> tuple[str, str]:
 # ETag and `no-cache`, because _send runs for every caller.
 SHARED_READ_SECONDS = 5.0
 SHARED_READS = readcache.ReadCache(SHARED_READ_SECONDS)
+# THE SLOW READS (#2319) take over a second to build cold, so each also keeps
+# a stale window (readcache.py): inside SHARED_READ_SECONDS the cached answer
+# is served at once; for the window after it the old answer is still served at
+# once while one build refreshes it; past the window a caller waits for a
+# build. Only a 200 is ever kept, and a refresh that fails keeps the good one.
+# Every path here is a plain read keyed by path and query, with no per-caller
+# data (tests/test_shared_reads.py lists them and the parameters they take).
+# The decree, council and health routes are #2051's, not these.
+SLOW_READ_STALE_SECONDS = 30.0
+# The aura and meter probes describe a fight in progress: a short window.
+LIVE_PROBE_STALE_SECONDS = 10.0
+SHARED_READ_WINDOWS = {
+    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+}
 # /api/runtimeline reads one post-run report per recent run id (#1603), so it
 # is shared too rather than read once per open family page.
 SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/guildgear", "/api/raidgoals", "/api/wealth",
-    "/api/runtimeline", "/api/guildrouting", "/api/guildruns", "/api/live",
-    "/api/eye",
-})
+    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
+}) | frozenset(SHARED_READ_WINDOWS)
 
 
 class _Captured:
@@ -6060,7 +6082,8 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            self._send(*SHARED_READS.get(_shared_key(path, query), build))
+            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
+            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
