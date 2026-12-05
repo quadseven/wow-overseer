@@ -1297,5 +1297,35 @@ class ThePassIsNotDarkWhileTheFamilyGathers(unittest.TestCase):
         self.assertIn("EVERY OUTCOME IS LOGGED", recruit_body)
 
 
+class TripWatchTests(unittest.TestCase):
+    """wow-overseer#16. The buy is queued by a pass of this module, and the
+    pass runs once in a cycle as long as the trip's own lease. Measured
+    2026-12-05: aimed 13:01:05, 310 yards, the family back on its dungeon job
+    at 13:08:59, and the next pass at 13:12 bought nothing.
+    """
+
+    def test_a_trip_just_aimed_is_due_an_earlier_look(self):
+        watch = craft_supply.TripWatch(window=600.0)
+        watch.aimed("Jug", "the Jug cohort", now=1000.0)
+        self.assertEqual([("Jug", "the Jug cohort")], watch.under_way(now=1090.0))
+
+    def test_it_stops_being_watched_when_its_lease_has_run_out(self):
+        watch = craft_supply.TripWatch(window=600.0)
+        watch.aimed("Jug", "the Jug cohort", now=1000.0)
+        self.assertEqual([], watch.under_way(now=1600.0))
+
+    def test_asserting_the_same_aim_again_does_not_extend_the_watch(self):
+        watch = craft_supply.TripWatch(window=600.0)
+        watch.aimed("Jug", "the Jug cohort", now=1000.0)
+        watch.aimed("Jug", "the Jug cohort", now=1500.0)
+        self.assertEqual([], watch.under_way(now=1600.0))
+
+    def test_a_trip_aimed_after_the_last_one_ran_out_is_watched_afresh(self):
+        watch = craft_supply.TripWatch(window=600.0)
+        watch.aimed(None, None, now=1000.0)
+        watch.aimed(None, None, now=1700.0)
+        self.assertEqual([(None, None)], watch.under_way(now=1800.0))
+
+
 if __name__ == "__main__":
     unittest.main()

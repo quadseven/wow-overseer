@@ -9996,6 +9996,10 @@ class Bridge(discord.Client):
             },
         )
         self._town_slot = self._claims.slot_for(None)
+        # Reagent trips under way, so the pass that buys looks again before
+        # the cycle is out (wow-overseer#16).
+        self._reagent_trips = craft_supply.TripWatch(
+            TOWN_SLOT_REAGENT_TRIP_LEASE_SECONDS)
         # A cut-off follower can make one self-contained vendor walk during a
         # bag hold. It keeps an independent column from its family's leader.
         self._stranded_vendor_slots: dict[str, claims.Slot] = {}
@@ -13027,6 +13031,9 @@ class Bridge(discord.Client):
             "craft_supply", trip.traveller, trip.target,
             cohort=getattr(cohort, "key", None))
         log.info("craft_supply: %s (aim taken=%s)", craft_supply.report(trip), aimed)
+        watch = getattr(self, "_reagent_trips", None)
+        if aimed and watch is not None:
+            watch.aimed(getattr(cohort, "key", None), cohort, time.monotonic())
         if not aimed:
             log.info(
                 "craft_supply: leader=%s is on an errand that a reagent trip "
@@ -13054,7 +13061,32 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("craft_supply failed; retrying next cycle")
             await self._for_other_families("craft_supply", self._craft_supply_once)
-            await asyncio.sleep(cycle)
+            await self._wait_out_craft_cycle(cycle)
+
+    async def _wait_out_craft_cycle(self, cycle: float) -> None:
+        """Wait for the next reagent cycle, looking again at trips under way.
+
+        The buy at the counter is queued by `_craft_supply_once`, and a cycle
+        is as long as the trip's lease, so a leader that arrived could be
+        handed another order before anybody bought (wow-overseer#16). A
+        family whose trip is still inside its window gets its own pass again
+        every CRAFT_SUPPLY_FOLLOW_SECONDS; 0 turns that off. With no trip
+        under way this is the one quiet wait it always was.
+        """
+        follow = float(os.environ.get("CRAFT_SUPPLY_FOLLOW_SECONDS", "90"))
+        left = cycle
+        while left > 0:
+            step = min(follow, left) if follow > 0 else left
+            await asyncio.sleep(step)
+            left -= step
+            if left <= 0 or follow <= 0:
+                return
+            for key, cohort in self._reagent_trips.under_way(time.monotonic()):
+                try:
+                    await self._craft_supply_once(cohort)
+                except Exception:
+                    log.exception("craft_supply: the look at family %s's trip "
+                                  "failed; the cycle goes on", key or "own")
 
     def _rhythm_channel(self):
         """Where an automatic job order says what it did.

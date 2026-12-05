@@ -1039,6 +1039,41 @@ def supply_trip(
     )
 
 
+class TripWatch:
+    """Which families have a reagent trip under way, for an earlier look
+    (wow-overseer#16).
+
+    THE PASS THAT AIMS IS THE PASS THAT BUYS, and it comes round once in a
+    cycle as long as the trip's own lease. A leader 310 yards from its vendor
+    can arrive, stand, and be handed another order before anybody queues the
+    buy. This remembers each aim for `window` seconds so the bridge can run
+    that family's pass again inside the trip.
+
+    ASSERTING AN AIM THAT IS ALREADY WATCHED CHANGES NOTHING, for the reason
+    the town slot never renews a lease on re-assertion: a watch every look
+    could extend would never end.
+    """
+
+    def __init__(self, window: float):
+        self.window = float(window)
+        self._trips: dict = {}
+
+    def aimed(self, key, cohort, now: float) -> None:
+        """Family `key`'s leader now carries a reagent trip."""
+        held = self._trips.get(key)
+        if held is None or now - held[0] >= self.window:
+            self._trips[key] = (now, cohort)
+
+    def under_way(self, now: float) -> list:
+        """The (key, cohort) of every trip still inside its window."""
+        self._trips = {
+            key: held
+            for key, held in self._trips.items()
+            if now - held[0] < self.window
+        }
+        return [(key, held[1]) for key, held in self._trips.items()]
+
+
 def report(trip) -> str:
     """One sentence for the log, naming everything a person would otherwise
     have to run a query to find out.
