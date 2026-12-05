@@ -515,6 +515,7 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
             best,
             record=guildrun.ShapeRecord(turned_away=5, streak=5),
         )
+        self.assertTrue(best.record.failing)
         post = replace(post, options=(best, *others))
         recorded = []
         client = jev.Client(
@@ -525,6 +526,7 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
                 bridge._guild_social_doors(client, gs.Pass(posts=(post,)))
             )
         self.assertEqual(out.posts[0].target, "wailing")
+        self.assertNotEqual(out.posts[0].target, best.door.keyword)
         self.assertEqual(recorded[0].acted, jev.JEV)
 
     def test_a_failure_keeps_the_heuristics_door(self):

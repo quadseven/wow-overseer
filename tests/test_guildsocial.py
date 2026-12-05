@@ -1136,6 +1136,7 @@ class JevChoosesTheDoor(unittest.TestCase):
             best,
             record=guildrun.ShapeRecord(turned_away=5, streak=5),
         )
+        self.assertTrue(best.record.failing)
         post = replace(post, options=(best, *others))
         fake = FakeJev(picks={"door": "wailing"}, confidence=0.9)
         post, judgment = self.choose(fake, post)
@@ -1145,6 +1146,7 @@ class JevChoosesTheDoor(unittest.TestCase):
         self.assertIn("turned 2 groups away", criteria["wailing"])
         self.assertIn("class-tank/class-healer", criteria["deadmines"])
         self.assertEqual(post.target, "wailing")
+        self.assertNotEqual(post.target, best.door.keyword)
         self.assertIn("Robe", post.said)
         self.assertEqual(post.reason, "Robe for my chest slot")
         self.assertEqual((judgment.kind, judgment.acted), (gs.KIND_ASK_DOOR, jev.JEV))
