@@ -28302,6 +28302,13 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        # A LEVEL-60 FAMILY ON JOB=QUEST WITH NO QUEST TARGET (#3829) must not
+        # stand idle when the planner queued no dungeon.
+        idle_quest = getattr(self, "_idle_quest_pass", None)
+        if idle_quest is not None and await idle_quest(pending, fams):
+            pending = campaignqueue.pending_by_family(
+                await asyncio.to_thread(_fetch_queue_rows))
+            pending = {k: v for k, v in pending.items() if k not in stood}
         # THE UPPER SPIRE RUN ORDERS AND ENDS ITSELF (spirerun.py). After the
         # planner, so the order sits among the entries it just wrote.
         spire_pass = getattr(self, "_spire_pass", None)
@@ -29094,6 +29101,67 @@ class Bridge(discord.Client):
             chosen, due.reason,
             "Jev" if by_jev else "the heuristic"), source)
         return bool(written)
+
+    async def _idle_quest_pass(self, pending: dict, fams: dict) -> bool:
+        """Hand a level-60 family off an empty quest drive (#3829).
+
+        Runs after `_plan_campaigns` for families with no pending queue entry.
+        Returns True when a dungeon/carry entry was queued so the queue pass
+        re-reads `pending`.
+        """
+        candidates = []
+        for key, fam in sorted(fams.items()):
+            if key in pending:
+                continue
+            looped_by = globals().get("_prof_loop_family")
+            if looped_by is not None and looped_by(key):
+                continue
+            leader = str(fam["leader"].get("name") or "")
+            job = str(fam["leader"].get("job") or "").strip().lower()
+            if leader and job in ("", jobs.DEFAULT):
+                candidates.append((key, fam, leader, job))
+        if not candidates:
+            return False
+        intents = await asyncio.to_thread(_fetch_family_intents)
+        queued = False
+        for key, fam, leader, job in candidates:
+            intent = intents.get(leader)
+            if not campaignplan.empty_quest_drive(intent):
+                continue
+            try:
+                queued = await self._idle_quest_for(key, fam, job, intent) or queued
+            except Exception:
+                log.exception("planner: idle-quest switch for %s failed; "
+                              "retrying next cycle", campaignqueue._family(key))
+        return queued
+
+    async def _idle_quest_for(self, key: str, fam: dict, job: str,
+                              intent: dict) -> bool:
+        """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
+        level_rows = await asyncio.to_thread(_queue_level_rows, fam)
+        levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
+        if not levels or min(levels) < campaignplan.LEVEL_CAP:
+            return False
+        facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
+        opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
+        skills = await asyncio.to_thread(_fetch_trade_skills, list(fam["names"]))
+        gather_job, gather_why = profloop.gather_job(skills)
+        switch = campaignplan.idle_quest_switch(
+            job, level_rows, intent,
+            dungeon_options=opts,
+            gather_job=gather_job, gather_why=gather_why,
+        )
+        if not switch.job:
+            return False
+        log.info("planner: %s: %s", campaignqueue._family(key), switch.why)
+        if switch.kind in ("dungeon", "carry"):
+            return bool(await asyncio.to_thread(
+                _append_planned, key, [], 0, switch,
+                campaignplan.IDLE_QUEST_SOURCE))
+        for name in fam["names"]:
+            await asyncio.to_thread(
+                _insert_job, name, switch.job, campaignplan.IDLE_QUEST_SOURCE)
+        return False
 
     # --- the Molten Core attunement (attunestep.py) ---------------------------
 
