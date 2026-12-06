@@ -196,9 +196,14 @@ def ends_trade_turn(source: str) -> bool:
 
 
 # The newest finished run of a leader, as epoch seconds; NULL with none.
+# THE FAMILY'S, NOT THE LEADER'S (#3805). Read by the leader alone, a change of
+# leader read another member's old run as a run that had just ended: on
+# 2026-12-06 Tug's family, with no run in 48 hours, took a ceiling turn under
+# Ot (stored run 0), and when Tug led two minutes after it ended, Tug's older
+# run read as newer than 0 and a second turn held the operator's order.
 LAST_RUN_END_SQL = (
     "SELECT UNIX_TIMESTAMP(MAX(ended_at)) AS ended FROM overseer_dungeon_run "
-    "WHERE leader_name = %s AND state = 'ended'"
+    "WHERE leader_name IN ({holes}) AND state = 'ended'"
 )
 
 # What the validation reads: each member's saved level, race and map. The

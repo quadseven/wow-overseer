@@ -6245,10 +6245,13 @@ def _save_trade_turn(family: str, turn) -> None:
                      1 if turn.released else 0))
 
 
-def _fetch_last_run_end(leader: str):
-    """Epoch seconds the leader's newest run ended; None with none."""
+def _fetch_last_run_end(names) -> int | None:
+    """Epoch seconds the newest run led by any of the family's `names` ended;
+    None with none (campaignqueue.LAST_RUN_END_SQL)."""
+    names = [str(n) for n in names] or [""]
     with _connect() as conn, conn.cursor() as cur:
-        cur.execute(campaignqueue.LAST_RUN_END_SQL, (leader,))
+        cur.execute(campaignqueue.LAST_RUN_END_SQL.format(  # noqa: S608 - placeholders only
+            holes=", ".join(["%s"] * len(names))), tuple(names))
         row = cur.fetchone()
     ended = (row or {}).get("ended")
     return int(ended) if ended is not None else None
@@ -28423,7 +28426,7 @@ class Bridge(discord.Client):
                 await asyncio.to_thread(_insert_job, name, jobs.DEFAULT,
                                         campaignqueue.SOURCE)
 
-        last = await asyncio.to_thread(_fetch_last_run_end, leader)
+        last = await asyncio.to_thread(_fetch_last_run_end, names)
         mid_run = False
         trades: dict = {}
         if tradeturn.needs_facts(last, turn, now):

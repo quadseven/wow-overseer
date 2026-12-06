@@ -107,7 +107,8 @@ reorders an entry.
 | `TRADE_TURN_SECONDS` | Length of the turn (default 1200). 0 turns the rule off. |
 
 A turn starts on the first queue pass after a run ends with no run in
-progress, once per finished run, and only when some member has a trade below
+progress, once per finished run (the newest run led by any member of the
+family, so a change of leader is not a new run), and only when some member has a trade below
 the profession cap. Its start is stored in `overseer_dungeon_queue_turn`, so a
 restart resumes the turn with its remaining time. The log has one line for
 each turn start, end and skip, naming the family and the reason.
