@@ -5549,12 +5549,17 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
     costs one small read until then.
     """
     names = list(fam["names"])
-    entry = next((r for r in rows if str(r.get("keyword")) == spirerun.KEYWORD), None)
-    if entry is not None:
+    active_entry = next(
+        (r for r in rows
+         if str(r.get("keyword")) == spirerun.KEYWORD
+         and str(r.get("status")) in (campaignqueue.QUEUED, campaignqueue.ACTIVE)),
+        None,
+    )
+    if active_entry is not None:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(spirerun.STANDING_SQL, (entry["id"],))
+            cur.execute(spirerun.STANDING_SQL, (active_entry["id"],))
             standing = cur.fetchone() or {}
-        if entry.get("status") == campaignqueue.QUEUED:
+        if active_entry.get("status") == campaignqueue.QUEUED:
             return _spire_withdraw(family, names, rows, standing)
         move = spirerun.ending(rows, bool(standing.get("cleared")),
                                float(standing.get("age") or 0))
@@ -5563,6 +5568,11 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
         log.info("spire: %s: %s", campaignqueue._family(family),
                  _apply_queue_move(move, names, family))
         return True
+    # No QUEUED or ACTIVE spire entry. A DONE or CANCELLED one means the run is over.
+    done_entry = next((r for r in rows if str(r.get("keyword")) == spirerun.KEYWORD), None)
+    if done_entry is not None:
+        _spire_say(family, "the last Upper Spire run is %s; a new order may be written"
+                   % done_entry.get("status"))
     short = spirerun.family_short(_queue_level_rows(fam), names)
     if short:
         _spire_say(family, short)
@@ -27148,6 +27158,10 @@ class Bridge(discord.Client):
         while not self.is_closed():
             try:
                 await asyncio.to_thread(_follow_guild_runs)
+                try:
+                    await asyncio.to_thread(_run_wipe_pass)
+                except Exception:
+                    log.exception("run wipe: pass failed; retrying next cycle")
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
@@ -35385,6 +35399,86 @@ def _follow_guild_runs() -> int:
                      "%ds inside", row["id"], seen["outcome"], seen.get("why", ""),
                      seen.get("deaths", 0), seen.get("bosses_done", 0),
                      seen.get("bosses_total", 0), seen.get("seconds_inside", 0))
+    return changed
+
+
+# A RUN THAT KEEPS WIPING LEAVES ITS MEMBERS STUCK (#3124). While the run
+# stays open, its members are neither routed out nor stepped down, so one
+# wiping run keeps refilling the stuck list read after read. This pass ends
+# an inside run as abandoned once its members cross the run-wipe threshold
+# inside the run's own map, logs the reason, and leaves the members to the
+# existing death-loop escape on the next guild jobs pass.
+def _run_wipe_pass() -> int:
+    """End inside runs whose members are wiping together inside the run's map.
+
+    Reads inside runs, maps members to runs, reads recent deaths, judges
+    loops with the slow rule, tags loops with their run, keeps only loops
+    in the run's instance map, and steps down runs with at least
+    deathloop.RUN_WIPE_MIN_MEMBERS looping members. Persists one idempotent
+    ended/abandoned transition per run, guarded by WHERE id = ? AND state =
+    'inside', with RunStepDown.reason() in why and in one log line.
+    """
+    changed = 0
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT id, keyword, members FROM overseer_guild_run "
+                "WHERE state = 'inside'"
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] == 1146:
+                return 0
+            raise
+        runs = list(cur.fetchall())
+        if not runs:
+            return 0
+        run_of: dict = {}
+        run_map: dict = {}
+        levels: dict = {}
+        all_names: list = []
+        for row in runs:
+            run_id = int(row["id"])
+            keyword = str(row.get("keyword") or "")
+            door = campaignplan.BY_KEYWORD.get(keyword)
+            map_id = int(door.map_id) if door else 0
+            run_map[run_id] = map_id
+            for m in guildrun._member_list(row.get("members") or ""):
+                name = str(m["name"])
+                run_of[name] = run_id
+                levels[name] = int(m.get("level") or 0)
+                all_names.append(name)
+        if not all_names:
+            return 0
+        holes = ",".join(["%s"] * len(all_names))
+        cur.execute(
+            "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
+            "WHERE character_name IN ({holes}) "
+            "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
+            (*all_names, deathloop.SLOW_READ_SECONDS),
+        )
+        death_rows = list(cur.fetchall())
+        loops = deathloop.loops(death_rows, levels, slow=True)
+        tagged = deathloop.tag_runs(loops, run_of)
+        in_map = {
+            name: loop
+            for name, loop in (tagged or {}).items()
+            if loop.run and loop.map_id == run_map.get(loop.run, 0)
+        }
+        step_downs = deathloop.run_step_downs(in_map)
+        for run_id, step_down in step_downs.items():
+            reason = step_down.reason()
+            cur.execute(
+                "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
+                "why = %s, ended_at = NOW() WHERE id = %s AND state = 'inside'",
+                (reason[:255], run_id),
+            )
+            if cur.rowcount:
+                changed += 1
+                log.info(
+                    "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all",
+                    run_id, reason, len(step_down.members), step_down.deaths,
+                )
     return changed
 
 
