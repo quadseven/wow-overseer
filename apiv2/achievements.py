@@ -1115,6 +1115,12 @@ def feed_view(guilds: list, f: dict) -> dict:
 # ----------------------------------------------------------------- handler --
 
 
+def clear_cache() -> None:
+    """Backward-compatible no-op: the read cache was removed (#3791), so there
+    is nothing to clear. Kept so existing tests and callers do not break."""
+    return
+
+
 def _for_member(ctx, name: str) -> dict:
     def make():
         roster_ = _roster(ctx)
