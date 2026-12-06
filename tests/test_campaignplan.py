@@ -1152,7 +1152,7 @@ class ADoorAcrossTheSeaQueuedAndNeverStarted(unittest.TestCase):
 
 class IdleQuestAtLevelCap(unittest.TestCase):
     """#3829: a level-60 family on job=quest with no quest target switches to
-    productive level-60 work: dungeon campaign, else gathering, else carry."""
+    productive level-60 work: dungeon campaign, else gathering."""
 
     EMPTY_INTENT = {"current_kind": "quest", "current_target": ""}
     ACTIVE_INTENT = {"current_kind": "quest", "current_target": "creature:3369"}
@@ -1175,7 +1175,6 @@ class IdleQuestAtLevelCap(unittest.TestCase):
             dungeon_options=opts,
             gather_job="farm:herbalism",
             gather_why="herbalism is furthest behind (best 14)",
-            carry_keyword="scarlet-library",
         )
         self.assertEqual(sw.kind, "dungeon")
         self.assertTrue(sw.job.startswith("dungeon:"))
@@ -1191,26 +1190,10 @@ class IdleQuestAtLevelCap(unittest.TestCase):
             dungeon_options=[],
             gather_job="farm:herbalism",
             gather_why="herbalism is furthest behind (best 14)",
-            carry_keyword="scarlet-library",
         )
         self.assertEqual(sw.kind, "gather")
         self.assertEqual(sw.job, "farm:herbalism")
         self.assertIn("farm:herbalism", sw.why)
-
-    def test_capped_family_falls_back_to_guild_carry_when_no_dungeon_or_gather(self):
-        sw = campaignplan.idle_quest_switch(
-            "quest",
-            self._cap_rows(),
-            self.EMPTY_INTENT,
-            dungeon_options=[],
-            gather_job="quest",
-            carry_keyword="scarlet-library",
-            carry_why="under-level guildmates need Scarlet Library",
-        )
-        self.assertEqual(sw.kind, "carry")
-        self.assertEqual(sw.job, "dungeon:scarlet-library")
-        self.assertEqual(sw.keyword, "scarlet-library")
-        self.assertIn("guild carry", sw.why)
 
     def test_family_with_quest_target_keeps_quest(self):
         sw = campaignplan.idle_quest_switch(
@@ -1290,6 +1273,8 @@ class IdleQuestAtLevelCap(unittest.TestCase):
         wrote = asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam}))
         self.assertFalse(wrote)
         self.assertEqual(queued_entries, [])
+        # wow-overseer#3829 What: dungeon campaign, else gathering; with empty
+        # dungeon options (unformed) and herbalism on the family, expect farm:herbalism.
         self.assertEqual(
             written_jobs,
             [

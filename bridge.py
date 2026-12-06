@@ -29106,7 +29106,7 @@ class Bridge(discord.Client):
         """Hand a level-60 family off an empty quest drive (#3829).
 
         Runs after `_plan_campaigns` for families with no pending queue entry.
-        Returns True when a dungeon/carry entry was queued so the queue pass
+        Returns True when a dungeon entry was queued so the queue pass
         re-reads `pending`.
         """
         candidates = []
@@ -29154,7 +29154,7 @@ class Bridge(discord.Client):
         if not switch.job:
             return False
         log.info("planner: %s: %s", campaignqueue._family(key), switch.why)
-        if switch.kind in ("dungeon", "carry"):
+        if switch.kind == "dungeon":
             return bool(await asyncio.to_thread(
                 _append_planned, key, [], 0, switch,
                 campaignplan.IDLE_QUEST_SOURCE))

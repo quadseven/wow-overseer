@@ -1621,9 +1621,9 @@ class IdleQuestSwitch:
     quest target (quadseven/wow-overseer#3829).
 
     `job` is '' when the family keeps its current job. Otherwise `kind` is
-    'dungeon', 'gather', or 'carry', `job` is the writable job string,
-    `keyword` and `runs` describe a dungeon/carry campaign entry, and `why`
-    explains the switch in one line.
+    'dungeon' or 'gather', `job` is the writable job string, `keyword` and
+    `runs` describe a dungeon campaign entry, and `why` explains the switch in
+    one line.
     """
 
     kind: str = ""
@@ -1651,8 +1651,6 @@ def idle_quest_switch(
     dungeon_options: list | None = None,
     gather_job: str = "",
     gather_why: str = "",
-    carry_keyword: str = "",
-    carry_why: str = "",
 ) -> IdleQuestSwitch:
     """Hand a level-60 family off an empty quest drive (wow-overseer#3829).
 
@@ -1662,8 +1660,7 @@ def idle_quest_switch(
 
       1. the family's level-60 dungeon campaign (Dire Maul, Blackrock Depths,
          Scholomance, Lower Blackrock Spire, Stratholme);
-      2. gathering for its crafters (`farm:<trade>` or `farm:<item>`);
-      3. a guild run carry for under-level guildmates.
+      2. gathering for its crafters (`farm:<trade>` or `farm:<item>`).
     """
     standing = str(job or "").strip().lower()
     if standing not in ("", jobs.DEFAULT):
@@ -1705,24 +1702,6 @@ def idle_quest_switch(
                 "level-%d family on job=quest with no quest target and no "
                 "level-%d dungeon door ready; switching to gathering %s%s"
                 % (LEVEL_CAP, LEVEL_CAP, farm, detail)
-            ),
-        )
-
-    carry_kw = str(carry_keyword or "").strip().lower()
-    carry_job = jobs.dungeon_job(carry_kw) if carry_kw else None
-    if carry_job is not None:
-        place = council.keyword_place(carry_kw)
-        detail = " (%s)" % carry_why if carry_why else ""
-        return IdleQuestSwitch(
-            kind="carry",
-            job=carry_job,
-            keyword=carry_kw,
-            runs=1,
-            why=(
-                "level-%d family on job=quest with no quest target, no "
-                "level-%d dungeon door ready and no crafter gather job; "
-                "switching to guild carry %s (%s)%s"
-                % (LEVEL_CAP, LEVEL_CAP, place, carry_job, detail)
             ),
         )
 
