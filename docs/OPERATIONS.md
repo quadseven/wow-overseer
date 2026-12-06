@@ -62,7 +62,7 @@ once: a crash after sending but before acknowledgement may repeat a notice.
 ## Molten Core first-kill self-order
 
 When the guild's eligible approved seats (online, level 50 or more) meet the
-first-kill quorum, the attuned level 60 seats among them meet it too (below),
+first-kill quorum, the level 60 seats among them meet it too (below),
 no campaign or Molten Core order is ahead, and no order for
 the family ended inside its wait, each bridge queue pass writes the same
 first-kill queue row a typed order writes. It never rewrites the lineup.
@@ -74,15 +74,17 @@ first-kill queue row a typed order writes. It never rewrites the lineup.
 The log has one `moltencore:` line per family per change: ordered, short (by
 how many seats, tanks or healers), or waiting behind a named queue row.
 
-The order is written only when the formed seats can also enter: the quorum
-counts a seat only at level 60 with Attunement to the Core rewarded. An order
+The order is written only when the formed seats are ready: the quorum counts
+a seat only at level 60. Attunement is not counted: on this realm
+`acore_world.dungeon_access_template` id 24 (map 409) asks only min_level 50,
+and `dungeon_access_requirements` has no row for it. An order
 already standing is held the same way on every queue pass, flag on or off.
 While its approved lineup fails that gate, the order is parked: a started one
 goes back to `queued` (never `cancelled`) and the family's job back to quest,
-and the queue, the planner and every other pass see the family free to level,
-run dungeons and take the attunement. Once the gate passes, the order waits
+and the queue, the planner and every other pass see the family free to level
+and run dungeons. Once the gate passes, the order waits
 for any running entry to finish and the queue starts it again. The family
-tile says why the raid waits ("Molten Core waits: 0 of 40 attuned, ..."): the
+tile says why the raid waits ("Molten Core waits: 27 of 40 at level 60; ..."): the
 hold's `moltencore:` line is said on change and again every five minutes while
 the hold lasts, so the tile keeps it. After a bridge restart every queued
 self-order counts as held until the first queue pass has judged it. A started

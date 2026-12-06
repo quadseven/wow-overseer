@@ -58,12 +58,13 @@ def seat_names(lineup=None):
     return [m["name"] for g in lineup["groups"] for m in g["members"]]
 
 
-def ready(attuned=None, level=60):
-    """Every approved seat at `level`; `attuned` names (all when None)."""
+def ready(at_cap=None):
+    """The approved seats' levels: `at_cap` names at 60 (all when None), the
+    rest at 59."""
     names = seat_names()
+    capped = set(names if at_cap is None else at_cap)
     return mcorder.Readiness.read(
-        [{"name": n, "level": level} for n in names],
-        [{"name": n} for n in (names if attuned is None else attuned)],
+        [{"name": n, "level": 60 if n in capped else 59} for n in names]
     )
 
 
@@ -114,20 +115,28 @@ class TheDecision(unittest.TestCase):
             mcorder.ORDER, mcorder.decide([], later, NOW, roster(), QUORUM, ALL).action
         )
 
-    def test_the_quorum_met_with_nobody_attuned_is_short_and_names_it(self):
-        got = mcorder.decide([], None, NOW, roster(), QUORUM, ready(attuned=[]))
+    def test_the_quorum_met_with_nobody_at_sixty_is_short_and_names_it(self):
+        got = mcorder.decide([], None, NOW, roster(), QUORUM, ready(at_cap=[]))
         self.assertEqual(mcorder.SHORT, got.action)
         self.assertIsNone(got.slot)
-        self.assertIn("Molten Core waits: 0 of 40 attuned", got.line)
+        self.assertIn("Molten Core waits: 0 of 40 at level 60", got.line)
         self.assertIn("short by 14 seats, 2 tanks, 3 healers", got.line)
 
-    def test_the_gate_counts_only_attuned_seats_at_sixty(self):
+    def test_the_gate_counts_only_seats_at_sixty(self):
         lineup = _lineup()
         fourteen = sorted(_fourteen(lineup))
-        self.assertEqual("", mcorder.gate(lineup, ready(attuned=fourteen), QUORUM))
-        under = mcorder.gate(lineup, ready(attuned=fourteen, level=59), QUORUM)
-        self.assertIn("0 of 40 at level 60", under)
-        self.assertIn("14 of 40 attuned", under)
+        self.assertEqual("", mcorder.gate(lineup, ready(at_cap=fourteen), QUORUM))
+        under = mcorder.gate(lineup, ready(at_cap=fourteen[1:]), QUORUM)
+        self.assertIn("13 of 40 at level 60", under)
+        self.assertIn("short by 1 seats", under)
+
+    def test_the_gate_never_counts_attunement(self):
+        # acore_world.dungeon_access_template id 24 (map 409) asks only
+        # min_level 50 and dungeon_access_requirements has no row for it: the
+        # realm asks no attunement and no key for Molten Core.
+        line = mcorder.gate(_lineup(), ready(at_cap=[]), QUORUM)
+        self.assertNotIn("attun", line.lower())
+        self.assertFalse(hasattr(mcorder, "ATTUNED_SQL"))
 
     def test_the_flag_is_off_unless_set(self):
         self.assertFalse(mcorder.enabled({}))
@@ -147,7 +156,7 @@ def own(status, id_=263, position=0):
     )
 
 
-GAP = "Molten Core waits: 0 of 40 attuned, 40 of 40 at level 60; short by 14 seats"
+GAP = "Molten Core waits: 0 of 40 at level 60; short by 14 seats at level 60"
 
 
 def seen(rows, hold):
@@ -168,7 +177,7 @@ class TheHold(unittest.TestCase):
     def test_an_active_order_that_cannot_enter_goes_back_to_queued(self):
         got = mcorder.standing([own("active")], GAP)
         self.assertEqual((263, True, True), (got.row_id, got.put_back, got.parked))
-        self.assertIn("0 of 40 attuned", got.line)
+        self.assertIn("0 of 40 at level 60", got.line)
         self.assertIn("status = 'queued'", mcorder.YIELD_SQL)
         self.assertNotIn("cancelled", mcorder.YIELD_SQL)
         self.assertIn("status = 'active'", mcorder.YIELD_SQL)
@@ -303,7 +312,7 @@ def load_hold(read, parked=None):
 
 class TheHoldInTheBridge(unittest.TestCase):
     def test_an_active_order_nobody_can_enter_is_put_back_and_parked(self):
-        read = (roster(), _lineup(), ready(attuned=[]))
+        read = (roster(), _lineup(), ready(at_cap=[]))
         run, parked, sql, moves = load_hold(read)
         run("Grug", {"names": ["Grug"]}, [own("active")])
         self.assertEqual([(mcorder.YIELD_SQL, (263, mcorder.SOURCE))], sql)
@@ -402,8 +411,8 @@ class TheBridgeSeam(unittest.TestCase):
         self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
         self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
 
-    def test_flag_on_quorum_met_but_nobody_attuned_writes_nothing(self):
-        run, sql = load_pass(True, roster(), ready(attuned=[]))
+    def test_flag_on_quorum_met_but_nobody_at_sixty_writes_nothing(self):
+        run, sql = load_pass(True, roster(), ready(at_cap=[]))
         self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
         self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
 
