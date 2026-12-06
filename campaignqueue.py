@@ -175,6 +175,26 @@ TURN_UPSERT_SQL = (
     "finished = VALUES(finished), counted_seconds = VALUES(counted_seconds), "
     "off_seconds = VALUES(off_seconds), released = VALUES(released)"
 )
+# A PERSON'S ORDER ENDS THE FAMILY'S LIVE TURN (#3805). The decree promises
+# that the first entry starts within a minute, and a live turn makes the queue
+# yield the job for up to an hour. On 2026-12-06 Tug's and Jug's families
+# started a turn at 20:44:49, and the operator's orders written at 20:45 sat
+# queued behind it with the heads on the default job. The turn is stored
+# over, so its family takes no new one until a run ends or the ownership
+# ceiling passes again (tradeturn.ceiling_due).
+TURN_END_SQL = (
+    "UPDATE overseer_dungeon_queue_turn SET finished = 1 "
+    "WHERE family = %s AND finished = 0"
+)
+
+
+def ends_trade_turn(source: str) -> bool:
+    """Whether a queue written by `source` ends the family's live trade turn:
+    a person's order does; the overseer's own writers ("overseer:...") do not."""
+    text = str(source or "")
+    return bool(text) and not text.startswith("overseer:")
+
+
 # The newest finished run of a leader, as epoch seconds; NULL with none.
 LAST_RUN_END_SQL = (
     "SELECT UNIX_TIMESTAMP(MAX(ended_at)) AS ended FROM overseer_dungeon_run "
