@@ -36,6 +36,26 @@ class Refused(ValueError):
     """The capture is not accepted as a fixture."""
 
 
+def positive_days(value: str) -> int:
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("days must be an integer") from exc
+    if days < 1:
+        raise argparse.ArgumentTypeError("days must be at least 1")
+    return days
+
+
+def positive_ticket(value: str) -> int:
+    try:
+        ticket = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("ticket must be an integer") from exc
+    if ticket < 1:
+        raise argparse.ArgumentTypeError("ticket must be at least 1")
+    return ticket
+
+
 def guard(sql: str) -> None:
     """Refuse anything but a single read-only SELECT. Parameter placeholders
     stand in as a literal first, as they do not change what the statement is."""
@@ -94,6 +114,7 @@ def record(
     kind: str,
     source: str,
     alias: dict | None = None,
+    proves: list[int] | None = None,
     captured_at: str = "",
 ) -> dict:
     """The fixture document for `surface` run over `reader`; Refused when the
@@ -102,6 +123,10 @@ def record(
         raise Refused("kind must be one of %s" % ", ".join(fixture.KINDS))
     if kind == fixture.REALM and not source.strip():
         raise Refused("a realm capture must say where and when it was taken")
+    if proves and kind != fixture.REALM:
+        raise Refused("only a realm capture can prove tickets")
+    if proves and any(type(ticket) is not int or ticket < 1 for ticket in proves):
+        raise Refused("proved tickets must be positive issue numbers")
     build, _project = surfaces.SURFACES[surface]
     tape = RecordingReader(reader)
     build(args, tape)
@@ -119,12 +144,25 @@ def record(
             dict(
                 read,
                 params=_alias(fixture.encode(read["params"]), table),
-                rows=_alias(fixture.encode(read["rows"]), table),
+                rows=_alias(
+                    fixture.encode(
+                        [
+                            row
+                            for row in read["rows"]
+                            if not args.get("run")
+                            or "overseer_guild_run" not in read["sql"]
+                            or int(row.get("id") or 0) == int(args["run"])
+                        ]
+                    ),
+                    table,
+                ),
             )
             for read in tape.reads
         ],
         "expect": {},
     }
+    if proves:
+        doc["proves"] = sorted(set(proves))
     try:
         doc["expect"] = derive.claims(fixture.parse(doc))
     except derive.NoCreditedRecord as err:
@@ -141,14 +179,31 @@ def main(argv=None, reader=None, env=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--surface", required=True, choices=sorted(surfaces.SURFACES))
     ap.add_argument("--guild", required=True, action="append")
+    ap.add_argument(
+        "--days",
+        type=positive_days,
+        help="Chronicle history window in days (defaults to the live feed's 7 days)",
+    )
     ap.add_argument("--name", required=True)
     ap.add_argument("--kind", choices=fixture.KINDS, default=fixture.REALM)
     ap.add_argument("--source", required=True)
+    ap.add_argument(
+        "--proves",
+        type=positive_ticket,
+        action="append",
+        default=[],
+        help="awaiting-live-check issue this realm capture proves (repeatable)",
+    )
+    ap.add_argument("--run", type=positive_ticket, help="capture one Chronicle run")
     ap.add_argument("--alias", action="append", default=[], metavar="REAL=ALIAS")
     ap.add_argument("--out", required=True)
     opts = ap.parse_args(argv)
     table = dict(pair.split("=", 1) for pair in opts.alias)
     args = surfaces.default_args(opts.surface, opts.guild)
+    if opts.days is not None:
+        args["days"] = opts.days
+    if opts.run is not None:
+        args["run"] = opts.run
     own = reader is None
     if own:
         settings = liveproof.settings_from_env(os.environ if env is None else env)
@@ -162,6 +217,7 @@ def main(argv=None, reader=None, env=None) -> int:
             kind=opts.kind,
             source=opts.source,
             alias=table,
+            proves=opts.proves,
             captured_at=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         )
     except Refused as err:

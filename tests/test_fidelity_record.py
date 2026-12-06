@@ -100,7 +100,7 @@ class Record(unittest.TestCase):
         self.assertFalse(doc["expect"]["runs"][0]["clear"])
 
     def test_a_capture_with_no_credited_tally_is_not_accepted(self):
-        bad = scenario([run_row(52, "cleared", 0, 19)], [])
+        bad = scenario([run_row(52, "cleared", 0, 0)], [])
         with self.assertRaises(record.Refused) as caught:
             self.record(bad)
         self.assertIn("run 52", str(caught.exception))
@@ -115,6 +115,61 @@ class Record(unittest.TestCase):
         self.assertNotIn(GUILD, text)
         self.assertIn("Alpha:tank", text)
         self.assertEqual(replay.run(fixture.parse(doc)).problems, [])
+
+    def test_chronicle_capture_can_replay_a_lookback_longer_than_the_live_feed(self):
+        args = {**ARGS, "days": 10}
+        doc = record.record(
+            "chronicle",
+            args,
+            source_of(NOT_A_FULL_CLEAR),
+            name="synthetic-long-lookback",
+            kind=fixture.SYNTHETIC,
+            source="recorder unit test",
+        )
+        self.assertEqual(doc["args"]["days"], 10)
+        run_read = next(
+            read for read in doc["reads"] if "overseer_guild_run" in read["sql"]
+        )
+        self.assertEqual(run_read["params"][1], 10)
+        self.assertEqual(replay.run(fixture.parse(doc)).problems, [])
+
+    def test_a_chronicle_capture_can_be_scoped_to_one_run(self):
+        args = {**ARGS, "run": 41}
+        doc = record.record(
+            "chronicle",
+            args,
+            source_of(NOT_A_FULL_CLEAR),
+            name="synthetic-one-run",
+            kind=fixture.SYNTHETIC,
+            source="recorder unit test",
+        )
+        run_read = next(
+            read for read in doc["reads"] if "overseer_guild_run" in read["sql"]
+        )
+        self.assertEqual([row["id"] for row in run_read["rows"]], [41])
+        self.assertEqual(replay.run(fixture.parse(doc)).problems, [])
+
+    def test_only_a_realm_capture_can_name_tickets_it_proves(self):
+        doc = record.record(
+            "chronicle",
+            ARGS,
+            source_of(NOT_A_FULL_CLEAR),
+            name="realm-recorded",
+            kind=fixture.REALM,
+            source="Read-only realm capture for a unit test.",
+            proves=[2710, 2709],
+        )
+        self.assertEqual(fixture.parse(doc).proves, (2709, 2710))
+        with self.assertRaises(record.Refused):
+            record.record(
+                "chronicle",
+                ARGS,
+                source_of(NOT_A_FULL_CLEAR),
+                name="synthetic-recorded",
+                kind=fixture.SYNTHETIC,
+                source="recorder unit test",
+                proves=[2710],
+            )
 
     def test_a_realm_fixture_must_name_its_source(self):
         with self.assertRaises(record.Refused):
@@ -148,11 +203,17 @@ class Command(unittest.TestCase):
                         "--guild",
                         GUILD,
                         "--name",
-                        "synthetic-cli",
+                        "realm-cli",
+                        "--days",
+                        "10",
+                        "--run",
+                        "41",
                         "--kind",
-                        "synthetic",
+                        "realm",
                         "--source",
                         "recorder unit test",
+                        "--proves",
+                        "2709",
                         "--out",
                         str(out),
                     ],
@@ -161,6 +222,9 @@ class Command(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             fx = fixture.load(out)
+        self.assertEqual(fx.args["days"], 10)
+        self.assertEqual(fx.args["run"], 41)
+        self.assertEqual(fx.proves, (2709,))
         self.assertEqual(replay.run(fx).problems, [])
 
     def test_a_refused_capture_leaves_no_file(self):
@@ -182,7 +246,7 @@ class Command(unittest.TestCase):
                         "--out",
                         str(out),
                     ],
-                    reader=source_of(scenario([run_row(54, "cleared", 0, 19)], [])),
+                    reader=source_of(scenario([run_row(54, "cleared", 0, 0)], [])),
                 )
             )
             self.assertEqual(code, 1)

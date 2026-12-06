@@ -1,0 +1,3242 @@
+{
+  "args": {
+    "days": 10,
+    "guilds": [
+      "Bonkers"
+    ],
+    "maps": {
+      "109": "Sunken Temple",
+      "129": "Razorfen Downs",
+      "189": "Scarlet Monastery",
+      "209": "Zul'Farrak",
+      "229": "Blackrock Spire",
+      "230": "Blackrock Depths",
+      "289": "Scholomance",
+      "329": "Stratholme",
+      "33": "Shadowfang Keep",
+      "34": "The Stockade",
+      "349": "Maraudon",
+      "36": "The Deadmines",
+      "389": "Ragefire Chasm",
+      "429": "Dire Maul",
+      "43": "Wailing Caverns",
+      "47": "Razorfen Kraul",
+      "48": "Blackfathom Deeps",
+      "70": "Uldaman",
+      "90": "Gnomeregan"
+    },
+    "run": 7077
+  },
+  "expect": {
+    "runs": [
+      {
+        "clear": true,
+        "credited": 8,
+        "of": 8,
+        "run": 7077
+      }
+    ]
+  },
+  "format": 1,
+  "name": "realm-brd-clear-7077",
+  "provenance": {
+    "captured_at": "2026-12-06",
+    "kind": "realm",
+    "source": "Development realm Chronicle read captured 2026-12-06; includes Bonkers Blackrock Depths run 7077, cleared 8/8 on 2026-11-27."
+  },
+  "reads": [
+    {
+      "params": [
+        "Bonkers"
+      ],
+      "rows": [
+        {
+          "guildid": 24,
+          "name": "Bonkers"
+        }
+      ],
+      "sql": "SELECT guildid, name FROM guild WHERE name IN (%s)"
+    },
+    {
+      "params": [
+        24,
+        10,
+        20000
+      ],
+      "rows": [
+        {
+          "at": 1796582471,
+          "guild_id": 24,
+          "level": 45,
+          "name": "Member73"
+        },
+        {
+          "at": 1796580057,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member59"
+        },
+        {
+          "at": 1796578253,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member62"
+        },
+        {
+          "at": 1796570985,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member55"
+        },
+        {
+          "at": 1796554147,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member01"
+        },
+        {
+          "at": 1796546257,
+          "guild_id": 24,
+          "level": 44,
+          "name": "Member45"
+        },
+        {
+          "at": 1796539089,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member56"
+        },
+        {
+          "at": 1796503368,
+          "guild_id": 24,
+          "level": 43,
+          "name": "Member45"
+        },
+        {
+          "at": 1796498108,
+          "guild_id": 24,
+          "level": 44,
+          "name": "Member73"
+        },
+        {
+          "at": 1796493173,
+          "guild_id": 24,
+          "level": 48,
+          "name": "Member20"
+        },
+        {
+          "at": 1796492542,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member59"
+        },
+        {
+          "at": 1796487652,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member36"
+        },
+        {
+          "at": 1796457460,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member65"
+        },
+        {
+          "at": 1796457429,
+          "guild_id": 24,
+          "level": 42,
+          "name": "Member45"
+        },
+        {
+          "at": 1796454047,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member43"
+        },
+        {
+          "at": 1796451640,
+          "guild_id": 24,
+          "level": 48,
+          "name": "Member05"
+        },
+        {
+          "at": 1796443512,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member14"
+        },
+        {
+          "at": 1796441980,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member62"
+        },
+        {
+          "at": 1796437342,
+          "guild_id": 24,
+          "level": 42,
+          "name": "Member08"
+        },
+        {
+          "at": 1796429499,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member55"
+        },
+        {
+          "at": 1796428012,
+          "guild_id": 24,
+          "level": 42,
+          "name": "Member71"
+        },
+        {
+          "at": 1796421765,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member45"
+        },
+        {
+          "at": 1796420082,
+          "guild_id": 24,
+          "level": 43,
+          "name": "Member73"
+        },
+        {
+          "at": 1796418432,
+          "guild_id": 24,
+          "level": 50,
+          "name": "Member19"
+        },
+        {
+          "at": 1796406382,
+          "guild_id": 24,
+          "level": 47,
+          "name": "Member20"
+        },
+        {
+          "at": 1796406286,
+          "guild_id": 24,
+          "level": 42,
+          "name": "Member12"
+        },
+        {
+          "at": 1796402456,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member35"
+        },
+        {
+          "at": 1796401588,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member59"
+        },
+        {
+          "at": 1796392957,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member04"
+        },
+        {
+          "at": 1796390260,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member61"
+        },
+        {
+          "at": 1796384324,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member45"
+        },
+        {
+          "at": 1796366942,
+          "guild_id": 24,
+          "level": 39,
+          "name": "Member62"
+        },
+        {
+          "at": 1796348984,
+          "guild_id": 24,
+          "level": 46,
+          "name": "Member20"
+        },
+        {
+          "at": 1796346990,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member16"
+        },
+        {
+          "at": 1796344060,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member65"
+        },
+        {
+          "at": 1796336450,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member60"
+        },
+        {
+          "at": 1796335550,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member59"
+        },
+        {
+          "at": 1796332433,
+          "guild_id": 24,
+          "level": 39,
+          "name": "Member45"
+        },
+        {
+          "at": 1796331024,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member55"
+        },
+        {
+          "at": 1796322258,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member44"
+        },
+        {
+          "at": 1796317315,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member12"
+        },
+        {
+          "at": 1796313266,
+          "guild_id": 24,
+          "level": 42,
+          "name": "Member73"
+        },
+        {
+          "at": 1796310733,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member01"
+        },
+        {
+          "at": 1796305960,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member43"
+        },
+        {
+          "at": 1796302697,
+          "guild_id": 24,
+          "level": 50,
+          "name": "Member56"
+        },
+        {
+          "at": 1796299379,
+          "guild_id": 24,
+          "level": 45,
+          "name": "Member20"
+        },
+        {
+          "at": 1796295343,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member42"
+        },
+        {
+          "at": 1796289717,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member35"
+        },
+        {
+          "at": 1796288241,
+          "guild_id": 24,
+          "level": 38,
+          "name": "Member62"
+        },
+        {
+          "at": 1796279555,
+          "guild_id": 24,
+          "level": 38,
+          "name": "Member45"
+        },
+        {
+          "at": 1796257362,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member42"
+        },
+        {
+          "at": 1796250295,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member60"
+        },
+        {
+          "at": 1796239065,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member61"
+        },
+        {
+          "at": 1796237673,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member12"
+        },
+        {
+          "at": 1796233115,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member08"
+        },
+        {
+          "at": 1796221916,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member42"
+        },
+        {
+          "at": 1796220892,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member73"
+        },
+        {
+          "at": 1796214211,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member43"
+        },
+        {
+          "at": 1796212674,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member14"
+        },
+        {
+          "at": 1796211161,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member35"
+        },
+        {
+          "at": 1796208788,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member59"
+        },
+        {
+          "at": 1796205592,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member16"
+        },
+        {
+          "at": 1796204464,
+          "guild_id": 24,
+          "level": 37,
+          "name": "Member45"
+        },
+        {
+          "at": 1796203813,
+          "guild_id": 24,
+          "level": 49,
+          "name": "Member19"
+        },
+        {
+          "at": 1796195715,
+          "guild_id": 24,
+          "level": 37,
+          "name": "Member62"
+        },
+        {
+          "at": 1796192881,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member55"
+        },
+        {
+          "at": 1796191113,
+          "guild_id": 24,
+          "level": 41,
+          "name": "Member71"
+        },
+        {
+          "at": 1796189500,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member01"
+        },
+        {
+          "at": 1796186764,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member11"
+        },
+        {
+          "at": 1796175209,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member42"
+        },
+        {
+          "at": 1796165010,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member36"
+        },
+        {
+          "at": 1796157852,
+          "guild_id": 24,
+          "level": 49,
+          "name": "Member56"
+        },
+        {
+          "at": 1796153110,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member65"
+        },
+        {
+          "at": 1796152804,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member04"
+        },
+        {
+          "at": 1796138332,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member60"
+        },
+        {
+          "at": 1796137934,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member11"
+        },
+        {
+          "at": 1796137285,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member42"
+        },
+        {
+          "at": 1796137039,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member13"
+        },
+        {
+          "at": 1796136970,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member08"
+        },
+        {
+          "at": 1796128452,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member43"
+        },
+        {
+          "at": 1796128215,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member44"
+        },
+        {
+          "at": 1796126484,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member35"
+        },
+        {
+          "at": 1796114237,
+          "guild_id": 24,
+          "level": 48,
+          "name": "Member19"
+        },
+        {
+          "at": 1796091009,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member42"
+        },
+        {
+          "at": 1796090727,
+          "guild_id": 24,
+          "level": 36,
+          "name": "Member45"
+        },
+        {
+          "at": 1796084910,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member01"
+        },
+        {
+          "at": 1796080262,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member25"
+        },
+        {
+          "at": 1796074888,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member55"
+        },
+        {
+          "at": 1796072579,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member61"
+        },
+        {
+          "at": 1796072147,
+          "guild_id": 24,
+          "level": 50,
+          "name": "Member14"
+        },
+        {
+          "at": 1796070557,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member11"
+        },
+        {
+          "at": 1796070333,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member73"
+        },
+        {
+          "at": 1796063862,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member07"
+        },
+        {
+          "at": 1796057970,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member42"
+        },
+        {
+          "at": 1796019478,
+          "guild_id": 24,
+          "level": 36,
+          "name": "Member62"
+        },
+        {
+          "at": 1796012702,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member43"
+        },
+        {
+          "at": 1796012415,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member35"
+        },
+        {
+          "at": 1796008071,
+          "guild_id": 24,
+          "level": 47,
+          "name": "Member19"
+        },
+        {
+          "at": 1796004074,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member37"
+        },
+        {
+          "at": 1795995172,
+          "guild_id": 24,
+          "level": 35,
+          "name": "Member62"
+        },
+        {
+          "at": 1795992470,
+          "guild_id": 24,
+          "level": 47,
+          "name": "Member05"
+        },
+        {
+          "at": 1795978838,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member65"
+        },
+        {
+          "at": 1795976144,
+          "guild_id": 24,
+          "level": 39,
+          "name": "Member08"
+        },
+        {
+          "at": 1795960701,
+          "guild_id": 24,
+          "level": 39,
+          "name": "Member73"
+        },
+        {
+          "at": 1795958368,
+          "guild_id": 24,
+          "level": 49,
+          "name": "Member14"
+        },
+        {
+          "at": 1795949795,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member60"
+        },
+        {
+          "at": 1795948119,
+          "guild_id": 24,
+          "level": 40,
+          "name": "Member71"
+        },
+        {
+          "at": 1795946427,
+          "guild_id": 24,
+          "level": 46,
+          "name": "Member19"
+        },
+        {
+          "at": 1795936509,
+          "guild_id": 24,
+          "level": 35,
+          "name": "Member45"
+        },
+        {
+          "at": 1795928540,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member07"
+        },
+        {
+          "at": 1795926894,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member55"
+        },
+        {
+          "at": 1795926750,
+          "guild_id": 24,
+          "level": 38,
+          "name": "Member08"
+        },
+        {
+          "at": 1795925741,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member35"
+        },
+        {
+          "at": 1795908320,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member42"
+        },
+        {
+          "at": 1795907290,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member01"
+        },
+        {
+          "at": 1795906801,
+          "guild_id": 24,
+          "level": 45,
+          "name": "Member19"
+        },
+        {
+          "at": 1795900397,
+          "guild_id": 24,
+          "level": 50,
+          "name": "Member36"
+        },
+        {
+          "at": 1795895819,
+          "guild_id": 24,
+          "level": 38,
+          "name": "Member73"
+        },
+        {
+          "at": 1795884320,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member59"
+        },
+        {
+          "at": 1795874155,
+          "guild_id": 24,
+          "level": 55,
+          "name": "Member61"
+        },
+        {
+          "at": 1795862993,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member38"
+        },
+        {
+          "at": 1795859521,
+          "guild_id": 24,
+          "level": 57,
+          "name": "Member44"
+        },
+        {
+          "at": 1795858027,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member16"
+        },
+        {
+          "at": 1795855115,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member04"
+        },
+        {
+          "at": 1795851578,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member25"
+        },
+        {
+          "at": 1795847550,
+          "guild_id": 24,
+          "level": 44,
+          "name": "Member19"
+        },
+        {
+          "at": 1795842105,
+          "guild_id": 24,
+          "level": 48,
+          "name": "Member56"
+        },
+        {
+          "at": 1795841852,
+          "guild_id": 24,
+          "level": 48,
+          "name": "Member14"
+        },
+        {
+          "at": 1795831694,
+          "guild_id": 24,
+          "level": 49,
+          "name": "Member64"
+        },
+        {
+          "at": 1795826065,
+          "guild_id": 24,
+          "level": 46,
+          "name": "Member05"
+        },
+        {
+          "at": 1795824839,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member65"
+        },
+        {
+          "at": 1795819118,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member77"
+        },
+        {
+          "at": 1795818057,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member35"
+        },
+        {
+          "at": 1795814383,
+          "guild_id": 24,
+          "level": 56,
+          "name": "Member60"
+        },
+        {
+          "at": 1795807716,
+          "guild_id": 24,
+          "level": 51,
+          "name": "Member11"
+        },
+        {
+          "at": 1795799443,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member37"
+        },
+        {
+          "at": 1795787983,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member07"
+        },
+        {
+          "at": 1795787539,
+          "guild_id": 24,
+          "level": 37,
+          "name": "Member73"
+        },
+        {
+          "at": 1795782801,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member24"
+        },
+        {
+          "at": 1795779774,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member55"
+        },
+        {
+          "at": 1795779124,
+          "guild_id": 24,
+          "level": 49,
+          "name": "Member36"
+        },
+        {
+          "at": 1795774592,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member01"
+        },
+        {
+          "at": 1795774111,
+          "guild_id": 24,
+          "level": 43,
+          "name": "Member19"
+        },
+        {
+          "at": 1795773483,
+          "guild_id": 24,
+          "level": 39,
+          "name": "Member71"
+        },
+        {
+          "at": 1795769529,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member43"
+        },
+        {
+          "at": 1795761517,
+          "guild_id": 24,
+          "level": 34,
+          "name": "Member45"
+        },
+        {
+          "at": 1795756867,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member48"
+        },
+        {
+          "at": 1795749233,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member38"
+        },
+        {
+          "at": 1795745058,
+          "guild_id": 24,
+          "level": 47,
+          "name": "Member14"
+        },
+        {
+          "at": 1795744579,
+          "guild_id": 24,
+          "level": 53,
+          "name": "Member35"
+        },
+        {
+          "at": 1795743013,
+          "guild_id": 24,
+          "level": 50,
+          "name": "Member11"
+        },
+        {
+          "at": 1795738436,
+          "guild_id": 24,
+          "level": 54,
+          "name": "Member61"
+        },
+        {
+          "at": 1795735789,
+          "guild_id": 24,
+          "level": 52,
+          "name": "Member42"
+        },
+        {
+          "at": 1795735621,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member77"
+        },
+        {
+          "at": 1795731828,
+          "guild_id": 24,
+          "level": 60,
+          "name": "Member15"
+        },
+        {
+          "at": 1795724801,
+          "guild_id": 24,
+          "level": 59,
+          "name": "Member24"
+        },
+        {
+          "at": 1795724747,
+          "guild_id": 24,
+          "level": 58,
+          "name": "Member37"
+        }
+      ],
+      "sql": "SELECT character_name AS name, new_level AS level, guild_id, UNIX_TIMESTAMP(created_at) AS at FROM overseer_level WHERE guild_id IN (%s) AND created_at >= NOW() - INTERVAL %s DAY ORDER BY created_at DESC LIMIT %s"
+    },
+    {
+      "params": [
+        "level_60:Member07",
+        "level_60:Member13",
+        "level_60:Member15",
+        "level_60:Member24",
+        "level_60:Member35",
+        "level_60:Member37",
+        "level_60:Member38",
+        "level_60:Member42",
+        "level_60:Member48",
+        "level_60:Member60",
+        "level_60:Member65",
+        "level_60:Member77"
+      ],
+      "rows": [],
+      "sql": "SELECT event_key, kind, `character`, state, file_name, detail FROM overseer_clip WHERE event_key IN (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AND state IN ('ready', 'no_view', 'failed')"
+    },
+    {
+      "params": [
+        "Bonkers",
+        10,
+        "cleared",
+        "wiped",
+        "abandoned",
+        "timed out",
+        "stalled",
+        20000
+      ],
+      "rows": [
+        {
+          "band": "55-59",
+          "bosses_done": 8,
+          "bosses_total": 8,
+          "composition": "spec-tank/spec-healer",
+          "composition_by": "answers",
+          "composition_confidence": null,
+          "composition_jev": null,
+          "created_at": "2026-11-27 11:48:34",
+          "created_unix": 1795780114,
+          "deaths": 1,
+          "dungeon_by": "ask",
+          "dungeon_confidence": null,
+          "dungeon_jev": null,
+          "ended_at": "2026-11-27 14:06:42",
+          "ended_unix": 1795788402,
+          "guild": "Bonkers",
+          "id": 7077,
+          "ilvl_gained": 0,
+          "keyword": "blackrock-depths",
+          "levels_gained": 1,
+          "loot_items": 28,
+          "loot_notable": "",
+          "members": "Member07:tank:warrior:57,Member37:healer:priest:58,Member61:dps:warlock:54,Member04:dps:warlock:55,Member60:dps:warlock:55",
+          "outcome": "cleared",
+          "prior_rate": null,
+          "prior_runs": 0,
+          "proposer": "Member61",
+          "seconds_inside": 8252,
+          "state": "ended",
+          "tank": "Member07",
+          "why": "every boss is down"
+        }
+      ],
+      "sql": "SELECT id, guild, band, composition, keyword, tank, members, dungeon_by, dungeon_jev, dungeon_confidence, composition_by, composition_jev, composition_confidence, prior_rate, prior_runs, state, outcome, why, deaths, seconds_inside, bosses_done, bosses_total, loot_items, loot_notable, ilvl_gained, levels_gained, created_at, ended_at, proposer, UNIX_TIMESTAMP(created_at) AS created_unix, UNIX_TIMESTAMP(ended_at) AS ended_unix FROM overseer_guild_run WHERE guild IN (%s) AND ended_at >= NOW() - INTERVAL %s DAY AND outcome IN (%s, %s, %s, %s, %s) ORDER BY id DESC LIMIT %s"
+    },
+    {
+      "params": [
+        24
+      ],
+      "rows": [
+        {
+          "guild_id": 24,
+          "name": "Member52"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member02"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member40"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member09"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member64"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member67"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member23"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member75"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member01"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member08"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member38"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member60"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member76"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member68"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member14"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member07"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member06"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member10"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member05"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member36"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member48"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member20"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member44"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member12"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member46"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member24"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member39"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member27"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member16"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member32"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member11"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member70"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member53"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member43"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member54"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member13"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member72"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member17"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member65"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member61"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member25"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member66"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member21"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member69"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member26"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member80zugz"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member19"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member59"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member57"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member42"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member51"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member03"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member30"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member04"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member22"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member41"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member18"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member49"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member28"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member50"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member73"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member33"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member37"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member31"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member29"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member15"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member80"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member74"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member58"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member79"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member78"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member55"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member47"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member35"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member77"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member45"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member63"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member56"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member34"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member62"
+        },
+        {
+          "guild_id": 24,
+          "name": "Member71"
+        }
+      ],
+      "sql": "SELECT c.name, gm.guildid AS guild_id FROM guild_member gm JOIN characters c ON c.guid = gm.guid WHERE gm.guildid IN (%s)"
+    },
+    {
+      "params": [
+        "Member01",
+        "Member02",
+        "Member03",
+        "Member04",
+        "Member05",
+        "Member06",
+        "Member07",
+        "Member08",
+        "Member09",
+        "Member10",
+        "Member11",
+        "Member12",
+        "Member13",
+        "Member14",
+        "Member15",
+        "Member16",
+        "Member17",
+        "Member18",
+        "Member19",
+        "Member20",
+        "Member21",
+        "Member22",
+        "Member23",
+        "Member24",
+        "Member25",
+        "Member26",
+        "Member27",
+        "Member28",
+        "Member29",
+        "Member30",
+        "Member31",
+        "Member32",
+        "Member33",
+        "Member34",
+        "Member35",
+        "Member36",
+        "Member37",
+        "Member38",
+        "Member39",
+        "Member40",
+        "Member41",
+        "Member42",
+        "Member43",
+        "Member44",
+        "Member45",
+        "Member46",
+        "Member47",
+        "Member48",
+        "Member49",
+        "Member50",
+        "Member51",
+        "Member52",
+        "Member53",
+        "Member54",
+        "Member55",
+        "Member56",
+        "Member57",
+        "Member58",
+        "Member59",
+        "Member60",
+        "Member61",
+        "Member62",
+        "Member63",
+        "Member64",
+        "Member65",
+        "Member66",
+        "Member67",
+        "Member68",
+        "Member69",
+        "Member70",
+        "Member71",
+        "Member72",
+        "Member73",
+        "Member74",
+        "Member75",
+        "Member76",
+        "Member77",
+        "Member78",
+        "Member79",
+        "Member80",
+        "Member80zugz",
+        10,
+        20000
+      ],
+      "rows": [
+        {
+          "at": 1796585299,
+          "killer": "Wildspawn Rogue",
+          "map": 429,
+          "name": "Member46"
+        },
+        {
+          "at": 1796584642,
+          "killer": "Gordok Mage-Lord",
+          "map": 429,
+          "name": "Member04"
+        },
+        {
+          "at": 1796584568,
+          "killer": "Gordok Brute",
+          "map": 429,
+          "name": "Member27"
+        },
+        {
+          "at": 1796584181,
+          "killer": "Gordok Brute",
+          "map": 429,
+          "name": "Member27"
+        },
+        {
+          "at": 1796562920,
+          "killer": "Scarlet Monk",
+          "map": 189,
+          "name": "Member20"
+        },
+        {
+          "at": 1796562898,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member45"
+        },
+        {
+          "at": 1796562891,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796562885,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member12"
+        },
+        {
+          "at": 1796562882,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member62"
+        },
+        {
+          "at": 1796561554,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member20"
+        },
+        {
+          "at": 1796561539,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member12"
+        },
+        {
+          "at": 1796561526,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member45"
+        },
+        {
+          "at": 1796561520,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796561514,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member62"
+        },
+        {
+          "at": 1796512492,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796512479,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member62"
+        },
+        {
+          "at": 1796480260,
+          "killer": "Scarlet Abbot",
+          "map": 189,
+          "name": "Member08"
+        },
+        {
+          "at": 1796480250,
+          "killer": "Scarlet Abbot",
+          "map": 189,
+          "name": "Member45"
+        },
+        {
+          "at": 1796480238,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796480231,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member62"
+        },
+        {
+          "at": 1796479590,
+          "killer": "Scarlet Abbot",
+          "map": 189,
+          "name": "Member08"
+        },
+        {
+          "at": 1796479571,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796479568,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member45"
+        },
+        {
+          "at": 1796479565,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member62"
+        },
+        {
+          "at": 1796465803,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796465796,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796465707,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796452357,
+          "killer": "Boneflayer Ghoul",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796449880,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member12"
+        },
+        {
+          "at": 1796449856,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796449849,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796449837,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796434084,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796432233,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796427432,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796427328,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796419620,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796417286,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796416970,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796415694,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796413443,
+          "killer": "Scarlet Medic",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796408449,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member08"
+        },
+        {
+          "at": 1796408440,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member45"
+        },
+        {
+          "at": 1796408437,
+          "killer": "Scarlet Abbot",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796408434,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796406962,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796399679,
+          "killer": "Citizen of Havenshire",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796390542,
+          "killer": "Stonevault Cave Lurker",
+          "map": 70,
+          "name": "Member62"
+        },
+        {
+          "at": 1796389787,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796385605,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796380909,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796376270,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796373286,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member20"
+        },
+        {
+          "at": 1796373283,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member12"
+        },
+        {
+          "at": 1796373267,
+          "killer": "Scarlet Wizard",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796373264,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796368054,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796367872,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796348710,
+          "killer": "Scarlet Captain",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796347327,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796347059,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796317210,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796316879,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796316466,
+          "killer": "Jadespine Basilisk",
+          "map": 70,
+          "name": "Member62"
+        },
+        {
+          "at": 1796315082,
+          "killer": "Shadowforge Archaeologist",
+          "map": 70,
+          "name": "Member12"
+        },
+        {
+          "at": 1796315054,
+          "killer": "Shadowforge Darkcaster",
+          "map": 70,
+          "name": "Member73"
+        },
+        {
+          "at": 1796315048,
+          "killer": "Shadowforge Darkcaster",
+          "map": 70,
+          "name": "Member45"
+        },
+        {
+          "at": 1796315034,
+          "killer": "Shadowforge Archaeologist",
+          "map": 70,
+          "name": "Member62"
+        },
+        {
+          "at": 1796314859,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796314392,
+          "killer": "Stonevault Brawler",
+          "map": 70,
+          "name": "Member12"
+        },
+        {
+          "at": 1796314355,
+          "killer": "Stonevault Brawler",
+          "map": 70,
+          "name": "Member45"
+        },
+        {
+          "at": 1796314315,
+          "killer": "Stonevault Brawler",
+          "map": 70,
+          "name": "Member73"
+        },
+        {
+          "at": 1796314300,
+          "killer": "Stonevault Geomancer",
+          "map": 70,
+          "name": "Member62"
+        },
+        {
+          "at": 1796303765,
+          "killer": "Scarlet Captain",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796300097,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796299900,
+          "killer": "Withered Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796299709,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796299515,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796299326,
+          "killer": "Withered Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796297524,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member12"
+        },
+        {
+          "at": 1796297517,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796297511,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796297502,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796297025,
+          "killer": "Death's Head Necromancer",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796296979,
+          "killer": "Death's Head Necromancer",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796296954,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796296265,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796288353,
+          "killer": "Death's Head Necromancer",
+          "map": 129,
+          "name": "Member71"
+        },
+        {
+          "at": 1796288325,
+          "killer": "Death's Head Necromancer",
+          "map": 129,
+          "name": "Member62"
+        },
+        {
+          "at": 1796286434,
+          "killer": "Scarlet Infantryman",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796277438,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796274310,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796266293,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796263120,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796247762,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796242734,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796238907,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member12"
+        },
+        {
+          "at": 1796238895,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796238889,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796237013,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796220523,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796218122,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796217802,
+          "killer": "Havenshire Colt",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796216249,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796198179,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796189781,
+          "killer": "Scarlet Chaplain",
+          "map": 189,
+          "name": "Member19"
+        },
+        {
+          "at": 1796189766,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member08"
+        },
+        {
+          "at": 1796189756,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796181220,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796171872,
+          "killer": "Havenshire Colt",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796171182,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796169924,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796169805,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796169251,
+          "killer": "Scarlet Centurion",
+          "map": 189,
+          "name": "Member05"
+        },
+        {
+          "at": 1796169236,
+          "killer": "Scarlet Champion",
+          "map": 189,
+          "name": "Member71"
+        },
+        {
+          "at": 1796153416,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796146292,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796144780,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796135639,
+          "killer": "Galgann Firehammer",
+          "map": 70,
+          "name": "Member73"
+        },
+        {
+          "at": 1796135617,
+          "killer": "Shadowforge Geologist",
+          "map": 70,
+          "name": "Member08"
+        },
+        {
+          "at": 1796135605,
+          "killer": "Shadowforge Archaeologist",
+          "map": 70,
+          "name": "Member45"
+        },
+        {
+          "at": 1796134008,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796122838,
+          "killer": "Scarlet Monk",
+          "map": 189,
+          "name": "Member19"
+        },
+        {
+          "at": 1796122810,
+          "killer": "Scarlet Monk",
+          "map": 189,
+          "name": "Member56"
+        },
+        {
+          "at": 1796122807,
+          "killer": "Scarlet Commander Mograine",
+          "map": 189,
+          "name": "Member73"
+        },
+        {
+          "at": 1796112150,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796104778,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796097635,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796092104,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796076391,
+          "killer": "Scarlet Captain",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796074248,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796073071,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796070704,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member08"
+        },
+        {
+          "at": 1796070685,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1796070673,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796070495,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1796064290,
+          "killer": "Havenshire Colt",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796061587,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796061197,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796050076,
+          "killer": "Scarlet Captain",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796049291,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796047301,
+          "killer": "Havenshire Colt",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796019299,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796017477,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796012276,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796012205,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1796010454,
+          "killer": "Tomb Reaver",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1795992598,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795990290,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795988803,
+          "killer": "Scarlet Captain",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795988445,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795987437,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795979366,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795968948,
+          "killer": "Scarlet Infantryman",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795960001,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795955025,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795954673,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795940532,
+          "killer": "Havenshire Colt",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795940303,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member08"
+        },
+        {
+          "at": 1795940290,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1795940285,
+          "killer": "Withered Quilguard",
+          "map": 129,
+          "name": "Member73"
+        },
+        {
+          "at": 1795938986,
+          "killer": "Skeletal Summoner",
+          "map": 129,
+          "name": "Member45"
+        },
+        {
+          "at": 1795933289,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795931710,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member56"
+        },
+        {
+          "at": 1795931694,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795931001,
+          "killer": "Sandfury Witch Doctor",
+          "map": 209,
+          "name": "Member56"
+        },
+        {
+          "at": 1795930987,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member19"
+        },
+        {
+          "at": 1795930981,
+          "killer": "Lava Spout Totem",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795929448,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member19"
+        },
+        {
+          "at": 1795929430,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member56"
+        },
+        {
+          "at": 1795929380,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795915424,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795915296,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795912378,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795907804,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795905951,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795892835,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795892260,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795889434,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795886643,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795884116,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795881181,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795862582,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795860293,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795856789,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795852007,
+          "killer": "Citizen of Havenshire",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795850929,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795845062,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795839695,
+          "killer": "Scarlet Infantryman",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795834135,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795834131,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member29"
+        },
+        {
+          "at": 1795834125,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member32"
+        },
+        {
+          "at": 1795834118,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795834091,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member22"
+        },
+        {
+          "at": 1795827677,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795826130,
+          "killer": "Unstable Corpse",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795823576,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795822821,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795822818,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795822818,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795822805,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795821109,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795821093,
+          "killer": "Reanimated Corpse",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795821074,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795821068,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795821051,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795820470,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795820465,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795819583,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795819582,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795819563,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795819534,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795819529,
+          "killer": "Scholomance Necromancer",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795817133,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795816046,
+          "killer": "Tendris Warpwood",
+          "map": 429,
+          "name": "Member46"
+        },
+        {
+          "at": 1795815926,
+          "killer": "Eldreth Spectre",
+          "map": 429,
+          "name": "Member32"
+        },
+        {
+          "at": 1795814614,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795797815,
+          "killer": "Havenshire Mare",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795789896,
+          "killer": "Sul'lithuz Sandcrawler",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795789839,
+          "killer": "Sandfury Blood Drinker",
+          "map": 209,
+          "name": "Member25"
+        },
+        {
+          "at": 1795788637,
+          "killer": "Sandfury Shadowcaster",
+          "map": 209,
+          "name": "Member64"
+        },
+        {
+          "at": 1795788609,
+          "killer": "Sandfury Shadowcaster",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795788214,
+          "killer": "Sandfury Shadowhunter",
+          "map": 209,
+          "name": "Member25"
+        },
+        {
+          "at": 1795788199,
+          "killer": "Lava Spout Totem",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795787989,
+          "killer": "Sandfury Witch Doctor",
+          "map": 209,
+          "name": "Member05"
+        },
+        {
+          "at": 1795784498,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795784378,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795782930,
+          "killer": "Havenshire Stallion",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795781864,
+          "killer": "Putridus Trickster",
+          "map": 349,
+          "name": "Member55"
+        },
+        {
+          "at": 1795781852,
+          "killer": "Cavern Shambler",
+          "map": 349,
+          "name": "Member11"
+        },
+        {
+          "at": 1795781840,
+          "killer": "Cavern Lurker",
+          "map": 349,
+          "name": "Member64"
+        },
+        {
+          "at": 1795780122,
+          "killer": "High Protector Tarsen",
+          "map": 230,
+          "name": "Member37"
+        },
+        {
+          "at": 1795775088,
+          "killer": "Bael'Gar",
+          "map": 230,
+          "name": "Member37"
+        },
+        {
+          "at": 1795768092,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795762408,
+          "killer": "Scholomance Necrolyte",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795762361,
+          "killer": "Scholomance Necrolyte",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795762329,
+          "killer": "Scholomance Necrolyte",
+          "map": 289,
+          "name": "Member26"
+        },
+        {
+          "at": 1795762314,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795762028,
+          "killer": "",
+          "map": 349,
+          "name": "Member36"
+        },
+        {
+          "at": 1795761734,
+          "killer": "Spectral Researcher",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795761717,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795761715,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795761713,
+          "killer": "Spectral Researcher",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795761711,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795761693,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member26"
+        },
+        {
+          "at": 1795761156,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member33"
+        },
+        {
+          "at": 1795761155,
+          "killer": "Risen Guard",
+          "map": 289,
+          "name": "Member34"
+        },
+        {
+          "at": 1795761155,
+          "killer": "Blood Steward of Kirtonos",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795761152,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795761131,
+          "killer": "Risen Guard",
+          "map": 289,
+          "name": "Member26"
+        },
+        {
+          "at": 1795760522,
+          "killer": "Stable Master Kitrik",
+          "map": 609,
+          "name": "Member63"
+        },
+        {
+          "at": 1795755023,
+          "killer": "Warbringer Construct",
+          "map": 230,
+          "name": "Member24"
+        },
+        {
+          "at": 1795754805,
+          "killer": "Twilight Emissary",
+          "map": 230,
+          "name": "Member24"
+        },
+        {
+          "at": 1795750922,
+          "killer": "Anvilrage Guardsman",
+          "map": 230,
+          "name": "Member24"
+        },
+        {
+          "at": 1795750307,
+          "killer": "Bloodhound",
+          "map": 230,
+          "name": "Member37"
+        },
+        {
+          "at": 1795750215,
+          "killer": "Anvilrage Guardsman",
+          "map": 230,
+          "name": "Member24"
+        },
+        {
+          "at": 1795750142,
+          "killer": "Anvilrage Warden",
+          "map": 230,
+          "name": "Member24"
+        },
+        {
+          "at": 1795746971,
+          "killer": "Reanimated Corpse",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795746954,
+          "killer": "Reanimated Corpse",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795746934,
+          "killer": "Unstable Corpse",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795746934,
+          "killer": "Unstable Corpse",
+          "map": 289,
+          "name": "Member68"
+        },
+        {
+          "at": 1795746680,
+          "killer": "Risen Warrior",
+          "map": 289,
+          "name": "Member15"
+        },
+        {
+          "at": 1795744925,
+          "killer": "Atal'ai Deathwalker's Spirit",
+          "map": 109,
+          "name": "Member01"
+        },
+        {
+          "at": 1795744142,
+          "killer": "Reanimated Corpse",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795743675,
+          "killer": "Atal'ai Deathwalker's Spirit",
+          "map": 109,
+          "name": "Member01"
+        },
+        {
+          "at": 1795743668,
+          "killer": "Atal'ai Deathwalker's Spirit",
+          "map": 109,
+          "name": "Member65"
+        },
+        {
+          "at": 1795743450,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795743433,
+          "killer": "Risen Aberration",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795743432,
+          "killer": "Necrofiend",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795743432,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member15"
+        },
+        {
+          "at": 1795743424,
+          "killer": "Diseased Ghoul",
+          "map": 289,
+          "name": "Member68"
+        },
+        {
+          "at": 1795743125,
+          "killer": "Atal'ai Deathwalker's Spirit",
+          "map": 109,
+          "name": "Member01"
+        },
+        {
+          "at": 1795741960,
+          "killer": "Scholomance Handler",
+          "map": 289,
+          "name": "Member15"
+        },
+        {
+          "at": 1795741950,
+          "killer": "Scholomance Handler",
+          "map": 289,
+          "name": "Member68"
+        },
+        {
+          "at": 1795741942,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795741931,
+          "killer": "Plagued Hatchling",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795740801,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795740786,
+          "killer": "Scholomance Necromancer",
+          "map": 289,
+          "name": "Member68"
+        },
+        {
+          "at": 1795740782,
+          "killer": "Risen Protector",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795740782,
+          "killer": "Spectral Tutor",
+          "map": 289,
+          "name": "Member15"
+        },
+        {
+          "at": 1795740780,
+          "killer": "Scholomance Adept",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795739732,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member68"
+        },
+        {
+          "at": 1795739720,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member21"
+        },
+        {
+          "at": 1795739714,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member27"
+        },
+        {
+          "at": 1795739702,
+          "killer": "Scholomance Acolyte",
+          "map": 289,
+          "name": "Member15"
+        },
+        {
+          "at": 1795739680,
+          "killer": "Scholomance Neophyte",
+          "map": 289,
+          "name": "Member17"
+        },
+        {
+          "at": 1795733489,
+          "killer": "Arcane Nullifier X-21",
+          "map": 90,
+          "name": "Member62"
+        },
+        {
+          "at": 1795729522,
+          "killer": "Constrictor Vine",
+          "map": 349,
+          "name": "Member64"
+        },
+        {
+          "at": 1795728362,
+          "killer": "Whip Lasher",
+          "map": 429,
+          "name": "Member15"
+        },
+        {
+          "at": 1795727383,
+          "killer": "Warpwood Spores",
+          "map": 429,
+          "name": "Member15"
+        }
+      ],
+      "sql": "SELECT character_name AS name, map, killer_name AS killer, UNIX_TIMESTAMP(created_at) AS at FROM overseer_death WHERE character_name IN (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AND created_at >= NOW() - INTERVAL %s DAY AND map NOT IN (0, 1, 530, 571) ORDER BY id DESC LIMIT %s"
+    }
+  ],
+  "surface": "chronicle"
+}
