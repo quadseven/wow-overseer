@@ -1823,7 +1823,7 @@ def route_request(
     if zone_minimums is not None:
         return _route_zone_source(request, label, trade, skills, zone_minimums)
     holders = sorted(
-        (name for name, held in skills.items() if int(held.get(trade, 0)) > 0),
+        (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
         key=lambda name: (name != request.character, name.casefold()),
     )
     if holders:
@@ -1852,9 +1852,9 @@ def _route_zone_source(request, label, trade, skills, zone_minimums):
     minimum = int(minimum)
     holders = sorted(
         (
-            (name, int(held.get(trade, 0)))
-            for name, held in skills.items()
-            if int(held.get(trade, 0)) > 0 and int(held.get(trade, 0)) >= minimum
+            (name, int(trades.get(trade, 0)))
+            for name, trades in skills.items()
+            if int(trades.get(trade, 0)) > 0 and int(trades.get(trade, 0)) >= minimum
         ),
         key=lambda row: (row[0] != request.character, row[0].casefold()),
     )
@@ -1997,7 +1997,7 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
         if not trade:
             continue
         holders = sorted(
-            (name for name, held in skills.items() if int(held.get(trade, 0)) > 0),
+            (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
             key=lambda name: (name != route.request.character, name.casefold()),
         )
         if not holders:
