@@ -1627,7 +1627,11 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     A RAID RECIPE NOBODY IN THE GUILD KNOWS GOES FIRST (#893). From
     guildrun.RAID_RECIPE_LEVEL up, a door in the tier that drops one and fits
     the asker within guildrun.RECIPE_FIT_SLACK levels of the best fit is asked
-    for ahead of the level order, which is still offered beside it.
+    for ahead of the level order, which is still offered beside it. AT THE
+    LEVEL CAP THE HIGHEST NEED GOES FIRST INSTEAD (#3751): a capped asker
+    levels nothing and its pre-raid list is the Molten Core goal's next
+    sub-goal, so from campaignplan.LEVEL_CAP the recipe door ranks behind the
+    needs - and a door that is both is offered once, as the need it is.
     """
     faction = board.factions.get(guild, "")
     band = guildrun.band_of([mate.member.level])
@@ -1640,7 +1644,14 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     if options and options is not done:
         lowest = min(o.door.floor for o in options)
         options = [o for o in options if o.door.floor == lowest]
-    options = _recipe_first(recipe_option, options)
+    # AT THE LEVEL CAP THE OWN NEED LEADS (#3751): a capped asker gains no
+    # experience and its pre-raid list is the Molten Core goal's next
+    # sub-goal, so its highest need is asked for ahead of the recipe hunt.
+    # Below the cap the recipe still goes first (#893).
+    if int(mate.member.level) >= campaignplan.LEVEL_CAP:
+        options = _needs_first(recipe_option, options)
+    else:
+        options = _recipe_first(recipe_option, options)
     if not options:
         return None
     return (options[0].need.rank, name, mate, tuple(options), band, shape)
@@ -1683,6 +1694,16 @@ def _recipe_first(recipe_option, options: list) -> list:
     return [recipe_option] + [
         o for o in options if o.door.keyword != recipe_option.door.keyword
     ]
+
+
+def _needs_first(recipe_option, options: list) -> list:
+    """`options` in the needs' own order, the raid-recipe option - when there
+    is one and no need already offers its door - offered behind them (#3751)."""
+    if recipe_option is None:
+        return options
+    if any(o.door.keyword == recipe_option.door.keyword for o in options):
+        return options
+    return [*options, recipe_option]
 
 
 def _recipe_option(board: _Board, member, guild: str, faction: str, options: list):

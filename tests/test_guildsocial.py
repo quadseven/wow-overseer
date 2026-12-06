@@ -1040,6 +1040,102 @@ class TheDoorsRecordGatesTheAsk(unittest.TestCase):
         with patch.object(guildrun, "fitting_doors", return_value=[temple]):
             self.assertIsNone(gs._recipe_option(board, member, "Cave", "", [option]))
 
+    def preraid_ask(self, level, needs, recipes=None):
+        out = plan(
+            [mate("Auren", level, ROGUE)],
+            needs={"Auren": needs},
+            records=guildrun.shape_records([], NOW),
+            recipes=recipes,
+        )
+        return [p for p in out.posts if p.asker == "Auren"][0]
+
+    def test_at_the_cap_the_top_preraid_need_is_asked_for_ahead_of_the_recipe(self):
+        # #3751: a capped asker levels nothing and its pre-raid list is the
+        # Molten Core goal's next sub-goal, so its highest pre-raid need (the
+        # Depths' Hand of Justice) outranks the Scholomance flask recipe
+        # nobody knows. The recipe door is still offered behind it, named.
+        hand = gs.Need(
+            "Auren",
+            "blackrock-depths",
+            "Hand of Justice",
+            entry=17178,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        talisman = gs.Need(
+            "Auren",
+            "scholomance",
+            "Talisman of Ephemeral Power",
+            entry=18422,
+            gain=3.0,
+            preraid=True,
+            slot="trinket",
+        )
+        flask = "Recipe: Flask of Supreme Power"
+        post = self.preraid_ask(60, [hand, talisman], {"Cave": {289: (flask,)}})
+        self.assertEqual(post.target, "blackrock-depths")
+        self.assertEqual(
+            post.reason,
+            "Hand of Justice, a pre-raid pick for my trinket slot",
+        )
+        self.assertEqual(
+            [o.door.keyword for o in post.options], ["blackrock-depths", "scholomance"]
+        )
+        self.assertIn(flask, gs.door_criteria(post)["scholomance"])
+
+    def test_below_the_cap_the_recipe_door_is_still_asked_for_first(self):
+        # #893 as it stands: at 56 the recipe hunt leads and the Depths need
+        # waits behind it. The flask's Scholomance fits only from 58 up, so
+        # this is the Spire's fire potion recipe, as the test above.
+        hand = gs.Need(
+            "Auren",
+            "blackrock-depths",
+            "Hand of Justice",
+            entry=17178,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        pendant = gs.Need(
+            "Auren",
+            "lower-blackrock-spire",
+            "Black Veil Pendant",
+            entry=3,
+            gain=3.0,
+            preraid=True,
+            slot="neck",
+        )
+        potion = "Recipe: Greater Fire Protection Potion"
+        post = self.preraid_ask(56, [hand, pendant], {"Cave": {229: (potion,)}})
+        self.assertEqual(post.target, "lower-blackrock-spire")
+        self.assertEqual(post.reason, "for %s (nobody knows it)" % potion)
+        self.assertEqual(
+            [o.door.keyword for o in post.options],
+            ["lower-blackrock-spire", "blackrock-depths"],
+        )
+
+    def test_a_recipe_door_that_is_also_the_top_need_is_offered_once(self):
+        # #3751: with the Talisman leading and the flask recipe behind the
+        # same door, the ask asks once, for the item the member wants.
+        talisman = gs.Need(
+            "Auren",
+            "scholomance",
+            "Talisman of Ephemeral Power",
+            entry=18422,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        flask = "Recipe: Flask of Supreme Power"
+        post = self.preraid_ask(60, [talisman], {"Cave": {289: (flask,)}})
+        self.assertEqual(post.target, "scholomance")
+        self.assertEqual([o.door.keyword for o in post.options], ["scholomance"])
+        self.assertEqual(
+            post.reason,
+            "Talisman of Ephemeral Power, a pre-raid pick for my trinket slot",
+        )
+
     def test_a_healthy_door_still_wins_over_a_failing_better_need(self):
         rows = [ended("deadmines", "wiped")] * guildrun.FAILING_RUNS
         out = plan(
