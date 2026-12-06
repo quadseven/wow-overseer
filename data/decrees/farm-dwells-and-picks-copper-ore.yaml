@@ -8,12 +8,12 @@
 # Scope: the dwell step must be logged by the bridge and a Copper Ore must be held at the end with none
 # at the start. A skill-up alone is not asserted: a copper vein gives one only some picks, and the ore
 # in the bags is the pick itself. Nothing is granted but position and free slots.
-# Fresh id (issue 2482): `eph due` keys results by decree id, and batch 5a17fb of the old id
-# farm-dwells-at-a-node-before-hopping was decided disproven, so that id never comes due again. The
-# treatment image it ran on predates the dwell persistence of pull 3602 and the gathering-tool errand
-# of pull 3606, both of which the live box now needs, so the same act is filed under this id to run
-# once more against the current images. The criterion is the ticket's live box word for word, so a
-# proven run ticks it.
+# Fresh id (issue 2482): `eph due` keys results by decree id, and one decided batch under an id is
+# terminal, so that id never comes due again. The old id farm-dwells-at-a-node-before-hopping is
+# decided; pull 3602, which keeps the node-dwell clock across a bridge restart, and pull 3606, which
+# buys the Mining Pick a farm:mining family mines with, both landed after it, and the live box needs
+# both, so this act runs under a fresh id against the current images. The criterion is the ticket's
+# live box word for word, so a proven run ticks it.
 # Fix: wow-overseer pull 2483.
 decree: v1
 id: farm-dwells-and-picks-copper-ore
