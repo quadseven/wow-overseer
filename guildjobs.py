@@ -680,6 +680,10 @@ class Member:
     quests_done: frozenset = frozenset()
     # Kills and items counted toward each logged quest (quest id -> total).
     quest_progress: dict = field(default_factory=dict)
+    # Per-item counts the world credits toward each logged quest
+    # (quest id -> itemcount1..6 in slot order, classquest.py), including
+    # items sitting in the bank, which the carried read never sees.
+    quest_items: dict = field(default_factory=dict)
     # The talent tree played ("Protection", "Holy"), "" when unread or a tie.
     tree: str = ""
     # False for a dead member or a ghost; a dead member is walked nowhere.
