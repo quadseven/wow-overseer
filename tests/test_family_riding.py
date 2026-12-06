@@ -120,7 +120,7 @@ class WhenTheErrandIsHeld(unittest.TestCase):
         )
         self.assertEqual("no_trainer_on_map", self.hold(seat(map_id=1), [refused]))
 
-    def test_unread_ground_is_not_an_errand(self):
+    def test_unread_ground_is_not_a_bounded_walk(self):
         self.assertEqual("unread_ground", self.hold(seat(x=None)))
 
 
@@ -133,6 +133,15 @@ class InThePlan(unittest.TestCase):
             now=1000.0,
             far_slots=None,
         )
+
+    def test_the_walk_is_bounded_like_a_family_class_walk(self):
+        # The bound is now absolute for roster members (#3727): no
+        # walk-to-trainer row is written at any distance, because the world
+        # refuses it; the rank rides the learn errand instead.
+        plan = self.plan([seat()])
+        for step in plan.steps:
+            for row in step.rows:
+                self.assertNotIn("walk-to-trainer", row.command)
 
     def test_an_idle_family_member_gets_no_walk_to_trainer_row(self):
         # #3727: the plan must not write the row the world refuses. The rank
