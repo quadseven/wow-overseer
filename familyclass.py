@@ -157,17 +157,17 @@ def _yards(m, spot) -> float:
     return math.hypot(float(m.x) - float(spot.x), float(m.y) - float(spot.y))
 
 
-def holds(m, move, recent) -> str:
+def holds(m, move, recent, individual=False) -> str:
     """Why this family member is planned no class step now, "" when it may."""
     if move.kind not in GAP_MOVES:
         return NOT_A_GAP_STEP
     if move.spot is None:
         # An item-started take: nothing to walk to.
         return ""
-    return _walk_hold(m, move.spot, recent)
+    return _walk_hold(m, move.spot, recent, individual=individual)
 
 
-def _walk_hold(m, spot, recent) -> str:
+def _walk_hold(m, spot, recent, individual=False) -> str:
     """Why the walk to `spot` is held, "" when it may be made. Ground that is
     not read is not near ground: the walk is held until the member's place is."""
     if m.map_id is None or m.x is None or m.y is None:
@@ -179,7 +179,7 @@ def _walk_hold(m, spot, recent) -> str:
     yards = _yards(m, spot)
     if yards <= REACH_YARDS:
         return ""
-    if getattr(m, "follows", False):
+    if not individual and getattr(m, "follows", False):
         return (
             "%s follows its leader and cannot walk to its giver; a follower makes "
             "only the class step in reach" % m.name

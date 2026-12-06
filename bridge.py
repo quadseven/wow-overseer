@@ -22861,6 +22861,10 @@ class Bridge(discord.Client):
         # Every awaited input is read above, so this timer measures only the
         # synchronous plan, the stretch that once blocked the gateway 40 s.
         plan_started = time.perf_counter()
+        # INDIVIDUAL MODE (#2336): lift the family-class follower hold for an
+        # individual-mode family so its members can walk to their quest giver
+        # between runs. The module (mod-overseer#2336) then lets the walk pass.
+        individual = individual.enabled(getattr(cohort, "key", "") or "")
         plan = guildjobs.plan(
             members, sale_ok=sale_ok,
             masters=facts["masters"], crafters=facts["crafters"],
@@ -22899,6 +22903,7 @@ class Bridge(discord.Client):
             family_members=family_members, family_danger=family_danger,
             family_candidates=facts.get("family_members", ()),
             family_holds=family_class_holds,
+            individual=individual,
             loops=facts.get("death_loops"),
             risks=facts.get("death_risks"),
             avoided=facts.get("death_avoided"))
