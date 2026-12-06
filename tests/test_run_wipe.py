@@ -22,13 +22,62 @@ with stub_modules(pymysql=PYMYSQL):
 
     import campaignplan
     import deathloop
+    import guildjobs
+    import guildroute
     import guildrun
     from apiv2 import health, members
+    from test_guild_rest_supply import member
 
 NOW = 1_800_000_000
 MINUTE = 60
 ZONE, MAP = 2057, 289
 RUN = 6257
+CAP = guildroute.FAR_WALK_YARDS
+
+# The measured sample from ticket #3583: Elfabulous, 18 deaths in The
+# Hinterlands (zone 47) in a day, level 49, mostly to Vilebranch Warrior,
+# inside run 7198. No 5 deaths fall within an hour, so the slow (day-long)
+# rule classifies it.
+HINTERLANDS = 47
+ELFABULOUS = "Elfabulous"
+RUN_7198 = 7198
+
+
+def elfabulous_death(age_minutes, level=49, killer="Vilebranch Warrior"):
+    return {
+        "name": ELFABULOUS,
+        "zone": HINTERLANDS,
+        "map": 0,
+        "level": level,
+        "killer": killer,
+        "age": int(age_minutes * MINUTE),
+    }
+
+
+def eighteen():
+    # 18 deaths spaced an hour apart over 17 hours: none within an hour of
+    # each other, all within the slow (24-hour) window, newest within the
+    # quiet clock.
+    return [elfabulous_death(60 + i * 60) for i in range(18)]
+
+
+def elfabulous_roster(rows, run_of=None):
+    readings = {
+        ELFABULOUS: {"online": True, "life": "alive", "fresh_at": NOW},
+    }
+    guild = [{"name": ELFABULOUS, "level": 49, "guild": "Cave", "rank": 0}]
+    return members.build(
+        {ELFABULOUS: [ELFABULOUS]},
+        guild,
+        [],
+        [],
+        [],
+        {},
+        NOW,
+        readings=readings,
+        deaths=rows,
+        run_of=run_of,
+    )
 
 
 def death(age_minutes, name="Clunk", level=60, killer="Diseased Ghoul"):
@@ -392,6 +441,74 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
         output = "\n".join(captured.output)
         self.assertIn("run 6257 ended - abandoned", output)
         self.assertIn("run wipe (run 6257): 2 members died 10 times", output)
+
+
+class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
+    """Regression for #3583: Elfabulous, 18 deaths in The Hinterlands in a day,
+    level 49, mostly to Vilebranch Warrior, inside run 7198. The slow (day-long)
+    rule classifies it because no 5 deaths fall within an hour."""
+
+    def test_eighteen_deaths_in_a_day_classify_as_a_slow_run_wipe_loop(self):
+        found = deathloop.loops(eighteen(), {ELFABULOUS: 49}, slow=True)
+        self.assertIn(ELFABULOUS, found)
+        loop = found[ELFABULOUS]
+        self.assertEqual(loop.deaths, 18)
+        self.assertEqual(loop.zone, HINTERLANDS)
+        self.assertEqual(loop.level, 49)
+        self.assertTrue(loop.slow)
+        self.assertEqual(loop.killer, "Vilebranch Warrior")
+
+    def test_tagged_with_run_7198_it_is_a_run_wipe(self):
+        loop = deathloop.loops(eighteen(), {ELFABULOUS: 49}, slow=True)[ELFABULOUS]
+        tagged = deathloop.tag_runs(
+            {ELFABULOUS: loop}, {ELFABULOUS: RUN_7198}
+        )[ELFABULOUS]
+        self.assertEqual(tagged.run, RUN_7198)
+        self.assertTrue(
+            tagged.reason().startswith("run wipe (run 7198): died 18 times")
+        )
+        self.assertEqual(tagged.zone, HINTERLANDS)
+        self.assertEqual(tagged.place, "The Hinterlands")
+
+    def test_the_stuck_reader_lists_it_as_a_run_wipe_in_the_hinterlands(self):
+        view = members.stuck_view(
+            elfabulous_roster(eighteen(), {ELFABULOUS: RUN_7198})
+        )
+        rows = {r["name"]: r for r in view["members"]}
+        self.assertEqual(rows[ELFABULOUS]["kind"], "run-wipe")
+        self.assertEqual(
+            rows[ELFABULOUS]["step"], "Run wipe (run 7198) in The Hinterlands"
+        )
+        self.assertTrue(
+            rows[ELFABULOUS]["blocker"].startswith(
+                "Run wipe (run 7198): died 18 times"
+            )
+        )
+        self.assertEqual(view["digest"]["run_wipes"], 1)
+
+    def test_health_reports_it_under_deaths(self):
+        view = members.stuck_view(
+            elfabulous_roster(eighteen(), {ELFABULOUS: RUN_7198})
+        )
+        found = health.stuck_findings(
+            {"members": [dict(view["members"][0], since=NOW - 3 * 3600)]}, NOW
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("Run wipe", found[0]["title"])
+        self.assertEqual(found[0]["area"], "deaths")
+
+    def test_the_escape_sends_elfabulous_out_of_the_hinterlands(self):
+        loop = deathloop.loops(eighteen(), {ELFABULOUS: 49}, slow=True)[ELFABULOUS]
+        tagged = deathloop.tag_runs(
+            {ELFABULOUS: loop}, {ELFABULOUS: RUN_7198}
+        )[ELFABULOUS]
+        m = member(name=ELFABULOUS, level=49, zone_id=HINTERLANDS)
+        found = guildjobs.death_loop_first(
+            m, tagged, None, (), CAP, supply={}
+        )
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0].action, "hearth")
+        self.assertIn("run wipe (run 7198)", found[1])
 
 
 if __name__ == "__main__":
