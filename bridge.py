@@ -31523,14 +31523,15 @@ class Bridge(discord.Client):
         decision = director.decide(
             watcher, target, now=now, moves=memory.moves,
             booted_at=memory.booted_at, new_target=new_target,
+            attach=director.ATTACH_MODE, attached=memory.attached,
+            view_held=memory.view_held,
         )
         source = f"watcher:{row.get('set_by', '')}"[:48]
+        ids = []
         if decision.commands:
             ids = await asyncio.to_thread(_insert_watcher_lines, decision.commands, source)
-            if decision.action == director.BOOT:
-                memory.booted_at = now
-            else:
-                memory.record_move(now)
+        memory.on_decision(decision, target, now)
+        if decision.commands:
             memory.sent_ids, memory.sent_at = list(ids), now
             log.info("watcher: %s -> %s (%s)", decision.action, picked.name, decision.reason)
         note = f"{picked.name}: {decision.action}, {decision.reason}"
@@ -31553,11 +31554,13 @@ class Bridge(discord.Client):
         world = await asyncio.to_thread(_fetch_watch_world)
         watcher = next((s for s in world["spots"] if director.is_watcher(s.name)), None)
         decision = director.retreat(
-            watcher, now=now, moves=memory.moves, unbound=memory.unbound
+            watcher, now=now, moves=memory.moves, unbound=memory.unbound,
+            attach=director.ATTACH_MODE, view_held=memory.view_held,
         )
+        memory.on_presence(watcher is not None)
         if decision.commands:
             await asyncio.to_thread(_insert_watcher_lines, decision.commands, "watcher:rest")
-            memory.record_move(now)
+            memory.on_decision(decision, watcher, now)
             if director.UNBIND_COMMAND in decision.commands:
                 memory.unbound = True
             memory.rest_at = 0.0  # look again at once: the hop is followed by the unbind
