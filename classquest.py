@@ -307,6 +307,8 @@ FOCUS_ITEMS = {
     # type 223 whose own row names quest 9504 (Data4). Read without it, the bag
     # had no use and 9504 read SOURCE for every draenei shaman.
     23749: 223,
+    # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
+    4702: 3,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
@@ -1033,6 +1035,10 @@ class Quest:
     droppable: frozenset = frozenset()
     # (required item, creature entry that drops it) for every dropper with a spawn.
     drops: tuple = ()
+    # (item, creature entry) each USE_HERE source item the quest needs and
+    # the creatures that drop it (a source field when a dropper spawns).
+    source_drops: tuple = ()
+    source_fields: tuple = ()
     # (kind, entry) of each non-creature start: a gameobject or an item.
     other_starts: tuple = ()
     # quest_template_addon.ExclusiveGroup: a positive group lets a player take
@@ -1453,6 +1459,21 @@ def _quest(
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
     )
+    source_drops = tuple(
+        (use.item, e)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+    )
+    source_fields = tuple(
+        (use.item, sp)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+        for sp in by_entry.get(e, ())
+    )
     return Quest(
         qid,
         str(r.get("title") or ""),
@@ -1480,6 +1501,8 @@ def _quest(
             for e in sorted(droppers.get(i, ()))
             if by_entry.get(e)
         ),
+        source_drops,
+        source_fields,
         tuple((others or {}).get(qid, ())),
         max(0, _int(r.get("exclusive"))),
         _sources(r),
