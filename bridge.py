@@ -41684,16 +41684,18 @@ def _row_float(row, key):
 
 
 def _class_quest_state(log_rows, done_rows) -> tuple:
-    """(guid -> {quest: status}, guid -> {quest}, guid -> {quest: progress})
-    from the class quest reads."""
-    log_of, done_of, progress_of = {}, {}, {}
+    """(guid -> {quest: status}, guid -> {quest}, guid -> {quest: progress},
+    guid -> {quest: (itemcount1..6)}) from the class quest reads."""
+    log_of, done_of, progress_of, items_of = {}, {}, {}, {}
     for r in log_rows or ():
         guid, quest = int(r["guid"]), int(r["quest"])
         log_of.setdefault(guid, {})[quest] = int(r["status"])
         progress_of.setdefault(guid, {})[quest] = int(r.get("progress") or 0)
+        items_of.setdefault(guid, {})[quest] = tuple(
+            int(r.get("itemcount%d" % slot) or 0) for slot in range(1, 7))
     for r in done_rows or ():
         done_of.setdefault(int(r["guid"]), set()).add(int(r["quest"]))
-    return log_of, done_of, progress_of
+    return log_of, done_of, progress_of, items_of
 
 
 def _member_supplies(supplies, guid) -> tuple:
@@ -41718,11 +41720,11 @@ def _rewarded_of(rows):
 
 
 def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, eligible,
-                                quest_state=({}, {}, {}), free_slots=None, supplies=None,
+                                quest_state=({}, {}, {}, {}), free_slots=None, supplies=None,
                                 rewarded=None, bag_slots=None, worn=None):
     """Convert fetched guild rows into members, crafters, and quest facts."""
     members, crafters = [], {}
-    quest_log, quests_done, quest_progress = quest_state
+    quest_log, quests_done, quest_progress, quest_items = quest_state
     for r in rows:
         name, guid, guild = str(r["name"]), int(r["guid"]), str(r.get("guild_name") or "")
         if name in family:
@@ -41750,6 +41752,7 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             eligible=name in eligible, quest_log=quest_log.get(guid, {}),
             quests_done=frozenset(quests_done.get(guid, ())),
             quest_progress=quest_progress.get(guid, {}),
+            quest_items=quest_items.get(guid, {}),
             tree=raidroles.tree_of(int(r.get("class_id") or 0),
                                    r.get(raidroles.KEY)),
             alive=guildrun.alive_or_unread(r),
