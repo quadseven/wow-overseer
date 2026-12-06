@@ -239,28 +239,28 @@ class Command(unittest.TestCase):
             for index, (option, value) in enumerate(invalid):
                 with self.subTest(option=option, value=value):
                     out = pathlib.Path(tmp) / f"scenario-{index}.json"
+                    args = [
+                        "--surface",
+                        "chronicle",
+                        "--guild",
+                        GUILD,
+                        "--name",
+                        "invalid-cli",
+                        "--kind",
+                        "realm",
+                        "--source",
+                        "recorder unit test",
+                        option,
+                        value,
+                        "--out",
+                        str(out),
+                    ]
                     with self.assertRaises(SystemExit) as caught:
-                        quietly(
-                            lambda: record.main(
-                                [
-                                    "--surface",
-                                    "chronicle",
-                                    "--guild",
-                                    GUILD,
-                                    "--name",
-                                    "invalid-cli",
-                                    "--kind",
-                                    "realm",
-                                    "--source",
-                                    "recorder unit test",
-                                    option,
-                                    value,
-                                    "--out",
-                                    str(out),
-                                ],
-                                reader=source_of(NOT_A_FULL_CLEAR),
-                            )
-                        )
+                        with (
+                            contextlib.redirect_stdout(io.StringIO()),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            record.main(args, reader=source_of(NOT_A_FULL_CLEAR))
                     self.assertEqual(caught.exception.code, 2)
                     self.assertFalse(out.exists())
 
