@@ -143,11 +143,17 @@ class ClaimsFacadeWiring(unittest.TestCase):
                     self.assertIn("RunBot", result)
                     self.assertIn("MailBot", result)
 
-    def test_stranded_knights_freed_uses_claims_guild_held(self):
+    def test_stranded_knights_freed_uses_claims_freed_knights_for(self):
         methods = _method_nodes()
         fn = methods["_stranded_knights_freed"]
         sub_calls = [_path(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)]
-        self.assertIn("self._claims.guild_held", sub_calls)
+        self.assertIn("self._claims.freed_knights_for", sub_calls)
+        self.assertNotIn(
+            "self._job_steps",
+            BRIDGE.split("def _stranded_knights_freed", 1)[1]
+            .split("\n    async def ", 1)[0]
+            .split("\n    def ", 1)[0],
+        )
 
     def test_bridge_has_no_duplicate_cohort_town_slots_dict(self):
         self.assertFalse(

@@ -12492,10 +12492,9 @@ class Bridge(discord.Client):
         `cohort` is None, a `townslot.Cohort`, or its key. Each other family
         gets its own ledger with the same leases, created on first use.
         """
-        key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
-        if not key:
+        if cohort is None or cohort == "":
             return self._town_slot
-        return self._claims.slot_for(key)
+        return self._claims.slot_for(cohort)
 
     async def _idle_town_slot(self, claimant: str, cohort=None) -> bool:
         """Ask for the family's traveller to be idle, with no successor aim.
@@ -22662,15 +22661,11 @@ class Bridge(discord.Client):
         it for good. Only the step it is itself running (`_job_steps`) holds it.
         The sets that held it are logged, so the next pass shows which.
         Decided in claims.py; this names the holder sets it decides over."""
-        held = self._claims.guild_held(self, exclude=("job step",))
-        freed = self._claims.freed_knights(members, self._job_steps, held)
-        for name, labels in self._claims.stranded_held_labels(
-            members, self._job_steps, held
-        ).items():
-            if name in freed:
-                log.info("guild jobs: %s stands in the death knight start zone and "
-                         "was held by %s; freed for its class quest", name,
-                         ", ".join(labels))
+        freed, held_labels = self._claims.freed_knights_for(self, members)
+        for name, labels in held_labels.items():
+            log.info("guild jobs: %s stands in the death knight start zone and "
+                     "was held by %s; freed for its class quest", name,
+                     ", ".join(labels))
         return freed
 
     async def _plan_guild_jobs(self, members, facts, busy, cap, spawn_walks,

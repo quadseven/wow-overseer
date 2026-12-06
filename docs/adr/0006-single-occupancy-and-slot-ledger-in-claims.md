@@ -9,5 +9,5 @@ All guild walk occupancy sets (`_guild_run_names`, `_job_steps`, `_corps_steps`,
 
 ## Consequences
 
-- Every guild pass in `bridge.py` calls `self._claims.guild_busy(self, ...)` (and `_stranded_knights_freed` calls `self._claims.guild_held(self, exclude=("job step",))`), so adding a new walking pass requires registering it once in `claims.GUILD_WALK_SOURCES` (or `Claims.walks`).
+- Every guild pass in `bridge.py` calls `self._claims.guild_busy(self, ...)` (and `_stranded_knights_freed` calls `self._claims.freed_knights_for(self, members)`), so adding a new walking pass requires registering it once in `claims.GUILD_WALK_SOURCES` (or `Claims.walks`).
 - Intentional exclusions (such as excluding `"guild run"` in `_guild_social_once`, `"hand-over run"` in `_gear_routing_walks`, and `"job step"` in `_stranded_knights_freed`) must be named explicitly via `exclude=` rather than silently omitted from an argument list.

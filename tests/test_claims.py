@@ -505,14 +505,37 @@ class WalkLedgerAndOccupancyRegistry(unittest.TestCase):
         self.assertEqual(freed, {"Brug"})
         self.assertEqual(labels, {"Brug": ("class trainer walk", "post walk")})
 
-    def test_freed_knights_for_keeps_knight_on_its_own_job_step(self):
+    def test_freed_knights_for_frees_every_non_job_pass_and_filters_labels(self):
+        store = claims.Claims()
+        dk = knight("Brug")
+        warrior = knight("Grug", class_id=1)
+        for label, attr in claims.GUILD_WALK_SOURCES:
+            with self.subTest(label=label, attr=attr):
+                owner = types.SimpleNamespace(**{attr: {"Brug": 1.0, "Grug": 1.0}})
+                freed, labels = store.freed_knights_for(owner, [dk, warrior])
+                if label == "job step":
+                    self.assertEqual(freed, set())
+                    self.assertEqual(labels, {})
+                else:
+                    self.assertEqual(freed, {"Brug"})
+                    self.assertEqual(labels, {"Brug": (label,)})
+
+    def test_freed_knights_for_honors_exclude_and_keeps_own_job_step(self):
         store = claims.Claims()
         owner = types.SimpleNamespace(
             _job_steps={"Brug": 1.0},
             _post_walks={"Brug": 2.0},
         )
-        freed, _labels = store.freed_knights_for(owner, [knight("Brug")])
+        freed, labels = store.freed_knights_for(owner, [knight("Brug")])
         self.assertEqual(freed, set())
+        self.assertEqual(labels, {})
+
+        only_post = types.SimpleNamespace(_post_walks={"Brug": 2.0})
+        freed_ex, labels_ex = store.freed_knights_for(
+            only_post, [knight("Brug")], exclude=("post walk",)
+        )
+        self.assertEqual(freed_ex, set())
+        self.assertEqual(labels_ex, {})
 
 
 if __name__ == "__main__":

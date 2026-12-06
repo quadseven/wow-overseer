@@ -617,13 +617,23 @@ class Claims:
         return busy_members(*self.guild_held(owner, exclude=exclude).values(), *extra)
 
     def freed_knights_for(
-        self, owner, members, *, own_label: str = "job step"
+        self, owner, members, *, own_label: str = "job step", exclude=()
     ) -> tuple[set, dict]:
         """Stranded death knights to free from other passes, with holder labels."""
-        held = self.guild_held(owner, exclude=(own_label,))
-        own_steps = self.guild_held(owner).get(own_label, set())
+        all_held = self.guild_held(owner)
+        if own_label not in all_held and own_label not in _GUILD_WALK_LABELS:
+            raise ValueError("unknown guild walk label for own_label: %s" % own_label)
+        excluded = (own_label, *(exclude or ()))
+        held = self.guild_held(owner, exclude=excluded)
+        own_steps = all_held.get(own_label, set())
         freed = self.freed_knights(members, own_steps, held)
-        labels = self.stranded_held_labels(members, own_steps, held)
+        labels = {
+            name: holder_labels
+            for name, holder_labels in self.stranded_held_labels(
+                members, own_steps, held
+            ).items()
+            if name in freed
+        }
         return freed, labels
 
     def freed_knights(self, members, own_steps, held) -> set:

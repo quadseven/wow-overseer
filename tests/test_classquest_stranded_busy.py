@@ -24,7 +24,7 @@ class TheFreedKnight(unittest.TestCase):
         self.assertIn("DEATH_KNIGHT_START_MAP", CLAIMS)
         self.assertIn("def is_stranded_knight", CLAIMS)
         self.assertIn("def stranded_knights", CLAIMS)
-        self.assertIn("self._claims.freed_knights(", BRIDGE)
+        self.assertIn("self._claims.freed_knights_for(", BRIDGE)
 
     def test_only_a_knight_in_its_start_zone_not_on_its_own_step_is_freed(self):
         body = CLAIMS.split("def stranded_knights", 1)[1]
@@ -38,7 +38,7 @@ class TheFreedKnight(unittest.TestCase):
         body = BRIDGE.split("def _stranded_knights_freed", 1)[1].split("\n    def ", 1)[
             0
         ]
-        self.assertIn('self._claims.guild_held(self, exclude=("job step",))', body)
+        self.assertIn("self._claims.freed_knights_for(self, members)", body)
         labels = {label for label, _attr in claims.GUILD_WALK_SOURCES}
         for word in ("guild run", "hand-over run", "crafter walk", "post walk"):
             self.assertIn(word, labels)
