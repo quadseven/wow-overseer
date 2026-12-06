@@ -39995,7 +39995,8 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
     roster = {str(row.get("name") or "") for row in rows}
     leader_of = {
         cohort.leader: cohort.key
-        for cohort in townslot.other_cohorts(rows, family_names)
+        for cohort in townslot.other_cohorts(rows, family_names,
+                                             raidteams.quester_names())
     }
     if escort:
         escort_leader, escort_cohort = escort
@@ -42948,7 +42949,8 @@ def _roster_cohort_rows() -> list:
 
 def _other_cohorts(own_names: list) -> tuple:
     """Every roster family but this bridge's own, with its leader (#150)."""
-    return townslot.other_cohorts(_roster_cohort_rows(), own_names)
+    return townslot.other_cohorts(_roster_cohort_rows(), own_names,
+                                  raidteams.quester_names())
 
 
 def _family_leader(cohort=None) -> str:
@@ -42964,7 +42966,8 @@ def _family_leader(cohort=None) -> str:
 
 def _cohort_leader(key: str) -> str:
     """The leader of the family `key`, read now; "" when it has none."""
-    for cohort in townslot.other_cohorts(_roster_cohort_rows(), ()):
+    for cohort in townslot.other_cohorts(_roster_cohort_rows(), (),
+                                         raidteams.quester_names()):
         if cohort.key == key:
             return cohort.leader
     return ""
