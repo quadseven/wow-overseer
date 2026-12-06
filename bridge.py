@@ -35260,22 +35260,22 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      order["family"], order["keyword"], order["count"],
                      order["reason"])
         all_seated = set(live_seated)
-        # The group-leader guids of the raid heads: the characters named in
-        # overseer_raid_seat.family. A released seat is free only when its
-        # group leader is one of them (#3761).
-        try:
+        # The group-leader guids of the raid heads whose raid the module lets a
+        # seat leave (guildrun.leavable_raid_heads). A released seat is free
+        # only when its group leader is one of them (#3761); a head whose run
+        # owns its party (ASSEMBLE on) is left out, since the module refuses
+        # its members with "is already in a group" (#3801).
+        heads = sorted(guildrun.leavable_raid_heads(seat_rows))
+        raid_heads = set()
+        if heads:
             cur.execute(
-                "SELECT c.guid FROM characters c "
-                "WHERE c.name IN (SELECT DISTINCT family FROM overseer_raid_seat)"
+                "SELECT c.guid FROM characters c WHERE c.name IN (%s)"
+                % ", ".join(["%s"] * len(heads)),
+                tuple(heads),
             )
             raid_heads = {
                 int(r["guid"]) for r in cur.fetchall() if r.get("guid")
             }
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] == 1146:
-                raid_heads = set()
-            else:
-                raise
         if all_seated - seated:
             log.info("guild runs: %d raid seat(s) below level %d are not held and "
                      "level in the dungeons: %s", len(all_seated - seated),
