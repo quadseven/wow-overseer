@@ -120,6 +120,7 @@ import guildcorps
 import guildjobs
 import guineapig
 import deathhold
+import deathavoid
 import deathloop
 import guildlevel
 import guildfacts
@@ -3588,6 +3589,35 @@ def _death_hold_memos():
         log.exception("death loop hold: the standing flags could not be read; "
                       "none is written this pass")
         return None
+
+
+def _death_avoid_memos():
+    """The active native movement contracts, with their expiry times."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT subject, value, expires FROM overseer_bridge_memo "
+                        "WHERE kind=%s AND expires > %s",
+                        (deathavoid.KIND, time.time()))
+            rows = cur.fetchall()
+        return {str(row["subject"]): (json.loads(row["value"]), float(row["expires"]))
+                for row in rows}
+    except (pymysql.err.MySQLError, ValueError, TypeError, KeyError):
+        log.exception("death avoidance: the standing zones could not be read")
+        return None
+
+
+def _write_death_avoids(members, facts) -> None:
+    """Give native idle movement the same avoided zones as guild planning."""
+    memos = _death_avoid_memos()
+    if memos is None:
+        return
+    now = time.time()
+    out = deathavoid.plan(facts.get("death_avoided"),
+                          (str(m.name) for m in members or ()), memos, now)
+    for name, value, expires in out.writes:
+        _memo_upsert(deathavoid.KIND, name, value, now, expires)
+    for name in out.drops:
+        _memo_delete(deathavoid.KIND, name)
 
 
 def _read_moving(members, walking) -> list:
@@ -22625,6 +22655,7 @@ class Bridge(discord.Client):
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152), for this pass's members only.
         await asyncio.to_thread(_flag_death_loop_holds, members, facts)
+        await asyncio.to_thread(_write_death_avoids, members, facts)
         self._log_guild_job_plan(members, plan)
         _log_capped("guild jobs", plan.notes)
         # The death loop's reasons are never capped (#2152): every listed
