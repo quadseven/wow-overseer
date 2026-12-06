@@ -69,7 +69,7 @@ class TheRidingDueRule(unittest.TestCase):
     def test_a_member_at_40_with_no_riding_is_due_apprentice_first(self):
         self.assertEqual((RIDING,), self.due(seat(level=40)))
 
-    def test_the_fee_leaves_the_member_a_float(self):
+    def test_the_apprentice_fee_leaves_the_member_a_float(self):
         broke = seat(money=purse.APPRENTICE.cost + guildjobs.FAMILY_RIDING_FLOAT - 1)
         self.assertEqual((), self.due(broke))
         flush = seat(money=purse.APPRENTICE.cost + guildjobs.FAMILY_RIDING_FLOAT)
