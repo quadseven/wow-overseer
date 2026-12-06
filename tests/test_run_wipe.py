@@ -10,14 +10,17 @@ they are still counted, but the cause is the run's and the reader names it:
 
 import pathlib
 import sys
+import types
 import unittest
+from unittest import mock
 
-from _stub_modules import PYMYSQL, stub_modules
+from _stub_modules import PYMYSQL, fresh_import, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
     HERE = pathlib.Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(HERE))
 
+    import campaignplan
     import deathloop
     import guildrun
     from apiv2 import health, members
@@ -207,6 +210,188 @@ class TheRunsAMemberIsInside(unittest.TestCase):
     def test_a_row_with_no_id_names_no_run(self):
         reader = FakeReader([{"members": "Gronk:tank:warrior:60"}])
         self.assertEqual(guildrun.inside_runs(reader), {})
+
+
+# A bridge imported with stubbed pymysql and a stand-in discord, so the
+# pass can be driven against a fake DB connection.
+_BRIDGE = None
+
+
+def bridge_module():
+    global _BRIDGE
+    if _BRIDGE is None:
+        stub = types.ModuleType("discord")
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+        stub.Client = Client
+        _BRIDGE = fresh_import("bridge", discord=stub, pymysql=PYMYSQL)
+    return _BRIDGE
+
+
+class _WipeCursor:
+    """A fake DB cursor that records writes and answers configured reads."""
+
+    def __init__(self, reads=None):
+        self.reads = list(reads or [])
+        self.writes = []
+        self.lastrowid = 0
+        self.rows = []
+        self._row_index = 0
+        self.rowcount = 0
+
+    def execute(self, sql, args=()):
+        self.writes.append((sql.strip(), tuple(args)))
+        if sql.lstrip().upper().startswith("SELECT"):
+            self.rows = self.reads.pop(0) if self.reads else []
+            self._row_index = 0
+            self.rowcount = len(self.rows)
+        else:
+            self.lastrowid += 1
+            self.rows = []
+            self.rowcount = 1
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        if self.rows:
+            row = self.rows[self._row_index]
+            self._row_index += 1
+            return row
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _WipeConnection:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_connect_wipe(cursor):
+    def connect():
+        return _WipeConnection(cursor)
+
+    return connect
+
+
+class RunWipePassEndsWipingRun(unittest.TestCase):
+    """An inside run whose members cross the run-wipe threshold inside the
+    run's map is ended as abandoned once, with the reason logged."""
+
+    def test_two_looping_members_in_run_map_end_the_run(self):
+        bridge = bridge_module()
+        run_reads = [
+            {
+                "id": 6257,
+                "keyword": "scholomance",
+                "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            }
+        ]
+        scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            for i in range(5):
+                deaths.append(
+                    {
+                        "name": name,
+                        "zone": 2057,
+                        "map": scholo_map,
+                        "level": 60,
+                        "killer": "Diseased Ghoul",
+                        "age": 60 + i * 300,
+                    }
+                )
+        cursor = _WipeCursor(reads=[run_reads, deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            changed = bridge._run_wipe_pass()
+        self.assertEqual(changed, 1)
+        update_sql, args = cursor.writes[-1]
+        self.assertIn("UPDATE overseer_guild_run SET state = 'ended'", update_sql)
+        self.assertIn("outcome = 'abandoned'", update_sql)
+        self.assertEqual(args[1], 6257)
+        self.assertEqual(
+            args[0],
+            "run wipe (run 6257): 2 members died 10 times in all; "
+            "stepping the run down once"[:255],
+        )
+
+    def test_deaths_in_another_map_do_not_step_the_run_down(self):
+        bridge = bridge_module()
+        run_reads = [
+            {
+                "id": 6257,
+                "keyword": "scholomance",
+                "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            }
+        ]
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            for i in range(5):
+                deaths.append(
+                    {
+                        "name": name,
+                        "zone": 1,
+                        "map": 0,
+                        "level": 60,
+                        "killer": "Great Goretusk",
+                        "age": 60 + i * 300,
+                    }
+                )
+        cursor = _WipeCursor(reads=[run_reads, deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            changed = bridge._run_wipe_pass()
+        self.assertEqual(changed, 0)
+        self.assertFalse(
+            any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
+        )
+
+    def test_the_reason_is_logged(self):
+        bridge = bridge_module()
+        run_reads = [
+            {
+                "id": 6257,
+                "keyword": "scholomance",
+                "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            }
+        ]
+        scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            for i in range(5):
+                deaths.append(
+                    {
+                        "name": name,
+                        "zone": 2057,
+                        "map": scholo_map,
+                        "level": 60,
+                        "killer": "Diseased Ghoul",
+                        "age": 60 + i * 300,
+                    }
+                )
+        cursor = _WipeCursor(reads=[run_reads, deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            with self.assertLogs("wow-overseer", level="INFO") as captured:
+                bridge._run_wipe_pass()
+        output = "\n".join(captured.output)
+        self.assertIn("run 6257 ended - abandoned", output)
+        self.assertIn("run wipe (run 6257): 2 members died 10 times", output)
 
 
 if __name__ == "__main__":
