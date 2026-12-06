@@ -66,7 +66,7 @@ def bracers_world():
 
 def holder(bracers=0, status=questers.STATUS_INCOMPLETE, **kw):
     base = dict(
-        name="Mortane",
+        name="Fixtquest",
         level=14,
         race=ORC,
         class_id=PRIEST,
@@ -82,8 +82,21 @@ def holder(bracers=0, status=questers.STATUS_INCOMPLETE, **kw):
 class AQuesterCanFinishCentaurBracers(unittest.TestCase):
     def test_every_common_kolkar_sources_the_bracers(self):
         row = bracers_world().quest(BRACERS_QUEST)
-        for entry, count in KOLKAR_SPAWNS.items():
+        # The world's spawn counts (creature table, read 2026-12-06).
+        for entry, count in (
+            (3272, 70),
+            (3273, 54),
+            (3397, 18),
+            (3275, 14),
+            (3274, 12),
+        ):
             self.assertEqual(sum(s.entry == entry for s in row.fields), count, entry)
+        # The loot rows: a quester short of bracers can take them from every
+        # common Kolkar.
+        self.assertEqual(
+            questers._short_entries(holder(bracers=3), BRACERS_QUEST, row),
+            {3272, 3273, 3397, 3275, 3274},
+        )
 
     def test_the_quest_is_open_to_a_fresh_horde_quester(self):
         fresh = holder(quest_log={}, quest_progress={}, quest_item_objectives={})
