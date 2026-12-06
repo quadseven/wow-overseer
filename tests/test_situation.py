@@ -527,8 +527,12 @@ class FakeWorld:
         self.where = where
         # (status, body) the gateway answers the model call with, if not 200.
         self.refuse = refuse
+        # head -> (status, body) for the model call made with that head's frame.
+        self.refuse_for = {}
         self.calls = []
         self.requests = []
+        self.asked_for = []
+        self._frame_of = None
 
     def __call__(self, url, body, timeout):
         self.calls.append(url)
@@ -539,9 +543,13 @@ class FakeWorld:
                 {"has_frame": self.has_frame, "captured_seconds_ago": self.age}
             ).encode()
         if "/api/frame" in url:
+            self._frame_of = url.rsplit("name=", 1)[1]
             return 200, JPEG
         request = json.loads(body)
         self.requests.append(request)
+        self.asked_for.append(self._frame_of)
+        if self._frame_of in self.refuse_for:
+            return self.refuse_for[self._frame_of]
         if self.refuse is not None:
             return self.refuse
         text = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
@@ -632,6 +640,48 @@ class Vision(unittest.TestCase):
         world.refuse = None
         self.assertEqual(vision.SEEN, asyncio.run(s.look("Grug")).status)
         self.assertEqual(2, len(world.requests))
+
+    def test_one_heads_bad_request_leaves_the_other_heads_looking(self):
+        """A 400 (or 413, 422) is about the request one head's frame made,
+        not about the model. It holds that head off for the backoff and no
+        other: Zug keeps looking every minute while Grug's frame is refused."""
+        world, clock = FakeWorld(), Clock()
+        world.refuse_for["Grug"] = (
+            400,
+            json.dumps({"error": {"type": "BadRequestError"}}).encode(),
+        )
+        s = seer(world, clock)
+        with self.assertLogs("wow-overseer.vision", "WARNING") as logged:
+            self.assertEqual(vision.FAILED, asyncio.run(s.look("Grug")).status)
+        self.assertIn("Grug", logged.output[0])
+        self.assertIn("HTTP 400 BadRequestError", logged.output[0])
+        for step in range(0, 14):
+            clock.now = 1000.0 + 60 * step + 1
+            self.assertEqual(vision.SEEN, asyncio.run(s.look("Zug")).status)
+            self.assertEqual(vision.UNAVAILABLE, asyncio.run(s.look("Grug")).status)
+        self.assertEqual(1, world.asked_for.count("Grug"))
+        self.assertEqual(14, world.asked_for.count("Zug"))
+        del world.refuse_for["Grug"]
+        clock.now = 1000.0 + vision.MODEL_BACKOFF_SECONDS
+        self.assertEqual(vision.SEEN, asyncio.run(s.look("Grug")).status)
+
+    def test_only_a_gone_model_stops_every_head(self):
+        for status in (400, 413, 422, 500, 502):
+            world, clock = FakeWorld(), Clock()
+            world.refuse_for["Grug"] = (status, b"{}")
+            s = seer(world, clock)
+            with self.assertLogs("wow-overseer.vision", "WARNING"):
+                asyncio.run(s.look("Grug"))
+            self.assertEqual(vision.SEEN, asyncio.run(s.look("Zug")).status, status)
+        for status in sorted(vision.MODEL_GONE):
+            world, clock = FakeWorld(), Clock()
+            world.refuse_for["Grug"] = (status, b"{}")
+            s = seer(world, clock)
+            with self.assertLogs("wow-overseer.vision", "WARNING"):
+                asyncio.run(s.look("Grug"))
+            look = asyncio.run(s.look("Zug"))
+            self.assertEqual(vision.UNAVAILABLE, look.status, status)
+            self.assertEqual(["Grug"], world.asked_for)
 
     def test_a_refusal_without_a_json_body_is_still_named(self):
         self.assertEqual("HTTP 502", vision.refusal(502, b"<html>"))

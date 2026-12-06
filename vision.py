@@ -28,11 +28,14 @@ BOUNDED THE WAY jev.Client IS. One look per head per LOOK_SECONDS at most,
 answered from the last look in between; one hard deadline; no retry. A slow
 or absent model costs the question its `leader_screen` field and nothing else.
 
-FAILS CLOSED. A model call the gateway answers with an error (no target for
-the model, a model the engine does not hold, an engine that takes no images)
-will not fix itself in a minute, so every look stops for MODEL_BACKOFF_SECONDS
-and one warning names the status and the gateway's reason. Asking again each
-minute only fills the gateway's error rate, which its canary gate reads.
+FAILS CLOSED. A model call the gateway answers with an error will not fix
+itself in a minute, so it stops looks for MODEL_BACKOFF_SECONDS and one
+warning names the status and the gateway's reason. Asking again each minute
+only fills the gateway's error rate, which its canary gate reads. Only a
+status that says the MODEL is gone (MODEL_GONE: no target for it, or a model
+the engine does not hold) stops every head; any other error, such as a 400
+or 413 one head's frame caused, stops that head alone, so one bad frame never
+blinds the others.
 
 NOT ATTESTATION. frames.py says it: anything on the network can post a frame
 under any name. A small model's reading of one frame can also simply be
@@ -65,6 +68,10 @@ TIMEOUT_SECONDS = 20.0
 LOOK_SECONDS = 60.0
 # After the gateway refuses the model call, no look for this long.
 MODEL_BACKOFF_SECONDS = 900.0
+# Statuses that mean the model or its target is unavailable to every request:
+# the gateway's 503 when no engine serves the model, and an engine's 404 for a
+# model it does not hold. Every other error is held against one head only.
+MODEL_GONE = frozenset({404, 503})
 # A frame older than this is not what the screen shows now.
 FRESH_SECONDS = 120
 
@@ -231,6 +238,8 @@ class Look:
     latency_ms: int = 0
     # Set only when the gateway answered the model call with an error.
     refused: str = ""
+    # That error's HTTP status, 0 when there was none.
+    refused_status: int = 0
 
     def state(self, now: float) -> dict | None:
         """What the Jev state carries, or None when nothing was seen."""
@@ -334,8 +343,10 @@ class Seer:
         if self.on and not vision_url.endswith(CHAT_PATH):
             log.warning("vision: VISION_URL must end in %s; off", CHAT_PATH)
             self.on = False
-        # Monotonic time before which no model call is made, after a refusal.
+        # Monotonic time before which no model call is made: for every head
+        # after a MODEL_GONE refusal, per head after any other refusal.
         self._down_until = 0.0
+        self._head_down_until: dict = {}
         self._transport = transport or _http
         self._clock = clock
         self._last: dict = {}
@@ -362,7 +373,7 @@ class Seer:
         now = self._clock()
         if not self.on:
             return Look(name, OFF, now)
-        if now < self._down_until:
+        if now < max(self._down_until, self._head_down_until.get(name, 0.0)):
             return Look(name, UNAVAILABLE, now)
         prior = self._last.get(name)
         if prior is not None and now - prior.at < self.every:
@@ -382,14 +393,8 @@ class Seer:
         finally:
             self._busy.discard(name)
         self._last[name] = found
-        if found.refused and found.at >= self._down_until:
-            self._down_until = found.at + self.backoff
-            log.warning(
-                "vision: the gateway refused model %s (%s); no look for %ds",
-                self.model,
-                found.refused,
-                int(self.backoff),
-            )
+        if found.refused:
+            self._refused(found)
         log.info(
             "vision: %s status=%s frame_age=%s latency_ms=%d%s",
             name,
@@ -399,6 +404,28 @@ class Seer:
             (" screen=" + found.fields["screen"]) if found.fields else "",
         )
         return found
+
+    def _refused(self, found: Look) -> None:
+        """Hold off after the gateway refused a model call: every head when
+        the status says the model is gone, else only the head that asked."""
+        until = found.at + self.backoff
+        if found.refused_status in MODEL_GONE:
+            self._down_until = max(self._down_until, until)
+            log.warning(
+                "vision: the gateway refused model %s (%s); no look for %ds",
+                self.model,
+                found.refused,
+                int(self.backoff),
+            )
+            return
+        self._head_down_until[found.name] = until
+        log.warning(
+            "vision: the gateway refused %s's look (%s); no look by %s for %ds",
+            found.name,
+            found.refused,
+            found.name,
+            int(self.backoff),
+        )
 
     def _look_now(self, name: str, now: float) -> Look:
         sep = "&" if "?" in self.frame_url else "?"
@@ -437,6 +464,7 @@ class Seer:
                 frame_age=int(age),
                 latency_ms=latency,
                 refused=refusal(status, raw),
+                refused_status=int(status),
             )
         try:
             reply = json.loads(raw)
