@@ -30,6 +30,7 @@ from fidelity import derive, fixture, replay, surfaces, verify
 from liveproof import run as liveproof
 
 _PLACEHOLDER = re.compile(r"%%|%s")
+MAX_LOOKBACK_DAYS = 365
 
 
 class Refused(ValueError):
@@ -43,6 +44,8 @@ def positive_days(value: str) -> int:
         raise argparse.ArgumentTypeError("days must be an integer") from exc
     if days < 1:
         raise argparse.ArgumentTypeError("days must be at least 1")
+    if days > MAX_LOOKBACK_DAYS:
+        raise argparse.ArgumentTypeError("days must be at most %s" % MAX_LOOKBACK_DAYS)
     return days
 
 
@@ -182,7 +185,7 @@ def main(argv=None, reader=None, env=None) -> int:
     ap.add_argument(
         "--days",
         type=positive_days,
-        help="Chronicle history window in days (defaults to the live feed's 7 days)",
+        help="Chronicle history window in days, 1 to 365 (defaults to the live feed's 7 days)",
     )
     ap.add_argument("--name", required=True)
     ap.add_argument("--kind", choices=fixture.KINDS, default=fixture.REALM)

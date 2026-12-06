@@ -227,6 +227,43 @@ class Command(unittest.TestCase):
         self.assertEqual(fx.proves, (2709,))
         self.assertEqual(replay.run(fx).problems, [])
 
+    def test_bad_days_and_run_values_are_refused_without_writing(self):
+        invalid = (
+            ("--days", "0"),
+            ("--days", "-1"),
+            ("--days", str(record.MAX_LOOKBACK_DAYS + 1)),
+            ("--run", "0"),
+            ("--run", "-1"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (option, value) in enumerate(invalid):
+                with self.subTest(option=option, value=value):
+                    out = pathlib.Path(tmp) / f"scenario-{index}.json"
+                    with self.assertRaises(SystemExit) as caught:
+                        quietly(
+                            lambda: record.main(
+                                [
+                                    "--surface",
+                                    "chronicle",
+                                    "--guild",
+                                    GUILD,
+                                    "--name",
+                                    "invalid-cli",
+                                    "--kind",
+                                    "realm",
+                                    "--source",
+                                    "recorder unit test",
+                                    option,
+                                    value,
+                                    "--out",
+                                    str(out),
+                                ],
+                                reader=source_of(NOT_A_FULL_CLEAR),
+                            )
+                        )
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertFalse(out.exists())
+
     def test_a_refused_capture_leaves_no_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "scenario.json"
