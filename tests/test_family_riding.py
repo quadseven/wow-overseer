@@ -50,7 +50,10 @@ class TheRidingDueRule(unittest.TestCase):
     def test_a_level_60_member_with_gold_and_no_riding_is_due_apprentice(self):
         self.assertEqual((RIDING,), self.due(seat()))
 
-    def test_apprentice_held_and_the_gold_for_journeyman_is_due(self):
+    def test_apprentice_held_and_the_gold_for_journeyman_buys_it(self):
+        # The journeyman rank is due: riding_due_skill names 762, and the
+        # learn errand buys it (the old walk row this test name pinned is
+        # refused for roster characters, #3727).
         self.assertEqual((RIDING,), self.due(seat(skills={RIDING: (75, 75)})))
 
     def test_apprentice_held_and_too_little_gold_for_journeyman_waits(self):
@@ -84,6 +87,41 @@ class TheRidingDueRule(unittest.TestCase):
             ranks=guildjobs.riding_due_skill(60, 300 * GOLD, {}),
         )
         self.assertEqual(("Grugg", RIDING), learnaim.rank_errand([row]))
+
+
+class WhenTheErrandIsHeld(unittest.TestCase):
+    """The holds the deleted walk step was gated by, now named by
+    `family_riding_hold`: each still decides whether the learn errand is
+    due this pass (#3727 kept the gates, retired the walk)."""
+
+    def hold(self, member, recent=()):
+        return guildjobs.family_riding_hold(member, list(recent))
+
+    def test_not_while_offline_dead_or_fighting(self):
+        self.assertEqual("offline", self.hold(seat(online=False)))
+        self.assertEqual("dead", self.hold(seat(alive=False)))
+        self.assertEqual("in_combat", self.hold(seat(in_combat=True)))
+
+    def test_not_while_following_its_leader(self):
+        self.assertEqual("following", self.hold(seat(follows=True)))
+
+    def test_not_twice_inside_the_riding_cooldown(self):
+        self.assertEqual("cooldown", self.hold(seat(), [ago(30)]))
+
+    def test_asked_again_after_the_cooldown(self):
+        self.assertEqual("learn_errand", self.hold(seat(), [ago(600)]))
+
+    def test_a_refusal_for_no_trainer_on_the_map_is_not_asked_again_there(self):
+        refused = ago(
+            600,
+            refusal=guildjobs.NO_TRAINER_ON_MAP_REFUSAL,
+            skill_id=RIDING,
+            map_id=1,
+        )
+        self.assertEqual("no_trainer_on_map", self.hold(seat(map_id=1), [refused]))
+
+    def test_unread_ground_is_not_an_errand(self):
+        self.assertEqual("unread_ground", self.hold(seat(x=None)))
 
 
 class InThePlan(unittest.TestCase):
