@@ -262,5 +262,64 @@ class ACreatureSpawnHasAZone(unittest.TestCase):
         self.assertEqual(0, places.zone_id_at(99999, 0.0, 0.0))
 
 
+class SkinningIsACreatureFieldNotANodeField(unittest.TestCase):
+    """`farm:skinning` (#2416): the corpse-field slice of the farm job.
+
+    A skinner's field is beasts its skinning can take, never gathering
+    nodes: the node survey is rejected for this order outright.
+    """
+
+    def skin_order(self):
+        return farmjob.Order(
+            job="farm:skinning", skill="skinning", name="skinning skill"
+        )
+
+    def skinner(self, value=16):
+        skills = {name: {} for name in FAMILY}
+        skills["Bork"] = {"skinning": value}
+        return skills
+
+    def test_a_beast_inside_the_skin_cap_is_the_field(self):
+        # Skinning 16 caps at creature level 11 (guildjobs.skinnable_level).
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(
+                skills=self.skinner(16),
+                creatures=(creature(1000, 0, level=10), creature(2000, 0, level=40)),
+                spawns=(node(500, 0),),
+            ),
+        )
+        self.assertEqual(farmjob.WALK, step.action)
+        self.assertIsInstance(step.spawn, farmjob.Creature)
+        self.assertEqual(10, step.spawn.level)
+
+    def test_no_beast_inside_the_cap_ends_with_the_cap_named(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(skills=self.skinner(16), creatures=(creature(1000, 0, level=40),)),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("level 11", step.line)
+
+    def test_nobody_with_skinning_ends_naming_the_trade(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(
+                skills={name: {} for name in FAMILY},
+                creatures=(creature(1000, 0, level=10),),
+            ),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("nobody in the family has skinning", step.line)
+
+    def test_the_node_survey_is_never_used(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(skills=self.skinner(16), creatures=(), spawns=(node(500, 0),)),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertNotIn("node", step.line)
+
+
 if __name__ == "__main__":
     unittest.main()

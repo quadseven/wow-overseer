@@ -45429,6 +45429,39 @@ def _farm_reads_for(state: dict, got: dict, gathered: int):
         stood_since=state["stand"][1])
 
 
+def _farm_skin_creatures(leader_at, skills) -> list:
+    """Skinnable beast spawns near the leader, as farmjob.Creature rows.
+
+    The skinning band's ceiling is the family's best skinning value
+    (guildjobs.skinnable_level); the survey reads the same skinnable-beast
+    spawns the craft-feed path uses (_survey_job_beasts), and a spawn with
+    no zone is dropped, as for kill drops.
+    """
+    if not leader_at or leader_at.get("map_id") is None:
+        return []
+    best = 0
+    for trades in (skills or {}).values():
+        try:
+            best = max(best, int((trades or {}).get("skinning") or 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    cap = guildjobs.skinnable_level(best)
+    if not cap:
+        return []
+    here = int(leader_at["map_id"])
+    x, y = float(leader_at.get("pos_x") or 0.0), float(leader_at.get("pos_y") or 0.0)
+    out = []
+    for spot, level in _survey_job_beasts(here, x, y, 1, cap):
+        zone = places.zone_id_at(here, spot.x, spot.y)
+        if not zone:
+            continue
+        out.append(farmjob.Creature(
+            map_id=here, zone_id=zone, x=spot.x, y=spot.y,
+            z=float(getattr(spot, "z", 0.0) or 0.0), lock_id=0,
+            name=spot.name, guid=spot.spawn, level=int(level), chance=0.0))
+    return out
+
+
 def _farm_reads(names: list, leader: str, item: int, skill: str, since: float,
                 zone_since: float | None = None, visited: dict | None = None) -> dict:
     """Everything farmjob.decide needs for one family, in one thread.
@@ -45452,12 +45485,20 @@ def _farm_reads(names: list, leader: str, item: int, skill: str, since: float,
                                        farmjob.skill_locks(skill, best))
     levels = _fetch_family_levels(names)
     # A KILL DROP (#2524): an item no node holds is read as creature spawns.
-    creatures = (_farm_item_creatures(item, leader_at, levels)
-                 if item and not spawns else [])
+    # SKINNING (#2416): a corpse field, never nodes, read the same way.
+    if skill == farmjob.SKINNING:
+        creatures = _farm_skin_creatures(leader_at, skills)
+    else:
+        creatures = (_farm_item_creatures(item, leader_at, levels)
+                     if item and not spawns else [])
     zone_levels = {}
     order = farmjob.Order(job="", item=item, skill=skill, name=name)
-    open_, _refused = (farmjob.usable_kills(order, creatures, levels) if creatures
-                       else farmjob.usable(order, spawns, skills))
+    if skill == farmjob.SKINNING:
+        open_, _refused = farmjob.usable_skins(creatures, skills, levels)
+    elif creatures:
+        open_, _refused = farmjob.usable_kills(order, creatures, levels)
+    else:
+        open_, _refused = farmjob.usable(order, spawns, skills)
     here = int((leader_at or {}).get("zone_id") or 0)
     for rank, (_far, zone, _nodes, near) in enumerate(
             farmjob.fields(open_, leader_at, visited or {}, time.time())):
