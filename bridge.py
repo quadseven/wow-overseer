@@ -35419,8 +35419,10 @@ def _guild_social_drops(cur) -> dict:
     source_npcs = guildsocial.source_npc_entries(gearscore.load_item_book())
     if source_npcs:
         npc_holes = ",".join(["%s"] * len(source_npcs))
+        # The SQL places {npc_holes} in both UNION branches: 2N placeholders.
         cur.execute(
-            guildsocial.SOURCE_LOOT_SQL.format(npc_holes=npc_holes), source_npcs
+            guildsocial.SOURCE_LOOT_SQL.format(npc_holes=npc_holes),
+            source_npcs + source_npcs,
         )  # noqa: S608 - placeholders only
         loot.extend(cur.fetchall())
         encounters.extend(guildsocial.source_encounter_rows(gearscore.load_item_book()))
