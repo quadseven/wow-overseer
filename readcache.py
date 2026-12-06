@@ -30,9 +30,19 @@ The clock is injectable so the expiry is tested without sleeping.
 
 from __future__ import annotations
 
+import concurrent.futures
+import logging
 import threading
 import time
 from typing import Any, Callable
+
+log = logging.getLogger(__name__)
+
+
+_REFRESH_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="readcache-refresh"
+)
+_REFRESH_QUEUE = threading.Semaphore(8 * 4)
 
 
 class _Flight:
@@ -92,9 +102,11 @@ class ReadCache:
                 if leader:
                     flight = self._flights[key] = _Flight()
         if refresh:
-            threading.Thread(
-                target=self._refresh, args=(key, build, ttl, stale, flight), daemon=True
-            ).start()
+            if not _REFRESH_QUEUE.acquire(blocking=False):
+                # Queue saturated: serve the stale snapshot and skip this
+                # refresh; the next caller will try again.
+                return hit[2]
+            _REFRESH_EXECUTOR.submit(self._refresh, key, build, ttl, stale, flight)
             return hit[2]
         if not leader:
             flight.done.wait()
@@ -120,10 +132,11 @@ class ReadCache:
             flight.ok, flight.value = True, value
             self._store(key, value, ttl, stale)
         except Exception:
-            pass
+            log.exception("readcache refresh failed for %r", key)
         finally:
             with self._lock:
                 self._flights.pop(key, None)
+            _REFRESH_QUEUE.release()
             flight.done.set()
 
     def _store(self, key: str, value: Any, ttl: float, stale: float = 0.0) -> None:
@@ -140,3 +153,16 @@ class ReadCache:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+
+    def get_fresh(self, key: str) -> Any:
+        """Return the cached value for `key` if it is still fresh, else None.
+
+        A stale entry is not returned: the caller must not be served an old
+        probe snapshot when a fresh one is not available. This never builds
+        and never touches the database.
+        """
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None and self._clock() < hit[0]:
+                return hit[2]
+        return None

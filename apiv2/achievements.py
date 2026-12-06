@@ -39,8 +39,6 @@ import json
 import re
 from dataclasses import dataclass
 
-import readcache
-
 import council
 import guildrun
 
@@ -851,7 +849,6 @@ WIPED_RUNS_READ = 200
 # a window's runs keeps every first in it.
 RUNS_READ = 5000
 FEED_LIMIT = 120
-CACHE_SECONDS = 60.0
 
 EVENT_KINDS = (
     "item_loot",
@@ -1117,12 +1114,6 @@ def feed_view(guilds: list, f: dict) -> dict:
 
 # ----------------------------------------------------------------- handler --
 
-_CACHE = readcache.ReadCache(CACHE_SECONDS)
-
-
-def clear_cache() -> None:
-    _CACHE.clear()
-
 
 def _for_member(ctx, name: str) -> dict:
     def make():
@@ -1132,12 +1123,11 @@ def _for_member(ctx, name: str) -> dict:
             name, fetch(ctx, [name], [guild] if guild else [], roster=roster_)
         )
 
-    return _CACHE.get("name:" + name, make)
+    return make()
 
 
 def _for_guilds(ctx, guilds: list) -> dict:
-    key = "guilds:" + ",".join(guilds)
-    return _CACHE.get(key, lambda: feed_view(guilds, fetch(ctx, None, guilds)))
+    return feed_view(guilds, fetch(ctx, None, guilds))
 
 
 def achievements(query: dict, ctx) -> tuple[int, dict]:
