@@ -13361,11 +13361,21 @@ class Bridge(discord.Client):
         zone_minimums = await asyncio.to_thread(
             _fetch_zone_gathering_minimums, leader)
         now = time.monotonic()
+        # WHETHER THE HOUSE LISTS any of the requested reagents, so a buy
+        # route the house cannot answer can fall back to a family gatherer
+        # instead of holding the family on job=craft with nothing to buy.
+        try:
+            listed = await asyncio.to_thread(
+                _fetch_listed_counts, sorted(entries))
+        except pymysql.err.MySQLError:
+            listed = None
+            log.exception("craft_rhythm: could not read auction listings; "
+                          "buy routes are not fallen back to gather")
         _log_material_routes("forgotten", craft_rhythm.expire_requests(pending, now))
         _log_material_routes("answered", craft_rhythm.settle_requests(pending, held))
         _log_material_routes("moved", craft_rhythm.escalate_requests(pending, now))
         _log_material_routes("routed", craft_rhythm.take_requests(
-            pending, requests, kinds, skills, held, now, zone_minimums))
+            pending, requests, kinds, skills, held, now, zone_minimums, listed))
         return craft_rhythm.open_routes(
             {key: route for key, route in pending.items()
              if route.request.character in names})
