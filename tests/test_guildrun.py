@@ -652,7 +652,7 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         full = frozenset({"Bluk"})
         self.assertEqual(
             guildrun.why_not(bluk, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full),
+                             seated=held, seated_in_raid=full, raid_heads={1062}),
             "",
         )
 
@@ -664,7 +664,7 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         full = frozenset({"Grug"})
         self.assertEqual(
             guildrun.why_not(grug, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full),
+                             seated=held, seated_in_raid=full, raid_heads={1062}),
             guildrun.SEATED_IN_RAID,
         )
 
@@ -675,7 +675,19 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         full = frozenset({"Bluk"})
         self.assertEqual(
             guildrun.why_not(other, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full),
+                             seated=held, seated_in_raid=full, raid_heads={1062}),
+            guildrun.GROUPED,
+        )
+
+    def test_a_released_seat_not_grouped_by_a_raid_head_still_grouped(self):
+        """#3761: a released seat whose group leader is not a raid head is
+        not freed, even though it holds a seat in the raid."""
+        other = member("Other", 55, MAGE, group_leader=9999)
+        held = frozenset()
+        full = frozenset({"Other"})
+        self.assertEqual(
+            guildrun.why_not(other, set(), set(), set(), set(),
+                             seated=held, seated_in_raid=full, raid_heads={1062}),
             guildrun.GROUPED,
         )
 

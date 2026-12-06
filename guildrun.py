@@ -391,6 +391,7 @@ class Member:
     target_tree: str = ""
     map_id: int = 0
     grouped: bool = False
+    group_leader: int = 0
     in_combat: bool = False
     alive: bool = True
     online: bool = True
@@ -492,6 +493,7 @@ def member_from_row(row: dict) -> Member | None:
         target_tree=str(row.get("target_tree") or ""),
         map_id=map_id,
         grouped=bool(row.get("group_leader")),
+        group_leader=int(row.get("group_leader") or 0),
         in_combat=bool(row.get("in_combat")),
         alive=_alive(row),
         online=bool(row.get("online", 1)),
@@ -568,6 +570,7 @@ def why_not(
     owed=frozenset(),
     seated=frozenset(),
     seated_in_raid=frozenset(),
+    raid_heads=frozenset(),
 ) -> str:
     """Why this member cannot be picked now, or "".
 
@@ -577,6 +580,10 @@ def why_not(
     `seated_in_raid` is every name that holds a seat in an ordered raid
     (overseer_raid_seat), held or released. A released seat whose only group
     is its own family's ordered raid is free for a finder run or ask (#3761).
+
+    `raid_heads` is the group-leader guids of the raid heads: a released seat
+    is free only when its group leader is one of them, so a released seat that
+    has joined another party (a death-loop or class-quest party) stays GROUPED.
 
     `owed` is the names of the members that owe a class quest: the operator's
     rule is that a class quest comes before any dungeon, so none is picked."""
@@ -603,7 +610,11 @@ def why_not(
     if member.in_combat:
         return "in combat"
     if member.grouped:
-        if member.name in seated_in_raid and member.name not in seated:
+        if (
+            member.name in seated_in_raid
+            and member.name not in seated
+            and member.group_leader in raid_heads
+        ):
             return ""
         return GROUPED
     return ""
