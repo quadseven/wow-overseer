@@ -75,6 +75,7 @@ class Clock:
 
 class TheSlowReadsAreShared(unittest.TestCase):
     def test_every_slow_read_has_a_lifetime_and_a_stale_window(self):
+        """{  "docstring": "Verify that every slow read is configured in the shared read windows with a positive lifetime and stale window." }"""
         self.assertEqual(set(map_server.SHARED_READ_WINDOWS), SLOW_READS)
         for path, (ttl, stale, _writes_probe) in map_server.SHARED_READ_WINDOWS.items():
             with self.subTest(path):
@@ -101,6 +102,7 @@ class TheSlowReadsAreShared(unittest.TestCase):
 
 class EverySharedPathIsAPlainRead(unittest.TestCase):
     def test_no_shared_path_is_a_post_or_operator_route(self):
+        """{ "test_name": "EverySharedPathIsAPlainRead.test_no_shared_path_is_a_post_or_operator_route" }"""
         for path in sorted(map_server.SHARED_GET_PATHS):
             if path.startswith("/api/v2/"):
                 # /api/v2/ paths are served through the apiv2 prefix route in
@@ -114,6 +116,7 @@ class EverySharedPathIsAPlainRead(unittest.TestCase):
                 self.assertNotIn(path, map_server.OPERATOR_ROUTES)
 
     def test_each_handler_takes_only_the_query_and_the_realm_context(self):
+        """{   "return": null,   "params": [   {   "name": "self",   "description": "the test case instance"   }   ],   "raises": [   {   "type": "AssertionError",   "description": "if a shared path handler signature is not in ALLOWED_PARAMETERS or if source contains any CALLER_DATA word"   }   ],   "description": "Verifies that every shared GET path handler accepts only the query and realm context parameters and does not reference caller data in its source."}"""
         for path in sorted(map_server.SHARED_GET_PATHS):
             if path.startswith("/api/v2/"):
                 continue
@@ -135,6 +138,10 @@ class TheWindowThroughTheServer(unittest.TestCase):
     PATH = "/api/needs"
 
     def setUp(self):
+        """{
+          "docstring": "Initialize the test environment by setting up a mock clock, patching the shared read cache, and registering a request handler for the configured path.\n\nThe handler increments the call counter, sends the next answer as a JSON response, and signals the refreshed event. Also unpacks the TTL and stale duration for the path from the shared read windows mapping.\n\nReturns:\n    None"
+        }
+        """
         self.clock = Clock()
         cache = readcache.ReadCache(map_server.SHARED_READ_SECONDS, clock=self.clock)
         patcher = mock.patch.object(map_server, "SHARED_READS", cache)
@@ -225,6 +232,7 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
     window get the stale snapshot at once without waiting or a 503."""
 
     def setUp(self):
+        """{   "Returns": "None",   "brief": "Initializes the test case by setting up a mocked clock, replacing SHARED_READS with a ReadCache, patching map_server.apiv2.handle with a fake handler, and initializing call count and answer fixtures."}"""
         self.clock = Clock()
         cache = readcache.ReadCache(map_server.SHARED_READ_SECONDS, clock=self.clock)
         patcher = mock.patch.object(map_server, "SHARED_READS", cache)
@@ -277,6 +285,7 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
         self.fail("the refresh never finished")
 
     def test_in_the_stale_window_answers_at_once_and_refreshes_once(self):
+        """{"name": "test_in_the_stale_window_answers_at_once_and_refreshes_once", "description": "Verifies that a caller in the stale window receives the cached snapshot immediately while triggering exactly one background refresh. First primes the cache with a single build, advances the clock into the stale window, then performs a second build. Asserts the total call count is 2 and the response is immediate without a 503 or waiting for the refresh."}"""
         path = "/api/v2/goal"
         ttl, _, _ = map_server.SHARED_READ_WINDOWS[path]
         # Prime the cache: first caller builds and stores.
@@ -297,6 +306,7 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
         # Every build path goes through _answer, which opens a fresh
         # realmread.Session per build, so a background refresh never reuses a
         # closed session.
+        """{"calls": "The number of API calls made during the test."}"""
         path = "/api/v2/achievements"
         self._build_once(path)
         self.clock.now += map_server.SHARED_READ_WINDOWS[path][0] + 1

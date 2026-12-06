@@ -75,6 +75,7 @@ class CrossZoneLoopAndRisk(unittest.TestCase):
         return deaths(4, every=10, start=2, zone=self.FELWOOD, level=49)
 
     def test_risk_intervention_issues_when_member_in_risk_zone_with_loop_elsewhere(self):
+        """{ "test_case": "test_risk_intervention_issues_when_member_in_risk_zone_with_loop_elsewhere" }"""
         rows = self.felwood_risk_rows() + self.feralas_loop_rows()
         loops, risks, avoided = deathloop.judge(rows, {"Clunk": 49})
         self.assertIn("Clunk", loops)

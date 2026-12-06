@@ -184,25 +184,36 @@ class TheReadOnlyPortBlocksProbeWrites(unittest.TestCase):
     the read-only port unless a fresh cached snapshot is available."""
 
     def setUp(self):
+        """{  "ro_port" : "_serve(self, map_server.ReadOnlyHandler)" }"""
         self.ro_port = _serve(self, map_server.ReadOnlyHandler)
 
     def test_auras_get_is_refused_when_uncached(self):
+        """{ "Returns": "None", "Raises": "AssertionError" }"""
         status, headers, body = _request(self.ro_port, "GET", "/api/auras")
         self.assertEqual(status, 403)
         self.assertEqual(body, b"read-only port: probe writes are blocked")
         self.assertEqual(headers.get("Connection"), "close")
 
     def test_meter_get_is_refused_when_uncached(self):
+        """{ "description": "Tests that a GET request to the read-only port's meter API is refused with a 403 status, returns a body indicating probe writes are blocked, and closes the connection." }"""
         status, headers, body = _request(self.ro_port, "GET", "/api/meter")
         self.assertEqual(status, 403)
         self.assertEqual(body, b"read-only port: probe writes are blocked")
         self.assertEqual(headers.get("Connection"), "close")
 
     def test_a_non_probe_shared_get_still_answers_on_read_only_port(self):
+        """{
+            "status": 200,
+            "path": "/",
+            "method": "GET",
+            "port": "ro_port"
+        }
+        """
         status, _, _ = _request(self.ro_port, "GET", "/")
         self.assertEqual(status, 200)
 
     def test_a_fresh_cached_auras_snapshot_is_served_on_read_only_port(self):
+        """{"cached": true}"""
         key = map_server._shared_key("/api/auras", {})
         cached = (200, "application/json", b'{"cached": true}', "no-cache")
         map_server.SHARED_READS._store(key, cached, 5.0, 10.0)
@@ -213,6 +224,7 @@ class TheReadOnlyPortBlocksProbeWrites(unittest.TestCase):
         self.assertEqual(body, b'{"cached": true}')
 
     def test_a_fresh_cached_meter_snapshot_is_served_on_read_only_port(self):
+        """{ "description": "Verifies that a GET request to the read-only port for /api/meter returns the cached snapshot stored in SHARED_READS with a 200 status and the expected JSON body.", "setup": "Stores a cached meter response in map_server.SHARED_READS under the shared key for /api/meter and registers a cleanup to clear the cache.", "request": "Sends a GET request to the read-only port at /api/meter.", "assertions": ["The response status is 200.", "The response body is b'{\"cached\": true}'."] }"""
         key = map_server._shared_key("/api/meter", {})
         cached = (200, "application/json", b'{"cached": true}', "no-cache")
         map_server.SHARED_READS._store(key, cached, 5.0, 10.0)

@@ -8148,6 +8148,7 @@ class ReadOnlyHandler(Handler):
         return False
 
     def do_GET(self):  # noqa: N802 (stdlib naming)
+        """{ "raw_text": "Handle an HTTP GET request.\n\nIf the requested path is a shared read window with an active probe, serve a\nfresh cached snapshot when available; otherwise refuse the request with a\n403 response because probe writes are blocked on the read-only port.\nFor all other requests, delegate to the superclass implementation. \"\"\" " }"""
         path = self.path.split("?", 1)[0]
         window = SHARED_READ_WINDOWS.get(path)
         if window is not None and window[2]:

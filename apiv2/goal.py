@@ -346,6 +346,12 @@ def build(rd, guild: str) -> dict:
 
 
 def goal(query: dict, ctx) -> tuple[int, dict]:
+    """{
+        "query": "A dictionary containing request parameters, expected to include a 'guild' key.",
+        "ctx": "The application context used for scope resolution and data access.",
+        "returns": "A tuple containing an HTTP status code and a response dictionary. Returns 400 if no guild is provided, 404 if the guild is not found, or 200 with the built guild data if successful."
+    }
+    """
     asked = (query.get("guild") or [""])[0].strip()
     if not asked:
         return 400, {"error": "say guild="}

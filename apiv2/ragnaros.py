@@ -208,6 +208,7 @@ def build(ctx, guild: str) -> dict:
 
 
 def ragnaros(query: dict, ctx) -> tuple[int, dict]:
+    """{ "guild": "str, optional" }"""
     asked = (query.get("guild") or [""])[0].strip()
     if not asked:
         return 400, {"error": "say guild="}
