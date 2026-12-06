@@ -308,6 +308,37 @@ LOOT_SQL = (
     "AND ct.entry IN (SELECT creditEntry FROM acore_world.instance_encounters "
     "WHERE creditType = 0)"
 )
+# Loot of the dungeon-source NPCs the gear lists name (data/bis/items.json
+# `sources[].npcs`), which instance_encounters never credits: Spellweaver's
+# Turban, Diana's Pearl Necklace, Briarwood Reed and the other named upgrade
+# targets drop from trash and mid-bosses the encounter read leaves out (#2208).
+# One hop of reference loot is included, the same hop _GUILD_ITEM_SET_SQL
+# takes. The item book already named the piece, so Quality is not filtered
+# here. `npc_holes` is the bound creature-entry list.
+_SOURCE_ITEM_COLUMNS = (
+    "it.name AS item_name, it.Quality AS quality, it.ItemLevel AS item_level, "
+    "it.RequiredLevel AS required_level, it.AllowableClass AS allowable_class, "
+    "it.class, it.subclass, it.InventoryType AS inventory_type, it.armor, "
+    "it.block, it.delay, it.dmg_min1, it.dmg_max1, it.holy_res, it.fire_res, "
+    "it.nature_res, it.frost_res, it.shadow_res, it.arcane_res, "
+    + ", ".join("it.stat_type%d, it.stat_value%d" % (n, n) for n in range(1, 11))
+)
+SOURCE_LOOT_SQL = (
+    # S608: the column lists are constants; the npc list is bound.
+    "SELECT clt.Item AS Item, ct.entry AS creature, " + _SOURCE_ITEM_COLUMNS + " "  # noqa: S608
+    "FROM acore_world.creature_loot_template clt "
+    "JOIN acore_world.creature_template ct ON ct.lootid = clt.Entry "
+    "JOIN acore_world.item_template it ON it.entry = clt.Item "
+    "WHERE clt.Reference = 0 AND ct.entry IN ({npc_holes}) "
+    "UNION ALL "
+    "SELECT r.Item AS Item, ct.entry AS creature, " + _SOURCE_ITEM_COLUMNS + " "  # noqa: S608
+    "FROM acore_world.creature_loot_template clt "
+    "JOIN acore_world.reference_loot_template r "
+    "  ON r.Entry = clt.Reference AND r.Reference = 0 "
+    "JOIN acore_world.creature_template ct ON ct.lootid = clt.Entry "
+    "JOIN acore_world.item_template it ON it.entry = r.Item "
+    "WHERE clt.Reference <> 0 AND ct.entry IN ({npc_holes})"
+)
 # The families' campaigns: the dungeon each queue is running now, and since
 # when, so the head says so once per start.
 CAMPAIGNS_SQL = (
@@ -575,6 +606,41 @@ def index_drops(encounter_rows: list, loot_rows: list) -> dict:
                 seen.add((wing, item))
                 out.setdefault(map_id, []).append((row, boss_name[creature]))
     return out
+
+
+def source_encounter_rows(items: dict) -> list:
+    """Synthetic encounter rows for every dungeon-source NPC in the item book.
+
+    `items` is data/bis/items.json's `items` map. Each `sources` entry of
+    type dungeon names a map and the NPCs that drop the piece; those NPCs are
+    not instance_encounters credit entries, so ENCOUNTERS_SQL never sees them
+    and their loot never reaches needs_for (#2208). One row per (map, npc);
+    the display name is the piece the list named, which is what the need
+    line says anyway.
+    """
+    out: list = []
+    seen: set = set()
+    for entry, item in sorted((items or {}).items(), key=lambda kv: int(kv[0])):
+        name = str(item.get("name") or ("item %s" % entry))
+        for source in item.get("sources") or ():
+            if str(source.get("type") or "") != "dungeon":
+                continue
+            map_id = int(source.get("map") or 0)
+            for npc in source.get("npcs") or ():
+                try:
+                    creature = int(npc)
+                except (TypeError, ValueError):
+                    continue
+                key = (map_id, creature)
+                if map_id and creature and key not in seen:
+                    seen.add(key)
+                    out.append({"map_id": map_id, "creature": creature, "name": name})
+    return out
+
+
+def source_npc_entries(items: dict) -> list:
+    """The creature entries of source_encounter_rows, sorted, for the SQL."""
+    return sorted({int(row["creature"]) for row in source_encounter_rows(items)})
 
 
 def _wing_of(map_id: int, creature: int) -> str | None:

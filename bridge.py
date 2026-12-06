@@ -131,6 +131,7 @@ import roadtoragnaros
 import guildpug
 import seatmeter
 import guildsocial
+import gearscore
 import holdings
 import hunterpet
 import interview
@@ -35403,7 +35404,13 @@ _GUILD_SOCIAL_DROPS: dict | None = None
 
 def _guild_social_drops(cur) -> dict:
     """guildsocial.index_drops over every door's map, read once per process:
-    the world's bosses and loot do not change under a running bridge."""
+    the world's bosses and loot do not change under a running bridge.
+
+    The encounter read is not the whole dungeon: the gear lists' dungeon
+    sources name NPCs instance_encounters never credits (Spellweaver's
+    Turban and the rest, #2208), so their loot is read too, one hop of
+    reference loot included, and indexed under the source's map.
+    """
     global _GUILD_SOCIAL_DROPS
     if _GUILD_SOCIAL_DROPS is not None:
         return _GUILD_SOCIAL_DROPS
@@ -35412,7 +35419,18 @@ def _guild_social_drops(cur) -> dict:
     cur.execute(guildsocial.ENCOUNTERS_SQL.format(holes=holes), maps)  # noqa: S608 - placeholders only
     encounters = list(cur.fetchall())
     cur.execute(guildsocial.LOOT_SQL.format(holes=holes), maps)  # noqa: S608 - placeholders only
-    found = guildsocial.index_drops(encounters, list(cur.fetchall()))
+    loot = list(cur.fetchall())
+    source_npcs = guildsocial.source_npc_entries(gearscore.load_item_book())
+    if source_npcs:
+        npc_holes = ",".join(["%s"] * len(source_npcs))
+        # The SQL places {npc_holes} in both UNION branches: 2N placeholders.
+        cur.execute(
+            guildsocial.SOURCE_LOOT_SQL.format(npc_holes=npc_holes),
+            source_npcs + source_npcs,
+        )  # noqa: S608 - placeholders only
+        loot.extend(cur.fetchall())
+        encounters.extend(guildsocial.source_encounter_rows(gearscore.load_item_book()))
+    found = guildsocial.index_drops(encounters, loot)
     if found:
         _GUILD_SOCIAL_DROPS = found
     return found
