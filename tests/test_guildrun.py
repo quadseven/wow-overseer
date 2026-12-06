@@ -1679,11 +1679,14 @@ class TheWiring(unittest.TestCase):
         self.assertIn("item_guid=run_id", start)
 
     def test_a_member_in_a_run_is_left_alone_by_the_guild_passes(self):
+        import claims
+
         self.assertEqual(
             BRIDGE.count('busy = set(getattr(self, "_guild_run_names", ())) | '), 0
         )
+        self.assertIn(("guild run", "_guild_run_names"), claims.GUILD_WALK_SOURCES)
         self.assertGreaterEqual(
-            BRIDGE.count('self._claims.busy(getattr(self, "_guild_run_names", ())'),
+            BRIDGE.count("self._claims.guild_busy(self"),
             6,
         )
 

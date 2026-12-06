@@ -33,19 +33,33 @@ class TheFreedKnight(unittest.TestCase):
         self.assertIn("m.name not in self._job_steps", body)
 
     def test_the_sets_that_held_it_are_logged(self):
-        body = BRIDGE.split("def _stranded_knights_freed", 1)[1]
-        for word in ("guild run", "hand-over run", "crafter walk"):
-            self.assertIn(word, body)
+        import claims
+
+        body = BRIDGE.split("def _stranded_knights_freed", 1)[1].split("\n    def ", 1)[
+            0
+        ]
+        self.assertIn('self._claims.guild_held(self, exclude=("job step",))', body)
+        labels = {label for label, _attr in claims.GUILD_WALK_SOURCES}
+        for word in ("guild run", "hand-over run", "crafter walk", "post walk"):
+            self.assertIn(word, labels)
 
     def test_a_class_trainer_walk_does_not_hold_the_knight(self):
         # 2026-12-04 (#3666): the hourly trainer walk the module refuses at
         # once held Brug for its 45 minute step window, so the class quest
         # pass met "is already on another guild walk" nearly every time.
-        body = BRIDGE.split("def _stranded_knights_freed", 1)[1].split("\n    def ", 1)[
-            0
-        ]
-        self.assertIn('"class trainer walk": getattr(self, "_train_walks", ())', body)
-        self.assertIn('"gear fetch walk": getattr(self, "_gear_fetch_walks", ())', body)
+        from types import SimpleNamespace
+
+        import claims
+
+        owner = SimpleNamespace(
+            _train_walks={"Brug": 1.0},
+            _gear_fetch_walks={"Brug": 1.0},
+            _post_walks={"Brug": 1.0},
+        )
+        held = claims.Claims().guild_held(owner, exclude=("job step",))
+        self.assertIn("Brug", held["class trainer walk"])
+        self.assertIn("Brug", held["gear fetch walk"])
+        self.assertIn("Brug", held["post walk"])
 
     def test_a_trainer_walk_alone_frees_the_stranded_knight(self):
         from types import SimpleNamespace
