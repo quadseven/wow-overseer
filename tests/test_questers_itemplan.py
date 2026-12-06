@@ -46,13 +46,13 @@ def bracers():
 
 
 def quest_widget():
-    """An uncommon stack an open quest still needs: the plan must keep it."""
+    """A quest-class stack an open quest still needs: the plan must keep it."""
     return guildjobs.Carried(
         guid=23,
         entry=501,
         count=1,
-        item_class=4,
-        subclass=4,
+        item_class=12,
+        subclass=0,
         quality=2,
         sell_price=100,
         name="Quest Widget",
@@ -84,7 +84,8 @@ def templates():
         disenchant_id=7,
         disenchant_skill=25,
     )
-    return {500: dict(plate), 501: dict(plate)}
+    quest = dict(plate, item_class=12, subclass=0)
+    return {500: dict(plate), 501: quest}
 
 
 def extras():
@@ -125,18 +126,10 @@ class TheQuesterItemplanFacts(unittest.TestCase):
             worn_rows=[{"name": "Mirra", "class_id": 2, "level": 60}],
             extras=extras(),
         )
-        by_guid = {}
-        for d in report.plan.decisions:
-            by_guid[d.key[2] if len(d.key) > 2 else None] = d
-        routes = {d.key: d.route for d in report.plan.decisions}
-        self.assertTrue(
-            any(route == itemplan.DISENCHANT for route in routes.values()),
-            routes,
-        )
-        self.assertNotIn(
-            itemplan.DISENCHANT,
-            [routes[k] for k in routes if 23 in [str(x) for x in k]],
-        )
+        # A decision's key names its entry third (holder, loc, entry, index).
+        routes = {d.key[2]: d.route for d in report.plan.decisions}
+        self.assertEqual(itemplan.DISENCHANT, routes[500], routes)
+        self.assertEqual(itemplan.KEEP_CARRY, routes[501], routes)
 
 
 class TheQuesterPassCallsTheItemplan(unittest.IsolatedAsyncioTestCase):
@@ -182,6 +175,32 @@ class TheQuesterPassCallsTheItemplan(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             await bridge.Bridge._quester_itemplan(fake, ["Mirra"], carried, [mirra()])
+
+
+class ThePassItselfReachesTheItemplan(unittest.TestCase):
+    def test_a_full_bagged_quester_reaches_the_itemplan_from_the_pass(self):
+        """The gate in `_quester_once` itself (#3650 review): a pass over a
+        quester with no free bag slots calls `_quester_itemplan` with that
+        quester, so removing the call or the full-bags selection fails here
+        even though the helper's own tests stay green."""
+        from test_questers_bridge import Pass, bridge, quester
+
+        run = Pass([quester(free_slots=0)])
+        run.self._quester_itemplan = mock.AsyncMock()
+        carried = {"Mirra": (bracers(),)}
+        with (
+            mock.patch.object(
+                bridge,
+                "_fetch_quester_bags",
+                return_value=(carried, {}, ()),
+            ),
+            mock.patch.object(bridge, "_KEEP", SimpleNamespace(now=lambda: set())),
+        ):
+            run.run(now=100.0)
+        run.self._quester_itemplan.assert_awaited_once()
+        args = run.self._quester_itemplan.await_args.args
+        self.assertEqual(["Mirra"], args[0])
+        self.assertEqual(carried, args[1])
 
 
 if __name__ == "__main__":
