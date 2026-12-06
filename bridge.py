@@ -35050,7 +35050,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated, "in_runs": in_runs,
-            "seated": seated, "seated_in_raid": all_seated, "raid_heads": raid_heads,
+            "seated": seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
             "in_flight_by_guild": by_guild, "history": history,
