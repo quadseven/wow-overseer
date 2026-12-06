@@ -709,6 +709,85 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         fetch = BRIDGE[BRIDGE.index("def _fetch_guild_run_facts(") :]
         self.assertIn("guildrun.raid_hold(", fetch[: fetch.index("\ndef ")])
 
+    def test_a_released_raid_seat_grouped_in_its_family_raid_is_free(self):
+        """#3761: a released raid seat (below 60, not held) whose only group
+        is its own family's ordered raid is free for a finder run or ask."""
+        bluk = member("Bluk", 55, MAGE, group_leader=1062)
+        held = frozenset()
+        full = frozenset({"Bluk"})
+        self.assertEqual(
+            guildrun.why_not(
+                bluk,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            "",
+        )
+
+    def test_a_held_raid_seat_still_returns_the_seated_reason(self):
+        """#3761: a held seat in the same family raid still returns the
+        seated reason."""
+        grug = member("Grug", 60, WARRIOR, group_leader=1062)
+        held = frozenset({"Grug"})
+        full = frozenset({"Grug"})
+        self.assertEqual(
+            guildrun.why_not(
+                grug,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.SEATED_IN_RAID,
+        )
+
+    def test_a_member_grouped_in_another_party_still_grouped(self):
+        """#3761: a member grouped in any other party is still GROUPED."""
+        other = member("Other", 55, MAGE, group_leader=9999)
+        held = frozenset()
+        full = frozenset({"Bluk"})
+        self.assertEqual(
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.GROUPED,
+        )
+
+    def test_a_released_seat_not_grouped_by_a_raid_head_still_grouped(self):
+        """#3761: a released seat whose group leader is not a raid head is
+        not freed, even though it holds a seat in the raid."""
+        other = member("Other", 55, MAGE, group_leader=9999)
+        held = frozenset()
+        full = frozenset({"Other"})
+        self.assertEqual(
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.GROUPED,
+        )
+
     def test_no_item_level_gate_below_sixty(self):
         """#532: the item-level gate held 117 of 132 members out of the
         dungeons that gear them. Low item level alone never holds a member."""

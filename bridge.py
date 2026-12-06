@@ -35029,12 +35029,28 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      order["family"], order["keyword"], order["count"],
                      order["reason"])
         all_seated = set(live_seated)
+        # The group-leader guids of the raid heads: the characters named in
+        # overseer_raid_seat.family. A released seat is free only when its
+        # group leader is one of them (#3761).
+        try:
+            cur.execute(
+                "SELECT c.guid FROM characters c "
+                "WHERE c.name IN (SELECT DISTINCT family FROM overseer_raid_seat)"
+            )
+            raid_heads = {
+                int(r["guid"]) for r in cur.fetchall() if r.get("guid")
+            }
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] == 1146:
+                raid_heads = set()
+            else:
+                raise
         if all_seated - seated:
             log.info("guild runs: %d raid seat(s) below level %d are not held and "
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated, "in_runs": in_runs,
-            "seated": seated,
+            "seated": seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
             "in_flight_by_guild": by_guild, "history": history,
@@ -35801,7 +35817,9 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
             continue
         mates.append(mate)
         why = guildrun.why_not(mate.member, facts["busy"], facts["resting"],
-                               facts["family"], facts["benched"])
+                               facts["family"], facts["benched"],
+                               seated_in_raid=facts.get("seated_in_raid", frozenset()),
+                               raid_heads=facts.get("raid_heads", frozenset()))
         if not why and mate.name in mid_job:
             why = _ON_A_GUILD_JOB
         if why:
