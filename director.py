@@ -54,6 +54,23 @@ from typing import Iterable, Mapping, Sequence, TypedDict
 
 WATCHER_NAME = os.environ.get("OVERSEER_WATCHER_NAME", "Watcher").strip() or "Watcher"
 
+
+def attach_mode(env: Mapping[str, str]) -> bool:
+    """Is the camera attached by viewpoint (#3807, a spike) instead of moved?
+
+    Off unless OVERSEER_WATCH_ATTACH says on. The module answers `watch` and
+    `unwatch` only from the revision that parses them, so the setting is turned
+    on for a world whose worldserver runs that revision."""
+    return (env.get("OVERSEER_WATCH_ATTACH") or "").strip().lower() in (
+        "1",
+        "true",
+        "on",
+        "yes",
+    )
+
+
+ATTACH_MODE = attach_mode(os.environ)
+
 _NAME_RE = re.compile(r"^[A-Za-z]{2,12}$")
 
 # ---------------------------------------------------------------- allow-list --
@@ -78,10 +95,17 @@ BOOT_COMMANDS = (
 HOP_COMMAND = ".tele stormwind"
 UNBIND_COMMAND = ".instance unbind all"
 
+# The viewpoint lines (mod-overseer, ParseObserveRow): `watch <name>` points the
+# camera's view at a character on its own map and instance, and `unwatch` gives
+# it back. The module's WATCH_VERB and UNWATCH_VERB are the same words, pinned
+# by tests/test_director.py.
+WATCH_VERB = "watch"
+UNWATCH_COMMAND = "unwatch"
+
 _FIXED = frozenset(
     c.lstrip(".") for c in BOOT_COMMANDS if not c.startswith(".modify")
-) | {HOP_COMMAND.lstrip("."), UNBIND_COMMAND.lstrip(".")}
-_APPEAR_RE = re.compile(r"^appear [a-z]{2,12}$")
+) | {HOP_COMMAND.lstrip("."), UNBIND_COMMAND.lstrip("."), UNWATCH_COMMAND}
+_NAMED_RE = re.compile(r"^(?:appear|" + WATCH_VERB + r") [a-z]{2,12}$")
 _SPEED_RE = re.compile(r"^modify speed all ([0-9]{1,2}(?:\.[0-9])?)$")
 _WS = re.compile(r"\s+")
 
@@ -93,7 +117,7 @@ def _normalize(command: str) -> str:
 def observer_allows(command: str) -> bool:
     """Is this the Watcher's to run? Whole-line match, never a prefix."""
     body = _normalize(command)
-    if body in _FIXED or _APPEAR_RE.match(body):
+    if body in _FIXED or _NAMED_RE.match(body):
         return True
     m = _SPEED_RE.match(body)
     return bool(m) and 0.1 <= float(m.group(1)) <= MAX_SPEED
@@ -215,6 +239,7 @@ R_RATE = "rate_limited"
 R_SETTLING = "settling"
 R_AT_REST = "at_rest"
 R_FAILED = "move_failed"
+R_OTHER_MAP = "other_map"
 
 REFUSALS = {
     R_WATCHER_OFFLINE: "the Watcher is not in the world (its client is not logged in)",
@@ -231,6 +256,8 @@ REFUSALS = {
     R_SETTLING: "the Watcher is still taking up its observer state",
     R_AT_REST: "the order has ended and the Watcher is out of every instance",
     R_FAILED: "the world refused the move",
+    R_OTHER_MAP: "the target is on another map or instance, and the camera's view "
+    "attaches only on its own; the Watcher must be placed there first",
 }
 
 
@@ -863,6 +890,23 @@ BOOT, HOLD, FOLLOW, HOP, APPEAR, REFUSE, RETREAT = (
     "refuse",
     "retreat",
 )
+ATTACH, ATTACHED, RELEASE = "attach", "attached", "release"
+
+# An attach is written again after this long even when the director believes
+# the view is held: the module releases the view before a far teleport that can
+# still be aborted, and a target can leave and come back between two ticks, so
+# the director's belief can go stale with nothing in the snapshot to show it.
+# The module answers a `watch` for the view it already holds without touching it.
+REATTACH_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class View:
+    """The last `watch` the module was sent and did not refuse."""
+
+    name: str
+    place: tuple[int, int]
+    at: float
 
 
 @dataclass(frozen=True)
@@ -901,8 +945,13 @@ def _refuse(code: str) -> Decision:
     return Decision(REFUSE, reason=REFUSALS[code], code=code)
 
 
-def _refusal_for(watcher: Spot | None, target: Spot | None) -> Decision | None:
-    """The reasons the Watcher must not move at all, in the order they are named."""
+def _refusal_for(
+    watcher: Spot | None, target: Spot | None, *, attach: bool = False
+) -> Decision | None:
+    """The reasons the Watcher must not move at all, in the order they are named.
+
+    A group matters only to `.appear` into a dungeon, so a view set by `watch`
+    is not refused for it."""
     if watcher is None:
         return _refuse(R_WATCHER_OFFLINE)
     if target is None:
@@ -911,9 +960,36 @@ def _refusal_for(watcher: Spot | None, target: Spot | None) -> Decision | None:
         return _refuse(R_SELF)
     if target.map_id in ARENA_MAPS:
         return _refuse(R_ARENA)
-    if watcher.group_leader:
+    if watcher.group_leader and not attach:
         return _refuse(R_GROUPED)
     return None
+
+
+def _attach(
+    watcher: Spot, target: Spot, attached: View | None, view_held: bool, now: float
+) -> Decision:
+    """One `watch` line, or none when the view is already on the target here.
+
+    A target that changed map since the last attach is attached again: the
+    module released the view when it left (OverseerWatchScript). A target on
+    another map is refused, and a view the camera may still hold on somebody
+    else is released with it, so the stream never shows the old target under a
+    card that names the new one."""
+    if watcher.place != target.place:
+        if view_held:
+            return Decision(
+                RELEASE, (UNWATCH_COMMAND,), REFUSALS[R_OTHER_MAP], code=R_OTHER_MAP
+            )
+        return _refuse(R_OTHER_MAP)
+    if (
+        attached is not None
+        and (attached.name, attached.place) == (target.name, target.place)
+        and now - attached.at < REATTACH_SECONDS
+    ):
+        return Decision(ATTACHED, reason=f"the view is on {target.name}")
+    return Decision(
+        ATTACH, (f"{WATCH_VERB} {target.name}",), f"pointing the view at {target.name}"
+    )
 
 
 def _held(moves, now, new_target) -> Decision | None:
@@ -966,14 +1042,20 @@ def decide(
     moves: Sequence[float] = (),
     booted_at: float | None = None,
     new_target: bool = False,
+    attach: bool = False,
+    attached: View | None = None,
+    view_held: bool = False,
 ) -> Decision:
     """What to do this tick. The only function that turns a world into commands.
 
     `moves` are the times of the Watcher's past `.appear`/hop commands, the
     rate limiter's whole memory. `booted_at` is when the observer lines were
     last queued (None means they have not been since the last login).
+    `attach` (ATTACH_MODE) points the view instead of moving the body, with no
+    move budget; `attached` is the last attach the module took, and
+    `view_held` says a `watch` went out since the last `unwatch`.
     """
-    refusal = _refusal_for(watcher, target)
+    refusal = _refusal_for(watcher, target, attach=attach)
     if refusal is not None:
         return refusal
     if booted_at is None:
@@ -982,6 +1064,8 @@ def decide(
         )
     if now - booted_at < BOOT_SETTLE:
         return Decision(HOLD, reason=REFUSALS[R_SETTLING], code=R_SETTLING)
+    if attach:
+        return _attach(watcher, target, attached, view_held, now)
     if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
         return _refuse(R_UNRESOLVED)
     if watcher.place == target.place and watcher.distance(target) <= FOLLOW_RANGE:
@@ -1006,17 +1090,25 @@ def retreat(
     now: float,
     moves: Sequence[float] = (),
     unbound: bool = False,
+    attach: bool = False,
+    view_held: bool = False,
 ) -> Decision:
     """What an idle Watcher does once its order has ended.
 
+    A view still attached is released first, with one `unwatch` line.
     Inside an instance: hop out (`.instance unbind all` skips the map the GM
     stands in, so the hop comes first). Outside: drop its instance binds, once.
     Then nothing, until a new order. A grouped Watcher is still moved out: the
     hop is the way a stray group stops mattering, so it is not refused here.
+    A Watcher that logged out lost its view with its session.
     """
     if watcher is None:
         return Decision(
             HOLD, reason=REFUSALS[R_WATCHER_OFFLINE], code=R_WATCHER_OFFLINE
+        )
+    if attach and view_held:
+        return Decision(
+            RELEASE, (UNWATCH_COMMAND,), "the order ended: releasing the view"
         )
     if _is_instance(watcher):
         last = max(moves, default=None)
@@ -1105,6 +1197,8 @@ class Memory:
     sent_at: float = 0.0  # when those rows were queued
     failure: str = ""  # the last refusal, shown until a move goes through
     fail_until: float = 0.0
+    attached: View | None = None  # the last `watch` sent and not refused
+    view_held: bool = False  # a `watch` went out since the last `unwatch`
 
     def on_results(self, rows: Sequence[Mapping], now: float) -> str:
         """Read back what became of the lines last sent.
@@ -1119,6 +1213,7 @@ class Memory:
         if failure:
             self.moves = [t for t in self.moves if t != self.sent_at]
             self.sent_ids = []
+            self.attached = None
             self.failure = failure
             self.fail_until = now + FAIL_BACKOFF
             return failure
@@ -1140,10 +1235,35 @@ class Memory:
 
     def on_presence(self, present: bool) -> None:
         """A fresh login needs the observer lines again: the state is not
-        guaranteed to survive a relog, and the lines are idempotent."""
+        guaranteed to survive a relog, and the lines are idempotent. A view
+        ends with the session that held it."""
         if present and not self.was_present:
             self.booted_at = None
+        if not present:
+            self.attached, self.view_held = None, False
         self.was_present = present
+
+    def on_decision(
+        self, decision: "Decision", target: "Spot | None", now: float
+    ) -> None:
+        """Remember what a decision's lines did, once they are queued.
+
+        A view the director did not just confirm is not assumed held: the
+        module releases it whenever the target leaves the map. An attach spends
+        no move budget, because the body does not move."""
+        if decision.action not in (ATTACH, ATTACHED):
+            self.attached = None
+        if not decision.commands:
+            return
+        if decision.action == BOOT:
+            self.booted_at = now
+        elif decision.action == ATTACH and target is not None:
+            self.attached = View(target.name, target.place, now)
+            self.view_held = True
+        elif decision.action == RELEASE:
+            self.view_held = False
+        else:
+            self.record_move(now)
 
     def on_order(self, spec: str) -> bool:
         """True when the order changed, which resets the target."""
