@@ -1756,8 +1756,8 @@ def build_raidgoals(
             "resistance, attunement, or Aqual Quintessence: neither attunement "
             "nor quintessence is required on this core, and everything counted "
             "below is what a group brings so the night goes better. Only the "
-            "overseer's own first-kill order waits for a quorum of attuned "
-            "seats at level 60 before it is written." % MOLTEN_CORE
+            "overseer's own first-kill order waits, for a quorum of "
+            "seats at level 60." % MOLTEN_CORE
         ),
         "strip": _strip(goals, members),
         "order": (

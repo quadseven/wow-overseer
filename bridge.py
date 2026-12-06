@@ -5596,7 +5596,8 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
         if entry.get("status") == campaignqueue.QUEUED:
             return _spire_withdraw(family, names, rows, standing)
         move = spirerun.ending(rows, bool(standing.get("cleared")),
-                               float(standing.get("age") or 0))
+                               float(standing.get("age") or 0),
+                               int(standing.get("restages") or 0))
         if move is None:
             return False
         log.info("spire: %s: %s", campaignqueue._family(family),
@@ -5664,10 +5665,7 @@ def _mc_roster(family: str, names: list):
         if not seats:
             return None
         current = _seat_current_rows(cur, seats)
-        seat_names = [seat[2] for seat in seats]
-        cur.execute(mcorder.ATTUNED_SQL.format(  # noqa: S608
-            holes=", ".join(["%s"] * len(seat_names))), tuple(seat_names))
-        ready = mcorder.Readiness.read(current, [dict(row) for row in cur.fetchall()])
+        ready = mcorder.Readiness.read(current)
         roster = raidrun.first_kill_roster(
             mcorder.KEYWORD, lineup, current, raidrun.first_kill_quorum())
         return roster, lineup, ready
