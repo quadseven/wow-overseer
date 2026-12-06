@@ -21022,6 +21022,17 @@ class Bridge(discord.Client):
         carried, worn, sold = (await asyncio.to_thread(_fetch_quester_bags, full)
                                if full else ({}, {}, ()))
         kept = await asyncio.to_thread(_KEEP.now) if full else None
+        # THE ITEM PLAN'S GIVE, DISENCHANT AND AUCTION STEPS (#3650): the
+        # family economy pass carries those routes out for family members
+        # only, and questers belong to no family, so their uncommon stacks
+        # never moved while their bags filled (#1813, #1962). The questers
+        # whose bags are full are called as one pseudo-family, led by the
+        # first of them, exactly as the family pass calls the executors with
+        # names, leader; every feature switch still gates inside them.
+        if full:
+            quester_itemplan = getattr(self, "_quester_itemplan", None)
+            if quester_itemplan is not None:
+                await quester_itemplan(full, carried, members)
         for m in members:
             if self._quester_death_loop_step(m, death_facts, cap, mono):
                 continue
@@ -21184,6 +21195,53 @@ class Bridge(discord.Client):
                               guildjobs.source_for(questers.SELL_WALK_ACTION, name))
         probe = guildcorps.Step(name, questers.SELL_ACTION, 0, "", walk=walk)
         return not await self._retry_held("questers", probe)
+
+    async def _quester_itemplan(self, names, carried, members) -> None:
+        """Run the item plan's give, disenchant and auction steps for the
+        questers whose bags are full (#3650), as one pseudo-family led by
+        the first of them: the same executors, the same switches
+        (`itemplan_shadow.give_enabled`, `itemplan_disenchant.enabled`,
+        `itemplan_shadow.auction_enabled`) and the same fail-closed reads
+        as the family economy pass, so a switch that is off writes nothing
+        and reads nothing. The auction walk still asks the town slot for
+        its leader, which a quester is not, so listings are written only
+        for a holder already at a counter, as the family executor writes
+        them."""
+        rows, gear_rows = _quester_itemplan_rows(names, carried)
+        if not rows:
+            return
+        by_name = {m.name: m for m in members}
+        worn_rows = [
+            {
+                "name": name,
+                "class_id": int(by_name[name].class_id or 0),
+                "level": int(by_name[name].level or 0),
+            }
+            for name in names
+            if name in by_name
+        ]
+        free_slots = {
+            name: int(by_name[name].free_slots or 0)
+            for name in names
+            if name in by_name
+        }
+        leader = names[0]
+
+        async def skip_itemplan(*args):
+            return None
+
+        await globals().get(
+            "_run_itemplan_give", skip_itemplan
+        )(getattr(self, "_itemplan_give", None), names, leader, rows,
+          free_slots, gear_rows, worn_rows)
+        await globals().get(
+            "_run_itemplan_disenchant", skip_itemplan
+        )(getattr(self, "_itemplan_disenchant", None), names, leader, rows,
+          free_slots, gear_rows, worn_rows)
+        await globals().get(
+            "_run_itemplan_auction", skip_itemplan
+        )(getattr(self, "_itemplan_auction", None), names, leader, rows,
+          free_slots, gear_rows, worn_rows, None)
 
     def _quester_start(self, m, plan, cat, cap: float, mono: float, hunt: bool,
                        sale=None) -> bool:
@@ -46568,6 +46626,44 @@ def _fetch_quester_death_facts(members) -> dict:
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).
 QUESTER_SALE_LIKE = guildjobs.SOURCE + ":" + questers.SELL_ACTION + "%"
+
+
+def _quester_itemplan_rows(names, carried):
+    """(_VENDOR_ITEMS_SQL-shaped rows, gear rows) for full-bagged questers.
+
+    The item plan executors read the family pass's dict rows; a quester's
+    carried stacks are guildjobs.Carried tuples, so they are shaped here
+    once, for every route the plan may name. `quest_item` is the carried
+    stack's own quest-needed flag (an open quest still names it), which
+    keeps the plan from routing a needed stack away; worn gear is never
+    carried, so it gets no row at all. The gear row carries the copy facts
+    the stack shape lacks (its binding and wear conditions), as the family
+    pass's surplus-gear read shapes them."""
+    rows, gear_rows = [], []
+    for name in names:
+        for stack in carried.get(name, ()):
+            rows.append({
+                "holder": name,
+                "item_guid": stack.guid,
+                "count": stack.count,
+                "entry": stack.entry,
+                "name": stack.name,
+                "quality": stack.quality,
+                "sell_price": stack.sell_price,
+                "item_class": stack.item_class,
+                "quest_item": bool(stack.quest_needed),
+            })
+            gear_rows.append({
+                "item_guid": stack.guid,
+                "item_subclass": stack.subclass,
+                "item_class": stack.item_class,
+                "bonding": 1 if stack.bound else 0,
+                "required_level": stack.required_level,
+                "item_level": stack.item_level,
+                "inventory_type": stack.inventory_type,
+                "allowable_class": stack.allowable_class,
+            })
+    return rows, gear_rows
 
 
 def _fetch_quester_bags(names: list) -> tuple:
