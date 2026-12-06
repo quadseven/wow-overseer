@@ -6786,7 +6786,7 @@ def _loop_first(
     )
     if found is not None:
         return found
-    if loop is None and risk is not None and _in_loop_zone(m, risk):
+    if risk is not None and _in_loop_zone(m, risk):
         return death_risk_first(
             m,
             risk,
