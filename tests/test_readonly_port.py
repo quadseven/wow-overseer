@@ -189,17 +189,13 @@ class TheReadOnlyPortBlocksProbeWrites(unittest.TestCase):
     def test_auras_get_is_refused_when_uncached(self):
         status, headers, body = _request(self.ro_port, "GET", "/api/auras")
         self.assertEqual(status, 403)
-        self.assertEqual(
-            body, b"read-only port: probe writes are blocked"
-        )
+        self.assertEqual(body, b"read-only port: probe writes are blocked")
         self.assertEqual(headers.get("Connection"), "close")
 
     def test_meter_get_is_refused_when_uncached(self):
         status, headers, body = _request(self.ro_port, "GET", "/api/meter")
         self.assertEqual(status, 403)
-        self.assertEqual(
-            body, b"read-only port: probe writes are blocked"
-        )
+        self.assertEqual(body, b"read-only port: probe writes are blocked")
         self.assertEqual(headers.get("Connection"), "close")
 
     def test_a_non_probe_shared_get_still_answers_on_read_only_port(self):

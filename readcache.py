@@ -97,9 +97,7 @@ class ReadCache:
                 if leader:
                     flight = self._flights[key] = _Flight()
         if refresh:
-            _REFRESH_EXECUTOR.submit(
-                self._refresh, key, build, ttl, stale, flight
-            )
+            _REFRESH_EXECUTOR.submit(self._refresh, key, build, ttl, stale, flight)
             return hit[2]
         if not leader:
             flight.done.wait()
