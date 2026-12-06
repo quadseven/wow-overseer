@@ -35072,7 +35072,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
     return {"rows": rows, "family": family, "busy": busy | seated, "in_runs": in_runs,
-            "seated": seated,
+            "seated": seated, "seated_in_raid": all_seated,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
             "in_flight_by_guild": by_guild, "history": history,
@@ -35822,7 +35822,8 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
             continue
         mates.append(mate)
         why = guildrun.why_not(mate.member, facts["busy"], facts["resting"],
-                               facts["family"], facts["benched"])
+                               facts["family"], facts["benched"],
+                               seated_in_raid=facts["seated_in_raid"])
         if not why and mate.name in mid_job:
             why = _ON_A_GUILD_JOB
         if why:

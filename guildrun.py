@@ -567,11 +567,16 @@ def why_not(
     benched=frozenset(),
     owed=frozenset(),
     seated=frozenset(),
+    seated_in_raid=frozenset(),
 ) -> str:
     """Why this member cannot be picked now, or "".
 
-    `seated` is the names that hold a seat in an ordered raid: a finder run
-    never takes one, so the raid keeps every seat to the pull (#2105).
+    `seated` is the names the raid holds (guildrun.raid_hold): a finder run
+    never takes one, so the raid keeps every held seat to the pull (#2105).
+
+    `seated_in_raid` is every name that holds a seat in an ordered raid
+    (overseer_raid_seat), held or released. A released seat whose only group
+    is its own family's ordered raid is free for a finder run or ask (#3761).
 
     `owed` is the names of the members that owe a class quest: the operator's
     rule is that a class quest comes before any dungeon, so none is picked."""
@@ -598,6 +603,8 @@ def why_not(
     if member.in_combat:
         return "in combat"
     if member.grouped:
+        if member.name in seated_in_raid and member.name not in seated:
+            return ""
         return GROUPED
     return ""
 
