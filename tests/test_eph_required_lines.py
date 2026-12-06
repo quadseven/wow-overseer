@@ -920,7 +920,7 @@ FARM_PICK = bridge_info(
 )
 FARM_PINS = {
     (
-        "farm-dwells-at-a-node-before-hopping",
+        "farm-dwells-and-picks-copper-ore",
         "the-bridge-logged-a-dwell-at-a-node",
     ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
     ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
