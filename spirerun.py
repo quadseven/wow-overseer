@@ -258,7 +258,7 @@ def order_slot(
     and this sits behind them, in front of what a planner queued, which only
     waits a turn. Nothing is cancelled either way.
     """
-    if any(str(r.get("keyword")) == keyword for r in rows):
+    if any(str(r.get("keyword")) == keyword and str(r.get("status")) in ("queued", "active") for r in rows):
         return None
     if last is not None:
         if last.cancelled:
