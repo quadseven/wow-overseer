@@ -1181,33 +1181,38 @@ class TheDecreeQueueCard(unittest.TestCase):
         for own in ("overseer:planner", "overseer:farm", "overseer:spire", ""):
             self.assertFalse(campaignqueue.ends_trade_turn(own), own)
 
+    @staticmethod
+    def _bridge_write_calls(source: str) -> list:
+        calls = []
+
+        class Cursor:
+            rowcount = 1
+            lastrowid = 9
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, sql, params):
+                calls.append((sql, params))
+
+            def cursor(self):
+                return self
+
+        ns = _load(
+            ["_write_queue"], {"_connect": Cursor, "campaignqueue": campaignqueue}
+        )
+        plan = campaignqueue.Plan(
+            "Zug", "", (campaignqueue.Entry("ragefire", 5),), False, ""
+        )
+        ns["_write_queue"](plan, source)
+        return calls
+
     def test_the_bridge_write_ends_the_turn_for_a_person_only(self):
         for source, ends in (("discord:7", True), ("overseer:farm", False)):
-            calls = []
-
-            class Cursor:
-                rowcount = 1
-                lastrowid = 9
-
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *args):
-                    return False
-
-                def execute(self, sql, params):
-                    calls.append((sql, params))
-
-                def cursor(self):
-                    return self
-
-            ns = _load(
-                ["_write_queue"], {"_connect": Cursor, "campaignqueue": campaignqueue}
-            )
-            plan = campaignqueue.Plan(
-                "Zug", "", (campaignqueue.Entry("ragefire", 5),), False, ""
-            )
-            ns["_write_queue"](plan, source)
+            calls = self._bridge_write_calls(source)
             self.assertEqual(
                 ends, (campaignqueue.TURN_END_SQL, ("Zug",)) in calls, source
             )
