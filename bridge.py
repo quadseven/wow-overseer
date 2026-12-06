@@ -9350,6 +9350,15 @@ def _ranks_due(cur, roster) -> dict:
             level, money, skills, known.get(name, ()), wanted.get(name, ()),
             visited=visits.get(name, ()))
         due[name] = ranks + tuple(s for s in recipes if s not in ranks)
+        # RIDING RIDES THE LEARN ERRAND TOO (#3727): skill 762 is a secondary
+        # line no profession names, so `ranks_due` never asks about it, and
+        # the walk-to-trainer row the family step used to write is refused
+        # for roster characters. Appended after the trades: one errand at a
+        # time, so a trade rank due now is bought first and riding next
+        # cycle.
+        riding = guildjobs.riding_due_skill(level, money, skills)
+        if riding and riding[0] not in due[name]:
+            due[name] = due[name] + riding
     return due
 
 

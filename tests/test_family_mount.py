@@ -3,7 +3,7 @@
 `mountbuy.py` and `guildjobs.mount_step` serve guild members off the roster
 whose purses carry purchase orders. A roster family member has no purchase
 order and plans only in the gap between dungeon runs (familyclass.py). After
-Riding is held (family_riding_step, #2625), `family_mount_step` plans the
+Riding is held (the learn errand, #3727), `family_mount_step` plans the
 member's mount step in that same gap, keeping `FAMILY_RIDING_FLOAT` over the
 price, with the same idle, ground, follower and cooldown holds.
 """
@@ -156,10 +156,13 @@ class InTheFamilyPlan(unittest.TestCase):
         plan = self.plan([m], mounts={"Grugg": FACTS})
         self.assertEqual([s.action for s in plan.steps], [mountbuy.ACTION])
 
-    def test_riding_still_comes_before_mount_when_riding_step_is_planned(self):
+    def test_the_mount_is_planned_once_riding_is_held_not_the_riding_walk(self):
+        # #3727: with Apprentice held, the next rank buys through the learn
+        # errand, so the family plan holds only the mount step, never a
+        # walk-to-trainer row the world refuses for roster characters.
         m = mount_seat(level=60, skills={RIDING: (75, 75)}, money=300 * GOLD)
         plan = self.plan([m], mounts={"Grugg": FACTS})
-        self.assertEqual([s.action for s in plan.steps], [guildjobs.RIDING_ACTION])
+        self.assertEqual([s.action for s in plan.steps], [mountbuy.ACTION])
 
     def test_class_quest_comes_before_mount(self):
         m = class_member(
