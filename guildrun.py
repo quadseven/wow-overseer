@@ -557,12 +557,11 @@ RAID_SEAT_LIVE_SECONDS = 30 * 60
 RAID_SEAT_PROGRESS_PHASES = frozenset({"ENTER", "HOLD", "CLEAR", "RECOVER"})
 
 
-def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
-    """Return held names and stale raid orders, without changing seat rows.
+def _group_seat_orders(rows) -> dict[tuple[str, str], dict]:
+    """Group seat rows by (family, keyword), keeping the freshest row.
 
-    An order is live while its seat row is fresh, or while its latest phase
-    event is recent progress past ASSEMBLE. Release details are grouped by
-    (family, keyword) for the bridge's per-order log line.
+    Each value holds the seated names and the row with the smallest
+    seat_age_seconds. Rows missing family, keyword or name are skipped.
     """
     orders = {}
     for row in rows or ():
@@ -578,43 +577,66 @@ def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
         prior_age = order["row"].get("seat_age_seconds")
         if age is not None and (prior_age is None or int(age) < int(prior_age)):
             order["row"] = row
+    return orders
 
+
+def _order_is_live(row) -> bool:
+    """An order is live while its seat row is fresh, or while its latest
+    phase event is recent progress past ASSEMBLE."""
+    seat_age = row.get("seat_age_seconds")
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    recent_seat = seat_age is not None and int(seat_age) < RAID_SEAT_LIVE_SECONDS
+    recent_progress = (
+        phase in RAID_SEAT_PROGRESS_PHASES
+        and phase_age is not None
+        and int(phase_age) < RAID_SEAT_LIVE_SECONDS
+    )
+    return recent_seat or recent_progress
+
+
+def _release_reason(row) -> str:
+    """Why a stale order releases its seats."""
+    seat_age = row.get("seat_age_seconds")
+    if seat_age is None:
+        reason = "seat age unavailable"
+    else:
+        reason = "seat rows are %d minutes old" % (int(seat_age) // 60)
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    if phase:
+        if phase_age is None:
+            reason += "; latest phase %s age unavailable" % phase
+        else:
+            reason += "; latest phase %s is %d minutes old" % (
+                phase,
+                int(phase_age) // 60,
+            )
+    else:
+        reason += "; no phase event"
+    return reason
+
+
+def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
+    """Return held names and stale raid orders, without changing seat rows.
+
+    An order is live while its seat row is fresh, or while its latest phase
+    event is recent progress past ASSEMBLE. Release details are grouped by
+    (family, keyword) for the bridge's per-order log line.
+    """
     held = set()
     released = []
-    for (family, keyword), order in sorted(orders.items()):
+    for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
         row = order["row"]
-        seat_age = row.get("seat_age_seconds")
-        phase = str(row.get("latest_phase") or "").upper()
-        phase_age = row.get("phase_age_seconds")
-        recent_seat = seat_age is not None and int(seat_age) < RAID_SEAT_LIVE_SECONDS
-        recent_progress = (
-            phase in RAID_SEAT_PROGRESS_PHASES
-            and phase_age is not None
-            and int(phase_age) < RAID_SEAT_LIVE_SECONDS
-        )
-        if recent_seat or recent_progress:
+        if _order_is_live(row):
             held.update(order["names"])
             continue
-        if seat_age is None:
-            reason = "seat age unavailable"
-        else:
-            reason = "seat rows are %d minutes old" % (int(seat_age) // 60)
-        if phase:
-            if phase_age is None:
-                reason += "; latest phase %s age unavailable" % phase
-            else:
-                reason += "; latest phase %s is %d minutes old" % (
-                    phase,
-                    int(phase_age) // 60,
-                )
-        else:
-            reason += "; no phase event"
         released.append(
             {
                 "family": family,
                 "keyword": keyword,
                 "count": len(order["names"]),
-                "reason": reason,
+                "reason": _release_reason(row),
             }
         )
     return frozenset(held), tuple(released)

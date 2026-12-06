@@ -34960,7 +34960,7 @@ def _standin_guest_names(cur) -> set:
     return {str(r["in_name"]) for r in cur.fetchall() if r.get("in_name")}
 
 
-def _raid_seated_names(cur) -> set:
+def _raid_seated_names(cur) -> list:
     """The live raid-seat rows, empty on a world without the table."""
     try:
         cur.execute(guildrun.SEATED_SQL)
