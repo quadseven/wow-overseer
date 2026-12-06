@@ -5816,6 +5816,10 @@ def _write_queue(plan, source: str, new_ids: list | None = None) -> int:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(campaignqueue.CANCEL_SQL, (plan.family,))
         changed = cur.rowcount or 0
+        # A person's order ends the family's live trade turn (#3805), or the
+        # queue yields the job past the order for up to an hour.
+        if plan.entries and campaignqueue.ends_trade_turn(source):
+            cur.execute(campaignqueue.TURN_END_SQL, (plan.family,))
         for position, entry in enumerate(plan.entries):
             params = (plan.family, position, entry.keyword, entry.runs, source[:64])
             if entry.goal_item:

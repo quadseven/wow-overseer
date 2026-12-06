@@ -112,6 +112,10 @@ the profession cap. Its start is stored in `overseer_dungeon_queue_turn`, so a
 restart resumes the turn with its remaining time. The log has one line for
 each turn start, end and skip, naming the family and the reason.
 
+A person's queue order (the site's decree or the Discord `queue` order) ends
+the family's live turn in the same write, so the order's first entry starts on
+the next queue pass. The overseer's own writers (planner, farm, spire) do not.
+
 ## Realm roller
 
 `realmroller.py` and `realmroller_world.py` hold the release and channel file
