@@ -530,7 +530,6 @@ def _bridge_self(world, clock, log, floor_release=None):
     me = types.SimpleNamespace(
         _claims=claim_store,
         _town_slot=claim_store.slot_for(None),
-        _cohort_town_slots={},
     )
     for name in (
         "_campaign_owns_travel",

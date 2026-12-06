@@ -10105,9 +10105,8 @@ class Bridge(discord.Client):
         self._bank_family_movement: dict[str, vendor_stall.FamilyMovement] = _ClockMemo(
             "bank_family", "banker trip family split", vendor_stall.family_memo,
             vendor_stall.family_from_memo, _trip_clock, TRIP_CLOCK_MEMO_SECONDS)
-        # One town slot per OTHER family (#150), keyed by the roster's
-        # `family` value. This bridge's own family keeps `self._town_slot`.
-        self._cohort_town_slots: dict[str, townslot.Slot] = {}
+        # Per-cohort town slots live in `self._claims` (#3766); this bridge's
+        # own family keeps `self._town_slot` as a shorthand for `slot_for(None)`.
         # Routings around a death disc already given to each (leader, aim)
         # errand (#2540), as (count, window start): the town slot door's
         # own budget, so one errand is offered only so many waypoints
@@ -12494,14 +12493,9 @@ class Bridge(discord.Client):
         `cohort` is None, a `townslot.Cohort`, or its key. Each other family
         gets its own ledger with the same leases, created on first use.
         """
-        key = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
-        if not key:
+        if cohort is None or cohort == "":
             return self._town_slot
-        slot = self._cohort_town_slots.get(key)
-        if slot is None:
-            slot = self._claims.slot_for(key)
-            self._cohort_town_slots[key] = slot
-        return slot
+        return self._claims.slot_for(cohort)
 
     async def _idle_town_slot(self, claimant: str, cohort=None) -> bool:
         """Ask for the family's traveller to be idle, with no successor aim.
@@ -15852,11 +15846,7 @@ class Bridge(discord.Client):
         waiting = gearroutingexec.fetchable(result, world.postable)
         if not waiting:
             return
-        busy = self._claims.busy(
-            getattr(self, "_guild_run_names", ()), getattr(self, "_job_steps", ()),
-            getattr(self, "_corps_steps", ()), getattr(self, "_dues_walks", ()),
-            getattr(self, "_crafter_walks", ()), getattr(self, "_post_walks", ()),
-            getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self, exclude=("hand-over run",))
         rows = await asyncio.to_thread(_roster_cohort_rows)
         family_of = {str(r.get("name") or ""): str(r.get("family") or "")
                      for r in rows}
@@ -21401,9 +21391,7 @@ class Bridge(discord.Client):
         self._dues_walks = guildroute.live_runs(
             self._dues_walks, now, guildroute.GUILD_STEP_SECONDS)
         posted = await asyncio.to_thread(_dues_recent_holders)
-        busy = self._claims.busy(getattr(self, "_guild_run_names", ()), self._dues_walks,
-                self._guild_mail_runs, getattr(self, "_job_steps", ()),
-                getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self)
         # NATURALLY EARNED ONLY (the operator, 2026-09-24): a member posts dues
         # only once it has been reset to level 1; natural.py has the rule.
         eligible = await asyncio.to_thread(
@@ -21541,9 +21529,7 @@ class Bridge(discord.Client):
         )
         receivers = sorted({x.receiver for x in letters})
         free_slots = await asyncio.to_thread(_fetch_free_slots, receivers)
-        busy = self._claims.busy(getattr(self, "_guild_run_names", ()), self._crafter_walks, self._guild_mail_runs,
-                self._dues_walks, getattr(self, "_job_steps", ()),
-                getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self)
         plan, notes = crafters.visits(letters, designated, known,
                                       frozenset(busy), free_slots)
         notes += await self._start_crafter_walks(plan, names, now)
@@ -21695,11 +21681,7 @@ class Bridge(discord.Client):
         online = {str(r["receiver"]) for r in rows if int(r.get("online") or 0)}
         receivers = sorted({x.receiver for x in letters} & online)
         free_slots = await asyncio.to_thread(_fetch_free_slots, receivers)
-        busy = self._claims.busy(getattr(self, "_guild_run_names", ()), self._post_walks,
-                self._crafter_walks, self._guild_mail_runs,
-                self._dues_walks, self._corps_steps,
-                getattr(self, "_job_steps", ()),
-                getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self)
         sitting = await asyncio.to_thread(_sitting_out_to_walk, names)
         held_until = getattr(self, "_post_held_until", {})
         held = {n for n, until in held_until.items() if until > time.monotonic()}
@@ -21961,10 +21943,7 @@ class Bridge(discord.Client):
             self._train_walks, now, guildroute.GUILD_STEP_SECONDS)
         self._gear_fetch_walks = guildroute.live_runs(
             self._gear_fetch_walks, now, gearfetch.MEET_STAY_SECONDS)
-        return self._claims.busy(getattr(self, "_guild_run_names", ()), self._train_walks,
-                self._gear_fetch_walks, self._dues_walks, self._guild_mail_runs,
-                self._corps_steps, getattr(self, "_post_walks", ()),
-                getattr(self, "_job_steps", ()))
+        return self._claims.guild_busy(self)
 
     async def _start_train_walk(self, walk, now: float) -> int:
         """Write one class trainer walk or crossing row; 1 when written."""
@@ -22083,10 +22062,7 @@ class Bridge(discord.Client):
         # Any bot another guild pass has on a walk is left alone: the module
         # would refuse a second walk anyway, and the refusal would spend the
         # step's cooldown.
-        busy = self._claims.busy(getattr(self, "_guild_run_names", ()), self._corps_steps, self._dues_walks,
-                self._guild_mail_runs, self._crafter_walks,
-                getattr(self, "_job_steps", ()),
-                getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self)
         cap = self._guild_walk_cap()
         near = await self._corps_mailbox_yards(members, names, busy, now)
         masters = await asyncio.to_thread(_corps_masters_at_mailbox, members)
@@ -22607,9 +22583,7 @@ class Bridge(discord.Client):
         now = time.monotonic()
         self._job_steps = guildroute.live_runs(
             self._job_steps, now, guildroute.GUILD_STEP_SECONDS)
-        busy = self._claims.busy(getattr(self, "_guild_run_names", ()), self._job_steps, self._corps_steps, self._dues_walks,
-                self._guild_mail_runs, self._crafter_walks,
-                getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()))
+        busy = self._claims.guild_busy(self)
         busy -= self._stranded_knights_freed(members)
         cap = self._guild_walk_cap()
         walking = standstill.walking(self._guild_still, members)
@@ -22688,28 +22662,11 @@ class Bridge(discord.Client):
         it for good. Only the step it is itself running (`_job_steps`) holds it.
         The sets that held it are logged, so the next pass shows which.
         Decided in claims.py; this names the holder sets it decides over."""
-        held = {
-            "guild run": getattr(self, "_guild_run_names", ()),
-            "corps step": self._corps_steps,
-            "dues walk": self._dues_walks,
-            "hand-over run": self._guild_mail_runs,
-            "crafter walk": self._crafter_walks,
-            # A class trainer walk is written for the knight about hourly and
-            # held for GUILD_STEP_SECONDS (45 minutes) even when the module
-            # refuses it at once ("no trainer ... reachable by a safe
-            # crossing"), so it starved the class quest that frees the knight
-            # (wow-overseer#3666, 2026-12-04: Brug held from 06:35 past 07:19).
-            "class trainer walk": getattr(self, "_train_walks", ()),
-            "gear fetch walk": getattr(self, "_gear_fetch_walks", ()),
-        }
-        freed = self._claims.freed_knights(members, self._job_steps, held)
-        for name, labels in self._claims.stranded_held_labels(
-            members, self._job_steps, held
-        ).items():
-            if name in freed:
-                log.info("guild jobs: %s stands in the death knight start zone and "
-                         "was held by %s; freed for its class quest", name,
-                         ", ".join(labels))
+        freed, held_labels = self._claims.freed_knights_for(self, members)
+        for name, labels in held_labels.items():
+            log.info("guild jobs: %s stands in the death knight start zone and "
+                     "was held by %s; freed for its class quest", name,
+                     ", ".join(labels))
         return freed
 
     async def _plan_guild_jobs(self, members, facts, busy, cap, spawn_walks,
@@ -27311,12 +27268,12 @@ class Bridge(discord.Client):
         # escalated ask may reach are read first.
         class_helps = getattr(self, "_class_helps", ())
         class_pugs = await _class_pug_rows(facts, class_helps, bounds)
-        mid_job = self._claims.busy(getattr(self, "_job_steps", ()), getattr(self, "_corps_steps", ()),
-                   getattr(self, "_dues_walks", ()), getattr(self, "_guild_mail_runs", ()),
-                   getattr(self, "_crafter_walks", ()),
-                   getattr(self, "_train_walks", ()), getattr(self, "_gear_fetch_walks", ()),
-                   {n for n, held in getattr(self, "_pvp_held", {}).items() if held},
-                   getattr(self, "_classquest_held", ()))
+        mid_job = self._claims.guild_busy(
+            self,
+            {n for n, held in getattr(self, "_pvp_held", {}).items() if held},
+            getattr(self, "_classquest_held", ()),
+            exclude=("guild run",),
+        )
         mates, held, needs = _guild_social_mates(facts, mid_job, doors)
         quest_pass, held, needs, parties, escalation = _class_ask_pass(
             facts, mates, held, needs, class_helps,
@@ -29150,7 +29107,7 @@ class Bridge(discord.Client):
                          campaignqueue._family(key), name, active)
             slot.yield_to_campaign(owns)
             await self._hand_back_for_campaign(slot, name)
-        for slot in (self._town_slot, *self._cohort_town_slots.values()):
+        for slot in dict.fromkeys((self._town_slot, *self._claims.all_slots())):
             if id(slot) not in owning and slot.campaign:
                 log.info("town slot: the campaign no longer owns %s - town "
                          "errands resume", slot.campaign)
@@ -29860,7 +29817,7 @@ class Bridge(discord.Client):
         """The family's town slot: this bridge's own, or another family's."""
         if key == self._activity_own_key:
             return self._town_slot
-        return self._cohort_town_slots.get(key)
+        return self._claims.get_slot(key)
 
     async def _situation_for(self, key: str, names: list, leader: str):
         """The family's movement picture (situation.Situation), or None.

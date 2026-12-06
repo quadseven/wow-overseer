@@ -9,13 +9,16 @@ cooldown. bridge.py is read as text, as for the other bridge-only seams.
 """
 
 import pathlib
+import types
 import unittest
+
+import claims
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
 
 
-WALKS = 'getattr(self, "_train_walks", ())'
+GUILD_BUSY = "self._claims.guild_busy("
 
 
 def method(name: str) -> str:
@@ -29,6 +32,11 @@ class TheTrainerWalkIsBusy(unittest.TestCase):
         self.assertIn("guildroute.live_runs", body)
         self.assertIn("guildroute.GUILD_STEP_SECONDS", body)
 
+    def test_train_walks_are_registered_in_claims(self):
+        self.assertIn(("class trainer walk", "_train_walks"), claims.GUILD_WALK_SOURCES)
+        owner = types.SimpleNamespace(_train_walks={"Trainee": 1.0})
+        self.assertIn("Trainee", claims.Claims().guild_busy(owner))
+
     def test_every_other_walking_pass_reads_it(self):
         for name in (
             "_guild_dues_once",
@@ -39,7 +47,7 @@ class TheTrainerWalkIsBusy(unittest.TestCase):
             "_guild_social_once",
         ):
             with self.subTest(name):
-                self.assertIn(WALKS, method(name))
+                self.assertIn(GUILD_BUSY, method(name))
 
 
 if __name__ == "__main__":
