@@ -252,13 +252,6 @@ def held(row: dict, parked, judged: bool) -> bool:
     )
 
 
-def unparked(rows: list, hold: Standing) -> list:
-    """`rows` as this pass's queue sees them: without a parked order."""
-    if not hold.parked:
-        return list(rows)
-    return [r for r in rows if int(r.get("id") or 0) != hold.row_id]
-
-
 @dataclass(frozen=True)
 class Decision:
     """What this pass does for one family, and the line to log."""

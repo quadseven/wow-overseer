@@ -61,7 +61,8 @@ once: a crash after sending but before acknowledgement may repeat a notice.
 ## Molten Core first-kill self-order
 
 When the guild's eligible approved seats (online, level 50 or more) meet the
-first-kill quorum, no campaign or Molten Core order is ahead, and no order for
+first-kill quorum, the attuned level 60 seats among them meet it too (below),
+no campaign or Molten Core order is ahead, and no order for
 the family ended inside its wait, each bridge queue pass writes the same
 first-kill queue row a typed order writes. It never rewrites the lineup.
 

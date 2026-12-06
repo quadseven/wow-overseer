@@ -19,6 +19,9 @@ import unittest
 from test_raidfirstkill import _fourteen, _lineup, _rows
 from test_raidrun import BRIDGE, _function
 
+import test_attunestep
+
+import attunestep
 import campaignplan
 import campaignqueue
 import mcorder
@@ -147,6 +150,18 @@ def own(status, id_=263, position=0):
 GAP = "Molten Core waits: 0 of 40 attuned, 40 of 40 at level 60; short by 14 seats"
 
 
+def seen(rows, hold):
+    """The family's queue as every reader sees it once the hold ran: a
+    put-back order is queued, and the bridge's filter (mcorder.held) leaves
+    a parked one out."""
+    parked = {hold.row_id: "Grug"} if hold.parked else {}
+    after = [
+        dict(r, status="queued") if hold.put_back and r["id"] == hold.row_id else r
+        for r in rows
+    ]
+    return [r for r in after if not mcorder.held(r, parked, True)]
+
+
 class TheHold(unittest.TestCase):
     """An order the raid cannot enter yields the family; it never ends."""
 
@@ -162,11 +177,31 @@ class TheHold(unittest.TestCase):
         rows = [own("active")]
         leader = {"dungeon_runs_done": 0, "job": "raid:moltencore"}
         self.assertEqual("", campaignplan.due(rows, leader, []).reason)
-        held = mcorder.unparked(rows, mcorder.standing(rows, GAP))
+        held = seen(rows, mcorder.standing(rows, GAP))
         self.assertEqual([], held)
         self.assertEqual(
             "the queue is empty", campaignplan.due(held, leader, []).reason
         )
+
+    def test_the_planner_pass_then_walks_the_family_to_its_attunement(self):
+        # _plan_campaigns runs the attunement step first. Before the hold it
+        # waited on the order, standing active, and the raid job; after it,
+        # with the queue free and the job back to quest, the step walks the
+        # family to Lothos Riftwaker and holds the planner for that walk.
+        family = [test_attunestep.member(n) for n in test_attunestep.FAMILY]
+        rows = [own("active")]
+        leader = {"dungeon_runs_done": 0}
+        due = bool(campaignplan.due(rows, leader, []).reason)
+        before = attunestep.step(
+            test_attunestep.facts(family, due=due, job="raid:moltencore")
+        )
+        self.assertEqual(attunestep.WAIT, before.verdict)
+        held = seen(rows, mcorder.standing(rows, GAP))
+        due = bool(campaignplan.due(held, leader, []).reason)
+        after = attunestep.step(test_attunestep.facts(family, due=due, job="quest"))
+        self.assertEqual(attunestep.GO, after.verdict)
+        self.assertTrue(after.hold_planner)
+        self.assertIn("Lothos Riftwaker", after.line)
 
     def test_a_queued_order_behind_it_moves_up_while_the_raid_waits(self):
         rows = [
@@ -175,12 +210,12 @@ class TheHold(unittest.TestCase):
         ]
         got = mcorder.standing(rows, GAP)
         self.assertFalse(got.put_back)
-        self.assertEqual([295], [r["id"] for r in mcorder.unparked(rows, got)])
+        self.assertEqual([295], [r["id"] for r in seen(rows, got)])
 
     def test_it_returns_by_itself_once_the_raid_can_enter(self):
         got = mcorder.standing([own("queued")], "")
         self.assertFalse(got.parked)
-        self.assertEqual(1, len(mcorder.unparked([own("queued")], got)))
+        self.assertEqual(1, len(seen([own("queued")], got)))
 
     def test_once_it_can_enter_it_moves_behind_the_running_entry(self):
         spire = dict(
