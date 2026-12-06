@@ -5808,7 +5808,10 @@ def _apply_queue_move(
         if not _mark_queue(finish_sql, move.finish):
             return "withheld: the queue entry changed before completion"
     if move.quest:
+        current = _jobs_of(names)
         for name in names:
+            if jobs.is_raid_job(current.get(name, "")):
+                continue  # don't overwrite an active raid order with quest
             try:
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
