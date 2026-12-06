@@ -918,6 +918,7 @@ def catalogue(
     object_rows=(),
     condition_rows=(),
     summoner_rows=(),
+    focus_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and LOOT_SQL rows for these quests, STARTERS_SQL's,
@@ -939,6 +940,7 @@ def catalogue(
         loot_rows,
         chest_rows=chest_rows,
         object_rows=object_rows,
+        focus_rows=focus_rows,
         start_rows=start_rows,
         every=True,
         condition_rows=condition_rows,
@@ -1277,6 +1279,9 @@ class Member:
     quest_item_objectives: dict = field(default_factory=dict)
     # Complete quest id -> fixed unique reward item already at its ownership limit.
     owned_unique_rewards: dict = field(default_factory=dict)
+    # item entries the member carries in its bags (a use-item-here source, e.g.
+    # Prospector's Pick 4702 for Broken Tools 4703).
+    carried: frozenset = frozenset()
 
     @property
     def zone(self) -> int:
@@ -1285,6 +1290,9 @@ class Member:
     @property
     def placed(self) -> bool:
         return self.map_id is not None and self.x is not None and self.y is not None
+
+    def carries(self, entry: int) -> bool:
+        return int(entry) in self.carried
 
 
 @dataclass(frozen=True)
@@ -2948,6 +2956,26 @@ def _hunt(
         if spot is not None:
             hunts.append((_yards(member, spot), qid, quest, spot))
             continue
+        # A USE_HERE use makes a required item beside a spell-focus gameobject:
+        # hunt the creature that drops the use's item when the member does not
+        # carry it, else use the carried item at the nearest focus spawn.
+        for use in quest.uses:
+            if use.verb != classquest.USE_HERE:
+                continue
+            source_spots = tuple(
+                sp
+                for (i, sp) in quest.source_fields
+                if i == use.item and sp.guid not in left and sp.entry not in idle
+            )
+            if not member.carries(use.item):
+                spot = _nearest(member, source_spots, left)
+                if spot is not None:
+                    hunts.append((_yards(member, spot), qid, quest, spot))
+                    continue
+            focus_spots = tuple(s for s in use.spots if s.guid not in object_left)
+            spot = _nearest(member, focus_spots, object_left)
+            if spot is not None:
+                uses.append((_yards(member, spot), qid, quest, (use, spot)))
         # A held quest can outlive the trip that took it. If its eligible
         # objectives are only on the other continent, cross to them before
         # choosing a new zone. Otherwise an incomplete Redridge quest held in
@@ -2962,7 +2990,7 @@ def _hunt(
         not hunts or min(all_uses, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
     ):
         _d, _q, quest, (use, spot) = min(all_uses, key=_by_yards)
-        if use.item:
+        if use.verb == classquest.USE_OBJECT and use.item:
             said = "%s opens %s for %s" % (
                 member.name,
                 spot.name or "a chest",

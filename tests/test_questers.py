@@ -93,6 +93,8 @@ def world(
     extra_spawns=(),
     extra_loot=(),
     drop=(),
+    extra_objects=(),
+    extra_focus=(),
 ):
     """Northshire (sorted under its area, 9), Goldshire in Elwynn (12), two
     zones further on, and quests a Human priest may not take."""
@@ -143,7 +145,18 @@ def world(
     # The spawned givers and enders catalogue() reads: `drop` takes the spawn
     # out of these while `starts` and `ends` still name it.
     givers = [g for g in givers if g["guid"] not in drop]
-    return questers.catalogue(quests, givers, spawns, list(extra_loot), starts, ends)
+    objects = [dict(o, creature=False) for o in extra_objects]
+    focus = [dict(f) for f in extra_focus]
+    return questers.catalogue(
+        quests,
+        givers,
+        spawns,
+        list(extra_loot),
+        starts,
+        ends,
+        object_rows=objects,
+        focus_rows=focus,
+    )
 
 
 def mirra(**kw):
@@ -3000,3 +3013,68 @@ class ASummonedObjectEnder(unittest.TestCase):
         p = questers.plan(cat, mirra(quest_log={40: 1}), questers.Clock(), 0.0)
         self.assertEqual([b.quest for b in p.broken], [40])
         self.assertNotEqual(p.move.kind, classquest.ABANDON)
+
+
+class SpellFocusUseItem(unittest.TestCase):
+    """A USE_HERE use makes a required item beside a spell-focus gameobject:
+    the quester hunts the source item when it does not carry it, and uses the
+    carried item at the focus when it does (quest 746 Broken Tools)."""
+
+    def broken_tools_world(self):
+        q = quest(746, ELWYNN, 4, title="Broken Tools")
+        q["item1"] = 4703
+        q["item_count1"] = 1
+        q["source1"] = 4702
+        return world(
+            extra_quests=[q],
+            extra_givers=[
+                giver(746, "start", 1746, 140, 0, 0),
+                giver(746, "end", 1746, 140, 0, 0),
+            ],
+            # Prospector (200) drops Prospector's Pick (4702); it has the
+            # default spawn (guid 2001, entry 200) at (150, 0).
+            extra_loot=[{"item": 4702, "entry": 200}],
+            # Forge (5000) is a spell focus of focus id 3 at (400, 0).
+            extra_objects=[
+                {
+                    "guid": 3001,
+                    "entry": 5000,
+                    "map_id": 0,
+                    "x": 400.0,
+                    "y": 0.0,
+                    "name": "Forge",
+                }
+            ],
+            extra_focus=[{"focus": 3, "entry": 5000}],
+        )
+
+    def held_member(self, carried=frozenset()):
+        return mirra(
+            zone_id=ELWYNN,
+            x=0.0,
+            y=0.0,
+            map_id=0,
+            quest_log={746: questers.STATUS_INCOMPLETE},
+            quests_done=frozenset({1, 2, 3, 6}),
+            carried=carried,
+        )
+
+    def test_hunts_the_source_item_when_not_carried(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 746))
+        self.assertEqual(p.move.spot.entry, 200)
+
+    def test_uses_the_carried_item_at_the_focus(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(
+            cat, self.held_member(carried=frozenset({4702})), questers.Clock(), 0.0
+        )
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.USE, 746))
+        self.assertEqual(p.move.use.item, 4702)
+        self.assertEqual(p.move.use.verb, classquest.USE_HERE)
+        self.assertEqual(p.move.spot.entry, 5000)
+        step = questers.step_for(
+            self.held_member(carried=frozenset({4702})), p.move, 0, cat.quest(746)
+        )
+        self.assertEqual([r.command for r in step.rows], ["use-item-here item:4702"])
