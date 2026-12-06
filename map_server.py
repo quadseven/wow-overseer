@@ -3,6 +3,7 @@
 Thin by design (the infra#2597 seam rule): MySQL rows in, build_payload
 out, bytes over HTTP. No logic here that tests would want to reach.
 """
+
 from __future__ import annotations
 
 import collections
@@ -164,15 +165,13 @@ MODEL_CACHE = modelviewer.DiskCache(
 # cache prevents overlapping page polls from turning into probe storms.
 AURA_CACHE_SECONDS = 5.0
 AURA_PROBE_TIMEOUT_SECONDS = 3.0
-_AURA_CACHE_LOCK = threading.Lock()
-_AURA_CACHE: tuple[float, tuple, dict] | None = None
+
 
 # This is only the local, committed talent reference. It names the small set of
 # aura spell ids that are talent ranks; every other spell stays an id. The
 # item spell text table contains descriptions, not names, and is not used here.
 _AURA_SPELL_NAMES = {
-    spell: (talent["name"], rank)
-    for spell, (talent, rank) in BOOK.by_spell.items()
+    spell: (talent["name"], rank) for spell, (talent, rank) in BOOK.by_spell.items()
 }
 
 # These party buffs are ordinary spell ranks, not talent ranks, so the talent
@@ -195,10 +194,12 @@ def _fetch_upstream(url: str) -> tuple[int, bytes]:
     # path - never anything the request wrote - so no scheme other than
     # https can reach here.
     req = urllib.request.Request(  # noqa: S310
-        url, headers={"User-Agent": modelviewer.USER_AGENT})
+        url, headers={"User-Agent": modelviewer.USER_AGENT}
+    )
     try:
         with urllib.request.urlopen(  # noqa: S310
-                req, timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS) as resp:
+            req, timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS
+        ) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, b""
@@ -217,14 +218,13 @@ _NAME_RE = re.compile(r"^[A-Za-z]{2,12}$")
 def _row_id(raw: str) -> bool:
     return raw.isascii() and raw.isdigit() and len(raw) <= 18
 
+
 # The inner voice, reached exactly as the bridge reaches it. Duplicated
 # rather than imported because bridge.py is the Discord process (importing
 # it would pull in discord.py and its env contract); the defaults, the
 # thinking-disabled body and the generous budget below must stay in step
 # with bridge._ask_llm, which is why they are named identically.
-LLM_URL = os.environ.get(
-    "LLM_URL", "https://llm-service.example.com"
-)
+LLM_URL = os.environ.get("LLM_URL", "https://llm-service.example.com")
 LLM_MODEL = os.environ.get("LLM_MODEL", "spark:warm-any")
 LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT_SECONDS", "120"))
 
@@ -262,10 +262,31 @@ CUTTER_TOKEN = os.environ.get("CUTTER_TOKEN", "").strip()
 # What the inner voice is told the character IS. panel.py has its own copy
 # for the panel's own labels; importing it here would couple the prompt's
 # wording to the panel's rendering choices.
-_MAP_RACE_NAMES = {1: "Human", 2: "Orc", 3: "Dwarf", 4: "Night Elf", 5: "Undead",
-                   6: "Tauren", 7: "Gnome", 8: "Troll", 10: "Blood Elf", 11: "Draenei"}
-MAP_CLASS_NAMES = {1: "Warrior", 2: "Paladin", 3: "Hunter", 4: "Rogue", 5: "Priest",
-                    6: "Death Knight", 7: "Shaman", 8: "Mage", 9: "Warlock", 11: "Druid"}
+_MAP_RACE_NAMES = {
+    1: "Human",
+    2: "Orc",
+    3: "Dwarf",
+    4: "Night Elf",
+    5: "Undead",
+    6: "Tauren",
+    7: "Gnome",
+    8: "Troll",
+    10: "Blood Elf",
+    11: "Draenei",
+}
+MAP_CLASS_NAMES = {
+    1: "Warrior",
+    2: "Paladin",
+    3: "Hunter",
+    4: "Rogue",
+    5: "Priest",
+    6: "Death Knight",
+    7: "Shaman",
+    8: "Mage",
+    9: "Warlock",
+    11: "Druid",
+}
+
 
 # One short-lived connection per poll, same posture as the bridge; the map
 # refresh cadence (5s, one client or two) makes pooling pure complexity.
@@ -304,7 +325,9 @@ def _realm_families() -> dict:
     """
     try:
         return {
-            "families": [{"key": k, "names": v} for k, v in FAMILIES.families().items()],
+            "families": [
+                {"key": k, "names": v} for k, v in FAMILIES.families().items()
+            ],
             "guilds": FAMILIES.guilds(),
         }
     except Exception:  # noqa: BLE001 - the banner must stand; logged below
@@ -320,9 +343,11 @@ def _bridge_started() -> float | None:
     """
     try:
         with realmread.Session(_connect) as rd:
-            rows = rd.rows(deployinfo.BRIDGE_READ_SQL,
-                           (deployinfo.MEMO_KIND, deployinfo.MEMO_SUBJECT),
-                           what="overseer_bridge_memo")
+            rows = rd.rows(
+                deployinfo.BRIDGE_READ_SQL,
+                (deployinfo.MEMO_KIND, deployinfo.MEMO_SUBJECT),
+                what="overseer_bridge_memo",
+            )
     except Exception:  # noqa: BLE001 - the banner must stand; logged below
         log.exception("realm: the bridge start read failed; uptime goes unknown")
         return None
@@ -398,13 +423,15 @@ def _fetch_realm() -> dict:
     """
     with realmread.Session(_connect) as rd:
         build_rows = rd.rows(BUILD_SQL, what="overseer_build")
-        version_rows = rd.rows(WORLD_VERSION_SQL,
-                               what="acore_world.version")
-        realmlist_rows = rd.rows(REALMLIST_SQL,
-                                 what="acore_auth.realmlist")
+        version_rows = rd.rows(WORLD_VERSION_SQL, what="acore_world.version")
+        realmlist_rows = rd.rows(REALMLIST_SQL, what="acore_auth.realmlist")
         db_now = rd.db_now()
-    return {"build_rows": build_rows, "version_rows": version_rows,
-            "realmlist_rows": realmlist_rows, "now": db_now}
+    return {
+        "build_rows": build_rows,
+        "version_rows": version_rows,
+        "realmlist_rows": realmlist_rows,
+        "now": db_now,
+    }
 
 
 def _fetch_rows() -> list[dict]:
@@ -451,7 +478,9 @@ def _normalize_auras(result) -> list[dict]:
             stacks = int(aura.get("stacks", 1))
             remaining_ms = int(aura.get("remaining_ms", 0))
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("probe returned an aura without valid numeric fields") from exc
+            raise ValueError(
+                "probe returned an aura without valid numeric fields"
+            ) from exc
         positive = aura.get("positive")
         if not isinstance(positive, bool):
             raise ValueError("probe returned an aura without polarity")
@@ -482,7 +511,9 @@ def _aura_probe_result(row: dict) -> dict:
             return {"status": "error", "error": str(exc), "auras": []}
 
     detail = str(row["detail"] or row["status"])
-    offline = any(word in detail.lower() for word in ("offline", "not online", "not found"))
+    offline = any(
+        word in detail.lower() for word in ("offline", "not online", "not found")
+    )
     return {
         "status": "offline" if offline else "error",
         "error": detail,
@@ -521,8 +552,9 @@ def _read_aura_probes(cur, pending: dict, responses: dict) -> None:
 
 def _sample_auras(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) -> dict:
     """Ask fixed roster members through overseer_command and read the results."""
-    targets = [(family_name, name) for family_name, names in rosters.items()
-               for name in names]
+    targets = [
+        (family_name, name) for family_name, names in rosters.items() for name in names
+    ]
     if not targets:
         return {}
     conn = _connect()
@@ -546,8 +578,9 @@ def _sample_auras(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) ->
         conn.close()
 
 
-def _build_auras_payload(rosters: dict, responses: dict,
-                         sampled_at: int | None = None) -> dict:
+def _build_auras_payload(
+    rosters: dict, responses: dict, sampled_at: int | None = None
+) -> dict:
     members = []
     for family_name, names in rosters.items():
         for name in names:
@@ -561,40 +594,31 @@ def _build_auras_payload(rosters: dict, responses: dict,
             if "error" in response:
                 member["error"] = response["error"]
             members.append(member)
-    return {"sampled_at": int(time.time()) if sampled_at is None else sampled_at,
-            "members": members}
+    return {
+        "sampled_at": int(time.time()) if sampled_at is None else sampled_at,
+        "members": members,
+    }
 
 
 def _cached_auras_payload(rosters: dict) -> dict:
-    """Share one short-lived live sample without changing other poll routes."""
-    global _AURA_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _AURA_CACHE_LOCK:
-        now = time.monotonic()
-        if (_AURA_CACHE is not None and now < _AURA_CACHE[0]
-                and signature == _AURA_CACHE[1]):
-            return _AURA_CACHE[2]
-        # Keep one cold-cache request in flight. The sample has a fixed
-        # timeout, and callers arriving during it reuse the result rather than
-        # enqueueing the same family probes again.
-        responses = _sample_auras(rosters)
-        payload = _build_auras_payload(rosters, responses)
-        _AURA_CACHE = (time.monotonic() + AURA_CACHE_SECONDS, signature, payload)
-        return payload
+    """Build one live sample without changing other poll routes."""
+    responses = _sample_auras(rosters)
+    return _build_auras_payload(rosters, responses)
 
 
 # The meter asks ONE member per family (the probe answers for the family), on
 # the same short cache as the auras and for the same reason: the page polls,
 # and every poll must not become a row per family on the command queue.
 METER_CACHE_SECONDS = 5.0
-_METER_CACHE_LOCK = threading.Lock()
-_METER_CACHE: tuple[float, tuple, dict] | None = None
 
 
 def _meter_probe_result(row: dict) -> dict:
     if row["status"] == "delivered" and row["result"]:
         try:
-            return {"status": "online", "meter": meter.normalize(json.loads(row["result"]))}
+            return {
+                "status": "online",
+                "meter": meter.normalize(json.loads(row["result"])),
+            }
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             return {"status": "error", "error": str(exc)}
     return {"status": "error", "error": str(row["detail"] or row["status"])}
@@ -602,7 +626,9 @@ def _meter_probe_result(row: dict) -> dict:
 
 def _sample_meter(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) -> dict:
     """family -> probe response, asking each family's first (leading) member."""
-    targets = [(family_name, names[0]) for family_name, names in rosters.items() if names]
+    targets = [
+        (family_name, names[0]) for family_name, names in rosters.items() if names
+    ]
     if not targets:
         return {}
     conn = _connect()
@@ -643,16 +669,7 @@ def _sample_meter(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) ->
 
 
 def _cached_meter_payload(rosters: dict) -> dict:
-    global _METER_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _METER_CACHE_LOCK:
-        now = time.monotonic()
-        if (_METER_CACHE is not None and now < _METER_CACHE[0]
-                and signature == _METER_CACHE[1]):
-            return _METER_CACHE[2]
-        payload = meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
-        _METER_CACHE = (time.monotonic() + METER_CACHE_SECONDS, signature, payload)
-        return payload
+    return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
 def _fetch_profiles(names) -> dict:
@@ -683,8 +700,10 @@ def _fetch_profiles(names) -> dict:
                 f"WHERE name IN ({holes})",
                 tuple(names),
             )
-            return {r["name"]: {"class": r["class"], "race": r["race"]}
-                    for r in cur.fetchall()}
+            return {
+                r["name"]: {"class": r["class"], "race": r["race"]}
+                for r in cur.fetchall()
+            }
     finally:
         conn.close()
 
@@ -719,10 +738,16 @@ def _faction_sides() -> list[dict]:
     sides = []
     for key, names in groups:
         faction = achievements.faction_of(
-            profiles[n].get("race") for n in names if n in profiles)
-        sides.append({"family": key, "names": list(names),
-                      "faction": faction.lower(),
-                      "heading": achievements.chapter_heading(key, faction)})
+            profiles[n].get("race") for n in names if n in profiles
+        )
+        sides.append(
+            {
+                "family": key,
+                "names": list(names),
+                "faction": faction.lower(),
+                "heading": achievements.chapter_heading(key, faction),
+            }
+        )
     rank = {"alliance": 0, "horde": 1}
     sides.sort(key=lambda side: rank.get(side["faction"], 2))
     return sides
@@ -750,9 +775,7 @@ def _creature_names(fetch, entries) -> dict:
     missing = [e for e in wanted if e not in _CREATURE_NAMES]
     if missing:
         holes = ", ".join(["%s"] * len(missing))
-        for row in fetch(
-            places.CREATURE_NAMES_SQL.format(holes=holes), tuple(missing)
-        ):
+        for row in fetch(places.CREATURE_NAMES_SQL.format(holes=holes), tuple(missing)):
             try:
                 entry = int(row["id"])
             except (KeyError, TypeError, ValueError):
@@ -761,9 +784,7 @@ def _creature_names(fetch, entries) -> dict:
                 "name": row.get("name") or "",
                 "subname": row.get("subname") or "",
             }
-        for row in fetch(
-            places.CREATURE_SPAWN_SQL.format(holes=holes), tuple(missing)
-        ):
+        for row in fetch(places.CREATURE_SPAWN_SQL.format(holes=holes), tuple(missing)):
             try:
                 entry = int(row["entry"])
                 where = places.place_at(row["map_id"], row["x"], row["y"])
@@ -1017,8 +1038,13 @@ def _fetch_wealth(names: list[str] | None = None) -> dict:
             # old realm whose core predates the guild-bank tables.
             guild_bank_rows = None
             guild_bank_right_rows = None
-            guild_ids = sorted({row.get("guild_id") for row in guild_rows
-                                if row.get("guild_id") is not None})
+            guild_ids = sorted(
+                {
+                    row.get("guild_id")
+                    for row in guild_rows
+                    if row.get("guild_id") is not None
+                }
+            )
             if guild_ids:
                 bank_holes = ", ".join(["%s"] * len(guild_ids))
                 try:
@@ -1058,11 +1084,16 @@ def _fetch_wealth(names: list[str] | None = None) -> dict:
             mail_rows, economy_rows = _fetch_wealth_holdings(cur, names, guild_rows)
     finally:
         conn.close()
-    return {"char_rows": char_rows, "inventory_rows": inventory_rows,
-            "auction_rows": auction_rows, "guild_rows": guild_rows,
-            "guild_bank_rows": guild_bank_rows,
-            "guild_bank_right_rows": guild_bank_right_rows,
-            "mail_rows": mail_rows, "economy_rows": economy_rows}
+    return {
+        "char_rows": char_rows,
+        "inventory_rows": inventory_rows,
+        "auction_rows": auction_rows,
+        "guild_rows": guild_rows,
+        "guild_bank_rows": guild_bank_rows,
+        "guild_bank_right_rows": guild_bank_right_rows,
+        "mail_rows": mail_rows,
+        "economy_rows": economy_rows,
+    }
 
 
 def _fetch_wealth_holdings(cur, names: list[str], guild_rows: list[dict]) -> tuple:
@@ -1083,8 +1114,9 @@ def _fetch_wealth_holdings(cur, names: list[str], guild_rows: list[dict]) -> tup
         else:
             raise
     economy_rows = None
-    subjects = list(names) + sorted({row["guild_name"] for row in guild_rows
-                                     if row.get("guild_name")})
+    subjects = list(names) + sorted(
+        {row["guild_name"] for row in guild_rows if row.get("guild_name")}
+    )
     try:
         cur.execute(
             _WEALTH_ECONOMY.format(holes=", ".join(["%s"] * len(subjects))),  # noqa: S608
@@ -1109,7 +1141,8 @@ _ITEM_TEMPLATE_COLUMNS = (
     "it.AllowableClass AS allowable_class, it.description, "
     "it.dmg_min1, it.dmg_max1, it.delay, it.dmg_min2, it.dmg_max2, it.dmg_type2, "
     "it.holy_res, it.fire_res, it.nature_res, it.frost_res, it.shadow_res, it.arcane_res, "
-    + ", ".join(f"it.stat_type{n}, it.stat_value{n}" for n in range(1, 11)) + ", "
+    + ", ".join(f"it.stat_type{n}, it.stat_value{n}" for n in range(1, 11))
+    + ", "
     + ", ".join(f"it.spellid_{n}, it.spelltrigger_{n}" for n in range(1, 6))
 )
 
@@ -1160,17 +1193,23 @@ def upgrades_payload(wanted: str) -> tuple[int, dict]:
         return 404, dict(_NOT_A_GUILD_MEMBER)
     fetched = _fetch_armory([wanted])
     fetched.pop("equip_event_rows")
-    payload = armory.build_armory(**fetched, book=BOOK, items=ITEMS,
-                                  families=[("", [wanted])])
+    payload = armory.build_armory(
+        **fetched, book=BOOK, items=ITEMS, families=[("", [wanted])]
+    )
     member = (payload.get("members") or [None])[0]
     if not member or not member.get("present"):
         return 404, dict(_NOT_A_GUILD_MEMBER)
     spec, _note = gearupgrades.choose_spec(
-        member.get("class"), (member.get("spec") or {}).get("primary"))
+        member.get("class"), (member.get("spec") or {}).get("primary")
+    )
     ids = gearupgrades.all_list_ids(spec) if spec else []
     return 200, gearupgrades.build(
-        member, fetched["equipment_rows"], _fetch_upgrade_items(ids),
-        list(armory.EQUIPPED_SLOTS), book=ITEMS)
+        member,
+        fetched["equipment_rows"],
+        _fetch_upgrade_items(ids),
+        list(armory.EQUIPPED_SLOTS),
+        book=ITEMS,
+    )
 
 
 # --- /api/item: where one item comes from ---------------------------------
@@ -1215,7 +1254,8 @@ def _fetch_item_sources(entry: int) -> dict | None:
                 "(SELECT SUM(s.Chance) FROM acore_world.{t} s "
                 " WHERE s.Entry = l.Entry AND s.GroupId = l.GroupId AND s.Reference = 0) AS explicit "
                 "FROM acore_world.{t} l WHERE l.Item = %s AND l.Reference = 0".format(
-                    t="creature_loot_template"),
+                    t="creature_loot_template"
+                ),
                 (entry,),
             )
             rows["loot_direct"] = list(cur.fetchall())
@@ -1241,7 +1281,8 @@ def _fetch_item_sources(entry: int) -> dict | None:
                 )
                 rows["ref_users"] = list(cur.fetchall())
             chances = itemsource.loot_chances(
-                rows["loot_direct"], rows["loot_via_ref"], rows["ref_users"])
+                rows["loot_direct"], rows["loot_via_ref"], rows["ref_users"]
+            )
             lootids = sorted(chances, key=lambda k: -chances[k])[:_ITEM_LOOT_LOOKUP_CAP]
             rows["creatures"] = []
             if lootids:
@@ -1270,17 +1311,26 @@ def _fetch_item_sources(entry: int) -> dict | None:
                 (entry,),
             )
             rows["objects"] = list(cur.fetchall())
-            reward_cols = ("RewardItem1", "RewardItem2", "RewardItem3", "RewardItem4",
-                           "RewardChoiceItemID1", "RewardChoiceItemID2",
-                           "RewardChoiceItemID3", "RewardChoiceItemID4",
-                           "RewardChoiceItemID5", "RewardChoiceItemID6")
+            reward_cols = (
+                "RewardItem1",
+                "RewardItem2",
+                "RewardItem3",
+                "RewardItem4",
+                "RewardChoiceItemID1",
+                "RewardChoiceItemID2",
+                "RewardChoiceItemID3",
+                "RewardChoiceItemID4",
+                "RewardChoiceItemID5",
+                "RewardChoiceItemID6",
+            )
             cur.execute(
                 "SELECT q.ID AS id, q.LogTitle AS title, q.QuestLevel AS level, "  # noqa: S608
                 "q.QuestSortID AS zone_id, MIN(ct.name) AS giver "
                 "FROM acore_world.quest_template q "
                 "LEFT JOIN acore_world.creature_queststarter qs ON qs.quest = q.ID "
                 "LEFT JOIN acore_world.creature_template ct ON ct.entry = qs.id "
-                "WHERE " + " OR ".join(f"q.{c} = %s" for c in reward_cols)
+                "WHERE "
+                + " OR ".join(f"q.{c} = %s" for c in reward_cols)
                 + " GROUP BY q.ID, q.LogTitle, q.QuestLevel, q.QuestSortID LIMIT 40",
                 (entry,) * len(reward_cols),
             )
@@ -1297,7 +1347,8 @@ def _fetch_item_sources(entry: int) -> dict | None:
             )
             rows["vendors"] = list(cur.fetchall())
             tokens = itemsource.token_ids(
-                [v.get("extended_cost") for v in rows["vendors"]], ITEM_COSTS)
+                [v.get("extended_cost") for v in rows["vendors"]], ITEM_COSTS
+            )
             rows["token_names"] = {}
             if tokens:
                 cur.execute(
@@ -1306,7 +1357,8 @@ def _fetch_item_sources(entry: int) -> dict | None:
                     tuple(tokens),
                 )
                 rows["token_names"] = {
-                    int(t["entry"]): t["name"] for t in cur.fetchall()}
+                    int(t["entry"]): t["name"] for t in cur.fetchall()
+                }
     finally:
         conn.close()
     return {"item": item, "rows": rows}
@@ -1325,10 +1377,15 @@ def _item_payload(entry: int) -> dict | None:
     # tooltip and the wowhead link are the ones it already draws.
     shaped = recap.item_payload(entry, fetched["item"], ITEMS.icons, ITEMS)
     payload = itemsource.build_item(
-        entry, shaped, fetched["rows"], craftbook=CRAFTBOOK,
+        entry,
+        shaped,
+        fetched["rows"],
+        craftbook=CRAFTBOOK,
         skill_names={v: k.title() for k, v in goals.SKILL_IDS.items()},
-        dungeons=achievements.MAP_NAMES, zones=recap.zone_names(GEO.continents),
-        costs=ITEM_COSTS)
+        dungeons=achievements.MAP_NAMES,
+        zones=recap.zone_names(GEO.continents),
+        costs=ITEM_COSTS,
+    )
     with _ITEM_CACHE_LOCK:
         _ITEM_CACHE.put(entry, payload)
     return payload
@@ -1346,6 +1403,8 @@ _ARMORY_GUILD_SIZES = (
     "JOIN characters c2 ON c2.guid = gm2.guid WHERE c2.name IN ({holes})) "
     "GROUP BY g.guildid, g.name"
 )
+
+
 def _fetch_guild_sizes(names: list[str]) -> dict[str, int]:
     if not names:
         return {}
@@ -1354,8 +1413,10 @@ def _fetch_guild_sizes(names: list[str]) -> dict[str, int]:
     try:
         with conn.cursor() as cur:
             # S608: placeholders only, one per roster name.
-            cur.execute(_ARMORY_GUILD_SIZES.format(holes=holes),  # noqa: S608
-                        tuple(names))
+            cur.execute(
+                _ARMORY_GUILD_SIZES.format(holes=holes),  # noqa: S608
+                tuple(names),
+            )
             return {r["name"]: int(r["size"]) for r in cur.fetchall()}
     finally:
         conn.close()
@@ -1370,8 +1431,7 @@ def _fetch_guild_sizes(names: list[str]) -> dict[str, int]:
 # S608 below: the one concatenation is the talents column, a module constant.
 _GUILD_GEAR = (
     "SELECT g.name AS guild_name, c.name, c.level, c.class AS class_id, "  # noqa: S608
-    "c.money, "
-    + raidroles.TALENTS_COLUMN + ", "
+    "c.money, " + raidroles.TALENTS_COLUMN + ", "
     "ci.slot, it.ItemLevel AS item_level, it.name AS item_name, "
     "it.entry AS item_entry, it.Quality AS item_quality "
     "FROM guild g JOIN guild_member gm ON gm.guildid = g.guildid "
@@ -1395,8 +1455,12 @@ def _fetch_guild_gear() -> list[dict]:
     with realmread.Session(_connect) as rd:
         # S608: placeholders only, one per roster name; the slot bound is
         # the length of a constant list.
-        rows = rd.must(_GUILD_GEAR.format(  # noqa: S608
-            holes=holes, slots=len(armory.EQUIPPED_SLOTS)), tuple(names))
+        rows = rd.must(
+            _GUILD_GEAR.format(  # noqa: S608
+                holes=holes, slots=len(armory.EQUIPPED_SLOTS)
+            ),
+            tuple(names),
+        )
         readings = v2_presence.of(rd, [r["name"] for r in rows])
     for r in rows:
         reading = readings[r["name"]]
@@ -1427,8 +1491,12 @@ def _fetch_guild_professions() -> list[dict]:
     ids = tuple(armory.PROFESSION_NAMES)
     with realmread.Session(_connect) as rd:
         # S608: placeholders only; every value is bound.
-        return rd.must(_GUILD_PROFESSIONS.format(  # noqa: S608
-            ids=", ".join(["%s"] * len(ids)), holes=holes), (*ids, *names))
+        return rd.must(
+            _GUILD_PROFESSIONS.format(  # noqa: S608
+                ids=", ".join(["%s"] * len(ids)), holes=holes
+            ),
+            (*ids, *names),
+        )
 
 
 def _fetch_guild_routing() -> dict:
@@ -1441,7 +1509,9 @@ def _fetch_guild_routing() -> dict:
         return gearrouting.build(report)
     with realmread.Session(_connect) as rd:
         wearers, gear, bank = gearroutingread.read(rd, names)
-    report = gearrouting.plan(wearers, gear, bank_rows=bank, keep_names=gearroutingread.KEEPS)
+    report = gearrouting.plan(
+        wearers, gear, bank_rows=bank, keep_names=gearroutingread.KEEPS
+    )
     payload = gearrouting.build(report)
     payload["headline"] = gearrouting.headline(report)
     payload["lines"] = gearrouting.lines(report)
@@ -1466,7 +1536,9 @@ def _fetch_guild_routing() -> dict:
         world = gearroutingexec.world_from_rows(gear, where, room, family=names)
         payload["execution"] = gearroutingexec.dry_run_view(report, world)
     else:
-        payload["execution"] = gearroutingexec.dry_run_view(report, gearroutingexec.World())
+        payload["execution"] = gearroutingexec.dry_run_view(
+            report, gearroutingexec.World()
+        )
     return payload
 
 
@@ -1542,7 +1614,8 @@ def _fetch_armory(names: list[str] | None = None) -> dict:
         # it must still get a paper doll. A grid with no provenance is a
         # thinner tab; a 503 is a blank one (infra#3172).
         equip_event_rows = rd.rows(
-            _RECAP_EQUIPS.format(holes=holes), tuple(names), what="overseer_event")
+            _RECAP_EQUIPS.format(holes=holes), tuple(names), what="overseer_event"
+        )
         # The set a piece belongs to lists its other pieces by entry, and
         # the tooltip names them: one more query, bounded by the sets
         # anybody is actually wearing (usually none).
@@ -1603,11 +1676,16 @@ def _fetch_armory(names: list[str] | None = None) -> dict:
             f"AND k.skill IN ({', '.join(['%s'] * len(skill_ids))})",
             (*names, *skill_ids),
         )
-    return {"equip_event_rows": equip_event_rows,
-            "char_rows": char_rows, "equipment_rows": equipment_rows,
-            "talent_rows": talent_rows, "stats_rows": stats_rows,
-            "base_rows": base_rows, "set_rows": set_rows,
-            "skill_rows": skill_rows}
+    return {
+        "equip_event_rows": equip_event_rows,
+        "char_rows": char_rows,
+        "equipment_rows": equipment_rows,
+        "talent_rows": talent_rows,
+        "stats_rows": stats_rows,
+        "base_rows": base_rows,
+        "set_rows": set_rows,
+        "skill_rows": skill_rows,
+    }
 
 
 # WHERE EACH WORN ITEM CAME FROM (#371), for the character sheet's tooltip.
@@ -1648,17 +1726,27 @@ def _fetch_gear_origin(name: str) -> dict:
         worn = rd.must(_ORIGIN_WORN, (len(armory.EQUIPPED_SLOTS), name))
         event_rows = rd.rows(
             _ORIGIN_COLUMNS.format(story=_ORIGIN_STORY) + _ORIGIN_OWN,
-            (name,), fallback=_ORIGIN_COLUMNS.format(story="") + _ORIGIN_OWN,
-            what="overseer_event")
+            (name,),
+            fallback=_ORIGIN_COLUMNS.format(story="") + _ORIGIN_OWN,
+            what="overseer_event",
+        )
         # Hand-overs TO this member need the counterpart column; without
         # it there are none to read.
         event_rows += rd.rows(
             _ORIGIN_COLUMNS.format(story=_ORIGIN_STORY) + _ORIGIN_GIVEN,
-            (name,), what="overseer_event")
+            (name,),
+            what="overseer_event",
+        )
         command_rows = rd.rows(
-            _ORIGIN_BUYS, (name, '%"outcome":"bought"%'), what="overseer_command")
-        quest_ids = sorted({int(r["subject_id"]) for r in event_rows
-                            if r["kind"] == gearorigin.QUEST_REWARD})
+            _ORIGIN_BUYS, (name, '%"outcome":"bought"%'), what="overseer_command"
+        )
+        quest_ids = sorted(
+            {
+                int(r["subject_id"])
+                for r in event_rows
+                if r["kind"] == gearorigin.QUEST_REWARD
+            }
+        )
         quest_rows = []
         if quest_ids:
             qholes = ", ".join(["%s"] * len(quest_ids))
@@ -1670,8 +1758,12 @@ def _fetch_gear_origin(name: str) -> dict:
                 f"FROM acore_world.quest_template WHERE ID IN ({qholes})",
                 tuple(quest_ids),
             )
-    return {"worn": worn, "event_rows": event_rows, "command_rows": command_rows,
-            "quest_rewards": achievements.quest_rewards_from_rows(quest_rows)}
+    return {
+        "worn": worn,
+        "event_rows": event_rows,
+        "command_rows": command_rows,
+        "quest_rewards": achievements.quest_rewards_from_rows(quest_rows),
+    }
 
 
 # The quest log query, written out rather than generated. Forty column
@@ -1753,8 +1845,7 @@ def _fetch_questlog(names=None) -> dict:
                 tuple(names),
             )
             char_rows = list(cur.fetchall())
-            cur.execute(_QUESTLOG_SQL % (holes, statuses),
-                        (*names, *questlog.IN_LOG))
+            cur.execute(_QUESTLOG_SQL % (holes, statuses), (*names, *questlog.IN_LOG))
             quest_rows = list(cur.fetchall())
             # Turn-ins, counted in SQL rather than fetched as rows: this is
             # 160 rows across the five today and grows for the life of the
@@ -1798,17 +1889,24 @@ def _fetch_questlog(names=None) -> dict:
             # kind of thing an adapter should not know. questlog owns it.
             wanted = questlog.objective_entries(quest_rows)
             lookups = {
-                "creatures": _fetch_names(cur, "creature_template",
-                                          wanted["creatures"]),
-                "gameobjects": _fetch_names(cur, "gameobject_template",
-                                            wanted["gameobjects"]),
+                "creatures": _fetch_names(
+                    cur, "creature_template", wanted["creatures"]
+                ),
+                "gameobjects": _fetch_names(
+                    cur, "gameobject_template", wanted["gameobjects"]
+                ),
                 "items": _fetch_names(cur, "item_template", wanted["items"]),
             }
     finally:
         conn.close()
-    return {"char_rows": char_rows, "quest_rows": quest_rows,
-            "rewarded_rows": rewarded_rows, "names": lookups,
-            "done_rows": done_rows, "party_rows": party_rows}
+    return {
+        "char_rows": char_rows,
+        "quest_rows": quest_rows,
+        "rewarded_rows": rewarded_rows,
+        "names": lookups,
+        "done_rows": done_rows,
+        "party_rows": party_rows,
+    }
 
 
 def _narrow_to_maps(column: str, maps) -> tuple:
@@ -1911,10 +2009,15 @@ def _fetch_achievements(names=None, maps=None) -> dict:
         )
         since, maps = achievements.death_scope(run_rows)
         try:
-            death_rows = [] if since is None else rd.must(
-                _CHRONICLE_DEATHS.format(
-                    holes=holes, maps=", ".join(["%s"] * len(maps))),
-                (*names, since, *maps),
+            death_rows = (
+                []
+                if since is None
+                else rd.must(
+                    _CHRONICLE_DEATHS.format(
+                        holes=holes, maps=", ".join(["%s"] * len(maps))
+                    ),
+                    (*names, since, *maps),
+                )
             )
         except realmread.Gap as gap:
             if gap.code != realmread.MISSING_TABLE:
@@ -1970,10 +2073,18 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             )
             items = {int(r["entry"]): r for r in item_rows}
         db_now = rd.db_now()
-    return {"run_rows": run_rows, "event_rows": event_rows, "death_rows": death_rows,
-            "items": items, "icons": ITEMS.icons, "book": ITEMS,
-            "boss_drops": boss_drops,
-            "quest_rewards": quest_rewards, "roster": names, "now": db_now}
+    return {
+        "run_rows": run_rows,
+        "event_rows": event_rows,
+        "death_rows": death_rows,
+        "items": items,
+        "icons": ITEMS.icons,
+        "book": ITEMS,
+        "boss_drops": boss_drops,
+        "quest_rewards": quest_rewards,
+        "roster": names,
+        "now": db_now,
+    }
 
 
 def _fetch_loot() -> dict:
@@ -2012,10 +2123,11 @@ def _fetch_loot() -> dict:
             fallback=base.format(story=""),
             what="the loot story",
         )
-        council_rows = rd.rows(
-            _LOOT_COUNCIL_SQL % 14, what="the loot council")
-        entries = sorted(set(lootstory.wanted_entries(rows)) | {
-            int(r["item_entry"]) for r in council_rows if r.get("item_entry")})
+        council_rows = rd.rows(_LOOT_COUNCIL_SQL % 14, what="the loot council")
+        entries = sorted(
+            set(lootstory.wanted_entries(rows))
+            | {int(r["item_entry"]) for r in council_rows if r.get("item_entry")}
+        )
         items = {}
         if entries:
             iholes = ", ".join(["%s"] * len(entries))
@@ -2027,12 +2139,23 @@ def _fetch_loot() -> dict:
             )
             items = {int(r["entry"]): r for r in item_rows}
         keys = lootstory.clip_keys(rows)
-        clip_rows = (rd.rows(
-            _LOOT_CLIPS_SQL.format(holes=", ".join(["%s"] * len(keys))),  # noqa: S608 - placeholders from a COUNT, values bound
-            tuple(keys), what="the loot clips") if keys else [])
-    return {"rows": rows, "items": items, "icons": ITEMS.icons, "book": ITEMS,
-            "council_rows": council_rows,
-            "clips": {r["event_key"]: r for r in clip_rows}}
+        clip_rows = (
+            rd.rows(
+                _LOOT_CLIPS_SQL.format(holes=", ".join(["%s"] * len(keys))),  # noqa: S608 - placeholders from a COUNT, values bound
+                tuple(keys),
+                what="the loot clips",
+            )
+            if keys
+            else []
+        )
+    return {
+        "rows": rows,
+        "items": items,
+        "icons": ITEMS.icons,
+        "book": ITEMS,
+        "council_rows": council_rows,
+        "clips": {r["event_key"]: r for r in clip_rows},
+    }
 
 
 # THE LOOT COUNCIL'S ROWS (#194), newest first, for the Chronicle and Bags.
@@ -2168,7 +2291,9 @@ def _fetch_needs(names=None) -> dict:
                 give_rows = list(cur.fetchall())
             except pymysql.err.MySQLError as exc:
                 if exc.args and exc.args[0] in (1054, 1146):
-                    log.info("overseer_command give rows absent; needs runs without them")
+                    log.info(
+                        "overseer_command give rows absent; needs runs without them"
+                    )
                     give_rows = []
                 else:
                     raise
@@ -2191,15 +2316,22 @@ def _fetch_needs(names=None) -> dict:
                 thought_rows = list(cur.fetchall())
             except pymysql.err.MySQLError as exc:
                 if exc.args and exc.args[0] in (1054, 1146):
-                    log.info("overseer_thought absent; needs runs without bonds history")
+                    log.info(
+                        "overseer_thought absent; needs runs without bonds history"
+                    )
                     thought_rows = []
                 else:
                     raise
     finally:
         conn.close()
-    return {"char_rows": char_rows, "inventory_rows": inventory_rows,
-            "equipment_rows": equipment_rows, "skill_rows": skill_rows,
-            "give_rows": give_rows, "thought_rows": thought_rows}
+    return {
+        "char_rows": char_rows,
+        "inventory_rows": inventory_rows,
+        "equipment_rows": equipment_rows,
+        "skill_rows": skill_rows,
+        "give_rows": give_rows,
+        "thought_rows": thought_rows,
+    }
 
 
 def _ensure_stream_store() -> None:
@@ -2312,8 +2444,13 @@ def _fetch_guild_routes() -> dict:
                     (guildroute.SOURCE + ":%", GUILD_ROUTE_HOURS, GUILD_ROUTE_ROWS),
                 )
                 rows = list(cur.fetchall())
-                guids = sorted({g for g in map(guildroute.guid_of,
-                                               (r["command"] for r in rows)) if g})
+                guids = sorted(
+                    {
+                        g
+                        for g in map(guildroute.guid_of, (r["command"] for r in rows))
+                        if g
+                    }
+                )
                 names = {}
                 if guids:
                     holes = ", ".join(["%s"] * len(guids))
@@ -2352,7 +2489,11 @@ def _fetch_jev_view() -> dict:
             with conn.cursor() as cur:
                 # `facts` arrives with the bridge's start-up (#216); a record
                 # read before that has none, and the card simply omits it.
-                for columns in ("acted, facts, backend, latency_ms", "acted, facts", "acted"):
+                for columns in (
+                    "acted, facts, backend, latency_ms",
+                    "acted, facts",
+                    "acted",
+                ):
                     try:
                         cur.execute(
                             "SELECT kind, subject, item_name, heuristic, jev, "  # noqa: S608 - the column list is one of three fixed strings; every value is bound
@@ -2382,7 +2523,8 @@ def _fetch_jev_openai(cur) -> list:
     run (no spend table yet); the card is one card and never fails for it."""
     try:
         report = jev_openai.fetch_report(
-            cur, os.environ, db_errors=(pymysql.err.MySQLError,))
+            cur, os.environ, db_errors=(pymysql.err.MySQLError,)
+        )
     except Exception:
         return []
     return [jev_openai.summary_line(k, v) for k, v in report.items()]
@@ -2441,10 +2583,13 @@ def _fetch_council() -> dict:
     effect rather than only announced.
     """
     with realmread.Session(_connect) as rd:
-        roster_rows = rd.rows(_COUNCIL_FAMILIES, (),
-                              fallback=_COUNCIL_FAMILIES_THIN, what="overseer_roster")
-        names = sorted({str(r["name"]) for r in roster_rows}
-                       | set(family.roster()))
+        roster_rows = rd.rows(
+            _COUNCIL_FAMILIES,
+            (),
+            fallback=_COUNCIL_FAMILIES_THIN,
+            what="overseer_roster",
+        )
+        names = sorted({str(r["name"]) for r in roster_rows} | set(family.roster()))
         holes = ", ".join(["%s"] * len(names))
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
@@ -2453,21 +2598,26 @@ def _fetch_council() -> dict:
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
-            (council.COUNCIL_SOURCE, *names), what="overseer_thought")
+            (council.COUNCIL_SOURCE, *names),
+            what="overseer_thought",
+        )
         goal_rows = rd.rows(
             "SELECT character_name, kind, skill_name, target, status, "
             "quest_id, created_at FROM overseer_goal "
             "ORDER BY created_at DESC LIMIT 200",
-            (), what="overseer_goal")
+            (),
+            what="overseer_goal",
+        )
         # SAVED levels, not the snapshot's. The gate on a dungeon has to
         # answer "are they high enough" for a family who logged out ten
         # minutes ago, and a snapshot swept clean would report every
         # member at level 0 and every door shut.
         level_rows = rd.rows(
             f"SELECT name, level, race FROM characters WHERE name IN ({holes})",  # noqa: S608
-            tuple(names), what="characters")
-        wanted = {int(r["quest_id"]) for r in goal_rows
-                  if int(r.get("quest_id") or 0)}
+            tuple(names),
+            what="characters",
+        )
+        wanted = {int(r["quest_id"]) for r in goal_rows if int(r.get("quest_id") or 0)}
         quest_titles = {}
         if wanted:
             qholes = ", ".join(["%s"] * len(wanted))
@@ -2476,12 +2626,16 @@ def _fetch_council() -> dict:
                 f"WHERE ID IN ({qholes})",
                 tuple(sorted(wanted)),
             )
-            quest_titles = {int(r["ID"]): r["LogTitle"]
-                            for r in title_rows}
+            quest_titles = {int(r["ID"]): r["LogTitle"] for r in title_rows}
         db_now = rd.db_now()
-    return {"thought_rows": thought_rows, "goal_rows": goal_rows,
-            "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+    return {
+        "thought_rows": thought_rows,
+        "goal_rows": goal_rows,
+        "level_rows": level_rows,
+        "quest_titles": quest_titles,
+        "roster_rows": roster_rows,
+        "now": db_now,
+    }
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
@@ -2524,21 +2678,28 @@ def _fetch_eye() -> dict:
         snapshot_rows = rd.rows(
             "SELECT name, is_bot, group_leader FROM overseer_snapshot "
             "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
-            (), what="overseer_snapshot")
+            (),
+            what="overseer_snapshot",
+        )
         family_rows = rd.rows(
             f"SELECT name FROM characters WHERE name IN ({holes})",  # noqa: S608
-            tuple(names), what="characters")
+            tuple(names),
+            what="characters",
+        )
         realm_rows = rd.rows(
-            "SELECT COUNT(*) AS characters FROM characters",
-            (), what="characters")
-        guild_rows = rd.rows(
-            "SELECT COUNT(*) AS guilds FROM guild",
-            (), what="guild")
+            "SELECT COUNT(*) AS characters FROM characters", (), what="characters"
+        )
+        guild_rows = rd.rows("SELECT COUNT(*) AS guilds FROM guild", (), what="guild")
         db_now = rd.db_now()
     for row in family_rows:
         row["family"] = family_of.get(row["name"], "")
-    return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
-            "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
+    return {
+        "snapshot_rows": snapshot_rows,
+        "family_rows": family_rows,
+        "realm_rows": realm_rows,
+        "guild_rows": guild_rows,
+        "now": db_now,
+    }
 
 
 # --- what the guild still needs before it can raid (infra#3508) --------------
@@ -2702,9 +2863,15 @@ def _list_items(rd) -> dict:
     A world that cannot answer degrades to {} (nobody's gear is read).
     """
     ids = raidgear.every_list_id()
-    rows = rd.rows(
-        raidgear.LIST_SQL.format(holes=", ".join(["%s"] * len(ids))),  # noqa: S608
-        tuple(ids), what="item_template gear lists") if ids else []
+    rows = (
+        rd.rows(
+            raidgear.LIST_SQL.format(holes=", ".join(["%s"] * len(ids))),  # noqa: S608
+            tuple(ids),
+            what="item_template gear lists",
+        )
+        if ids
+        else []
+    )
     return {int(r["entry"]): r for r in rows}
 
 
@@ -2735,14 +2902,19 @@ _RAID_WORN_OLD = (
 # both carry this filter for the same reason. What lives BEHIND those
 # references is not followed here either, so a reagent that only drops through
 # one is reported as unaccounted rather than as dropped.
-_RAID_VENDOR = ("SELECT DISTINCT item FROM acore_world.npc_vendor "
-                "WHERE item IN ({holes})")
-_RAID_CREATURE = ("SELECT DISTINCT Item AS item FROM "
-                  "acore_world.creature_loot_template "
-                  "WHERE Reference = 0 AND Item IN ({holes})")
-_RAID_OBJECT = ("SELECT DISTINCT Item AS item FROM "
-                "acore_world.gameobject_loot_template "
-                "WHERE Reference = 0 AND Item IN ({holes})")
+_RAID_VENDOR = (
+    "SELECT DISTINCT item FROM acore_world.npc_vendor WHERE item IN ({holes})"
+)
+_RAID_CREATURE = (
+    "SELECT DISTINCT Item AS item FROM "
+    "acore_world.creature_loot_template "
+    "WHERE Reference = 0 AND Item IN ({holes})"
+)
+_RAID_OBJECT = (
+    "SELECT DISTINCT Item AS item FROM "
+    "acore_world.gameobject_loot_template "
+    "WHERE Reference = 0 AND Item IN ({holes})"
+)
 
 # WHO THE MAINTENANCE MEMBERS POST THEIR DUES TO, AND WHAT THEY HAVE POSTED
 # (#234). The guild master of each guild the roster is in, and every dues
@@ -2784,8 +2956,18 @@ _GUILD_ANSWERS_SQL = (
     "FROM overseer_guild_answer WHERE ask_id IN ({holes}) ORDER BY id"
 )
 _GUILD_ASK_RUN_KEYS = (
-    "id", "state", "outcome", "bosses_done", "bosses_total", "deaths", "ended_at",
-    "keyword", "members", "why", "seconds_inside", "created_at",
+    "id",
+    "state",
+    "outcome",
+    "bosses_done",
+    "bosses_total",
+    "deaths",
+    "ended_at",
+    "keyword",
+    "members",
+    "why",
+    "seconds_inside",
+    "created_at",
 )
 # The asker's call for a pug in the faction's public channel (guildpug, #591);
 # a world without the table reads none.
@@ -2822,14 +3004,22 @@ def _fetch_guild_chat(guild: str, limit: int) -> dict:
         ids = [a["id"] for a in asks]
         answers = rd.rows(
             _GUILD_ANSWERS_SQL.format(holes=", ".join(["%s"] * len(ids))),
-            tuple(ids), what="overseer_guild_answer")
+            tuple(ids),
+            what="overseer_guild_answer",
+        )
         calls = rd.rows(
             _GUILD_PUG_CALLS_SQL.format(holes=", ".join(["%s"] * len(ids))),
-            tuple(ids), what="overseer_guild_pug_call")
+            tuple(ids),
+            what="overseer_guild_pug_call",
+        )
         run_ids = sorted({a["run_id"] for a in asks if a.get("run_id")})
-        runs = [dict({k: r.get(k) for k in _GUILD_ASK_RUN_KEYS},
-                     run_state=guildrun.run_state(r))
-                for r in guildrun.by_ids(rd, run_ids)]
+        runs = [
+            dict(
+                {k: r.get(k) for k in _GUILD_ASK_RUN_KEYS},
+                run_state=guildrun.run_state(r),
+            )
+            for r in guildrun.by_ids(rd, run_ids)
+        ]
         # The same story the Guild tab tells about this run.
         guildrun.with_stories(rd, runs)
     by_ask: dict = {}
@@ -2927,9 +3117,13 @@ def _raid_spell_reagents(rd) -> dict:
         sql_rows = (
             rd.rows(
                 _RAID_SUPPLY_SPELL_DBC.format(  # noqa: S608
-                    spells=", ".join(["%s"] * len(buf_spells))),
-                tuple(buf_spells), what="spell_dbc reagents")
-            if buf_spells else []
+                    spells=", ".join(["%s"] * len(buf_spells))
+                ),
+                tuple(buf_spells),
+                what="spell_dbc reagents",
+            )
+            if buf_spells
+            else []
         )
         _RAID_SPELL_REAGENTS = classreagents.load_spell_reagents(sql_rows=sql_rows)
     return _RAID_SPELL_REAGENTS
@@ -2956,24 +3150,42 @@ def _fetch_raid_supply(rd, guild_ids: list) -> dict:
     guilds = ", ".join(["%s"] * len(guild_ids))
     entries = sorted(raidsupply.SUPPLY_ENTRIES)
     gb_entries = sorted(raidsupply.SUPPLY_ENTRIES | reagent_entries)
-    spells = sorted(set(raidsupply.SUPPLY_SPELLS) | set(raidsupply.ALL_BUFFER_SPELL_IDS))
+    spells = sorted(
+        set(raidsupply.SUPPLY_SPELLS) | set(raidsupply.ALL_BUFFER_SPELL_IDS)
+    )
     eholes = ", ".join(["%s"] * len(entries))
     gbholes = ", ".join(["%s"] * len(gb_entries))
     sholes = ", ".join(["%s"] * len(spells))
     rlist = sorted(reagent_entries)
     rholes = ", ".join(["%s"] * len(rlist))
-    held = rd.rows(_RAID_SUPPLY_HAVE.format(guilds=guilds, entries=eholes),  # noqa: S608
-                   (*guild_ids, *entries), what="character_inventory supply")
-    banked = rd.rows(_RAID_SUPPLY_GBANK.format(guilds=guilds, entries=gbholes),  # noqa: S608
-                     (*guild_ids, *gb_entries), what="guild_bank_item")
-    known = rd.rows(_RAID_SUPPLY_KNOWN.format(guilds=guilds, spells=sholes),  # noqa: S608
-                    (*guild_ids, *spells), what="character_spell supply")
-    money = rd.rows(_RAID_SUPPLY_MONEY.format(guilds=guilds),  # noqa: S608
-                    tuple(guild_ids), what="guild")
+    held = rd.rows(
+        _RAID_SUPPLY_HAVE.format(guilds=guilds, entries=eholes),  # noqa: S608
+        (*guild_ids, *entries),
+        what="character_inventory supply",
+    )
+    banked = rd.rows(
+        _RAID_SUPPLY_GBANK.format(guilds=guilds, entries=gbholes),  # noqa: S608
+        (*guild_ids, *gb_entries),
+        what="guild_bank_item",
+    )
+    known = rd.rows(
+        _RAID_SUPPLY_KNOWN.format(guilds=guilds, spells=sholes),  # noqa: S608
+        (*guild_ids, *spells),
+        what="character_spell supply",
+    )
+    money = rd.rows(
+        _RAID_SUPPLY_MONEY.format(guilds=guilds),  # noqa: S608
+        tuple(guild_ids),
+        what="guild",
+    )
     seat_reagent_rows = (
-        rd.rows(_RAID_SUPPLY_SEAT_REAGENTS.format(guilds=guilds, entries=rholes),  # noqa: S608
-                (*guild_ids, *rlist), what="character_inventory buffer reagents")
-        if rlist else []
+        rd.rows(
+            _RAID_SUPPLY_SEAT_REAGENTS.format(guilds=guilds, entries=rholes),  # noqa: S608
+            (*guild_ids, *rlist),
+            what="character_inventory buffer reagents",
+        )
+        if rlist
+        else []
     )
     seat_drink_rows = rd.rows(
         _RAID_SUPPLY_SEAT_DRINK.format(guilds=guilds),  # noqa: S608
@@ -2995,8 +3207,8 @@ def _fetch_raid_supply(rd, guild_ids: list) -> dict:
         spot = out.setdefault(row.get("guildid"), empty())
         entry = int(row.get("entry") or 0)
         if entry in reagent_entries:
-            spot["bank_reagents"][entry] = (
-                spot["bank_reagents"].get(entry, 0) + int(row.get("count") or 0)
+            spot["bank_reagents"][entry] = spot["bank_reagents"].get(entry, 0) + int(
+                row.get("count") or 0
             )
     for row in known:
         spot = out.setdefault(row.get("guildid"), empty())
@@ -3020,13 +3232,15 @@ def _fetch_raid_supply(rd, guild_ids: list) -> dict:
         spot = out.setdefault(row.get("guildid"), empty())
         name = str(row.get("name") or "")
         if name:
-            spot["seat_drink"][name] = (
-                spot["seat_drink"].get(name, 0) + int(row.get("units") or 0)
+            spot["seat_drink"][name] = spot["seat_drink"].get(name, 0) + int(
+                row.get("units") or 0
             )
     for row in gbank_drink_rows:
         spot = out.setdefault(row.get("guildid"), empty())
         spot["bank_drink"] += int(row.get("units") or 0)
     return out
+
+
 # preraid's catalog of every piece the level 60 dungeons drop or reward. The
 # world's loot tables do not change under a running server, so it is read
 # once per process and kept, like the bridge planner's copy (#280).
@@ -3044,7 +3258,9 @@ def _preraid_catalog(rd) -> dict:
     entries = preraid.catalog_entries(drops, rewards)
     items = rd.rows(
         preraid.ITEMS_SQL.format(holes=preraid.holes(len(entries))),  # noqa: S608
-        tuple(entries) or (0,), what="level 60 items")
+        tuple(entries) or (0,),
+        what="level 60 items",
+    )
     found = preraid.catalog(drops, anchors, rewards, items)
     if found:
         _PRERAID_CATALOG = found
@@ -3060,19 +3276,31 @@ def _fetch_preraid(rd, names: list) -> dict:
     # owns; every value is bound.
     return {
         "items": _preraid_catalog(rd),
-        "member_rows": rd.rows(preraid.MEMBERS_SQL.format(holes=holes),  # noqa: S608
-                               args, what="preraid members"),
-        "worn_rows": rd.rows(preraid.WORN_SQL.format(holes=holes),  # noqa: S608
-                             args, what="preraid worn"),
+        "member_rows": rd.rows(
+            preraid.MEMBERS_SQL.format(holes=holes),  # noqa: S608
+            args,
+            what="preraid members",
+        ),
+        "worn_rows": rd.rows(
+            preraid.WORN_SQL.format(holes=holes),  # noqa: S608
+            args,
+            what="preraid worn",
+        ),
         "rewarded_rows": rd.rows(
             preraid.PROGRESS_REWARDED_SQL.format(holes=holes),  # noqa: S608
-            args, what="preraid quests rewarded"),
+            args,
+            what="preraid quests rewarded",
+        ),
         "log_rows": rd.rows(
             preraid.PROGRESS_LOG_SQL.format(holes=holes),  # noqa: S608
-            args, what="preraid quests held"),
+            args,
+            what="preraid quests held",
+        ),
         "held_rows": rd.rows(
             preraid.PROGRESS_ITEMS_SQL.format(holes=holes),  # noqa: S608
-            args, what="preraid items held"),
+            args,
+            what="preraid items held",
+        ),
     }
 
 
@@ -3163,53 +3391,85 @@ def _fetch_raidgoals() -> dict:
         # S608 throughout: every `holes` is a run of placeholders sized by
         # a list this process owns, and every VALUE is still bound by the
         # driver.
-        guild = rd.rows(_RAID_GUILD.format(holes=holes),  # noqa: S608
-                        tuple(names), what="guild_member")
+        guild = rd.rows(
+            _RAID_GUILD.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="guild_member",
+        )
         # WHO THE REST OF THE READS ARE ABOUT. The guild widens the roster
         # and every read below binds the WIDER list, or a guild of forty
         # would be counted against five characters' bags.
-        roster = sorted({row["name"] for row in guild if row.get("name")}
-                        | set(names))
+        roster = sorted({row["name"] for row in guild if row.get("name")} | set(names))
         rholes = ", ".join(["%s"] * len(roster))
-        items = rd.rows(_RAID_ITEMS.format(holes=name_holes),  # noqa: S608
-                        tuple(plan_names), what="item_template")
+        items = rd.rows(
+            _RAID_ITEMS.format(holes=name_holes),  # noqa: S608
+            tuple(plan_names),
+            what="item_template",
+        )
         recipes = rd.rows(
             _RAID_RECIPES.format(holes=spell_holes),  # noqa: S608
-            tuple(spells), what="item_template recipes")
+            tuple(spells),
+            what="item_template recipes",
+        )
         trainer = rd.rows(
             _RAID_TRAINER.format(holes=spell_holes),  # noqa: S608
-            tuple(spells), what="trainer_spell")
-        chars = rd.rows(_RAID_CHARS.format(holes=rholes),  # noqa: S608
-                        tuple(roster), what="characters")
-        skills = rd.rows(RECAP_SKILLS.format(holes=rholes),  # noqa: S608
-                         tuple(roster), what="character_skills")
+            tuple(spells),
+            what="trainer_spell",
+        )
+        chars = rd.rows(
+            _RAID_CHARS.format(holes=rholes),  # noqa: S608
+            tuple(roster),
+            what="characters",
+        )
+        skills = rd.rows(
+            RECAP_SKILLS.format(holes=rholes),  # noqa: S608
+            tuple(roster),
+            what="character_skills",
+        )
         known = rd.rows(
             _RAID_SPELLS.format(holes=rholes, spells=spell_holes),  # noqa: S608
-            (*roster, *spells), what="character_spell")
+            (*roster, *spells),
+            what="character_spell",
+        )
         holdings = rd.rows(
             _RAID_HOLDINGS.format(holes=rholes),  # noqa: S608
-            tuple(roster), what="character_inventory")
+            tuple(roster),
+            what="character_inventory",
+        )
         list_items = _list_items(rd)
         crossings = rd.rows(
             raidready.HEALER_CROSSINGS_SQL.format(holes=rholes),  # noqa: S608
-            tuple(roster), what="overseer_level healer pace")
-        worn = rd.rows(_RAID_WORN.format(holes=rholes),  # noqa: S608
-                       (len(armory.EQUIPPED_SLOTS), *roster),
-                       fallback=_RAID_WORN_OLD.format(holes=rholes),  # noqa: S608
-                       what="character_inventory worn")
+            tuple(roster),
+            what="overseer_level healer pace",
+        )
+        worn = rd.rows(
+            _RAID_WORN.format(holes=rholes),  # noqa: S608
+            (len(armory.EQUIPPED_SLOTS), *roster),
+            fallback=_RAID_WORN_OLD.format(holes=rholes),  # noqa: S608
+            what="character_inventory worn",
+        )
         quests = raidready.ATTUNEMENT_QUESTS
         attuned = rd.rows(
             _RAID_ATTUNED.format(  # noqa: S608
-                holes=rholes, quests=", ".join(["%s"] * len(quests))),
-            (*roster, *quests), what="character_queststatus_rewarded")
+                holes=rholes, quests=", ".join(["%s"] * len(quests))
+            ),
+            (*roster, *quests),
+            what="character_queststatus_rewarded",
+        )
         quest_log = rd.rows(
             _RAID_ATTUNE_LOG.format(  # noqa: S608
-                holes=rholes, quests=", ".join(["%s"] * len(quests))),
-            (*roster, *quests), what="character_queststatus")
-        access = rd.rows(_RAID_ACCESS,
-                         (raidgoals.MOLTEN_CORE,), what="dungeon_access_template")
-        supply = _fetch_raid_supply(rd, sorted(
-            {row["guildid"] for row in guild if row.get("guildid") is not None}))
+                holes=rholes, quests=", ".join(["%s"] * len(quests))
+            ),
+            (*roster, *quests),
+            what="character_queststatus",
+        )
+        access = rd.rows(
+            _RAID_ACCESS, (raidgoals.MOLTEN_CORE,), what="dungeon_access_template"
+        )
+        supply = _fetch_raid_supply(
+            rd,
+            sorted({row["guildid"] for row in guild if row.get("guildid") is not None}),
+        )
         # THE PRE-RAID PLAN (#280), for the families only: a guild bot
         # has no drive that could send it after an upgrade.
         prep = _fetch_preraid(rd, names)
@@ -3217,8 +3477,9 @@ def _fetch_raidgoals() -> dict:
         # rather than an empty result. Every reagent then reports that
         # this realm carries no item under its name, which is what
         # happened.
-        entries = sorted({int(row["entry"]) for row in items
-                          if row.get("entry") is not None})
+        entries = sorted(
+            {int(row["entry"]) for row in items if row.get("entry") is not None}
+        )
         vendor: list = []
         creature: list = []
         objects: list = []
@@ -3226,24 +3487,47 @@ def _fetch_raidgoals() -> dict:
             eholes = ", ".join(["%s"] * len(entries))
             vendor = rd.rows(
                 _RAID_VENDOR.format(holes=eholes),  # noqa: S608
-                tuple(entries), what="npc_vendor")
+                tuple(entries),
+                what="npc_vendor",
+            )
             creature = rd.rows(
                 _RAID_CREATURE.format(holes=eholes),  # noqa: S608
-                tuple(entries), what="creature_loot_template")
+                tuple(entries),
+                what="creature_loot_template",
+            )
             objects = rd.rows(
                 _RAID_OBJECT.format(holes=eholes),  # noqa: S608
-                tuple(entries), what="gameobject_loot_template")
-    return {"item_rows": items, "recipe_rows": recipes,
-            "trainer_rows": trainer, "char_rows": chars,
-            "skill_rows": skills, "spell_rows": known,
-            "holding_rows": holdings, "worn_rows": worn,
-            "list_items": list_items, "level_rows": crossings,
-            "vendor_rows": vendor, "creature_rows": creature,
-            "object_rows": objects, "guild_rows": guild,
-            "attuned_rows": attuned, "quest_rows": quest_log,
-            "families": families, "supply": supply, "preraid": prep,
-            "min_level": (int(access[0]["min_level"])
-                          if access and access[0].get("min_level") else None)}
+                tuple(entries),
+                what="gameobject_loot_template",
+            )
+    return {
+        "item_rows": items,
+        "recipe_rows": recipes,
+        "trainer_rows": trainer,
+        "char_rows": chars,
+        "skill_rows": skills,
+        "spell_rows": known,
+        "holding_rows": holdings,
+        "worn_rows": worn,
+        "list_items": list_items,
+        "level_rows": crossings,
+        "vendor_rows": vendor,
+        "creature_rows": creature,
+        "object_rows": objects,
+        "guild_rows": guild,
+        "attuned_rows": attuned,
+        "quest_rows": quest_log,
+        "families": families,
+        "supply": supply,
+        "preraid": prep,
+        "min_level": (
+            int(access[0]["min_level"])
+            if access and access[0].get("min_level")
+            else None
+        ),
+    }
+
+
 # --- what the guild can make, and what it cannot (infra#3507) ---------------
 #
 # TEN WHOLE-SET READS IN TWO PHASES, AND THAT IS THE WHOLE COST STORY. This
@@ -3333,7 +3617,8 @@ _TRADE_ROSTER = "SELECT name, professions FROM overseer_roster"
 # on this realm.
 _TRADE_RECIPES = (
     "SELECT it.entry, it.RequiredSkill, it.RequiredSkillRank, "  # noqa: S608 - joined fragments are constants, not caller input
-    + _ITEM_TEMPLATE_COLUMNS + " FROM acore_world.item_template it "
+    + _ITEM_TEMPLATE_COLUMNS
+    + " FROM acore_world.item_template it "
     "WHERE it.class = " + str(guildcraft.RECIPE_CLASS) + " "
     "AND it.RequiredSkill IN (" + _TRADE_SKILL_LIST + ") AND it.spellid_2 > 0"
 )
@@ -3414,9 +3699,16 @@ _TRADE_DROPS = (
 # and probed by index, while the join shape makes the optimiser's choice the
 # difference between a hash probe and a scan of the whole quest table per item.
 _TRADE_QUEST_COLUMNS = (
-    "RewardItem1", "RewardItem2", "RewardItem3", "RewardItem4",
-    "RewardChoiceItemID1", "RewardChoiceItemID2", "RewardChoiceItemID3",
-    "RewardChoiceItemID4", "RewardChoiceItemID5", "RewardChoiceItemID6",
+    "RewardItem1",
+    "RewardItem2",
+    "RewardItem3",
+    "RewardItem4",
+    "RewardChoiceItemID1",
+    "RewardChoiceItemID2",
+    "RewardChoiceItemID3",
+    "RewardChoiceItemID4",
+    "RewardChoiceItemID5",
+    "RewardChoiceItemID6",
 )
 _TRADE_QUESTS = " UNION ".join(
     "SELECT %s AS item, ID, LogTitle, QuestLevel "  # noqa: S608 - joined fragments are constants, not caller input
@@ -3454,18 +3746,34 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
             # placeholders sized by the roster's length, and every VALUE
             # is still bound by the driver. The skill-id lists are ints
             # from goals.SKILL_IDS and no request can reach them.
-            guild = rd.rows(_TRADE_GUILD.format(holes=holes),  # noqa: S608
-                            tuple(names), what="guild_member")
+            guild = rd.rows(
+                _TRADE_GUILD.format(holes=holes),  # noqa: S608
+                tuple(names),
+                what="guild_member",
+            )
             covered = guildcraft.covered_names(names, guild)
             choles = ", ".join(["%s"] * len(covered))
-            members = rd.rows(_TRADE_MEMBERS.format(holes=choles),  # noqa: S608
-                              tuple(covered), what="characters")
-            skills = rd.rows(_TRADE_SKILLS.format(holes=choles),  # noqa: S608
-                             tuple(covered), what="character_skills")
-            spells = rd.rows(_TRADE_SPELLS.format(holes=choles),  # noqa: S608
-                             tuple(covered), what="character_spell")
-            per_family[key] = {"guild_rows": guild, "member_rows": members,
-                               "skill_rows": skills, "spell_rows": spells}
+            members = rd.rows(
+                _TRADE_MEMBERS.format(holes=choles),  # noqa: S608
+                tuple(covered),
+                what="characters",
+            )
+            skills = rd.rows(
+                _TRADE_SKILLS.format(holes=choles),  # noqa: S608
+                tuple(covered),
+                what="character_skills",
+            )
+            spells = rd.rows(
+                _TRADE_SPELLS.format(holes=choles),  # noqa: S608
+                tuple(covered),
+                what="character_spell",
+            )
+            per_family[key] = {
+                "guild_rows": guild,
+                "member_rows": members,
+                "skill_rows": skills,
+                "spell_rows": spells,
+            }
         # THE ONE READ WHOSE ABSENCE CHANGES A SENTENCE. An empty list here
         # is either "nobody is assigned anything" or "the column is not in
         # this world yet", and those are different admissions, so the page
@@ -3478,17 +3786,23 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
         vendors = rd.rows(_TRADE_VENDORS, (), what="npc_vendor")
         drops = rd.rows(_TRADE_DROPS, (), what="creature_loot_template")
         quests = rd.rows(_TRADE_QUESTS, (), what="quest_template")
-    return {"families": per_family, "roster_rows": roster_rows,
-            "recipe_rows": recipes, "trainer_rows": trainer,
-            "vendor_rows": vendors, "drop_rows": drops, "quest_rows": quests,
-            # NOT A build_guildcraft ARGUMENT. It feeds tradespec, which is the
-            # other half of this view, and the handler lifts it out before the
-            # rest of this dict is splatted. Carried in the same fetch on
-            # purpose: it is one more read on a connection that is already
-            # open, against tables the same trip already visited, and a second
-            # fetch would be a second connection for one query.
-            "craft_rows": crafts,
-            "roster_read": bool(roster_rows)}
+    return {
+        "families": per_family,
+        "roster_rows": roster_rows,
+        "recipe_rows": recipes,
+        "trainer_rows": trainer,
+        "vendor_rows": vendors,
+        "drop_rows": drops,
+        "quest_rows": quests,
+        # NOT A build_guildcraft ARGUMENT. It feeds tradespec, which is the
+        # other half of this view, and the handler lifts it out before the
+        # rest of this dict is splatted. Carried in the same fetch on
+        # purpose: it is one more read on a connection that is already
+        # open, against tables the same trip already visited, and a second
+        # fetch would be a second connection for one query.
+        "craft_rows": crafts,
+        "roster_read": bool(roster_rows),
+    }
 
 
 # --- which dungeon is worth running next (infra#3500) ------------------------
@@ -3584,10 +3898,14 @@ _PLAN_FAMILIES = (
 # 1" rather than leaving the operator to remember. Only three columns, because
 # the path needs nothing else; the thinner fallback is for a realm whose table
 # predates `outcome`, and it reads as "never cleared" rather than a 503.
-_PLAN_RUNS = ("SELECT leader_name, map_id, outcome FROM overseer_dungeon_run "
-              "WHERE leader_name IN ({holes})")
-_PLAN_RUNS_OLD = ("SELECT leader_name, map_id FROM overseer_dungeon_run "
-                  "WHERE leader_name IN ({holes})")
+_PLAN_RUNS = (
+    "SELECT leader_name, map_id, outcome FROM overseer_dungeon_run "
+    "WHERE leader_name IN ({holes})"
+)
+_PLAN_RUNS_OLD = (
+    "SELECT leader_name, map_id FROM overseer_dungeon_run "
+    "WHERE leader_name IN ({holes})"
+)
 
 
 def fetch_dungeonplan() -> dict:
@@ -3606,9 +3924,12 @@ def fetch_dungeonplan() -> dict:
     nothing of it.
     """
     with realmread.Session(_connect) as rd:
-        catalogue = rd.rows(PLAN_CATALOGUE, (),
-                            fallback=PLAN_CATALOGUE_OLD,
-                            what="dungeon_access_template")
+        catalogue = rd.rows(
+            PLAN_CATALOGUE,
+            (),
+            fallback=PLAN_CATALOGUE_OLD,
+            what="dungeon_access_template",
+        )
         # THE UNION, AND THE MODULE DECIDES IT. dungeonplan.map_ids is the
         # one answer to which maps get a row, and it is asked here so the
         # reads cannot fall behind it. NO MAPS MEANS NOTHING TO BIND, and
@@ -3620,10 +3941,14 @@ def fetch_dungeonplan() -> dict:
             mholes = ", ".join(["%s"] * len(maps))
             encounters = rd.rows(
                 PLAN_ENCOUNTERS.format(holes=mholes),  # noqa: S608
-                tuple(maps), what="instance_encounters")
+                tuple(maps),
+                what="instance_encounters",
+            )
             loot = rd.rows(
                 PLAN_LOOT.format(holes=mholes),  # noqa: S608
-                tuple(maps), what="creature_loot_template")
+                tuple(maps),
+                what="creature_loot_template",
+            )
         queue_views = _queue_views(rd)
         families: dict = {}
         for row in rd.rows(_PLAN_FAMILIES, (), what="overseer_roster"):
@@ -3653,7 +3978,9 @@ def fetch_dungeonplan() -> dict:
             # sized by the roster, and every VALUE is bound by the driver.
             guild_rows = rd.rows(
                 LINEUP_GUILD.format(holes=holes),  # noqa: S608
-                tuple(names), what="guild_member")
+                tuple(names),
+                what="guild_member",
+            )
             # THE GUILD'S MEMBERS TOO, because the page counts who in the
             # guild would gain. Measured on the dev realm with a guild of
             # 71 and a second of 5: the whole fetch takes about 0.2s.
@@ -3661,40 +3988,58 @@ def fetch_dungeonplan() -> dict:
             eholes = ", ".join(["%s"] * len(everyone))
             chars = rd.rows(
                 PLAN_CHARS.format(holes=eholes),  # noqa: S608
-                tuple(everyone), fallback=PLAN_CHARS_OLD.format(holes=eholes),  # noqa: S608
-                what="characters")
+                tuple(everyone),
+                fallback=PLAN_CHARS_OLD.format(holes=eholes),  # noqa: S608
+                what="characters",
+            )
             worn = rd.rows(
                 RECAP_WORN.format(holes=eholes),  # noqa: S608
-                (len(armory.EQUIPPED_SLOTS), *everyone), what="character_inventory")
+                (len(armory.EQUIPPED_SLOTS), *everyone),
+                what="character_inventory",
+            )
             # Guarded like everything else, and the empty list this hands
             # back on a degraded schema is a real answer: an unknown
             # proficiency, which the basis says out loud.
             skills = rd.rows(
                 RECAP_SKILLS.format(holes=eholes),  # noqa: S608
-                tuple(everyone), what="character_skills")
+                tuple(everyone),
+                what="character_skills",
+            )
             # Bound to the roster: only runs the families led are drawn.
             runs = rd.rows(
                 _PLAN_RUNS.format(holes=holes),  # noqa: S608
-                tuple(names), fallback=_PLAN_RUNS_OLD.format(holes=holes),  # noqa: S608
-                what="overseer_dungeon_run")
+                tuple(names),
+                fallback=_PLAN_RUNS_OLD.format(holes=holes),  # noqa: S608
+                what="overseer_dungeon_run",
+            )
             # WHAT THE PLANNER READS (campaignplan.py), so the page's "next
             # planned" is the bridge's own heuristic over the same facts.
-            quest_rows = rd.rows(campaignplan.QUESTS_SQL, (),
-                                 what="quest_template")
+            quest_rows = rd.rows(campaignplan.QUESTS_SQL, (), what="quest_template")
             rewarded = rd.rows(
                 campaignplan.REWARDED_SQL.format(holes=holes),
-                tuple(names), what="character_queststatus_rewarded")
+                tuple(names),
+                what="character_queststatus_rewarded",
+            )
             # THE LADDER AND JEV'S REASONS (dungeonladder.py): per family,
             # the record the planner weighs, the door keys, what a capped
             # family's runs are worth, and the last dungeon choice Jev was
             # asked for. The bridge planner's own statements.
             records = _fetch_ladder_records(rd, families, chars)
-    return {"catalogue_rows": catalogue, "encounter_rows": encounters,
-            "loot_rows": loot, "char_rows": chars, "equipped_rows": worn,
-            "skill_rows": skills, "families": families,
-            "guild_rows": guild_rows, "run_rows": runs,
-            "queue_views": queue_views, "quest_rows": quest_rows,
-            "rewarded_rows": rewarded, "records": records}
+    return {
+        "catalogue_rows": catalogue,
+        "encounter_rows": encounters,
+        "loot_rows": loot,
+        "char_rows": chars,
+        "equipped_rows": worn,
+        "skill_rows": skills,
+        "families": families,
+        "guild_rows": guild_rows,
+        "run_rows": runs,
+        "queue_views": queue_views,
+        "quest_rows": quest_rows,
+        "rewarded_rows": rewarded,
+        "records": records,
+    }
 
 
 # The level range of each dungeon's bosses, read once per process like the
@@ -3706,8 +4051,9 @@ def _ladder_bosses(rd) -> dict | None:
     """campaignplan.bosses off the world, read once; None when unread."""
     global _LADDER_BOSSES
     if _LADDER_BOSSES is None:
-        found = campaignplan.bosses(rd.rows(
-            campaignplan.BOSSES_SQL, (), what="instance_encounters"))
+        found = campaignplan.bosses(
+            rd.rows(campaignplan.BOSSES_SQL, (), what="instance_encounters")
+        )
         if found:
             _LADDER_BOSSES = found
         return found or None
@@ -3719,8 +4065,11 @@ def _fetch_ladder_records(rd, families: dict, chars: list) -> dict:
     levels = {r["name"]: int(r.get("level") or 0) for r in chars}
     records = {
         head: _fetch_ladder_record(
-            rd, head, members,
-            all(levels.get(n, 0) >= campaignplan.LEVEL_CAP for n in members))
+            rd,
+            head,
+            members,
+            all(levels.get(n, 0) >= campaignplan.LEVEL_CAP for n in members),
+        )
         for head, members in families.items()
     }
     records[""] = {"bosses": _ladder_bosses(rd)}
@@ -3740,27 +4089,34 @@ def _fetch_ladder_record(rd, head: str, members: list, capped: bool) -> dict:
     record = {
         "died": rd.rows(
             campaignplan.DEATHS_SQL.format(holes=holes),  # noqa: S608
-            args + (campaignplan.DEATH_HOURS,), what="overseer_death"),
+            args + (campaignplan.DEATH_HOURS,),
+            what="overseer_death",
+        ),
         "won": rd.rows(campaignplan.WON_SQL, (head,), what="overseer_loot_council"),
         "keys": rd.rows(
             campaignplan.KEYS_SQL.format(holes=holes),  # noqa: S608
-            args, what="character_inventory"),
+            args,
+            what="character_inventory",
+        ),
         "choice": rd.rows(
             campaignplan.CHOICE_SQL,
-            (campaignplan.CHOICE_KIND, head[:12]), what="overseer_jev_judgment"),
+            (campaignplan.CHOICE_KIND, head[:12]),
+            what="overseer_jev_judgment",
+        ),
         "upgrades": None,
         "progress": None,
     }
     if capped:
         prep = _fetch_preraid(rd, members)
         if prep["items"] and prep["member_rows"]:
-            plans = [preraid.plan(m, prep["items"])
-                     for m in preraid.members(prep["member_rows"],
-                                              prep["worn_rows"])]
+            plans = [
+                preraid.plan(m, prep["items"])
+                for m in preraid.members(prep["member_rows"], prep["worn_rows"])
+            ]
             record["upgrades"] = preraid.run_gains(plans)
             record["progress"] = preraid.progress(
-                members, prep["rewarded_rows"], prep["log_rows"],
-                prep["held_rows"])
+                members, prep["rewarded_rows"], prep["log_rows"], prep["held_rows"]
+            )
     return record
 
 
@@ -3780,8 +4136,9 @@ _QUEUE_LEADERS_OLD = (
 def _queue_views(rd) -> dict:
     """family -> campaignqueue.view, off one cursor. {} on a bare schema."""
     queue_rows = rd.rows(campaignqueue.SELECT_PENDING_SQL, (), what=campaignqueue.TABLE)
-    roster_rows = rd.rows(_QUEUE_LEADERS, (), fallback=_QUEUE_LEADERS_OLD,
-                          what="overseer_roster")
+    roster_rows = rd.rows(
+        _QUEUE_LEADERS, (), fallback=_QUEUE_LEADERS_OLD, what="overseer_roster"
+    )
     return campaignqueue.views(queue_rows, roster_rows)
 
 
@@ -3828,19 +4185,29 @@ def _level_reads(names: list, key: str) -> dict:
             "quests": quests,
             "spawns": spawns,
             "members": rd.rows(
-                levelroute.MEMBERS_SQL.format(holes=holes), args, what="characters"),
+                levelroute.MEMBERS_SQL.format(holes=holes), args, what="characters"
+            ),
             "rewarded": rd.rows(
-                campaignplan.REWARDED_SQL.format(holes=holes), args,
-                what="character_queststatus_rewarded"),
+                campaignplan.REWARDED_SQL.format(holes=holes),
+                args,
+                what="character_queststatus_rewarded",
+            ),
             "held": rd.rows(
-                levelroute.HELD_SQL.format(holes=holes), args, what="character_queststatus"),
+                levelroute.HELD_SQL.format(holes=holes),
+                args,
+                what="character_queststatus",
+            ),
             "died": rd.rows(
                 levelroute.DEATHS_SQL.format(holes=holes),
-                args + (levelroute.DEATH_HOURS,), what="overseer_death"),
+                args + (levelroute.DEATH_HOURS,),
+                what="overseer_death",
+            ),
             "where": rd.rows(
-                _LEVEL_POSITIONS.format(holes=holes), args, what="overseer_snapshot"),
+                _LEVEL_POSITIONS.format(holes=holes), args, what="overseer_snapshot"
+            ),
             "choice": rd.rows(
-                _LEVEL_CHOICE, (levelroute.KIND, key[:12]), what="overseer_jev_judgment"),
+                _LEVEL_CHOICE, (levelroute.KIND, key[:12]), what="overseer_jev_judgment"
+            ),
             "queue": _queue_views(rd).get(key) or {},
         }
 
@@ -3853,14 +4220,19 @@ def _fetch_levelroute(names: list, key: str) -> dict:
     got = _level_reads(names, key)
     spots = {r["name"]: r for r in got["where"]}
     facts = levelroute.Facts(
-        family=key, members=tuple(got["members"]),
+        family=key,
+        members=tuple(got["members"]),
         here=levelroute.here_of(spots.get(names[0])),
         zones={n: int(r.get("zone_id") or 0) for n, r in spots.items()},
-        quests=got["quests"], rewarded=levelroute.by_name(got["rewarded"], "quest"),
-        held=levelroute.by_name(got["held"], "quest"), spawns=got["spawns"],
-        deaths=levelroute.deaths(got["died"]))
+        quests=got["quests"],
+        rewarded=levelroute.by_name(got["rewarded"], "quest"),
+        held=levelroute.by_name(got["held"], "quest"),
+        spawns=got["spawns"],
+        deaths=levelroute.deaths(got["died"]),
+    )
     chosen, chooser = levelroute.recorded_choice(
-        got["choice"][0] if got["choice"] else None)
+        got["choice"][0] if got["choice"] else None
+    )
     view = levelroute.page_view(facts, chosen, chooser)
     view["queue"] = got["queue"].get("line") or ""
     return view
@@ -3906,24 +4278,41 @@ def _fetch_run_timeline() -> dict:
                 families.setdefault(row["family"], []).append(row["name"])
         table = rd.rows(_RUN_TIMELINE_TABLE, (), what="overseer_dungeon_run_event")
         present = bool(table and table[0].get("n"))
-        rows = (rd.rows(_RUN_TIMELINE,
-                        (runtimeline.WINDOW_HOURS, runtimeline.ROW_LIMIT),
-                        what="overseer_dungeon_run_event")
-                if present else [])
+        rows = (
+            rd.rows(
+                _RUN_TIMELINE,
+                (runtimeline.WINDOW_HOURS, runtimeline.ROW_LIMIT),
+                what="overseer_dungeon_run_event",
+            )
+            if present
+            else []
+        )
         names = sorted({n for members in families.values() for n in members})
         deaths = []
         if rows and names:
             deaths = rd.rows(
                 _RUN_TIMELINE_DEATHS.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(names))),
+                    holes=", ".join(["%s"] * len(names))
+                ),
                 (*names, runtimeline.WINDOW_HOURS, runtimeline.ROW_LIMIT),
-                what="overseer_death")
+                what="overseer_death",
+            )
         bosses = _run_bosses(rd) if deaths else frozenset()
         reports = _run_reports(rd, rows, len(families) * runtimeline.RUNS_PER_FAMILY)
-        clips = (rd.rows(_RUN_CLIPS_SQL, (runtimeline.WINDOW_HOURS,), what="run clips")
-                 if rows else [])
-    return {"rows": rows, "families": families, "present": present,
-            "deaths": deaths, "bosses": bosses, "reports": reports, "clips": clips}
+        clips = (
+            rd.rows(_RUN_CLIPS_SQL, (runtimeline.WINDOW_HOURS,), what="run clips")
+            if rows
+            else []
+        )
+    return {
+        "rows": rows,
+        "families": families,
+        "present": present,
+        "deaths": deaths,
+        "bosses": bosses,
+        "reports": reports,
+        "clips": clips,
+    }
 
 
 # The ledger's clear, boss kill and loot rows over the timeline's hours, aged by
@@ -4103,35 +4492,60 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
     names = family.roster() if names is None else names
     holes = ", ".join(["%s"] * len(names))
     with realmread.Session(_connect) as rd:
-        runs = rd.rows(_RECAP_RUNS, (), fallback=_RECAP_RUNS_OLD,
-                       what="overseer_dungeon_run")
+        runs = rd.rows(
+            _RECAP_RUNS, (), fallback=_RECAP_RUNS_OLD, what="overseer_dungeon_run"
+        )
         led = set(names)
         runs = [r for r in runs if r.get("leader_name") in led]
         # S608 on the roster reads below: `holes` is a run of placeholders
         # sized by len(family.roster()), and every VALUE is still bound by
         # the driver.
-        equips = rd.rows(_RECAP_EQUIPS.format(holes=holes),  # noqa: S608
-                         tuple(names), what="overseer_event")
+        equips = rd.rows(
+            _RECAP_EQUIPS.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="overseer_event",
+        )
         since = recap.deaths_since(runs)
-        deaths = [] if since is None else rd.rows(
-            _RECAP_DEATHS.format(holes=holes),  # noqa: S608
-            (*names, since), what="overseer_death")
-        snaps = rd.rows(_RECAP_SNAPSHOT.format(holes=holes),  # noqa: S608
-                        tuple(names), what="overseer_snapshot")
-        instances = rd.rows(_RECAP_INSTANCE.format(holes=holes),  # noqa: S608
-                            tuple(names), what="instance")
-        chars = rd.rows(_RECAP_CHARS.format(holes=holes),  # noqa: S608
-                        tuple(names), what="characters")
-        worn = rd.rows(RECAP_WORN.format(holes=holes),  # noqa: S608
-                       (len(armory.EQUIPPED_SLOTS), *names), what="character_inventory")
+        deaths = (
+            []
+            if since is None
+            else rd.rows(
+                _RECAP_DEATHS.format(holes=holes),  # noqa: S608
+                (*names, since),
+                what="overseer_death",
+            )
+        )
+        snaps = rd.rows(
+            _RECAP_SNAPSHOT.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="overseer_snapshot",
+        )
+        instances = rd.rows(
+            _RECAP_INSTANCE.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="instance",
+        )
+        chars = rd.rows(
+            _RECAP_CHARS.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="characters",
+        )
+        worn = rd.rows(
+            RECAP_WORN.format(holes=holes),  # noqa: S608
+            (len(armory.EQUIPPED_SLOTS), *names),
+            what="character_inventory",
+        )
         # GUARDED LIKE EVERYTHING ELSE HERE, and the empty list this hands
         # back on a degraded schema is a real answer rather than a silent
         # one: recap.family_members turns "no rows for this character" into an
         # unknown, and an unknown proficiency ranks the board exactly the
         # way it was ranked before and keeps printing the caveat that says
         # so. A failed read must not be able to empty the board.
-        skills = rd.rows(RECAP_SKILLS.format(holes=holes),  # noqa: S608
-                         tuple(names), what="character_skills")
+        skills = rd.rows(
+            RECAP_SKILLS.format(holes=holes),  # noqa: S608
+            tuple(names),
+            what="character_skills",
+        )
         # TWO MAPS, AND THEY ARE ONLY USUALLY THE SAME ONE. The board is
         # whichever dungeon is being browsed; the progress bar is the map
         # the family is actually in. Both decisions are the module's, and
@@ -4139,10 +4553,14 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
         # the Deadmines' encounter list.
         board = recap.board_map(runs, map_id)
         here = recap.run_map(runs)
-        board_encounters = rd.rows(_RECAP_ENCOUNTERS, (board,),
-                                   what="instance_encounters")
-        encounters = board_encounters if here in (None, board) else (
-            rd.rows(_RECAP_ENCOUNTERS, (here,), what="instance_encounters"))
+        board_encounters = rd.rows(
+            _RECAP_ENCOUNTERS, (board,), what="instance_encounters"
+        )
+        encounters = (
+            board_encounters
+            if here in (None, board)
+            else (rd.rows(_RECAP_ENCOUNTERS, (here,), what="instance_encounters"))
+        )
         loot = rd.rows(_RECAP_LOOT, (board,), what="creature_loot_template")
         # Only the items somebody has actually worn need naming, and which
         # those are is the module's answer, not a guess here.
@@ -4150,18 +4568,30 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
         items = []
         if wanted:
             iholes = ", ".join(["%s"] * len(wanted))
-            items = rd.rows(_RECAP_ITEMS.format(holes=iholes),  # noqa: S608
-                            tuple(wanted), what="item_template")
+            items = rd.rows(
+                _RECAP_ITEMS.format(holes=iholes),  # noqa: S608
+                tuple(wanted),
+                what="item_template",
+            )
         # THE CLOCK (realmread): stale and stalled are judged against
         # the database's NOW(), the clock updated_at was stamped on.
         db_now = rd.db_now()
-    return {"run_rows": runs, "event_rows": equips, "death_rows": deaths,
-            "snapshot_rows": snaps, "instance_rows": instances,
-            "encounter_rows": encounters,
-            "board_encounter_rows": board_encounters, "loot_rows": loot,
-            "char_rows": chars, "equipped_rows": worn,
-            "skill_rows": skills,
-            "item_rows": items, "board_map": board, "now": db_now}
+    return {
+        "run_rows": runs,
+        "event_rows": equips,
+        "death_rows": deaths,
+        "snapshot_rows": snaps,
+        "instance_rows": instances,
+        "encounter_rows": encounters,
+        "board_encounter_rows": board_encounters,
+        "loot_rows": loot,
+        "char_rows": chars,
+        "equipped_rows": worn,
+        "skill_rows": skills,
+        "item_rows": items,
+        "board_map": board,
+        "now": db_now,
+    }
 
 
 # --- the current-goal banner (infra#3205) -----------------------------------
@@ -4246,8 +4676,7 @@ def _newest_per_kind(rows) -> list[dict]:
     for row in rows:
         kind, seen = row.get("kind"), row.get("last_seen")
         if kind not in newest or (
-            seen is not None
-            and (newest[kind] is None or seen > newest[kind])
+            seen is not None and (newest[kind] is None or seen > newest[kind])
         ):
             newest[kind] = seen
     return [{"kind": kind, "last_seen": seen} for kind, seen in newest.items()]
@@ -4295,51 +4724,67 @@ def _fetch_agenda(names=None) -> dict:
     names = family.roster() if names is None else names
     holes = ", ".join(["%s"] * len(names))
     with realmread.Session(_connect) as rd:
-        roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
-                              what="overseer_roster")
-        run_rows = rd.rows(_RUNS_FULL, (), fallback=_RUNS_OLD,
-                           what="overseer_dungeon_run")
+        roster_rows = rd.rows(
+            _ROSTER_FULL, (), fallback=_ROSTER_OLD, what="overseer_roster"
+        )
+        run_rows = rd.rows(
+            _RUNS_FULL, (), fallback=_RUNS_OLD, what="overseer_dungeon_run"
+        )
         goal_rows = rd.rows(
             "SELECT character_name, kind, skill_name, target, status, "
             "channel_id, last_report, created_at, quest_id "
             "FROM overseer_goal ORDER BY created_at DESC LIMIT 200",
-            (), what="overseer_goal")
+            (),
+            what="overseer_goal",
+        )
         trade_rows = rd.rows(
             "SELECT character_name, verb, skill_name, reason, status, "
             "decided_at FROM overseer_trade ORDER BY decided_at DESC "
             "LIMIT 200",
-            (), what="overseer_trade")
+            (),
+            what="overseer_trade",
+        )
         # ONE ROW PER EVENT KIND, not the feed. The banner asks the event
         # table exactly one question - when did anything last actually
         # happen - and grouping in SQL answers it in a hundred rows instead
         # of ten thousand; _newest_per_kind folds those to one per kind.
-        event_rows = _newest_per_kind(rd.rows(
-            _EVENT_NEWEST_SQL.format(holes=holes),
-            tuple(names), what="overseer_event"))
+        event_rows = _newest_per_kind(
+            rd.rows(
+                _EVENT_NEWEST_SQL.format(holes=holes),
+                tuple(names),
+                what="overseer_event",
+            )
+        )
         # THE NEWEST BOSS CREDIT, fed in as one more event row (agenda.BOSS_KIND).
         # A campaign repeating one dungeon writes no quest, level or equip, and
         # the encounter credit in the run's event log is its only progress. Only
         # `boss` rows are read, so phase changes and dc_on cannot reset a stall.
         # created_at is compared with `now` the way last_seen above is.
-        event_rows = [*event_rows, *rd.rows(
-            "SELECT kind, created_at AS last_seen, detail "  # noqa: S608
-            f"FROM overseer_dungeon_run_event WHERE leader_name IN ({holes}) "
-            "AND kind = 'boss' ORDER BY id DESC LIMIT 1",
-            tuple(names), what="overseer_dungeon_run_event")]
-        instance_rows = rd.rows(_INSTANCE_SQL % holes, tuple(names),
-                                what="instance")
+        event_rows = [
+            *event_rows,
+            *rd.rows(
+                "SELECT kind, created_at AS last_seen, detail "  # noqa: S608
+                f"FROM overseer_dungeon_run_event WHERE leader_name IN ({holes}) "
+                "AND kind = 'boss' ORDER BY id DESC LIMIT 1",
+                tuple(names),
+                what="overseer_dungeon_run_event",
+            ),
+        ]
+        instance_rows = rd.rows(_INSTANCE_SQL % holes, tuple(names), what="instance")
         # Who sits out the runs to craft (standin.py), so the banner says so
         # instead of calling the family split.
         standin_rows = rd.rows(
             "SELECT family, out_name, in_name, seat FROM overseer_family_standin",
-            (), what="overseer_family_standin")
+            (),
+            what="overseer_family_standin",
+        )
         # The quests anything is aimed at, named. Looked up after the rows
         # are in hand rather than joined, because acore_world is a second
         # schema and the ids are a handful.
-        wanted = {int(r["drive_quest"]) for r in roster_rows
-                  if int(r.get("drive_quest") or 0)}
-        wanted |= {int(r["quest_id"]) for r in goal_rows
-                   if int(r.get("quest_id") or 0)}
+        wanted = {
+            int(r["drive_quest"]) for r in roster_rows if int(r.get("drive_quest") or 0)
+        }
+        wanted |= {int(r["quest_id"]) for r in goal_rows if int(r.get("quest_id") or 0)}
         quest_titles = {}
         if wanted:
             qholes = ", ".join(["%s"] * len(wanted))
@@ -4348,8 +4793,7 @@ def _fetch_agenda(names=None) -> dict:
                 f"WHERE ID IN ({qholes})",
                 tuple(sorted(wanted)),
             )
-            quest_titles = {int(r["ID"]): r["LogTitle"]
-                            for r in title_rows}
+            quest_titles = {int(r["ID"]): r["LogTitle"] for r in title_rows}
         # The creatures numeric travel aims walk to, named the same way: an
         # aim at entry 8122 reads as the creature, never a bare id.
         creatures = _creature_names(
@@ -4360,15 +4804,23 @@ def _fetch_agenda(names=None) -> dict:
         # campaign's state off its own family's, so a queued entry waiting to
         # start is not said as a finished campaign. A realm whose bridge has
         # not made the table reads [] and the leader's counter decides alone.
-        queue_rows = rd.rows(campaignqueue.SELECT_PENDING_SQL, (),
-                             what=campaignqueue.TABLE)
+        queue_rows = rd.rows(
+            campaignqueue.SELECT_PENDING_SQL, (), what=campaignqueue.TABLE
+        )
         db_now = rd.db_now()
-    return {"roster_rows": roster_rows, "run_rows": run_rows,
-            "instance_rows": instance_rows, "goal_rows": goal_rows,
-            "trade_rows": trade_rows, "event_rows": event_rows,
-            "quest_titles": quest_titles, "creatures": creatures,
-            "standin_rows": standin_rows, "queue_rows": queue_rows,
-            "now": db_now}
+    return {
+        "roster_rows": roster_rows,
+        "run_rows": run_rows,
+        "instance_rows": instance_rows,
+        "goal_rows": goal_rows,
+        "trade_rows": trade_rows,
+        "event_rows": event_rows,
+        "quest_titles": quest_titles,
+        "creatures": creatures,
+        "standin_rows": standin_rows,
+        "queue_rows": queue_rows,
+        "now": db_now,
+    }
 
 
 def _fetch_streams() -> list:
@@ -4457,13 +4909,15 @@ def sweep_quiet_streams(clock=time.time) -> list:
     """
     expired = stream_expire(_fetch_streams(), clock())
     if expired:
-        log.info("stream: expiring %d stale row(s): %s",
-                 len(expired), ", ".join(expired))
+        log.info(
+            "stream: expiring %d stale row(s): %s", len(expired), ", ".join(expired)
+        )
     return expired
 
 
-def _sweep_until(stop: threading.Event, every: float, sweep,
-                 failed: str = "stream sweep failed") -> None:
+def _sweep_until(
+    stop: threading.Event, every: float, sweep, failed: str = "stream sweep failed"
+) -> None:
     while not stop.wait(every):
         try:
             sweep()
@@ -4473,14 +4927,17 @@ def _sweep_until(stop: threading.Event, every: float, sweep,
             log.exception(failed)
 
 
-def start_stream_sweeper(every: float = STREAM_SWEEP_SECONDS, sweep=None,
-                         stop: threading.Event | None = None) -> threading.Thread:
+def start_stream_sweeper(
+    every: float = STREAM_SWEEP_SECONDS, sweep=None, stop: threading.Event | None = None
+) -> threading.Thread:
     """Run `sweep` (sweep_quiet_streams) every `every` seconds on a daemon
     thread until `stop` is set, which in the server is never."""
     thread = threading.Thread(
         target=_sweep_until,
         args=(stop or threading.Event(), every, sweep or sweep_quiet_streams),
-        name="stream-sweep", daemon=True)
+        name="stream-sweep",
+        daemon=True,
+    )
     thread.start()
     return thread
 
@@ -4572,14 +5029,27 @@ def _cleared_run_cards(f: dict) -> list:
     cards = []
     for run in f["run_rows"]:
         card = achievements.assemble_run(
-            run, events, f["death_rows"], f["items"], f["icons"],
-            f["boss_drops"], f["roster"], f["now"], first_worn, f["book"])
+            run,
+            events,
+            f["death_rows"],
+            f["items"],
+            f["icons"],
+            f["boss_drops"],
+            f["roster"],
+            f["now"],
+            first_worn,
+            f["book"],
+        )
         if card["cleared"] and card["at"]:
-            cards.append({
-                "map_id": card["map_id"], "dungeon": card["dungeon"],
-                "leader": card["leader"], "members": card["members"],
-                "at": datetime.strptime(card["at"], "%Y-%m-%dT%H:%M:%S"),
-            })
+            cards.append(
+                {
+                    "map_id": card["map_id"],
+                    "dungeon": card["dungeon"],
+                    "leader": card["leader"],
+                    "members": card["members"],
+                    "at": datetime.strptime(card["at"], "%Y-%m-%dT%H:%M:%S"),
+                }
+            )
     return cards
 
 
@@ -4737,8 +5207,13 @@ def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
         )
         rows = rd.rows(
             sql,
-            (*roster, *roster, *sorted(final_bosses),
-             *[final_bosses[m] for m in sorted(final_bosses)], _CLIP_CLEAR_CAP),
+            (
+                *roster,
+                *roster,
+                *sorted(final_bosses),
+                *[final_bosses[m] for m in sorted(final_bosses)],
+                _CLIP_CLEAR_CAP,
+            ),
             what="clip final-boss clears",
         )
     if len(rows) >= _CLIP_CLEAR_CAP:
@@ -4864,13 +5339,17 @@ def scan_clips() -> dict:
     cleared = []
     # History is needed only to decide a boss or dungeon first.
     if found["run_rows"] or any(e["kind"] == "boss_kill" for e in events):
-        maps = {r["map_id"] for r in found["run_rows"]} | {
-            r["map_id"] for r in found.get("open_run_rows", [])
-        } | {
-            e["map"] for e in events
-            if e["kind"] == "boss_kill" and e.get("map") is not None
-        }
+        maps = (
+            {r["map_id"] for r in found["run_rows"]}
+            | {r["map_id"] for r in found.get("open_run_rows", [])}
+            | {
+                e["map"]
+                for e in events
+                if e["kind"] == "boss_kill" and e.get("map") is not None
+            }
+        )
         history = _read_clip_history(roster, maps)
+
         # The history read selects no id, so rows are matched on what they
         # say: who, what kind, which subject, and when.
         def natural(e):
@@ -4880,20 +5359,25 @@ def scan_clips() -> dict:
         events = history["event_rows"] + [e for e in events if natural(e) not in have]
         cleared = _read_clip_clears(roster, maps, families) or []
         # The capped history never decides a boss first. The narrow read does.
-        subjects = sorted({e["subject_id"] for e in found["event_rows"]
-                           if e["kind"] == "boss_kill"})
+        subjects = sorted(
+            {e["subject_id"] for e in found["event_rows"] if e["kind"] == "boss_kill"}
+        )
         events = [e for e in events if e["kind"] != "boss_kill"]
         if subjects:
             boss = _read_boss_kills(roster, subjects)
             if len(boss) >= _CLIP_BOSS_CAP:
-                log.error("clip boss kills read hit its cap of %d rows;"
-                          " no boss first is written on this pass",
-                          _CLIP_BOSS_CAP)
+                log.error(
+                    "clip boss kills read hit its cap of %d rows;"
+                    " no boss first is written on this pass",
+                    _CLIP_BOSS_CAP,
+                )
             else:
                 have = {natural(e) for e in boss}
-                events += boss + [e for e in found["event_rows"]
-                                  if e["kind"] == "boss_kill"
-                                  and natural(e) not in have]
+                events += boss + [
+                    e
+                    for e in found["event_rows"]
+                    if e["kind"] == "boss_kill" and natural(e) not in have
+                ]
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT event_key FROM overseer_clip"
@@ -4918,18 +5402,30 @@ def scan_clips() -> dict:
         for row in planned:
             if row["state"] == "no_view":
                 log.info("%s", clipledger.suppression_line(row, _clip_view_read))
-            cur.execute(_CLIP_INSERT, (
-                row["kind"], row["character"], row["stream_path"],
-                row["event_key"], row["event_at"], row["window_start"],
-                row["window_end"], row["state"], row["detail"]))
+            cur.execute(
+                _CLIP_INSERT,
+                (
+                    row["kind"],
+                    row["character"],
+                    row["stream_path"],
+                    row["event_key"],
+                    row["event_at"],
+                    row["window_start"],
+                    row["window_end"],
+                    row["state"],
+                    row["detail"],
+                ),
+            )
         cur.execute(
             "SELECT id, event_key, state, created_at FROM overseer_clip"
-            " WHERE state = 'ready'")
+            " WHERE state = 'ready'"
+        )
         max_count, max_age, notes = eventclips.retention_caps(os.environ)
         for note in notes:
             log.info("%s", note)
         stale = clipledger.expired_reasons(
-            cur.fetchall(), now=found["now"], max_age=max_age, max_count=max_count)
+            cur.fetchall(), now=found["now"], max_age=max_age, max_count=max_count
+        )
         if stale:
             cur.executemany(_CLIP_EXPIRE, [(why, i) for i, why in stale.items()])
         timed_out = clipledger.time_out(cur, now=found["now"])
@@ -4960,9 +5456,11 @@ def sweep_clips() -> dict:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT NOW() AS now")
         timed_out = clipledger.time_out(cur, now=cur.fetchone()["now"])
-        return {"timed_out": timed_out,
-                "deleted": clipledger.delete_expired(cur, root) if root else 0,
-                "partial": partial}
+        return {
+            "timed_out": timed_out,
+            "deleted": clipledger.delete_expired(cur, root) if root else 0,
+            "partial": partial,
+        }
 
 
 def clip_tick() -> dict:
@@ -4980,14 +5478,16 @@ def clip_tick() -> dict:
             log.info(line)
 
 
-def start_clip_scanner(every: float = CLIP_SCAN_SECONDS, scan=None,
-                       stop: threading.Event | None = None) -> threading.Thread:
+def start_clip_scanner(
+    every: float = CLIP_SCAN_SECONDS, scan=None, stop: threading.Event | None = None
+) -> threading.Thread:
     """Run `scan` (clip_tick) every `every` seconds on a daemon thread."""
     thread = threading.Thread(
         target=_sweep_until,
-        args=(stop or threading.Event(), every, scan or clip_tick,
-              "clip scan failed"),
-        name="clip-scan", daemon=True)
+        args=(stop or threading.Event(), every, scan or clip_tick, "clip scan failed"),
+        name="clip-scan",
+        daemon=True,
+    )
     thread.start()
     return thread
 
@@ -5010,7 +5510,9 @@ def _character_exists(cur, name: str) -> bool:
     return cur.fetchone() is not None
 
 
-def _fetch_thoughts(name: str, before: int | None, limit: int) -> tuple[list[dict], datetime] | None:
+def _fetch_thoughts(
+    name: str, before: int | None, limit: int
+) -> tuple[list[dict], datetime] | None:
     """One page of thought rows plus the DATABASE clock, or None if no such character.
 
     The clock comes back with the rows on purpose: created_at is stamped by
@@ -5128,7 +5630,7 @@ def _insert_thought(name: str, source: str, text: str) -> None:
             cur.execute(
                 "INSERT INTO overseer_thought (character_name, source, text) "
                 "VALUES (%s, %s, %s)",
-                (name, source, text[:chat.MAX_TEXT]),
+                (name, source, text[: chat.MAX_TEXT]),
             )
     finally:
         conn.close()
@@ -5163,22 +5665,27 @@ def _insert_command(name: str, command: str, source: str) -> int:
 def _ask_llm(prompt: str) -> str:
     # LLM_MODE=off raises here, before any request exists; see llmmode.
     llmmode.check()
-    body = json.dumps({
-        "model": LLM_MODEL,
-        "messages": [
-            # Reasoning models narrate before they answer and can burn the
-            # whole budget thinking; ask for silence, disable thinking where
-            # the backend honors the key (vLLM; ollama ignores it), and
-            # budget enough that a backend which thinks anyway still reaches
-            # the answer. chat.parse_reply takes the LAST object for the
-            # same reason.
-            {"role": "system", "content": "Answer with the JSON object only. No reasoning, no preamble."},
-            {"role": "user", "content": prompt},
-        ],
-        "max_tokens": 1500,
-        "temperature": 0.7,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }).encode()
+    body = json.dumps(
+        {
+            "model": LLM_MODEL,
+            "messages": [
+                # Reasoning models narrate before they answer and can burn the
+                # whole budget thinking; ask for silence, disable thinking where
+                # the backend honors the key (vLLM; ollama ignores it), and
+                # budget enough that a backend which thinks anyway still reaches
+                # the answer. chat.parse_reply takes the LAST object for the
+                # same reason.
+                {
+                    "role": "system",
+                    "content": "Answer with the JSON object only. No reasoning, no preamble.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 1500,
+            "temperature": 0.7,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    ).encode()
     # S310 on BOTH call sites: LLM_URL is a neutral HTTPS fallback or a
     # deployment-set URL, never request input, so a request cannot supply a
     # file:/custom-scheme path for this call.
@@ -5250,6 +5757,7 @@ def _app_file_kind(rel: str) -> str:
         return ""
     return ext
 
+
 _APP_TYPES = {
     "js": "text/javascript; charset=utf-8",
     "css": "text/css; charset=utf-8",
@@ -5272,6 +5780,7 @@ def _split_app_build(rel: str) -> tuple[str, str]:
         return head, tail
     return "", rel
 
+
 # THE SHARED READS. These GETs are the expensive ones a cold page load asks
 # for together (the nav badges and the view on screen) and every open page
 # polls, so callers inside a few seconds of each other share one build
@@ -5292,23 +5801,32 @@ SLOW_READ_STALE_SECONDS = 30.0
 # The aura and meter probes describe a fight in progress: a short window.
 LIVE_PROBE_STALE_SECONDS = 10.0
 SHARED_READ_WINDOWS = {
-    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
-    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, True),
+    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, True),
+    "/api/v2/goal": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/v2/ragnaros": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/v2/achievements": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
 }
 # /api/runtimeline reads one post-run report per recent run id (#1603), so it
 # is shared too rather than read once per open family page.
-SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
-}) | frozenset(SHARED_READ_WINDOWS)
+SHARED_GET_PATHS = frozenset(
+    {
+        "/api/map",
+        "/api/wall",
+        "/api/runtimeline",
+        "/api/live",
+        "/api/eye",
+    }
+) | frozenset(SHARED_READ_WINDOWS)
 
 
 class _Captured:
@@ -5317,8 +5835,9 @@ class _Captured:
     def __init__(self) -> None:
         self.sent: tuple | None = None
 
-    def _send(self, code: int, ctype: str, body: bytes,
-              cache_control: str = "no-store") -> None:
+    def _send(
+        self, code: int, ctype: str, body: bytes, cache_control: str = "no-store"
+    ) -> None:
         self.sent = (code, ctype, body, cache_control)
 
 
@@ -5331,8 +5850,9 @@ class _NotShared(Exception):
 
 
 def _shared_key(path: str, query: dict) -> str:
-    return path + "?" + "&".join(
-        "%s=%s" % (k, v) for k in sorted(query) for v in query[k])
+    return (
+        path + "?" + "&".join("%s=%s" % (k, v) for k in sorted(query) for v in query[k])
+    )
 
 
 # What a /api/v2 handler is given: the request's realm reader (S2), the
@@ -5371,11 +5891,14 @@ def _answer(sender, handler, query: dict, what: str, **dumps) -> None:
 def _get_route(what: str, **dumps):
     """A v1 GET handler(query, ctx) -> (status, payload) as the method
     GET_ROUTES calls, answered by _answer; `what` is its failure's log line."""
+
     def wrap(handler):
         @functools.wraps(handler)
         def route(sender, query: dict) -> None:
             _answer(sender, handler, query, what, **dumps)
+
         return route
+
     return wrap
 
 
@@ -5424,9 +5947,7 @@ def _accepts_gzip(handler) -> bool:
 def _will_gzip(handler, ctype: str, body: bytes) -> bool:
     """Whether `_gzipped` would compress this response."""
     return (
-        _compressible(ctype)
-        and len(body) >= GZIP_MIN_BYTES
-        and _accepts_gzip(handler)
+        _compressible(ctype) and len(body) >= GZIP_MIN_BYTES and _accepts_gzip(handler)
     )
 
 
@@ -5492,33 +6013,43 @@ def _fetch_decree() -> dict:
     part of a contract it has nothing to do with.
     """
     with realmread.Session(_connect) as rd:
-        roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
-                              what="overseer_roster")
+        roster_rows = rd.rows(
+            _ROSTER_FULL, (), fallback=_ROSTER_OLD, what="overseer_roster"
+        )
         command_rows = rd.rows(
             "SELECT id, target_name, command, kind, status, detail, "
             "source, created_at FROM overseer_command WHERE source = %s "
             "ORDER BY id DESC LIMIT %s",
-            (WEB_SOURCE, decree.OUTCOME_ROWS), what="overseer_command")
+            (WEB_SOURCE, decree.OUTCOME_ROWS),
+            what="overseer_command",
+        )
         # THE NEWEST JOB ROW PER CHARACTER, FROM ANY SOURCE. The goal loop
         # and the Discord bridge write job rows too, and this is what lets
         # decree.py tell "a later order replaced it" from "it never took".
         newest_job_rows = rd.rows(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
             "WHERE kind = 'job' GROUP BY target_name",
-            (), what="overseer_command")
+            (),
+            what="overseer_command",
+        )
         _with_family(rd, roster_rows)
         # The campaign queue (#209). The bridge's table, so a realm whose
         # bridge predates it reads as nothing queued.
-        queue_rows = rd.rows(campaignqueue.SELECT_PENDING_SQL,
-                             (), what=campaignqueue.TABLE)
+        queue_rows = rd.rows(
+            campaignqueue.SELECT_PENDING_SQL, (), what=campaignqueue.TABLE
+        )
         # The family's priority order (#1559). The bridge's table too, so a
         # realm whose bridge predates it reads as the default order.
-        priority_rows = rd.rows(priorities.SELECT_SQL, (),
-                                what=priorities.TABLE)
+        priority_rows = rd.rows(priorities.SELECT_SQL, (), what=priorities.TABLE)
         db_now = rd.db_now()
-    return {"roster_rows": roster_rows, "command_rows": command_rows,
-            "newest_job_rows": newest_job_rows, "queue_rows": queue_rows,
-            "priority_rows": priority_rows, "now": db_now}
+    return {
+        "roster_rows": roster_rows,
+        "command_rows": command_rows,
+        "newest_job_rows": newest_job_rows,
+        "queue_rows": queue_rows,
+        "priority_rows": priority_rows,
+        "now": db_now,
+    }
 
 
 def _with_family(rd, roster_rows: list) -> list:
@@ -5531,8 +6062,9 @@ def _with_family(rd, roster_rows: list) -> list:
     the family split, and every row reads as one family, which is what the
     console did before there were two.
     """
-    family_rows = rd.rows("SELECT name, family FROM overseer_roster",
-                          what="overseer_roster family")
+    family_rows = rd.rows(
+        "SELECT name, family FROM overseer_roster", what="overseer_roster family"
+    )
     by_name = {r["name"]: r.get("family") or "" for r in family_rows}
     for row in roster_rows:
         row["family"] = by_name.get(row.get("name"), "")
@@ -5550,14 +6082,20 @@ def _with_levels(rd, roster_rows: list) -> list:
     names = sorted({str(r.get("name")) for r in roster_rows if r.get("name")})
     if not names:
         return roster_rows
-    found = {r["name"]: r for r in rd.rows(
-        campaignqueue.level_rows_sql(len(names)), tuple(names),
-        what="characters for levels")}
+    found = {
+        r["name"]: r
+        for r in rd.rows(
+            campaignqueue.level_rows_sql(len(names)),
+            tuple(names),
+            what="characters for levels",
+        )
+    }
     for row in roster_rows:
         got = found.get(row.get("name"))
         if got is not None:
-            row.update(level=got.get("level"), race=got.get("race"),
-                       map_id=got.get("map_id"))
+            row.update(
+                level=got.get("level"), race=got.get("race"), map_id=got.get("map_id")
+            )
     return roster_rows
 
 
@@ -5572,16 +6110,20 @@ def _apply_queue(cur, plan) -> int:
         cur.execute(campaignqueue.CANCEL_SQL, (plan.family,))
         changed = cur.rowcount or 0
         for position, entry in enumerate(plan.entries):
-            cur.execute(campaignqueue.INSERT_SQL,
-                        (plan.family, position, entry.keyword, entry.runs,
-                         WEB_SOURCE))
+            cur.execute(
+                campaignqueue.INSERT_SQL,
+                (plan.family, position, entry.keyword, entry.runs, WEB_SOURCE),
+            )
             changed += 1
     except pymysql.err.MySQLError as exc:
         if not (exc.args and exc.args[0] in _DEGRADED):
             raise
-        log.warning("decree: %s is not writable on this realm (%s) - the "
-                    "bridge creates it when it starts", campaignqueue.TABLE,
-                    exc.args[0])
+        log.warning(
+            "decree: %s is not writable on this realm (%s) - the "
+            "bridge creates it when it starts",
+            campaignqueue.TABLE,
+            exc.args[0],
+        )
         return 0
     return changed
 
@@ -5596,20 +6138,25 @@ def _apply_priorities(cur, order: tuple) -> int:
     exactly as it does the campaign queue's.
     """
     try:
-        cur.execute(priorities.UPSERT_SQL,
-                    (priorities.stored_value(order), WEB_SOURCE))
+        cur.execute(priorities.UPSERT_SQL, (priorities.stored_value(order), WEB_SOURCE))
     except pymysql.err.MySQLError as exc:
         if not (exc.args and exc.args[0] in _DEGRADED):
             raise
-        log.warning("decree: %s is not writable on this realm (%s) - the "
-                    "bridge creates it when it starts", priorities.TABLE,
-                    exc.args[0])
+        log.warning(
+            "decree: %s is not writable on this realm (%s) - the "
+            "bridge creates it when it starts",
+            priorities.TABLE,
+            exc.args[0],
+        )
         return 0
     changed = 1 if (cur.rowcount or 0) > 0 else 0
-    log.info("decree: priorities %s (changed=%d): %s",
-             priorities.trace(order), changed, priorities.prompt_line(order))
+    log.info(
+        "decree: priorities %s (changed=%d): %s",
+        priorities.trace(order),
+        changed,
+        priorities.prompt_line(order),
+    )
     return changed
-
 
 
 # --- the console's write path (infra#3345) -----------------------------------
@@ -5621,20 +6168,16 @@ def _apply_priorities(cur, order: tuple) -> int:
 # column that is not in here is a miss, not a statement assembled out of a
 # string. Values are still bound, always.
 _ROSTER_SET = {
-    decree.CAMPAIGN_WANTED:
-        "UPDATE overseer_roster SET dungeon_runs_wanted = %s WHERE name = %s",
-    decree.CAMPAIGN_DONE:
-        "UPDATE overseer_roster SET dungeon_runs_done = %s WHERE name = %s",
-    decree.TRAVEL_COLUMN:
-        "UPDATE overseer_roster SET travel_npc = %s WHERE name = %s",
+    decree.CAMPAIGN_WANTED: "UPDATE overseer_roster SET dungeon_runs_wanted = %s WHERE name = %s",
+    decree.CAMPAIGN_DONE: "UPDATE overseer_roster SET dungeon_runs_done = %s WHERE name = %s",
+    decree.TRAVEL_COLUMN: "UPDATE overseer_roster SET travel_npc = %s WHERE name = %s",
 }
 # THE GUARDED FORM, and it is bridge._write_trade_errand's own WHERE clause
 # rather than a new one: an aim given from this page must not erase an errand
 # the profession planner wrote. decree.Update.if_free is what picks it.
 _ROSTER_SET_IF_FREE = {
-    decree.TRAVEL_COLUMN:
-        "UPDATE overseer_roster SET travel_npc = %s WHERE name = %s "
-        "AND (travel_npc = '' OR travel_npc = %s)",
+    decree.TRAVEL_COLUMN: "UPDATE overseer_roster SET travel_npc = %s WHERE name = %s "
+    "AND (travel_npc = '' OR travel_npc = %s)",
 }
 
 # ONE ORDER AT A TIME FROM THIS PROCESS. ThreadingHTTPServer runs a thread per
@@ -5665,9 +6208,19 @@ def _fetch_guildrun_facts(guild=None) -> dict:
     """
     guilds = guildrun.limits().guilds
     named = guildrun.resolve_guild(guild, guilds)
-    facts = {"guilds": guilds, "guild": named, "rows": [], "family": set(),
-             "busy": set(), "resting": set(), "benched": frozenset(),
-             "active": {}, "history": [], "finder_floors": {}, "boss_levels": {}}
+    facts = {
+        "guilds": guilds,
+        "guild": named,
+        "rows": [],
+        "family": set(),
+        "busy": set(),
+        "resting": set(),
+        "benched": frozenset(),
+        "active": {},
+        "history": [],
+        "finder_floors": {},
+        "boss_levels": {},
+    }
     if not named:
         return facts
     bounds = guildrun.limits()
@@ -5682,16 +6235,25 @@ def _fetch_guildrun_facts(guild=None) -> dict:
             facts.update(ran)
             try:
                 cur.execute("SELECT in_name FROM overseer_family_standin")
-                facts["busy"] = facts["busy"] | {str(r["in_name"]) for r in cur.fetchall() if r.get("in_name")}
+                facts["busy"] = facts["busy"] | {
+                    str(r["in_name"]) for r in cur.fetchall() if r.get("in_name")
+                }
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] == 1146):
                     raise
-            cur.execute("SELECT map_id, min_level FROM acore_world.dungeon_access_template "
-                        "WHERE difficulty = 0")
-            facts["finder_floors"] = {r["map_id"]: r["min_level"] for r in cur.fetchall()}
+            cur.execute(
+                "SELECT map_id, min_level FROM acore_world.dungeon_access_template "
+                "WHERE difficulty = 0"
+            )
+            facts["finder_floors"] = {
+                r["map_id"]: r["min_level"] for r in cur.fetchall()
+            }
             cur.execute(guildrun.BOSS_LEVELS_SQL)
-            facts["boss_levels"] = {r["map_id"]: r["level"] for r in cur.fetchall()
-                                    if r.get("map_id") is not None and r.get("level") is not None}
+            facts["boss_levels"] = {
+                r["map_id"]: r["level"]
+                for r in cur.fetchall()
+                if r.get("map_id") is not None and r.get("level") is not None
+            }
     finally:
         conn.close()
     return facts
@@ -5705,16 +6267,25 @@ def _apply_guild_run(cur, decision) -> int:
     except pymysql.err.MySQLError as exc:
         if not (exc.args and exc.args[0] in _DEGRADED):
             raise
-        log.warning("decree: overseer_guild_run is not writable on this realm "
-                    "(%s) - the bridge creates it when it starts", exc.args[0])
+        log.warning(
+            "decree: overseer_guild_run is not writable on this realm "
+            "(%s) - the bridge creates it when it starts",
+            exc.args[0],
+        )
         return 0
     if run_id is None:
-        log.info("decree: %s began a run before this order was written; "
-                 "nothing formed", decision.plan.pool.guild)
+        log.info(
+            "decree: %s began a run before this order was written; nothing formed",
+            decision.plan.pool.guild,
+        )
         return 0
-    log.info("decree: guild run %d for %s into %s: %s", run_id,
-             decision.plan.pool.guild, decision.door.keyword,
-             ", ".join(decision.chosen.names))
+    log.info(
+        "decree: guild run %d for %s into %s: %s",
+        run_id,
+        decision.plan.pool.guild,
+        decision.door.keyword,
+        ", ".join(decision.chosen.names),
+    )
     return 1
 
 
@@ -5803,7 +6374,9 @@ def _apply_order(order) -> int:
                         "decree: overseer_command will not take kind=%r for %s "
                         "(%s) - this realm needs the worldserver image "
                         "carrying mod-overseer's SQL",
-                        row.kind, row.target_name, exc.args[0],
+                        row.kind,
+                        row.target_name,
+                        exc.args[0],
                     )
                     continue
                 changed += 1
@@ -5818,8 +6391,9 @@ def _apply_order(order) -> int:
                     # simply did nothing.
                     log.error("decree: no statement for column %r", up.column)
                     continue
-                params = ((up.value, up.name, up.value) if up.if_free
-                          else (up.value, up.name))
+                params = (
+                    (up.value, up.name, up.value) if up.if_free else (up.value, up.name)
+                )
                 try:
                     cur.execute(sql, params)
                 except pymysql.err.MySQLError as exc:
@@ -5828,7 +6402,9 @@ def _apply_order(order) -> int:
                     log.warning(
                         "decree: overseer_roster.%s is not writable on this "
                         "realm (%s) - %s keeps whatever it had",
-                        up.column, exc.args[0], up.name,
+                        up.column,
+                        exc.args[0],
+                        up.name,
                     )
                     continue
                 changed += cur.rowcount
@@ -6045,15 +6621,15 @@ class Handler(BaseHTTPRequestHandler):
             # The one prefix route: a model-viewer file is named by its
             # path, so the table cannot hold every one.
             if path.startswith(MODEL_PREFIX):
-                self._modelviewer(path[len(MODEL_PREFIX):])
+                self._modelviewer(path[len(MODEL_PREFIX) :])
                 return
             # The app's own modules and styles, and the v2 reads: one file
             # or one endpoint per name, so neither fits a fixed table.
             if path.startswith(APP_PREFIX):
-                self._app_file(path[len(APP_PREFIX):])
+                self._app_file(path[len(APP_PREFIX) :])
                 return
             if path.startswith(CLIPS_PREFIX):
-                self._clip_file(unquote(path[len(CLIPS_PREFIX):]))
+                self._clip_file(unquote(path[len(CLIPS_PREFIX) :]))
                 return
             if path.startswith(apiv2.PREFIX):
                 with FAMILIES.request():
@@ -6074,16 +6650,25 @@ class Handler(BaseHTTPRequestHandler):
         The handler runs against a stand-in that keeps what it would send. A
         200 is shared; anything else is sent as it is and kept for nobody.
         """
+
         def build():
             stand_in = _Captured()
             handler(stand_in, query)
-            if stand_in.sent is None or stand_in.sent[0] != 200 or stand_in.sent[3] != "no-store":
+            if (
+                stand_in.sent is None
+                or stand_in.sent[0] != 200
+                or stand_in.sent[3] != "no-store"
+            ):
                 raise _NotShared(stand_in.sent)
             return stand_in.sent
 
         try:
-            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
-            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
+            ttl, stale, _writes_probe = SHARED_READ_WINDOWS.get(
+                path, (None, None, False)
+            )
+            self._send(
+                *SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale)
+            )
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
@@ -6123,10 +6708,14 @@ class Handler(BaseHTTPRequestHandler):
         # The modulepreload links go in first (appbuild.preload), carrying the
         # same placeholders as the rest of the page, so the mount and the
         # build are stamped into them with everything else.
-        self._send_file("index.html", "text/html; charset=utf-8",
-                        transform=lambda body: appbuild.stamp(
-                            basepath.apply(appbuild.preload(body, HERE), BASE_PATH),
-                            appbuild.fingerprint(HERE)))
+        self._send_file(
+            "index.html",
+            "text/html; charset=utf-8",
+            transform=lambda body: appbuild.stamp(
+                basepath.apply(appbuild.preload(body, HERE), BASE_PATH),
+                appbuild.fingerprint(HERE),
+            ),
+        )
 
     def _app_file(self, rel: str) -> None:
         """GET /app/[<build>/]<path> - one served file of the operations app.
@@ -6145,20 +6734,24 @@ class Handler(BaseHTTPRequestHandler):
         build, rel = _split_app_build(rel)
         kind = _app_file_kind(rel)
         full = os.path.realpath(os.path.join(HERE, "app", rel)) if kind else ""
-        if not kind or not full.startswith(_APP_DIR + os.sep) or not os.path.isfile(full):
+        if (
+            not kind
+            or not full.startswith(_APP_DIR + os.sep)
+            or not os.path.isfile(full)
+        ):
             self._send(404, "text/plain", b"not found")
             return
         # Open the path that was checked, not one rebuilt from `rel`.
         if build and build == appbuild.fingerprint(HERE):
-            self._send_file("app file", _APP_TYPES[kind], path=full,
-                            cache_control=APP_IMMUTABLE)
+            self._send_file(
+                "app file", _APP_TYPES[kind], path=full, cache_control=APP_IMMUTABLE
+            )
             return
         if build:
             # A stale build (#2310): the current bytes, kept by nobody. No
             # ETag either, so an old tab can never turn this into a 304 for
             # bytes it holds from another build.
-            self._send_file("app file", _APP_TYPES[kind], path=full,
-                            revalidate=False)
+            self._send_file("app file", _APP_TYPES[kind], path=full, revalidate=False)
             return
         self._send_file("app file", _APP_TYPES[kind], path=full)
 
@@ -6201,8 +6794,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def _v2(self, path: str, query: dict) -> None:
         """GET /api/v2/... - the reads the operations app adds (apiv2/)."""
-        _answer(self, lambda q, ctx: apiv2.handle(path, q, ctx), query,
-                "v2 read failed: " + path)
+        if path in SHARED_READ_WINDOWS:
+            self._shared_get(self._v2_shared_route(path), path, query)
+            return
+        _answer(
+            self,
+            lambda q, ctx: apiv2.handle(path, q, ctx),
+            query,
+            "v2 read failed: " + path,
+        )
+
+    def _v2_shared_route(self, path: str):
+        """A route for a shared /api/v2/ path: each build opens a fresh session
+        so a background stale refresh never touches a closed database session."""
+
+        def route(sender, query: dict) -> None:
+            _answer(
+                sender,
+                lambda q, ctx: apiv2.handle(path, q, ctx),
+                query,
+                "v2 read failed: " + path,
+            )
+
+        return route
 
     def _jquery_file(self, _query: dict) -> None:
         # Wowhead's model viewer needs jQuery. Vendored (3.7.1, verified
@@ -6317,13 +6931,15 @@ class Handler(BaseHTTPRequestHandler):
         # is indistinguishable from a family who all logged out.
         names, chosen, known = _family_scope(query)
         payload = family.build_family(
-            _fetch_family(names), GEO, names, _fetch_profiles(names))
+            _fetch_family(names), GEO, names, _fetch_profiles(names)
+        )
         # The page builds one tab per family off these, so it never has to
         # be told in advance how many there are.
         payload["family"] = chosen
         payload["families"] = known
         payload["observers"] = family.build_observers(
-            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,)
+        )
         return 200, payload
 
     @_get_route("wall query failed")
@@ -6347,8 +6963,17 @@ class Handler(BaseHTTPRequestHandler):
         built = []
         for key, names in rosters.items():
             mine = [r for r in rows if r["name"] in names]
-            built.append((key, family.build_family(
-                mine, GEO, names, {n: profiles[n] for n in names if n in profiles})))
+            built.append(
+                (
+                    key,
+                    family.build_family(
+                        mine,
+                        GEO,
+                        names,
+                        {n: profiles[n] for n in names if n in profiles},
+                    ),
+                )
+            )
         all_names = everyone + [director.WATCHER_NAME]
         try:
             facts = fetch_now_facts(all_names)
@@ -6357,19 +6982,22 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("wall status feed failed")
             facts = False
         observers = family.build_observers(
-            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,)
+        )
         # The roster's re-read of an Idle member (#2192): batched once across
         # every Idle tile on the wall, reusing the request's realm reader.
         try:
             if ctx is not None and getattr(ctx, "read", None) is not None:
                 reread = v2_members.idle_rereader(ctx.read, all_names)
                 payload = watchwall.build_heads(
-                    built, observers, facts=facts, reread=reread)
+                    built, observers, facts=facts, reread=reread
+                )
             else:
                 with realmread.Session(_connect) as rd:
                     reread = v2_members.idle_rereader(rd, all_names)
                     payload = watchwall.build_heads(
-                        built, observers, facts=facts, reread=reread)
+                        built, observers, facts=facts, reread=reread
+                    )
         except (pymysql.err.MySQLError, OSError):
             log.exception("wall idle re-read failed")
             payload = watchwall.build_heads(built, observers, facts=facts)
@@ -6384,7 +7012,9 @@ class Handler(BaseHTTPRequestHandler):
         polling performed by /api/family and /api/wall.
         """
         if query:
-            self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
+            self._send(
+                400, "application/json", b'{"error": "no query parameters accepted"}'
+            )
             return
         try:
             payload = _cached_auras_payload(FAMILIES.families())
@@ -6400,7 +7030,9 @@ class Handler(BaseHTTPRequestHandler):
         live probe per family, cached for METER_CACHE_SECONDS.
         """
         if query:
-            self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
+            self._send(
+                400, "application/json", b'{"error": "no query parameters accepted"}'
+            )
             return
         try:
             payload = _cached_meter_payload(FAMILIES.families())
@@ -6430,12 +7062,19 @@ class Handler(BaseHTTPRequestHandler):
         # hands over rows; recap decides which row is the first one, what
         # the place is called and what to say when there is no row at all.
         equip_rows = fetched.pop("equip_event_rows")
-        payload = armory.build_armory(**fetched, book=BOOK, items=ITEMS,
-                                      families=groups,
-                                      guild_sizes=_fetch_guild_sizes(names))
+        payload = armory.build_armory(
+            **fetched,
+            book=BOOK,
+            items=ITEMS,
+            families=groups,
+            guild_sizes=_fetch_guild_sizes(names),
+        )
         payload["provenance"] = recap.provenance_index(
-            equip_rows, fetched["equipment_rows"], achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents))
+            equip_rows,
+            fetched["equipment_rows"],
+            achievements.MAP_NAMES,
+            recap.zone_names(GEO.continents),
+        )
         return 200, payload
 
     @_get_route("raid goals query failed")
@@ -6471,17 +7110,26 @@ class Handler(BaseHTTPRequestHandler):
         cards = []
         for group in raidready.group_guilds(guild_rows, families):
             goals = raidgoals.build_raidgoals(
-                **fetched, guild_rows=group["rows"],
-                roster=group["family_names"])
-            cards.append(raidready.build_guild(
-                group, fetched["char_rows"], fetched["worn_rows"],
-                attuned, min_level, goals, quest_rows=quest_rows,
-                holding_rows=fetched["holding_rows"],
-                item_rows=list_items, level_rows=level_rows,
-                supply=dict(supply.get(group["guildid"]) or {},
-                            snapshots=snapshots),
-                preraid=preraid.family_view(
-                    list(group["family_names"]), **prep)))
+                **fetched, guild_rows=group["rows"], roster=group["family_names"]
+            )
+            cards.append(
+                raidready.build_guild(
+                    group,
+                    fetched["char_rows"],
+                    fetched["worn_rows"],
+                    attuned,
+                    min_level,
+                    goals,
+                    quest_rows=quest_rows,
+                    holding_rows=fetched["holding_rows"],
+                    item_rows=list_items,
+                    level_rows=level_rows,
+                    supply=dict(
+                        supply.get(group["guildid"]) or {}, snapshots=snapshots
+                    ),
+                    preraid=preraid.family_view(list(group["family_names"]), **prep),
+                )
+            )
         payload = raidready.build_readiness(cards)
         return 200, payload
 
@@ -6499,10 +7147,14 @@ class Handler(BaseHTTPRequestHandler):
         fetched = _fetch_loot()
         council = fetched.get("council_rows") or []
         payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+            fetched["rows"],
+            recap.zone_names(GEO.continents),
+            items=fetched["items"],
+            icons=fetched["icons"],
+            book=fetched["book"],
             council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
+            clips=fetched.get("clips"),
+        )
         payload["council"] = lootcouncil.board(council)
         return 200, payload
 
@@ -6569,11 +7221,11 @@ class Handler(BaseHTTPRequestHandler):
             return 400, {"error": error}
         sides = _faction_sides()
         wanted, error = tradespec.parse_family(
-            query, [side["family"] for side in sides])
+            query, [side["family"] for side in sides]
+        )
         if error:
             return 400, {"error": error}
-        fetched = _fetch_guildcraft(
-            [(side["family"], side["names"]) for side in sides])
+        fetched = _fetch_guildcraft([(side["family"], side["names"]) for side in sides])
         crafts = fetched.pop("craft_rows")
         per_family = fetched.pop("families")
         built = []
@@ -6582,11 +7234,21 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             mine = per_family[side["family"]]
             payload = tradespec.build_craft_list(
-                skill, CRAFTBOOK, crafts, mine["skill_rows"],
-                mine["spell_rows"], mine["member_rows"], side["names"],
-                fetched["recipe_rows"], fetched["trainer_rows"],
-                fetched["vendor_rows"], fetched["drop_rows"],
-                fetched["quest_rows"], achievements.MAP_NAMES, GEO)
+                skill,
+                CRAFTBOOK,
+                crafts,
+                mine["skill_rows"],
+                mine["spell_rows"],
+                mine["member_rows"],
+                side["names"],
+                fetched["recipe_rows"],
+                fetched["trainer_rows"],
+                fetched["vendor_rows"],
+                fetched["drop_rows"],
+                fetched["quest_rows"],
+                achievements.MAP_NAMES,
+                GEO,
+            )
             payload["family"] = side["family"]
             built.append(payload)
         # ONE FAMILY'S LIST, flat: the page always names the family it
@@ -6622,8 +7284,7 @@ class Handler(BaseHTTPRequestHandler):
         # and Bonkers' on the right. Before this the tab was bonds' one
         # family and its guild, and the Horde guild had no trades page.
         sides = _faction_sides()
-        fetched = _fetch_guildcraft(
-            [(side["family"], side["names"]) for side in sides])
+        fetched = _fetch_guildcraft([(side["family"], side["names"]) for side in sides])
         # LIFTED OUT BEFORE THE SPLAT. These rows answer tradespec's two
         # questions (what rank does a craft ask for, which specialization
         # gates it) and are not a build_guildcraft argument; leaving them in
@@ -6640,9 +7301,15 @@ class Handler(BaseHTTPRequestHandler):
             ours = set(roster)
             assigned = [r for r in roster_rows if r.get("name") in ours]
             payload = guildcraft.build_guildcraft(
-                **mine, **fetched, roster_rows=assigned, icons=ITEMS.icons,
-                book=ITEMS, roster=roster, names=achievements.MAP_NAMES,
-                geo=GEO)
+                **mine,
+                **fetched,
+                roster_rows=assigned,
+                icons=ITEMS.icons,
+                book=ITEMS,
+                roster=roster,
+                names=achievements.MAP_NAMES,
+                geo=GEO,
+            )
             # THE SECOND HALF OF THE VIEW, and it is built from the SAME
             # rows rather than from a second read. guildcraft answers "what
             # can the guild make and where does a missing recipe come
@@ -6651,10 +7318,16 @@ class Handler(BaseHTTPRequestHandler):
             # are separate questions, and one payload because they are one
             # tab.
             payload["goal"] = tradespec.build_tradespec(
-                CRAFTBOOK, crafts, mine["skill_rows"],
-                mine["spell_rows"], mine["member_rows"], roster)
-            payload.update(family=side["family"], faction=side["faction"],
-                           heading=side["heading"])
+                CRAFTBOOK,
+                crafts,
+                mine["skill_rows"],
+                mine["spell_rows"],
+                mine["member_rows"],
+                roster,
+            )
+            payload.update(
+                family=side["family"], faction=side["faction"], heading=side["heading"]
+            )
             built.append(payload)
         # The top level is the first family's (Alliance), for a page that
         # predates the list; the page draws `families`.
@@ -6672,10 +7345,16 @@ class Handler(BaseHTTPRequestHandler):
         # The tab keeps what it has drawn and says it may be stale.
         fetched = _fetch_run_timeline()
         payload = runtimeline.build_run_timeline(
-            fetched["rows"], fetched["families"], present=fetched["present"],
-            deaths=fetched["deaths"], bosses=fetched["bosses"],
-            zones=recap.zone_names(GEO.continents), reports=fetched["reports"],
-            clips=fetched.get("clips"), path_of=_clip_path)
+            fetched["rows"],
+            fetched["families"],
+            present=fetched["present"],
+            deaths=fetched["deaths"],
+            bosses=fetched["bosses"],
+            zones=recap.zone_names(GEO.continents),
+            reports=fetched["reports"],
+            clips=fetched.get("clips"),
+            path_of=_clip_path,
+        )
         return 200, payload
 
     @_get_route("recap query failed")
@@ -6712,8 +7391,9 @@ class Handler(BaseHTTPRequestHandler):
         recaps = []
         for side in _faction_sides():
             built = Handler._recap_for(map_id, side["names"])
-            built.update(family=side["family"], faction=side["faction"],
-                         heading=side["heading"])
+            built.update(
+                family=side["family"], faction=side["faction"], heading=side["heading"]
+            )
             recaps.append(built)
         # The top level is the family with a live run (the first, when
         # both are in), else the first: what a page that predates the
@@ -6737,14 +7417,24 @@ class Handler(BaseHTTPRequestHandler):
         payload = recap.build_recap(
             roster=names,
             items={int(row["entry"]): row for row in item_rows},
-            icons=ITEMS.icons, book=ITEMS,
+            icons=ITEMS.icons,
+            book=ITEMS,
             dungeons=achievements.MAP_NAMES,
-            zones=recap.zone_names(GEO.continents), **fetched)
+            zones=recap.zone_names(GEO.continents),
+            **fetched,
+        )
         payload["board"] = recap.build_lootboard(
-            board_map, achievements.MAP_NAMES.get(board_map,
-                                                  places.map_name(board_map)),
-            board_encounters, loot_rows, char_rows, equipped_rows,
-            ITEMS.icons, names, skill_rows, ITEMS)
+            board_map,
+            achievements.MAP_NAMES.get(board_map, places.map_name(board_map)),
+            board_encounters,
+            loot_rows,
+            char_rows,
+            equipped_rows,
+            ITEMS.icons,
+            names,
+            skill_rows,
+            ITEMS,
+        )
         return payload
 
     @_get_route("council query failed")
@@ -6795,22 +7485,30 @@ class Handler(BaseHTTPRequestHandler):
         # The watch wall's own tiles, so the watched set and the live flag are
         # the page's, built with no snapshot rows (only names and URLs are used).
         wall = watchwall.build_heads(
-            [(key, family.build_family([], GEO, names, {}))
-             for key, names in FAMILIES.families().items()],
-            family.build_observers([], GEO, (director.WATCHER_NAME,)))["wall"]
+            [
+                (key, family.build_family([], GEO, names, {}))
+                for key, names in FAMILIES.families().items()
+            ],
+            family.build_observers([], GEO, (director.WATCHER_NAME,)),
+        )["wall"]
         with _FRAMES_LOCK:
             frame_at = {n: r.get("frame_at") for n, r in _FRAMES.items()}
         with _VIEW_SEEN_LOCK:
             seen = dict(_VIEW_SEEN)
             segments = dict(_VIEW_SEGMENT)
-        recorder_at = {t["name"]: seen[family.broadcast_path(t["name"])]
-                     for t in wall["tiles"]
-                     if family.broadcast_path(t["name"]) in seen}
-        segment_at = {t["name"]: segments[family.broadcast_path(t["name"])]
-                      for t in wall["tiles"]
-                      if family.broadcast_path(t["name"]) in segments}
+        recorder_at = {
+            t["name"]: seen[family.broadcast_path(t["name"])]
+            for t in wall["tiles"]
+            if family.broadcast_path(t["name"]) in seen
+        }
+        segment_at = {
+            t["name"]: segments[family.broadcast_path(t["name"])]
+            for t in wall["tiles"]
+            if family.broadcast_path(t["name"]) in segments
+        }
         payload["tiles"] = eye.build_tiles(
-            wall["tiles"], frame_at, recorder_at, time.time(), segment_at)
+            wall["tiles"], frame_at, recorder_at, time.time(), segment_at
+        )
         return 200, payload
 
     @_get_route("wealth query failed")
@@ -6837,8 +7535,9 @@ class Handler(BaseHTTPRequestHandler):
         # Both families, from the roster, never from the request.
         groups = list(FAMILIES.families().items())
         names = [n for _key, group in groups for n in group]
-        payload = wealth.build_wealth(**_fetch_wealth(names), icons=ITEMS.icons,
-                                      families=groups)
+        payload = wealth.build_wealth(
+            **_fetch_wealth(names), icons=ITEMS.icons, families=groups
+        )
         payload["guild_routes"] = _fetch_guild_routes()
         payload["loot_council"] = _fetch_loot_council_view()
         lootcouncil.annotate_tips(payload, payload["loot_council"]["by_guid"])
@@ -6902,7 +7601,8 @@ class Handler(BaseHTTPRequestHandler):
             # A STALLED family names its hold: the leader's own reading,
             # the sentence the wall prints for him (agenda.stall_blocker).
             payload = agenda.build_agenda(
-                **rows, members=names, leader_now=_leader_now(payload["leader"]))
+                **rows, members=names, leader_now=_leader_now(payload["leader"])
+            )
         payload["family"] = chosen
         payload["families"] = known
         # THE FAMILY'S CAMPAIGN QUEUE (#209), first under the headline:
@@ -6910,8 +7610,10 @@ class Handler(BaseHTTPRequestHandler):
         queue = _fetch_queue_views().get(chosen or "")
         payload["queue"] = queue or campaignqueue.view([], None, chosen or "")
         if payload["queue"]["line"]:
-            payload["detail"] = [payload["queue"]["line"],
-                                 *(payload.get("detail") or [])]
+            payload["detail"] = [
+                payload["queue"]["line"],
+                *(payload.get("detail") or []),
+            ]
         return 200, payload
 
     def do_POST(self):  # noqa: N802 (stdlib naming)
@@ -6921,8 +7623,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"not found")
             return
         if route in OPERATOR_ROUTES and not v2_operator.enabled():
-            self._send(403, "application/json",
-                       b'{"error": "operator actions are off on this deployment"}')
+            self._send(
+                403,
+                "application/json",
+                b'{"error": "operator actions are off on this deployment"}',
+            )
             return
         handler(self)
 
@@ -6970,8 +7675,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error": "say something"}')
             return
         if not _CHAT_CALLS.acquire(blocking=False):
-            self._send(429, "application/json",
-                       b'{"error": "the inner voice is busy; try again shortly"}')
+            self._send(
+                429,
+                "application/json",
+                b'{"error": "the inner voice is busy; try again shortly"}',
+            )
             return
         try:
             self._chat(name, text)
@@ -6998,17 +7706,25 @@ class Handler(BaseHTTPRequestHandler):
             # Exists, but not in the fresh snapshot: logged out. Saying so
             # is honest; inventing a reply from a body that is not in the
             # world is not.
-            self._send(200, "application/json", json.dumps({
-                "present": False,
-                "say": f"{name} is not in the world right now.",
-            }).encode())
+            self._send(
+                200,
+                "application/json",
+                json.dumps(
+                    {
+                        "present": False,
+                        "say": f"{name} is not in the world right now.",
+                    }
+                ).encode(),
+            )
             return
         prompt = chat.build_chat_prompt(
             name=snapshot["name"],
             level=snapshot["level"],
             race_name=_MAP_RACE_NAMES.get(snapshot["race"], "creature"),
             class_name=MAP_CLASS_NAMES.get(snapshot["class"], "adventurer"),
-            zone=GEO.zone_name(snapshot["map_id"], snapshot["pos_x"], snapshot["pos_y"]),
+            zone=GEO.zone_name(
+                snapshot["map_id"], snapshot["pos_x"], snapshot["pos_y"]
+            ),
             personality=snapshot["personality"],
             health=snapshot["health"],
             max_health=snapshot["max_health"],
@@ -7034,18 +7750,26 @@ class Handler(BaseHTTPRequestHandler):
             # voice.parse_decision already gated this string; the web
             # surface delivers it down the same road as Discord.
             row_id = _insert_command(name, decision.command, WEB_SOURCE)
-            log.info("web chat queued command %s for %s: %s", row_id, name, decision.command)
-        self._send(200, "application/json", json.dumps({
-            "present": True,
-            "say": decision.say,
-            "command": decision.command,
-            "degraded": degraded,
-            # THE ROW ID, so a caller can follow what became of the order
-            # instead of assuming. Queued is not delivered, and delivered is
-            # not applied; the decree console reads all three off the row
-            # this names (infra#2819).
-            "command_id": row_id,
-        }).encode())
+            log.info(
+                "web chat queued command %s for %s: %s", row_id, name, decision.command
+            )
+        self._send(
+            200,
+            "application/json",
+            json.dumps(
+                {
+                    "present": True,
+                    "say": decision.say,
+                    "command": decision.command,
+                    "degraded": degraded,
+                    # THE ROW ID, so a caller can follow what became of the order
+                    # instead of assuming. Queued is not delivered, and delivered is
+                    # not applied; the decree console reads all three off the row
+                    # this names (infra#2819).
+                    "command_id": row_id,
+                }
+            ).encode(),
+        )
 
     @_get_route("decree query failed")
     def _decree(_query: dict, _ctx) -> tuple[int, dict]:
@@ -7106,19 +7830,34 @@ class Handler(BaseHTTPRequestHandler):
                     if request.get("section") == decree.GUILDRUN
                     else {}
                 )
-                order = decree.plan_order(request, roster_rows, members, guild_names,
-                                          guild_facts=facts)
+                order = decree.plan_order(
+                    request, roster_rows, members, guild_names, guild_facts=facts
+                )
                 changed = 0 if order.refusal else _apply_order(order)
             if order.refusal:
                 log.info("decree: refused section=%r", order.section)
-                self._send(400, "application/json", json.dumps({
-                    "error": order.refusal, "section": order.section,
-                }).encode())
+                self._send(
+                    400,
+                    "application/json",
+                    json.dumps(
+                        {
+                            "error": order.refusal,
+                            "section": order.section,
+                        }
+                    ).encode(),
+                )
                 return
-            log.info("decree: section=%s asked=%d changed=%d",
-                     order.section, order.asked, changed)
-            self._send(200, "application/json",
-                       json.dumps(decree.order_result(order, changed)).encode())
+            log.info(
+                "decree: section=%s asked=%d changed=%d",
+                order.section,
+                order.asked,
+                changed,
+            )
+            self._send(
+                200,
+                "application/json",
+                json.dumps(decree.order_result(order, changed)).encode(),
+            )
         except Exception:
             # Same contract as every other endpoint, and it matters on a write
             # more than on a read: a console that reported an order it could
@@ -7140,8 +7879,11 @@ class Handler(BaseHTTPRequestHandler):
             rows = _fetch_streams()
             expired = stream_expire(rows, time.time())
             if expired:
-                log.info("stream: expiring %d stale row(s): %s",
-                         len(expired), ", ".join(expired))
+                log.info(
+                    "stream: expiring %d stale row(s): %s",
+                    len(expired),
+                    ", ".join(expired),
+                )
         except Exception:
             log.exception("stream state read failed")
             self._send(503, "application/json", b'{"error": "world unreachable"}')
@@ -7215,8 +7957,7 @@ class Handler(BaseHTTPRequestHandler):
         if refusal and action != "stop":
             _stop_stream(name)
             log.info("stream: %s for %s refused - %s", action, name, refusal)
-            self._send(409, "application/json",
-                       json.dumps({"error": refusal}).encode())
+            self._send(409, "application/json", json.dumps({"error": refusal}).encode())
             return
         if action == "beat":
             # Deliberately cheap and deliberately unconditional: a heartbeat
@@ -7231,8 +7972,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         allowed, why = stream.can_start(rows, name, mode)
         if not allowed:
-            self._send(409, "application/json",
-                       json.dumps({"error": why}).encode())
+            self._send(409, "application/json", json.dumps({"error": why}).encode())
             return
         if not _character_exists_by_name(name):
             self._send(404, "application/json", b'{"error": "no such character"}')
@@ -7290,19 +8030,26 @@ class Handler(BaseHTTPRequestHandler):
             # A sentence, not a bare 400: the agent posting these runs on
             # another machine, and a refusal with no reason is the same dead
             # end as a capture that goes quiet.
-            self._send(400, "application/json",
-                       json.dumps({"error": why}).encode())
+            self._send(400, "application/json", json.dumps({"error": why}).encode())
             return
         with _FRAMES_LOCK:
-            _FRAMES[name] = frames.accept(_FRAMES.get(name), status, body,
-                                          detail, time.time())
+            _FRAMES[name] = frames.accept(
+                _FRAMES.get(name), status, body, detail, time.time()
+            )
             while len(_FRAMES) > MAX_FRAMES:
                 del _FRAMES[min(_FRAMES, key=lambda n: _FRAMES[n]["at"])]
         if status != frames.OK:
-            log.info("frame: %s reported %s%s", name, status,
-                     " - " + frames.clean_detail(detail) if detail else "")
-        self._send(200, "application/json",
-                   json.dumps(frames.describe(_FRAMES[name], time.time())).encode())
+            log.info(
+                "frame: %s reported %s%s",
+                name,
+                status,
+                " - " + frames.clean_detail(detail) if detail else "",
+            )
+        self._send(
+            200,
+            "application/json",
+            json.dumps(frames.describe(_FRAMES[name], time.time())).encode(),
+        )
 
     @_get_route("party status query failed")
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
@@ -7409,21 +8156,30 @@ class Handler(BaseHTTPRequestHandler):
             return 404, {"error": "not a guild member"}
         fetched = _fetch_armory([wanted])
         fetched.pop("equip_event_rows")
-        payload = armory.build_armory(**fetched, book=BOOK, items=ITEMS,
-                                      families=[("", [wanted])])
+        payload = armory.build_armory(
+            **fetched, book=BOOK, items=ITEMS, families=[("", [wanted])]
+        )
         # Where each worn item came from (#371): gearorigin decides, from
         # the rows this reads. A failed read costs the tooltip its origin
         # line and nothing else: the sheet still draws.
         try:
             origin = gearorigin.origins(
-                wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
-                zones=recap.zone_names(GEO.continents))
+                wanted,
+                **_fetch_gear_origin(wanted),
+                craftbook=CRAFTBOOK,
+                zones=recap.zone_names(GEO.continents),
+            )
         except Exception:
-            log.exception("gear origin read failed for %s; the sheet "
-                          "draws without origin lines", wanted)
+            log.exception(
+                "gear origin read failed for %s; the sheet draws without origin lines",
+                wanted,
+            )
             origin = {}
-        return 200, {"member": payload["members"][0], "doll": payload["doll"],
-                     "origin": origin}
+        return 200, {
+            "member": payload["members"][0],
+            "doll": payload["doll"],
+            "origin": origin,
+        }
 
     @_get_route("upgrades query failed")
     def _upgrades(query: dict, _ctx) -> tuple[int, dict]:
@@ -7483,38 +8239,49 @@ class Handler(BaseHTTPRequestHandler):
     def _client_bags(self, query: dict) -> None:
         """GET /api/client/bags?name=X - the backpack and the four bags, each
         stack the bank policy files carrying where it goes and why (#320)."""
+
         def build(name, _key, names):
             f = _fetch_client_inventory(name)
             rows = _with_bank_reasons(f["rows"], _fetch_bank_policy(names))
-            return vclient.build_inventory(rows, CLIENT_ICONS, vclient.BAGS,
-                                           money=f["money"])
+            return vclient.build_inventory(
+                rows, CLIENT_ICONS, vclient.BAGS, money=f["money"]
+            )
+
         self._client_frame(query, build, "bags")
 
     def _client_bank(self, query: dict) -> None:
         """GET /api/client/bank?name=X - the bank and its seven bag slots, a
         kept set saying why it is kept (#320)."""
+
         def build(name, _key, names):
             f = _fetch_client_inventory(name)
             rows = _with_bank_reasons(f["rows"], _fetch_bank_policy(names))
             return vclient.build_inventory(rows, CLIENT_ICONS, vclient.BANK)
+
         self._client_frame(query, build, "bank")
 
     def _client_guild_bank(self, query: dict) -> None:
         """GET /api/client/guildbank?name=X - the guild bank, tab by tab."""
+
         def build(name, _key, _names):
-            return vclient.build_guild_bank(**_fetch_client_guild_bank(name),
-                                            icons=CLIENT_ICONS)
+            return vclient.build_guild_bank(
+                **_fetch_client_guild_bank(name), icons=CLIENT_ICONS
+            )
+
         self._client_frame(query, build, "guild bank")
 
     def _client_quests(self, query: dict) -> None:
         """GET /api/client/quests?name=X - one character's quest log, for the
         frame. By name rather than by family key, so a guildmate opened from
         the Lineup tab has one too; the name is scoped like every frame's."""
+
         def build(name, _key, _names):
             log_ = questlog.build_questlog(**_fetch_questlog([name]), roster=[name])
-            member = next((m for m in log_.get("members") or ()
-                           if m.get("name") == name), None)
+            member = next(
+                (m for m in log_.get("members") or () if m.get("name") == name), None
+            )
             return {"member": member}
+
         self._client_frame(query, build, "quests")
 
     @_get_route("guild runs query failed", default=str)
@@ -7542,8 +8309,11 @@ class Handler(BaseHTTPRequestHandler):
         not written lately is absent, a world without the memo table answers
         empty rather than 503; any other failed read is _answer's 503.
         """
-        rows = ctx.read.rows(seatmeter.BENCH_READ_SQL, (seatmeter.BENCH_KIND,),
-                             what="overseer_bridge_memo")
+        rows = ctx.read.rows(
+            seatmeter.BENCH_READ_SQL,
+            (seatmeter.BENCH_KIND,),
+            what="overseer_bridge_memo",
+        )
         return 200, seatmeter.page(rows)
 
     @_get_route("guild chat query failed", default=str)
@@ -7568,8 +8338,12 @@ class Handler(BaseHTTPRequestHandler):
         except realmread.Gap as gap:
             if gap.code != realmread.MISSING_TABLE:
                 raise
-            payload = {"guild": wanted, "guilds": list(guilds),
-                       "ready": False, "asks": []}
+            payload = {
+                "guild": wanted,
+                "guilds": list(guilds),
+                "ready": False,
+                "asks": [],
+            }
         return 200, payload
 
     @_get_route("director state query failed")
@@ -7608,7 +8382,11 @@ class Handler(BaseHTTPRequestHandler):
         fails and the door answers 503.
         """
         if not _DIRECTOR_TOKEN:
-            self._send(503, "application/json", b'{"error": "the director is not enabled here"}')
+            self._send(
+                503,
+                "application/json",
+                b'{"error": "the director is not enabled here"}',
+            )
             return
         sent = self.headers.get("X-Director-Token") or ""
         if not hmac.compare_digest(sent.encode(), _DIRECTOR_TOKEN.encode()):
@@ -7620,17 +8398,30 @@ class Handler(BaseHTTPRequestHandler):
         text = request.get("watch") if isinstance(request.get("watch"), str) else ""
         spec = director.parse_watch(text)
         if isinstance(spec, director.SpecError):
-            self._send(400, "application/json", json.dumps({"error": spec.why}).encode())
+            self._send(
+                400, "application/json", json.dumps({"error": spec.why}).encode()
+            )
             return
         try:
             with _connect() as conn, conn.cursor() as cur:
                 if spec.kind == "off":
                     cur.execute(director.CLEAR_SQL)
                 else:
-                    cur.execute(director.SET_SQL,
-                                (spec.text(), "web:director", director.MANDATE_TTL))
-            self._send(200, "application/json", json.dumps(
-                {"ok": True, "spec": spec.text(), "expires_in": director.MANDATE_TTL}).encode())
+                    cur.execute(
+                        director.SET_SQL,
+                        (spec.text(), "web:director", director.MANDATE_TTL),
+                    )
+            self._send(
+                200,
+                "application/json",
+                json.dumps(
+                    {
+                        "ok": True,
+                        "spec": spec.text(),
+                        "expires_in": director.MANDATE_TTL,
+                    }
+                ).encode(),
+            )
         except Exception:
             log.exception("director order failed")
             self._send(503, "application/json", b'{"error": "world unreachable"}')
@@ -7667,8 +8458,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         given = [k for k in ("run", "character", "stop") if k in request]
         if len(given) != 1:
-            self._send(400, "application/json", json.dumps(
-                {"error": "send exactly one of run, character or stop"}).encode())
+            self._send(
+                400,
+                "application/json",
+                json.dumps(
+                    {"error": "send exactly one of run, character or stop"}
+                ).encode(),
+            )
             return
         if given[0] == "run":
             spec = director.spectate_spec(request.get("run"))
@@ -7679,27 +8475,40 @@ class Handler(BaseHTTPRequestHandler):
         else:
             spec = director.SpecError("stop must be true")
         if isinstance(spec, director.SpecError):
-            self._send(400, "application/json", json.dumps({"error": spec.why}).encode())
+            self._send(
+                400, "application/json", json.dumps({"error": spec.why}).encode()
+            )
             return
         try:
             current = _read_watch_order()
             verdict = director.spectate_verdict(current, spec.text())
             if not verdict.allowed:
-                self._send(409, "application/json", json.dumps(
-                    {"error": verdict.reason, "switch_in": verdict.switch_in}).encode())
+                self._send(
+                    409,
+                    "application/json",
+                    json.dumps(
+                        {"error": verdict.reason, "switch_in": verdict.switch_in}
+                    ).encode(),
+                )
                 return
             if spec.kind == "off":
                 if director.mandate_active(current):
                     with _connect() as conn, conn.cursor() as cur:
                         cur.execute(director.CLEAR_SQL)
-                self._send(200, "application/json", json.dumps(
-                    {"ok": True, "stopped": True, "spec": "off"}).encode())
+                self._send(
+                    200,
+                    "application/json",
+                    json.dumps({"ok": True, "stopped": True, "spec": "off"}).encode(),
+                )
                 return
             with _connect() as conn, conn.cursor() as cur:
-                cur.execute(director.SET_SQL,
-                            (spec.text(), "web:spectate", director.MANDATE_TTL))
+                cur.execute(
+                    director.SET_SQL,
+                    (spec.text(), "web:spectate", director.MANDATE_TTL),
+                )
             answer = {
-                "ok": True, "spec": spec.text(),
+                "ok": True,
+                "spec": spec.text(),
                 "expires_in": director.MANDATE_TTL,
                 "stream": family.broadcast_url(director.WATCHER_NAME) or "",
             }
@@ -7724,14 +8533,22 @@ class Handler(BaseHTTPRequestHandler):
         answers empty lists.
         """
         rd = ctx.read
-        spots = [director.spot_from_row(r) for r in rd.rows(
-            "SELECT name, map_id, instance_id, pos_x, pos_y, pos_z, in_combat, "
-            "group_leader FROM overseer_snapshot "
-            "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
-            what="live snapshot")]
+        spots = [
+            director.spot_from_row(r)
+            for r in rd.rows(
+                "SELECT name, map_id, instance_id, pos_x, pos_y, pos_z, in_combat, "
+                "group_leader FROM overseer_snapshot "
+                "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
+                what="live snapshot",
+            )
+        ]
         runs = guildrun.active_runs(rd)
-        seats = [(r["name"], r["role"]) for r in rd.rows(
-            "SELECT name, role FROM overseer_raid_seat", what="live raid seats")]
+        seats = [
+            (r["name"], r["role"])
+            for r in rd.rows(
+                "SELECT name, role FROM overseer_raid_seat", what="live raid seats"
+            )
+        ]
         return 200, director.live_now(spots, runs, seats, places.map_name)
 
     def _read_json_body(self) -> dict | None:
@@ -7766,10 +8583,17 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return body
 
-    def _send_file(self, name: str, ctype: str, transform=None, path: str = "",
-                   cache_control: str = "no-store", *,
-                   revalidate: bool = True,
-                   extra_headers: tuple[tuple[str, str], ...] = ()) -> None:
+    def _send_file(
+        self,
+        name: str,
+        ctype: str,
+        transform=None,
+        path: str = "",
+        cache_control: str = "no-store",
+        *,
+        revalidate: bool = True,
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         # A file missing from the image must be a readable 500, not a bare
         # connection reset - the page keys its error banner off r.ok.
         #
@@ -7796,10 +8620,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
-    def _send(self, code: int, ctype: str, body: bytes,
-              cache_control: str = "no-store", *,
-              revalidate: bool = True,
-              extra_headers: tuple[tuple[str, str], ...] = ()) -> None:
+    def _send(
+        self,
+        code: int,
+        ctype: str,
+        body: bytes,
+        cache_control: str = "no-store",
+        *,
+        revalidate: bool = True,
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         # A successful GET is revalidated rather than refetched: it carries
         # an ETag of its bytes and `no-cache`, so the app's poll of an
         # unchanged answer costs a 304 and no body. The model-viewer files
@@ -7813,8 +8643,12 @@ class Handler(BaseHTTPRequestHandler):
         # "-gz" tag, so the two representations never share a validator.
         tag = ""
         digest: bytes | None = None
-        if (revalidate and code == 200 and cache_control == "no-store"
-                and getattr(self, "command", "") == "GET"):
+        if (
+            revalidate
+            and code == 200
+            and cache_control == "no-store"
+            and getattr(self, "command", "") == "GET"
+        ):
             cache_control = "no-cache"
             digest = hashlib.sha256(body).digest()
             tag = _etag_from_digest(digest)
@@ -7822,7 +8656,11 @@ class Handler(BaseHTTPRequestHandler):
         if tag:
             if will_gz:
                 tag = tag[:-1] + '-gz"'
-            asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
+            asked = (
+                self.headers.get("If-None-Match", "")
+                if getattr(self, "headers", None)
+                else ""
+            )
             if tag in [t.strip() for t in asked.split(",")]:
                 self.send_response(304)
                 self.send_header("ETag", tag)
@@ -7869,9 +8707,13 @@ class Handler(BaseHTTPRequestHandler):
         # Transfer-Encoding, are the classic smuggling shapes. send_error
         # sends Connection: close, so whatever bytes follow are dropped.
         lengths = self.headers.get_all("Content-Length") or []
-        if len(lengths) > 1 or (lengths and (
+        if len(lengths) > 1 or (
+            lengths
+            and (
                 not _CONTENT_LENGTH_RE.fullmatch(lengths[0])
-                or self.headers.get("Transfer-Encoding") is not None)):
+                or self.headers.get("Transfer-Encoding") is not None
+            )
+        ):
             self.send_error(400, "Bad Content-Length")
             return False
         self._body_mark = self.rfile.count
@@ -7945,10 +8787,12 @@ class Handler(BaseHTTPRequestHandler):
         `entry`, `quality`, `icon` and where it dropped (`context`). A realm
         with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
-        rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
-                             what="the clip shelf")
-        lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
-                             what="the clip shelf")
+        rows = ctx.read.rows(
+            _CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,), what="the clip shelf"
+        )
+        lost = ctx.read.rows(
+            _CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,), what="the clip shelf"
+        )
         ids = clipledger.loot_event_ids(rows)
         facts = {}
         if ids:
@@ -7956,22 +8800,35 @@ class Handler(BaseHTTPRequestHandler):
             fact_rows = ctx.read.rows(
                 _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
                 tuple(ids),
-                what="the clip shelf items")
+                what="the clip shelf items",
+            )
             maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
             firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
-            runs = (ctx.read.rows(
-                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(maps))),
-                (*maps, min(firsts)),
-                what="the clip shelf runs") if maps and firsts else [])
+            runs = (
+                ctx.read.rows(
+                    _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                        holes=", ".join(["%s"] * len(maps))
+                    ),
+                    (*maps, min(firsts)),
+                    what="the clip shelf runs",
+                )
+                if maps and firsts
+                else []
+            )
             facts = clipledger.loot_facts(
-                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents), runs)
+                fact_rows,
+                ITEMS.icons,
+                achievements.MAP_NAMES,
+                recap.zone_names(GEO.continents),
+                runs,
+            )
         return 200, clipledger.shelf([*rows, *lost], facts)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
-        refusal = clipcutter.check_token(self.headers.get("Authorization"), CUTTER_TOKEN)
+        refusal = clipcutter.check_token(
+            self.headers.get("Authorization"), CUTTER_TOKEN
+        )
         if refusal is None:
             return False
         self._send(refusal[0], "application/json", json.dumps(refusal[1]).encode())
@@ -8037,8 +8894,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _clips_claim(self) -> None:
         """POST /api/clips/claim?id=N - takes a pending row, which becomes cutting."""
-        self._cutter_call(lambda cur, q, _root: clipcutter.claim(
-            cur, q.get("id", [""])[0]))
+        self._cutter_call(
+            lambda cur, q, _root: clipcutter.claim(cur, q.get("id", [""])[0])
+        )
 
     def _clips_file(self) -> None:
         """POST /api/clips/file?id=N[&note=...] - the MP4 as the request body, for a
@@ -8049,18 +8907,31 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        self._cutter_call(lambda connect, q, root: clipcutter.upload(
-            connect, q.get("id", [""])[0], self.rfile, length, root,
-            q.get("note", [""])[0], bound=self.connection.settimeout,
-            stream_path=q.get("path", [""])[0]),
-            late=True)
+        self._cutter_call(
+            lambda connect, q, root: clipcutter.upload(
+                connect,
+                q.get("id", [""])[0],
+                self.rfile,
+                length,
+                root,
+                q.get("note", [""])[0],
+                bound=self.connection.settimeout,
+                stream_path=q.get("path", [""])[0],
+            ),
+            late=True,
+        )
 
     def _clips_result(self) -> None:
         """POST /api/clips/result?id=N&state=no_view|failed&reason=X - a drop, from a
         pending or cutting row, with its reason."""
-        self._cutter_call(lambda cur, q, _root: clipcutter.result(
-            cur, q.get("id", [""])[0], q.get("state", [""])[0],
-            q.get("reason", [""])[0]))
+        self._cutter_call(
+            lambda cur, q, _root: clipcutter.result(
+                cur,
+                q.get("id", [""])[0],
+                q.get("state", [""])[0],
+                q.get("reason", [""])[0],
+            )
+        )
 
     GET_ROUTES = {
         # First, because it is the question every other row here answers
@@ -8153,13 +9024,42 @@ class ReadOnlyHandler(Handler):
         # The connection closes after a refusal: a request body may still be
         # on the socket, and a HEAD client does not read the response body,
         # so either leftover would otherwise be parsed as the next message.
-        self._send(405, "text/plain", b"read-only port: GET only",
-                   extra_headers=(("Allow", "GET"), ("Connection", "close")))
+        self._send(
+            405,
+            "text/plain",
+            b"read-only port: GET only",
+            extra_headers=(("Allow", "GET"), ("Connection", "close")),
+        )
         return False
+
+    def do_GET(self):  # noqa: N802 (stdlib naming)
+        """{ "raw_text": "Handle an HTTP GET request.\n\nIf the requested path is a shared read window with an active probe, serve a\nfresh cached snapshot when available; otherwise refuse the request with a\n403 response because probe writes are blocked on the read-only port.\nFor all other requests, delegate to the superclass implementation. \"\"\" " }"""
+        path = self.path.split("?", 1)[0]
+        window = SHARED_READ_WINDOWS.get(path)
+        if window is not None and window[2]:
+            # A probe GET that inserts into overseer_command. The read-only
+            # port must never enqueue a command: serve a fresh cached snapshot
+            # when one is available, and refuse when it is not.
+            cached = SHARED_READS.get_fresh(
+                _shared_key(path, parse_qs(urlsplit(self.path).query))
+            )
+            if cached is not None:
+                self._send(*cached)
+                return
+            self._send(
+                403,
+                "text/plain",
+                b"read-only port: probe writes are blocked",
+                extra_headers=(("Connection", "close"),),
+            )
+            return
+        super().do_GET()
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
+    )
 
     # AFTER basicConfig on purpose: this is the one startup step that is
     # allowed to fail, so its exception must actually be formatted and
@@ -8187,8 +9087,9 @@ def main() -> None:
     # Bound before the main port, so a port clash stops the process at
     # startup rather than leaving the readers with nothing to dial.
     readonly = ThreadingHTTPServer((LISTEN_HOST, READONLY_PORT), ReadOnlyHandler)
-    threading.Thread(target=readonly.serve_forever, name="readonly-http",
-                     daemon=True).start()
+    threading.Thread(
+        target=readonly.serve_forever, name="readonly-http", daemon=True
+    ).start()
     log.info("serving read-only GETs on :%d", READONLY_PORT)
 
     server = ThreadingHTTPServer((LISTEN_HOST, PORT), Handler)
