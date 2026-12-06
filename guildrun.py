@@ -526,11 +526,22 @@ OWES_CLASS_QUEST = "owes a class quest"
 # family to a tank or healer seat (#784).
 FAMILY_MEMBER = "a family member"
 # why_not's word for a character that holds a seat in an ordered raid (#2105).
-# The seat rows are the hold: the bridge reads overseer_raid_seat on every
-# pass, so the hold lasts exactly as long as the order's rows do and ends when
-# they are deleted (the order ended, was cancelled, or was stood down).
+# The seat rows preserve the operator's choice: the bridge reads them on every
+# pass and applies the live-order window below. Deleting the rows removes the
+# seats entirely (the order ended, was cancelled, or was stood down).
 SEATED_IN_RAID = "seated in an ordered raid"
-SEATED_SQL = "SELECT DISTINCT name FROM overseer_raid_seat"
+SEATED_SQL = (
+    "SELECT s.family, s.keyword, s.name, "
+    "TIMESTAMPDIFF(SECOND, s.written_at, NOW()) AS seat_age_seconds, "
+    "(SELECT e.phase FROM overseer_dungeon_run_event e "
+    "WHERE e.family = s.family AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS latest_phase, "
+    "(SELECT TIMESTAMPDIFF(SECOND, e.created_at, NOW()) "
+    "FROM overseer_dungeon_run_event e WHERE e.family = s.family "
+    "AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS phase_age_seconds "
+    "FROM overseer_raid_seat s"
+)
 
 # A SEAT BELOW 60 IS NOT HELD (2026-12-05, Refs #3733). The Molten Core order's
 # seat rows stand for as long as the order is queued, so the hold above kept
@@ -541,6 +552,94 @@ SEATED_SQL = "SELECT DISTINCT name FROM overseer_raid_seat"
 # Blackrock Spire, Dire Maul, Stratholme or Scholomance run formed. A seat
 # levels in those dungeons; only a seat at the raid level is kept for the pull.
 SEAT_HOLD_LEVEL = 60
+
+RAID_SEAT_LIVE_SECONDS = 30 * 60
+RAID_SEAT_PROGRESS_PHASES = frozenset({"ENTER", "HOLD", "CLEAR", "RECOVER"})
+
+
+def _group_seat_orders(rows) -> dict[tuple[str, str], dict]:
+    """Group seat rows by (family, keyword), keeping the freshest row.
+
+    Each value holds the seated names and the row with the smallest
+    seat_age_seconds. Rows missing family, keyword or name are skipped.
+    """
+    orders = {}
+    for row in rows or ():
+        family = str(row.get("family") or "")
+        keyword = str(row.get("keyword") or "")
+        name = str(row.get("name") or "")
+        if not family or not keyword or not name:
+            continue
+        key = (family, keyword)
+        order = orders.setdefault(key, {"names": set(), "row": row})
+        order["names"].add(name)
+        age = row.get("seat_age_seconds")
+        prior_age = order["row"].get("seat_age_seconds")
+        if age is not None and (prior_age is None or int(age) < int(prior_age)):
+            order["row"] = row
+    return orders
+
+
+def _order_is_live(row) -> bool:
+    """An order is live while its seat row is fresh, or while its latest
+    phase event is recent progress past ASSEMBLE."""
+    seat_age = row.get("seat_age_seconds")
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    recent_seat = seat_age is not None and int(seat_age) < RAID_SEAT_LIVE_SECONDS
+    recent_progress = (
+        phase in RAID_SEAT_PROGRESS_PHASES
+        and phase_age is not None
+        and int(phase_age) < RAID_SEAT_LIVE_SECONDS
+    )
+    return recent_seat or recent_progress
+
+
+def _release_reason(row) -> str:
+    """Why a stale order releases its seats."""
+    seat_age = row.get("seat_age_seconds")
+    if seat_age is None:
+        reason = "seat age unavailable"
+    else:
+        reason = "seat rows are %d minutes old" % (int(seat_age) // 60)
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    if phase:
+        if phase_age is None:
+            reason += "; latest phase %s age unavailable" % phase
+        else:
+            reason += "; latest phase %s is %d minutes old" % (
+                phase,
+                int(phase_age) // 60,
+            )
+    else:
+        reason += "; no phase event"
+    return reason
+
+
+def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
+    """Return held names and stale raid orders, without changing seat rows.
+
+    An order is live while its seat row is fresh, or while its latest phase
+    event is recent progress past ASSEMBLE. Release details are grouped by
+    (family, keyword) for the bridge's per-order log line.
+    """
+    held = set()
+    released = []
+    for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
+        row = order["row"]
+        if _order_is_live(row):
+            held.update(order["names"])
+            continue
+        released.append(
+            {
+                "family": family,
+                "keyword": keyword,
+                "count": len(order["names"]),
+                "reason": _release_reason(row),
+            }
+        )
+    return frozenset(held), tuple(released)
 
 
 def raid_hold(seated, rows) -> frozenset:
