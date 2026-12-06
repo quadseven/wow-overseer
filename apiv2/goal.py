@@ -27,7 +27,6 @@ import datetime
 
 import guildrun
 import raidteams
-import readcache
 import realmread
 import situation
 
@@ -36,7 +35,6 @@ from . import presence
 from . import series
 from . import _scope
 
-CACHE_SECONDS = 60.0
 _MAX_RUNS = 1000
 _MAX_DEATH_GROUPS = 5
 
@@ -59,8 +57,6 @@ QUEST_ASKS_SQL = (
     "WHERE kind = 'quest' AND asker IN ({holes}) "
     "AND created_at >= NOW() - INTERVAL 1 DAY"
 )
-
-_CACHE = readcache.ReadCache(CACHE_SECONDS)
 
 
 def _safe_rows(rd, sql, params, what, missing):
@@ -356,8 +352,7 @@ def goal(query: dict, ctx) -> tuple[int, dict]:
     guild_name = _scope.guild(ctx, asked)
     if guild_name is None:
         return 404, _scope.no_such_guild(ctx)
-    key = "goal:%s" % guild_name
-    return 200, _CACHE.get(key, lambda: build(ctx.read, guild_name))
+    return 200, build(ctx.read, guild_name)
 
 
 ROUTES = {"/api/v2/goal": goal}

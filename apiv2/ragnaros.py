@@ -15,7 +15,6 @@ import classquest
 import guildrun
 import raidrun
 import raidteams
-import readcache
 import realmread
 import roadtoragnaros
 
@@ -24,7 +23,6 @@ from . import classchain
 from . import goal as goal_read
 from . import raidteams as teams_read
 
-CACHE_SECONDS = 60.0
 _MAX_RUNS = 500
 
 ENGINEERING = 202
@@ -48,8 +46,6 @@ SEAT_SPELLS_SQL = (
     "SELECT guid, spell FROM character_spell "
     "WHERE guid IN ({guids}) AND spell IN ({spells})"
 )
-
-_CACHE = readcache.ReadCache(CACHE_SECONDS)
 
 
 def _holes(n: int) -> str:
@@ -218,7 +214,7 @@ def ragnaros(query: dict, ctx) -> tuple[int, dict]:
     guild = _scope.guild(ctx, asked)
     if guild is None:
         return 404, _scope.no_such_guild(ctx)
-    return 200, _CACHE.get("ragnaros:%s" % guild, lambda: build(ctx, guild))
+    return 200, build(ctx, guild)
 
 
 ROUTES = {"/api/v2/ragnaros": ragnaros}

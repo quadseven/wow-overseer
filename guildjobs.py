@@ -5130,6 +5130,7 @@ def _plan(
     campaign="",
     family_members=(),
     family_danger=None,
+    individual=False,
 ) -> JobsPlan:
     """Every member's job this pass, and the steps to start.
 
@@ -5213,6 +5214,7 @@ def _plan(
         class_candidates=tuple(class_candidates or ()),
         family_candidates=tuple(family_candidates or ()),
         family_members=tuple(family_members or ()),
+        individual=individual,
         family_holds=family_holds,
         family_danger=family_danger,
         masters=masters,
@@ -5304,6 +5306,7 @@ class _PlanInputs:
     avoided: Any
     bags: Any
     campaign: Any
+    individual: bool = False
 
 
 @dataclass
@@ -5444,6 +5447,7 @@ def _plan_ordered_member(member, inputs, state):
             state.class_holds,
             inputs.family_danger,
             mounts=inputs.mounts,
+            individual=inputs.individual,
         )
         return
     if member.role in (MAINTENANCE, SUMMONER, RAIDER):
@@ -5853,7 +5857,8 @@ def _isle_line_reason(m, inputs, state) -> str:
 
 
 def _plan_family_class_member(
-    m, reads, limits, steps, lines, notes, class_holds, danger=None, mounts=None
+    m, reads, limits, steps, lines, notes, class_holds, danger=None, mounts=None,
+    individual=False,
 ) -> None:
     """Plan an idle family member's class step in the shared fair order.
 
@@ -5877,33 +5882,34 @@ def _plan_family_class_member(
         kept,
         crafters,
         master,
+        individual=individual,
     )
     if note:
         notes.append(note)
-    if step is None:
-        if doing:
-            lines[m.name] = doing
-            if classquest.MARK in doing:
-                log_riding_hold(m, "class_step_first")
-                return
-        if class_owed(m, classes, recent, now=now) is not None and note:
-            class_holds[m.name] = _class_hold_reason(m.name, note)
-        _plan_family_riding(
-            m,
-            recent,
-            counters,
-            busy,
-            per_guild,
-            steps,
-            notes,
-            mounts=mounts,
-            kept=kept,
-            book=classes,
-            crafters=crafters,
-            master=master,
-        )
+        if step is None:
+            if doing:
+                lines[m.name] = doing
+                if classquest.MARK in doing:
+                    log_riding_hold(m, "class_step_first")
+                    return
+            if class_owed(m, classes, recent, now=now) is not None and note:
+                class_holds[m.name] = _class_hold_reason(m.name, note)
+            _plan_family_riding(
+                m,
+                recent,
+                counters,
+                busy,
+                per_guild,
+                steps,
+                notes,
+                mounts=mounts,
+                kept=kept,
+                book=classes,
+                crafters=crafters,
+                master=master,
+            )
         return
-    gap_hold = familyclass.holds(m, step.move, recent)
+    gap_hold = familyclass.holds(m, step.move, recent, individual=individual)
     log_riding_hold(m, ("class_step_first", "gap_hold")[bool(gap_hold)])
     if gap_hold:
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
@@ -9491,6 +9497,7 @@ def class_step(
     kept=None,
     crafters=None,
     master="",
+    individual=False,
 ):
     """(step or None, what it does, a note): the member's next move toward a
     class quest it may do now, from classquest.next_move.
@@ -9523,8 +9530,10 @@ def class_step(
         return None, "", note
     if m.role == FAMILY:
         # A roster family member takes only a class step it can make in the gap
-        # between two runs (familyclass.py, #2336).
-        held = familyclass.holds(m, move, recent)
+        # between two runs (familyclass.py, #2336). In individual mode the
+        # follower hold is lifted: the module now lets a grouped follower walk
+        # to a quest giver (wow-overseer#2336).
+        held = familyclass.holds(m, move, recent, individual=individual)
         if not held and move.spot is not None:
             if across_the_water(m, _class_spot(move)):
                 held = familyclass.CROSSING_HOLD % m.name

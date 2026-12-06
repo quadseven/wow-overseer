@@ -164,8 +164,7 @@ MODEL_CACHE = modelviewer.DiskCache(
 # cache prevents overlapping page polls from turning into probe storms.
 AURA_CACHE_SECONDS = 5.0
 AURA_PROBE_TIMEOUT_SECONDS = 3.0
-_AURA_CACHE_LOCK = threading.Lock()
-_AURA_CACHE: tuple[float, tuple, dict] | None = None
+
 
 # This is only the local, committed talent reference. It names the small set of
 # aura spell ids that are talent ranks; every other spell stays an id. The
@@ -566,29 +565,15 @@ def _build_auras_payload(rosters: dict, responses: dict,
 
 
 def _cached_auras_payload(rosters: dict) -> dict:
-    """Share one short-lived live sample without changing other poll routes."""
-    global _AURA_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _AURA_CACHE_LOCK:
-        now = time.monotonic()
-        if (_AURA_CACHE is not None and now < _AURA_CACHE[0]
-                and signature == _AURA_CACHE[1]):
-            return _AURA_CACHE[2]
-        # Keep one cold-cache request in flight. The sample has a fixed
-        # timeout, and callers arriving during it reuse the result rather than
-        # enqueueing the same family probes again.
-        responses = _sample_auras(rosters)
-        payload = _build_auras_payload(rosters, responses)
-        _AURA_CACHE = (time.monotonic() + AURA_CACHE_SECONDS, signature, payload)
-        return payload
+    """Build one live sample without changing other poll routes."""
+    responses = _sample_auras(rosters)
+    return _build_auras_payload(rosters, responses)
 
 
 # The meter asks ONE member per family (the probe answers for the family), on
 # the same short cache as the auras and for the same reason: the page polls,
 # and every poll must not become a row per family on the command queue.
 METER_CACHE_SECONDS = 5.0
-_METER_CACHE_LOCK = threading.Lock()
-_METER_CACHE: tuple[float, tuple, dict] | None = None
 
 
 def _meter_probe_result(row: dict) -> dict:
@@ -643,16 +628,7 @@ def _sample_meter(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) ->
 
 
 def _cached_meter_payload(rosters: dict) -> dict:
-    global _METER_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _METER_CACHE_LOCK:
-        now = time.monotonic()
-        if (_METER_CACHE is not None and now < _METER_CACHE[0]
-                and signature == _METER_CACHE[1]):
-            return _METER_CACHE[2]
-        payload = meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
-        _METER_CACHE = (time.monotonic() + METER_CACHE_SECONDS, signature, payload)
-        return payload
+    return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
 def _fetch_profiles(names) -> dict:
@@ -5292,17 +5268,20 @@ SLOW_READ_STALE_SECONDS = 30.0
 # The aura and meter probes describe a fight in progress: a short window.
 LIVE_PROBE_STALE_SECONDS = 10.0
 SHARED_READ_WINDOWS = {
-    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
-    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, True),
+    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, True),
+    "/api/v2/goal": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/v2/ragnaros": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
+    "/api/v2/achievements": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS, False),
 }
 # /api/runtimeline reads one post-run report per recent run id (#1603), so it
 # is shared too rather than read once per open family page.
@@ -6082,7 +6061,7 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
+            ttl, stale, _writes_probe = SHARED_READ_WINDOWS.get(path, (None, None, False))
             self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
@@ -6201,8 +6180,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _v2(self, path: str, query: dict) -> None:
         """GET /api/v2/... - the reads the operations app adds (apiv2/)."""
+        if path in SHARED_READ_WINDOWS:
+            self._shared_get(self._v2_shared_route(path), path, query)
+            return
         _answer(self, lambda q, ctx: apiv2.handle(path, q, ctx), query,
                 "v2 read failed: " + path)
+
+    def _v2_shared_route(self, path: str):
+        """A route for a shared /api/v2/ path: each build opens a fresh session
+        so a background stale refresh never touches a closed database session."""
+        def route(sender, query: dict) -> None:
+            _answer(sender, lambda q, ctx: apiv2.handle(path, q, ctx), query,
+                    "v2 read failed: " + path)
+        return route
 
     def _jquery_file(self, _query: dict) -> None:
         # Wowhead's model viewer needs jQuery. Vendored (3.7.1, verified
@@ -8156,6 +8146,23 @@ class ReadOnlyHandler(Handler):
         self._send(405, "text/plain", b"read-only port: GET only",
                    extra_headers=(("Allow", "GET"), ("Connection", "close")))
         return False
+
+    def do_GET(self):  # noqa: N802 (stdlib naming)
+        path = self.path.split("?", 1)[0]
+        window = SHARED_READ_WINDOWS.get(path)
+        if window is not None and window[2]:
+            # A probe GET that inserts into overseer_command. The read-only
+            # port must never enqueue a command: serve a fresh cached snapshot
+            # when one is available, and refuse when it is not.
+            cached = SHARED_READS.get_fresh(_shared_key(path, parse_qs(urlsplit(self.path).query)))
+            if cached is not None:
+                self._send(*cached)
+                return
+            self._send(403, "text/plain",
+                       b"read-only port: probe writes are blocked",
+                       extra_headers=(("Connection", "close"),))
+            return
+        super().do_GET()
 
 
 def main() -> None:
