@@ -47,6 +47,26 @@ ABANDONED = "abandoned"
 STATES = (TAKEN, COMPLETED, BROKEN, ABANDONED)
 
 FAILED_REASON = "the quest failed in the log"
+
+# THE STALL SENTENCE, ONCE (#3767). The quester pass stores this as a broken
+# row's reason when a held quest's objectives do not move for its clock, alone
+# or followed by a detail: "; <detail>" (STALLED_INSTANCE_CHEST, STALLED_GROUP_ONLY,
+# the blocked-route suffix) or ", <detail>" (STALLED_UNSOURCED,
+# STALLED_UNSOURCED_ITEM). questers writes it, questtickets and apiv2 read it
+# back; each used to keep its own copy of the words, and the ticket filer
+# matched only the bare and ";" forms, so a comma-suffixed stall did not count
+# as a stall there. Every reader asks is_stall.
+STALLED = "its objectives did not move for 2 hours of play"
+STALL_DETAIL_SEPARATORS = (";", ",")
+
+
+def is_stall(reason) -> bool:
+    """True when `reason` is the stall sentence, bare or with a detail after
+    one of STALL_DETAIL_SEPARATORS."""
+    text = str(reason or "")
+    return text == STALLED or text.startswith(
+        tuple(STALLED + sep for sep in STALL_DETAIL_SEPARATORS)
+    )
 # An abandoned row's reason (#1745). A quester that drops a quest it found
 # broken keeps it in its broken memo, and its pass writes the row broken with
 # the reason it dropped it (bridge._quester_ledger), so a row left abandoned is
