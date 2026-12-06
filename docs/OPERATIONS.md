@@ -72,6 +72,22 @@ first-kill queue row a typed order writes. It never rewrites the lineup.
 The log has one `moltencore:` line per family per change: ordered, short (by
 how many seats, tanks or healers), or waiting behind a named queue row.
 
+The order is written only when the formed seats can also enter: the quorum
+counts a seat only at level 60 with Attunement to the Core rewarded. An order
+already standing is held the same way on every queue pass, flag on or off.
+While its approved lineup fails that gate, the order is parked: a started one
+goes back to `queued` (never `cancelled`) and the family's job back to quest,
+and the queue, the planner and every other pass see the family free to level,
+run dungeons and take the attunement. Once the gate passes, the order waits
+for any running entry to finish and the queue starts it again. The family
+tile says why the raid waits ("Molten Core waits: 0 of 40 attuned, ..."): the
+hold's `moltencore:` line is said on change and again every five minutes while
+the hold lasts, so the tile keeps it. After a bridge restart every queued
+self-order counts as held until the first queue pass has judged it. A started
+order is held on the approved lineup, so a raider logging off never puts it
+back; a queued one is released only when the roster that would form now
+passes the gate.
+
 ## Trade turn between dungeon runs
 
 A family with a campaign queue used to do no trade work, because the queue
