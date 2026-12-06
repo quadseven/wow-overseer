@@ -1330,5 +1330,127 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         self.assertIsNotNone(out.form)
 
 
+class DungeonSourceNeeds(unittest.TestCase):
+    """A named dungeon upgrade target is carried into run planning (#2208).
+
+    Rune Band of Wizardry (22339) drops from NPC 16042 on map 229, which is
+    not an instance_encounters credit entry: the encounter read never sees
+    it, so needs_for produced no lower-blackrock-spire need for a mage with
+    empty fingers. The source rows from the item book close that gap. The
+    sample is chosen for wing=None in preraid.WING_BOSSES, so _drops_at
+    credits it to the Spire door rather than to the Upper Spire, which has
+    no door of its own.
+    """
+
+    SOURCE_NPC = 16042
+    SOURCE_MAP = 229
+    ENTRY = 22339
+
+    def ring_drop(self, **kw):
+        row = {
+            "Item": self.ENTRY,
+            "creature": self.SOURCE_NPC,
+            "item_name": "Rune Band of Wizardry",
+            "item_level": 63,
+            "required_level": 58,
+            "allowable_class": -1,
+            "class": 4,
+            "subclass": 1,
+            "inventory_type": 11,  # finger
+            "armor": 0,
+            "stat_type1": 7,
+            "stat_value1": 12,
+            "stat_type2": 5,
+            "stat_value2": 8,
+        }
+        row.update(kw)
+        return row
+
+    def empty_mage(self):
+        # A level-60 mage with a graded cloth chest so recap can grade cloth,
+        # and no rings worn: the band is an upgrade.
+        raw = mate("Zappy", 60, MAGE)
+        chest = {
+            "name": "Zappy",
+            "slot": 4,
+            "entry": 1,
+            "item_name": "Tunic",
+            "item_level": 1,
+            "class": 4,
+            "subclass": 1,
+            "inventory_type": 5,
+            "armor": 20,
+        }
+        gear = gs.gear_by_name(
+            [{"name": "Zappy", "level": 60, "class_id": MAGE}], [chest], []
+        )
+        return gs.Mate(member=raw.member, gear=gear["Zappy"])
+
+    def spire(self):
+        return next(d for d in DOORS if d.keyword == "lower-blackrock-spire")
+
+    def needs_without_sources(self, mate_):
+        # The old read: encounter bosses only, so NPC 16042 is absent.
+        drops = gs.index_drops([], [self.ring_drop()])
+        return gs.needs_for(mate_, drops, [self.spire()], "Alliance")
+
+    def needs_with_sources(self, mate_):
+        items = {
+            str(self.ENTRY): {
+                "name": "Rune Band of Wizardry",
+                "sources": [
+                    {
+                        "type": "dungeon",
+                        "map": self.SOURCE_MAP,
+                        "instance": "Blackrock Spire",
+                        "npcs": [self.SOURCE_NPC],
+                    },
+                ],
+            }
+        }
+        encounters = gs.source_encounter_rows(items)
+        self.assertEqual(
+            encounters,
+            [
+                {
+                    "map_id": self.SOURCE_MAP,
+                    "creature": self.SOURCE_NPC,
+                    "name": "Rune Band of Wizardry",
+                }
+            ],
+        )
+        drops = gs.index_drops(encounters, [self.ring_drop()])
+        return gs.needs_for(mate_, drops, [self.spire()], "Alliance")
+
+    def test_without_source_rows_the_named_target_is_not_a_need(self):
+        found = self.needs_without_sources(self.empty_mage())
+        self.assertEqual(
+            [n for n in found if n.entry == self.ENTRY],
+            [],
+            "the encounter-only read must not see NPC 16042 (the red half)",
+        )
+
+    def test_with_source_rows_the_named_target_becomes_a_spire_need(self):
+        found = self.needs_with_sources(self.empty_mage())
+        hits = [n for n in found if n.entry == self.ENTRY]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].keyword, "lower-blackrock-spire")
+        self.assertGreater(hits[0].gain, 0)
+
+    def test_the_item_book_names_every_dungeon_source_npc_once(self):
+        import gearscore
+
+        rows = gs.source_encounter_rows(gearscore.load_item_book())
+        self.assertGreater(len(rows), 100)
+        keys = [(r["map_id"], r["creature"]) for r in rows]
+        self.assertEqual(len(keys), len(set(keys)))
+        # The samples the ticket names are in the book's dungeon sources.
+        by_npc = {r["creature"]: r["map_id"] for r in rows}
+        self.assertEqual(by_npc.get(10363), 229)  # Spellweaver's Turban
+        self.assertEqual(by_npc.get(10997), 329)  # Diana's Pearl Necklace
+        self.assertEqual(by_npc.get(10509), 229)  # Briarwood Reed
+        self.assertEqual(by_npc.get(16042), 229)  # Rune Band of Wizardry
+
+
 if __name__ == "__main__":
     unittest.main()
