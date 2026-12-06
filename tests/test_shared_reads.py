@@ -117,7 +117,9 @@ class EverySharedPathIsAPlainRead(unittest.TestCase):
         for path in sorted(map_server.SHARED_GET_PATHS):
             if path.startswith("/api/v2/"):
                 continue
-            with self.subTest(path, handler=map_server.Handler.GET_ROUTES[path].__name__):
+            with self.subTest(
+                path, handler=map_server.Handler.GET_ROUTES[path].__name__
+            ):
                 route = map_server.Handler.GET_ROUTES[path]
                 handler = getattr(route, "__wrapped__", route)
                 params = tuple(inspect.signature(handler).parameters)
@@ -231,8 +233,9 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
         self.calls = 0
         self.answers = [{"n": 1}, {"n": 2}, {"n": 3}]
 
-        self.handle_patcher = mock.patch("map_server.apiv2.handle",
-                                         side_effect=self._fake_handle)
+        self.handle_patcher = mock.patch(
+            "map_server.apiv2.handle", side_effect=self._fake_handle
+        )
         self.handle_patcher.start()
         self.addCleanup(self.handle_patcher.stop)
 
@@ -251,9 +254,12 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
                 sent.append((code, body))
 
         def build():
-            map_server._answer(Sender(),
-                               lambda q, ctx: map_server.apiv2.handle(path, q, ctx),
-                               {}, "v2 read failed: " + path)
+            map_server._answer(
+                Sender(),
+                lambda q, ctx: map_server.apiv2.handle(path, q, ctx),
+                {},
+                "v2 read failed: " + path,
+            )
 
         try:
             map_server.SHARED_READS.get(key, build, ttl=ttl, stale=stale)
