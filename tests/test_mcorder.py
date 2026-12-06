@@ -19,6 +19,7 @@ import unittest
 from test_raidfirstkill import _fourteen, _lineup, _rows
 from test_raidrun import BRIDGE, _function
 
+import campaignplan
 import campaignqueue
 import mcorder
 import raidrun
@@ -26,6 +27,11 @@ import spirerun
 
 NOW = 1_000_000.0
 QUORUM = (14, 2, 3)
+# raidrun as the bridge's passes read it, at this file's quorum, so a roster
+# formed at QUORUM is gated at the same numbers.
+AT_QUORUM = types.SimpleNamespace(
+    first_kill_quorum=lambda: QUORUM, RUNS_PER_ORDER=raidrun.RUNS_PER_ORDER
+)
 
 
 def roster(drop_tank=False):
@@ -44,6 +50,23 @@ def roster(drop_tank=False):
     )
 
 
+def seat_names(lineup=None):
+    lineup = lineup or _lineup()
+    return [m["name"] for g in lineup["groups"] for m in g["members"]]
+
+
+def ready(attuned=None, level=60):
+    """Every approved seat at `level`; `attuned` names (all when None)."""
+    names = seat_names()
+    return mcorder.Readiness.read(
+        [{"name": n, "level": level} for n in names],
+        [{"name": n} for n in (names if attuned is None else attuned)],
+    )
+
+
+ALL = ready()
+
+
 def row(id_, keyword, status, position, source="overseer:campaign"):
     return {
         "id": id_,
@@ -56,12 +79,12 @@ def row(id_, keyword, status, position, source="overseer:campaign"):
 
 class TheDecision(unittest.TestCase):
     def test_quorum_met_orders(self):
-        got = mcorder.decide([], None, NOW, roster(), QUORUM)
+        got = mcorder.decide([], None, NOW, roster(), QUORUM, ALL)
         self.assertEqual(mcorder.ORDER, got.action)
         self.assertEqual(0, got.slot.position)
 
     def test_one_tank_short_is_short_and_names_the_role(self):
-        got = mcorder.decide([], None, NOW, roster(drop_tank=True), QUORUM)
+        got = mcorder.decide([], None, NOW, roster(drop_tank=True), QUORUM, ALL)
         self.assertEqual(mcorder.SHORT, got.action)
         self.assertIn("1 tanks", got.line)
         self.assertIn("1 seats", got.line)
@@ -69,24 +92,39 @@ class TheDecision(unittest.TestCase):
 
     def test_a_running_campaign_waits_and_is_named(self):
         rows = [row(1, "uldaman", "active", 0)]
-        got = mcorder.decide(rows, None, NOW, roster(), QUORUM)
+        got = mcorder.decide(rows, None, NOW, roster(), QUORUM, ALL)
         self.assertEqual(mcorder.WAIT, got.action)
         self.assertIn("uldaman", got.line)
 
     def test_an_open_order_waits(self):
         rows = [row(1, "moltencore", "queued", 0, mcorder.SOURCE)]
-        got = mcorder.decide(rows, None, NOW, roster(), QUORUM)
+        got = mcorder.decide(rows, None, NOW, roster(), QUORUM, ALL)
         self.assertEqual(mcorder.WAIT, got.action)
 
     def test_an_order_that_ended_inside_the_time_box_waits(self):
         last = spirerun.Last(NOW - 3600, False)
-        got = mcorder.decide([], last, NOW, roster(), QUORUM)
+        got = mcorder.decide([], last, NOW, roster(), QUORUM, ALL)
         self.assertEqual(mcorder.WAIT, got.action)
         self.assertIn("did not clear", got.line)
         later = spirerun.Last(NOW - spirerun.AFTER_FAILURE_SECONDS - 1, False)
         self.assertEqual(
-            mcorder.ORDER, mcorder.decide([], later, NOW, roster(), QUORUM).action
+            mcorder.ORDER, mcorder.decide([], later, NOW, roster(), QUORUM, ALL).action
         )
+
+    def test_the_quorum_met_with_nobody_attuned_is_short_and_names_it(self):
+        got = mcorder.decide([], None, NOW, roster(), QUORUM, ready(attuned=[]))
+        self.assertEqual(mcorder.SHORT, got.action)
+        self.assertIsNone(got.slot)
+        self.assertIn("Molten Core waits: 0 of 40 attuned", got.line)
+        self.assertIn("short by 14 seats, 2 tanks, 3 healers", got.line)
+
+    def test_the_gate_counts_only_attuned_seats_at_sixty(self):
+        lineup = _lineup()
+        fourteen = sorted(_fourteen(lineup))
+        self.assertEqual("", mcorder.gate(lineup, ready(attuned=fourteen), QUORUM))
+        under = mcorder.gate(lineup, ready(attuned=fourteen, level=59), QUORUM)
+        self.assertIn("0 of 40 at level 60", under)
+        self.assertIn("14 of 40 attuned", under)
 
     def test_the_flag_is_off_unless_set(self):
         self.assertFalse(mcorder.enabled({}))
@@ -98,7 +136,165 @@ class TheDecision(unittest.TestCase):
         self.assertIn("first_kill", campaignqueue.FIRST_KILL_INSERT_SQL)
 
 
-def load_pass(enabled, rows_of_roster):
+def own(status, id_=263, position=0):
+    return dict(
+        row(id_, "moltencore", status, position, mcorder.SOURCE),
+        runs_wanted=1,
+        first_kill=1,
+    )
+
+
+GAP = "Molten Core waits: 0 of 40 attuned, 40 of 40 at level 60; short by 14 seats"
+
+
+class TheHold(unittest.TestCase):
+    """An order the raid cannot enter yields the family; it never ends."""
+
+    def test_an_active_order_that_cannot_enter_goes_back_to_queued(self):
+        got = mcorder.standing([own("active")], GAP)
+        self.assertEqual((263, True, True), (got.row_id, got.put_back, got.parked))
+        self.assertIn("0 of 40 attuned", got.line)
+        self.assertIn("status = 'queued'", mcorder.YIELD_SQL)
+        self.assertNotIn("cancelled", mcorder.YIELD_SQL)
+        self.assertIn("status = 'active'", mcorder.YIELD_SQL)
+
+    def test_the_planner_then_offers_the_family_its_next_run(self):
+        rows = [own("active")]
+        leader = {"dungeon_runs_done": 0, "job": "raid:moltencore"}
+        self.assertEqual("", campaignplan.due(rows, leader, []).reason)
+        held = mcorder.unparked(rows, mcorder.standing(rows, GAP))
+        self.assertEqual([], held)
+        self.assertEqual(
+            "the queue is empty", campaignplan.due(held, leader, []).reason
+        )
+
+    def test_a_queued_order_behind_it_moves_up_while_the_raid_waits(self):
+        rows = [
+            own("queued"),
+            row(295, "upperblackrockspire", "queued", 1, spirerun.SOURCE),
+        ]
+        got = mcorder.standing(rows, GAP)
+        self.assertFalse(got.put_back)
+        self.assertEqual([295], [r["id"] for r in mcorder.unparked(rows, got)])
+
+    def test_it_returns_by_itself_once_the_raid_can_enter(self):
+        got = mcorder.standing([own("queued")], "")
+        self.assertFalse(got.parked)
+        self.assertEqual(1, len(mcorder.unparked([own("queued")], got)))
+
+    def test_once_it_can_enter_it_moves_behind_the_running_entry(self):
+        spire = dict(
+            row(295, "upperblackrockspire", "active", 1, spirerun.SOURCE), runs_wanted=1
+        )
+        rows = [own("queued"), spire]
+        got = mcorder.standing(rows, "")
+        self.assertFalse(got.parked)
+        self.assertEqual(2, got.move_to)
+        self.assertIn("upperblackrockspire", got.line)
+        # Then the planner chains nothing after the running entry, and the
+        # queue starts the order when that entry is done.
+        moved = [rows[1], dict(rows[0], position=2)]
+        leader = {"dungeon_runs_done": 1, "job": "dungeon:upperblackrockspire"}
+        self.assertEqual("", campaignplan.due(moved, leader, []).reason)
+        self.assertEqual(263, campaignqueue.step(moved, leader).start)
+        self.assertIsNone(mcorder.standing(moved, "").move_to)
+
+    def test_the_queue_line_says_a_held_order_waits_for_the_door(self):
+        line = campaignqueue.progress_line([own("queued")], 0)
+        self.assertEqual("Molten Core 1 (starts once the raid can enter)", line)
+        self.assertNotIn("starting", line)
+
+    def test_a_restart_holds_every_queued_order_until_the_hold_has_read(self):
+        self.assertTrue(mcorder.held(own("queued"), {}, False))
+        self.assertFalse(mcorder.held(own("queued"), {}, True))
+        self.assertTrue(mcorder.held(own("queued"), {263: "Grug"}, True))
+        self.assertFalse(mcorder.held(own("active"), {}, False))
+        typed = dict(own("queued"), source=campaignqueue.SOURCE)
+        self.assertFalse(mcorder.held(typed, {}, False))
+
+    def test_a_started_order_is_not_put_back_for_a_raider_logging_off(self):
+        # Fourteen seats at the quorum, one tank offline: the formed roster
+        # is short, the approved lineup is not.
+        args = (roster(drop_tank=True), _lineup(), ALL, QUORUM)
+        self.assertEqual("", mcorder.hold_gate([own("active")], *args))
+        self.assertIn("short by", mcorder.hold_gate([own("queued")], *args))
+
+    def test_a_persons_order_is_never_touched(self):
+        typed = dict(own("active"), source=campaignqueue.SOURCE)
+        got = mcorder.standing([typed], GAP)
+        self.assertEqual((0, False, False), (got.row_id, got.put_back, got.parked))
+
+
+def load_hold(read, parked=None):
+    """bridge._mc_hold_family over a fake cursor; `read` is what _mc_roster
+    answers."""
+    source = "\n\n".join(
+        ast.get_source_segment(BRIDGE, _function(name))
+        for name in ("_mc_hold_say", "_mc_hold_family")
+    )
+    sql, moves = [], []
+
+    class Cursor:
+        rowcount = 1
+
+        def execute(self, text, args=()):
+            sql.append((text, args))
+
+    class Conn:
+        def cursor(self):
+            return contextlib.nullcontext(Cursor())
+
+    class Log:
+        def info(self, *a, **k):
+            pass
+
+        warning = info
+
+    namespace = {
+        "mcorder": mcorder,
+        "raidrun": AT_QUORUM,
+        "campaignqueue": campaignqueue,
+        "time": time,
+        "log": Log(),
+        "_MC_HOLD_SAID": {},
+        "_MC_PARKED": {} if parked is None else parked,
+        "_connect": lambda: contextlib.nullcontext(Conn()),
+        "_mc_roster": lambda family, names: read,
+        "_apply_queue_move": lambda move, names, family: moves.append(move) or "",
+    }
+    exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+    return namespace["_mc_hold_family"], namespace["_MC_PARKED"], sql, moves
+
+
+class TheHoldInTheBridge(unittest.TestCase):
+    def test_an_active_order_nobody_can_enter_is_put_back_and_parked(self):
+        read = (roster(), _lineup(), ready(attuned=[]))
+        run, parked, sql, moves = load_hold(read)
+        run("Grug", {"names": ["Grug"]}, [own("active")])
+        self.assertEqual([(mcorder.YIELD_SQL, (263, mcorder.SOURCE))], sql)
+        self.assertFalse(any("cancelled" in t for t, _ in sql))
+        self.assertEqual([True], [m.quest for m in moves])
+        self.assertEqual({263: "Grug"}, parked)
+
+    def test_an_order_that_can_enter_is_unparked_and_untouched(self):
+        run, parked, sql, moves = load_hold((roster(), _lineup(), ALL), {263: "Grug"})
+        run("Grug", {"names": ["Grug"]}, [own("queued")])
+        self.assertEqual(([], [], {}), (sql, moves, parked))
+
+    def test_an_order_that_can_enter_moves_behind_the_running_entry(self):
+        run, parked, sql, _ = load_hold((roster(), _lineup(), ALL), {263: "Grug"})
+        spire = row(295, "upperblackrockspire", "active", 1, spirerun.SOURCE)
+        run("Grug", {"names": ["Grug"]}, [own("queued"), spire])
+        self.assertEqual([(mcorder.MOVE_SQL, (2, 263, mcorder.SOURCE))], sql)
+        self.assertEqual({}, parked)
+
+    def test_a_family_with_no_order_left_drops_its_parked_row(self):
+        run, parked, sql, _ = load_hold(None, {263: "Grug", 264: "Zug"})
+        run("Grug", {"names": ["Grug"]}, [])
+        self.assertEqual(({264: "Zug"}, []), (parked, sql))
+
+
+def load_pass(enabled, rows_of_roster, ready_of=ALL):
     source = "\n\n".join(
         ast.get_source_segment(BRIDGE, _function(name))
         for name in ("_mc_say", "_mc_family")
@@ -137,13 +333,13 @@ def load_pass(enabled, rows_of_roster):
     namespace = {
         "mcorder": on,
         "spirerun": spirerun,
-        "raidrun": raidrun,
+        "raidrun": AT_QUORUM,
         "campaignqueue": campaignqueue,
         "time": time,
         "log": Log(),
         "_MC_SAID": {},
         "_connect": lambda: contextlib.nullcontext(Conn()),
-        "_mc_roster": lambda family, names: rows_of_roster,
+        "_mc_roster": lambda family, names: (rows_of_roster, _lineup(), ready_of),
     }
     exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
     return namespace["_mc_family"], sql
@@ -168,6 +364,11 @@ class TheBridgeSeam(unittest.TestCase):
 
     def test_flag_on_but_short_writes_nothing(self):
         run, sql = load_pass(True, roster(drop_tank=True))
+        self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
+        self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
+
+    def test_flag_on_quorum_met_but_nobody_attuned_writes_nothing(self):
+        run, sql = load_pass(True, roster(), ready(attuned=[]))
         self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
         self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
 

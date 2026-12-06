@@ -47,6 +47,9 @@ PENDING = (QUEUED, ACTIVE)
 # The source every job row the queue writes carries, so the Decree's read-back
 # and the log can tell a queue advance from any other job order.
 SOURCE = "overseer:queue"
+# The Molten Core first-kill order the bridge writes for itself (mcorder.py).
+# It starts only once its raid can enter, so a queued one says so.
+MC_FIRST_KILL_SOURCE = "overseer:mc-first-kill"
 
 # The campaign columns are SMALLINT UNSIGNED (decree.CAMPAIGN_CEILING says
 # why), and an entry's count is written straight into dungeon_runs_wanted.
@@ -838,6 +841,9 @@ def progress_line(rows: list, done: int | None) -> str:
         runs = int(row["runs_wanted"])
         if i == 0 and str(row["status"]) == ACTIVE and done is not None:
             said = "%s %d of %d done" % (place, min(int(done), runs), runs)
+        elif row.get("source") == MC_FIRST_KILL_SOURCE and str(row["status"]) == QUEUED:
+            # The bridge holds it until its raid can enter (mcorder.standing).
+            said = "%s %d (starts once the raid can enter)" % (place, runs)
         elif i == 0:
             said = "%s %d (starting)" % (place, runs)
         else:
