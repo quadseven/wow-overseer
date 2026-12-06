@@ -1984,11 +1984,7 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
     casting nothing while a purchase has nothing to buy. Written in place.
     """
     for key, route in sorted(pending.items()):
-        if (
-            route.closed
-            or route.how != ROUTE_BUY
-            or now - route.since < GATHER_SECONDS
-        ):
+        if route.closed or route.how != ROUTE_BUY or now - route.since < GATHER_SECONDS:
             continue
         entry = int(route.request.entry)
         if listed is not None and listed.get(entry, 0) > 0:
@@ -1997,19 +1993,11 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
         if kind is None:
             continue
         item_class, subclass = int(kind[0]), int(kind[1])
-        trade = (
-            GATHER_TRADES.get(subclass, "")
-            if item_class == TRADE_GOODS
-            else ""
-        )
+        trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
         if not trade:
             continue
         holders = sorted(
-            (
-                name
-                for name, held in skills.items()
-                if int(held.get(trade, 0)) > 0
-            ),
+            (name for name, held in skills.items() if int(held.get(trade, 0)) > 0),
             key=lambda name: (name != route.request.character, name.casefold()),
         )
         if not holders:
@@ -2022,9 +2010,7 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
             why="the house lists none of %s, so %s gathers it"
             % (route.request.label, who),
             base=(
-                int(held.get((who, entry), 0))
-                if who != route.request.character
-                else 0
+                int(held.get((who, entry), 0)) if who != route.request.character else 0
             ),
         )
 
