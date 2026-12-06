@@ -184,11 +184,14 @@ def _latest_sliding_window(
     return latest
 
 
-def parse_log_lines(lines: Iterable[str]) -> list[Alert]:
-    """Parse worldserver log lines and return one alert per triggered (character, signature).
-
-    Pure function: performs no I/O and depends only on timestamps in `lines`.
-    """
+def _collect_events(
+    lines: Iterable[str],
+) -> tuple[
+    dict[str, list[tuple[int, str]]],
+    dict[str, list[tuple[int, int, str]]],
+    dict[tuple[str, str], list[tuple[int, str]]],
+]:
+    """Scan log lines into per-character lava, walk-restart, and refusal buckets."""
     lava_events: dict[str, list[tuple[int, str]]] = {}
     walk_restarts: dict[str, list[tuple[int, int, str]]] = {}
     refusal_events: dict[tuple[str, str], list[tuple[int, str]]] = {}
@@ -198,10 +201,8 @@ def parse_log_lines(lines: Iterable[str]) -> list[Alert]:
         if not line:
             continue
         ts = _parse_timestamp(line)
-        if ts is None:
-            continue
-        character = _extract_character(line)
-        if not character:
+        character = _extract_character(line) if ts is not None else None
+        if ts is None or not character:
             continue
 
         if _LAVA_RE.search(line):
@@ -221,6 +222,15 @@ def parse_log_lines(lines: Iterable[str]) -> list[Alert]:
         if refusal:
             refusal_events.setdefault((character, refusal), []).append((ts, line))
 
+    return lava_events, walk_restarts, refusal_events
+
+
+def parse_log_lines(lines: Iterable[str]) -> list[Alert]:
+    """Parse worldserver log lines and return one alert per triggered (character, signature).
+
+    Pure function: performs no I/O and depends only on timestamps in `lines`.
+    """
+    lava_events, walk_restarts, refusal_events = _collect_events(lines)
     alerts: list[Alert] = []
 
     for character, events in sorted(lava_events.items()):
