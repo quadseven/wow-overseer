@@ -341,7 +341,9 @@ def _has_stall(rows) -> bool:
 
 
 def _is_stall_reason(reason: str) -> bool:
-    return questledger.is_stall(reason)
+    # A stall says only that one quester's clock ran out, except the unsourced
+    # form, which also names missing world data: that quest is broken (#3494).
+    return questledger.is_stall(reason) and not questledger.is_unsourced_stall(reason)
 
 
 def _stall_only(rows) -> bool:

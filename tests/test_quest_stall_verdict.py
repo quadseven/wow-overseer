@@ -1,9 +1,10 @@
 """One stall verdict for the quest ledger's reasons (#3767).
 
 The quester pass stores a stall as the stall sentence alone or followed by a
-detail after ";" or ",". questtickets used to count only the bare and ";"
-forms, so a comma-suffixed stall (questers.STALLED_UNSOURCED,
-STALLED_UNSOURCED_ITEM) was filed as "is broken" rather than "stalled".
+detail after ";" or ",". Every form is a stall to the ledger. The ", " form
+(questers.STALLED_UNSOURCED, STALLED_UNSOURCED_ITEM) also names missing world
+data, so the ticket filer keeps titling it "is broken" (#3494); that split now
+lives in questledger.is_unsourced_stall instead of in a punctuation check.
 """
 
 import sys
@@ -57,19 +58,40 @@ class EveryStallFormIsAStall(unittest.TestCase):
                 self.assertFalse(ql.is_stall(reason))
 
 
-class TheTicketFilerCountsCommaStalls(unittest.TestCase):
-    def test_an_unsourced_stall_only_ticket_is_titled_stalled(self):
-        rows = [stalled_row(questers.STALLED_UNSOURCED)]
+class OnlyTheUnsourcedFormNamesMissingWorldData(unittest.TestCase):
+    def test_the_comma_forms_are_unsourced(self):
+        for reason in (questers.STALLED_UNSOURCED, questers.STALLED_UNSOURCED_ITEM):
+            with self.subTest(reason=reason):
+                self.assertTrue(ql.is_unsourced_stall(reason))
+
+    def test_the_bare_and_semicolon_forms_are_not(self):
+        for reason in (
+            questers.STALLED,
+            questers.STALLED_INSTANCE_CHEST,
+            questers.STALLED_GROUP_ONLY,
+            None,
+        ):
+            with self.subTest(reason=reason):
+                self.assertFalse(ql.is_unsourced_stall(reason))
+
+
+class TheTicketFilerTitlesFromTheLedger(unittest.TestCase):
+    def test_a_semicolon_stall_only_ticket_is_titled_stalled(self):
+        rows = [stalled_row(questers.STALLED_GROUP_ONLY)]
         self.assertTrue(qt.title(42, None, rows).startswith("Quest 42 stalled"))
 
-    def test_an_unsourced_item_stall_counts_as_a_stall(self):
-        rows = [stalled_row(questers.STALLED_UNSOURCED_ITEM)]
-        self.assertTrue(qt._has_stall(rows))
-        self.assertTrue(qt._stall_only(rows))
+    def test_an_unsourced_stall_is_titled_broken(self):
+        for reason in (questers.STALLED_UNSOURCED, questers.STALLED_UNSOURCED_ITEM):
+            with self.subTest(reason=reason):
+                rows = [stalled_row(reason)]
+                self.assertFalse(qt._has_stall(rows))
+                self.assertTrue(
+                    qt.title(42, None, rows).startswith("Quest 42 is broken")
+                )
 
     def test_a_refusal_beside_a_stall_is_not_stall_only(self):
         rows = [
-            stalled_row(questers.STALLED_UNSOURCED),
+            stalled_row(questers.STALLED),
             stalled_row(questers.REFUSED_TAKE),
         ]
         self.assertFalse(qt._stall_only(rows))

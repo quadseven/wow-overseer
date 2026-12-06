@@ -53,11 +53,13 @@ FAILED_REASON = "the quest failed in the log"
 # or followed by a detail: "; <detail>" (STALLED_INSTANCE_CHEST, STALLED_GROUP_ONLY,
 # the blocked-route suffix) or ", <detail>" (STALLED_UNSOURCED,
 # STALLED_UNSOURCED_ITEM). questers writes it, questtickets and apiv2 read it
-# back; each used to keep its own copy of the words, and the ticket filer
-# matched only the bare and ";" forms, so a comma-suffixed stall did not count
-# as a stall there. Every reader asks is_stall.
+# back; each used to keep its own copy of the words. Every form is a stall to
+# the ledger (is_stall). The ", " form alone also records a world-data finding,
+# that nothing supplies a required item (is_unsourced_stall), so the ticket
+# filer titles it "is broken" rather than "stalled" (#3494).
 STALLED = "its objectives did not move for 2 hours of play"
 STALL_DETAIL_SEPARATORS = (";", ",")
+UNSOURCED_STALL_PREFIX = STALLED + ", "
 
 
 def is_stall(reason) -> bool:
@@ -67,6 +69,12 @@ def is_stall(reason) -> bool:
     return text == STALLED or text.startswith(
         tuple(STALLED + sep for sep in STALL_DETAIL_SEPARATORS)
     )
+
+
+def is_unsourced_stall(reason) -> bool:
+    """True for a stall whose detail says no source supplies a required item
+    (questers.STALLED_UNSOURCED, STALLED_UNSOURCED_ITEM)."""
+    return str(reason or "").startswith(UNSOURCED_STALL_PREFIX)
 
 
 # An abandoned row's reason (#1745). A quester that drops a quest it found
