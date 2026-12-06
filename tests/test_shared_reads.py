@@ -244,7 +244,11 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
         return 200, self.answers.pop(0)
 
     def _build_once(self, path):
-        """Run one build through the shared cache (as _v2_shared_route does)."""
+        """Run one build through the shared cache (as _v2_shared_route does).
+
+        Returns what the cache returned for the caller: the built (code, body)
+        on a miss, the stored (code, body) on a stale-window hit.
+        """
         key = map_server._shared_key(path, {})
         ttl, stale, _ = map_server.SHARED_READ_WINDOWS[path]
         sent = []
@@ -260,12 +264,13 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
                 {},
                 "v2 read failed: " + path,
             )
+            return sent[0] if sent else None
 
         try:
-            map_server.SHARED_READS.get(key, build, ttl=ttl, stale=stale)
-        except Exception:
+            return map_server.SHARED_READS.get(key, build, ttl=ttl, stale=stale)
+        except Exception:  # noqa: S110 - test helper: build failures are expected
             pass
-        return sent
+        return None
 
     def _settle(self):
         done = threading.Event()
@@ -280,7 +285,8 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
         path = "/api/v2/goal"
         ttl, _, _ = map_server.SHARED_READ_WINDOWS[path]
         # Prime the cache: first caller builds and stores.
-        self._build_once(path)
+        first = self._build_once(path)
+        self.assertEqual(first, (200, b'{"n": 1}'))
         self.assertEqual(self.calls, 1)
         self.assertEqual(len(map_server.SHARED_READS._entries), 1)
 
@@ -289,7 +295,8 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
 
         # Second caller inside the stale window: old snapshot at once, one
         # background refresh runs (one more call), no wait and no 503.
-        self._build_once(path)
+        second = self._build_once(path)
+        self.assertEqual(second, (200, b'{"n": 1}'))
         self._settle()
         self.assertEqual(self.calls, 2)
 
