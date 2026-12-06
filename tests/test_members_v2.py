@@ -227,6 +227,17 @@ class StuckIsTheBridgesOwnRecord(unittest.TestCase):
         self.assertIsNone(members.hold_blocker(dict(now, waiting="to get there"), NOW))
         self.assertIsNone(members.hold_blocker(dict(now, doing="Idle"), NOW))
 
+    def test_the_quest_drive_is_not_a_stuck_hold(self):
+        # "Working its quests" is the quest drive, the module's default intent
+        # between errands. It is not a hold, whatever it is waiting for.
+        now = {
+            "doing": "Working its quests",
+            "waiting": "the walk to a quest giver",
+            "for_s": 7200,
+        }
+        self.assertIsNone(members.hold_blocker(now, NOW))
+        self.assertIsNone(members.hold_blocker(dict(now, for_s=600), NOW))
+
     def test_a_hold_with_no_clock_is_stuck_since_not_measured(self):
         found = members.hold_blocker(
             {"doing": "Held", "waiting": "a door", "for_s": None}, NOW
