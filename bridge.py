@@ -5256,12 +5256,20 @@ def _queue_owned_items(family: str, target: int) -> set:
         return {int(row["entry"]) for row in cur.fetchall()}
 
 
-def _fetch_queue_rows() -> list:
-    """Every queued and active entry, every family. [] with no table yet."""
+def _fetch_queue_rows(parked: bool = False) -> list:
+    """Every queued and active entry, every family. [] with no table yet.
+
+    A Molten Core order held until its raid can enter (mcorder.held) is left
+    out unless `parked`, so every reader of the queue sees its family free
+    for the preparation while the order stands as 'queued'."""
     try:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(campaignqueue.SELECT_PENDING_SQL)
-            return [dict(row) for row in cur.fetchall()]
+            rows = [dict(row) for row in cur.fetchall()]
+            if parked:
+                return rows
+            return [r for r in rows
+                    if not mcorder.held(r, _MC_PARKED, _MC_HOLD_READ[0])]
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
             return []
@@ -5643,8 +5651,10 @@ def _mc_say(family: str, line: str) -> None:
 
 
 def _mc_roster(family: str, names: list):
-    """The first-kill roster the family's guild would form now, as a typed
-    first-kill order forms it (_plan_raid_seats), without writing anything."""
+    """(first-kill roster, approved lineup, mcorder.Readiness) for the
+    family's guild now, the roster formed as a typed first-kill order forms
+    it (_plan_raid_seats), without writing anything. None when nobody could
+    be placed."""
     with _connect() as conn, conn.cursor() as cur:
         holes = ", ".join(["%s"] * len(names))
         cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
@@ -5653,9 +5663,78 @@ def _mc_roster(family: str, names: list):
         seats = raidrun.seat_rows(family, mcorder.KEYWORD, lineup)
         if not seats:
             return None
-        return raidrun.first_kill_roster(
-            mcorder.KEYWORD, lineup, _seat_current_rows(cur, seats),
-            raidrun.first_kill_quorum())
+        current = _seat_current_rows(cur, seats)
+        seat_names = [seat[2] for seat in seats]
+        cur.execute(mcorder.ATTUNED_SQL.format(  # noqa: S608
+            holes=", ".join(["%s"] * len(seat_names))), tuple(seat_names))
+        ready = mcorder.Readiness.read(current, [dict(row) for row in cur.fetchall()])
+        roster = raidrun.first_kill_roster(
+            mcorder.KEYWORD, lineup, current, raidrun.first_kill_quorum())
+        return roster, lineup, ready
+
+
+# Molten Core self-orders held until their raid can enter: queue id -> family
+# key. Rebuilt by every queue pass (_mc_hold_family); _fetch_queue_rows leaves
+# them out. A restart empties it, and until the first queue pass refills it
+# every queued self-order counts as held (_MC_HOLD_READ).
+_MC_PARKED: dict = {}
+_MC_HOLD_SAID: dict = {}
+# Whether a hold pass has run since start-up. Until one has, every queued
+# self-order counts as held (mcorder.held), so a restart never hands a loop
+# that reads the queue first an order the hold has not judged.
+_MC_HOLD_READ = [False]
+
+
+def _mc_hold_say(family: str, line: str) -> None:
+    """Say a family's hold on change, and again every SAY_AGAIN_SECONDS so the
+    family tile (nowstatus) keeps the reason while the hold lasts."""
+    now = time.monotonic()
+    said = _MC_HOLD_SAID.get(family)
+    if not line:
+        _MC_HOLD_SAID.pop(family, None)
+        return
+    if said is None or said[0] != line or now - said[1] >= mcorder.SAY_AGAIN_SECONDS:
+        _MC_HOLD_SAID[family] = (line, now)
+        log.info("moltencore: %s: %s", campaignqueue._family(family), line)
+
+
+def _mc_hold_family(family: str, fam: dict, rows: list) -> None:
+    """One family's Molten Core hold (mcorder.standing). `rows` are its
+    pending rows with any parked order included.
+
+    While the approved lineup cannot enter, the family's own self-order is
+    parked; a started one goes back to 'queued' and the family's job back to
+    quest, the way an ended order hands it back. Nothing is cancelled. Once
+    the gate passes the order is unparked and the queue starts it."""
+    for queue_id in [i for i, f in _MC_PARKED.items() if f == family]:
+        if not any(int(r.get("id") or 0) == queue_id for r in rows):
+            del _MC_PARKED[queue_id]
+    if mcorder.own_order(rows) is None:
+        _mc_hold_say(family, "")
+        return
+    names = list(fam["names"])
+    read = _mc_roster(family, names)
+    gap = ("Molten Core waits: nobody could be placed in the raid" if read is None
+           else mcorder.hold_gate(rows, *read, raidrun.first_kill_quorum()))
+    hold = mcorder.standing(rows, gap)
+    if hold.put_back:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(mcorder.YIELD_SQL, (hold.row_id, mcorder.SOURCE))
+            put = cur.rowcount
+        if put:
+            log.warning("moltencore: %s: the started order %d goes back to queued: %s",
+                        campaignqueue._family(family), hold.row_id, gap)
+            _apply_queue_move(campaignqueue.Move(
+                quest=True, why="Molten Core waits until its raid can enter"),
+                names, family)
+    if hold.move_to is not None:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(mcorder.MOVE_SQL, (hold.move_to, hold.row_id, mcorder.SOURCE))
+    if hold.parked:
+        _MC_PARKED[hold.row_id] = family
+    else:
+        _MC_PARKED.pop(hold.row_id, None)
+    _mc_hold_say(family, hold.line)
 
 
 def _mc_family(family: str, fam: dict, rows: list) -> bool:
@@ -5675,11 +5754,13 @@ def _mc_family(family: str, fam: dict, rows: list) -> bool:
     if why:
         _mc_say(family, why)
         return False
-    roster = _mc_roster(family, list(fam["names"]))
-    if roster is None:
+    read = _mc_roster(family, list(fam["names"]))
+    if read is None:
         _mc_say(family, "short: nobody could be placed in the raid")
         return False
-    decision = mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum())
+    roster, _, ready = read
+    decision = mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum(),
+                              ready)
     if decision.action != mcorder.ORDER:
         _mc_say(family, decision.line)
         return False
@@ -28209,6 +28290,13 @@ class Bridge(discord.Client):
         standin_pass = getattr(self, "_standin_pass", None)
         if standin_pass is not None:
             fams = await standin_pass(pending, fams)
+        # THE MOLTEN CORE HOLD BEFORE THE PLANNER (mcorder.standing, #3805): a
+        # self-order whose raid cannot enter is parked, and a started one goes
+        # back to queued, so the planner and every pass below see the family
+        # free to level, run dungeons and take the attunement meanwhile.
+        mc_hold = getattr(self, "_mc_hold", None)
+        if mc_hold is not None:
+            pending = await mc_hold(fams, stood)
         # THE PLANNER BEFORE THE STEP: a family whose queue is empty or on its
         # last finished entry gets its next dungeon appended here, so the step
         # below moves on to it instead of sending the family back to quest.
@@ -28423,12 +28511,44 @@ class Bridge(discord.Client):
                               campaignqueue._family(key))
         return moved
 
+    async def _mc_hold(self, fams: dict, stood: set) -> dict:
+        """Each family's Molten Core hold (_mc_hold_family), then the pending
+        queue re-read without the parked orders. A failed read keeps that
+        family's hold as it was. Runs whether or not the self-order is on:
+        an order it wrote earlier still holds its family."""
+        every = campaignqueue.pending_by_family(
+            await asyncio.to_thread(_fetch_queue_rows, True))
+        # A family off the roster, or an order no longer pending (a person's
+        # new order replaced it), holds nothing. An operator-held family keeps
+        # its hold until the hold lifts and this pass reads it again.
+        standing_ids = {int(r.get("id") or 0) for rows in every.values() for r in rows}
+        for queue_id, key in list(_MC_PARKED.items()):
+            if queue_id not in standing_ids or (key not in fams and key not in stood):
+                del _MC_PARKED[queue_id]
+        for key, fam in fams.items():
+            try:
+                await asyncio.to_thread(_mc_hold_family, key, fam, every.get(key, []))
+            except pymysql.err.MySQLError:
+                log.exception("moltencore: the hold for %s could not be read; "
+                              "a queued order stays held", campaignqueue._family(key))
+                for row in every.get(key, []):
+                    if mcorder.held(row, {}, False):
+                        _MC_PARKED[int(row["id"])] = key
+        _MC_HOLD_READ[0] = True
+        pending = campaignqueue.pending_by_family(
+            await asyncio.to_thread(_fetch_queue_rows))
+        return {k: v for k, v in pending.items() if k not in stood}
+
     async def _mc_pass(self, pending: dict, fams: dict) -> bool:
         """Each family's Molten Core self-order pass; True when any queue moved."""
         if not mcorder.enabled():
             return False
         moved = False
+        held = set(_MC_PARKED.values())
         for key, fam in fams.items():
+            if key in held:
+                # Its order stands, parked by _mc_hold: nothing to write.
+                continue
             try:
                 moved = await asyncio.to_thread(
                     _mc_family, key, fam, pending.get(key, [])) or moved
@@ -29363,7 +29483,7 @@ class Bridge(discord.Client):
             return
         if not order.text.strip():
             mine = campaignqueue.pending_by_family(
-                await asyncio.to_thread(_fetch_queue_rows)).get(key, [])
+                await asyncio.to_thread(_fetch_queue_rows, True)).get(key, [])  # a held order too
             line = campaignqueue.progress_line(
                 mine, fams[key]["leader"].get("dungeon_runs_done"))
             await channel.send(
