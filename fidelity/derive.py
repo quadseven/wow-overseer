@@ -46,14 +46,20 @@ def claims(fx) -> dict:
             run = int(row["id"])
             done = int(row.get("bosses_done") or 0)
             total = int(row.get("bosses_total") or 0)
-            if done <= 0 or total <= 0:
-                raise NoCreditedRecord(
-                    "run %d: the capture holds no credited tally" % run
-                )
+            if total <= 0:
+                continue
             seen[run] = {
                 "run": run,
                 "credited": done,
                 "of": total,
                 "clear": row["outcome"] == CLEARED and done >= total,
             }
+    if not seen:
+        runs = [
+            int(row["id"]) for read in fx.reads for row in read.rows if _is_run_row(row)
+        ]
+        detail = ", ".join("run %d" % run for run in runs[:5])
+        raise NoCreditedRecord(
+            (detail + ": " if detail else "") + "the capture holds no credited tally"
+        )
     return {"runs": [seen[run] for run in sorted(seen)]}
