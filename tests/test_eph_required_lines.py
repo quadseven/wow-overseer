@@ -366,7 +366,9 @@ PINS = {
             ),
             module(
                 "INFO",
-                "overseer: '{}' is inside raid map {} - the dungeon brain is "
+                # "raid run map" since mod-overseer 6ed78a5 (#1310), which
+                # holds the brain on a raid door's dungeon-type map too.
+                "overseer: '{}' is inside raid run map {} - the dungeon brain is "
                 "held off until the family's raid run is in CLEAR; the raid "
                 "holds where it stands",
                 "Ugga",
@@ -520,17 +522,20 @@ PINS = {
         writers=(
             module(
                 "WARN",
-                "overseer: '{}' is sent to '{}', {} yards off, and no flight "
-                "carried it. The road it was planned along crosses {} unbroken "
+                # Reworded in mod-overseer c4aea40 (#1216): it names which walk
+                # was judged (ErrandRoadWalkWord) and the road it would walk.
+                "overseer: '{}' is sent to '{}', {} yards off ({}), and no "
+                "flight carried it. The road it would walk crosses {} unbroken "
                 "yards of ground holding creatures ten or more levels above its "
                 "party's youngest member (worst {}), so it is not walked - {} "
-                "(#836)",
+                "(#836, #1209)",
                 "Grug",
                 "Innkeeper Allison",
                 1840,
+                "a walk to a spawn",
                 620,
                 52,
-                "it waits for its hearthstone",
+                "wait for hearth",
             ),
             module(
                 "WARN",

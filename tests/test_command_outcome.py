@@ -190,9 +190,14 @@ class SuccessIsReadBackNotAssumed(unittest.TestCase):
         """Same rule the hand-off UPDATE already follows: if the bridge gave up
         and ended the row, writing over it resurrects a command the sender was
         told nothing came of."""
+        # The UPDATE lives in WriteCommandRow since mod-overseer 2c77205
+        # (#1351); the verdict passes "verifying" as the state it must find.
         code = _code(_outcome_source())
         self.assertIn(
-            "WHERE id = {} AND status = 'verifying' AND claimed_by = '{}'", code
+            'WriteCommandRow(check.id, status, detail, o.str(), "verifying", ', code
+        )
+        self.assertIn(
+            "WHERE id = {} AND status = '{}' AND claimed_by = '{}'", _code(_source())
         )
 
 
