@@ -638,8 +638,13 @@ PINS = {
         "long-dungeon-exits-count-walking-progress",
         "maraudon-party-walks-out-through-trigger-3131",
     ): Pin(
-        writers=(module("INFO", RUN_OVER, 5, 3131, 0),),
-        ignores=(module("INFO", RUN_OVER, 5, 288, 0),),
+        # areatrigger 3131 leads out to Desolace, map 1; the module prints that
+        # map, so a line naming map 0 is one no run writes.
+        writers=(module("INFO", RUN_OVER, 5, 3131, 1),),
+        ignores=(
+            module("INFO", RUN_OVER, 5, 288, 0),
+            module("INFO", RUN_OVER, 5, 3131, 0),
+        ),
     ),
     (
         "long-dungeon-exits-count-walking-progress",
