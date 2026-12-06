@@ -22,7 +22,13 @@ with stub_modules(pymysql=PYMYSQL):
 
 
 def stalled_row(reason):
-    return {"quest": 42, "guid": 7, "character_name": "Tharn", "state": ql.BROKEN, "reason": reason}
+    return {
+        "quest": 42,
+        "guid": 7,
+        "character_name": "Tharn",
+        "state": ql.BROKEN,
+        "reason": reason,
+    }
 
 
 class EveryStallFormIsAStall(unittest.TestCase):
@@ -62,7 +68,10 @@ class TheTicketFilerCountsCommaStalls(unittest.TestCase):
         self.assertTrue(qt._stall_only(rows))
 
     def test_a_refusal_beside_a_stall_is_not_stall_only(self):
-        rows = [stalled_row(questers.STALLED_UNSOURCED), stalled_row(questers.REFUSED_TAKE)]
+        rows = [
+            stalled_row(questers.STALLED_UNSOURCED),
+            stalled_row(questers.REFUSED_TAKE),
+        ]
         self.assertFalse(qt._stall_only(rows))
 
 
@@ -82,7 +91,12 @@ class TheSentenceHasOneHome(unittest.TestCase):
         sentence = '"' + ql.STALLED + '"'
         found = [
             str(path.relative_to(root))
-            for path in (root / "questers.py", root / "questtickets.py", root / "questledger.py", root / "apiv2" / "quests.py")
+            for path in (
+                root / "questers.py",
+                root / "questtickets.py",
+                root / "questledger.py",
+                root / "apiv2" / "quests.py",
+            )
             if sentence in path.read_text(encoding="utf-8")
         ]
         self.assertEqual(found, ["questledger.py"])

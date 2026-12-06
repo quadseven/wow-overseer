@@ -67,6 +67,8 @@ def is_stall(reason) -> bool:
     return text == STALLED or text.startswith(
         tuple(STALLED + sep for sep in STALL_DETAIL_SEPARATORS)
     )
+
+
 # An abandoned row's reason (#1745). A quester that drops a quest it found
 # broken keeps it in its broken memo, and its pass writes the row broken with
 # the reason it dropped it (bridge._quester_ledger), so a row left abandoned is
