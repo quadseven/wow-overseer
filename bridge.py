@@ -35818,8 +35818,8 @@ def _guild_social_mates(facts: dict, mid_job: set, doors: list) -> tuple:
         mates.append(mate)
         why = guildrun.why_not(mate.member, facts["busy"], facts["resting"],
                                facts["family"], facts["benched"],
-                               seated_in_raid=facts["seated_in_raid"],
-                               raid_heads=facts["raid_heads"])
+                               seated_in_raid=facts.get("seated_in_raid", frozenset()),
+                               raid_heads=facts.get("raid_heads", frozenset()))
         if not why and mate.name in mid_job:
             why = _ON_A_GUILD_JOB
         if why:
