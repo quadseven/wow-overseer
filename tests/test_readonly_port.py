@@ -178,5 +178,54 @@ class TheReadOnlyPortOverHttp(unittest.TestCase):
             conn.close()
 
 
+@unittest.skipUnless(sandbox_caps.LOCALHOST, sandbox_caps.NO_LOCALHOST)
+class TheReadOnlyPortBlocksProbeWrites(unittest.TestCase):
+    """GETs that write (probe INSERTs into overseer_command) are refused on
+    the read-only port unless a fresh cached snapshot is available."""
+
+    def setUp(self):
+        self.ro_port = _serve(self, map_server.ReadOnlyHandler)
+
+    def test_auras_get_is_refused_when_uncached(self):
+        status, headers, body = _request(self.ro_port, "GET", "/api/auras")
+        self.assertEqual(status, 403)
+        self.assertEqual(
+            body, b"read-only port: probe writes are blocked"
+        )
+        self.assertEqual(headers.get("Connection"), "close")
+
+    def test_meter_get_is_refused_when_uncached(self):
+        status, headers, body = _request(self.ro_port, "GET", "/api/meter")
+        self.assertEqual(status, 403)
+        self.assertEqual(
+            body, b"read-only port: probe writes are blocked"
+        )
+        self.assertEqual(headers.get("Connection"), "close")
+
+    def test_a_non_probe_shared_get_still_answers_on_read_only_port(self):
+        status, _, _ = _request(self.ro_port, "GET", "/")
+        self.assertEqual(status, 200)
+
+    def test_a_fresh_cached_auras_snapshot_is_served_on_read_only_port(self):
+        key = map_server._shared_key("/api/auras", {})
+        cached = (200, "application/json", b'{"cached": true}', "no-cache")
+        map_server.SHARED_READS._store(key, cached, 5.0, 10.0)
+        self.addCleanup(map_server.SHARED_READS.clear)
+
+        status, headers, body = _request(self.ro_port, "GET", "/api/auras")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'{"cached": true}')
+
+    def test_a_fresh_cached_meter_snapshot_is_served_on_read_only_port(self):
+        key = map_server._shared_key("/api/meter", {})
+        cached = (200, "application/json", b'{"cached": true}', "no-cache")
+        map_server.SHARED_READS._store(key, cached, 5.0, 10.0)
+        self.addCleanup(map_server.SHARED_READS.clear)
+
+        status, headers, body = _request(self.ro_port, "GET", "/api/meter")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'{"cached": true}')
+
+
 if __name__ == "__main__":
     unittest.main()

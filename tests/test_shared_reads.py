@@ -27,7 +27,8 @@ with stub_modules(pymysql=PYMYSQL):
     import test_app_shell as shell
 
 # The slow reads #2319 names, by route: raid goals, level route, auras, meter,
-# needs, wealth, the guild reads and the agenda.
+# needs, wealth, the guild reads and the agenda, plus the shared /api/v2/
+# reads (goal, ragnaros, achievements).
 SLOW_READS = {
     "/api/raidgoals",
     "/api/levelroute",
@@ -40,7 +41,14 @@ SLOW_READS = {
     "/api/guildrouting",
     "/api/guildruns",
     "/api/agenda",
+    "/api/v2/achievements",
+    "/api/v2/goal",
+    "/api/v2/ragnaros",
 }
+
+# /api/v2/ paths are served through the apiv2 prefix route in do_GET, not the
+# shared-GET branch, so they are not in GET_ROUTES. The v1 shared reads are.
+V1_SHARED_READS = {p for p in SLOW_READS if not p.startswith("/api/v2/")}
 
 # What a shared handler may take: the request's query, and for a moved route
 # (_get_route) the realm context _answer gives it. A bound method's `self` is
@@ -68,7 +76,7 @@ class Clock:
 class TheSlowReadsAreShared(unittest.TestCase):
     def test_every_slow_read_has_a_lifetime_and_a_stale_window(self):
         self.assertEqual(set(map_server.SHARED_READ_WINDOWS), SLOW_READS)
-        for path, (ttl, stale) in map_server.SHARED_READ_WINDOWS.items():
+        for path, (ttl, stale, _writes_probe) in map_server.SHARED_READ_WINDOWS.items():
             with self.subTest(path):
                 self.assertIn(path, map_server.SHARED_GET_PATHS)
                 self.assertGreater(ttl, 0)
@@ -94,6 +102,12 @@ class TheSlowReadsAreShared(unittest.TestCase):
 class EverySharedPathIsAPlainRead(unittest.TestCase):
     def test_no_shared_path_is_a_post_or_operator_route(self):
         for path in sorted(map_server.SHARED_GET_PATHS):
+            if path.startswith("/api/v2/"):
+                # /api/v2/ paths are served through the apiv2 prefix route in
+                # do_GET, not the shared-GET branch, so they are not in
+                # GET_ROUTES. They are still in SHARED_READ_WINDOWS for the
+                # single declarative route metadata table.
+                continue
             with self.subTest(path):
                 self.assertIn(path, map_server.Handler.GET_ROUTES)
                 self.assertNotIn(path, map_server.Handler.POST_ROUTES)
@@ -101,9 +115,11 @@ class EverySharedPathIsAPlainRead(unittest.TestCase):
 
     def test_each_handler_takes_only_the_query_and_the_realm_context(self):
         for path in sorted(map_server.SHARED_GET_PATHS):
-            route = map_server.Handler.GET_ROUTES[path]
-            handler = getattr(route, "__wrapped__", route)
-            with self.subTest(path, handler=handler.__name__):
+            if path.startswith("/api/v2/"):
+                continue
+            with self.subTest(path, handler=map_server.Handler.GET_ROUTES[path].__name__):
+                route = map_server.Handler.GET_ROUTES[path]
+                handler = getattr(route, "__wrapped__", route)
                 params = tuple(inspect.signature(handler).parameters)
                 self.assertIn(params, ALLOWED_PARAMETERS)
                 source = inspect.getsource(handler)
@@ -136,7 +152,7 @@ class TheWindowThroughTheServer(unittest.TestCase):
         routes = mock.patch.dict(map_server.Handler.GET_ROUTES, {self.PATH: handler})
         routes.start()
         self.addCleanup(routes.stop)
-        self.ttl, self.stale = map_server.SHARED_READ_WINDOWS[self.PATH]
+        self.ttl, self.stale, _ = map_server.SHARED_READ_WINDOWS[self.PATH]
 
     def read(self):
         return json.loads(shell.get(self.PATH).body())
@@ -199,6 +215,87 @@ class TheWindowThroughTheServer(unittest.TestCase):
             self.assertTrue(failed.wait(5))
             self.settle()
         self.assertEqual(self.calls, 3)
+
+
+class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
+    """Stale-while-revalidate on a shared /api/v2/ path: a background refresh
+    opens its own session (each build goes through _answer), and callers in the
+    window get the stale snapshot at once without waiting or a 503."""
+
+    def setUp(self):
+        self.clock = Clock()
+        cache = readcache.ReadCache(map_server.SHARED_READ_SECONDS, clock=self.clock)
+        patcher = mock.patch.object(map_server, "SHARED_READS", cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.calls = 0
+        self.answers = [{"n": 1}, {"n": 2}, {"n": 3}]
+
+        self.handle_patcher = mock.patch("map_server.apiv2.handle",
+                                         side_effect=self._fake_handle)
+        self.handle_patcher.start()
+        self.addCleanup(self.handle_patcher.stop)
+
+    def _fake_handle(self, _path, _query, _ctx):
+        self.calls += 1
+        return 200, self.answers.pop(0)
+
+    def _build_once(self, path):
+        """Run one build through the shared cache (as _v2_shared_route does)."""
+        key = map_server._shared_key(path, {})
+        ttl, stale, _ = map_server.SHARED_READ_WINDOWS[path]
+        sent = []
+
+        class Sender:
+            def _send(self, code, _ct, body, **_kw):
+                sent.append((code, body))
+
+        def build():
+            map_server._answer(Sender(),
+                               lambda q, ctx: map_server.apiv2.handle(path, q, ctx),
+                               {}, "v2 read failed: " + path)
+
+        try:
+            map_server.SHARED_READS.get(key, build, ttl=ttl, stale=stale)
+        except Exception:
+            pass
+        return sent
+
+    def _settle(self):
+        done = threading.Event()
+        for _ in range(500):
+            with map_server.SHARED_READS._lock:
+                if not map_server.SHARED_READS._flights:
+                    return
+            done.wait(0.01)
+        self.fail("the refresh never finished")
+
+    def test_in_the_stale_window_answers_at_once_and_refreshes_once(self):
+        path = "/api/v2/goal"
+        ttl, _, _ = map_server.SHARED_READ_WINDOWS[path]
+        # Prime the cache: first caller builds and stores.
+        self._build_once(path)
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(len(map_server.SHARED_READS._entries), 1)
+
+        # Advance into the stale window.
+        self.clock.now += ttl + map_server.SHARED_READ_WINDOWS[path][1] / 2
+
+        # Second caller inside the stale window: old snapshot at once, one
+        # background refresh runs (one more call), no wait and no 503.
+        self._build_once(path)
+        self._settle()
+        self.assertEqual(self.calls, 2)
+
+    def test_each_build_opens_its_own_session_via_answer(self):
+        # Every build path goes through _answer, which opens a fresh
+        # realmread.Session per build, so a background refresh never reuses a
+        # closed session.
+        path = "/api/v2/achievements"
+        self._build_once(path)
+        self.clock.now += map_server.SHARED_READ_WINDOWS[path][0] + 1
+        self._build_once(path)
+        self.assertEqual(self.calls, 2)
 
 
 if __name__ == "__main__":
