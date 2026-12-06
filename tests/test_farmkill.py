@@ -5,6 +5,7 @@ last classes read bridge.py and places.py to pin the wiring: the survey SQL,
 the one travel-aim writer, and the zone of a creature spawn.
 """
 
+import dataclasses
 import pathlib
 import re
 import unittest
@@ -319,6 +320,40 @@ class SkinningIsACreatureFieldNotANodeField(unittest.TestCase):
         )
         self.assertEqual(farmjob.END, step.action)
         self.assertNotIn("node", step.line)
+
+    def test_the_skin_action_is_bounded_by_the_farm_time_box(self):
+        # The bounded action: one farm order, one time box between renewals,
+        # exactly as for a node trade; the module's grind does the skinning
+        # at the field the walk reaches.
+        order = dataclasses.replace(self.skin_order(), time_box=600)
+        step = farmjob.decide(
+            order,
+            reads(
+                skills=self.skinner(16),
+                creatures=(creature(1000, 0, level=10),),
+                now=601.0,
+            ),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("10-minute time box", step.line)
+
+    def test_the_skin_cap_matches_the_modules_cap(self):
+        # farmjob.skin_cap mirrors guildjobs.skinnable_level (the module's
+        # own skinning cap); pin the two formulas to each other so the
+        # planner's bound cannot drift from what the world allows skinning.
+        import guildjobs
+
+        for value in (1, 16, 75, 99, 100, 150, 225, 300):
+            self.assertEqual(
+                guildjobs.skinnable_level(value), farmjob.skin_cap(value), value
+            )
+
+    def test_advances_until_the_skinning_cap(self):
+        self.assertTrue(farmjob.advances("farm:skinning", {"skinning": 16}))
+        self.assertTrue(farmjob.advances("farm:skinning", {"skinning": 299}))
+        self.assertFalse(farmjob.advances("farm:skinning", {"skinning": 300}))
+        self.assertFalse(farmjob.advances("farm:skinning", {"skinning": 0}))
+        self.assertFalse(farmjob.advances("farm:skinning", {}))
 
 
 if __name__ == "__main__":
