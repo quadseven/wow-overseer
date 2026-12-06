@@ -33,7 +33,7 @@ the order and what the Watcher is doing.
 | `OVERSEER_WATCHER_NAME` | The observer character's name (default `Watcher`). |
 | `OVERSEER_DIRECTOR_TOKEN` | Key for the HTTP order. Unset closes the HTTP door. |
 | `WATCH_CYCLE_SECONDS` | How often the director decides (default 3). |
-| `OVERSEER_WATCH_ATTACH` | `1` points the Watcher's view at its target (`watch <name>`, `unwatch`) instead of moving it with `.appear` (default off). The worldserver must run a mod-overseer that parses those lines, and the target must be on the Watcher's map and instance. |
+| `OVERSEER_WATCH_ATTACH` | `1` points the Watcher's view at its target (`watch <name>`, `unwatch`) instead of moving it with `.appear` (default off). The worldserver must run a mod-overseer that parses those lines. A target on another map or instance is reached by the old `.appear` route first, then watched. |
 | `WOW_STREAMED_CHARACTERS` | Must list the observer for the site to show its card. |
 
 The character, its game account and the client that logs it in are the

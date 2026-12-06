@@ -257,7 +257,7 @@ REFUSALS = {
     R_AT_REST: "the order has ended and the Watcher is out of every instance",
     R_FAILED: "the world refused the move",
     R_OTHER_MAP: "the target is on another map or instance, and the camera's view "
-    "attaches only on its own; the Watcher must be placed there first",
+    "attaches only on its own; the view is given back before the Watcher is moved there",
 }
 
 
@@ -972,15 +972,13 @@ def _attach(
 
     A target that changed map since the last attach is attached again: the
     module released the view when it left (OverseerWatchScript). A target on
-    another map is refused, and a view the camera may still hold on somebody
-    else is released with it, so the stream never shows the old target under a
-    card that names the new one."""
+    another map, while the camera may still hold a view on somebody else,
+    gets that view released first, so the stream never shows the old target
+    under a card that names the new one. `decide` moves the body after."""
     if watcher.place != target.place:
-        if view_held:
-            return Decision(
-                RELEASE, (UNWATCH_COMMAND,), REFUSALS[R_OTHER_MAP], code=R_OTHER_MAP
-            )
-        return _refuse(R_OTHER_MAP)
+        return Decision(
+            RELEASE, (UNWATCH_COMMAND,), REFUSALS[R_OTHER_MAP], code=R_OTHER_MAP
+        )
     if (
         attached is not None
         and (attached.name, attached.place) == (target.name, target.place)
@@ -990,6 +988,19 @@ def _attach(
     return Decision(
         ATTACH, (f"{WATCH_VERB} {target.name}",), f"pointing the view at {target.name}"
     )
+
+
+def _place_for_attach(
+    watcher: Spot, target: Spot, moves, now: float, new_target: bool
+) -> Decision:
+    """Attach mode with the target on another map or instance: the body goes
+    there by the old route (same rate limit, same unbind before an instance),
+    and the next tick on the same place writes the `watch` line."""
+    if watcher.group_leader:
+        return _refuse(R_GROUPED)
+    if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
+        return _refuse(R_UNRESOLVED)
+    return _held(moves, now, new_target) or _route(watcher, target)
 
 
 def _held(moves, now, new_target) -> Decision | None:
@@ -1052,8 +1063,10 @@ def decide(
     rate limiter's whole memory. `booted_at` is when the observer lines were
     last queued (None means they have not been since the last login).
     `attach` (ATTACH_MODE) points the view instead of moving the body, with no
-    move budget; `attached` is the last attach the module took, and
-    `view_held` says a `watch` went out since the last `unwatch`.
+    move budget, once the Watcher shares the target's map and instance; until
+    then the body moves there as before. `attached` is the last attach the
+    module took, and `view_held` says a `watch` went out since the last
+    `unwatch`.
     """
     refusal = _refusal_for(watcher, target, attach=attach)
     if refusal is not None:
@@ -1065,6 +1078,8 @@ def decide(
     if now - booted_at < BOOT_SETTLE:
         return Decision(HOLD, reason=REFUSALS[R_SETTLING], code=R_SETTLING)
     if attach:
+        if watcher.place != target.place and not view_held:
+            return _place_for_attach(watcher, target, moves, now, new_target)
         return _attach(watcher, target, attached, view_held, now)
     if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
         return _refuse(R_UNRESOLVED)
