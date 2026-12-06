@@ -263,7 +263,7 @@ class TheApiv2SharedReadIsFreshSafe(unittest.TestCase):
 
         try:
             map_server.SHARED_READS.get(key, build, ttl=ttl, stale=stale)
-        except Exception:
+        except Exception:  # noqa: S110 - test helper swallows build errors intentionally
             pass
         return sent
 
