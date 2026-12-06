@@ -92,6 +92,19 @@ class CrossZoneLoopAndRisk(unittest.TestCase):
         self.assertEqual(steps[0].action, "hearth")
         self.assertIn("prevention", result.lines["Clunk"])
 
+    def test_member_leaves_loop_zone_when_loop_qualifies(self):
+        """Member in the loop zone leaves it when the loop qualifies (#3662)."""
+        rows = self.felwood_risk_rows() + self.feralas_loop_rows()
+        loops, risks, avoided = deathloop.judge(rows, {"Clunk": 49})
+        self.assertIn("Clunk", loops)
+        # Member stands in the Feralas loop zone (the repeated-death zone).
+        here = member(level=49, zone_id=self.FERALAS)
+        result = plan([here], loops=loops, risks=risks, avoided=avoided)
+        steps = steps_of(result)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0].action, "hearth")
+        self.assertIn("Feralas", result.lines["Clunk"])
+
 
 class TheAvoidanceExpires(unittest.TestCase):
     def test_it_holds_inside_the_bound(self):
