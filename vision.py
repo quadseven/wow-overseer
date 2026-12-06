@@ -14,8 +14,12 @@ character's capture agent posted (`/api/frame`, frames.py). This module reads
 it from there and never captures anything itself. No frame, or a stale one,
 is a status and no fields, never a guess.
 
-WHO READS IT. A vision model behind the operator's model gateway (Ollama's
-chat API), with a JSON schema so the answer is typed. The schema's first
+WHO READS IT. A vision model behind the operator's model gateway, on the
+OpenAI chat completions path the bridge already uses: the frame rides as an
+`image_url` data URI and `response_format` carries a JSON schema, so the
+answer is typed. Ollama's `/api/chat` was the path once; the gateway's
+engines no longer speak it, and a model only Ollama held answered nothing
+but 503s (infra#9060). The schema's first
 field is a free sentence (`seen`): measured on the dev world's frames, a
 schema of bare enums answered "dungeon_interior" for a snowy outpost and a
 desert canyon alike, and letting the model say what it sees first fixed that.
@@ -23,6 +27,15 @@ desert canyon alike, and letting the model say what it sees first fixed that.
 BOUNDED THE WAY jev.Client IS. One look per head per LOOK_SECONDS at most,
 answered from the last look in between; one hard deadline; no retry. A slow
 or absent model costs the question its `leader_screen` field and nothing else.
+
+FAILS CLOSED. A model call the gateway answers with an error will not fix
+itself in a minute, so it stops looks for MODEL_BACKOFF_SECONDS and one
+warning names the status and the gateway's reason. Asking again each minute
+only fills the gateway's error rate, which its canary gate reads. Only a
+status that says the MODEL is gone (MODEL_GONE: no target for it, or a model
+the engine does not hold) stops every head; any other error, such as a 400
+or 413 one head's frame caused, stops that head alone, so one bad frame never
+blinds the others.
 
 NOT ATTESTATION. frames.py says it: anything on the network can post a frame
 under any name. A small model's reading of one frame can also simply be
@@ -47,10 +60,18 @@ import llmpool
 log = logging.getLogger("wow-overseer.vision")
 
 FRAME_URL = "http://wow-map:8080/api/frame"
-MODEL = "qwen3-vl:4b-32k"
+# The gateway's own "whatever is warm" name, as the bridge's LLM_MODEL
+# defaults to. VISION_MODEL, else LLM_MODEL, overrides it.
+MODEL = "spark:warm-any"
 TIMEOUT_SECONDS = 20.0
 # At most one look per head this often.
 LOOK_SECONDS = 60.0
+# After the gateway refuses the model call, no look for this long.
+MODEL_BACKOFF_SECONDS = 900.0
+# Statuses that mean the model or its target is unavailable to every request:
+# the gateway's 503 when no engine serves the model, and an engine's 404 for a
+# model it does not hold. Every other error is held against one head only.
+MODEL_GONE = frozenset({404, 503})
 # A frame older than this is not what the screen shows now.
 FRESH_SECONDS = 120
 
@@ -96,6 +117,7 @@ NO_FRAME = "no_frame"
 STALE = "stale"
 FAILED = "failed"
 INVALID = "invalid"
+UNAVAILABLE = "model_unavailable"
 
 
 def enabled(environ=None) -> bool:
@@ -147,27 +169,58 @@ def parse(raw) -> dict | None:
 
 
 def answer_text(body: dict) -> str:
-    """The answer out of an Ollama chat reply. With a `format` schema and
-    thinking off, Ollama has been measured putting the JSON in `thinking`
-    and leaving `content` empty, so both are read."""
-    message = body.get("message") if isinstance(body, dict) else None
+    """The answer out of an OpenAI chat completions reply. An engine that
+    reasons despite `enable_thinking` false can leave `content` empty and put
+    the JSON in `reasoning_content`, so both are read."""
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    message = first.get("message") if isinstance(first, dict) else None
     if not isinstance(message, dict):
         return ""
-    return str(message.get("content") or message.get("thinking") or "")
+    return str(message.get("content") or message.get("reasoning_content") or "")
+
+
+def refusal(status: int, raw: bytes) -> str:
+    """One short line for a gateway error reply: its error type, else the
+    status alone. The body is the gateway's, so only a bounded ASCII token of
+    it is ever logged."""
+    try:
+        body = json.loads(raw)
+    except (TypeError, ValueError):
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    kind = ""
+    if isinstance(error, dict):
+        kind = str(error.get("type") or error.get("code") or "")
+    elif isinstance(body, dict) and isinstance(body.get("detail"), str):
+        kind = body["detail"]
+    kind = _ascii(kind)[:80]
+    return "HTTP %d%s" % (status, (" " + kind) if kind else "")
 
 
 def request_body(model: str, jpeg: bytes) -> dict:
+    """An OpenAI chat completions request: the prompt and the frame as one
+    user turn, the schema as `response_format`, thinking off."""
+    image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
     return {
         "model": model,
         "stream": False,
-        "think": False,
-        "format": SCHEMA,
-        "options": {"temperature": 0, "num_predict": 300},
+        "temperature": 0,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "screen", "schema": SCHEMA},
+        },
         "messages": [
             {
                 "role": "user",
-                "content": PROMPT,
-                "images": [base64.b64encode(jpeg).decode("ascii")],
+                "content": [
+                    {"type": "text", "text": PROMPT},
+                    {"type": "image_url", "image_url": {"url": image}},
+                ],
             }
         ],
     }
@@ -183,6 +236,10 @@ class Look:
     fields: dict | None = None
     frame_age: int | None = None
     latency_ms: int = 0
+    # Set only when the gateway answered the model call with an error.
+    refused: str = ""
+    # That error's HTTP status, 0 when there was none.
+    refused_status: int = 0
 
     def state(self, now: float) -> dict | None:
         """What the Jev state carries, or None when nothing was seen."""
@@ -230,21 +287,31 @@ def _http(url: str, body: bytes | None, timeout: float) -> tuple:
             exc.close()
 
 
+CHAT_PATH = "/v1/chat/completions"
+
+
 def vision_url(environ) -> str:
-    """VISION_URL, else the Ollama chat path beside the bridge's own LLM_URL.
+    """VISION_URL, else the bridge's own LLM_URL.
 
     One gateway, named once: the bridge already talks to the model gateway's
-    OpenAI path, and the same gateway serves Ollama's `/api/chat`, which is
-    the path that takes images and a JSON schema. "" (off) when neither says.
+    OpenAI chat completions path, and that path takes images and a JSON
+    schema too. Only that path is used; "" (off) when the first URL set is
+    any other, or neither is set.
     """
-    explicit = str(environ.get("VISION_URL", "") or "").strip()
-    if explicit:
-        return explicit
-    llm = str(environ.get("LLM_URL", "") or "").strip()
-    suffix = "/v1/chat/completions"
-    if llm.endswith(suffix):
-        return llm[: -len(suffix)] + "/api/chat"
+    for key in ("VISION_URL", "LLM_URL"):
+        url = str(environ.get(key, "") or "").strip()
+        if url:
+            return url if url.endswith(CHAT_PATH) else ""
     return ""
+
+
+def vision_model(environ) -> str:
+    """VISION_MODEL, else the bridge's LLM_MODEL, else MODEL."""
+    for key in ("VISION_MODEL", "LLM_MODEL"):
+        model = str(environ.get(key, "") or "").strip()
+        if model:
+            return model
+    return MODEL
 
 
 class Seer:
@@ -258,6 +325,7 @@ class Seer:
         model: str = MODEL,
         timeout: float = TIMEOUT_SECONDS,
         every: float = LOOK_SECONDS,
+        backoff: float = MODEL_BACKOFF_SECONDS,
         on: bool = True,
         transport=None,
         clock=time.monotonic,
@@ -267,10 +335,18 @@ class Seer:
         self.model = model
         self.timeout = max(1.0, float(timeout))
         self.every = float(every)
+        self.backoff = float(backoff)
         self.on = bool(on) and bool(vision_url)
         if self.on and not (plain_http(vision_url) and plain_http(frame_url)):
             log.warning("vision: VISION_URL and VISION_FRAME_URL must be http(s); off")
             self.on = False
+        if self.on and not vision_url.endswith(CHAT_PATH):
+            log.warning("vision: VISION_URL must end in %s; off", CHAT_PATH)
+            self.on = False
+        # Monotonic time before which no model call is made: for every head
+        # after a MODEL_GONE refusal, per head after any other refusal.
+        self._down_until = 0.0
+        self._head_down_until: dict = {}
         self._transport = transport or _http
         self._clock = clock
         self._last: dict = {}
@@ -282,7 +358,7 @@ class Seer:
         return cls(
             frame_url=env.get("VISION_FRAME_URL", FRAME_URL) or FRAME_URL,
             vision_url=vision_url(env),
-            model=env.get("VISION_MODEL", MODEL) or MODEL,
+            model=vision_model(env),
             timeout=float(env.get("VISION_TIMEOUT_SECONDS", TIMEOUT_SECONDS)),
             every=float(env.get("VISION_LOOK_SECONDS", LOOK_SECONDS)),
             on=enabled(env),
@@ -297,6 +373,8 @@ class Seer:
         now = self._clock()
         if not self.on:
             return Look(name, OFF, now)
+        if now < max(self._down_until, self._head_down_until.get(name, 0.0)):
+            return Look(name, UNAVAILABLE, now)
         prior = self._last.get(name)
         if prior is not None and now - prior.at < self.every:
             return prior
@@ -315,6 +393,8 @@ class Seer:
         finally:
             self._busy.discard(name)
         self._last[name] = found
+        if found.refused:
+            self._refused(found)
         log.info(
             "vision: %s status=%s frame_age=%s latency_ms=%d%s",
             name,
@@ -324,6 +404,28 @@ class Seer:
             (" screen=" + found.fields["screen"]) if found.fields else "",
         )
         return found
+
+    def _refused(self, found: Look) -> None:
+        """Hold off after the gateway refused a model call: every head when
+        the status says the model is gone, else only the head that asked."""
+        until = found.at + self.backoff
+        if found.refused_status in MODEL_GONE:
+            self._down_until = max(self._down_until, until)
+            log.warning(
+                "vision: the gateway refused model %s (%s); no look for %ds",
+                self.model,
+                found.refused,
+                int(self.backoff),
+            )
+            return
+        self._head_down_until[found.name] = until
+        log.warning(
+            "vision: the gateway refused %s's look (%s); no look by %s for %ds",
+            found.name,
+            found.refused,
+            found.name,
+            int(self.backoff),
+        )
 
     def _look_now(self, name: str, now: float) -> Look:
         sep = "&" if "?" in self.frame_url else "?"
@@ -355,7 +457,15 @@ class Seer:
         status, raw = self._transport(self.vision_url, body, self.timeout)
         latency = int(round((self._clock() - started) * 1000))
         if status != 200:
-            return Look(name, FAILED, now, frame_age=int(age), latency_ms=latency)
+            return Look(
+                name,
+                FAILED,
+                now,
+                frame_age=int(age),
+                latency_ms=latency,
+                refused=refusal(status, raw),
+                refused_status=int(status),
+            )
         try:
             reply = json.loads(raw)
         except (TypeError, ValueError):

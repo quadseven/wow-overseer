@@ -9,6 +9,7 @@ model gateway or the Jev API.
 """
 
 import asyncio
+import base64
 import json
 import pathlib
 import unittest
@@ -517,14 +518,21 @@ GOOD = {
 
 
 class FakeWorld:
-    """The map server's /api/frame and the gateway's /api/chat."""
+    """The map server's /api/frame and the gateway's chat completions."""
 
-    def __init__(self, age=5, has_frame=True, reply=None, where="thinking"):
+    def __init__(self, age=5, has_frame=True, reply=None, where="content", refuse=None):
         self.age = age
         self.has_frame = has_frame
         self.reply = GOOD if reply is None else reply
         self.where = where
+        # (status, body) the gateway answers the model call with, if not 200.
+        self.refuse = refuse
+        # head -> (status, body) for the model call made with that head's frame.
+        self.refuse_for = {}
         self.calls = []
+        self.requests = []
+        self.asked_for = []
+        self._frame_of = None
 
     def __call__(self, url, body, timeout):
         self.calls.append(url)
@@ -535,14 +543,27 @@ class FakeWorld:
                 {"has_frame": self.has_frame, "captured_seconds_ago": self.age}
             ).encode()
         if "/api/frame" in url:
+            self._frame_of = url.rsplit("name=", 1)[1]
             return 200, JPEG
         request = json.loads(body)
-        assert request["format"] == vision.SCHEMA
-        assert request["messages"][0]["images"]
+        self.requests.append(request)
+        self.asked_for.append(self._frame_of)
+        if self._frame_of in self.refuse_for:
+            return self.refuse_for[self._frame_of]
+        if self.refuse is not None:
+            return self.refuse
         text = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
-        return 200, json.dumps(
-            {"message": {"role": "assistant", "content": "", self.where: text}}
-        ).encode()
+        message = {"role": "assistant", "content": ""}
+        message[self.where] = text
+        return 200, json.dumps({"choices": [{"message": message}]}).encode()
+
+
+NO_TARGET = (
+    503,
+    json.dumps(
+        {"error": {"message": "no Spark", "type": "spark_gateway_no_target"}}
+    ).encode(),
+)
 
 
 class Clock:
@@ -556,7 +577,7 @@ class Clock:
 def seer(world, clock=None, **kw):
     return vision.Seer(
         frame_url="http://map.example/api/frame",
-        vision_url="http://gateway.example/api/chat",
+        vision_url="http://gateway.example/v1/chat/completions",
         transport=world,
         clock=clock or Clock(),
         **kw,
@@ -572,9 +593,102 @@ class Vision(unittest.TestCase):
         self.assertEqual(5, state["seconds_old"])
         self.assertIn("can be wrong", state["source"])
 
-    def test_the_answer_is_read_from_content_as_well_as_thinking(self):
-        look = asyncio.run(seer(FakeWorld(where="content")).look("Grug"))
+    def test_the_answer_is_read_from_reasoning_as_well_as_content(self):
+        look = asyncio.run(seer(FakeWorld(where="reasoning_content")).look("Grug"))
         self.assertEqual(vision.SEEN, look.status)
+
+    def test_the_request_is_openai_chat_with_the_frame_and_the_schema(self):
+        """The gateway's engines speak only OpenAI chat completions for a
+        vision model (infra#9060): Ollama's `images` and `format` keys reach
+        no engine at all."""
+        world = FakeWorld()
+        asyncio.run(seer(world, model="some-vl-model").look("Grug"))
+        (request,) = world.requests
+        self.assertEqual("some-vl-model", request["model"])
+        self.assertEqual(
+            vision.SCHEMA, request["response_format"]["json_schema"]["schema"]
+        )
+        self.assertEqual("json_schema", request["response_format"]["type"])
+        self.assertNotIn("format", request)
+        parts = request["messages"][0]["content"]
+        self.assertEqual(vision.PROMPT, parts[0]["text"])
+        url = parts[1]["image_url"]["url"]
+        self.assertTrue(url.startswith("data:image/jpeg;base64,"))
+        self.assertEqual(JPEG, base64.b64decode(url.split(",", 1)[1]))
+        self.assertFalse(request["chat_template_kwargs"]["enable_thinking"])
+
+    def test_a_refused_model_stops_every_look_for_the_backoff(self):
+        """A model no engine serves is a 503 every time. One warning names
+        it, and no head asks again until the backoff ends: no once-a-minute
+        loop of 503s into the gateway's canary gate."""
+        world, clock = FakeWorld(refuse=NO_TARGET), Clock()
+        s = seer(world, clock, model="gone:4b")
+        with self.assertLogs("wow-overseer.vision", "WARNING") as logged:
+            first = asyncio.run(s.look("Grug"))
+        self.assertEqual(vision.FAILED, first.status)
+        self.assertEqual("HTTP 503 spark_gateway_no_target", first.refused)
+        self.assertIn("gone:4b", logged.output[0])
+        self.assertIn("spark_gateway_no_target", logged.output[0])
+        for step in range(1, 15):
+            clock.now = 1000.0 + 60 * step
+            for name in ("Grug", "Zug"):
+                look = asyncio.run(s.look(name))
+                self.assertEqual(vision.UNAVAILABLE, look.status)
+                self.assertIsNone(look.state(clock.now))
+        self.assertEqual(1, len(world.requests))
+        clock.now = 1000.0 + vision.MODEL_BACKOFF_SECONDS
+        world.refuse = None
+        self.assertEqual(vision.SEEN, asyncio.run(s.look("Grug")).status)
+        self.assertEqual(2, len(world.requests))
+
+    def test_one_heads_bad_request_leaves_the_other_heads_looking(self):
+        """A 400 (or 413, 422) is about the request one head's frame made,
+        not about the model. It holds that head off for the backoff and no
+        other: Zug keeps looking every minute while Grug's frame is refused."""
+        world, clock = FakeWorld(), Clock()
+        world.refuse_for["Grug"] = (
+            400,
+            json.dumps({"error": {"type": "BadRequestError"}}).encode(),
+        )
+        s = seer(world, clock)
+        with self.assertLogs("wow-overseer.vision", "WARNING") as logged:
+            self.assertEqual(vision.FAILED, asyncio.run(s.look("Grug")).status)
+        self.assertIn("Grug", logged.output[0])
+        self.assertIn("HTTP 400 BadRequestError", logged.output[0])
+        for step in range(0, 14):
+            clock.now = 1000.0 + 60 * step + 1
+            self.assertEqual(vision.SEEN, asyncio.run(s.look("Zug")).status)
+            self.assertEqual(vision.UNAVAILABLE, asyncio.run(s.look("Grug")).status)
+        self.assertEqual(1, world.asked_for.count("Grug"))
+        self.assertEqual(14, world.asked_for.count("Zug"))
+        del world.refuse_for["Grug"]
+        clock.now = 1000.0 + vision.MODEL_BACKOFF_SECONDS
+        self.assertEqual(vision.SEEN, asyncio.run(s.look("Grug")).status)
+
+    def test_only_a_gone_model_stops_every_head(self):
+        for status in (400, 413, 422, 500, 502):
+            world, clock = FakeWorld(), Clock()
+            world.refuse_for["Grug"] = (status, b"{}")
+            s = seer(world, clock)
+            with self.assertLogs("wow-overseer.vision", "WARNING"):
+                asyncio.run(s.look("Grug"))
+            self.assertEqual(vision.SEEN, asyncio.run(s.look("Zug")).status, status)
+        for status in sorted(vision.MODEL_GONE):
+            world, clock = FakeWorld(), Clock()
+            world.refuse_for["Grug"] = (status, b"{}")
+            s = seer(world, clock)
+            with self.assertLogs("wow-overseer.vision", "WARNING"):
+                asyncio.run(s.look("Grug"))
+            look = asyncio.run(s.look("Zug"))
+            self.assertEqual(vision.UNAVAILABLE, look.status, status)
+            self.assertEqual(["Grug"], world.asked_for)
+
+    def test_a_refusal_without_a_json_body_is_still_named(self):
+        self.assertEqual("HTTP 502", vision.refusal(502, b"<html>"))
+        self.assertEqual(
+            "HTTP 404 NotFoundError",
+            vision.refusal(404, b'{"error": {"type": "NotFoundError"}}'),
+        )
 
     def test_no_frame_or_a_stale_one_is_a_status_and_no_fields(self):
         for world, status in (
@@ -585,7 +699,7 @@ class Vision(unittest.TestCase):
             look = asyncio.run(seer(world).look("Grug"))
             self.assertEqual(status, look.status)
             self.assertIsNone(look.state(1000.0))
-            self.assertFalse(any("api/chat" in c for c in world.calls))
+            self.assertFalse(any("chat/completions" in c for c in world.calls))
 
     def test_a_malformed_answer_is_invalid(self):
         for reply in (
@@ -603,11 +717,11 @@ class Vision(unittest.TestCase):
         asyncio.run(s.look("Grug"))
         clock.now += 30
         asyncio.run(s.look("Grug"))
-        chats = [c for c in world.calls if "api/chat" in c]
+        chats = [c for c in world.calls if "chat/completions" in c]
         self.assertEqual(1, len(chats))
         clock.now += 31
         asyncio.run(s.look("Grug"))
-        self.assertEqual(2, len([c for c in world.calls if "api/chat" in c]))
+        self.assertEqual(2, len([c for c in world.calls if "chat/completions" in c]))
 
     def test_off_asks_nothing(self):
         world = FakeWorld()
@@ -622,21 +736,35 @@ class Vision(unittest.TestCase):
 
     def test_the_gateway_is_named_once(self):
         llm = "http://gw.example:8080/v1/chat/completions"
-        self.assertEqual(
-            "http://gw.example:8080/api/chat", vision.vision_url({"LLM_URL": llm})
+        self.assertEqual(llm, vision.vision_url({"LLM_URL": llm}))
+        own = "http://v/v1/chat/completions"
+        self.assertEqual(own, vision.vision_url({"VISION_URL": own, "LLM_URL": llm}))
+        # Ollama's chat path is no longer one the gateway serves for vision.
+        self.assertEqual("", vision.vision_url({"VISION_URL": "http://v/api/chat"}))
+        self.assertFalse(
+            vision.Seer(vision_url="http://v/api/chat").on,
         )
-        self.assertEqual("http://v", vision.vision_url({"VISION_URL": "http://v"}))
         self.assertEqual("", vision.vision_url({}))
         self.assertFalse(vision.Seer.from_env({}).on)
+
+    def test_the_model_follows_the_bridge_unless_named(self):
+        self.assertEqual(vision.MODEL, vision.vision_model({}))
+        self.assertEqual("spark:warm-any", vision.MODEL)
+        self.assertEqual("m", vision.vision_model({"LLM_MODEL": "m"}))
+        self.assertEqual(
+            "v", vision.vision_model({"LLM_MODEL": "m", "VISION_MODEL": "v"})
+        )
+        self.assertNotIn("qwen3-vl", vision.MODEL)
 
     def test_only_http_urls_and_no_redirects(self):
         self.assertFalse(
             vision.Seer(
-                frame_url="file:///etc/passwd", vision_url="http://v/api/chat"
+                frame_url="file:///etc/passwd",
+                vision_url="http://v/v1/chat/completions",
             ).on
         )
-        self.assertFalse(vision.Seer(vision_url="gopher://v/api/chat").on)
-        self.assertTrue(vision.Seer(vision_url="http://v/api/chat").on)
+        self.assertFalse(vision.Seer(vision_url="gopher://v/v1/chat/completions").on)
+        self.assertTrue(vision.Seer(vision_url="http://v/v1/chat/completions").on)
         with self.assertRaises(ValueError):
             vision._http("file:///etc/passwd", None, 1.0)
         self.assertIsNone(

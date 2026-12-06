@@ -451,7 +451,6 @@ def _bridge_self(world, clock, log):
     me = types.SimpleNamespace(
         _claims=claim_store,
         _town_slot=claim_store.slot_for(None),
-        _cohort_town_slots={},
     )
 
     async def mid_run(names):
@@ -526,7 +525,7 @@ class TheBagTripKeepsTheTraveller(unittest.TestCase):
         world.queued = False
         clock, log = Clock(1000.0), _Log()
         me = _bridge_self(world, clock, log)
-        me._cohort_town_slots["Zug"] = slot
+        me._claims.set_slot("Zug", slot)
         asyncio.run(me._aim_at_bag_vendor(_needy(), list(HORDE.names), HORDE))
         self.assertIsNone(slot.reservation)
 

@@ -613,10 +613,75 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         self.assertEqual(len(free), 5)
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
 
+    def test_stale_assemble_and_restage_orders_release_every_seat(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 31 * 60,
+            }
+            for phase in ("ASSEMBLE", "RESTAGE")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset())
+        self.assertEqual([r["count"] for r in released], [1, 1])
+        self.assertEqual({r["keyword"] for r in released}, {"assemble", "restage"})
+
+    def test_fresh_seat_rows_hold_even_before_progress(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "moltencore",
+                    "name": "Seat60",
+                    "seat_age_seconds": 29 * 60,
+                    "latest_phase": "ASSEMBLE",
+                    "phase_age_seconds": 29 * 60,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset({"Seat60"}))
+        self.assertEqual(released, ())
+
+    def test_recent_enter_or_later_phase_holds_old_seat_rows(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 29 * 60,
+            }
+            for phase in ("ENTER", "HOLD", "CLEAR", "RECOVER")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset({r["name"] for r in seats}))
+        self.assertEqual(released, ())
+
+    def test_stale_seats_without_phase_events_are_released(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "ubrs",
+                    "name": "Seat60",
+                    "seat_age_seconds": 9 * 24 * 60 * 60,
+                    "latest_phase": None,
+                    "phase_age_seconds": None,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset())
+        self.assertEqual(released[0]["count"], 1)
+        self.assertIn("no phase event", released[0]["reason"])
+
     def test_the_hold_follows_the_seat_rows(self):
-        """The hold is the overseer_raid_seat rows themselves: they are read
-        on every pass, so deleting them (order ended, cancelled, stood down)
-        frees the character with no state of its own to clear."""
+        """Seat rows are read on every pass, and deleting them (order ended,
+        cancelled, stood down) frees the character with no state to clear."""
         free, _ = guildrun.free_members(
             [row("A", 17, MAGE)], set(), set(), set(), seated=frozenset()
         )
@@ -651,8 +716,16 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         held = frozenset()
         full = frozenset({"Bluk"})
         self.assertEqual(
-            guildrun.why_not(bluk, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full, raid_heads={1062}),
+            guildrun.why_not(
+                bluk,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
             "",
         )
 
@@ -663,8 +736,16 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         held = frozenset({"Grug"})
         full = frozenset({"Grug"})
         self.assertEqual(
-            guildrun.why_not(grug, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full, raid_heads={1062}),
+            guildrun.why_not(
+                grug,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
             guildrun.SEATED_IN_RAID,
         )
 
@@ -674,8 +755,16 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         held = frozenset()
         full = frozenset({"Bluk"})
         self.assertEqual(
-            guildrun.why_not(other, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full, raid_heads={1062}),
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
             guildrun.GROUPED,
         )
 
@@ -686,8 +775,16 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         held = frozenset()
         full = frozenset({"Other"})
         self.assertEqual(
-            guildrun.why_not(other, set(), set(), set(), set(),
-                             seated=held, seated_in_raid=full, raid_heads={1062}),
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
             guildrun.GROUPED,
         )
 
@@ -1726,11 +1823,14 @@ class TheWiring(unittest.TestCase):
         self.assertIn("item_guid=run_id", start)
 
     def test_a_member_in_a_run_is_left_alone_by_the_guild_passes(self):
+        import claims
+
         self.assertEqual(
             BRIDGE.count('busy = set(getattr(self, "_guild_run_names", ())) | '), 0
         )
+        self.assertIn(("guild run", "_guild_run_names"), claims.GUILD_WALK_SOURCES)
         self.assertGreaterEqual(
-            BRIDGE.count('self._claims.busy(getattr(self, "_guild_run_names", ())'),
+            BRIDGE.count("self._claims.guild_busy(self"),
             6,
         )
 
