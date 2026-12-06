@@ -483,7 +483,7 @@ class ModelCallsHaveTheirOwnThreads(unittest.TestCase):
         look = asyncio.run(
             vision.Seer(
                 frame_url="http://map.example/api/frame",
-                vision_url="http://gateway.example/api/chat",
+                vision_url="http://gateway.example/v1/chat/completions",
                 transport=transport,
             ).look("Grug")
         )
