@@ -409,7 +409,8 @@ class Surfaces(unittest.TestCase):
 class Attach(unittest.TestCase):
     """The spike (#3807): behind OVERSEER_WATCH_ATTACH the camera is pointed
     at its target by viewpoint with one `watch` line, and given back with one
-    `unwatch` line. No appear, speed, hop or follow line is written."""
+    `unwatch` line. With the target on its own map and instance no appear,
+    speed, hop or follow line is written; elsewhere the body is moved first."""
 
     def go(self, w, t, **kw):
         kw.setdefault("now", 100.0)
@@ -454,11 +455,36 @@ class Attach(unittest.TestCase):
         )
         self.assertEqual(got.commands, ("watch Crag",))
 
-    def test_a_target_on_another_map_is_refused_by_name(self):
+    def test_a_target_in_a_dungeon_is_reached_by_the_old_route_first(self):
+        # Q2 of #3807 needs the Watcher placed in the target's copy, so the
+        # body goes there as before (binds dropped first) and attaches after.
         got = self.go(spot(W, 0, 0), spot("Crag", 389, 3))
         self.assertEqual(
-            (got.action, got.code, got.commands), (d.REFUSE, d.R_OTHER_MAP, ())
+            (got.action, got.commands), (d.APPEAR, (d.UNBIND_COMMAND, ".appear Crag"))
         )
+        there = self.go(spot(W, 389, 3), spot("Crag", 389, 3), moves=[100.0])
+        self.assertEqual(there.commands, ("watch Crag",))
+
+    def test_a_target_on_another_open_map_is_reached_then_attached(self):
+        got = self.go(spot(W, 0, 0), spot("Crag", 1, 0))
+        self.assertEqual((got.action, got.commands), (d.APPEAR, (".appear Crag",)))
+
+    def test_a_watcher_in_another_copy_of_the_map_hops_out_first(self):
+        got = self.go(spot(W, 389, 2), spot("Crag", 389, 3))
+        self.assertEqual((got.action, got.commands), (d.HOP, (d.HOP_COMMAND,)))
+
+    def test_moving_there_spends_the_move_budget(self):
+        spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
+        got = self.go(spot(W), spot("Crag", 1, 0), moves=spent, new_target=False)
+        self.assertEqual((got.action, got.code), (d.HOLD, d.R_RATE))
+
+    def test_a_grouped_watcher_is_not_moved_into_another_place(self):
+        got = self.go(spot(W, 0, 0, grp=5), spot("Crag", 389, 3))
+        self.assertEqual((got.action, got.code), (d.REFUSE, d.R_GROUPED))
+
+    def test_an_unresolved_instance_is_waited_for(self):
+        got = self.go(spot(W, 0, 0), spot("Crag", 389, 0))
+        self.assertEqual((got.action, got.code), (d.REFUSE, d.R_UNRESOLVED))
 
     def test_refusals_are_named(self):
         self.assertEqual(self.go(None, spot("Crag")).code, d.R_WATCHER_OFFLINE)
