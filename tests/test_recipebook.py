@@ -29,10 +29,14 @@ WHAT IS PINNED HERE, and why each one is worth a case:
     should say so.
 """
 
+import asyncio
 import pathlib
 import re
+import sqlite3
 import sys
+import textwrap
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -662,13 +666,6 @@ class BuyingOneThatIsActuallyUsable(unittest.TestCase):
         )
         self.assertEqual([b.entry for b in buys], [27686])
 
-    def test_the_pass_feeds_it_from_the_same_read_the_learning_half_used(self):
-        body = _code(_block("    async def _recipebook_once("))
-        self.assertIn(
-            "carried = {(item.holder, int(item.entry)) for item in held}", body
-        )
-        self.assertIn("settled, seen, carried)", body)
-
     def test_an_unreachable_house_buys_nothing(self):
         buys, skipped = recipebook.plan_purchases(
             ["Og"], [TENDERLOIN], SKILLS, {"Og": 0}, PURSES, SLOTS
@@ -804,15 +801,12 @@ class TheBridgeDecidesNothing(unittest.TestCase):
         body = _code(_block("def _insert_recipe_buy("))
         self.assertIn("auction.AUCTION_KIND", body)
 
-    def test_the_held_query_reads_the_carried_side_only(self):
-        """The `use` verb reaches worn gear, the backpack and equipped bags and
-        deliberately not the bank, so a banked recipe is not drivable."""
+    def test_the_held_query_reads_inventory_recipes(self):
         src = _source()
         sql = src[
             src.index("_RECIPE_HELD_SQL = (") : src.index("def _fetch_held_recipes(")
         ]
         self.assertIn("character_inventory", sql)
-        self.assertNotIn("character_bank", sql)
         self.assertIn("it.spellid_2 > 0", sql)
 
     def test_the_listing_query_only_takes_buyouts(self):
@@ -824,6 +818,104 @@ class TheBridgeDecidesNothing(unittest.TestCase):
         ]
         self.assertIn("a.buyoutprice > 0", sql)
         self.assertIn("it.spellid_2 > 0", sql)
+
+
+class RecipeInventoryLocations(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            ATTACH DATABASE ':memory:' AS acore_world;
+            CREATE TABLE characters (guid INTEGER, name TEXT);
+            CREATE TABLE character_inventory (guid INTEGER, bag INTEGER, slot INTEGER, item INTEGER);
+            CREATE TABLE item_instance (guid INTEGER, itemEntry INTEGER);
+            CREATE TABLE acore_world.item_template (
+                entry INTEGER, name TEXT, class INTEGER, RequiredSkill INTEGER,
+                RequiredSkillRank INTEGER, spellid_2 INTEGER, AllowableClass INTEGER,
+                RequiredLevel INTEGER
+            );
+            INSERT INTO characters VALUES (1, 'Cook');
+            INSERT INTO character_inventory VALUES
+                (1, 0, 22, 500), (1, 0, 67, 600),
+                (1, 0, 38, 1001), (1, 500, 0, 1002),
+                (1, 0, 39, 1003), (1, 600, 0, 1004), (1, 0, 37, 1005);
+            INSERT INTO item_instance VALUES
+                (1001, 201), (1002, 202), (1003, 203), (1004, 204), (1005, 205);
+            INSERT INTO acore_world.item_template VALUES
+                (201, 'Recipe: Backpack', 9, 185, 50, 1, -1, 0),
+                (202, 'Recipe: Equipped Bag', 9, 185, 50, 2, -1, 0),
+                (203, 'Recipe: Bank Slot', 9, 185, 50, 3, -1, 0),
+                (204, 'Recipe: Bank Bag', 9, 185, 50, 4, -1, 0),
+                (205, 'Recipe: Advanced', 9, 185, 200, 5, -1, 0);
+        """)
+        sqlite_cursor = db.cursor()
+        conn = mock.MagicMock()
+        conn.__enter__.return_value = conn
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.execute.side_effect = lambda sql, params: sqlite_cursor.execute(
+            sql.replace("%s", "?"), params
+        )
+        cursor.fetchall.side_effect = lambda: [dict(row) for row in sqlite_cursor]
+        self.insert_learn = mock.Mock(return_value=1)
+        self.insert_buy = mock.Mock(return_value=1)
+        self.listings = []
+        namespace = {
+            "asyncio": asyncio,
+            "auction": auction,
+            "recipebook": recipebook,
+            "log": mock.Mock(),
+            "_connect": mock.Mock(return_value=conn),
+            "_names_of": mock.Mock(return_value=["Cook"]),
+            "_fetch_recipe_skills": mock.Mock(return_value={"Cook": {185: 75}}),
+            "_fetch_recipe_verdicts": mock.Mock(return_value=[]),
+            "_recent_recipe_keys": mock.Mock(return_value=set()),
+            "GIVE_RETRY_MINUTES": 20,
+            "_fetch_recipe_member_meta": mock.Mock(return_value=({}, {})),
+            "_insert_learn": self.insert_learn,
+            "_fetch_auctioneer": mock.Mock(return_value={"faction": 1}),
+            "_fetch_teams": mock.Mock(return_value={"Cook": "alliance"}),
+            "_fetch_recipe_listings": mock.Mock(return_value=self.listings),
+            "_fetch_guild_money": mock.Mock(
+                return_value=[{"name": "Cook", "money": 1000}]
+            ),
+            "_fetch_free_slots": mock.Mock(return_value={"Cook": 5}),
+            "_insert_recipe_buy": self.insert_buy,
+        }
+        source = _source()
+        held_sql = source[
+            source.index("_RECIPE_HELD_SQL = (") : source.index(
+                "def _fetch_held_recipes("
+            )
+        ]
+        pass_source = textwrap.dedent(_block("    async def _recipebook_once("))
+        bridge_code = held_sql + _block("def _fetch_held_recipes(") + "\n" + pass_source
+        exec(compile(bridge_code, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+        self.run_recipe_pass = namespace["_recipebook_once"]
+        self.bridge = mock.Mock(_mid_run=mock.AsyncMock(return_value=False))
+
+    async def test_only_eligible_carried_recipes_queue_use(self):
+        await self.run_recipe_pass(self.bridge)
+        self.assertEqual(
+            self.insert_learn.call_args_list,
+            [mock.call("Cook", "use guid:1001"), mock.call("Cook", "use guid:1002")],
+        )
+
+    async def test_banked_recipes_block_duplicate_purchases(self):
+        self.listings.extend(
+            recipebook.Listing(
+                entry, entry, "Recipe", 100, auction.HOUSE_ALLIANCE, 185, 50
+            )
+            for entry in (203, 204)
+        )
+        await self.run_recipe_pass(self.bridge)
+        self.insert_buy.assert_not_called()
+
+        self.listings.append(
+            recipebook.Listing(206, 206, "Recipe", 100, auction.HOUSE_ALLIANCE, 185, 50)
+        )
+        await self.run_recipe_pass(self.bridge)
+        self.insert_buy.assert_called_once_with("Cook", auction.buy_command(206))
 
 
 class TheLoopIsRegisteredInBothPlaces(unittest.TestCase):
@@ -965,6 +1057,7 @@ class TheClassNineTriage(unittest.TestCase):
                 "required_rank": 0,
                 "recipe_spell": 21849,
                 "allowable_class": 32256,
+                "carried": 1,
                 "required_level": 50,
             },
             {
@@ -976,6 +1069,7 @@ class TheClassNineTriage(unittest.TestCase):
                 "required_rank": 0,
                 "recipe_spell": 21849,
                 "allowable_class": 32256,
+                "carried": 1,
                 "required_level": 50,
             },
             {
@@ -987,6 +1081,7 @@ class TheClassNineTriage(unittest.TestCase):
                 "required_rank": 0,
                 "recipe_spell": 0,
                 "allowable_class": -1,
+                "carried": 1,
                 "required_level": 0,
             },
         ]
