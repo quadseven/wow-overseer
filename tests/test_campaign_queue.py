@@ -1147,8 +1147,75 @@ class TheDecreeQueueCard(unittest.TestCase):
                 ("Zug", 0, "ragefire", 50, map_server.WEB_SOURCE),
                 ("Zug", 1, "wailing", 50, map_server.WEB_SOURCE),
             ],
-            [params for _, params in cursor.calls[1:]],
+            [params for _, params in cursor.calls[1:-1]],
         )
+
+    def test_the_operators_order_ends_the_familys_trade_turn(self):
+        # #3805: a turn started a minute before the order held it for an hour.
+        order = decree.plan_order(
+            {"section": decree.QUEUE, "family": "Zug", "entries": ORDER}, roster_rows()
+        )
+        cursor = FakeCursor()
+        from unittest import mock
+
+        with mock.patch.object(map_server, "_connect", return_value=FakeConn(cursor)):
+            map_server._apply_order(order)
+        self.assertEqual((campaignqueue.TURN_END_SQL, ("Zug",)), cursor.calls[-1])
+        self.assertIn("finished = 1", campaignqueue.TURN_END_SQL)
+        self.assertNotIn("DELETE", campaignqueue.TURN_END_SQL)
+
+    def test_a_clear_leaves_the_trade_turn_alone(self):
+        order = decree.plan_order(
+            {"section": decree.QUEUE, "family": "Zug", "clear": True}, roster_rows()
+        )
+        cursor = FakeCursor()
+        from unittest import mock
+
+        with mock.patch.object(map_server, "_connect", return_value=FakeConn(cursor)):
+            map_server._apply_order(order)
+        self.assertNotIn(campaignqueue.TURN_END_SQL, [sql for sql, _ in cursor.calls])
+
+    def test_only_a_persons_order_ends_a_trade_turn(self):
+        self.assertTrue(campaignqueue.ends_trade_turn("web:overseer"))
+        self.assertTrue(campaignqueue.ends_trade_turn("discord:7"))
+        for own in ("overseer:planner", "overseer:farm", "overseer:spire", ""):
+            self.assertFalse(campaignqueue.ends_trade_turn(own), own)
+
+    @staticmethod
+    def _bridge_write_calls(source: str) -> list:
+        calls = []
+
+        class Cursor:
+            rowcount = 1
+            lastrowid = 9
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, sql, params):
+                calls.append((sql, params))
+
+            def cursor(self):
+                return self
+
+        ns = _load(
+            ["_write_queue"], {"_connect": Cursor, "campaignqueue": campaignqueue}
+        )
+        plan = campaignqueue.Plan(
+            "Zug", "", (campaignqueue.Entry("ragefire", 5),), False, ""
+        )
+        ns["_write_queue"](plan, source)
+        return calls
+
+    def test_the_bridge_write_ends_the_turn_for_a_person_only(self):
+        for source, ends in (("discord:7", True), ("overseer:farm", False)):
+            calls = self._bridge_write_calls(source)
+            self.assertEqual(
+                ends, (campaignqueue.TURN_END_SQL, ("Zug",)) in calls, source
+            )
 
     def test_the_console_shows_each_familys_queue(self):
         queue = [_q(1, "ragefire", 50, "active", 0), _q(2, "wailing", 50, "queued", 1)]

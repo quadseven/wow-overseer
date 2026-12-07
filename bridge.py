@@ -5256,12 +5256,20 @@ def _queue_owned_items(family: str, target: int) -> set:
         return {int(row["entry"]) for row in cur.fetchall()}
 
 
-def _fetch_queue_rows() -> list:
-    """Every queued and active entry, every family. [] with no table yet."""
+def _fetch_queue_rows(parked: bool = False) -> list:
+    """Every queued and active entry, every family. [] with no table yet.
+
+    A Molten Core order held until its raid can enter (mcorder.held) is left
+    out unless `parked`, so every reader of the queue sees its family free
+    for the preparation while the order stands as 'queued'."""
     try:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(campaignqueue.SELECT_PENDING_SQL)
-            return [dict(row) for row in cur.fetchall()]
+            rows = [dict(row) for row in cur.fetchall()]
+            if parked:
+                return rows
+            return [r for r in rows
+                    if not mcorder.held(r, _MC_PARKED, _MC_HOLD_READ[0])]
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
             return []
@@ -5588,7 +5596,8 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
         if entry.get("status") == campaignqueue.QUEUED:
             return _spire_withdraw(family, names, rows, standing)
         move = spirerun.ending(rows, bool(standing.get("cleared")),
-                               float(standing.get("age") or 0))
+                               float(standing.get("age") or 0),
+                               int(standing.get("restages") or 0))
         if move is None:
             return False
         log.info("spire: %s: %s", campaignqueue._family(family),
@@ -5643,8 +5652,10 @@ def _mc_say(family: str, line: str) -> None:
 
 
 def _mc_roster(family: str, names: list):
-    """The first-kill roster the family's guild would form now, as a typed
-    first-kill order forms it (_plan_raid_seats), without writing anything."""
+    """(first-kill roster, approved lineup, mcorder.Readiness) for the
+    family's guild now, the roster formed as a typed first-kill order forms
+    it (_plan_raid_seats), without writing anything. None when nobody could
+    be placed."""
     with _connect() as conn, conn.cursor() as cur:
         holes = ", ".join(["%s"] * len(names))
         cur.execute(raidrun.GUILD_MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608
@@ -5653,9 +5664,75 @@ def _mc_roster(family: str, names: list):
         seats = raidrun.seat_rows(family, mcorder.KEYWORD, lineup)
         if not seats:
             return None
-        return raidrun.first_kill_roster(
-            mcorder.KEYWORD, lineup, _seat_current_rows(cur, seats),
-            raidrun.first_kill_quorum())
+        current = _seat_current_rows(cur, seats)
+        ready = mcorder.Readiness.read(current)
+        roster = raidrun.first_kill_roster(
+            mcorder.KEYWORD, lineup, current, raidrun.first_kill_quorum())
+        return roster, lineup, ready
+
+
+# Molten Core self-orders held until their raid can enter: queue id -> family
+# key. Rebuilt by every queue pass (_mc_hold_family); _fetch_queue_rows leaves
+# them out. A restart empties it, and until the first queue pass refills it
+# every queued self-order counts as held (_MC_HOLD_READ).
+_MC_PARKED: dict = {}
+_MC_HOLD_SAID: dict = {}
+# Whether a hold pass has run since start-up. Until one has, every queued
+# self-order counts as held (mcorder.held), so a restart never hands a loop
+# that reads the queue first an order the hold has not judged.
+_MC_HOLD_READ = [False]
+
+
+def _mc_hold_say(family: str, line: str) -> None:
+    """Say a family's hold on change, and again every SAY_AGAIN_SECONDS so the
+    family tile (nowstatus) keeps the reason while the hold lasts."""
+    now = time.monotonic()
+    said = _MC_HOLD_SAID.get(family)
+    if not line:
+        _MC_HOLD_SAID.pop(family, None)
+        return
+    if said is None or said[0] != line or now - said[1] >= mcorder.SAY_AGAIN_SECONDS:
+        _MC_HOLD_SAID[family] = (line, now)
+        log.info("moltencore: %s: %s", campaignqueue._family(family), line)
+
+
+def _mc_hold_family(family: str, fam: dict, rows: list) -> None:
+    """One family's Molten Core hold (mcorder.standing). `rows` are its
+    pending rows with any parked order included.
+
+    While the approved lineup cannot enter, the family's own self-order is
+    parked; a started one goes back to 'queued' and the family's job back to
+    quest, the way an ended order hands it back. Nothing is cancelled. Once
+    the gate passes the order is unparked and the queue starts it."""
+    for queue_id in [i for i, f in _MC_PARKED.items() if f == family]:
+        if not any(int(r.get("id") or 0) == queue_id for r in rows):
+            del _MC_PARKED[queue_id]
+    if mcorder.own_order(rows) is None:
+        _mc_hold_say(family, "")
+        return
+    names = list(fam["names"])
+    read = _mc_roster(family, names)
+    gap = ("Molten Core waits: nobody could be placed in the raid" if read is None
+           else mcorder.hold_gate(rows, *read, raidrun.first_kill_quorum()))
+    hold = mcorder.standing(rows, gap)
+    if hold.put_back:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(mcorder.YIELD_SQL, (hold.row_id, mcorder.SOURCE))
+            put = cur.rowcount
+        if put:
+            log.warning("moltencore: %s: the started order %d goes back to queued: %s",
+                        campaignqueue._family(family), hold.row_id, gap)
+            _apply_queue_move(campaignqueue.Move(
+                quest=True, why="Molten Core waits until its raid can enter"),
+                names, family)
+    if hold.move_to is not None:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(mcorder.MOVE_SQL, (hold.move_to, hold.row_id, mcorder.SOURCE))
+    if hold.parked:
+        _MC_PARKED[hold.row_id] = family
+    else:
+        _MC_PARKED.pop(hold.row_id, None)
+    _mc_hold_say(family, hold.line)
 
 
 def _mc_family(family: str, fam: dict, rows: list) -> bool:
@@ -5675,11 +5752,13 @@ def _mc_family(family: str, fam: dict, rows: list) -> bool:
     if why:
         _mc_say(family, why)
         return False
-    roster = _mc_roster(family, list(fam["names"]))
-    if roster is None:
+    read = _mc_roster(family, list(fam["names"]))
+    if read is None:
         _mc_say(family, "short: nobody could be placed in the raid")
         return False
-    decision = mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum())
+    roster, _, ready = read
+    decision = mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum(),
+                              ready)
     if decision.action != mcorder.ORDER:
         _mc_say(family, decision.line)
         return False
@@ -5737,6 +5816,10 @@ def _write_queue(plan, source: str, new_ids: list | None = None) -> int:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(campaignqueue.CANCEL_SQL, (plan.family,))
         changed = cur.rowcount or 0
+        # A person's order ends the family's live trade turn (#3805), or the
+        # queue yields the job past the order for up to an hour.
+        if plan.entries and campaignqueue.ends_trade_turn(source):
+            cur.execute(campaignqueue.TURN_END_SQL, (plan.family,))
         for position, entry in enumerate(plan.entries):
             params = (plan.family, position, entry.keyword, entry.runs, source[:64])
             if entry.goal_item:
@@ -6162,10 +6245,13 @@ def _save_trade_turn(family: str, turn) -> None:
                      1 if turn.released else 0))
 
 
-def _fetch_last_run_end(leader: str):
-    """Epoch seconds the leader's newest run ended; None with none."""
+def _fetch_last_run_end(names) -> int | None:
+    """Epoch seconds the newest run led by any of the family's `names` ended;
+    None with none (campaignqueue.LAST_RUN_END_SQL)."""
+    names = [str(n) for n in names] or [""]
     with _connect() as conn, conn.cursor() as cur:
-        cur.execute(campaignqueue.LAST_RUN_END_SQL, (leader,))
+        cur.execute(campaignqueue.LAST_RUN_END_SQL.format(  # noqa: S608 - placeholders only
+            holes=", ".join(["%s"] * len(names))), tuple(names))
         row = cur.fetchone()
     ended = (row or {}).get("ended")
     return int(ended) if ended is not None else None
@@ -9350,6 +9436,15 @@ def _ranks_due(cur, roster) -> dict:
             level, money, skills, known.get(name, ()), wanted.get(name, ()),
             visited=visits.get(name, ()))
         due[name] = ranks + tuple(s for s in recipes if s not in ranks)
+        # RIDING RIDES THE LEARN ERRAND TOO (#3727): skill 762 is a secondary
+        # line no profession names, so `ranks_due` never asks about it, and
+        # the walk-to-trainer row the family step used to write is refused
+        # for roster characters. Appended after the trades: one errand at a
+        # time, so a trade rank due now is bought first and riding next
+        # cycle.
+        riding = guildjobs.riding_due_skill(level, money, skills)
+        if riding and riding[0] not in due[name]:
+            due[name] = due[name] + riding
     return due
 
 
@@ -28200,10 +28295,24 @@ class Bridge(discord.Client):
         standin_pass = getattr(self, "_standin_pass", None)
         if standin_pass is not None:
             fams = await standin_pass(pending, fams)
+        # THE MOLTEN CORE HOLD BEFORE THE PLANNER (mcorder.standing, #3805): a
+        # self-order whose raid cannot enter is parked, and a started one goes
+        # back to queued, so the planner and every pass below see the family
+        # free to level, run dungeons and take the attunement meanwhile.
+        mc_hold = getattr(self, "_mc_hold", None)
+        if mc_hold is not None:
+            pending = await mc_hold(fams, stood)
         # THE PLANNER BEFORE THE STEP: a family whose queue is empty or on its
         # last finished entry gets its next dungeon appended here, so the step
         # below moves on to it instead of sending the family back to quest.
         if await self._plan_campaigns(pending, fams):
+            pending = campaignqueue.pending_by_family(
+                await asyncio.to_thread(_fetch_queue_rows))
+            pending = {k: v for k, v in pending.items() if k not in stood}
+        # A LEVEL-60 FAMILY ON JOB=QUEST WITH NO QUEST TARGET (#3829) must not
+        # stand idle when the planner queued no dungeon.
+        idle_quest = getattr(self, "_idle_quest_pass", None)
+        if idle_quest is not None and await idle_quest(pending, fams):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
@@ -28324,7 +28433,7 @@ class Bridge(discord.Client):
                 await asyncio.to_thread(_insert_job, name, jobs.DEFAULT,
                                         campaignqueue.SOURCE)
 
-        last = await asyncio.to_thread(_fetch_last_run_end, leader)
+        last = await asyncio.to_thread(_fetch_last_run_end, names)
         mid_run = False
         trades: dict = {}
         if tradeturn.needs_facts(last, turn, now):
@@ -28414,12 +28523,44 @@ class Bridge(discord.Client):
                               campaignqueue._family(key))
         return moved
 
+    async def _mc_hold(self, fams: dict, stood: set) -> dict:
+        """Each family's Molten Core hold (_mc_hold_family), then the pending
+        queue re-read without the parked orders. A failed read keeps that
+        family's hold as it was. Runs whether or not the self-order is on:
+        an order it wrote earlier still holds its family."""
+        every = campaignqueue.pending_by_family(
+            await asyncio.to_thread(_fetch_queue_rows, True))
+        # A family off the roster, or an order no longer pending (a person's
+        # new order replaced it), holds nothing. An operator-held family keeps
+        # its hold until the hold lifts and this pass reads it again.
+        standing_ids = {int(r.get("id") or 0) for rows in every.values() for r in rows}
+        for queue_id, key in list(_MC_PARKED.items()):
+            if queue_id not in standing_ids or (key not in fams and key not in stood):
+                del _MC_PARKED[queue_id]
+        for key, fam in fams.items():
+            try:
+                await asyncio.to_thread(_mc_hold_family, key, fam, every.get(key, []))
+            except pymysql.err.MySQLError:
+                log.exception("moltencore: the hold for %s could not be read; "
+                              "a queued order stays held", campaignqueue._family(key))
+                for row in every.get(key, []):
+                    if mcorder.held(row, {}, False):
+                        _MC_PARKED[int(row["id"])] = key
+        _MC_HOLD_READ[0] = True
+        pending = campaignqueue.pending_by_family(
+            await asyncio.to_thread(_fetch_queue_rows))
+        return {k: v for k, v in pending.items() if k not in stood}
+
     async def _mc_pass(self, pending: dict, fams: dict) -> bool:
         """Each family's Molten Core self-order pass; True when any queue moved."""
         if not mcorder.enabled():
             return False
         moved = False
+        held = set(_MC_PARKED.values())
         for key, fam in fams.items():
+            if key in held:
+                # Its order stands, parked by _mc_hold: nothing to write.
+                continue
             try:
                 moved = await asyncio.to_thread(
                     _mc_family, key, fam, pending.get(key, [])) or moved
@@ -28968,6 +29109,67 @@ class Bridge(discord.Client):
             "Jev" if by_jev else "the heuristic"), source)
         return bool(written)
 
+    async def _idle_quest_pass(self, pending: dict, fams: dict) -> bool:
+        """Hand a level-60 family off an empty quest drive (#3829).
+
+        Runs after `_plan_campaigns` for families with no pending queue entry.
+        Returns True when a dungeon entry was queued so the queue pass
+        re-reads `pending`.
+        """
+        candidates = []
+        for key, fam in sorted(fams.items()):
+            if key in pending:
+                continue
+            looped_by = globals().get("_prof_loop_family")
+            if looped_by is not None and looped_by(key):
+                continue
+            leader = str(fam["leader"].get("name") or "")
+            job = str(fam["leader"].get("job") or "").strip().lower()
+            if leader and job in ("", jobs.DEFAULT):
+                candidates.append((key, fam, leader, job))
+        if not candidates:
+            return False
+        intents = await asyncio.to_thread(_fetch_family_intents)
+        queued = False
+        for key, fam, leader, job in candidates:
+            intent = intents.get(leader)
+            if not campaignplan.empty_quest_drive(intent):
+                continue
+            try:
+                queued = await self._idle_quest_for(key, fam, job, intent) or queued
+            except Exception:
+                log.exception("planner: idle-quest switch for %s failed; "
+                              "retrying next cycle", campaignqueue._family(key))
+        return queued
+
+    async def _idle_quest_for(self, key: str, fam: dict, job: str,
+                              intent: dict) -> bool:
+        """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
+        level_rows = await asyncio.to_thread(_queue_level_rows, fam)
+        levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
+        if not levels or min(levels) < campaignplan.LEVEL_CAP:
+            return False
+        facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
+        opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
+        skills = await asyncio.to_thread(_fetch_trade_skills, list(fam["names"]))
+        gather_job, gather_why = profloop.gather_job(skills)
+        switch = campaignplan.idle_quest_switch(
+            job, level_rows, intent,
+            dungeon_options=opts,
+            gather_job=gather_job, gather_why=gather_why,
+        )
+        if not switch.job:
+            return False
+        log.info("planner: %s: %s", campaignqueue._family(key), switch.why)
+        if switch.kind == "dungeon":
+            return bool(await asyncio.to_thread(
+                _append_planned, key, [], 0, switch,
+                campaignplan.IDLE_QUEST_SOURCE))
+        for name in fam["names"]:
+            await asyncio.to_thread(
+                _insert_job, name, switch.job, campaignplan.IDLE_QUEST_SOURCE)
+        return False
+
     # --- the Molten Core attunement (attunestep.py) ---------------------------
 
     async def _attunement_pass(self, pending: dict, fams: dict) -> set:
@@ -29354,7 +29556,7 @@ class Bridge(discord.Client):
             return
         if not order.text.strip():
             mine = campaignqueue.pending_by_family(
-                await asyncio.to_thread(_fetch_queue_rows)).get(key, [])
+                await asyncio.to_thread(_fetch_queue_rows, True)).get(key, [])  # a held order too
             line = campaignqueue.progress_line(
                 mine, fams[key]["leader"].get("dungeon_runs_done"))
             await channel.send(
@@ -31514,14 +31716,15 @@ class Bridge(discord.Client):
         decision = director.decide(
             watcher, target, now=now, moves=memory.moves,
             booted_at=memory.booted_at, new_target=new_target,
+            attach=director.ATTACH_MODE, attached=memory.attached,
+            view_held=memory.view_held,
         )
         source = f"watcher:{row.get('set_by', '')}"[:48]
+        ids = []
         if decision.commands:
             ids = await asyncio.to_thread(_insert_watcher_lines, decision.commands, source)
-            if decision.action == director.BOOT:
-                memory.booted_at = now
-            else:
-                memory.record_move(now)
+        memory.on_decision(decision, target, now)
+        if decision.commands:
             memory.sent_ids, memory.sent_at = list(ids), now
             log.info("watcher: %s -> %s (%s)", decision.action, picked.name, decision.reason)
         note = f"{picked.name}: {decision.action}, {decision.reason}"
@@ -31544,11 +31747,13 @@ class Bridge(discord.Client):
         world = await asyncio.to_thread(_fetch_watch_world)
         watcher = next((s for s in world["spots"] if director.is_watcher(s.name)), None)
         decision = director.retreat(
-            watcher, now=now, moves=memory.moves, unbound=memory.unbound
+            watcher, now=now, moves=memory.moves, unbound=memory.unbound,
+            attach=director.ATTACH_MODE, view_held=memory.view_held,
         )
+        memory.on_presence(watcher is not None)
         if decision.commands:
             await asyncio.to_thread(_insert_watcher_lines, decision.commands, "watcher:rest")
-            memory.record_move(now)
+            memory.on_decision(decision, watcher, now)
             if director.UNBIND_COMMAND in decision.commands:
                 memory.unbound = True
             memory.rest_at = 0.0  # look again at once: the hop is followed by the unbind
@@ -35128,22 +35333,22 @@ def _fetch_guild_run_facts(bounds) -> dict:
                      order["family"], order["keyword"], order["count"],
                      order["reason"])
         all_seated = set(live_seated)
-        # The group-leader guids of the raid heads: the characters named in
-        # overseer_raid_seat.family. A released seat is free only when its
-        # group leader is one of them (#3761).
-        try:
+        # The group-leader guids of the raid heads whose raid the module lets a
+        # seat leave (guildrun.leavable_raid_heads). A released seat is free
+        # only when its group leader is one of them (#3761); a head whose run
+        # owns its party (ASSEMBLE on) is left out, since the module refuses
+        # its members with "is already in a group" (#3801).
+        heads = sorted(guildrun.leavable_raid_heads(seat_rows))
+        raid_heads = set()
+        if heads:
             cur.execute(
-                "SELECT c.guid FROM characters c "
-                "WHERE c.name IN (SELECT DISTINCT family FROM overseer_raid_seat)"
+                "SELECT c.guid FROM characters c WHERE c.name IN (%s)"
+                % ", ".join(["%s"] * len(heads)),
+                tuple(heads),
             )
             raid_heads = {
                 int(r["guid"]) for r in cur.fetchall() if r.get("guid")
             }
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] == 1146:
-                raid_heads = set()
-            else:
-                raise
         if all_seated - seated:
             log.info("guild runs: %d raid seat(s) below level %d are not held and "
                      "level in the dungeons: %s", len(all_seated - seated),
@@ -41675,16 +41880,18 @@ def _row_float(row, key):
 
 
 def _class_quest_state(log_rows, done_rows) -> tuple:
-    """(guid -> {quest: status}, guid -> {quest}, guid -> {quest: progress})
-    from the class quest reads."""
-    log_of, done_of, progress_of = {}, {}, {}
+    """(guid -> {quest: status}, guid -> {quest}, guid -> {quest: progress},
+    guid -> {quest: (itemcount1..6)}) from the class quest reads."""
+    log_of, done_of, progress_of, items_of = {}, {}, {}, {}
     for r in log_rows or ():
         guid, quest = int(r["guid"]), int(r["quest"])
         log_of.setdefault(guid, {})[quest] = int(r["status"])
         progress_of.setdefault(guid, {})[quest] = int(r.get("progress") or 0)
+        items_of.setdefault(guid, {})[quest] = tuple(
+            int(r.get("itemcount%d" % slot) or 0) for slot in range(1, 7))
     for r in done_rows or ():
         done_of.setdefault(int(r["guid"]), set()).add(int(r["quest"]))
-    return log_of, done_of, progress_of
+    return log_of, done_of, progress_of, items_of
 
 
 def _member_supplies(supplies, guid) -> tuple:
@@ -41709,11 +41916,11 @@ def _rewarded_of(rows):
 
 
 def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, eligible,
-                                quest_state=({}, {}, {}), free_slots=None, supplies=None,
+                                quest_state=({}, {}, {}, {}), free_slots=None, supplies=None,
                                 rewarded=None, bag_slots=None, worn=None):
     """Convert fetched guild rows into members, crafters, and quest facts."""
     members, crafters = [], {}
-    quest_log, quests_done, quest_progress = quest_state
+    quest_log, quests_done, quest_progress, quest_items = quest_state
     for r in rows:
         name, guid, guild = str(r["name"]), int(r["guid"]), str(r.get("guild_name") or "")
         if name in family:
@@ -41741,6 +41948,7 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             eligible=name in eligible, quest_log=quest_log.get(guid, {}),
             quests_done=frozenset(quests_done.get(guid, ())),
             quest_progress=quest_progress.get(guid, {}),
+            quest_items=quest_items.get(guid, {}),
             tree=raidroles.tree_of(int(r.get("class_id") or 0),
                                    r.get(raidroles.KEY)),
             alive=guildrun.alive_or_unread(r),
@@ -45417,6 +45625,39 @@ def _farm_reads_for(state: dict, got: dict, gathered: int):
         stood_since=state["stand"][1])
 
 
+def _farm_skin_creatures(leader_at, skills) -> list:
+    """Skinnable beast spawns near the leader, as farmjob.Creature rows.
+
+    The skinning band's ceiling is the family's best skinning value
+    (guildjobs.skinnable_level); the survey reads the same skinnable-beast
+    spawns the craft-feed path uses (_survey_job_beasts), and a spawn with
+    no zone is dropped, as for kill drops.
+    """
+    if not leader_at or leader_at.get("map_id") is None:
+        return []
+    best = 0
+    for trades in (skills or {}).values():
+        try:
+            best = max(best, int((trades or {}).get("skinning") or 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    cap = guildjobs.skinnable_level(best)
+    if not cap:
+        return []
+    here = int(leader_at["map_id"])
+    x, y = float(leader_at.get("pos_x") or 0.0), float(leader_at.get("pos_y") or 0.0)
+    out = []
+    for spot, level in _survey_job_beasts(here, x, y, 1, cap):
+        zone = places.zone_id_at(here, spot.x, spot.y)
+        if not zone:
+            continue
+        out.append(farmjob.Creature(
+            map_id=here, zone_id=zone, x=spot.x, y=spot.y,
+            z=float(getattr(spot, "z", 0.0) or 0.0), lock_id=0,
+            name=spot.name, guid=spot.spawn, level=int(level), chance=0.0))
+    return out
+
+
 def _farm_reads(names: list, leader: str, item: int, skill: str, since: float,
                 zone_since: float | None = None, visited: dict | None = None) -> dict:
     """Everything farmjob.decide needs for one family, in one thread.
@@ -45440,12 +45681,20 @@ def _farm_reads(names: list, leader: str, item: int, skill: str, since: float,
                                        farmjob.skill_locks(skill, best))
     levels = _fetch_family_levels(names)
     # A KILL DROP (#2524): an item no node holds is read as creature spawns.
-    creatures = (_farm_item_creatures(item, leader_at, levels)
-                 if item and not spawns else [])
+    # SKINNING (#2416): a corpse field, never nodes, read the same way.
+    if skill == farmjob.SKINNING:
+        creatures = _farm_skin_creatures(leader_at, skills)
+    else:
+        creatures = (_farm_item_creatures(item, leader_at, levels)
+                     if item and not spawns else [])
     zone_levels = {}
     order = farmjob.Order(job="", item=item, skill=skill, name=name)
-    open_, _refused = (farmjob.usable_kills(order, creatures, levels) if creatures
-                       else farmjob.usable(order, spawns, skills))
+    if skill == farmjob.SKINNING:
+        open_, _refused = farmjob.usable_skins(creatures, skills, levels)
+    elif creatures:
+        open_, _refused = farmjob.usable_kills(order, creatures, levels)
+    else:
+        open_, _refused = farmjob.usable(order, spawns, skills)
     here = int((leader_at or {}).get("zone_id") or 0)
     for rank, (_far, zone, _nodes, near) in enumerate(
             farmjob.fields(open_, leader_at, visited or {}, time.time())):

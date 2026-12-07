@@ -46,6 +46,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE = modsource.MODULE
 DECISIONS = modsource.DECISIONS
 DECISIONS_H = modsource.DECISIONS_H
+MOVEMENT = modsource.SRC / "overseer_movement_ownership.h"
 PATCH = ROOT / "patches/mod-playerbots" / "0005-wander-npc-can-be-aimed.patch"
 PINS = ROOT / "UPSTREAM-PINS.env"
 MIGRATION = (
@@ -62,9 +63,9 @@ def _source() -> str:
     return modsource.read(MODULE, encoding="utf-8")
 
 
-def _function(signature: str) -> str:
+def _function(signature: str, src: str = "") -> str:
     """The whole of a member function, braces balanced."""
-    src = _source()
+    src = src or _source()
     start = src.index(signature)
     depth = 0
     for i in range(src.index("{", start), len(src)):
@@ -122,12 +123,32 @@ def _prune() -> str:
     return _function("void PruneVanished(std::set<std::string> const& stillAimed)")
 
 
+def _movement_function(signature: str) -> str:
+    """A member of OverseerMovement::MovementOwnership. The hand-back clock,
+    the claim memory and the column write moved out of TravelAimBook into
+    overseer_movement_ownership.h (mod-overseer f89b490, #1607)."""
+    return _function(signature, modsource.read(MOVEMENT, encoding="utf-8"))
+
+
+def _owner_release() -> str:
+    """The module-side release the book delegates to: it clears the column,
+    forgets the claim and stamps the hand-back clock."""
+    return _movement_function(
+        "ReleaseResult Release(std::string const& name, time_t now)"
+    ) + _movement_function("ReleaseResult ReleaseImpl(")
+
+
 def _end_travel_poll() -> str:
     return _function("void EndTravelPoll(std::set<std::string> const& stillAimed)")
 
 
 def _grace() -> str:
-    return _function("bool WithinHandbackGrace(std::string const& name)")
+    """The book's entry point and the clock it asks (MovementOwnership)."""
+    return _function("bool WithinHandbackGrace(std::string const& name)") + (
+        _movement_function(
+            "bool WithinHandbackGrace(std::string const& name, time_t now)"
+        )
+    )
 
 
 def _ratchet() -> str:
@@ -158,7 +179,11 @@ def _resolve() -> str:
 
 
 def _index() -> str:
-    return _function("void BuildTravelIndex()")
+    """The index build plus the one reader of a spawn row it calls
+    (ReadTravelSpawn, mod-overseer e9d1e86, #1727)."""
+    return _function("void BuildTravelIndex()") + _function(
+        "static TravelSpawn ReadTravelSpawn("
+    )
 
 
 def _aims() -> str:
@@ -732,9 +757,13 @@ class TheModuleActuallyReadsTheColumn(unittest.TestCase):
         line and walks the character off whatever is in between, and a
         grounded point that came from somewhere else would walk it safely to
         the wrong place."""
+        # The entry handed over is `moverEntry` since mod-overseer 3aac001
+        # (#1236): the errand's entry, or 0 while a died-on leg is walked as a
+        # place walk along the priced route.
         code = _code(_drive())
-        self.assertRegex(code, r"ChangeToWanderNpc\(entry, \w+\)")
-        self.assertIn("ChangeToWanderNpc(entry, aimAt)", code)
+        self.assertRegex(code, r"ChangeToWanderNpc\(moverEntry, \w+\)")
+        self.assertIn("ChangeToWanderNpc(moverEntry, aimAt)", code)
+        self.assertRegex(code, r"moverEntry = onRoute[^;]*\? 0 : entry;")
         grounded = re.search(r"GroundedStep\(bot, (\w+), aimAt\)", code)
         self.assertIsNotNone(
             grounded, "a place aim must be grounded before it is walked to"
@@ -830,14 +859,16 @@ class TheEightSecondConsumeDidNotEatTheErrand(unittest.TestCase):
         the variant, resetting `lastReach` and `startT`; doing that every poll
         gives a bot that oscillates instead of arriving - the failure MoveFarTo's
         own comment warns about and #2799 had to fix for the quest aim."""
+        # The guard matches the entry actually handed to ChangeToWanderNpc,
+        # `moverEntry` (mod-overseer 3aac001, #1236), not the errand's.
         code = _code(_drive())
         self.assertIn("RPG_WANDER_NPC", code)
-        self.assertIn("wander->npcEntry == entry", code)
+        self.assertIn("wander->npcEntry == moverEntry", code)
         # A position aim (`at:`, `trigger:`) has no entry to match on, so the
         # held aim also has to be at the same place before the poll stands
         # down (mod-overseer#121). For a creature aim `samePlace` is simply
         # true and the guard is what it always was.
-        self.assertIn("bool const samePlace = entry ||", code)
+        self.assertRegex(code, r"bool const samePlace =\s*moverEntry \|\|")
         # mod-overseer#293 gave the guard its missing third input. Removing a
         # strategy does not touch rpgInfo, so a character that had `new rpg`
         # taken off it by the goal supervisor still READ as walking to exactly
@@ -847,7 +878,7 @@ class TheEightSecondConsumeDidNotEatTheErrand(unittest.TestCase):
         # the character can act on the walk at all: it cannot have one in
         # flight if it cannot act, whatever its own state says.
         self.assertIn(
-            "atSameDestination = wander->npcEntry == entry && samePlace", code
+            "atSameDestination = wander->npcEntry == moverEntry && samePlace", code
         )
         self.assertRegex(
             code,
@@ -858,7 +889,7 @@ class TheEightSecondConsumeDidNotEatTheErrand(unittest.TestCase):
         """Case 3. Once the five-minute lease expires the status is no longer
         RPG_WANDER_NPC, so the guard cannot match and the write happens."""
         code = _code(_drive())
-        aim = code.index("ChangeToWanderNpc(entry, aimAt)")
+        aim = code.index("ChangeToWanderNpc(moverEntry, aimAt)")
         guard = code.index("GetStatus() == RPG_WANDER_NPC")
         self.assertLess(guard, aim, "the guard must precede the aim")
 
@@ -981,8 +1012,18 @@ class TheErrandIsBounded(unittest.TestCase):
         )
 
     def test_the_clear_escapes_the_name(self):
-        """The name came out of a table a person edits by hand."""
-        self.assertIn("Esc(name)", _code(_clear()))
+        """The name came out of a table a person edits by hand. The column
+        write moved behind MovementOwnership's AimColumn (mod-overseer
+        f89b490, #1607); the release reaches it through MovementOwner(), and
+        the roster's implementation escapes both values it writes."""
+        self.assertIn("MovementOwner().Release(name,", _code(_clear()))
+        self.assertIn("_column.ClearIfStill(name, ", _code(_owner_release()))
+        clear = _code(
+            _function(
+                "void ClearIfStill(std::string const& name, std::string const& expected) override"
+            )
+        )
+        self.assertIn("Esc(name), Esc(expected)", clear)
 
 
 class AnAimNothingCanActOnIsSaidOutLoud(unittest.TestCase):
@@ -1092,8 +1133,17 @@ class TheTwoDriversDoNotFightOverTheWheel(unittest.TestCase):
         # The clock is the book's now: the predicate asks it, the release
         # stamps it, and the constant is compared inside it.
         self.assertIn("_travelAims.WithinHandbackGrace(name)", _code(_wheel()))
-        self.assertIn("TRAVEL_HANDBACK_SECONDS", _code(_grace()))
-        self.assertIn("_handback[name] = std::time(nullptr);", _code(_clear()))
+        # The clock lives in MovementOwnership since mod-overseer f89b490
+        # (#1607): built with TRAVEL_HANDBACK_SECONDS, compared in its
+        # WithinHandbackGrace, stamped by its release with the book's now.
+        self.assertRegex(
+            _source(), r"MovementOwnership movement\{column, TRAVEL_HANDBACK_SECONDS\}"
+        )
+        self.assertIn("_handbackSeconds", _code(_grace()))
+        self.assertIn(
+            "MovementOwner().Release(name, std::time(nullptr))", _code(_clear())
+        )
+        self.assertIn("_handback[name] = now;", _code(_owner_release()))
 
     def test_the_grace_outlasts_a_whole_quest_poll_and_the_arrival_dwell(self):
         seconds = int(re.search(r"TRAVEL_HANDBACK_SECONDS = (\d+)", _source()).group(1))
@@ -1104,6 +1154,7 @@ class TheTwoDriversDoNotFightOverTheWheel(unittest.TestCase):
         """A refusal that outlives its reason is its own bug - the give-up set
         in the repick memory is swept for exactly this reason (infra#2801)."""
         self.assertIn("_handback.erase(it)", _code(_grace()))
+        self.assertIn("now - it->second < _handbackSeconds", _code(_grace()))
 
     def test_with_no_errand_the_quest_drive_is_unchanged_and_unaware(self):
         """Moment 3. An empty column and no recent release means the predicate
@@ -1125,7 +1176,7 @@ class TheTwoDriversDoNotFightOverTheWheel(unittest.TestCase):
 
 # How many `_travelAims.Release(name, <why>)` calls DriveTravel holds. The census test
 # below asserts it against the source, and its docstring names each one.
-RELEASE_CENSUS = 14
+RELEASE_CENSUS = 15
 _NUMBER_WORDS = {
     10: "Ten",
     11: "Eleven",
@@ -1147,7 +1198,7 @@ class TheErrandStateIsNotOutlivedByItsClock(unittest.TestCase):
         self.assertIn("_state.erase(name)", _code(_clear()))
 
     def test_every_release_path_goes_through_the_one_that_erases(self):
-        """Fourteen releases inside DriveTravel, and none of them may erase, or
+        """Fifteen releases inside DriveTravel, and none of them may erase, or
         forget to erase, on its own. In source order:
 
           1-2. the death-rate breaker's two (mod-overseer#272);
@@ -1164,11 +1215,17 @@ class TheErrandStateIsNotOutlivedByItsClock(unittest.TestCase):
           11.  the backstop;
           12.  the footing refusal's own bound (mod-overseer#312);
           13.  a respec done on arrival;
-          14.  a training stop leg done on arrival.
+          14.  a training stop leg done on arrival;
+          15.  a place walk whose only route crosses a zone flagged for the
+               party's deaths, refused before the character moves
+               (mod-overseer#1498).
 
         The thirteenth and fourteenth were added after the module's pin moved to
         the deployed revision: both are successes that end by arriving at a
         stop the drive was sent to, and both release through the one book.
+        The fifteenth came with the pin move to fe0ca8f3 (mod-overseer 49e4623):
+        it refuses the target first, as the death breaker does, then releases
+        through the same book.
 
         `test_the_census_lead_names_the_asserted_count` holds the first word
         of this docstring to the number asserted below, so the two cannot
@@ -1285,7 +1342,17 @@ class TheErrandStateIsNotOutlivedByItsClock(unittest.TestCase):
         self.assertIn("SweepTravelFocus(stillAimed)", end)
         prune = _code(_prune())
         self.assertIn("_state.erase(", prune)
-        self.assertIn("_handback[", prune)
+        # The prune stamps the hand-back clock through the module's
+        # ReleaseVanished since mod-overseer f89b490 (#1607).
+        self.assertIn("MovementOwner().ReleaseVanished(", prune)
+        self.assertIn(
+            "_handback[name] = now;",
+            _code(
+                _movement_function(
+                    "void ReleaseVanished(std::string const& name, time_t now)"
+                )
+            ),
+        )
 
 
 class TheResolvedSpawnIsPinnedForTheLifeOfTheErrand(unittest.TestCase):

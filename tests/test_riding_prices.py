@@ -32,17 +32,25 @@ class RidingPricesFromTheTrainerTable(unittest.TestCase):
         order = purse.order("Grugg", 60, 300 * GOLD)
         self.assertEqual(order.want(purse.RIDING).copper, 90000)
 
-    def test_the_family_step_saves_for_the_table_price(self):
+    def test_the_family_errand_saves_for_the_table_price(self):
+        # #3727: the family rank rides the learn errand, so the fee gate is
+        # riding_due_skill's float over the installed table price.
         purse.install_trainer_rows(
             [{"SpellId": purse.APPRENTICE.spell, "MoneyCost": 90000, "ReqLevel": 20}]
         )
-        step, note = guildjobs.family_riding_step(seat(money=5 * GOLD), [])
-        self.assertIsNone(step)
-        self.assertIn("saves for", note)
-        step, _ = guildjobs.family_riding_step(seat(money=10 * GOLD - 1), [])
-        self.assertIsNone(step)
-        step, _ = guildjobs.family_riding_step(seat(money=10 * GOLD), [])
-        self.assertIsNotNone(step)
+        self.assertEqual(
+            (), guildjobs.riding_due_skill(seat(money=5 * GOLD).level, 5 * GOLD, {})
+        )
+        self.assertEqual(
+            (),
+            guildjobs.riding_due_skill(
+                60, 90000 + guildjobs.FAMILY_RIDING_FLOAT - 1, {}
+            ),
+        )
+        self.assertEqual(
+            (purse.RIDING_SKILL,),
+            guildjobs.riding_due_skill(60, 90000 + guildjobs.FAMILY_RIDING_FLOAT, {}),
+        )
 
 
 if __name__ == "__main__":

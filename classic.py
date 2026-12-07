@@ -51,8 +51,8 @@ CLASSIC_CONTINENTS = (0, 1)
 
 # THE BLOOD ELF AND DRAENEI STARTING LANDS, on map 530: the four zones those
 # races level in and their two capitals. The module's Classic::IsStartingLand
-# names the same six plus the Veiled Sea (tests/test_classic.py compares
-# them). The Isle of
+# names the same six plus the Veiled Sea and The North Sea
+# (tests/test_classic.py compares them). The Isle of
 # Quel'Danas is not one: it is level-70 content.
 EVERSONG_WOODS = 3430
 GHOSTLANDS = 3433
@@ -64,6 +64,9 @@ THE_EXODAR = 3557
 # from Azuremyst by boat stand on that shore and berth, and the module counts
 # the zone as a starting land (IsStartingLand), so this side must too.
 VEILED_SEA = 3479
+# The coast north of Eversong Woods. The module counts it as a starting land
+# from mod-overseer#1528 on (NORTH_SEA_ZONE_ID), so this side does too.
+NORTH_SEA = 3455
 STARTING_LAND_ZONES = frozenset(
     {
         EVERSONG_WOODS,
@@ -73,6 +76,7 @@ STARTING_LAND_ZONES = frozenset(
         BLOODMYST_ISLE,
         THE_EXODAR,
         VEILED_SEA,
+        NORTH_SEA,
     }
 )
 
