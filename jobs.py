@@ -58,6 +58,10 @@ MODES = {
     "guild business": "charter signatures, tabard, guild bank (infra#2831)",
 }
 
+# Temporary roster jobs written by coordinators, outside the chat vocabulary.
+GUILD_CARRY = "guild carry"
+INTERNAL_MODES = frozenset({GUILD_CARRY})
+
 # Dungeon keywords are deliberately a closed vocabulary.  The C++ coordinator
 # stores the selected keyword in the existing VARCHAR(20) job column as
 # ``dungeon:<keyword>``; keeping the suffix short preserves that schema.
@@ -601,7 +605,7 @@ DOING = {
     "raid prep": "The family is getting ready to raid.",
     "fish": "The family is fishing.",
     "farm": "The family is out gathering.",
-    "guild carry": "The family is carrying a guildmate through a dungeon.",
+    GUILD_CARRY: "The family is carrying a guildmate through a dungeon.",
     "town run": (
         "The family is in town: repairing, restocking and checking the mail "
         "before the next run."
@@ -634,7 +638,7 @@ def say(mode: str, place: str | None = None) -> str:
             "and then clears it. Only the head is walked to the door: a raider "
             "who is not near it is not brought there." % where
         )
-    if mode == "guild carry":
+    if mode == GUILD_CARRY:
         return "Four family members take a guildmate into a dungeon through the finder."
     if farm_order(mode):
         return SAYS["farm"]
@@ -652,7 +656,7 @@ def say(mode: str, place: str | None = None) -> str:
 
 def describe(mode: str) -> str:
     """One sentence for what setting `mode` actually does right now."""
-    if mode == "guild carry":
+    if mode == GUILD_CARRY:
         return "An active guild finder carry is taking four family members and an under-level guildmate through a dungeon."
     if mode.startswith("dungeon:"):
         keyword = mode.split(":", 1)[1]

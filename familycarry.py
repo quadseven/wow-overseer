@@ -9,10 +9,11 @@ from dataclasses import dataclass
 
 import campaignplan
 import guildrun
+import jobs
 
 # Internal job with one driver: an active finder run recorded in
 # overseer_guild_run. The bridge gives it back when that run ends.
-JOB = "guild carry"
+JOB = jobs.GUILD_CARRY
 SOURCE = "overseer:family-carry"
 
 
