@@ -39,6 +39,96 @@ def tick():
 
 
 class RefusedAttach(unittest.IsolatedAsyncioTestCase):
+    async def test_active_family_and_run_rotate_on_watch_tick_clock(self):
+        for order in ("family cave", "run 1"):
+            with self.subTest(order=order):
+                memory = director.Memory(
+                    spec=order,
+                    target="Tanky",
+                    booted_at=90,
+                    was_present=True,
+                    view_held=True,
+                    attached=director.View("Tanky", (389, 3), 100),
+                    moves=[90 + i for i in range(director.APPEAR_BUDGET[0])],
+                )
+                row = {"spec": order, "set_by": "test", "ttl": 100}
+                spots = [
+                    director.Spot(n, 389, 3, 0, 0, 0, False, 0)
+                    for n in (director.WATCHER_NAME, "Tanky", "Heal")
+                ]
+                world = {
+                    "spots": spots,
+                    "runs": [
+                        director.Run(
+                            1,
+                            "Bonkers",
+                            "ragefire",
+                            "Tanky",
+                            ("Tanky", "Heal"),
+                            "inside",
+                            1,
+                        )
+                    ],
+                    "seats": [],
+                    "heads": {"cave": "Tanky"},
+                    "families": {"cave": ("Tanky", "Heal")},
+                }
+                commands = []
+
+                def insert(lines, source):
+                    commands.extend(lines)
+                    return [len(commands)]
+
+                env = {
+                    "director": director,
+                    "asyncio": asyncio,
+                    "time": time,
+                    "log": logging.getLogger(__name__),
+                    "_read_watch": lambda: row,
+                    "_fetch_watch_world": lambda: world,
+                    "_fetch_command_rows": lambda ids: [
+                        {"id": ids[0], "status": "done"}
+                    ],
+                    "_insert_watcher_lines": insert,
+                    "_note_watch": lambda *args: None,
+                }
+                exec(tick(), env)
+
+                async def direct(fn, *args):
+                    return fn(*args)
+
+                with (
+                    patch("asyncio.to_thread", side_effect=direct),
+                    patch.object(director, "ATTACH_MODE", True),
+                    patch("time.time", return_value=100),
+                ):
+                    await env["_watch_once"](object(), memory)
+                self.assertEqual(commands, [], order)
+                with (
+                    patch("asyncio.to_thread", side_effect=direct),
+                    patch.object(director, "ATTACH_MODE", True),
+                    patch("time.time", return_value=100 + director.SPECTATE_DWELL - 1),
+                ):
+                    await env["_watch_once"](object(), memory)
+                self.assertNotIn("watch Heal", commands, order)
+                commands.clear()
+                with (
+                    patch("asyncio.to_thread", side_effect=direct),
+                    patch.object(director, "ATTACH_MODE", True),
+                    patch("time.time", return_value=100 + director.SPECTATE_DWELL + 1),
+                ):
+                    await env["_watch_once"](object(), memory)
+                self.assertEqual(commands, ["watch Heal"], order)
+                with (
+                    patch("asyncio.to_thread", side_effect=direct),
+                    patch.object(director, "ATTACH_MODE", True),
+                    patch(
+                        "time.time", return_value=100 + 2 * director.SPECTATE_DWELL + 2
+                    ),
+                ):
+                    await env["_watch_once"](object(), memory)
+                self.assertEqual(commands, ["watch Heal", "watch Tanky"], order)
+
     async def test_off_order_reaches_release_after_a_refusal(self):
         memory = director.Memory(spec="character Tanky", target="Tanky", view_held=True)
         called = []

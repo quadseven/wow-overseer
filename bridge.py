@@ -31681,6 +31681,7 @@ class Bridge(discord.Client):
         row = await asyncio.to_thread(_read_watch)
         if not director.mandate_active(row):
             memory.spec, memory.target = "", ""
+            memory.target_since = None
             await self._watch_rest(memory)
             return
         spec_text = str(row["spec"])
@@ -31702,10 +31703,18 @@ class Bridge(discord.Client):
                 note = f"{memory.target}: {director.REFUSE}, {failed}"
                 await asyncio.to_thread(_note_watch, spec_text, memory.target, note)
                 return
+        if memory.target and memory.target_since is None:
+            memory.target_since = now
+        rotate = (
+            spec.kind in ("family", "run")
+            and memory.target_since is not None
+            and now - memory.target_since >= director.SPECTATE_DWELL
+        )
         picked = director.pick_target(
             spec, world["spots"], runs=world["runs"], seats=world["seats"],
             heads=world["heads"], families=world.get("families"), current=memory.target,
             excluded=[name for name, until in memory.refused_targets.items() if now < until],
+            rotate=rotate,
         )
         if isinstance(picked, director.Refused):
             if memory.failure and memory.backing_off(now):
@@ -31716,6 +31725,9 @@ class Bridge(discord.Client):
             return
         if picked.name != memory.target:
             new_target = True
+            memory.target_since = now
+        elif rotate:
+            memory.target_since = now
         memory.target = picked.name
         target = next((s for s in world["spots"] if s.name == picked.name), None)
         if (memory.failure and memory.backing_off(now)

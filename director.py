@@ -757,7 +757,11 @@ def _biggest_place(spots: Sequence[Spot]) -> list[Spot]:
 
 
 def _run_pick(
-    runs: Sequence[Run], by_name: Mapping[str, Spot], current: str, label: str
+    runs: Sequence[Run],
+    by_name: Mapping[str, Spot],
+    current: str,
+    label: str,
+    rotate: bool = False,
 ):
     inside = [r for r in runs if r.state == "inside"]
     if not inside:
@@ -775,6 +779,8 @@ def _run_pick(
         names = here(run)
         if names:
             keep = current if current in names else names[0]
+            if rotate and current in names:
+                keep = names[(names.index(current) + 1) % len(names)]
             who = "tank" if keep == run.tank else "member"
             return Pick(keep, f"{who} of {run.guild} run {run.id} ({run.keyword})")
     return Refused(R_NO_TARGET, f"no {label} run has a member inside yet")
@@ -787,7 +793,7 @@ def _pick_character(spec, by_name, **_):
     return Pick(name, "the named character")
 
 
-def _pick_family(spec, by_name, *, heads, families, current, **_):
+def _pick_family(spec, by_name, *, heads, families, current, rotate=False, **_):
     table = dict(heads or {})
     if not table:
         return Refused(R_NO_TARGET, "no family has a head on record")
@@ -799,7 +805,10 @@ def _pick_family(spec, by_name, *, heads, families, current, **_):
         n for n in dict.fromkeys((head, *(families or {}).get(key, ()))) if n in by_name
     ]
     if current in members:
-        return Pick(current, f"member of the {key} family")
+        chosen = (
+            members[(members.index(current) + 1) % len(members)] if rotate else current
+        )
+        return Pick(chosen, f"member of the {key} family")
     if members:
         return Pick(members[0], f"member of the {key} family")
     if head not in by_name:
@@ -818,14 +827,14 @@ def _pick_dungeon(spec, by_name, *, runs, current, **_):
     return _run_pick(mine, by_name, current, spec.arg)
 
 
-def _pick_run(spec, by_name, *, runs, current, **_):
+def _pick_run(spec, by_name, *, runs, current, rotate=False, **_):
     run = next((r for r in runs if r.id == int(spec.arg)), None)
     if run is None:
         return Refused(R_NO_TARGET, f"there is no run {spec.arg}")
     if run.state != "inside":
         state = run.state or "not inside"
         return Refused(R_NO_TARGET, f"run {run.id} is {state}, not in a dungeon")
-    return _run_pick([run], by_name, current, f"run {run.id}")
+    return _run_pick([run], by_name, current, f"run {run.id}", rotate=rotate)
 
 
 def _crowd_pick(by_name, maps, current, noun, seats=()):
@@ -874,6 +883,7 @@ def pick_target(
     families: Mapping[str, Sequence[str]] | None = None,
     current: str = "",
     excluded: Sequence[str] = (),
+    rotate: bool = False,
 ) -> Pick | Refused:
     """Who the Watcher should be beside, from the order and the world."""
     picker = _PICKERS.get(spec.kind)
@@ -890,6 +900,7 @@ def pick_target(
         heads=heads,
         families=families,
         current=current,
+        rotate=rotate,
     )
 
 
@@ -1217,6 +1228,7 @@ class Memory:
     """What the loop remembers between ticks (in memory: a restart re-boots)."""
 
     target: str = ""
+    target_since: float | None = None
     spec: str = ""
     moves: list[float] = field(default_factory=list)
     booted_at: float | None = None
@@ -1305,6 +1317,7 @@ class Memory:
         changed = spec != self.spec
         if changed:
             self.spec, self.target = spec, ""
+            self.target_since = None
             self.refused_targets.clear()
             self.sent_ids = []
             self.sent_action = ""
