@@ -680,6 +680,10 @@ class Member:
     quests_done: frozenset = frozenset()
     # Kills and items counted toward each logged quest (quest id -> total).
     quest_progress: dict = field(default_factory=dict)
+    # Per-item counts the world credits toward each logged quest
+    # (quest id -> itemcount1..6 in slot order, classquest.py), including
+    # items sitting in the bank, which the carried read never sees.
+    quest_items: dict = field(default_factory=dict)
     # The talent tree played ("Protection", "Holy"), "" when unread or a tie.
     tree: str = ""
     # False for a dead member or a ghost; a dead member is walked nowhere.
@@ -1839,6 +1843,10 @@ IN_FLIGHT_STATUSES = frozenset({"pending", "claimed", "verifying"})
 # The profession errand's own allowance per guild per pass: the rank walks and
 # the other trainer walks (TRAIN_STEPS_PER_GUILD) no longer take its slots.
 PROFESSION_STEPS_PER_GUILD = 10
+# CRAFTING HAS ITS OWN ALLOWANCE (#470). A craft cast and a vendor-reagent buy
+# shared STEPS_PER_GUILD (4) with every post, sale and farm walk of a whole
+# guild, so a pass could end with no craft step at all.
+CRAFT_STEPS_PER_GUILD = 12
 
 
 def is_profession_errand(step) -> bool:
@@ -2013,6 +2021,13 @@ def _town_trades_step(m, trades, kept, recent, cap, crafters, master):
     step = _untaken_step(m, cap, recent)
     if step is not None:
         return step, note
+    if not _cooling(m, "reagent", recent):
+        # A raid seat buys the vendor half of its next recipe too (#470):
+        # raid seats often hold the guild's crafting trades, so the buy must
+        # come before the craft.
+        step = _reagent_or_room(m, kept, recent, cap, crafters, master)
+        if step is not None:
+            return step, note
     if _cooling(m, "craft", recent):
         return None, note
     step, why = _craft_or_room(m, kept, recent, cap, crafters, master)
@@ -2649,6 +2664,40 @@ def _craft_or_room(m, kept, recent, cap, crafters, master):
     return room, ""
 
 
+def _reagent_or_room(m, kept, recent, cap, crafters, master):
+    """The vendor-half buy (reagent_buy_step), or a make-room step first when
+    the member has no free bag slot for it, or None (#470).
+
+    A bought stack needs a slot as surely as a crafted one (#2401), and a buy
+    with none is refused at the counter. Bags not read (free_slots None) buy
+    as before.
+    """
+    if m.moving:
+        return None
+    step = reagent_buy_step(m, cap)
+    if step is None or m.free_slots is None or int(m.free_slots) >= 1:
+        return step
+    if _cooling(m, ROOM_ACTION, recent):
+        return None
+    said = "%s makes room in its bags (0 free, 1 needed) to buy %s" % (
+        m.name,
+        _reagent_name(step),
+    )
+    return _room_ladder(m, said, 1, kept, None, cap, crafters, master)
+
+
+def _reagent_name(step) -> str:
+    """The vendor reagent a buy step buys, by name, for a sentence."""
+    for offers in craft_supply.REAGENTS.values():
+        for entry, name, _price, _n in offers:
+            if int(entry) == int(step.key):
+                return str(name)
+    for entry, name, _price in craft_supply.REAGENT.values():
+        if int(entry) == int(step.key):
+            return str(name)
+    return "item %d" % int(step.key)
+
+
 def _craft_name(step) -> str:
     """The recipe a craft step casts, by name, for a sentence."""
     for skill in CRAFT_SKILLS:
@@ -3175,10 +3224,10 @@ def riding_step(m, recent):
 FAMILY_RIDING_FLOAT = 10000
 
 
-# WHICH HOLD STOPS THE FAMILY RIDING STEP (ticket 3208). Nine of ten level 60
-# family members still held no Riding after the step shipped and nobody could say
-# which hold decided it. The names are a closed set; `family_riding_hold` returns
-# exactly one and decides nothing: `family_riding_step` keeps its own rules.
+# WHICH HOLD STOPS THE FAMILY RIDING ERRAND (ticket 3208). Nine of ten level 60
+# family members still held no Riding and nobody could say which hold decided
+# it. The names are a closed set; `family_riding_hold` returns exactly one and
+# decides nothing: `riding_due_skill` and learnaim keep their own rules.
 RIDING_HOLDS = (
     "not_family_or_ineligible",
     "riding_not_due",
@@ -3190,15 +3239,15 @@ RIDING_HOLDS = (
     "unread_ground",
     "no_trainer_on_map",
     "cooldown",
-    "fired",
+    "learn_errand",
 )
 
-# Holds named by the planner, outside family_riding_step.
+# Holds named by the planner, outside the riding due rule.
 PLANNER_RIDING_HOLDS = ("family_switch_off", "class_step_first", "gap_hold", "refused")
 
 
 def family_riding_hold(m, recent) -> str:
-    """The one name in RIDING_HOLDS that decides `family_riding_step` for m."""
+    """The one name in RIDING_HOLDS that decides the riding learn errand for m."""
     if m.role != FAMILY or not m.eligible:
         return "not_family_or_ineligible"
     rank = purse.riding_due(m.level, m.skill(purse.RIDING_SKILL)[1])
@@ -3220,7 +3269,7 @@ def family_riding_hold(m, recent) -> str:
         return "no_trainer_on_map"
     if _cooling(m, RIDING_ACTION, recent):
         return "cooldown"
-    return "fired"
+    return "learn_errand"
 
 
 _riding_hold_logged: dict = {}
@@ -3246,72 +3295,22 @@ def log_riding_hold(m, hold: str) -> None:
     )
 
 
-def family_riding_step(m, recent):
-    """(step or None, a note) for a roster family member short of the riding
-    rank its level allows: the walk to a riding trainer that guild members make
-    (riding_step), planned for a family member only in the gap between runs.
+def riding_due_skill(level, money, skills):
+    """(RIDING_SKILL,) when the next riding rank is due and the purse covers
+    the family float over its fee, else () (#3727).
 
-    The caller offers only members whose family is idle (familyclass.py), so no
-    dungeon, town errand or campaign holds them. Never a follower (the module
-    refuses a follower's walk), nor offline, dead or fighting; bounded to a
-    family class walk's distance (familyclass.WALK_YARDS) and asked again no
-    sooner than the riding cooldown. The member's own gold pays: the module buys
-    the rank through the core's trainer and nothing here teaches."""
-    if m.role != FAMILY or not m.eligible:
-        return None, ""
-    rank = purse.riding_due(m.level, m.skill(purse.RIDING_SKILL)[1])
-    if rank is None:
-        return None, ""
-    if int(m.money or 0) < rank.cost + FAMILY_RIDING_FLOAT:
-        return (
-            None,
-            "%s saves for %s (%s and a float of %s; it holds %s)"
-            % (
-                m.name,
-                rank.name,
-                purse.money(rank.cost),
-                purse.money(FAMILY_RIDING_FLOAT),
-                purse.money(m.money),
-            ),
-        )
-    if not m.online or not m.alive or m.in_combat or getattr(m, "follows", False):
-        return None, ""
-    if m.map_id is None or m.x is None or m.y is None:
-        return None, ""
-    if _stranded_by_no_trainer(m.name, purse.RIDING_SKILL, m.map_id, recent):
-        return (
-            None,
-            "%s waits on the map change before walking to a riding trainer" % m.name,
-        )
-    if _cooling(m, RIDING_ACTION, recent):
-        return None, ""
-    said = "%s walks to a riding trainer to buy %s for %s of its own" % (
-        m.name,
-        rank.name,
-        purse.money(rank.cost),
-    )
-    return (
-        guildcorps.Step(
-            m.name,
-            RIDING_ACTION,
-            purse.RIDING_SKILL,
-            said,
-            rows=(
-                guildcorps.Row(
-                    "cast",
-                    "walk-to-trainer skill:%d learn:%d%s"
-                    % (
-                        purse.RIDING_SKILL,
-                        rank.spell,
-                        _cap_word(familyclass.WALK_YARDS),
-                    ),
-                    str(m.map_id or 0),
-                    source_for(RIDING_ACTION, m.name),
-                ),
-            ),
-        ),
-        "",
-    )
+    A roster family member's rank is bought through the roster learn errand
+    (overseer_roster.learn_skill, learnaim.py), never through a
+    `walk-to-trainer` cast row: mod-overseer's MailWalkGate refuses that
+    walk for any roster character. bridge._ranks_due appends this skill to
+    the member's due ranks when it answers. `skills` is
+    {skill id: (value, max)}; a member with no Riding row reads ceiling 0.
+    """
+    ceiling = (skills or {}).get(purse.RIDING_SKILL, (0, 0))[1]
+    rank = purse.riding_due(level, ceiling)
+    if rank is None or int(money or 0) < rank.cost + FAMILY_RIDING_FLOAT:
+        return ()
+    return (purse.RIDING_SKILL,)
 
 
 def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, master=""):
@@ -3320,8 +3319,8 @@ def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, mas
 
     Keeps `FAMILY_RIDING_FLOAT` over the price in place of a guild member's
     purchase order, bounds every walk to `familyclass.WALK_YARDS`, and holds a
-    follower's walk or any unread ground the same way `family_riding_step`
-    does."""
+    follower's walk or any unread ground the same way the riding errand's
+    holds do."""
     if m.role != FAMILY or not m.eligible:
         return None, ""
     if not m.online or not m.alive or m.in_combat:
@@ -4958,7 +4957,7 @@ def _maintenance_step(
         if why:
             notes.append(why)
     if not _cooling(m, "reagent", recent):
-        step = reagent_buy_step(m, cap)
+        step = _reagent_or_room(m, kept, recent, cap, crafters, master)
         if step:
             return step, step.said, ""
     if not _cooling(m, "craft", recent):
@@ -5339,6 +5338,7 @@ def _plan_counters():
             "gear",
             "train",
             "profession",
+            "craft",
             "pvp",
             "level",
             "cross",
@@ -5964,18 +5964,12 @@ def _plan_family_riding(
     crafters=None,
     master="",
 ) -> None:
-    """Plan an idle family member the riding walk, or the mount step once
-    riding is held, when its class step has nothing for it (#2625, #2642)."""
-    step, note = family_riding_step(m, recent)
-    hold = family_riding_hold(m, recent)
-    if _commit_family_step(
-        m, step, note, recent, counters, busy, per_guild, steps, notes
-    ):
-        log_riding_hold(m, "fired")
-        return
-    log_riding_hold(m, "refused" if step is not None else hold)
-    if step is not None and (not m.online or m.in_combat or m.name in busy):
-        return
+    """Log why an idle family member's riding rank is or is not due, and plan
+    the mount step once riding is held, when its class step has nothing for
+    it (#2625, #2642). The rank itself is no longer planned here: a roster
+    member buys it through the learn errand (#3727), and a `walk-to-trainer`
+    row written for one is refused by the world."""
+    log_riding_hold(m, family_riding_hold(m, recent))
     mount_step_row, mount_note = family_mount_step(
         m,
         _offer_for(mounts, m.name),
@@ -6306,6 +6300,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["level"], guildlevel.STEPS_PER_GUILD
     if step.action in ("gear", "hearth", WEAPON_ACTION):
         return counters["gear"], GEAR_STEPS_PER_GUILD
+    if step.action in ("craft", "reagent"):
+        return counters["craft"], CRAFT_STEPS_PER_GUILD
     if is_profession_errand(step):
         return counters["profession"], PROFESSION_STEPS_PER_GUILD
     if step.action == "train":

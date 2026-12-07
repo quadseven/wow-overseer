@@ -190,6 +190,16 @@ _RULES = (
         ),
     ),
     (
+        # The Molten Core hold (mcorder.standing, #3805): the order stands
+        # queued and the family prepares, so the tile says why the raid waits.
+        re.compile(
+            r"^moltencore: (?P<s>\w+)'s family: Molten Core waits: (?P<why>.+)$"
+        ),
+        "family",
+        "raid_wait",
+        lambda m: ("Preparing for Molten Core", m["why"]),
+    ),
+    (
         re.compile(r"^standin: (?P<s>\w+)'s family: (?P<why>.+)$"),
         "family",
         "standin",

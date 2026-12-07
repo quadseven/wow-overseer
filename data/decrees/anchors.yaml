@@ -78,6 +78,15 @@ anchors:
     z: 108.42
     o: 3.124
     provenance: {source: acore_world.gameobject, ref: "guid 45625 (entry 175432)", observed: "2026-11-15", note: "the gameobject mod-overseer pull 1164 clicks from inside the exit yard"}
+
+  stratholme-exit-yard-landing:
+    map: 0
+    zone: 139
+    x: 3235.46
+    y: -4050.6
+    z: 108.45
+    o: 1.93522
+    provenance: {source: acore_world.areatrigger_teleport, ref: "2221 (Stratholme - Eastern Plaguelands Instance (Inside))", observed: "2026-12-05", note: "areatrigger 2221's landing in the exit yard; the point a party stands on after leaving Stratholme"}
   mo254-fall-start:
     map: 230
     zone: 1584

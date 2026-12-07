@@ -941,6 +941,53 @@ class SupplyTripTests(unittest.TestCase):
         self.assertEqual(trip.target, "5594")
         self.assertEqual(trip.unreachable, ())
 
+    def test_a_shopper_past_the_town_trip_walk_is_not_walked_to(self):
+        # Measured on the dev realm 2026-12-05 (wow-overseer#16): Tug was
+        # aimed at Bro'kin for Ot's Empty Vial and arrived in 87s, while Ot
+        # stood 4731 yards off. mod-overseer escorts a member only the last
+        # 1500 yards to the counter, so the trip bought nothing.
+        trip = craft_supply.supply_trip(
+            [craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial")],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP},
+            shopper_yards={"Ot": 4731.0},
+        )
+        self.assertEqual(trip.target, "")
+        self.assertEqual(len(trip.unreachable), 1)
+        self.assertIn("Ot is 4731 yards from Tug", trip.unreachable[0])
+        self.assertIn("1500 yard", trip.unreachable[0])
+
+    def test_a_far_shopper_does_not_hold_up_a_near_one(self):
+        trip = craft_supply.supply_trip(
+            [
+                craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial"),
+                craft_supply.Need("Utta", EMPTY_VIAL, "Empty Vial"),
+            ],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP, "Utta": GADGETZAN_MAP},
+            shopper_yards={"Ot": 4731.0, "Utta": 1164.0},
+        )
+        self.assertEqual(trip.target, "5594")
+        self.assertEqual(trip.shopper, "Utta")
+        self.assertEqual(len(trip.unreachable), 1)
+        self.assertIn("Ot", trip.unreachable[0])
+
+    def test_a_shopper_at_the_walk_limit_is_still_served(self):
+        trip = craft_supply.supply_trip(
+            [craft_supply.Need("Ot", EMPTY_VIAL, "Empty Vial")],
+            {EMPTY_VIAL: [PESTLEZUGG]},
+            leader="Tug",
+            map_id=GADGETZAN_MAP,
+            shopper_maps={"Ot": GADGETZAN_MAP},
+            shopper_yards={"Ot": craft_supply.TOWN_TRIP_WALK_LIMIT_YARDS},
+        )
+        self.assertEqual(trip.target, "5594")
+        self.assertEqual(trip.unreachable, ())
+
     def test_the_vendor_keyword_is_travels_own_and_not_a_fourth_copy(self):
         # The keyword this numeric aim replaces, and the one bridge's write
         # guard lets it refine. A fourth spelling is the one nobody checks.
@@ -1050,6 +1097,13 @@ class TheBridgeWalksTheLeaderToTheRightShop(unittest.TestCase):
         body = _bridge_block("    async def _aim_at_reagent_vendor(")
         self.assertIn("shopper_maps=shopper_maps", body)
         self.assertIn("_fetch_positions", body)
+
+    def test_the_bridge_passes_how_far_each_shopper_stands(self):
+        """A shopper past the town trip's escort walk never reaches the
+        counter, and the pure module can only set the need aside if told."""
+        body = _bridge_block("    async def _aim_at_reagent_vendor(")
+        self.assertIn("shopper_yards=shopper_yards", body)
+        self.assertIn("math.hypot(", body)
 
     def test_the_decision_is_the_pure_modules_and_not_the_bridges(self):
         body = _bridge_block("    async def _aim_at_reagent_vendor(")
@@ -1241,6 +1295,53 @@ class ThePassIsNotDarkWhileTheFamilyGathers(unittest.TestCase):
         ever stops stating it, the quotation is an appeal to nothing."""
         recruit_body = _bridge_block("    async def _recruit_once(")
         self.assertIn("EVERY OUTCOME IS LOGGED", recruit_body)
+
+
+class TripWatchTests(unittest.TestCase):
+    """wow-overseer#16. The buy is queued by a pass of this module, and the
+    pass runs once in a cycle as long as the trip's own lease. Measured
+    2026-12-05: aimed 13:01:05, 310 yards, the family back on its dungeon job
+    at 13:08:59, and the next pass at 13:12 bought nothing.
+    """
+
+    NEEDS = [("Ujja", 3371)]
+
+    def watch(self, window=600.0, now=1000.0):
+        watch = craft_supply.TripWatch(window=window)
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=now)
+        return watch
+
+    def test_a_trip_just_aimed_is_under_way(self):
+        self.assertEqual(
+            [("Jug", "the Jug cohort", (("Ujja", 3371),))],
+            self.watch().under_way(now=1090.0),
+        )
+
+    def test_it_stops_being_watched_when_its_lease_has_run_out(self):
+        self.assertEqual([], self.watch().under_way(now=1600.0))
+
+    def test_asserting_the_same_aim_again_does_not_extend_the_watch(self):
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1500.0)
+        self.assertEqual([], watch.under_way(now=1600.0))
+
+    def test_a_trip_aimed_after_the_last_one_ran_out_is_watched_afresh(self):
+        watch = self.watch()
+        watch.aimed("Jug", "the Jug cohort", self.NEEDS, now=1700.0)
+        self.assertEqual(1, len(watch.under_way(now=1800.0)))
+
+    def test_a_trip_with_everything_bought_is_over(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1090.0)
+        self.assertEqual([], watch.under_way(now=1091.0))
+
+    def test_a_buy_just_made_is_remembered_for_that_shopper_and_item_only(self):
+        watch = self.watch()
+        watch.bought("Jug", "Ujja", 3371, now=1000.0)
+        self.assertTrue(watch.just_bought("Ujja", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Oj", "entry:3371 count:5 max:100", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:33710 count:5", 2000.0))
+        self.assertFalse(watch.just_bought("Ujja", "entry:3371 count:5", 2201.0))
 
 
 if __name__ == "__main__":

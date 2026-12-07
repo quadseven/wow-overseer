@@ -589,6 +589,13 @@ class NoNewUpstreamMemberWasIntroduced(unittest.TestCase):
         "GetQuestLevel",
         "GetMinLevel",
     }
+    # rpgInfo members the build has already proven elsewhere in this file.
+    RPG_ALREADY_PROVEN = {
+        # NewRpgInfo.h:110. mod-overseer e9d1e86 (#1727) idles a leader whose
+        # working quest is cooling off; the module cites and calls it at about
+        # ten other sites, so the build has proven it.
+        "ChangeToIdle",
+    }
 
     def test_the_new_member_is_cited_where_it_is_used(self):
         self.assertIn("PlayerbotAI.h:605", _drive())
@@ -602,7 +609,7 @@ class NoNewUpstreamMemberWasIntroduced(unittest.TestCase):
     def test_the_rpg_state_is_still_reached_only_through_verified_members(self):
         body = _code(_drive())
         used = set(re.findall(r"rpgInfo\.([A-Za-z_][A-Za-z0-9_]*)", body))
-        unknown = used - set(self.VERIFIED)
+        unknown = used - set(self.VERIFIED) - self.RPG_ALREADY_PROVEN
         self.assertEqual(
             unknown, set(), "unverified rpgInfo members: %s" % sorted(unknown)
         )
@@ -623,7 +630,10 @@ class NothingElseWasQuietlyChanged(unittest.TestCase):
         body = _code(_drive())
         self.assertRegex(
             body,
-            r"if\s*\(onQuest(?:\s*&&\s*!preempted)?\)\s*\n?\s*continue;",
+            # `!blockedWorking` since mod-overseer e9d1e86 (#1727): a working
+            # quest that is cooling off is idled and repicked, not held.
+            r"if\s*\(onQuest(?:\s*&&\s*!blockedWorking)?(?:\s*&&\s*!preempted)?\)"
+            r"\s*\n?\s*continue;",
             "removing this reinstates the every-poll re-issue that #2798 and "
             "#2799 exist to prevent",
         )

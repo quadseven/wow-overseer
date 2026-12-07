@@ -234,9 +234,12 @@ class ProbesAreReadOnly(unittest.TestCase):
 
     def test_the_result_is_actually_written_back(self):
         """A probe whose answer never reaches the row answers nobody."""
+        # One WriteCommandRow carries every command write-back since
+        # mod-overseer 2c77205 (#1351); it escapes the result with EscLong.
         src = modsource.read(MODULE, encoding="utf-8")
         self.assertIn("result = '{}'", src)
-        self.assertIn("EscLong(rowResult)", src)
+        self.assertIn("EscLong(result)", src)
+        self.assertIn('WriteCommandRow(id, status, detail, rowResult, "claimed", ', src)
 
 
 if __name__ == "__main__":

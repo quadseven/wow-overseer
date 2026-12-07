@@ -5,7 +5,7 @@ in without touching live progression. A decree is the one YAML file under
 `data/decrees/` that says who is in that world, where, in what state, what to do, and
 which SQL or log assertions decide the verdict. Tracking issue: #2343.
 
-Last checked: 2026-11-15.
+Last checked: 2026-12-06.
 
 ## What ships today, and what does not
 
@@ -22,13 +22,18 @@ Shipped in this repository now:
   ConfigMap (see Judge below);
 - `python3 -m ephemeral submit`, `dispatch` and `collect`, the PC-side runner
   (see Runner below);
-- three worked example decrees in `data/decrees/`.
+- the shipped decrees in `data/decrees/`, each one a worked example of the schema.
 
-Not shipped: the world itself. The cluster side and the world image live outside
-this repository, and the whole chain from decree file to a posted verdict has not
-been run end to end. The seed step, the judge and the runner have only been run
-against fake connections, a fake `kubectl` and a fake `gh` in unit tests, never
-against a real database, cluster or GitHub issue.
+Not shipped in this repository: the world itself. The cluster side and the world
+image live outside it, in the fleet's own manifests: the nightly forge that
+builds the template images from a realm backup, the dispatcher that starts the
+suspended Jobs, and the CronJob runner that submits, collects and posts. The
+chain from decree file to a posted verdict has run end to end against a real
+database, a real cluster and a real GitHub issue, and the Runner section below
+is what ran it: a `proven` verdict with its control and treatment arms is posted
+on the fix ticket the decree proves. The seed step, the judge and the runner are
+still tested here against fake connections, a fake `kubectl` and a fake `gh`,
+which is what keeps those tests runnable without a cluster.
 
 ## Requesting a proving run
 
@@ -353,8 +358,9 @@ The numeric `proves` form names an issue in this repository and requires `box`.
 
 A ticket names its decree with one body line, `Proof: decree <id>`, on a line of
 its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
-whose Proof line names a decree that is on the default branch, proves that issue
-(either `proves` form), and has no files yet under `<results_dir>/<id>/` (no
+in `quadseven/wow-overseer` and `quadseven/mod-overseer` whose Proof line names a
+decree that is on the default branch, proves that issue (either `proves` form),
+and has no files yet under `<results_dir>/<id>/` (no
 submission record and no result). A decree whose every batch was decided
 `unclear` (an INVALID run, or fix presence unverified) posts nothing, so it comes
 due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A pending

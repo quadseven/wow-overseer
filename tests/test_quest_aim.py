@@ -191,7 +191,10 @@ class TheLeaseIsReasserted(unittest.TestCase):
         body = _code(_drive())
         self.assertLess(
             body.index("DriveChosenQuest("),
-            re.search(r"if \(onQuest(?: && !preempted)?\)\n\s+continue;", body).start(),
+            re.search(
+                r"if \(onQuest(?: && !blockedWorking)?(?: && !preempted)?\)\n\s+continue;",
+                body,
+            ).start(),
             "the RPG_DO_QUEST skip runs before the aim, so a drifted lease is never re-asserted",
         )
 
@@ -378,7 +381,9 @@ class TheAimIsReleasedOnItsOwnQuestsReward(unittest.TestCase):
     def test_a_released_aim_falls_back_rather_than_standing_still(self):
         body = _code(_drive())
         self.assertIn("stillAimed", body)
-        self.assertLess(body.index("stillAimed = false"), body.index("if (stillAimed)"))
+        # `if (stillAimed && !QuestCoolingOff(aim))` since mod-overseer e9d1e86
+        # (#1727): a cooling-off aim falls back the same way a released one does.
+        self.assertLess(body.index("stillAimed = false"), body.index("if (stillAimed"))
 
 
 class EveryMemberUsedWasVerifiedAgainstThePinnedSources(unittest.TestCase):
@@ -441,6 +446,14 @@ class EveryMemberUsedWasVerifiedAgainstThePinnedSources(unittest.TestCase):
         "GetMinLevel",
     }
 
+    # rpgInfo members the build has already proven elsewhere in this file.
+    RPG_ALREADY_PROVEN = {
+        # NewRpgInfo.h:110. mod-overseer e9d1e86 (#1727) idles a leader whose
+        # working quest is cooling off; the module cites and calls it at about
+        # ten other sites, so the build has proven it.
+        "ChangeToIdle",
+    }
+
     def test_every_arrow_member_used_is_on_the_verified_list(self):
         body = _code(_drive() + _chosen())
         used = set(re.findall(r"->([A-Za-z_][A-Za-z0-9_]*)\(", body))
@@ -450,7 +463,7 @@ class EveryMemberUsedWasVerifiedAgainstThePinnedSources(unittest.TestCase):
     def test_the_rpg_state_is_reached_through_the_verified_members_only(self):
         body = _code(_drive() + _chosen())
         used = set(re.findall(r"rpgInfo\.([A-Za-z_][A-Za-z0-9_]*)", body))
-        unknown = used - set(self.VERIFIED)
+        unknown = used - set(self.VERIFIED) - self.RPG_ALREADY_PROVEN
         self.assertEqual(
             unknown, set(), "unverified rpgInfo members: %s" % sorted(unknown)
         )

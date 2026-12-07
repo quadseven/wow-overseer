@@ -1,13 +1,21 @@
-# A family run in Blackrock Depths where one member hearths to another continent after the party is in, and
-# the STAGED_INSIDE hold that follows does not wait 15 minutes on it (mod-overseer issue 1316, fix pull 1319).
-# Start: the family stands at the Blackrock Depths door (areatrigger 1466) with one bound instance and one
-# group, and takes the dungeon job, so the run gathers, enters and clears. The family is bound in Ratchet
-# (map 1), as in brd-four-live-members-not-split-failed. Ten minutes in, Og alone hearths. The census then stages the run with four inside and Og on another map.
-# StagedInsideBackstopSeconds gives a living member on another map STAGED_INSIDE_LIVING_MEMBER_SECONDS
-# (5 minutes) instead of the 15 minute backstop, so the attempt closes split_failed naming Og well before
-# 15 minutes. Before 1319 that hold was the full 15 minutes (runs 1260347 and 1952427 on the dev realm).
-# Scope: a hearth to another continent, the case 1319 shortened. A member hearthed to a same-map bind 1000
-# to 4000 yards from the door keeps the full hold by design (out of scope in the ticket).
+# A family run in Blackrock Depths where members hearth to another continent after Magmus is credited, and
+# the STAGED_INSIDE hold that follows does not wait the old 15 minute backstop on them (mod-overseer issue
+# 1316, fix pull 1319, commit 046d0a8b).
+# Start: the whole family stands alive at Magmus in one bound Blackrock Depths instance and takes the dungeon
+# job, so the run is adopted as CLEARING and Magmus is reachable at once. The family is bound in Ratchet
+# (map 1). Four backpack slots are freed for every member: the throwaway family starts with full backpacks,
+# and a member with 3 or fewer free slots stops a dungeon run from opening. Og and Bork hearth only once
+# Magmus is credited, so the run has a real encounter in its window and they leave a party that has already
+# killed its boss.
+# Two members leave, not one, on purpose. The later #1472 rule holds a split run while four or more members
+# are inside and fighting or have credited a boss in the last two minutes
+# (SplitFailedHeldByProgress, SPLIT_HOLD_MIN_INSIDE = 4), which would mask the 15 minute backstop this
+# decree exists to prove. With three inside that exception cannot apply, so the only patience left is the
+# #1316 one: the living, seen member on another map shortens STAGED_INSIDE to
+# STAGED_INSIDE_LIVING_MEMBER_SECONDS (5 minutes), and the run closes split_failed naming Og and Bork.
+# Scope: two members hearth instead of one, so the criterion is narrower than the live box (which names one
+# member and a family landing together); it ticks the box about not waiting 15 minutes, not the earlier box
+# about a member being walked back. The family is not seeking a full clear, only the run up to Magmus.
 decree: v1
 id: brd-hearthed-member-does-not-hold-staged-15-minutes
 proves:
@@ -18,29 +26,53 @@ runs: {control: 3, treatment: 3}
 duration: 40m
 cast:
   - who: family:grug
-    set: {alive: true, health_pct: 100, homebind: {creature: "Gazlowe"}, at: {areatrigger: 1466}}
-    ceiling: "position, full health and a Ratchet homebind only; no levels, gear, items, or gold granted"
+    set: {alive: true, health_pct: 100, homebind: {creature: "Gazlowe"}, free_backpack_slots: 4, at: {creature: "Magmus"}}
+    ceiling: "position, full health, a Ratchet homebind and four free backpack slots only; no levels, gear, items, or gold granted"
 arrange:
   - instance: {map: "Blackrock Depths", as: brd, bind: family:grug}
   - group: {members: family:grug, leader: Grug}
 act:
   - at: 0s
     roster: {who: family:grug, job: "dungeon:blackrock-depths"}
-  - at: 10m
+  # The hearth waits for a real Magmus credit, so the run is CLEARING and its encounter is on record before
+  # anybody leaves. Both leave on the same held observation, which leaves three inside.
+  - when: magmus-was-credited
+    by: 20m
     command: {who: Og, kind: hearth, text: "hearth"}
+  - when: magmus-was-credited
+    by: 20m
+    command: {who: Bork, kind: hearth, text: "hearth"}
 observe:
   - name: cast-online
     role: precondition
     when: start
     online: cast
-  - name: og-is-bound-on-map-1
+  - name: five-alive-inside-brd
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters
+      WHERE guid IN (@cast) AND map = 230 AND health > 0
+    expect: {scalar: "= 5"}
+  - name: two-hearthers-bound-on-map-1
     role: precondition
     when: start
     sql: |
       SELECT COUNT(*) FROM character_homebind hb
       JOIN characters ch ON ch.guid = hb.guid
-      WHERE hb.guid IN (@cast) AND ch.name = 'Og' AND hb.mapId = 1
-    expect: {scalar: "= 1"}
+      WHERE hb.guid IN (@cast) AND ch.name IN ('Og', 'Bork') AND hb.mapId = 1
+    expect: {scalar: "= 2"}
+  # The throwaway family carries full backpacks, which stops a run from opening; four slots per member are
+  # freed by the cast set, and this shows the room exists before the job fires.
+  - name: backpack-has-room
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid IN (@cast)
+        AND (SELECT COUNT(*) FROM character_inventory i
+             WHERE i.guid = c.guid AND i.bag = 0 AND i.slot BETWEEN 23 AND 38) <= 13
+    expect: {scalar: "= 5"}
   - name: a-brd-run-opened
     role: precondition
     when: end
@@ -48,7 +80,7 @@ observe:
       SELECT COUNT(*) FROM overseer_dungeon_run
       WHERE family = 'Grug' AND map_id = 230 AND started_at >= @t0
     expect: {scalar: ">= 1"}
-  # The scenario: the party got in and cleared, and was then staged again with a member outside.
+  # The scenario: the run was CLEARING and was then staged with members outside.
   - name: the-run-was-staged-after-clearing
     role: precondition
     when: end
@@ -58,13 +90,23 @@ observe:
         AND s.detail LIKE '%-> STAGED_INSIDE%' AND s.id > c.id
       WHERE c.family = 'Grug' AND c.kind = 'phase' AND c.detail LIKE '%-> CLEARING%' AND c.created_at >= @t0
     expect: {scalar: ">= 1"}
-  - name: og-ended-off-the-instance
+  # The judge needs the core's own credited-encounter record when an instance is arranged. Magmus (credit
+  # entry 9938) is killed at the start, so the credit is in this run's window.
+  - name: magmus-was-credited
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM log_encounter
+      WHERE map = 230 AND creditEntry = 9938 AND time >= @t0
+    expect: {scalar: ">= 1"}
+  - name: og-and-bork-ended-off-the-instance
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM characters
-      WHERE guid IN (@cast) AND name = 'Og' AND map <> 230
-    expect: {scalar: "= 1"}
+      WHERE guid IN (@cast) AND name IN ('Og', 'Bork') AND map <> 230
+    expect: {scalar: "= 2"}
+  # The fix: the hold closes at the five minute living-member patience, not the fifteen minute backstop.
   - name: the-hold-closed-naming-og-short-of-15-minutes
     role: check
     when: end

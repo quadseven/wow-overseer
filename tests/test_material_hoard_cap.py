@@ -185,7 +185,7 @@ class TheCrafterKeepsRoomForARun(unittest.TestCase):
         )
         self.assertEqual(plan.grants, ())
         self.assertEqual(len(plan.blocked), 1)
-        self.assertIn("free", plan.blocked[0].said)
+        self.assertIn("free", plan.blocked[0].refusal)
 
     def test_a_crafter_receives_only_what_leaves_the_reserve(self):
         plan = materials.plan(

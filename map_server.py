@@ -131,6 +131,16 @@ ITEMS = armory.ItemBook.load(HERE)
 CRAFTBOOK = tradespec.load_craftbook(HERE)
 ITEM_COSTS = itemsource.load_costs(HERE)
 PORT = int(os.environ.get("PORT", "8080"))
+# THE READ-ONLY LISTENER. Same process, same GET table, and no write route at
+# all (ReadOnlyHandler). It exists for callers that may read the realm but
+# must never steer it: an agent pod that runs a third-party model can be
+# talked into a POST, and the main port has no auth by design (see the note
+# above _FRAMES). A network policy admits such callers to this port only.
+READONLY_PORT = int(os.environ.get("READONLY_PORT", "8081"))
+# Both listeners bind every interface: in a pod the only interface outside
+# loopback is the pod network, and the Service and network policies decide
+# who reaches each port.
+LISTEN_HOST = "0.0.0.0"  # noqa: S104 - pod network; access is set by policy
 # WHERE THIS COPY IS MOUNTED. "" at the root, "/dev" under a path. Read
 # once at import exactly as PORT is, and deliberately allowed to raise:
 # basepath.py says why a value that was SET and cannot be read must stop
@@ -5270,13 +5280,35 @@ def _split_app_build(rel: str) -> tuple[str, str]:
 # ETag and `no-cache`, because _send runs for every caller.
 SHARED_READ_SECONDS = 5.0
 SHARED_READS = readcache.ReadCache(SHARED_READ_SECONDS)
+# THE SLOW READS (#2319) take over a second to build cold, so each also keeps
+# a stale window (readcache.py): inside SHARED_READ_SECONDS the cached answer
+# is served at once; for the window after it the old answer is still served at
+# once while one build refreshes it; past the window a caller waits for a
+# build. Only a 200 is ever kept, and a refresh that fails keeps the good one.
+# Every path here is a plain read keyed by path and query, with no per-caller
+# data (tests/test_shared_reads.py lists them and the parameters they take).
+# The decree, council and health routes are #2051's, not these.
+SLOW_READ_STALE_SECONDS = 30.0
+# The aura and meter probes describe a fight in progress: a short window.
+LIVE_PROBE_STALE_SECONDS = 10.0
+SHARED_READ_WINDOWS = {
+    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+}
 # /api/runtimeline reads one post-run report per recent run id (#1603), so it
 # is shared too rather than read once per open family page.
 SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/guildgear", "/api/raidgoals", "/api/wealth",
-    "/api/runtimeline", "/api/guildrouting", "/api/guildruns", "/api/live",
-    "/api/eye",
-})
+    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
+}) | frozenset(SHARED_READ_WINDOWS)
 
 
 class _Captured:
@@ -5551,7 +5583,20 @@ def _apply_queue(cur, plan) -> int:
                     "bridge creates it when it starts", campaignqueue.TABLE,
                     exc.args[0])
         return 0
+    if plan.entries:
+        _end_trade_turn(cur, plan.family)
     return changed
+
+
+def _end_trade_turn(cur, family: str) -> None:
+    """End the family's live trade turn, so the order starts on the next
+    queue pass (campaignqueue.TURN_END_SQL, #3805). A realm with no turn
+    table yet has no turn to end."""
+    try:
+        cur.execute(campaignqueue.TURN_END_SQL, (family,))
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in _DEGRADED):
+            raise
 
 
 def _apply_priorities(cur, order: tuple) -> int:
@@ -6050,7 +6095,8 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            self._send(*SHARED_READS.get(_shared_key(path, query), build))
+            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
+            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
@@ -8101,6 +8147,30 @@ class Handler(BaseHTTPRequestHandler):
     }
 
 
+class ReadOnlyHandler(Handler):
+    """The GET half of Handler, served on READONLY_PORT.
+
+    Every method but GET is refused with 405 in parse_request, before any
+    do_* method or route table is consulted, so an unknown verb is refused
+    the same way POST is. POST_ROUTES is emptied as well: a write route is
+    unreachable here even if a later change dispatched to do_POST.
+    """
+
+    POST_ROUTES: dict = {}
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self.command == "GET":
+            return True
+        # The connection closes after a refusal: a request body may still be
+        # on the socket, and a HEAD client does not read the response body,
+        # so either leftover would otherwise be parsed as the next message.
+        self._send(405, "text/plain", b"read-only port: GET only",
+                   extra_headers=(("Allow", "GET"), ("Connection", "close")))
+        return False
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -8127,7 +8197,14 @@ def main() -> None:
     # that stays broken until restart; it never stops the map.
     start_clip_scanner()
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    # Bound before the main port, so a port clash stops the process at
+    # startup rather than leaving the readers with nothing to dial.
+    readonly = ThreadingHTTPServer((LISTEN_HOST, READONLY_PORT), ReadOnlyHandler)
+    threading.Thread(target=readonly.serve_forever, name="readonly-http",
+                     daemon=True).start()
+    log.info("serving read-only GETs on :%d", READONLY_PORT)
+
+    server = ThreadingHTTPServer((LISTEN_HOST, PORT), Handler)
     log.info("serving on :%d (threads: %s)", PORT, threading.active_count())
     server.serve_forever()
 

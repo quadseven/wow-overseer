@@ -64,8 +64,11 @@ observe:
       expect: {at_least: 1}
   - name: maraudon-party-walks-out-through-trigger-3131
     role: check
+    # The module prints the portal's outside map. Maraudon's orange-wing exit,
+    # areatrigger 3131, leads to Desolace on map 1 (areatrigger_teleport
+    # target_map 1); Uldaman's 288 above leads to map 0.
     log:
-      pattern: "all [1-9][0-9]* roster members came back out through areatrigger 3131 and are on map 0 - the run is over"
+      pattern: "all [1-9][0-9]* roster members came back out through areatrigger 3131 and are on map 1 - the run is over"
       expect: {at_least: 1}
   - name: no-uldaman-run-stalled
     role: check
