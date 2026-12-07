@@ -78,6 +78,8 @@ class Base(unittest.TestCase):
         self.cfg.relocate_waiting = False
         self.c = FakeCluster()
         self.c.now = iso()
+        for node in self.cfg.nodes:
+            self.c.put("nodes", "", node, {})
         self.kube = kube.Kubectl("wow-ephemeral", runner=self.c)
         self.c.put("resourcequotas", "wow-ephemeral", "wow-ephemeral", {
             "status": {"hard": {"requests.cpu": "10", "requests.memory": "36Gi"},
@@ -919,6 +921,25 @@ class ReviewFixesTest(Base):
 
 class CleanupTest(Base):
     """Withdrawn batches, a queue age limit and orphaned run inputs (#3407)."""
+
+    def test_a_waiting_run_on_a_missing_node_ends_invalid(self):
+        del self.c.objs[("nodes", "", "node-a")]
+        del self.c.node_stats["node-a"]
+        self.add("aaa101-c1", "control")
+
+        self.assertEqual(self.tick(), [])
+        self.assertFalse(self.has("jobs", "eph-aaa101-c1"))
+        self.assertEqual(self.reasons("aaa101-c1"), ["its node left the cluster"])
+
+    def test_a_waiting_run_on_a_live_node_can_retry_unreadable_disk_stats(self):
+        del self.c.node_stats["node-a"]
+        self.add("aaa101-c1", "control")
+
+        self.assertEqual(self.tick(), [])
+        self.assertTrue(self.suspended("aaa101-c1"))
+        self.assertFalse(self.has("configmaps", "eph-result-aaa101-c1"))
+        self.free(node_a=0.5)
+        self.assertEqual(self.tick(), ["aaa101-c1"])
 
     def request(self, batch):
         self.c.put("configmaps", "wow-ephemeral", f"eph-withdraw-{batch}", {
