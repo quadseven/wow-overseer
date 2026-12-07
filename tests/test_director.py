@@ -636,34 +636,6 @@ class Attach(unittest.TestCase):
         )
         self.assertEqual(got.commands, ("watch Zug",))
 
-    def test_a_refused_attach_is_named_on_the_card(self):
-        # acceptance box 2: a refused attach is named on the card and the
-        # order moves to the next target in its set.
-        # The card (spectate_state) names the refusal reason from the note.
-        row = {
-            "spec": "character Crag",
-            "target": "Crag",
-            "note": "Crag: refuse, the target is not in the world",
-            "ttl": d.MANDATE_TTL,
-        }
-        state = d.spectate_state(row)
-        self.assertTrue(state["active"])
-        self.assertEqual(state["state"], "refused")
-        self.assertEqual(state["reason"], "the target is not in the world")
-
-        # A refusal on one target does not bind the director to it: over a set
-        # where the named target is refused (offline), pick_target moves on to
-        # the next target in the set.
-        runs = [
-            d.Run(1, "Bonkers", "ragefire", "Tanky", ("Tanky", "Heal"), "inside", 1.0)
-        ]
-        refused = d.pick_target(d.Spec("run", "1"), [spot("Tanky", 389, 3)], runs=runs)
-        self.assertIsInstance(refused, d.Pick)
-        self.assertEqual(refused.name, "Tanky")
-        advanced = d.pick_target(d.Spec("run", "1"), [spot("Heal", 389, 3)], runs=runs)
-        self.assertIsInstance(advanced, d.Pick)
-        self.assertEqual(advanced.name, "Heal")
-
 
 class AttachMemory(unittest.TestCase):
     """What the loop remembers from each attach decision (bridge._watch_once

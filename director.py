@@ -787,7 +787,7 @@ def _pick_character(spec, by_name, **_):
     return Pick(name, "the named character")
 
 
-def _pick_family(spec, by_name, *, heads, **_):
+def _pick_family(spec, by_name, *, heads, families, current, **_):
     table = dict(heads or {})
     if not table:
         return Refused(R_NO_TARGET, "no family has a head on record")
@@ -795,6 +795,13 @@ def _pick_family(spec, by_name, *, heads, **_):
     head = table.get(key)
     if head is None:
         return Refused(R_NO_TARGET, f"no family '{key}' ({', '.join(table)})")
+    members = [
+        n for n in dict.fromkeys((head, *(families or {}).get(key, ()))) if n in by_name
+    ]
+    if current in members:
+        return Pick(current, f"member of the {key} family")
+    if members:
+        return Pick(members[0], f"member of the {key} family")
     if head not in by_name:
         text = f"{head}, head of the {key} family, is not in the world"
         return Refused(R_TARGET_OFFLINE, text)
@@ -864,14 +871,26 @@ def pick_target(
     runs: Sequence[Run] = (),
     seats: Sequence[tuple[str, str]] = (),
     heads: Mapping[str, str] | None = None,
+    families: Mapping[str, Sequence[str]] | None = None,
     current: str = "",
+    excluded: Sequence[str] = (),
 ) -> Pick | Refused:
     """Who the Watcher should be beside, from the order and the world."""
     picker = _PICKERS.get(spec.kind)
     if picker is None:
         return Refused(R_NO_TARGET, USAGE)
-    by_name = {s.name: s for s in spots if not is_watcher(s.name)}
-    return picker(spec, by_name, runs=runs, seats=seats, heads=heads, current=current)
+    by_name = {
+        s.name: s for s in spots if not is_watcher(s.name) and s.name not in excluded
+    }
+    return picker(
+        spec,
+        by_name,
+        runs=runs,
+        seats=seats,
+        heads=heads,
+        families=families,
+        current=current,
+    )
 
 
 # ----------------------------------------------------------------- the decision --
@@ -1207,8 +1226,10 @@ class Memory:
     rest_at: float = 0.0  # when an idle Watcher was last looked at
     sent_ids: list[int] = field(default_factory=list)  # move rows not yet answered
     sent_at: float = 0.0  # when those rows were queued
+    sent_action: str = ""
     failure: str = ""  # the last refusal, shown until a move goes through
     fail_until: float = 0.0
+    refused_targets: dict[str, float] = field(default_factory=dict)
     attached: View | None = None  # the last `watch` sent and not refused
     view_held: bool = False  # a `watch` went out since the last `unwatch`
 
@@ -1223,6 +1244,8 @@ class Memory:
             return ""
         failure = failure_in(rows)
         if failure:
+            if self.target and self.sent_action == ATTACH:
+                self.refused_targets[self.target] = now + FAIL_BACKOFF
             self.moves = [t for t in self.moves if t != self.sent_at]
             self.sent_ids = []
             self.attached = None
@@ -1282,6 +1305,11 @@ class Memory:
         changed = spec != self.spec
         if changed:
             self.spec, self.target = spec, ""
+            self.refused_targets.clear()
+            self.sent_ids = []
+            self.sent_action = ""
+            self.failure = ""
+            self.fail_until = 0.0
         return changed
 
     def order_active(self) -> None:
