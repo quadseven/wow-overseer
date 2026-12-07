@@ -901,7 +901,9 @@ def choose(
     fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
     fitting = _fitting(team, fit_level, map_id, zone_id, bands, masters, opens, nodes)
     if easier:
-        fitting = [f for f in fitting if int(f.band[1]) <= fit_level + council.NEAR_ENOUGH]
+        fitting = [
+            f for f in fitting if int(f.band[1]) <= fit_level + council.NEAR_ENOUGH
+        ]
     if avoid:
         avoided = {int(avoid)} if isinstance(avoid, int) else {int(z) for z in avoid}
         fitting = [f for f in fitting if f.hub.zone_id not in avoided]

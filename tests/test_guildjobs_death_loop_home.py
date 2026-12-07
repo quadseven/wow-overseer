@@ -168,7 +168,10 @@ class GearAwareEscape(unittest.TestCase):
 
         loop = replace(loop_of(level=60), zone=EASTERN_PLAGUE)
         m = member(
-            NAME, level=60, class_id=5, zone_id=EASTERN_PLAGUE,
+            NAME,
+            level=60,
+            class_id=5,
+            zone_id=EASTERN_PLAGUE,
             worn=CharacterState(NAME, 5, 60, {"chest": 36, "head": 34}),
         )
         step, _, _ = guildjobs.level_step(m, WORLD, (), 5000, loop=loop)

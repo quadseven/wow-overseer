@@ -7110,8 +7110,10 @@ def _roamers(world, m) -> dict:
 
 def _undergeared_for_escape(member, loop):
     worn = member.worn
-    return loop is not None and worn is not None and gearup.stale_gear(
-        {"level": member.level, "equipped": worn.equipped}
+    return (
+        loop is not None
+        and worn is not None
+        and gearup.stale_gear({"level": member.level, "equipped": worn.equipped})
     )
 
 
