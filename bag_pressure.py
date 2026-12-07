@@ -2769,9 +2769,8 @@ def recipe_useless_for_family(
     Returns True when:
       1. The recipe's taught spell (`taught_spell` or `spellid_2`, > 0) is in
          `holder_known_spells`; or
-      2. `family_skills` was read and nonempty, the recipe requires a trade skill
-         (`required_skill > 0`), and no member in `family_skills` holds that
-         skill (rank > 0).
+      2. `family_skills` contains observed skills, the recipe requires a trade
+         skill (`required_skill > 0`), and no member holds that skill (rank > 0).
 
     Fail closed: when neither condition is positively established, returns
     False.
@@ -2785,7 +2784,10 @@ def recipe_useless_for_family(
     known = {int(s) for s in (holder_known_spells or ()) if s is not None}
     if taught > 0 and taught in known:
         return True
-    if not family_skills:
+    # The skills reader prepopulates member names before its query. A missing
+    # table or column returns {name: {}} for each member, which is not proof
+    # that the family cannot learn an unknown recipe.
+    if not family_skills or not any(family_skills.values()):
         return False
     try:
         req_skill = int(row.get("required_skill") or 0)

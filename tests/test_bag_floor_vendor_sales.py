@@ -240,6 +240,21 @@ class UselessRecipesBoxTwo(unittest.TestCase):
             (),
         )
 
+    def test_empty_member_skill_maps_keep_unknown_recipe(self):
+        # A missing skills table or column leaves the reader's member keys
+        # intact, but gives each member an empty skill map.
+        unknown = _recipe(806, required_skill=197, taught_spell=44006)
+        family_skills = {"Trog": {}, "Tug": {}}
+        self.assertFalse(
+            bag_pressure.recipe_useless_for_family(unknown, family_skills=family_skills)
+        )
+        self.assertEqual(
+            bag_pressure.bag_floor_sales(
+                {"Trog": 0}, (), [unknown], family_skills=family_skills
+            ),
+            (),
+        )
+
 
 class LootPolicyFloorRelief(unittest.TestCase):
     """lootpolicy.floor_relief_allows unblocks floor sales and stays fail-closed."""
