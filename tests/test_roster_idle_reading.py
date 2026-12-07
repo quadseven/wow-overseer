@@ -7,6 +7,7 @@ gained lately, and a long stretch with no level below the raid tracker's next
 level milestone. Run against the roster handler with a fake database.
 """
 
+import json
 import sys
 import unittest
 
@@ -21,7 +22,7 @@ NAMES = ("Moss", "Fern", "Reed", "Oak", "Pip", "Sedge")
 LEVELS = {"Moss": 31, "Fern": 33, "Reed": 29, "Oak": 47, "Pip": 30, "Sedge": 35}
 
 
-def rules(runs=(), levelled=(), jobs=()):
+def rules(runs=(), levelled=(), jobs=(), notes=()):
     chars = [
         {
             "name": n,
@@ -64,6 +65,7 @@ def rules(runs=(), levelled=(), jobs=()):
         (("FROM overseer_guild_run",), [{"members": m} for m in runs]),
         (("FROM overseer_level",), [{"name": n, "at": at} for n, at in levelled]),
         (("FROM overseer_command",), list(jobs)),
+        (("FROM overseer_bridge_memo",), list(notes)),
         (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
     ]
 
@@ -216,6 +218,59 @@ class AStallForWeeksIsNamedAndFiled(unittest.TestCase):
         self.assertIn("unknown", by["Reed"]["blocker"])
         _code, payload = members.stuck({}, ctx)
         self.assertEqual([m["name"] for m in payload["members"]], ["Reed"])
+
+    def test_a_recorded_refusal_names_a_real_solo_stall_across_reads(self):
+        since = NOW - 8 * 24 * HOUR
+        for refusal, blocker in (
+            ("no known transport", "no known transport"),
+            (None, "unknown"),
+        ):
+            with self.subTest(refusal=refusal):
+                notes = (
+                    [
+                        {
+                            "name": "Reed",
+                            "value": json.dumps(
+                                {
+                                    "since": since,
+                                    "kind": "stall",
+                                    "last_refusal": refusal,
+                                }
+                            ),
+                        }
+                    ]
+                    if refusal
+                    else []
+                )
+                by, ctx = roster(levelled=[("Reed", since)], notes=notes)
+                member = by["Reed"]
+                self.assertEqual(member["doing"], "Stalled")
+                self.assertEqual(member["job"], "")
+                self.assertTrue(member["stuck"])
+                self.assertEqual(member["since"], since)
+                self.assertIn(blocker, member["blocker"])
+
+                _code, payload = members.stuck({}, ctx)
+                (stuck,) = payload["members"]
+                self.assertEqual(stuck["since"], since)
+                self.assertIn(blocker, stuck["blocker"])
+                (finding,) = health.stuck_findings(payload, NOW)
+                self.assertIn(blocker, finding["evidence"])
+                self.assertEqual(finding["since"], health.iso(since))
+
+    def test_an_old_or_default_note_does_not_replace_unknown(self):
+        since = NOW - 8 * 24 * HOUR
+        for note in (
+            {"since": since - HOUR, "kind": "stall", "last_refusal": "old refusal"},
+            {"since": since, "kind": "stall", "last_refusal": members.STALL_NO_RESCUE},
+        ):
+            with self.subTest(note=note):
+                by, _ = roster(
+                    levelled=[("Reed", since)],
+                    notes=[{"name": "Reed", "value": json.dumps(note)}],
+                )
+                self.assertEqual(by["Reed"]["since"], since)
+                self.assertIn("unknown", by["Reed"]["blocker"])
 
     def test_a_stall_under_the_bound_stays_unfiled(self):
         by, _ = roster(levelled=[("Reed", NOW - 6 * 24 * HOUR)])
