@@ -621,11 +621,9 @@ class Attach(unittest.TestCase):
             self.assertEqual(got.action, d.ATTACH, spec)
             self.assertEqual(got.commands, (f"watch {picked.name}",), spec)
 
-    def test_dwell_rotation_switches_target_on_its_timer_with_no_budget_wait(
-        self,
-    ):
-        # acceptance box 1: switching target in attach mode ignores the spent
-        # move budget, so a dwell rotation can switch on its timer
+    def test_attach_switches_targets_with_spent_move_budget(self):
+        # Switching to a supplied target in attach mode ignores the spent
+        # move budget. The watch-tick test covers the dwell timer.
         spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
         got = self.go(
             spot(W, 0, 0), spot("Crag", 0, 0, 900, 0), moves=spent, new_target=True
