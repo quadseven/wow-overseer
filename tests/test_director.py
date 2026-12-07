@@ -679,9 +679,7 @@ class AttachMemory(unittest.TestCase):
 
 
 class WatchLinePin(unittest.TestCase):
-    """ADR 0001: the words the director writes are the words the pinned module
-    parses. Until the pin carries them the setting must stay off by default,
-    because the module answers each line as a retired kind='gm' row."""
+    """ADR 0001: the pinned module must parse the director's watch words."""
 
     def test_the_words_match_the_pinned_module(self):
         header = modsource.read(modsource.DECISIONS_H)
@@ -697,7 +695,7 @@ class WatchLinePin(unittest.TestCase):
             self.assertTrue(d.observer_allows(f"{words['WATCH_VERB']} Crag"))
             self.assertTrue(d.observer_allows(words["UNWATCH_VERB"]))
         else:
-            self.assertFalse(d.attach_mode({}))
+            self.fail("pinned module lacks the watch verbs required by attach mode")
 
 
 if __name__ == "__main__":

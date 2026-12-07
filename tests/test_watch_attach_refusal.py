@@ -75,7 +75,7 @@ class RefusedAttach(unittest.IsolatedAsyncioTestCase):
                 }
                 commands = []
 
-                def insert(lines, source):
+                def insert(lines, source, commands=commands):
                     commands.extend(lines)
                     return [len(commands)]
 
@@ -84,8 +84,8 @@ class RefusedAttach(unittest.IsolatedAsyncioTestCase):
                     "asyncio": asyncio,
                     "time": time,
                     "log": logging.getLogger(__name__),
-                    "_read_watch": lambda: row,
-                    "_fetch_watch_world": lambda: world,
+                    "_read_watch": lambda row=row: row,
+                    "_fetch_watch_world": lambda world=world: world,
                     "_fetch_command_rows": lambda ids: [
                         {"id": ids[0], "status": "done"}
                     ],
@@ -211,11 +211,11 @@ class RefusedAttach(unittest.IsolatedAsyncioTestCase):
                     "families": {"cave": (first, "Heal")},
                 }
 
-                def insert(commands, source):
+                def insert(commands, source, inserted=inserted):
                     inserted.extend(commands)
                     return [8]
 
-                def note(spec, target, message):
+                def note(spec, target, message, notes=notes):
                     notes.append(
                         {"spec": spec, "target": target, "note": message, "ttl": 100}
                     )
@@ -225,8 +225,8 @@ class RefusedAttach(unittest.IsolatedAsyncioTestCase):
                     "asyncio": asyncio,
                     "time": time,
                     "log": logging.getLogger(__name__),
-                    "_read_watch": lambda: row,
-                    "_fetch_watch_world": lambda: world,
+                    "_read_watch": lambda row=row: row,
+                    "_fetch_watch_world": lambda world=world: world,
                     "_fetch_command_rows": lambda ids: [
                         {"id": 7, "status": "error", "detail": "camera denied"}
                     ],
@@ -244,6 +244,8 @@ class RefusedAttach(unittest.IsolatedAsyncioTestCase):
                 ):
                     await env["_watch_once"](object(), memory)
                     state = director.spectate_state(notes[-1])
+                    self.assertEqual(notes[-1]["spec"], order)
+                    self.assertEqual(notes[-1]["target"], first)
                     self.assertEqual(state["state"], "refused")
                     self.assertIn("camera denied", state["reason"])
                     await env["_watch_once"](object(), memory)
