@@ -37996,7 +37996,10 @@ def _vault_room_ask(free_slots: dict, sellable: dict):
     name, no trip.
     """
     now = time.monotonic()
-    for taker in sorted(_VAULT_ROOM_ASK):
+    # The keys are snapshotted first: `list(dict)` copies under the GIL in
+    # one C call, while sorting the live dict yields to the bank pass's
+    # worker thread between items and can meet a size change mid-iteration.
+    for taker in sorted(list(_VAULT_ROOM_ASK)):
         entry = _VAULT_ROOM_ASK.get(taker)
         if entry is None:  # noted and dropped between the sort and here
             continue
