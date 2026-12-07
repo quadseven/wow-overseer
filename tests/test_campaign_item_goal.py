@@ -277,10 +277,7 @@ class BridgeItemGoal(unittest.TestCase):
         ns["_ensure_queue_store"]()
         ns["_ensure_queue_store"]()
         # Three queue columns and the trade turn table's added columns.
-        self.assertEqual(
-            3 + len(queue.TURN_ADDED_COLUMNS),
-            sum(sql.startswith("ALTER TABLE") for sql in calls),
-        )
+        self.assertEqual(7, sum(sql.startswith("ALTER TABLE") for sql in calls))
         self.assertIn("goal_item", queue.CREATE_SQL)
         self.assertIn("goal_item", queue.SELECT_PENDING_SQL)
 
