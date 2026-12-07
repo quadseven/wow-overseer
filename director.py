@@ -58,15 +58,11 @@ WATCHER_NAME = os.environ.get("OVERSEER_WATCHER_NAME", "Watcher").strip() or "Wa
 def attach_mode(env: Mapping[str, str]) -> bool:
     """Is the camera attached by viewpoint (#3807, a spike) instead of moved?
 
-    Off unless OVERSEER_WATCH_ATTACH says on. The module answers `watch` and
+    On unless OVERSEER_WATCH_ATTACH says off. The module answers `watch` and
     `unwatch` only from the revision that parses them, so the setting is turned
     on for a world whose worldserver runs that revision."""
-    return (env.get("OVERSEER_WATCH_ATTACH") or "").strip().lower() in (
-        "1",
-        "true",
-        "on",
-        "yes",
-    )
+    value = (env.get("OVERSEER_WATCH_ATTACH") or "").strip().lower()
+    return value not in ("0", "false", "off", "no")
 
 
 ATTACH_MODE = attach_mode(os.environ)
@@ -994,13 +990,14 @@ def _place_for_attach(
     watcher: Spot, target: Spot, moves, now: float, new_target: bool
 ) -> Decision:
     """Attach mode with the target on another map or instance: the body goes
-    there by the old route (same rate limit, same unbind before an instance),
-    and the next tick on the same place writes the `watch` line."""
+    there by the old route (same unbind before an instance), with no move
+    budget, no follow range and no appear gap, and the next tick on the same
+    place writes the `watch` line."""
     if watcher.group_leader:
         return _refuse(R_GROUPED)
     if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
         return _refuse(R_UNRESOLVED)
-    return _held(moves, now, new_target) or _route(watcher, target)
+    return _route(watcher, target)
 
 
 def _held(moves, now, new_target) -> Decision | None:
