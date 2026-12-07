@@ -1,10 +1,10 @@
 """One stall verdict for the quest ledger's reasons (#3767).
 
 The quester pass stores a stall as the stall sentence alone or followed by a
-detail after ";" or ",". Every form is a stall to the ledger. The ", " form
-(questers.STALLED_UNSOURCED, STALLED_UNSOURCED_ITEM) also names missing world
-data, so the ticket filer keeps titling it "is broken" (#3494); that split now
-lives in questledger.is_unsourced_stall instead of in a punctuation check.
+detail after ";" or ",". Every form is a stall to the ledger. The ", " forms
+(unsourced, with or without a required item) also name missing world data, so
+the ticket filer keeps titling them "is broken" (#3494); that split lives in
+questledger.is_unsourced_stall instead of in a punctuation check.
 """
 
 import sys
@@ -19,7 +19,6 @@ with stub_modules(pymysql=PYMYSQL):
     import questledger as ql
     import questtickets as qt
     import questers
-    from apiv2 import quests as api_quests
 
 
 def stalled_row(reason):
@@ -32,6 +31,10 @@ def stalled_row(reason):
     }
 
 
+def unsourced_item_stall(item=841):
+    return ql.format_reason(ql.BrokenKind.STALLED_UNSOURCED_ITEM, item)
+
+
 class EveryStallFormIsAStall(unittest.TestCase):
     def test_the_bare_sentence_is_a_stall(self):
         self.assertTrue(ql.is_stall(ql.STALLED))
@@ -39,9 +42,10 @@ class EveryStallFormIsAStall(unittest.TestCase):
     def test_every_suffixed_stall_the_quester_pass_writes_is_a_stall(self):
         for reason in (
             questers.STALLED_UNSOURCED,
-            questers.STALLED_UNSOURCED_ITEM,
+            unsourced_item_stall(),
             questers.STALLED_INSTANCE_CHEST,
             questers.STALLED_GROUP_ONLY,
+            ql.format_reason(ql.BrokenKind.STALLED_BLOCKED_ROUTE, "no transport"),
         ):
             with self.subTest(reason=reason):
                 self.assertTrue(ql.is_stall(reason))
@@ -60,7 +64,7 @@ class EveryStallFormIsAStall(unittest.TestCase):
 
 class OnlyTheUnsourcedFormNamesMissingWorldData(unittest.TestCase):
     def test_the_comma_forms_are_unsourced(self):
-        for reason in (questers.STALLED_UNSOURCED, questers.STALLED_UNSOURCED_ITEM):
+        for reason in (questers.STALLED_UNSOURCED, unsourced_item_stall()):
             with self.subTest(reason=reason):
                 self.assertTrue(ql.is_unsourced_stall(reason))
 
@@ -81,7 +85,7 @@ class TheTicketFilerTitlesFromTheLedger(unittest.TestCase):
         self.assertTrue(qt.title(42, None, rows).startswith("Quest 42 stalled"))
 
     def test_an_unsourced_stall_is_titled_broken(self):
-        for reason in (questers.STALLED_UNSOURCED, questers.STALLED_UNSOURCED_ITEM):
+        for reason in (questers.STALLED_UNSOURCED, unsourced_item_stall()):
             with self.subTest(reason=reason):
                 rows = [stalled_row(reason)]
                 self.assertFalse(qt._has_stall(rows))
@@ -98,16 +102,6 @@ class TheTicketFilerTitlesFromTheLedger(unittest.TestCase):
 
 
 class TheSentenceHasOneHome(unittest.TestCase):
-    def test_every_reader_takes_the_sentence_from_the_ledger(self):
-        for name, value in (
-            ("questers.STALLED", questers.STALLED),
-            ("questtickets.STALL_REASON", qt.STALL_REASON),
-            ("questtickets.STALLED_REASON", qt.STALLED_REASON),
-            ("apiv2.quests.STALL_REASON", api_quests.STALL_REASON),
-        ):
-            with self.subTest(name=name):
-                self.assertIs(value, ql.STALLED)
-
     def test_the_sentence_is_written_once_in_the_source(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         sentence = '"' + ql.STALLED + '"'

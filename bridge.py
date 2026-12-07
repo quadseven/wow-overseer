@@ -47509,7 +47509,7 @@ def _quester_held(name: str, value) -> dict:
     trusted = value.pop(QUESTER_STALL_CLOCK_KEY, None) == QUESTER_STALL_CLOCK
     held, dropped = {}, []
     for q, reason in value.items():
-        if not trusted and str(reason).startswith(questers.STALLED):
+        if not trusted and questledger.is_stall(reason):
             dropped.append(int(q))
             continue
         held[int(q)] = str(reason)
