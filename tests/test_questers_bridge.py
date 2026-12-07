@@ -557,6 +557,22 @@ class TheQuesterPass(unittest.TestCase):
         run.run()
         self.assertEqual(run.recorded, [])
 
+    def test_owned_unique_reward_clears_stale_turn_in_refusal_memo(self):
+        member = quester(
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        memo = "the turn-in NPC would not take it: the core will not reward it now"
+        run = Pass(
+            [member],
+            broken={"Mirra": {5401: memo, 2: questers.ENDER_MISSING}},
+            ledger={("Mirra", 5401): "taken", ("Mirra", 2): "broken"},
+            ledger_reasons={("Mirra", 2): questers.ENDER_MISSING},
+        ).run()
+
+        self.assertEqual(run.recorded, [])
+        self.assertEqual(run.broken_written, {"Mirra": {2: questers.ENDER_MISSING}})
+
     def test_a_world_fact_replaces_a_stale_stall_in_the_ledger(self):
         broken = questers.Broken(
             "Mirra", 3, "Report to Goldshire", questers.ENDER_MISSING, True

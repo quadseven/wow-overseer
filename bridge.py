@@ -4043,6 +4043,112 @@ def _released_floor_fits(
     return released
 
 
+_FLOOR_RELIEF_SALES: dict = {}
+_FLOOR_RELIEF_LOCK = threading.Lock()
+
+
+def _floor_relief_context(holder, guid):
+    with _FLOOR_RELIEF_LOCK:
+        return _FLOOR_RELIEF_SALES.get((holder, int(guid)))
+
+
+def _fetch_floor_sale_scope(names, guids):
+    """Authoritative carried (holder, guid) pairs for this vendor pass."""
+    if not names or not guids:
+        return frozenset()
+    sql = (
+        "SELECT c.name AS holder, ii.guid AS item_guid FROM character_inventory ci "
+        "JOIN characters c ON c.guid = ci.guid "
+        "JOIN item_instance ii ON ii.guid = ci.item "
+        "WHERE c.name IN (%s) AND ii.guid IN (%s) "
+        "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+        "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+        "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+    ) % (",".join(["%s"] * len(names)), ",".join(["%s"] * len(guids)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, [*names, *guids])
+        return frozenset((str(r["holder"]), int(r["item_guid"]))
+                         for r in cur.fetchall())
+
+
+def _floor_relief_gear_inputs(names, gear_rows, fits):
+    """Read holder upgrades and positively declined carried gear."""
+    wearers = _fetch_wearers(list(names))
+    scored = _fetch_scored_gear(list(names))
+    if not wearers or not scored:
+        return set(), set()
+    plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
+                           book=_jev_item_book())
+    upgrades = {int(e.guid) for e in plan.equips}
+    declined = {int(r["item_guid"]) for r in gear_rows
+                if fits.get(int(r["item_guid"])) == disposition.FIT_NOBODY
+                and int(r["item_guid"]) not in upgrades}
+    return upgrades, declined
+
+
+def _floor_relief_recipe_inputs(names):
+    """Read carried recipes and their holder's known spells and family skills."""
+    recipes = [r for r in _fetch_clearance_items(names)
+               if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
+    spells = [int(r.get("taught_spell") or 0) for r in recipes
+              if int(r.get("taught_spell") or 0) > 0]
+    known: dict = {}
+    for row in _fetch_crafter_known(names, spells):
+        known.setdefault(str(row["name"]), set()).add(int(row["spell"]))
+    return recipes, known, _fetch_recipe_skills(names)
+
+
+def _bag_floor_relief_sales(
+    names: list, free_slots: dict, gear_rows: list,
+    fits: dict, sellable_counts: dict, bank_keeps=None,
+) -> tuple:
+    """Extra vendor sales for family members at or below the bag floor (#3731).
+
+    `bag_pressure.bag_floor_sales` selects just enough declined/waited carried
+    gear and useless recipes to lift each member off the floor, and records the
+    relief context in `_FLOOR_RELIEF_SALES` so `lootpolicy.floor_relief_allows`
+    lets those exact rows through `_policy_refusal` / `_policy_refused_pairs`.
+    """
+    at_floor = _at_floor(names, free_slots)
+    if not at_floor:
+        with _FLOOR_RELIEF_LOCK:
+            for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+                del _FLOOR_RELIEF_SALES[key]
+        return ()
+    holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
+    recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
+    sales = bag_pressure.bag_floor_sales(
+        free_slots, gear_rows, recipe_rows,
+        fits=fits, holder_upgrades=holder_upgrades,
+        declined_guids=declined_guids, known_spells=known_spells,
+        family_skills=family_skills, keep_names=OWNER_KEEPS,
+        existing_counts=sellable_counts,
+    )
+    # Re-read the inventory scope before granting a policy exception. A stale
+    # or mismatched candidate must never acquire a vendor permission.
+    try:
+        carried = _fetch_floor_sale_scope(sorted(at_floor),
+                                          sorted({int(c.item_guid) for c in sales}))
+    except Exception:
+        log.exception("bag floor: cannot validate carried sale scope")
+        carried = frozenset()
+    sales = tuple(c for c in sales
+                  if (c.holder, int(c.item_guid)) in carried
+                  and int(c.item_guid) not in (bank_keeps or {}))
+    recipe_guids = {int(r["item_guid"]) for r in recipe_rows}
+    relief = {}
+    for cand in sales:
+        relief[(cand.holder, int(cand.item_guid))] = {
+            "free_slots": free_slots.get(cand.holder),
+            "recipe_useless": int(cand.item_guid) in recipe_guids,
+        }
+    with _FLOOR_RELIEF_LOCK:
+        for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+            del _FLOOR_RELIEF_SALES[key]
+        _FLOOR_RELIEF_SALES.update(relief)
+    return sales
+
+
 def _bag_hold_read(names, claim_store) -> tuple:
     """Read the bags of a family whose campaign a Jev interlude holds, so an
     interlude does not end its bag hold (#872).
@@ -6229,6 +6335,7 @@ def _fetch_trade_turns() -> dict:
                     counted=float(row["counted_seconds"]),
                     off=float(row["off_seconds"]),
                     released=bool(row["released"]),
+                    finished_at=float(row["finished_at"]),
                 )
                 for row in cur.fetchall()
             }
@@ -6243,7 +6350,7 @@ def _save_trade_turn(family: str, turn) -> None:
         cur.execute(campaignqueue.TURN_UPSERT_SQL,
                     (family, int(turn.run_ended), float(turn.started),
                      1 if turn.over else 0, float(turn.counted), float(turn.off),
-                     1 if turn.released else 0))
+                     1 if turn.released else 0, float(turn.finished_at)))
 
 
 def _fetch_last_run_end(names) -> int | None:
@@ -7849,6 +7956,19 @@ def _fetch_family_intents() -> dict:
     with _connect() as conn, conn.cursor() as cur:
         rows = _situation_try(cur, "family intent", _FAMILY_INTENT_SQL, ())
     return {str(r["leader_name"]): r for r in rows or ()}
+
+
+def _walk_intent_signal(leader: str) -> tuple:
+    """(current_kind, intent_fresh) for the town errand's walk-ended question
+    (#3616): the kind of walk the module's intent book says it is driving,
+    and whether the row is fresh enough to say it (jev_family_intent's
+    FRESH_SECONDS). A realm without the table, or a book gone quiet, reads
+    ("none", False): a book that says nothing proves nothing, and the errand
+    keeps the empty-column rule it has always had."""
+    row = _fetch_family_intents().get(leader, {})
+    age = row.get("module_age")
+    fresh = age is not None and age <= jev_family_intent.FRESH_SECONDS
+    return str(row.get("current_kind") or "none"), fresh
 
 
 def _family_upkeep(names: list) -> dict:
@@ -13655,6 +13775,8 @@ class Bridge(discord.Client):
         facts = await self._prof_loop_facts(key, names, skills, errand)
         door_known, door = await asyncio.to_thread(_queued_run_door, key)
         facts = dataclasses.replace(facts, jobs=on_job, run_queued=door_known)
+        facts = dataclasses.replace(
+            facts, trade_turn=key in globals().get("_TRADE_TURN", ()))
         gather_why = facts.gather_why
         if key not in _PROF_LOOPS:
             await asyncio.to_thread(_prof_loop_restore, key)
@@ -15572,9 +15694,10 @@ class Bridge(discord.Client):
             _recent_guild_gift_keys, GIVE_RETRY_MINUTES
         )
         # A GIFT MOVES THE WAY A PLAYER'S WOULD (#189): a give when the two
-        # stand together, a letter when the family holder stands at a
-        # mailbox, and otherwise it waits and the log says for what. Never a
-        # give across a distance, which mod-overseer#566 refuses.
+        # stand together, a letter when the family holder stands settled at a
+        # mailbox (the posting set is judged on the settled read, #3837), and
+        # otherwise it waits and the log says for what. Never a give across a
+        # distance, which mod-overseer#566 refuses.
         family_names, leader = await asyncio.to_thread(_family_of, cohort)
         where, posting = await self._guild_gift_facts(gifts, leader=leader)
         fresh, waits, waiting = [], [], []
@@ -15649,7 +15772,25 @@ class Bridge(discord.Client):
         )
 
     async def _guild_gift_facts(self, gifts, leader: str = "") -> tuple:
-        """Where each gift's two characters stand, and which holders are at a mailbox."""
+        """Where each gift's two characters stand, and which holders are at a mailbox.
+
+        A HOLDER THE FIRST READ PUTS AT A BOX IS JUDGED AGAIN ON A SETTLED
+        READING (#3837), the mail pass's own gate (`_mail_once` judged its
+        takes this way after the measured 2026-09-27 walking-past refusals,
+        pinned in tests/test_mail_settled.py): one fresh row says where a
+        holder WAS, and a family walking past a mailbox covers seven yards a
+        second, so a letter written on it comes back `mailbox not in range` a
+        second later. Measured live on 2026-12-06: three bursts of the same
+        eight letters, all refused, zero delivered. The settled read is
+        fail-closed - a holder it cannot read standing still waits one more
+        pass, which is lateness, never a wrong row.
+
+        ONLY THE POSTING SET IS SETTLED, AND ONLY WHEN IT IS NON-EMPTY: the
+        sleep is per pass and only on a pass that was about to write rows
+        (#1141's reasoning), and the give path stays on the first read - a far
+        give is refused for distance, a fact about one instant, and that
+        refusal never counts toward stuck (`handover.is_range_refusal`).
+        """
         names = sorted(
             {g.holder for g in gifts} | {g.taker for g in gifts}
             | ({leader} if leader else set())
@@ -15657,6 +15798,10 @@ class Bridge(discord.Client):
         positions = await asyncio.to_thread(_fetch_positions, names)
         holders = sorted({g.holder for g in gifts})
         posting = await asyncio.to_thread(_holders_at_mailbox, holders, positions)
+        if posting:
+            settled = await self._settled_positions(sorted(posting))
+            posting = await asyncio.to_thread(
+                _holders_at_mailbox, sorted(posting), settled)
         return handover.spots(positions), posting
 
     async def _guild_gear_share_once(self, family_names: list,
@@ -16894,6 +17039,22 @@ class Bridge(discord.Client):
             log.info("economy: the family is at the floor and a vendor trip "
                      "would free %d slot(s) between its members at the floor "
                      "(sellable %s), so the trip goes", freed, sellable_counts)
+        # THE VAULT'S TAKER NEEDS THE ROOM, AND THE TOWN TRIGGER IS NOT ITS
+        # QUESTION (#3634). The bank pass notes, when the vault clearance is
+        # skipped for bag room, which taker it waits on. A trip that can lift
+        # that taker past the floor a withdrawal keeps unlocks the vault for
+        # the next bank pass, and the trigger of 3 free slots is the wrong bar
+        # for that need; one the taker cannot pass still stays home, and a
+        # stale or absent ask is no ask at all.
+        vault_room = globals().get("_vault_room_ask")
+        if not trip_worth and vault_room is not None:
+            taker = vault_room(free_slots, sellable_counts)
+            if taker:
+                trip_worth = True
+                log.info("economy: the vault's clearance waits on %s's bag "
+                         "room (free slots %s, sellable %s), so the trip goes "
+                         "to make the withdrawal's room", taker, free_slots,
+                         sellable_counts)
         if not trip_worth and not in_run and any(sellable_counts.values()):
             waited = await asyncio.to_thread(_fetch_vendor_wait_seconds, names)
             # Looked up: the economy tests load this pass in isolation.
@@ -17260,6 +17421,15 @@ class Bridge(discord.Client):
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
         _count_sales(sellable_counts, gear_sales,
                      await asyncio.to_thread(refuse, gear_sales))
+        floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
+        floor_sales = await asyncio.to_thread(
+            floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
+            bank_keeps,
+        )
+        floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
+        floor_sales = _accepted_floor_sales(
+            floor_sales, await asyncio.to_thread(refuse, floor_sales))
+        _count_sales(sellable_counts, floor_sales)
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -17390,6 +17560,11 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
+        if floor_sales:
+            seen_guids = {c.item_guid for c in candidates}
+            candidates = tuple(candidates) + tuple(
+                c for c in floor_sales if c.item_guid not in seen_guids
+            )
         if not candidates:
             log.info("economy: no safe carried vendor goods")
             return
@@ -20694,7 +20869,8 @@ class Bridge(discord.Client):
         minutes for a handful of moved counts was a quarter of the log.
         A listing of a vault stack is withdrawn for the house by the guild
         bank pass (`_queue_guild_withdrawals`); a give or a vendor sale of a
-        vault stack is still only the plan, and the line says so.
+        vault stack is withdrawn by the same pass since #2602, and the line
+        says so.
         """
         forecast = await asyncio.to_thread(_bank_forecast, names, True)
         lines = [line.summary for line in forecast.lines]
@@ -20705,8 +20881,8 @@ class Bridge(discord.Client):
         planned = [d for d in forecast.decisions()
                    if d.action in (bankforecast.GIVE, bankforecast.VENDOR)]
         log.info("bank forecast: %s%s%s", forecast.headline(),
-                 "; the vault's %d give and vendor decision(s) are the plan only, "
-                 "and its listings are withdrawn for the house" % len(planned)
+                 "; the vault's %d give and vendor decision(s) are withdrawn "
+                 "by the bank pass" % len(planned)
                  if planned else "",
                  _family_label(cohort))
         for line in fresh:
@@ -21156,6 +21332,8 @@ class Bridge(discord.Client):
             if self._quester_death_loop_step(m, death_facts, cap, mono):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
+            for qid in questers.owned_reward_refusal_holds(m, held):
+                held.pop(qid)
             held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
             retry_stalls = questers.stalled_holds_with_actionable_objectives(
@@ -23324,6 +23502,8 @@ class Bridge(discord.Client):
             master = (weaponskill.choose_master(
                 masters, {need.spell}, team, int(m.map_id), at)
                 or weaponskill.choose_far_master(
+                    masters, {need.spell}, team, int(m.map_id))
+                or weaponskill.choose_island_master(
                     masters, {need.spell}, team, int(m.map_id)))
             offers[name] = weaponskill.offer(need, master)
         return offers
@@ -25130,12 +25310,29 @@ class Bridge(discord.Client):
             # ended the walk (a refusal, a stuck leader, a quest drive that
             # took over) and the write below starts it again. Only an EMPTY
             # column counts; another writer's aim is the lease's business
-            # (infra#3703). advance releases the errand at the bound.
+            # (infra#3703). advance releases the errand at the bound. And an
+            # aim still standing over a walk the module put down counts too
+            # (#3616): the module never erases an aim its book did not
+            # claim, the stale aim fences every later aim, and the pass
+            # that wrote it hands that one aim back (walk_ended, then the
+            # exact compare-and-swap) before the empty-column read.
             # Looked up: the adapter tests load this method in isolation.
             column = globals().get("_current_travel_npc")
             if (state.phase == townerrand.GO and state.go_aimed
                     and column is not None):
-                aim_lost = not await asyncio.to_thread(column, leader)
+                standing = await asyncio.to_thread(column, leader)
+                signal = globals().get("_walk_intent_signal")
+                clear = globals().get("_release_trade_errand")
+                intent = None
+                if standing and signal is not None:
+                    intent = await asyncio.to_thread(signal, leader)
+                if (intent is not None and clear is not None
+                        and townerrand.walk_ended(
+                            standing, _hub_aim(hub), *intent)):
+                    await asyncio.to_thread(clear, leader, standing)
+                    aim_lost = not await asyncio.to_thread(column, leader)
+                else:
+                    aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
                 state = townerrand.aimed(state)
         new, line = townerrand.advance(
@@ -28408,9 +28605,19 @@ class Bridge(discord.Client):
             fam = fams.get(key)
             if fam is not None and rows:
                 try:
-                    if key in globals().get("_PROF_LOOP_YIELD", ()):
-                        # The profession loop's slice for this queued run is
-                        # spent: the dungeon job stands, no turn is given.
+                    yielded = key in globals().get("_PROF_LOOP_YIELD", ())
+                    turn = turns.get(key)
+                    if yielded and turn is not None and not turn.over:
+                        deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
+                        if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                            _PROF_LOOP_YIELD.discard(key)
+                            log.info("trade handoff: %s queue -> trade; deadline %.0f",
+                                     campaignqueue._family(key), deadline)
+                            yielded = False
+                    if yielded:
+                        # A run inside, or a queued slice still within its
+                        # bound, keeps the queue's job.
+                        _TRADE_TURN_SEEN.pop(key, None)
                         pass
                     elif await self._trade_turn_family(
                             key, fam, turns.get(key), TRADE_TURN_SECONDS,
@@ -28501,7 +28708,8 @@ class Bridge(discord.Client):
             await asyncio.to_thread(_save_trade_turn, key, said.turn)
             return True
         if said.action == tradeturn.END:
-            await asyncio.to_thread(_save_trade_turn, key, said.turn)
+            await asyncio.to_thread(_save_trade_turn, key,
+                                    dataclasses.replace(said.turn, finished_at=now))
             _TRADE_TURN_SEEN.pop(key, None)
             before = _TRADE_TURN_START.pop(key, None)
             if before is None:
@@ -28522,7 +28730,7 @@ class Bridge(discord.Client):
         if said.action == tradeturn.SKIP:
             await asyncio.to_thread(
                 _save_trade_turn, key,
-                tradeturn.Turn(int(last or 0), now, True))
+                tradeturn.Turn(int(last or 0), now, True, finished_at=now))
             log.info("trade turn: %s skips - %s", label, said.reason)
             return False
         if said.action != tradeturn.START:
@@ -37476,6 +37684,12 @@ def _count_sales(counts: dict, sales, refused=frozenset()) -> None:
         counts[sale.holder] = counts.get(sale.holder, 0) + 1
 
 
+def _accepted_floor_sales(sales, refused) -> tuple:
+    """Keep only floor sales that the writer's policy would permit."""
+    return tuple(sale for sale in sales
+                 if (sale.holder, _sale_guid(sale)) not in refused)
+
+
 def _policy_refused_pairs(sales) -> frozenset:
     """The (holder, item guid) of each sale the loot policy keeps from a vendor.
 
@@ -37500,8 +37714,21 @@ def _policy_refused_pairs(sales) -> frozenset:
     for sale in sales:
         guid = int(_sale_guid(sale))
         row = rows.get(guid)
-        if row is None or not lootpolicy.allowed(
-                _policy_verdict(sale.holder, row, classes), "sell"):
+        if row is None:
+            refused.add((sale.holder, guid))
+            continue
+        verdict = _policy_verdict(sale.holder, row, classes)
+        # Source-shape tests load this function alone; production installs the
+        # locked reader above. Without it, no exception is granted.
+        relief_reader = globals().get("_floor_relief_context")
+        relief = relief_reader(sale.holder, guid) if relief_reader else None
+        try:
+            allowed_relief = bool(relief and lootpolicy.floor_relief_allows(
+                verdict, row, sale.holder, **relief))
+        except Exception:
+            log.exception("economy: floor relief policy failed for item %s", guid)
+            allowed_relief = False
+        if not lootpolicy.allowed(verdict, "sell") and not allowed_relief:
             refused.add((sale.holder, guid))
     return frozenset(refused)
 
@@ -37971,7 +38198,8 @@ _CLEARANCE_SQL = (
     "ii.count AS count, ii.flags AS instance_flags, it.name AS name, "
     "it.class AS item_class, it.Quality AS quality, it.SellPrice AS sell_price, "
     "it.bonding AS bonding, it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -38008,7 +38236,8 @@ _CLEARANCE_MATERIALS_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -38041,7 +38270,8 @@ _WITHDRAWN_FOR_SALE_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -38087,6 +38317,101 @@ def _withdrawn_for_sale_routes(names: list) -> dict:
             for row in _fetch_withdrawn_for_sale(names)}
 
 
+# THE VAULT'S ROOM ASK (#3634). The bank pass notes it when the clearance is
+# skipped for bag room; the vendor pass reads it when it judges a trip.
+# In-memory on purpose: the bank pass refreshes it every cycle (ten minutes)
+# and the TTL outlives one, so a stale ask never holds the travel column.
+_VAULT_ROOM_ASK_TTL_SECONDS = 900.0
+# taker name -> (wanted stacks, monotonic when noted, the family that noted it)
+_VAULT_ROOM_ASK: dict = {}
+
+
+def _note_vault_room_ask(names: list, taker: str, wanted: int) -> None:
+    """(Re)note that the vault clearance waits on `taker`'s bag room."""
+    if taker and wanted > 0:
+        _VAULT_ROOM_ASK[str(taker)] = (
+            int(wanted), time.monotonic(),
+            frozenset(str(n) for n in names or ()))
+
+
+def _forget_vault_room_ask(names: list) -> None:
+    """Drop the asks the bank pass `names` noted: nothing waits on them."""
+    family = frozenset(str(n) for n in names or ())
+    # The note is written from the bank pass's worker thread and this read
+    # can run on the loop: iterate a snapshot, never the live dict.
+    for taker in [t for t, (_w, _when, fam) in list(_VAULT_ROOM_ASK.items())
+                  if fam == family]:
+        _VAULT_ROOM_ASK.pop(taker, None)
+
+
+def _vault_room_ask(free_slots: dict, sellable: dict):
+    """The vault taker a vendor trip could lift past the withdrawal floor.
+
+    The withdrawal keeps `WITHDRAW_KEEP_FREE` free slots on its taker, so a
+    trip that cannot carry the taker past that floor cannot unlock the vault
+    and is not worth the walk (infra#4190's rule, asked of the vault's floor
+    rather than the town trigger). Unknown or stale facts fail closed: no
+    name, no trip.
+    """
+    now = time.monotonic()
+    # The keys are snapshotted first: `list(dict)` copies under the GIL in
+    # one C call, while sorting the live dict yields to the bank pass's
+    # worker thread between items and can meet a size change mid-iteration.
+    for taker in sorted(list(_VAULT_ROOM_ASK)):
+        entry = _VAULT_ROOM_ASK.get(taker)
+        if entry is None:  # noted and dropped between the sort and here
+            continue
+        wanted, when, _family = entry
+        if wanted <= 0 or now - when > _VAULT_ROOM_ASK_TTL_SECONDS:
+            _VAULT_ROOM_ASK.pop(taker, None)
+            continue
+        free = (free_slots or {}).get(taker)
+        if not isinstance(free, int) or free < 0:
+            continue
+        offered = int((sellable or {}).get(taker) or 0)
+        if free + offered > bankforecast.WITHDRAW_KEEP_FREE:
+            return taker
+    return None
+
+
+def _vault_room_note(names: list, forecast, takers, placed, pending,
+                     taken: int) -> None:
+    """The vault pass's word on bag room (#3634).
+
+    With the guild master the only taker and its bags full,
+    `plan_surplus_withdrawals` plans nothing and the vault stands still. This
+    logs the skip once per change (not every pass), and notes the ask the
+    vendor pass reads, so a sale that lifts the taker past the withdrawal
+    floor lets the next bank pass take the planned stacks. Nothing is noted
+    when a taker has room (a refusal then was a daily allowance, which a sale
+    cannot lift) or when the pass planned a withdrawal or wants none; either
+    way a note of this family's is dropped.
+    """
+    family = frozenset(str(n) for n in names or ())
+    wanted = len(bankforecast.clearance_candidates(
+        forecast, planned=placed, pending=pending))
+    order = sorted(takers or (), key=lambda w: (w.rank, w.name))
+    if wanted <= 0 or taken > 0 or not order:
+        _forget_vault_room_ask(names)
+        return
+    room, _used = bankforecast.room_after(
+        order, placed, bankforecast.WITHDRAW_VISIT_STACKS,
+        bankforecast.WITHDRAW_KEEP_FREE)
+    stuck = [w for w in order if room[w.name] <= 0]
+    if not stuck or len(stuck) != len(order):
+        return
+    master = stuck[0]
+    line = ("the vault holds %d stack(s) to give or vendor, but %s keeps %d "
+            "free bag slot(s) and a withdrawal keeps %d free on its taker, so "
+            "nothing comes out; the vendor pass is asked to make room" % (
+                wanted, master.name, master.free_slots,
+                bankforecast.WITHDRAW_KEEP_FREE))
+    fresh, _gone = _unsaid("vault clearance", family, [line])
+    for note in fresh:
+        log.info("guild bank: %s", note)
+    _note_vault_room_ask(names, master.name, wanted)
+
+
 def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     """bankforecast.plan_withdrawals over the guild's live facts; blocking.
 
@@ -38106,6 +38431,9 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     clearing = any(d.action in (bankforecast.VENDOR, bankforecast.GIVE)
                    for d in forecast.decisions())
     if not selling and not crafting and not clearing and not gear_routes:
+        # NO CLEARANCE WANTED: an ask this family's earlier passes noted has
+        # nothing left to wait for (#3634).
+        _forget_vault_room_ask(names)
         return ()
     try:
         free = _fetch_free_slots(names)
@@ -38136,8 +38464,12 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     if selling:
         placed += bankforecast.plan_withdrawals(
             forecast, takers, pending=pending, planned=placed)
-    return placed + bankforecast.plan_surplus_withdrawals(
+    surplus = bankforecast.plan_surplus_withdrawals(
         forecast, takers, planned=placed, pending=pending)
+    # THE STALL SAYS ITS NAME (#3634): nothing taken out while the vault
+    # wants stacks out is the room note's, not a silent pass.
+    _vault_room_note(names, forecast, takers, placed, pending, len(surplus))
+    return placed + surplus
 
 
 def _clearance_sales(routes) -> tuple:
@@ -38974,7 +39306,16 @@ def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
     policy lets it go: the one test the row writers and the guild sale plan
     (`_guild_sale_policy`) share."""
     verdict = _policy_verdict(holder, row, classes)
-    return None if lootpolicy.allowed(verdict, kind) else verdict
+    if lootpolicy.allowed(verdict, kind):
+        return None
+    if kind == "sell":
+        relief_reader = globals().get("_floor_relief_context")
+        relief = (relief_reader(holder, int(row.get("item_guid") or 0))
+                  if relief_reader else None)
+        if relief and lootpolicy.floor_relief_allows(
+                verdict, row, holder, **relief):
+            return None
+    return verdict
 
 
 # How long the policy's read of one carried stack is reused by the guild sale
@@ -39887,13 +40228,21 @@ def _recent_guild_gift_keys(minutes: int) -> set:
     window shared across them would let one pass silence another's retry.
     `source` is the column that names which pass wrote a row, so it is the one
     that can answer "did I already ask for this".
+
+    A REFUSAL FOR RANGE IS LEFT OUT, the reading `_recent_mail_keys` gives for
+    takes (#3837): nothing moved, so nothing was spent, and the letter is
+    asked again from the settled reading at the box instead of held for the
+    whole window. Held, the same letters sat out `GIVE_RETRY_MINUTES` after
+    every refused burst and came back on the next pass at a box, refused
+    again - three bursts of the same eight letters in one day, none landed.
     """
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT target_name, target_arg, command FROM overseer_command "
             "WHERE source = 'guildshare' "
-            "  AND created_at > NOW() - INTERVAL %s MINUTE",
-            (int(minutes),),
+            "  AND created_at > NOW() - INTERVAL %s MINUTE "
+            "  AND NOT (kind = 'mail' AND status = 'error' AND detail = %s)",
+            (int(minutes), MAIL_RANGE_REFUSAL),
         )
         return {
             (row["target_name"], row["target_arg"], row["command"])

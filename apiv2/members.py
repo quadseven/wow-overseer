@@ -1163,6 +1163,23 @@ def _stuck_notes(ctx) -> dict:
     return out
 
 
+def _stall_refusal(roster: dict, notes: dict) -> dict:
+    """Name a concrete refusal on the same measured member stall episode."""
+    for member in roster["members"]:
+        if member.get("stuck_kind") != "stall":
+            continue
+        note = notes.get(member["name"]) or {}
+        if note.get("kind") != "stall" or note.get("since") != member.get("since"):
+            continue
+        refusal = re.sub(r"\s+", " ", str(note.get("last_refusal") or "")).strip()
+        if refusal and refusal not in (STALL_NO_RESCUE, "no refusal reason recorded"):
+            member["blocker"] = (
+                f"No level gained for {agenda.span(int(member['stalled_s']))}: "
+                f"{refusal}."
+            )
+    return roster
+
+
 def stuck_view(roster: dict, notes: dict | None = None) -> dict:
     """The /api/v2/stuck shape: the stuck members only, longest first, and
     their digest (stuck_digest)."""
@@ -1214,7 +1231,7 @@ def _roster_payload(ctx) -> dict:
 
 def _build_roster(ctx) -> dict:
     f = fetch(ctx)
-    return build(
+    roster = build(
         f["families"],
         f["guild"],
         f["chars"],
@@ -1231,6 +1248,9 @@ def _build_roster(ctx) -> dict:
         f.get("leveled"),
         f.get("run_of"),
     )
+    if any(m["stuck_kind"] == "stall" for m in roster["members"]):
+        return _stall_refusal(roster, _stuck_notes(ctx))
+    return roster
 
 
 def roster(_query: dict, ctx) -> tuple[int, dict]:

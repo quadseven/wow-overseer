@@ -36,6 +36,10 @@ _Avoid_: Legit, self-found
 A **Family**'s single destination slot that directs its leader to walk to a vendor, trainer, flight master, or ground coordinate.
 _Avoid_: Waypoint field, nav target
 
+**Travel Aim**:
+A value written into the **Travel Column**: a role keyword, creature entry, flight-master node, or bounded `at:<map>:<x>,<y>,<z>` ground coordinate. Python writers resolve the first three forms and enforce the column width; the worldserver parses ground coordinates when it executes them.
+_Avoid_: Unvalidated waypoint, arbitrary destination
+
 **Town Slot**:
 The lease arbiter that resolves contention over a **Family**'s **Travel Column** using non-renewing leases and longest-waiting-first fairness.
 _Avoid_: Travel lock, errand mutex
