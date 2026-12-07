@@ -14,7 +14,7 @@ import types
 import unittest
 from unittest import mock
 
-from test_campaign_queue import _load
+from test_campaign_queue import _load as _queue_load
 from test_jev_items import FakeJev
 
 import campaignplan  # noqa: E402
@@ -24,7 +24,16 @@ import dungeonpath  # noqa: E402
 import jev  # noqa: E402
 import jev_choices  # noqa: E402
 import jobs  # noqa: E402
+import guildrun  # noqa: E402
+import familycarry  # noqa: E402
 import priorities  # noqa: E402
+
+
+def _load(names, namespace):
+    namespace.setdefault("familycarry", familycarry)
+    namespace.setdefault("guildrun", guildrun)
+    return _queue_load(names, namespace)
+
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")

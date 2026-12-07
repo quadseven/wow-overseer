@@ -128,6 +128,7 @@ import guildranks
 import guildrun
 import familyclass
 import familyseat
+import familycarry
 import roadtoragnaros
 import guildpug
 import seatmeter
@@ -29157,6 +29158,9 @@ class Bridge(discord.Client):
                 continue
             leader = str(fam["leader"].get("name") or "")
             job = str(fam["leader"].get("job") or "").strip().lower()
+            if job == familycarry.JOB:
+                await asyncio.to_thread(_finish_family_carry, list(fam["names"]))
+                continue
             if not leader or job not in ("", jobs.DEFAULT):
                 continue
             held_order = False
@@ -29228,6 +29232,8 @@ class Bridge(discord.Client):
             held_order=held_order,
         )
         if not switch.job:
+            if guildrun.enabled():
+                await self._idle_family_carry(key, fam, held_order)
             return False
         log.info("planner: %s: %s", campaignqueue._family(key), switch.why)
         if switch.kind == "dungeon":
@@ -29238,6 +29244,58 @@ class Bridge(discord.Client):
             await asyncio.to_thread(
                 _insert_job, name, switch.job, campaignplan.IDLE_QUEST_SOURCE)
         return False
+
+    async def _idle_family_carry(self, key: str, fam: dict, held_order: bool) -> None:
+        """Start a real finder run for an eligible guildmate; leave the queue alone."""
+        bounds = guildrun.limits()
+        gate = await asyncio.to_thread(_guild_run_gate)
+        if guildrun.settling(gate["uptime"]):
+            return
+        if await asyncio.to_thread(_guild_runs_in_flight) >= bounds.max_groups:
+            return
+        facts = await asyncio.to_thread(_fetch_guild_run_facts, bounds)
+        family_names = set(fam["names"])
+        members = [
+            m
+            for m in map(guildrun.member_from_row, facts["rows"])
+            if m is not None and m.name in family_names
+        ]
+        guildmates = [
+            m
+            for m in map(guildrun.member_from_row, facts["rows"])
+            if m is not None
+            and m.name not in facts["family"]
+            and not guildrun.why_not(
+                m, facts["busy"], facts["resting"], set(), facts["benched"]
+            )
+        ]
+        carry = familycarry.choose(
+            head=str(fam["leader"]["name"]),
+            members=members,
+            guildmates=guildmates,
+            doors=guildrun.doors(facts["finder_floors"], facts.get("boss_levels")),
+            held_order=held_order,
+            empty_quest=True,
+            runnable_dungeon=False,
+            useful_gathering=False,
+            busy=facts["busy"],
+            resting=facts["resting"],
+            benched=facts["benched"],
+            active_runs=facts["in_runs"],
+        )
+        if carry is None:
+            return
+        run_id = await asyncio.to_thread(
+            _start_family_carry, carry, sorted(family_names)
+        )
+        log.info(
+            "planner: %s has no quest target, dungeon or gathering; guild run %d "
+            "carries %s through %s while the original order remains queued",
+            campaignqueue._family(key),
+            run_id,
+            carry.guest,
+            carry.door.place,
+        )
 
     # --- the Molten Core attunement (attunestep.py) ---------------------------
 
@@ -35647,6 +35705,90 @@ def _start_guild_run(decision) -> int:
         cur.execute("UPDATE overseer_guild_run SET command_id = %s WHERE id = %s",
                     (command_id, run_id))
     return run_id
+
+
+def _start_family_carry(carry: familycarry.Carry, family_names: list) -> int:
+    """Record one real finder run, then its family job and finder commands.
+
+    The module consumes command ids in order. Every job row precedes the
+    finder row, and the transaction makes the whole offer visible at once.
+    The queued family campaign is neither updated nor cancelled here.
+    """
+    comp = carry.composition
+    with _connect() as conn, conn.cursor() as cur:
+        # _connect uses autocommit for the bridge's ordinary one-row writes.
+        # This offer is six dependent commands and a run record, so make it
+        # visible to the module only when the whole set is present.
+        conn.begin()
+        names = list(comp.names)
+        holes = ",".join(["%s"] * len(names))
+        cur.execute(
+            "SELECT name, level, xp FROM characters WHERE name IN (" + holes + ")",  # noqa: S608 - placeholders only
+            names,
+        )
+        snapshot = {
+            str(r["name"]): [int(r["level"]), int(r["xp"])] for r in cur.fetchall()
+        }
+        if len(snapshot) != 5:
+            raise ValueError("family carry members were not all readable")
+        carry_start = json.dumps(
+            {"carrier": carry.passive_carrier, "members": snapshot},
+            separators=(",", ":"),
+        )
+        cur.execute(
+            "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
+            "proposer, members, dungeon_by, composition_by, carry_start) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'family-carry', 'roster', %s)",
+            (
+                comp.tank.guild[:24],
+                guildrun.band_of(comp.levels)[:8],
+                (comp.key + "+family-carry")[:40],
+                carry.door.keyword[:32],
+                comp.tank.name[:12],
+                carry.family[:12],
+                guildrun.members_text(comp)[:255],
+                carry_start,
+            ),
+        )
+        run_id = int(cur.lastrowid)
+        for name in family_names:
+            cur.execute(
+                "INSERT INTO overseer_command (target_name, command, kind, source) "
+                "VALUES (%s, %s, 'job', %s)",
+                (name, familycarry.JOB, familycarry.SOURCE),
+            )
+        cur.execute(
+            "INSERT INTO overseer_command (target_name, command, kind, source) "
+            "VALUES (%s, %s, 'guild', %s)",
+            (comp.tank.name, carry.command, familycarry.SOURCE),
+        )
+        cur.execute(
+            "UPDATE overseer_guild_run SET command_id = %s WHERE id = %s",
+            (int(cur.lastrowid), run_id),
+        )
+        conn.commit()
+    return run_id
+
+
+def _finish_family_carry(names: list) -> bool:
+    """Return a family's internal carry job after its finder run has ended."""
+    if not names:
+        return False
+    active = _guild_run_members_out()
+    if set(names) & active:
+        return False
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM overseer_command WHERE kind = 'job' "
+            "AND source = %s AND command = %s AND status IN ('pending', 'claimed') "
+            "AND target_name IN (" + ",".join(["%s"] * len(names)) + ")",  # noqa: S608 - placeholders only
+            (familycarry.SOURCE, jobs.DEFAULT, *names),
+        )
+        if int((cur.fetchone() or {}).get("n") or 0):
+            return False
+    for name in names:
+        _insert_job(name, jobs.DEFAULT, familycarry.SOURCE)
+    return True
 
 
 _BLACKFATHOM_BOSSES_SQL = (

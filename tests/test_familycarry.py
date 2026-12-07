@@ -1,0 +1,295 @@
+"""A capped family offers a real finder seat to a levelling guildmate."""
+
+import unittest
+import asyncio
+import json
+import types
+from unittest import mock
+
+import familycarry
+import guildrun
+import campaignqueue
+import campaignplan
+import jobs
+import profloop
+from test_campaign_queue import _load
+from test_guildrun import (
+    HOLY_TALENT,
+    PROTECTION_TALENT,
+    MAGE,
+    PRIEST,
+    ROGUE,
+    WARRIOR,
+    member,
+)
+
+
+def family():
+    return [
+        member("Grug", 60, WARRIOR, talent_spells=PROTECTION_TALENT),
+        member("Ugga", 60, PRIEST, talent_spells=HOLY_TALENT),
+        member("Og", 60, ROGUE),
+        member("Grog", 60, MAGE),
+        member("Jev", 60, ROGUE),
+    ]
+
+
+class FamilyCarryContract(unittest.TestCase):
+    def setUp(self):
+        # The finder accepts level 45 into BRD, whose floor is above gray for 60.
+        self.doors = guildrun.doors({230: 40, 229: 45, 289: 45})
+        self.guest = member("Learner", 47, ROGUE)
+
+    def choose(self, guests=None, **changes):
+        facts = dict(
+            head="Grug",
+            members=family(),
+            guildmates=[self.guest] if guests is None else guests,
+            doors=self.doors,
+            held_order=True,
+            empty_quest=True,
+            runnable_dungeon=False,
+            useful_gathering=False,
+            busy=set(),
+            resting=set(),
+            benched=set(),
+            active_runs=set(),
+        )
+        facts.update(changes)
+        return familycarry.choose(**facts)
+
+    def test_four_family_seats_and_one_under_fifty_guildmate(self):
+        carry = self.choose()
+        self.assertIsNotNone(carry)
+        self.assertEqual(5, len(carry.composition.names))
+        self.assertIn("Grug", carry.composition.names)
+        self.assertIn("Learner", carry.composition.names)
+        self.assertEqual(
+            4, len(set(carry.composition.names) & {m.name for m in family()})
+        )
+        self.assertGreater(carry.door.floor, guildrun.gray_cutoff(60))
+        self.assertLessEqual(carry.door.finder_floor, self.guest.level)
+        self.assertTrue(
+            carry.composition.command(carry.door.keyword).startswith("finder-run ")
+        )
+
+    def test_no_eligible_guildmate_means_no_carry(self):
+        for guests in (
+            [],
+            [member("Fifty", 50, ROGUE)],
+            [member("Offline", 47, ROGUE, online=0)],
+            [member("OtherGuild", 47, ROGUE, guild_name="Elsewhere")],
+        ):
+            with self.subTest(guests=guests):
+                self.assertIsNone(self.choose(guests))
+
+    def test_real_family_work_wins_and_missing_seat_refuses(self):
+        for changes in (
+            dict(empty_quest=False),
+            dict(runnable_dungeon=True),
+            dict(useful_gathering=True),
+            dict(members=family()[:4]),
+            dict(active_runs={"Grug"}),
+            dict(doors=[]),
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(self.choose(**changes))
+
+    def test_no_gray_or_unenterable_door(self):
+        self.assertIsNone(self.choose(doors=guildrun.doors({230: 52, 229: 55})))
+
+    def test_empty_gathering_hands_the_held_family_to_the_real_carry_driver(self):
+        called = []
+        ns = _load(
+            ["_idle_quest_for"],
+            {
+                "asyncio": asyncio,
+                "campaignplan": campaignplan,
+                "campaignqueue": campaignqueue,
+                "guildrun": guildrun,
+                "jobs": jobs,
+                "profloop": profloop,
+                "_queue_level_rows": lambda fam: [{"level": 60}] * 5,
+                "_fetch_trade_skills": lambda names: {},
+                "_fetch_standing_crafts": lambda names: {},
+                "_RHYTHM_SPELLS": {},
+                "log": types.SimpleNamespace(info=lambda *args: None),
+            },
+        )
+
+        async def carry(key, fam, held):
+            called.append((key, held))
+
+        me = types.SimpleNamespace(_idle_family_carry=carry)
+        fam = {"leader": {"name": "Grug"}, "names": [m.name for m in family()]}
+        with mock.patch.dict("os.environ", {"GUILD_RUNS": "on"}):
+            result = asyncio.run(
+                ns["_idle_quest_for"](
+                    me,
+                    "Grug",
+                    fam,
+                    "quest",
+                    {"current_kind": "quest", "current_target": ""},
+                    held_order=True,
+                )
+            )
+        self.assertFalse(result)
+        self.assertEqual([("Grug", True)], called)
+
+    def test_bridge_forms_only_a_real_roster_choice(self):
+        writes = []
+        rows = [
+            dict(
+                name=m.name,
+                level=m.level,
+                class_id=m.class_id,
+                guild_name=m.guild,
+                map_id=m.map_id,
+                race=m.race,
+                health=300,
+                online=1,
+                talent_spells=PROTECTION_TALENT
+                if m.name == "Grug"
+                else HOLY_TALENT
+                if m.name == "Ugga"
+                else None,
+            )
+            for m in family() + [self.guest]
+        ]
+        facts = dict(
+            rows=rows,
+            family={m.name for m in family()},
+            busy=set(),
+            resting=set(),
+            benched=set(),
+            in_runs=set(),
+            finder_floors={230: 40, 229: 45, 289: 45},
+            boss_levels={},
+        )
+        ns = _load(
+            ["_idle_family_carry"],
+            {
+                "asyncio": asyncio,
+                "guildrun": guildrun,
+                "familycarry": familycarry,
+                "campaignqueue": campaignqueue,
+                "_guild_run_gate": lambda: {"uptime": 99999},
+                "_guild_runs_in_flight": lambda: 0,
+                "_fetch_guild_run_facts": lambda bounds: facts,
+                "_start_family_carry": lambda carry, names: (
+                    writes.append((carry, names)) or 7
+                ),
+                "log": types.SimpleNamespace(info=lambda *args: None),
+            },
+        )
+        me = types.SimpleNamespace()
+        fam = {"leader": {"name": "Grug"}, "names": [m.name for m in family()]}
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
+        self.assertEqual(1, len(writes))
+        self.assertEqual("Learner", writes[0][0].guest)
+        facts["busy"] = {"Learner"}
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
+        self.assertEqual(1, len(writes))
+
+    def test_writer_records_finder_and_jobs_without_touching_the_order(self):
+        carry = self.choose()
+        self.assertIsNotNone(carry)
+        statements = []
+
+        class Cursor:
+            lastrowid = 0
+
+            def begin(self):
+                statements.append(("BEGIN", ()))
+
+            def commit(self):
+                statements.append(("COMMIT", ()))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def cursor(self):
+                return self
+
+            def execute(self, sql, args=()):
+                statements.append((sql, args))
+                if sql.startswith("INSERT"):
+                    self.lastrowid += 1
+
+            def fetchall(self):
+                return [
+                    {"name": name, "level": 60 if name != "Learner" else 47, "xp": 10}
+                    for name in carry.composition.names
+                ]
+
+        db = Cursor()
+        ns = _load(
+            ["_start_family_carry"],
+            {
+                "_connect": lambda: db,
+                "json": json,
+                "guildrun": guildrun,
+                "familycarry": familycarry,
+            },
+        )
+        ns["_start_family_carry"](carry, [m.name for m in family()])
+        kinds = [
+            args[1] for sql, args in statements if "INSERT INTO overseer_command" in sql
+        ]
+        self.assertEqual([familycarry.JOB] * 5 + [carry.command], kinds)
+        self.assertFalse(any("overseer_dungeon_queue" in sql for sql, _ in statements))
+        self.assertTrue(any("overseer_guild_run" in sql for sql, _ in statements))
+        self.assertEqual("BEGIN", statements[0][0])
+        self.assertEqual("COMMIT", statements[-1][0])
+
+    def test_finished_run_releases_carry_job_without_rewriting_order(self):
+        names = [m.name for m in family()]
+        pending = {"Grug": [{"id": 3829, "status": "queued"}]}
+        active = {"Learner", "Grug"}
+        jobs_written = []
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def cursor(self):
+                return self
+
+            def execute(self, sql, args):
+                self.sql = sql
+                self.args = args
+
+            def fetchone(self):
+                return {"n": 0}
+
+        ns = _load(
+            ["_finish_family_carry"],
+            {
+                "_guild_run_members_out": lambda: active,
+                "_connect": Cursor,
+                "_insert_job": lambda name, job, source: jobs_written.append(
+                    (name, job, source)
+                ),
+                "familycarry": familycarry,
+                "jobs": jobs,
+            },
+        )
+        self.assertFalse(ns["_finish_family_carry"](names))
+        self.assertEqual([], jobs_written)
+        active.clear()
+        self.assertTrue(ns["_finish_family_carry"](names))
+        self.assertEqual(
+            [(name, jobs.DEFAULT, familycarry.SOURCE) for name in names],
+            jobs_written,
+        )
+        self.assertEqual(pending["Grug"], [{"id": 3829, "status": "queued"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
