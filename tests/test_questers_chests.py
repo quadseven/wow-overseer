@@ -810,9 +810,7 @@ def fungal_spores_world(chests=True):
         [{"quest": FUNGAL, "kind": "creature", "entry": HELBRIM}],
         [{"quest": FUNGAL, "kind": "creature", "entry": HELBRIM}],
         chest_rows=[{"item": FUNGAL_ITEM, "entry": LADEN_MUSHROOM}] if chests else (),
-        object_rows=[
-            chest_spawn(13192, LADEN_MUSHROOM, -955.727, -2066.27, map_id=1)
-        ]
+        object_rows=[chest_spawn(13192, LADEN_MUSHROOM, -955.727, -2066.27, map_id=1)]
         if chests
         else (),
     )
