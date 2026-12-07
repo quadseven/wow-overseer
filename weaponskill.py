@@ -500,7 +500,7 @@ def choose_island_master(masters, wanted, team: str, map_id: int) -> dict:
         team,
         1,
         None,
-        lambda r: float(r.get("yards") or 0),
+        lambda r: landing_yards(team, 1, r["x"], r["y"]),
     )
 
 

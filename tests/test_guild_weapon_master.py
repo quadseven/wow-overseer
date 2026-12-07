@@ -506,6 +506,20 @@ class TheIsland(unittest.TestCase):
             (chosen["entry"], chosen["spawn"], chosen["map_id"], chosen["name"]),
         )
 
+    def test_island_master_ranking_uses_the_teldrassil_landing(self):
+        far = dict(DARNASSUS_BOW_MASTER, yards=1.0)
+        near = dict(
+            DARNASSUS_BOW_MASTER,
+            entry=11867,
+            spawn=46350,
+            name="Near Teldrassil Master",
+            x=8500.0,
+            y=500.0,
+            yards=9999.0,
+        )
+        chosen = weaponskill.choose_island_master([far, near], {264}, "alliance", 0)
+        self.assertEqual(near["entry"], chosen["entry"])
+
     def test_bork_gets_a_bounded_route_then_trains_with_its_own_gold(self):
         (bow_need,) = weaponskill.needs({"Bork": BORK_BOW_FACTS}, [BORK_BOW_ROW])
         bow_offer = offer(bow_need, DARNASSUS_BOW_MASTER)
