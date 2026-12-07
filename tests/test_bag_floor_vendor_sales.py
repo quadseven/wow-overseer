@@ -1,0 +1,314 @@
+"""Bag-floor vendor relief: sell declined gear and useless recipes to reach the floor (#3731).
+
+Proves the first two acceptance criteria of quadseven/wow-overseer#3731:
+  1. From a measured full bag (Trog: 81 armor + 1 weapon + 7 recipes + 7 quest
+     items at 0 free slots; plus Tahomi's foodless/drinkless full bag), the
+     bag-room pass sells enough items to reach the town-run floor while keeping
+     equipped gear, real upgrades for the holder itself, and quest items an
+     open quest needs — and the UPGRADE keep for a guildmate does not hold a
+     0-free-slot member.
+  2. A recipe the member already knows, or that no family member's profession
+     can learn, is sold rather than kept at the floor, while a learnable
+     unknown family recipe is kept.
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+import bag_pressure  # noqa: E402
+import disposition  # noqa: E402
+import lootpolicy  # noqa: E402
+
+BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
+    encoding="utf-8"
+)
+EVERY_CLASS = frozenset(range(1, 12))
+
+
+def _gear(guid, holder="Trog", **extra):
+    row = {
+        "holder": holder,
+        "item_guid": guid,
+        "entry": 10000 + guid,
+        "name": "Carried Mail #%d" % guid,
+        "item_class": 4,
+        "subclass": 3,
+        "inventory_type": 5,
+        "quality": 2,
+        "item_level": 40,
+        "required_level": 35,
+        "sell_price": 2500 + guid,
+        "count": 1,
+        "bonding": 2,
+        "instance_flags": 0,
+        "allowable_class": -1,
+        "holder_class": 1,
+        "disenchant_id": 60,
+        "quest_needed": False,
+        "bag_family": 0,
+    }
+    row.update(extra)
+    return row
+
+
+def _recipe(guid, holder="Trog", **extra):
+    row = {
+        "holder": holder,
+        "item_guid": guid,
+        "entry": 20000 + guid,
+        "name": "Pattern: Test #%d" % guid,
+        "item_class": bag_pressure.RECIPE_CLASS,
+        "subclass": 2,
+        "inventory_type": 0,
+        "quality": 2,
+        "sell_price": 500 + guid,
+        "count": 1,
+        "bonding": 0,
+        "instance_flags": 0,
+        "required_skill": 197,  # Tailoring
+        "required_rank": 150,
+        "taught_spell": 30000 + guid,
+        "quest_needed": False,
+        "bag_family": 0,
+    }
+    row.update(extra)
+    return row
+
+
+def _quest_item(guid, holder="Trog", **extra):
+    row = {
+        "holder": holder,
+        "item_guid": guid,
+        "entry": 30000 + guid,
+        "name": "Open Quest Token #%d" % guid,
+        "item_class": 12,
+        "subclass": 0,
+        "inventory_type": 0,
+        "quality": 1,
+        "sell_price": 100,
+        "count": 1,
+        "bonding": 4,
+        "instance_flags": 1,
+        "quest_needed": True,
+        "bag_family": 0,
+    }
+    row.update(extra)
+    return row
+
+
+class MeasuredFullBagBoxOne(unittest.TestCase):
+    """Acceptance box 1: Trog's measured full bag reaches the town-run floor."""
+
+    def test_trog_measured_full_bag_sells_to_floor_and_keeps_protected_items(self):
+        # Measured Trog composition: 81 armor + 1 weapon + 7 recipes + 7 quest
+        # items, plus 1 equipped chest and 1 real upgrade for Trog itself.
+        equipped = _gear(1, name="Trog's Worn Plate", equipment_slot=4, sell_price=500)
+        holder_upgrade = _gear(
+            2, name="Trog's Real Upgrade", quality=3, item_level=50, sell_price=100
+        )
+        carried_armor = [
+            _gear(
+                100 + i,
+                quality=2 if i < 60 else 3,
+                item_level=35 + (i % 10),
+                sell_price=1000 + i * 10,
+            )
+            for i in range(81)
+        ]
+        carried_weapon = _gear(
+            200,
+            name="Carried Sword",
+            item_class=2,
+            subclass=7,
+            inventory_type=13,
+            quality=2,
+            sell_price=1500,
+        )
+        recipes = [_recipe(300 + i, required_skill=202) for i in range(7)]
+        quest_items = [_quest_item(400 + i) for i in range(7)]
+
+        all_gear = [equipped, holder_upgrade, *carried_armor, carried_weapon]
+        fits = {r["item_guid"]: disposition.FIT_SIBLING for r in carried_armor}
+        # First two carried armor pieces were explicitly declined by gear drive.
+        fits[100] = disposition.FIT_NOBODY
+        fits[101] = disposition.FIT_NOBODY
+        fits[200] = disposition.FIT_SIBLING
+        fits[2] = disposition.FIT_HOLDER
+
+        sales = bag_pressure.bag_floor_sales(
+            {"Trog": 0},
+            all_gear + quest_items,
+            recipes,
+            fits=fits,
+            holder_upgrades={2},
+            declined_guids={100, 101},
+            family_skills={"Trog": {164: 200}, "Tug": {165: 200}},
+        )
+
+        sold_guids = {c.item_guid for c in sales}
+        # Enough sold to clear TOWN_RUN_FREE_SLOTS (0 + 4 = 4 > 3).
+        self.assertGreaterEqual(len(sales), bag_pressure.TOWN_RUN_FREE_SLOTS)
+        self.assertEqual(len(sales), bag_pressure.TOWN_RUN_FREE_SLOTS + 1)
+        # Declined carried gear goes first, then 0-slot guildmate-upgrade gear.
+        self.assertIn(100, sold_guids)
+        self.assertIn(101, sold_guids)
+        # Never sells equipped gear, real holder upgrade, or open quest items.
+        self.assertNotIn(1, sold_guids)
+        self.assertNotIn(2, sold_guids)
+        for q in quest_items:
+            self.assertNotIn(q["item_guid"], sold_guids)
+
+    def test_tahomi_foodless_full_bag_frees_slots_for_restock(self):
+        # Second measured shape: full, foodless, drinkless member at 0 free
+        # slots holding guildmate-kept gear and useless recipes.
+        gear_rows = [
+            _gear(501, holder="Tahomi", quality=2, sell_price=800),
+            _gear(502, holder="Tahomi", quality=3, sell_price=1200),
+        ]
+        recipe_rows = [
+            _recipe(601, holder="Tahomi", required_skill=202, taught_spell=9901),
+            _recipe(602, holder="Tahomi", required_skill=202, taught_spell=9902),
+        ]
+        fits = {501: disposition.FIT_SIBLING, 502: disposition.FIT_SIBLING}
+        sales = bag_pressure.bag_floor_sales(
+            {"Tahomi": 0},
+            gear_rows,
+            recipe_rows,
+            fits=fits,
+            family_skills={"Tahomi": {171: 225}},
+        )
+        self.assertEqual([c.item_guid for c in sales], [501, 502, 601, 602])
+
+    def test_guildmate_upgrade_respects_wait_bound_above_zero_slots(self):
+        piece_fresh = _gear(701, sell_price=500)
+        piece_waited = _gear(702, sell_price=600)
+        fits = {701: disposition.FIT_SIBLING, 702: disposition.FIT_SIBLING}
+        sales = bag_pressure.bag_floor_sales(
+            {"Trog": 2},
+            [piece_fresh, piece_waited],
+            (),
+            fits=fits,
+            waited_seconds={
+                701: 60.0,
+                702: bag_pressure.GUILDMATE_UPGRADE_WAIT_SECONDS,
+            },
+        )
+        self.assertEqual([c.item_guid for c in sales], [702])
+
+
+class UselessRecipesBoxTwo(unittest.TestCase):
+    """Acceptance box 2: known or unlearnable recipes sell rather than stay."""
+
+    def test_recipe_member_already_knows_is_sold_at_floor(self):
+        known = _recipe(801, required_skill=197, taught_spell=44001)
+        unknown_learnable = _recipe(802, required_skill=197, taught_spell=44002)
+        sales = bag_pressure.bag_floor_sales(
+            {"Trog": 0},
+            (),
+            [known, unknown_learnable],
+            known_spells={"Trog": {44001}},
+            family_skills={"Trog": {197: 200}},
+        )
+        self.assertEqual([c.item_guid for c in sales], [801])
+
+    def test_recipe_no_family_member_can_learn_is_sold_at_floor(self):
+        unlearnable = _recipe(803, required_skill=202, taught_spell=44003)
+        learnable_by_sibling = _recipe(804, required_skill=164, taught_spell=44004)
+        sales = bag_pressure.bag_floor_sales(
+            {"Trog": 0},
+            (),
+            [unlearnable, learnable_by_sibling],
+            family_skills={"Trog": {165: 200}, "Tug": {164: 225}},
+        )
+        self.assertEqual([c.item_guid for c in sales], [803])
+
+
+class LootPolicyFloorRelief(unittest.TestCase):
+    """lootpolicy.floor_relief_allows unblocks floor sales and stays fail-closed."""
+
+    def test_guildmate_upgrade_does_not_hold_zero_slot_member(self):
+        row = _gear(901, holder="Oz")
+        verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Zug",))
+        self.assertEqual(verdict.route, lootpolicy.UPGRADE)
+        self.assertFalse(lootpolicy.allowed(verdict, "sell"))
+        # At 0 free slots, guildmate-only UPGRADE yields.
+        self.assertTrue(
+            lootpolicy.floor_relief_allows(verdict, row, "Oz", free_slots=0)
+        )
+        # Above the floor, normal keep stands.
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                verdict, row, "Oz", free_slots=bag_pressure.TOWN_RUN_FREE_SLOTS + 1
+            )
+        )
+
+    def test_holder_upgrade_equipped_gear_and_quest_items_never_sell(self):
+        row = _gear(902, holder="Oz")
+        holder_verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Oz", "Zug"))
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                holder_verdict, row, "Oz", free_slots=0, declined=True
+            )
+        )
+        equipped_row = _gear(903, holder="Oz", equipment_slot=5)
+        shelved = lootpolicy.decide(equipped_row, EVERY_CLASS, lambda _r: ())
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                shelved, equipped_row, "Oz", free_slots=0, declined=True
+            )
+        )
+        quest_row = _gear(904, holder="Oz", quest_needed=True)
+        quest_verdict = lootpolicy.decide(quest_row, EVERY_CLASS, lambda _r: ())
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                quest_verdict, quest_row, "Oz", free_slots=0, declined=True
+            )
+        )
+
+    def test_useless_recipe_allowed_at_floor_useful_recipe_kept(self):
+        row = _recipe(905, holder="Zug")
+        verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ())
+        self.assertEqual(verdict.route, lootpolicy.BANK_OR_AUCTION)
+        self.assertTrue(
+            lootpolicy.floor_relief_allows(
+                verdict, row, "Zug", free_slots=0, recipe_useless=True
+            )
+        )
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                verdict, row, "Zug", free_slots=0, recipe_useless=False
+            )
+        )
+
+    def test_bridge_policy_refusal_honors_floor_relief(self):
+        tree = ast.parse(BRIDGE)
+        found = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+        }
+        row = _gear(906, holder="Oz")
+        verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Zug",))
+        ns = {
+            "lootpolicy": lootpolicy,
+            "_policy_verdict": lambda holder, r, classes: verdict,
+            "_FLOOR_RELIEF_SALES": {("Oz", 906): {"free_slots": 0, "declined": False}},
+        }
+        exec(  # noqa: S102
+            compile(ast.Module(body=[found["_policy_refusal"]], type_ignores=[]), "bridge.py", "exec"),
+            ns,
+        )
+        self.assertIsNone(ns["_policy_refusal"]("Oz", row, EVERY_CLASS, "sell"))
+        # Still refused for an open quest item even if listed in relief.
+        quest_row = _gear(906, holder="Oz", quest_needed=True)
+        self.assertIsNotNone(ns["_policy_refusal"]("Oz", quest_row, EVERY_CLASS, "sell"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4042,6 +4042,64 @@ def _released_floor_fits(
     return released
 
 
+_FLOOR_RELIEF_SALES: dict = {}
+
+
+def _bag_floor_relief_sales(
+    names: list, free_slots: dict, gear_rows: list, worn: list,
+    fits: dict, sellable_counts: dict,
+) -> tuple:
+    """Extra vendor sales for family members at or below the bag floor (#3731).
+
+    `bag_pressure.bag_floor_sales` selects just enough declined/waited carried
+    gear and useless recipes to lift each member off the floor, and records the
+    relief context in `_FLOOR_RELIEF_SALES` so `lootpolicy.floor_relief_allows`
+    lets those exact rows through `_policy_refusal` / `_policy_refused_pairs`.
+    """
+    at_floor = _at_floor(names, free_slots)
+    name_set = set(names)
+    for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in name_set]:
+        del _FLOOR_RELIEF_SALES[key]
+    if not at_floor:
+        return ()
+    wearers = _fetch_wearers(list(names))
+    scored = _fetch_scored_gear(list(names))
+    holder_upgrades: set = set()
+    declined_guids: set = set()
+    if wearers and scored:
+        plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
+                               book=_jev_item_book())
+        holder_upgrades = {int(e.guid) for e in plan.equips}
+        declined_guids = {
+            int(r["item_guid"]) for r in gear_rows
+            if str(r.get("holder", "")) in plan.scored
+            and int(r["item_guid"]) not in holder_upgrades
+        }
+    recipe_rows = [r for r in _fetch_clearance_items(names)
+                   if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
+    spells = [int(r.get("taught_spell") or 0) for r in recipe_rows
+              if int(r.get("taught_spell") or 0) > 0]
+    known_spells: dict = {}
+    for row in _fetch_crafter_known(names, spells):
+        known_spells.setdefault(str(row["name"]), set()).add(int(row["spell"]))
+    family_skills = _fetch_recipe_skills(names)
+    sales = bag_pressure.bag_floor_sales(
+        free_slots, gear_rows, recipe_rows,
+        fits=fits, holder_upgrades=holder_upgrades,
+        declined_guids=declined_guids, known_spells=known_spells,
+        family_skills=family_skills, keep_names=OWNER_KEEPS,
+        existing_counts=sellable_counts,
+    )
+    recipe_guids = {int(r["item_guid"]) for r in recipe_rows}
+    for cand in sales:
+        _FLOOR_RELIEF_SALES[(cand.holder, int(cand.item_guid))] = {
+            "free_slots": free_slots.get(cand.holder),
+            "declined": int(cand.item_guid) in declined_guids,
+            "recipe_useless": int(cand.item_guid) in recipe_guids,
+        }
+    return sales
+
+
 def _bag_hold_read(names, claim_store) -> tuple:
     """Read the bags of a family whose campaign a Jev interlude holds, so an
     interlude does not end its bag hold (#872).
@@ -17259,6 +17317,13 @@ class Bridge(discord.Client):
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
         _count_sales(sellable_counts, gear_sales,
                      await asyncio.to_thread(refuse, gear_sales))
+        floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
+        floor_sales = await asyncio.to_thread(
+            floor_relief, names, free_slots, gear_rows, worn, fits,
+            sellable_counts,
+        )
+        _count_sales(sellable_counts, floor_sales,
+                     await asyncio.to_thread(refuse, floor_sales))
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -17389,6 +17454,11 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
+        if floor_sales:
+            seen_guids = {c.item_guid for c in candidates}
+            candidates = tuple(candidates) + tuple(
+                c for c in floor_sales if c.item_guid not in seen_guids
+            )
         if not candidates:
             log.info("economy: no safe carried vendor goods")
             return
@@ -37286,8 +37356,14 @@ def _policy_refused_pairs(sales) -> frozenset:
     for sale in sales:
         guid = int(_sale_guid(sale))
         row = rows.get(guid)
-        if row is None or not lootpolicy.allowed(
-                _policy_verdict(sale.holder, row, classes), "sell"):
+        if row is None:
+            refused.add((sale.holder, guid))
+            continue
+        verdict = _policy_verdict(sale.holder, row, classes)
+        relief = globals().get("_FLOOR_RELIEF_SALES", {}).get((sale.holder, guid))
+        if not lootpolicy.allowed(verdict, "sell") and not (
+                relief and lootpolicy.floor_relief_allows(
+                    verdict, row, sale.holder, **relief)):
             refused.add((sale.holder, guid))
     return frozenset(refused)
 
@@ -37757,7 +37833,8 @@ _CLEARANCE_SQL = (
     "ii.count AS count, ii.flags AS instance_flags, it.name AS name, "
     "it.class AS item_class, it.Quality AS quality, it.SellPrice AS sell_price, "
     "it.bonding AS bonding, it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -37794,7 +37871,8 @@ _CLEARANCE_MATERIALS_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -37827,7 +37905,8 @@ _WITHDRAWN_FOR_SALE_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -38760,7 +38839,15 @@ def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
     policy lets it go: the one test the row writers and the guild sale plan
     (`_guild_sale_policy`) share."""
     verdict = _policy_verdict(holder, row, classes)
-    return None if lootpolicy.allowed(verdict, kind) else verdict
+    if lootpolicy.allowed(verdict, kind):
+        return None
+    if kind == "sell":
+        relief = globals().get("_FLOOR_RELIEF_SALES", {}).get(
+            (holder, int(row.get("item_guid") or 0)))
+        if relief and lootpolicy.floor_relief_allows(
+                verdict, row, holder, **relief):
+            return None
+    return verdict
 
 
 # How long the policy's read of one carried stack is reused by the guild sale
