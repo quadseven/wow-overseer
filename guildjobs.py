@@ -7109,6 +7109,7 @@ def _roamers(world, m) -> dict:
 
 
 def _undergeared_for_escape(member, loop):
+    """Use worn gear only when choosing a destination for a death escape."""
     worn = member.worn
     return (
         loop is not None

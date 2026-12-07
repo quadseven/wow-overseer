@@ -890,20 +890,16 @@ def choose(
     A hub in zone `avoid` (a zone the member keeps dying in, deathloop.py) is
     never chosen, and neither is one whose roaming elites (`roamers`, zone id ->
     level, levelroute.roamers) a lone member is kept from
-    (levelroute.lone_roamer).
+    (levelroute.lone_roamer). With `easier`, the escape looks below the
+    member's usual quest band using the existing stale gear gap.
     """
     team = side_of(race)
     if not team:
         return Choice(refused="its side cannot be read off its race")
     level = int(level)
-    # A badly undergeared member escaping repeated deaths needs a hub
-    # below its normal band, even when it has reached the level cap.
-    fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
-    fitting = _fitting(team, fit_level, map_id, zone_id, bands, masters, opens, nodes)
-    if easier:
-        fitting = [
-            f for f in fitting if int(f.band[1]) <= fit_level + council.NEAR_ENOUGH
-        ]
+    fitting = _fitting(
+        team, level, map_id, zone_id, bands, masters, opens, nodes, easier
+    )
     if avoid:
         avoided = {int(avoid)} if isinstance(avoid, int) else {int(z) for z in avoid}
         fitting = [f for f in fitting if f.hub.zone_id not in avoided]
@@ -955,16 +951,24 @@ def _orb_for(team, map_id, zone_id, orbs):
     return (orbs or {}).get(team)
 
 
-def _fitting(team, level, map_id, zone_id, bands, masters, opens=None, nodes=None):
+def _fitting(
+    team, level, map_id, zone_id, bands, masters, opens=None, nodes=None, easier=False
+):
     """_Fit of every friendly hub of `team` whose band fits `level` (with its
     open quests, when `opens` is read) and whose flight master is known, best
     first (see `choose`)."""
+    # A badly undergeared member escaping repeated deaths needs a hub
+    # below its normal band, even at the level cap.
+    fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
+    max_band = fit_level + council.NEAR_ENOUGH if easier else None
     fitting = []
     for order, hub in enumerate(hubs_from(team, map_id, zone_id)):
         band = (bands or {}).get(hub.zone_id)
         master = (masters or {}).get(hub.key)
         left = None if opens is None else int(opens.get(hub.zone_id, 0))
-        if not hub.friendly or master is None or not fits(band, level, left):
+        if not hub.friendly or master is None or not fits(band, fit_level, left):
+            continue
+        if max_band is not None and int(band[1]) > max_band:
             continue
         if left is None:
             rank = (int(band[0]), order)
