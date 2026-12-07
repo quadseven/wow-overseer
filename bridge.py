@@ -35722,7 +35722,9 @@ def _run_wipe_pass() -> int:
             run_id = int(row["id"])
             keyword = str(row.get("keyword") or "")
             door = campaignplan.BY_KEYWORD.get(keyword)
-            map_id = int(door.map_id) if door else 0
+            # -1, not 0: map 0 is Eastern Kingdoms, so a 0 sentinel would let
+            # open-world deaths end a run whose keyword is unknown.
+            map_id = int(door.map_id) if door else -1
             run_map[run_id] = map_id
             for m in guildrun._member_list(row.get("members") or ""):
                 name = str(m["name"])
@@ -35745,7 +35747,7 @@ def _run_wipe_pass() -> int:
         in_map = {
             name: loop
             for name, loop in (tagged or {}).items()
-            if loop.run and loop.map_id == run_map.get(loop.run, 0)
+            if loop.run and loop.map_id == run_map.get(loop.run, -1)
         }
         step_downs = deathloop.run_step_downs(in_map)
         for run_id, step_down in step_downs.items():

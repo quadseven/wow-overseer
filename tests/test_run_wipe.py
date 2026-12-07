@@ -362,6 +362,38 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
             any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
         )
 
+    def test_an_unknown_keyword_never_matches_open_world_deaths(self):
+        """Map 0 is Eastern Kingdoms: a run with no known instance map must
+        not be stepped down by wipes there."""
+        bridge = bridge_module()
+        run_reads = [
+            {
+                "id": 6258,
+                "keyword": "not-a-known-door",
+                "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            }
+        ]
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            for i in range(5):
+                deaths.append(
+                    {
+                        "name": name,
+                        "zone": 1,
+                        "map": 0,
+                        "level": 60,
+                        "killer": "Great Goretusk",
+                        "age": 60 + i * 300,
+                    }
+                )
+        cursor = _WipeCursor(reads=[run_reads, deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            changed = bridge._run_wipe_pass()
+        self.assertEqual(changed, 0)
+        self.assertFalse(
+            any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
+        )
+
     def test_the_reason_is_logged(self):
         bridge = bridge_module()
         run_reads = [
