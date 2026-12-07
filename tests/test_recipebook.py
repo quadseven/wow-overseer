@@ -857,6 +857,7 @@ class RecipeInventoryLocations(unittest.IsolatedAsyncioTestCase):
             sql.replace("%s", "?"), params
         )
         cursor.fetchall.side_effect = lambda: [dict(row) for row in sqlite_cursor]
+        self.inventory_read = cursor.execute
         self.insert_learn = mock.Mock(return_value=1)
         self.insert_buy = mock.Mock(return_value=1)
         self.listings = []
@@ -901,14 +902,18 @@ class RecipeInventoryLocations(unittest.IsolatedAsyncioTestCase):
             [mock.call("Cook", "use guid:1001"), mock.call("Cook", "use guid:1002")],
         )
 
-    async def test_banked_recipes_block_duplicate_purchases(self):
+    async def test_one_inventory_read_blocks_carried_and_banked_duplicates(self):
         self.listings.extend(
             recipebook.Listing(
                 entry, entry, "Recipe", 100, auction.HOUSE_ALLIANCE, 185, 50
             )
-            for entry in (203, 204)
+            for entry in (201, 202, 203, 204)
         )
         await self.run_recipe_pass(self.bridge)
+        self.inventory_read.assert_called_once()
+        self.insert_learn.assert_has_calls(
+            [mock.call("Cook", "use guid:1001"), mock.call("Cook", "use guid:1002")]
+        )
         self.insert_buy.assert_not_called()
 
         self.listings.append(
