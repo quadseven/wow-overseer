@@ -174,6 +174,7 @@ function fakeBox(w, h) {
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     addEventListener() {},
+    removeEventListener() {},
     classList: { add() {}, remove() {} },
     querySelector(sel) {
       if (sel === "svg" && lastHtml.includes("<svg")) return svg;
@@ -221,6 +222,78 @@ class ZoneLabelStyle(unittest.TestCase):
         css = app_file("views/now.css")
         rule = next(line for line in css.splitlines() if line.startswith(".wm-zl {"))
         self.assertNotIn("italic", rule)
+
+
+@needs_node
+class ZoomControlAfterPinch(unittest.TestCase):
+    def test_first_zoom_control_tap_works_and_redraw_retires_old_gesture(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const box = fakeBox(390, 390);
+const captures = new Set();
+box.addEventListener = (type, listener, capture) => {
+  if (type === "click" && capture) captures.add(listener);
+};
+box.removeEventListener = (type, listener, capture) => {
+  if (type === "click" && capture) captures.delete(listener);
+};
+const zoom = { getAttribute: () => "reset" };
+const reset = { closest: (selector) => selector === "[data-zoom]" ? zoom : null };
+const target = NO_TARGET;
+function click(target) {
+  let prevented = false, stopped = false;
+  const event = {
+    target,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  };
+  for (const listener of captures) listener(event);
+  if (!stopped) box.onclick(event);
+  return prevented;
+}
+const opts = {
+  key: "zoom-control-after-pinch",
+  shape: { name: "Kalimdor", aspect: 1, coast: [], zones: [] },
+  dots: [], compact: false, focus: null, summary: "",
+};
+function pinch() {
+  const point = (pointerId, clientX, type = "pointerdown") =>
+    ({ pointerId, clientX, clientY: 195, target, pointerType: "touch", type });
+  box.onpointerdown(point(1, 155));
+  box.onpointerdown(point(2, 235));
+  box.onpointermove(point(1, 75, "pointermove"));
+  box.onpointerup(point(1, 75, "pointerup"));
+  box.onpointerup(point(2, 235, "pointerup"));
+  return viewBoxOf(box)[2];
+}
+wm.draw(box, opts);
+const pinchedWidth = pinch();
+const resetPrevented = click(reset);
+const resetWidth = viewBoxOf(box)[2];
+pinch();
+const draggedMapClickPrevented = click(target);
+click(reset);
+pinch();
+wm.draw(box, opts);
+const freshMapClickPrevented = click(target);
+console.log(JSON.stringify({
+  pinchedWidth, resetPrevented, resetWidth, draggedMapClickPrevented, freshMapClickPrevented,
+}));
+""",
+        )
+        self.assertEqual(
+            got,
+            {
+                "pinchedWidth": 500,
+                "resetPrevented": False,
+                "resetWidth": 1000,
+                "draggedMapClickPrevented": True,
+                "freshMapClickPrevented": False,
+            },
+        )
 
 
 @needs_node
@@ -596,11 +669,11 @@ const gearData = {
   ] }],
 };
 const reads = {
-  "/shapes.json": { data: { "0": shape, "1": shape }, at: 1 },
+  "/shapes.json": { data: { "0": shape, "1": { ...shape, name: "Kalimdor", zones: [] } }, at: 1 },
   "/api/map": { data: mapData, at: 1 },
   "/api/wall": { data: wallData, at: 1 },
   "/api/guildgear": { data: gearData, at: 1 },
-  "/api/v2/roster": { data: { members: [] }, at: 1 },
+  "/api/v2/roster": { data: { members: [...wallData.members, ...gearData.guilds[0].members] }, at: 1 },
   "/api/spectate": { data: null, at: 0 },
   "/api/v2/operator": { data: { enabled: false }, at: 1 },
 };
@@ -610,6 +683,176 @@ const ctx = { params: { continent: "ek" }, get: (p) => reads[p] || { data: null,
 
 @needs_node
 class MapPage(unittest.TestCase):
+    def test_family_chip_moves_the_svg_without_a_full_redraw(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + FAKE_BOX
+            + r"""
+const box = fakeBox(390, 390);
+let clicked;
+const chip = { getAttribute: () => "Grug", addEventListener: (_type, handle) => { clicked = handle; } };
+const main = {
+  querySelector: () => box,
+  querySelectorAll: (sel) => sel === "[data-fam]" ? [chip] : [],
+};
+const before = mapView.render(ctx).s;
+mapView.after(main, ctx);
+const full = viewBoxOf(box);
+clicked();
+console.log(JSON.stringify({
+  markupUnchanged: mapView.render(ctx).s === before,
+  full,
+  focused: viewBoxOf(box),
+}));
+""",
+        )
+        self.assertEqual(
+            got,
+            {
+                "markupUnchanged": True,
+                "full": [0, 0, 1000, 1000],
+                "focused": [0, 0, 600, 660],
+            },
+        )
+
+    def test_both_continents_reconcile_to_the_roster_and_keep_observers_separate(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + FAKE_BOX
+            + r"""
+const kal = { name: "Kalimdor", aspect: 1, coast: [], zones: [
+  { name: "Durotar", label: "Durotar", d: "M0 0 L5 5 Z", cx: 420, cy: 420, room: 40 },
+] };
+const members = [
+  { name: "Grug", family: "Grug", lead: true, class: "warrior" },
+  { name: "Fallback", family: "Grug", class: "priest" },
+  { name: "InVault", guild: "Cave", class: "mage" },
+  { name: "NewGuildmate", guild: "Cave", class: "rogue" },
+  { name: "IslandMate", guild: "Cave", class: "warlock" },
+  { name: "UnreadOne", guild: "Cave", class: "hunter" },
+  { name: "UnreadTwo", guild: "Cave", class: "warrior" },
+];
+const dot = (name, continent, zone, u, instance = false) => ({ name, continent, zone, u, v: 0.5, instance });
+reads["/shapes.json"].data = { "0": shape, "1": kal };
+reads["/api/v2/roster"].data = { members, checked_at: 100 };
+reads["/api/guildgear"].data = {
+  guilds: [{ name: "Cave", members: members.filter(m => m.name !== "NewGuildmate") }],
+};
+reads["/api/wall"].data = { members: [
+  { ...members[0], leader: true },
+  { ...members[1], present: true, zone: "Stormwind City" },
+  { name: "StreamObserver", family: "", role: "observer", present: true, zone: "Durotar" },
+] };
+reads["/api/map"].data = { unplaced: 12, dots: [
+  dot("Grug", "0", "SearingGorge", 0.1),
+  dot("InVault", "0", "An Instance", 0.7, true),
+  dot("NewGuildmate", "1", "Durotar", 0.5),
+  dot("IslandMate", "azuremyst", "An Island", 0.4),
+  dot("StreamObserver", "1", "Durotar", 0.501),
+] };
+function capture(continent) {
+  const c = { ...ctx, params: { continent } };
+  const page = mapView.render(c).s;
+  const box = fakeBox(390, 390);
+  mapView.after({
+    querySelector: () => box,
+    querySelectorAll: () => [],
+  }, c);
+  const line = (prefix) => page.split("\n").find(row => row.includes(prefix)) || "";
+  const continentCounts = line("Of ours on this continent").match(/\d+/g)?.map(Number);
+  const missing = line("Position not read on either map");
+  const offMap = line("Not on a map this page draws");
+  const where = page.slice(page.indexOf('class="where"'));
+  return {
+    continentCounts,
+    marked: Number(box.innerHTML.match(/map with (\d+) characters marked/)?.[1] || 0),
+    offMap: offMap.includes("IslandMate") && offMap.includes("Azuremyst Isles"),
+    unread: ["UnreadOne", "UnreadTwo", "Fallback"].filter(n => missing.includes(n)),
+    rosterTotal: Number(line("Roster total").match(/Roster total: (\d+)\./)?.[1] || 0),
+    observerWhere: where.includes("StreamObserver"),
+    observerShown: box.innerHTML.includes("StreamObserver (observer)"),
+    newMateWhere: where.includes("NewGuildmate"),
+    global: page.includes("12 characters in the world could not be placed"),
+    watcherClustered: /characters here: [^"]*StreamObserver/.test(box.innerHTML),
+  };
+}
+console.log(JSON.stringify({ east: capture("ek"), kal: capture("kal") }));
+""",
+        )
+        common = {
+            "offMap": True,
+            "unread": ["UnreadOne", "UnreadTwo"],
+            "rosterTotal": 7,
+            "observerWhere": False,
+            "global": True,
+            "watcherClustered": False,
+        }
+        self.assertEqual(
+            got["east"],
+            {
+                **common,
+                "continentCounts": [1, 1, 1],
+                "marked": 3,
+                "observerShown": False,
+                "newMateWhere": False,
+            },
+        )
+        self.assertEqual(
+            got["kal"],
+            {
+                **common,
+                "continentCounts": [1, 0, 0],
+                "marked": 1,
+                "observerShown": True,
+                "newMateWhere": True,
+            },
+        )
+        self.assertEqual(
+            got["east"]["marked"]
+            + got["kal"]["marked"]
+            + int(got["east"]["offMap"])
+            + len(got["east"]["unread"]),
+            7,
+        )
+
+    def test_unknown_roster_keeps_known_members_without_claiming_a_total(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+reads["/api/v2/roster"] = { error: "HTTP 503" };
+const html = mapView.render(ctx).s;
+console.log(JSON.stringify({
+  markedFromKnownReads: html.includes("12 placed") && html.includes("1 in an instance"),
+  scopeIsProvisional: html.includes("Counts cover the members the map knows about"),
+  rosterTotal: html.includes("Roster total"),
+}));
+""",
+        )
+        self.assertEqual(
+            got,
+            {
+                "markedFromKnownReads": True,
+                "scopeIsProvisional": True,
+                "rosterTotal": False,
+            },
+        )
+
+    def test_same_fallback_zone_on_both_continents_does_not_count_twice(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+reads["/shapes.json"].data["1"] = { ...shape, name: "Kalimdor" };
+console.log(JSON.stringify(["ek", "kal"].map(continent => {
+  const html = mapView.render({ ...ctx, params: { continent } }).s;
+  return {
+    onThisContinent: html.includes("0 position not read"),
+    namedUnresolved: /Position not read on either map \(2\): Fally, Zug\./.test(html),
+  };
+})));
+""",
+        )
+        self.assertEqual(got, [{"onThisContinent": True, "namedUnresolved": True}] * 2)
+
     def test_chips_counts_offmap_and_where_cap(self):
         got = run_app_node(
             MAP_FIXTURE
@@ -654,7 +897,6 @@ console.log(JSON.stringify({
             + r"""
 const { parse, resolve } = await import("./app/router.js");
 const memberView = (await import("./app/views/member.js")).default;
-reads["/api/v2/roster"].data.members.push(wallData.members[1]);
 reads["/api/spectate"].data = { active: false };
 function render(enabled) {
   reads["/api/v2/operator"].data.enabled = enabled;
