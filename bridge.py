@@ -43930,74 +43930,6 @@ def _bank_role_routes(names: list) -> dict:
     )
 
 
-# A SET SWAP A RUN LEFT BEHIND (wow-overseer#3834). `equipped` names the
-# item_instance a member is wearing (bag 0, slot < 19); `carried` names what
-# sits in the bags. A swap took an equipped piece off (its guid is in
-# Member.swapped_out) and put a situational piece on. After the run the bridge
-# puts the taken-off piece back on and returns the worn situational piece to
-# the member's bank route.
-_SETSWAP_EQUIPPED_SQL = (
-    "SELECT c.name AS holder, ci.slot AS slot, ii.guid AS item_guid, "
-    "       ii.itemEntry AS entry "
-    "FROM characters c "
-    "JOIN character_inventory ci ON ci.guid = c.guid "
-    "AND ci.bag = 0 AND ci.slot < 19 "
-    "JOIN item_instance ii ON ii.guid = ci.item "
-    "WHERE c.name IN (%s)"
-)
-
-
-def _setswap_equipped(names: list) -> dict:
-    """holder -> [(guid, entry, slot)] for equipped items; blocking."""
-    if not names:
-        return {}
-    marks = ",".join(["%s"] * len(names))
-    out = {}
-    with _connect() as conn, conn.cursor() as cur:
-        try:
-            cur.execute(_SETSWAP_EQUIPPED_SQL % marks, list(names))
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] in (1054, 1146):
-                return {}
-            raise
-        for row in cur.fetchall():
-            out.setdefault(str(row["holder"]), []).append(
-                (int(row["item_guid"]), int(row["entry"]), int(row["slot"]))
-            )
-    return out
-
-
-def _post_run_setswap(members) -> None:
-    """Undo the set swaps a run left for `members`.
-
-    Re-equips each piece `swapped_out` names (looked up in the carried bags
-    for its entry) and deposits the worn situational piece back to the
-    member's personal bank route. Blocking: the caller runs it in a thread.
-    """
-    equipped = _setswap_equipped([m.name for m in members])
-    swaps = []
-    for member in members:
-        carried = {int(c.guid): int(c.entry) for c in (member.carried or ())}
-        off_guids = sorted(int(g) for g in member.swapped_out)
-        on_guids = sorted(g for g, _entry, _slot in equipped.get(member.name, ()))
-        for index, off_guid in enumerate(off_guids):
-            off_entry = carried.get(off_guid)
-            if off_entry is None:
-                continue
-            on_guid = on_guids[index] if index < len(on_guids) else 0
-            if on_guid == 0:
-                continue
-            swaps.append(setswap.Swap(member.name, off=off_entry, on=on_guid))
-    for member, command in setswap.after_run(swaps):
-        kind = "bank" if command.startswith("deposit") else "bot"
-        with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO overseer_command (target_name, command, kind, source) "
-                "VALUES (%s, %s, %s, %s)",
-                (member, command, kind, "overseer:setswap"),
-            )
-
-
 # WHAT THE ITEM PLAN SENDS AWAY IS NOT BANKED (#2604), READ ONCE A MINUTE OR
 # TWO PER FAMILY: two passes ask (the banker's and the vault's), and the plan
 # moves only as bags do.
@@ -44369,6 +44301,74 @@ def _fetch_bank_items(names: list) -> list:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, names)
         return [dict(row) for row in cur.fetchall()]
+
+
+# A SET SWAP A RUN LEFT BEHIND (wow-overseer#3834). `equipped` names the
+# item_instance a member is wearing (bag 0, slot < 19); `carried` names what
+# sits in the bags. A swap took an equipped piece off (its guid is in
+# Member.swapped_out) and put a situational piece on. After the run the bridge
+# puts the taken-off piece back on and returns the worn situational piece to
+# the member's bank route.
+_SETSWAP_EQUIPPED_SQL = (
+    "SELECT c.name AS holder, ci.slot AS slot, ii.guid AS item_guid, "
+    "       ii.itemEntry AS entry "
+    "FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "AND ci.bag = 0 AND ci.slot < 19 "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "WHERE c.name IN (%s)"
+)
+
+
+def _setswap_equipped(names: list) -> dict:
+    """holder -> [(guid, entry, slot)] for equipped items; blocking."""
+    if not names:
+        return {}
+    marks = ",".join(["%s"] * len(names))
+    out = {}
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(_SETSWAP_EQUIPPED_SQL % marks, list(names))
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return {}
+            raise
+        for row in cur.fetchall():
+            out.setdefault(str(row["holder"]), []).append(
+                (int(row["item_guid"]), int(row["entry"]), int(row["slot"]))
+            )
+    return out
+
+
+def _post_run_setswap(members) -> None:
+    """Undo the set swaps a run left for `members`.
+
+    Re-equips each piece `swapped_out` names (looked up in the carried bags
+    for its entry) and deposits the worn situational piece back to the
+    member's personal bank route. Blocking: the caller runs it in a thread.
+    """
+    equipped = _setswap_equipped([m.name for m in members])
+    swaps = []
+    for member in members:
+        carried = {int(c.guid): int(c.entry) for c in (member.carried or ())}
+        off_guids = sorted(int(g) for g in member.swapped_out)
+        on_guids = sorted(g for g, _entry, _slot in equipped.get(member.name, ()))
+        for index, off_guid in enumerate(off_guids):
+            off_entry = carried.get(off_guid)
+            if off_entry is None:
+                continue
+            on_guid = on_guids[index] if index < len(on_guids) else 0
+            if on_guid == 0:
+                continue
+            swaps.append(setswap.Swap(member.name, off=off_entry, on=on_guid))
+    for member, command in setswap.after_run(swaps):
+        kind = "bank" if command.startswith("deposit") else "bot"
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO overseer_command (target_name, command, kind, source) "
+                "VALUES (%s, %s, %s, %s)",
+                (member, command, kind, "overseer:setswap"),
+            )
 
 
 def _fetch_guild_money(names: list) -> list:
