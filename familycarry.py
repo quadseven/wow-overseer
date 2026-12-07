@@ -43,6 +43,57 @@ def _ready(member, busy) -> bool:
     )
 
 
+def _family_ready(head, family, taken) -> bool:
+    if len(family) != 5 or len({m.name for m in family}) != 5:
+        return False
+    by_name = {m.name: m for m in family}
+    if head not in by_name or any(m.level != campaignplan.LEVEL_CAP for m in family):
+        return False
+    guild = by_name[head].guild
+    return bool(guild) and all(m.guild == guild and _ready(m, taken) for m in family)
+
+
+def _guest_ready(guest, family_names, guild, taken) -> bool:
+    return (
+        guest.name not in family_names
+        and guest.guild == guild
+        and 1 <= guest.level < 50
+        and guest.deals_damage()
+        and not guest.grouped
+        and _ready(guest, taken)
+    )
+
+
+def _rosters(head, family, guest):
+    tanks = [m for m in family if m.plays(guildrun.TANK)]
+    healers = [m for m in family if m.plays(guildrun.HEALER)]
+    damage = [m for m in family if m.deals_damage()]
+    for tank in tanks:
+        for healer in healers:
+            for first in damage:
+                for second in damage:
+                    if (
+                        len({head, tank.name, healer.name, first.name, second.name})
+                        == 4
+                    ):
+                        yield (
+                            guildrun.Composition(tank, healer, (first, second, guest)),
+                            second.name,
+                        )
+
+
+def _carry_door(comp, doors, faction, guest_level):
+    for door in guildrun.fitting_doors(
+        comp.levels, doors, faction, members=comp.members
+    ):
+        if (
+            door.floor > guildrun.gray_cutoff(campaignplan.LEVEL_CAP)
+            and guest_level >= door.finder_floor
+        ):
+            return door
+    return None
+
+
 def choose(
     *,
     head,
@@ -68,59 +119,22 @@ def choose(
     if not empty_quest or runnable_dungeon or useful_gathering:
         return None
     family = list(members or ())
-    if len(family) != 5 or len({m.name for m in family}) != 5:
-        return None
-    by_name = {m.name: m for m in family}
-    if head not in by_name or any(m.level != campaignplan.LEVEL_CAP for m in family):
-        return None
-    guild = by_name[head].guild
-    if not guild or any(m.guild != guild for m in family):
-        return None
     taken = (
         set(busy or ())
         | set(resting or ())
         | set(benched or ())
         | set(active_runs or ())
     )
-    if any(not _ready(m, taken) for m in family):
+    if not _family_ready(head, family, taken):
         return None
-    tanks = [m for m in family if m.plays(guildrun.TANK)]
-    healers = [m for m in family if m.plays(guildrun.HEALER)]
-    damage = [m for m in family if m.deals_damage()]
+    family_names = {m.name for m in family}
+    guild = family[0].guild
     faction = guildrun.faction_of(family)
     for guest in sorted(guildmates or (), key=lambda m: (-m.level, m.name)):
-        if (
-            guest.name in by_name
-            or guest.guild != guild
-            or not 1 <= guest.level < 50
-            or not guest.deals_damage()
-            or guest.grouped
-            or not _ready(guest, taken)
-        ):
+        if not _guest_ready(guest, family_names, guild, taken):
             continue
-        for tank in tanks:
-            for healer in healers:
-                for first in damage:
-                    for second in damage:
-                        names = {head, tank.name, healer.name, first.name, second.name}
-                        if len(names) != 4:
-                            continue
-                        comp = guildrun.Composition(
-                            tank, healer, (first, second, guest)
-                        )
-                        eligible = [
-                            d
-                            for d in guildrun.fitting_doors(
-                                comp.levels,
-                                list(doors or ()),
-                                faction,
-                                members=comp.members,
-                            )
-                            if d.floor > guildrun.gray_cutoff(campaignplan.LEVEL_CAP)
-                            and guest.level >= d.finder_floor
-                        ]
-                        if eligible:
-                            return Carry(
-                                head, guest.name, comp, eligible[0], second.name
-                            )
+        for comp, carrier in _rosters(head, family, guest):
+            door = _carry_door(comp, list(doors or ()), faction, guest.level)
+            if door:
+                return Carry(head, guest.name, comp, door, carrier)
     return None
