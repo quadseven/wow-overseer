@@ -165,7 +165,7 @@ class TheBridgeRunsItForEveryGuild(unittest.TestCase):
         )
 
 
-def _guild_pass(roster):
+def _guild_pass(roster, *, real_scoring=False):
     """Run bridge._guild_equip_once against two online guildmates, Ezzo and
     Blammo, each carrying an upgrade, with `roster` as the enabled roster read
     (a Mock side effect when it is an exception). Returns the fake bridge, so a
@@ -205,8 +205,41 @@ def _guild_pass(roster):
         _scored_equips=AsyncMock(side_effect=lambda wanted, *a, **k: tuple(wanted)),
         _write_equips=AsyncMock(),
     )
+    if real_scoring:
+        gear = [
+            types.SimpleNamespace(holder=n, guid=i)
+            for i, n in enumerate(("Ezzo", "Blammo"), 1)
+        ]
+        namespace.update(
+            {
+                "_fetch_wearers": Mock(
+                    return_value={n: object() for n in ("Ezzo", "Blammo")}
+                ),
+                "_fetch_scored_gear": Mock(return_value=gear),
+                "_jev_item_book": Mock(return_value=object()),
+                "equipscore": Mock(
+                    plan=Mock(
+                        side_effect=lambda _legacy, _wearers, rows, *_a, **_k: (
+                            types.SimpleNamespace(
+                                equips=tuple(rows),
+                                waiting=(),
+                                scored={"Ezzo", "Blammo"},
+                            )
+                        )
+                    ),
+                    drive_verdicts=Mock(
+                        side_effect=lambda _wearers, rows, *_a, **_k: {
+                            row.holder: {row.guid: "wear"} for row in rows
+                        }
+                    ),
+                    DRIVE_WEAR="wear",
+                ),
+            }
+        )
+        exec(textwrap.dedent(_block("    async def _scored_equips(self")), namespace)  # noqa: S102
+        bridge._scored_equips = types.MethodType(namespace["_scored_equips"], bridge)
     asyncio.run(namespace["_guild_equip_once"](bridge))
-    return bridge, namespace["log"]
+    return bridge, namespace["log"], namespace
 
 
 class TheModulesGearDriveOwnsTheRoster(unittest.TestCase):
@@ -217,7 +250,7 @@ class TheModulesGearDriveOwnsTheRoster(unittest.TestCase):
     wear" it for the whole 24 hour memory window."""
 
     def test_a_roster_member_is_left_to_the_gear_drive(self):
-        bridge, _log = _guild_pass(roster={"Ezzo"})
+        bridge, _log, _ = _guild_pass(roster={"Ezzo"})
         self.assertEqual(bridge._scored_equips.await_args.args[1], ["Ezzo", "Blammo"])
         bridge._write_equips.assert_awaited_once()
         wanted = bridge._write_equips.await_args.args[0]
@@ -225,18 +258,24 @@ class TheModulesGearDriveOwnsTheRoster(unittest.TestCase):
         self.assertEqual(bridge._write_equips.await_args.kwargs["holders"], ["Blammo"])
 
     def test_a_member_off_the_roster_is_still_asked(self):
-        bridge, _log = _guild_pass(roster=set())
+        bridge, _log, _ = _guild_pass(roster=set())
         wanted = bridge._write_equips.await_args.args[0]
         self.assertEqual({e.holder for e in wanted}, {"Ezzo", "Blammo"})
 
     def test_a_roster_only_guild_is_still_counted_without_bridge_commands(self):
-        bridge, _log = _guild_pass(roster={"Ezzo", "Blammo"})
-        self.assertEqual(bridge._scored_equips.await_args.args[1], ["Ezzo", "Blammo"])
+        bridge, log, reads = _guild_pass(roster={"Ezzo", "Blammo"}, real_scoring=True)
+        reads["_fetch_scored_gear"].assert_called_once_with(["Ezzo", "Blammo"])
+        log.info.assert_any_call(
+            "equip: guild-wide carried usable upgrades still unworn: %d "
+            "across %d online guild member(s)",
+            2,
+            2,
+        )
         bridge._write_equips.assert_not_awaited()
 
     def test_a_failed_roster_read_writes_nothing(self):
         """Ownership unknown: nobody is asked, the same as the family pass."""
-        bridge, log = _guild_pass(roster=OSError("read failed"))
+        bridge, log, _ = _guild_pass(roster=OSError("read failed"))
         bridge._write_equips.assert_not_awaited()
         log.warning.assert_called_once()
 
