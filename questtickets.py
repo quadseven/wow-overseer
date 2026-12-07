@@ -94,7 +94,7 @@ SCRIPTED_EVENT_NOTE = (
 )
 # questers.STALLED and questers.NO_OBJECTIVES. A stall on a quest with no
 # objective rows is explained from those rows: no counter could move.
-STALLED_REASON = "its objectives did not move for 2 hours of play"
+STALLED_REASON = questledger.STALLED
 NO_OBJECTIVES_REASON = (
     "the world rows define no required creature, item, or object objective "
     "a quester can work"
@@ -106,7 +106,7 @@ NO_OBJECTIVES_NOTE = (
     "with the hunt, loot, use and hand-in moves questers make, and the stored "
     "rows name no other way it completes."
 )
-STALL_REASON = "its objectives did not move for 2 hours of play"
+STALL_REASON = questledger.STALLED
 STALL_SUMMARY = (
     "One quester's objectives did not move for 2 hours of play. That stall "
     "does not establish that the quest cannot be finished."
@@ -341,7 +341,9 @@ def _has_stall(rows) -> bool:
 
 
 def _is_stall_reason(reason: str) -> bool:
-    return reason == STALL_REASON or reason.startswith(STALL_REASON + ";")
+    # A stall says only that one quester's clock ran out, except the unsourced
+    # form, which also names missing world data: that quest is broken (#3494).
+    return questledger.is_stall(reason) and not questledger.is_unsourced_stall(reason)
 
 
 def _stall_only(rows) -> bool:

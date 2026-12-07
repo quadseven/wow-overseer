@@ -1305,6 +1305,29 @@ class TheBridgePassRuns(unittest.TestCase):
             any(line.startswith("farmassign: assigned") for line in log.lines)
         )
 
+    def test_a_held_farm_task_posts_its_stack_and_stops(self):
+        task = fa.Task("Hebus", 13463, "Dreamfoil", "Eastern Plaguelands", 0, 60)
+        gatherer = member(
+            "Hebus",
+            skills={gc.HERBALISM: (250, 300)},
+            carried=(held(50, 13463, 7),),
+        )
+        farm = {
+            "members": [gatherer],
+            "posts": [gc.Post("Hebus", "herbalist", gc.HERBALISM, 250, 300)],
+            "tasks": {"Cave": {13463: (task, 100.0)}},
+        }
+        holds = {"farm_held": {"Hebus": (0, 139)}}
+        world, _, bridge = self.run_pass(farm=farm, extra_over=holds)
+        (step,) = self.farm_steps(world)
+        self.assertEqual(step.rows[0].command.split()[:2], ["send", "item:50"])
+        self.assertNotIn(13463, bridge._farm_tasks["Cave"])
+
+        world, _, _ = self.run_pass(
+            farm={**farm, "tasks": bridge._farm_tasks}, extra_over=holds
+        )
+        self.assertEqual(self.farm_steps(world), [])
+
     def test_the_farm_task_update_cannot_interleave_with_another_pass(self):
         # `_farm_tasks` is read, merged and written back in one method; with
         # no await inside it a second pass on the event loop cannot run in

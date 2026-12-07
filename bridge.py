@@ -17919,19 +17919,33 @@ class Bridge(discord.Client):
 
     async def _scored_equips(self, legacy, names, label: str, tanks=()) -> tuple:
         """`legacy` with every member equipscore can judge judged by its spec's
-        gear score instead (equipscore.plan), and the pass said in one line.
+        gear score instead (equipscore.plan), then checked against the bot's
+        own equip verdict. The pass reports the still-unworn usable count.
 
         A member it cannot judge (no class row, or a world without the
-        columns) keeps the item-level pick. A weapon held back only by a
-        weapon skill is named, so the weapon-skill pass has its evidence.
+        columns) is deferred because the pass cannot prove an item usable.
+        A weapon held back only by a weapon skill is named, so the
+        weapon-skill pass has its evidence.
         """
         wearers = await asyncio.to_thread(_fetch_wearers, list(names))
         gear_rows = await asyncio.to_thread(_fetch_scored_gear, list(names))
         if not wearers or not gear_rows:
-            return tuple(legacy)
+            log.warning("equip: cannot verify carried gear and skills; no equip "
+                        "is queued for %d member(s)", len(names))
+            return ()
+        book = _jev_item_book()
         plan = equipscore.plan(
             legacy, wearers, gear_rows, names, keep_names=OWNER_KEEPS,
-            tanks=tanks, book=_jev_item_book())
+            tanks=tanks, book=book)
+        drive = equipscore.drive_verdicts(
+            wearers, gear_rows, names, book, by_guid=True)
+        # The bot's own scorer also judges each `e` command. Its unchanged
+        # answers often kept a better worn piece that the spec scorer called
+        # an upgrade. Use the instance guid because copies of one entry can
+        # have different random properties or enchants.
+        wanted = tuple(e for e in plan.equips
+                       if drive.get(e.holder, {}).get(e.guid) == equipscore.DRIVE_WEAR)
+        declined = len(plan.equips) - len(wanted)
         if plan.waiting:
             log.info("equip: %d %scarried weapon upgrade(s) wait on a weapon skill a "
                      "weapon master teaches: %s", len(plan.waiting), label,
@@ -17939,13 +17953,18 @@ class Bridge(discord.Client):
                      + ("; ..." if len(plan.waiting) > 8 else ""))
         log.info(
             "equip: judged %d %smember(s) by gear score (spec weights): %d "
-            "carried upgrade(s) to put on, %d weapon(s) wait on a weapon skill; "
-            "%d member(s) left to item level",
+            "carried usable upgrade(s) to put on, %d declined or unverified pick(s), "
+            "%d weapon(s) wait on a weapon skill; %d member(s) deferred without "
+            "a drive verdict",
             len(plan.scored), label,
-            sum(1 for e in plan.equips if e.holder in plan.scored),
-            len(plan.waiting), len({str(n) for n in names} - set(plan.scored)),
+            sum(1 for e in wanted if e.holder in plan.scored), declined,
+            len(plan.waiting), len({str(n) for n in names} - set(drive)),
         )
-        return plan.equips
+        if label == "guild ":
+            log.info("equip: guild-wide carried usable upgrades still unworn: %d "
+                     "across %d online guild member(s)",
+                     len(wanted), len(names))
+        return wanted
 
     async def _write_equips(self, wanted, current: list, label: str = "",
                             holders=(), online=None) -> None:
@@ -18085,8 +18104,8 @@ class Bridge(discord.Client):
         if not names:
             return
         roster = await asyncio.to_thread(_fetch_guild_roster, names)
-        members = [str(m.name) for m in roster
-                   if m.online and str(m.name) not in names]
+        online_names = [str(m.name) for m in roster if m.online]
+        members = [m for m in online_names if m not in names]
         # A ROSTER MEMBER'S GEAR IS THE MODULE'S GEAR DRIVE'S (#1089), the
         # same rule the family pass keeps. Every roster member is outside the
         # family on another family's turn, and an `e` row the drive does not
@@ -18098,17 +18117,21 @@ class Bridge(discord.Client):
             log.warning("guild equip: could not read the enabled roster: %s", exc)
             return
         members = [m for m in members if m not in roster_names]
-        if not members:
-            return
         gear_rows = await asyncio.to_thread(_fetch_surplus_gear, members)
         worn = await asyncio.to_thread(_fetch_family_equipped, members)
-        tanks = await asyncio.to_thread(_fetch_shield_tanks, members)
+        tanks = await asyncio.to_thread(_fetch_shield_tanks, online_names)
         wanted = bag_pressure.guild_equips(
             gear_rows, worn, members, names, keep_names=OWNER_KEEPS, tanks=tanks)
         # The scorer reads every quality: the surplus read above keeps its
         # uncommon floor for the hand-off and the vendor, and a level 20
         # member's best chest is often white.
-        wanted = await self._scored_equips(wanted, members, "guild ", tanks=tanks)
+        # Count every online guild member, including the family and roster
+        # whose equips are driven elsewhere. Only non-roster, non-family
+        # picks are ours to write in this pass.
+        wanted = await self._scored_equips(
+            wanted, online_names, "guild ", tanks=tanks)
+        writable = set(members)
+        wanted = tuple(e for e in wanted if e.holder in writable)
         if not wanted:
             return
         history = await asyncio.to_thread(_equip_history, EQUIP_MEMORY_HOURS,
@@ -21252,6 +21275,8 @@ class Bridge(discord.Client):
             if self._quester_death_loop_step(m, death_facts, cap, mono):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
+            for qid in questers.owned_reward_refusal_holds(m, held):
+                held.pop(qid)
             held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
             retry_stalls = questers.stalled_holds_with_actionable_objectives(
@@ -21322,7 +21347,8 @@ class Bridge(discord.Client):
             )
             return True
         found = guildjobs.death_loop_first(
-            _quester_death_job_member(member), loop, death_facts["leveling"],
+            _quester_death_job_member(member, death_facts.get("worn", {}).get(member.name)),
+            loop, death_facts["leveling"],
             death_facts["recent"], cap,
         )
         if found is None:
@@ -21479,14 +21505,14 @@ class Bridge(discord.Client):
             return False
         if plan.move is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: %s", m.name, plan.line or "no eligible errand")
             return False
         step = plan.boat or questers.step_for(
             m, plan.move, cap, cat.quest(plan.move.quest), hunt=hunt,
             item_form=mono >= getattr(self, "_class_hunt_itemless_until", 0.0))
         if step is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: no supported step for %s", m.name, plan.line)
             return False
         self._quester_last[m.name] = int(plan.move.quest)
         # The marker first, as _start_guild_job_steps does. There is no race:
@@ -22529,7 +22555,9 @@ class Bridge(discord.Client):
         farm = farmassign.assign(
             farmassign.reagent_deficits(lines, guild_facts.members),
             guild_facts.members, guild_facts.posts, busy, recent, cap,
-            standing=[task for task, _ in standing.values()])
+            standing=[task for task, _ in standing.values()], held=extra.get("farm_held"))
+        for task in farm.stopped:
+            standing.pop(task.material, None)
         for task in farm.tasks:
             standing[task.material] = (task, now)
         self._farm_tasks[guild] = standing
@@ -23456,6 +23484,12 @@ class Bridge(discord.Client):
         self._log_stranded_knights(members, plan)
         for name, reason in sorted(plan.class_holds.items()):
             log.info("guild class quest: %s held: %s", name, reason)
+        assigned = {step.holder for step in plan.steps}
+        for member in members:
+            if member.online and member.alive and member.name not in assigned:
+                reason = (plan.class_holds.get(member.name) or plan.lines.get(member.name)
+                          or "no eligible guild job in this planner pass")
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)
@@ -29232,51 +29266,88 @@ class Bridge(discord.Client):
     async def _idle_quest_pass(self, pending: dict, fams: dict) -> bool:
         """Hand a level-60 family off an empty quest drive (#3829).
 
-        Runs after `_plan_campaigns` for families with no pending queue entry.
+        Runs after `_plan_campaigns` for families with no pending queue entry
+        or with an operator order resting in its timed stall-breaker hold or
+        waiting for the party to regroup after that timer.
         Returns True when a dungeon entry was queued so the queue pass
         re-reads `pending`.
         """
         candidates = []
         for key, fam in sorted(fams.items()):
-            if key in pending:
-                continue
             looped_by = globals().get("_prof_loop_family")
             if looped_by is not None and looped_by(key):
                 continue
             leader = str(fam["leader"].get("name") or "")
             job = str(fam["leader"].get("job") or "").strip().lower()
-            if leader and job in ("", jobs.DEFAULT):
-                candidates.append((key, fam, leader, job))
+            if not leader or job not in ("", jobs.DEFAULT):
+                continue
+            held_order = False
+            if key in pending:
+                order_hold = getattr(self, "_order_hold", None)
+                if order_hold is None or not pending[key]:
+                    continue
+                try:
+                    head = pending[key][0]
+                    parked, held_order = await order_hold(key, head)
+                    if parked is not None and not held_order:
+                        waits = await asyncio.to_thread(
+                            _regroup_wait, head, parked, leader, list(fam["names"])
+                        )
+                        held_order = waits is not None
+                except Exception:
+                    log.exception("planner: could not read the held order for %s; "
+                                  "retrying next cycle", campaignqueue._family(key))
+                    continue
+                if not held_order:
+                    continue
+            candidates.append((key, fam, leader, job, held_order))
         if not candidates:
             return False
         intents = await asyncio.to_thread(_fetch_family_intents)
         queued = False
-        for key, fam, leader, job in candidates:
+        for key, fam, leader, job, held_order in candidates:
             intent = intents.get(leader)
             if not campaignplan.empty_quest_drive(intent):
                 continue
             try:
-                queued = await self._idle_quest_for(key, fam, job, intent) or queued
+                queued = await self._idle_quest_for(
+                    key, fam, job, intent, held_order=held_order
+                ) or queued
             except Exception:
                 log.exception("planner: idle-quest switch for %s failed; "
                               "retrying next cycle", campaignqueue._family(key))
         return queued
 
     async def _idle_quest_for(self, key: str, fam: dict, job: str,
-                              intent: dict) -> bool:
+                              intent: dict, *, held_order: bool = False) -> bool:
         """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
         levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
         if not levels or min(levels) < campaignplan.LEVEL_CAP:
             return False
-        facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
-        opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
+        if held_order:
+            opts = []
+        else:
+            facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
+            opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
         skills = await asyncio.to_thread(_fetch_trade_skills, list(fam["names"]))
         gather_job, gather_why = profloop.gather_job(skills)
+        if jobs.farm_order(gather_job) is None:
+            names = list(fam["names"])
+            standing = await asyncio.to_thread(_fetch_standing_crafts, names)
+            spells = profloop.choose_spells(
+                names, _RHYTHM_SPELLS, {n: v[0] for n, v in standing.items()}
+            )
+            if spells:
+                plans = await asyncio.to_thread(
+                    _plan_craft_reagents, names, spells, skills
+                )
+                gather_job, gather_why = profloop.gather_job(skills, plans)
         switch = campaignplan.idle_quest_switch(
             job, level_rows, intent,
             dungeon_options=opts,
             gather_job=gather_job, gather_why=gather_why,
+            held_order=held_order,
         )
         if not switch.job:
             return False
@@ -40146,7 +40217,8 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
     roster = {str(row.get("name") or "") for row in rows}
     leader_of = {
         cohort.leader: cohort.key
-        for cohort in townslot.other_cohorts(rows, family_names)
+        for cohort in townslot.other_cohorts(rows, family_names,
+                                             raidteams.quester_names())
     }
     if escort:
         escort_leader, escort_cohort = escort
@@ -42493,6 +42565,11 @@ def _fetch_raid_supply_facts(members) -> dict:
         row["name"] = name_of.get(int(row.get("receiver") or 0), "")
     out["ledger"] = rows
     out["recent"] = rows
+    out["farm_held"] = {
+        name: (value.get("map"), value.get("zone"))
+        for name, (value, _) in (_death_hold_memos() or {}).items()
+        if isinstance(value, dict)
+    }
     return out
 
 
@@ -43099,7 +43176,8 @@ def _roster_cohort_rows() -> list:
 
 def _other_cohorts(own_names: list) -> tuple:
     """Every roster family but this bridge's own, with its leader (#150)."""
-    return townslot.other_cohorts(_roster_cohort_rows(), own_names)
+    return townslot.other_cohorts(_roster_cohort_rows(), own_names,
+                                  raidteams.quester_names())
 
 
 def _family_leader(cohort=None) -> str:
@@ -43115,7 +43193,8 @@ def _family_leader(cohort=None) -> str:
 
 def _cohort_leader(key: str) -> str:
     """The leader of the family `key`, read now; "" when it has none."""
-    for cohort in townslot.other_cohorts(_roster_cohort_rows(), ()):
+    for cohort in townslot.other_cohorts(_roster_cohort_rows(), (),
+                                         raidteams.quester_names()):
         if cohort.key == key:
             return cohort.leader
     return ""
@@ -46971,7 +47050,7 @@ def _fetch_quester_facts(names: list) -> tuple:
     )
 
 
-def _quester_death_job_member(member):
+def _quester_death_job_member(member, worn=None):
     """The guild-jobs view needed by its shared death-loop escape."""
     return guildjobs.Member(
         name=member.name,
@@ -46993,6 +47072,7 @@ def _quester_death_job_member(member):
         home_y=member.home_y,
         rewarded=member.quests_done,
         taxi_nodes=flightlearn.known_nodes(member.taxi_mask),
+        worn=worn,
     )
 
 
@@ -47017,11 +47097,20 @@ def _fetch_quester_death_facts(members) -> dict:
         return {"loops": loops, "recent": recent, "leveling": None, "avoided": avoided}
     with _connect() as conn, conn.cursor() as cur:
         _read_job_spawns_once(cur)
+        loop_holes = ",".join(["%s"] * len(loops))
+        worn = _job_read(
+            cur, "quester death-loop gear",
+            _JOB_WORN_SQL.format(
+                guids="SELECT guid FROM characters WHERE name IN (" + loop_holes + ")"
+            ),
+            tuple(loops),
+        )
     quests, _spawns = _level_world()
     leveling = guildlevel.world(
         quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
     )
-    return {"loops": loops, "recent": recent, "leveling": leveling, "avoided": avoided}
+    return {"loops": loops, "recent": recent, "leveling": leveling,
+            "avoided": avoided, "worn": _job_worn(worn)}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).

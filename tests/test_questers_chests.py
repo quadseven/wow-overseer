@@ -770,5 +770,109 @@ class BreakAFewEggs(unittest.TestCase):
         self.assertEqual(reason, questers.STALLED)
 
 
+FUNGAL, FUNGAL_ITEM, LADEN_MUSHROOM, HELBRIM = 848, 5012, 3640, 3390
+BARRENS = 17
+
+
+def fungal_spores_world(chests=True):
+    # The ticket's world rows: quest 848 wants item 5012 x4; the item drops at
+    # 100% from gameobject loot 2496, held by the Laden Mushroom (entry 3640,
+    # type 3), which has 20 spawns on map 1. The giver is Apothecary Helbrim.
+    fungal = quest(FUNGAL, BARRENS, 15, min_level=10, title="Fungal Spores")
+    fungal.update(item1=FUNGAL_ITEM, item_count1=4)
+    giver_rows = [
+        giver(
+            FUNGAL,
+            "start",
+            13982,
+            HELBRIM,
+            -424.542,
+            -2589.88,
+            map_id=1,
+            name="Apothecary Helbrim",
+        ),
+        giver(
+            FUNGAL,
+            "end",
+            13982,
+            HELBRIM,
+            -424.542,
+            -2589.88,
+            map_id=1,
+            name="Apothecary Helbrim",
+        ),
+    ]
+    return questers.catalogue(
+        [fungal],
+        giver_rows,
+        [],
+        [],
+        [{"quest": FUNGAL, "kind": "creature", "entry": HELBRIM}],
+        [{"quest": FUNGAL, "kind": "creature", "entry": HELBRIM}],
+        chest_rows=[{"item": FUNGAL_ITEM, "entry": LADEN_MUSHROOM}] if chests else (),
+        object_rows=[chest_spawn(13192, LADEN_MUSHROOM, -955.727, -2066.27, map_id=1)]
+        if chests
+        else (),
+    )
+
+
+class FungalSpores(unittest.TestCase):
+    def test_quest_848_is_a_chest_use_not_an_unsourced_item(self):
+        cat = fungal_spores_world()
+        q = cat.quest(FUNGAL)
+        (use,) = q.uses
+        self.assertEqual(
+            (use.verb, use.item, use.targets),
+            (classquest.USE_OBJECT, FUNGAL_ITEM, (LADEN_MUSHROOM,)),
+        )
+        self.assertTrue(questers._chested(q))
+        reason = questers._broken_reason(
+            q,
+            cat.facts[FUNGAL],
+            questers.STATUS_INCOMPLETE,
+            questers.STALL_SECONDS,
+            frozenset(),
+            {},
+        )
+        self.assertEqual(reason, questers.STALLED)
+
+    def test_a_level_eligible_quester_plans_the_chest(self):
+        cat = fungal_spores_world()
+        member = mirra(
+            level=15, race=ORC, map_id=1, zone_id=BARRENS, x=-424.542, y=-2589.88
+        )
+        self.assertIn(FUNGAL, questers.in_reach(cat, member, BARRENS))
+        holder = mirra(
+            level=15,
+            race=ORC,
+            map_id=1,
+            zone_id=BARRENS,
+            x=-955.0,
+            y=-2066.0,
+            quest_log={FUNGAL: questers.STATUS_INCOMPLETE},
+            quest_item_objectives={FUNGAL: {FUNGAL_ITEM: 0}},
+        )
+        work = questers.plan(cat, holder, questers.Clock(), 0.0)
+        self.assertEqual((work.move.kind, work.move.quest), (classquest.USE, FUNGAL))
+        self.assertEqual(work.move.spot.entry, LADEN_MUSHROOM)
+
+    def test_without_the_chest_rows_it_is_unsourced(self):
+        # The obsolete ledger text ("no spawned creature drops") is gone; the
+        # current stall names an unsourced item instead (#3149).
+        cat = fungal_spores_world(chests=False)
+        q = cat.quest(FUNGAL)
+        self.assertEqual(q.uses, ())
+        reason = questers._broken_reason(
+            q,
+            cat.facts[FUNGAL],
+            questers.STATUS_INCOMPLETE,
+            questers.STALL_SECONDS,
+            frozenset(),
+            {},
+        )
+        self.assertEqual(reason, questers.STALLED_UNSOURCED)
+        self.assertNotIn("no spawned creature", reason or "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1244,10 +1244,13 @@ def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     return _drive_compare(new, old), _drive_why(row, new, old)
 
 
-def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
-    """{member: {entry: verdict}} for every carried piece of each named member
-    this can judge, by the module's gear drive rule. A member missing here was
-    not judged (no class row, or no role)."""
+def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -> dict:
+    """{member: {entry or item guid: verdict}} for each carried piece.
+
+    The default entry keys serve item plans. Equip passes use instance keys:
+    two copies of one entry can have different enchants and random properties.
+    A member missing here was not judged (no class row, or no role).
+    """
     wearers = {
         name: w
         for name, w in _wearers(wearer_rows, names, ()).items()
@@ -1264,9 +1267,11 @@ def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
     for name, wearer in wearers.items():
         verdicts: dict = {}
         for row in carried.get(name, ()):
-            entry = _int(row.get("entry"))
+            entry = _int(row.get("item_guid" if by_guid else "entry"))
+            if not entry:
+                continue
             verdict, _why = drive_verdict(row, wearer, worn.get(name, ()), book)
-            if verdicts.get(entry) != DRIVE_WEAR:
+            if by_guid or verdicts.get(entry) != DRIVE_WEAR:
                 verdicts[entry] = verdict
         out[name] = verdicts
     return out

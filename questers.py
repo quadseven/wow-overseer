@@ -176,6 +176,7 @@ import guildlevel
 import guildroute
 import levelroute
 import lootpolicy
+import questledger
 import questlog
 import vendorsale
 import weaponskill
@@ -285,7 +286,7 @@ FAILED = "the quest failed in the log"
 OFF_HOME_MAP = (
     "its objective creature %d has no spawn on the quest's map (%d on other maps)"
 )
-STALLED = "its objectives did not move for 2 hours of play"
+STALLED = questledger.STALLED
 NO_OBJECTIVES = "the world rows define no required creature, item, or object objective a quester can work"
 SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
 GIVER_MISSING = "the quest giver is not in the world"
@@ -1614,6 +1615,19 @@ def refusals(name, tried, free_slots=None) -> dict:
         count, _words = out.get(key, (0, ""))
         out[key] = (count + 1, a.reason)
     return out
+
+
+def owned_reward_refusal_holds(member: Member, held: dict) -> frozenset[int]:
+    """Identify stale hand-in refusals explained by an owned unique reward."""
+    reasons = {
+        _refused_words(REFUSED_TURN_IN, REWARD_REFUSAL),
+        _refused_words(CANNOT_TURN_IN, REWARD_REFUSAL),
+    }
+    return frozenset(
+        qid
+        for qid in member.owned_unique_rewards
+        if qid in member.quest_log and held.get(qid) in reasons
+    )
 
 
 def retry_take_refusals(name, held, tried) -> frozenset:

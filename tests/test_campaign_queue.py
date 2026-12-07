@@ -452,7 +452,7 @@ class _Log:
     warning = exception = info
 
 
-def _queue_pass(world, holds=None, stuck=None, extra=None, **hooks):
+def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **hooks):
     """One queue pass against `world`; the lines it logged. `holds` maps a
     family key to the Jev interlude holding its job (#216); `hooks` are more
     of the bridge's optional hooks (`_family_lent_hold`, #784); `extra` adds
@@ -510,7 +510,7 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, **hooks):
         _claims=claims.Claims(),
         _activity_holds=lambda key=None: holds.get(key, ""),
         _campaign_owns_travel=owns_travel,
-        _queue_holds=no_queue_hold,
+        _queue_holds=queue_hold or no_queue_hold,
         _leave_town_when_done=no_town,
         _plan_campaigns=no_plan,
         **hooks,
@@ -557,6 +557,24 @@ class TheQueueAdvancesByItself(unittest.TestCase):
 
     def zug(self):
         return self.world.row("Zug")
+
+    def test_a_held_head_retries_its_original_order_after_release(self):
+        world = FakeWorld([_q(3829, "lower-blackrock-spire", 3, "queued", 0)])
+        resting = True
+
+        async def queue_hold(key, rows, fam):
+            return key == "Zug" and resting
+
+        _queue_pass(world, queue_hold=queue_hold)
+        self.assertEqual(world.queue[0]["status"], "queued")
+        self.assertEqual(world.queue[0]["id"], 3829)
+        self.assertEqual(world.jobs, [])
+
+        resting = False
+        _queue_pass(world, queue_hold=queue_hold)
+        self.assertEqual(world.queue[0]["status"], "active")
+        self.assertEqual(world.queue[0]["id"], 3829)
+        self.assertEqual(world.row("Zug")["job"], "dungeon:lower-blackrock-spire")
 
     def test_the_whole_campaign(self):
         w = self.world

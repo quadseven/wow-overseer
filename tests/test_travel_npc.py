@@ -550,6 +550,32 @@ class TheTargetVocabulary(unittest.TestCase):
 
 
 class TheAimIsWrittenAndEveryoneElseIsCleared(unittest.TestCase):
+    def test_both_writers_store_the_same_bounded_target_forms(self):
+        targets = (
+            "vendor",
+            "5511",
+            "flight master:40",
+            travel.ground_aim(1, -7203.1, -3821.1, 8.6),
+        )
+        for writer in (travel.aim_statements, travel.aim_only_statements):
+            for target in targets:
+                with self.subTest(writer=writer.__name__, target=target):
+                    self.assertEqual(target, writer(["Grug"], target)[0][1][0])
+
+    def test_both_writers_refuse_unknown_and_over_width_targets(self):
+        for writer in (travel.aim_statements, travel.aim_only_statements):
+            for target in ("no-such-place", "9" * (travel.COLUMN_WIDTH + 1)):
+                with self.subTest(writer=writer.__name__, target=target):
+                    with self.assertRaises(ValueError):
+                        writer(["Grug"], target)
+
+    def test_a_bounded_ground_aim_uses_the_same_family_write_policy(self):
+        aim = travel.ground_aim(1, -7203.1, -3821.1, 8.6)
+        statements = travel.aim_statements(["Grug"], aim)
+        self.assertEqual(2, len(statements))
+        self.assertEqual(aim, statements[0][1][0])
+        self.assertIn("name NOT IN", statements[1][0])
+
     def test_the_chosen_are_aimed(self):
         stmts = travel.aim_statements(["Grug"], "profession trainer")
         self.assertIn("SET travel_npc", stmts[0][0])
