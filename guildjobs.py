@@ -5546,6 +5546,7 @@ def _plan_unassigned_escape(member, inputs, state) -> bool:
         inputs.classes,
         mates=inputs.members,
         looping=_member_map_keys(inputs.loops),
+        avoided_zones=_member_value(inputs.avoided, member.name, ()),
     )
     if found is None or found[0] is None or found[0].action not in _ESCAPE_ACTIONS:
         return False
@@ -6830,6 +6831,7 @@ def _loop_first(
     classes,
     mates,
     looping,
+    avoided_zones,
 ):
     """A death loop's way out first (death_loop_first), then the prevention
     intervention for a member at risk of one (death_risk_first, #2591), or
@@ -6846,6 +6848,7 @@ def _loop_first(
         classes,
         mates=mates,
         looping=looping,
+        avoided_zones=avoided_zones,
     )
     if found is not None:
         return found
@@ -6862,6 +6865,7 @@ def _loop_first(
             classes,
             mates=mates,
             looping=looping,
+            avoided_zones=avoided_zones,
         )
     return None
 
@@ -6997,6 +7001,7 @@ def _member_step(
         classes,
         mates,
         looping,
+        avoided_zones,
     )
     if found is not None:
         return found
@@ -7327,7 +7332,7 @@ def _in_loop_zone(m, loop) -> bool:
 LOOP_HEARTH_ERRAND = " for a town errand"
 
 
-def death_loop_hearth(m, loop, recent, world=None, cap=None):
+def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()):
     """The hearth home of a member in its death loop's zone, or None.
 
     Only a member online, alive and out of combat, in the open world, that is
@@ -7355,7 +7360,7 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None):
         loop.reason(),
     )
     rows = (guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),)
-    onward = death_loop_onward(m, loop, world, recent, cap)
+    onward = death_loop_onward(m, loop, world, recent, cap, avoided_zones=avoided_zones)
     if onward is not None:
         walk, place = onward
         rows += (walk,)
@@ -7374,9 +7379,9 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None):
 # hearth step walks on, in the same step, to the flight master of a hub of
 # another zone that fits the member's level, chosen from the home and never in
 # the loop's zone; the walk holds the member until it gets there.
-def death_loop_onward(m, loop, world, recent, cap):
+def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     """(walk row, place) from the member's hearth home to a hub flight master
-    outside the loop's zone, or None.
+    outside the current loop and earlier avoided zones, or None.
 
     None without a world read, for a roster family member (levelroute walks
     those), at the level cap, with the home unread, when the hub is reached
@@ -7410,7 +7415,7 @@ def death_loop_onward(m, loop, world, recent, cap):
         orbs=getattr(world, "orbs", None),
         opens=opens,
         nodes=m.taxi_nodes,
-        avoid=loop.zone,
+        avoid=_level_avoid(loop, avoided_zones),
         roamers=_roamers(world, m),
         easier=_undergeared_for_escape(m, loop),
     )
@@ -7498,7 +7503,7 @@ def loop_hearth_walk_held(status, detail) -> bool:
     )
 
 
-def death_loop_resume(m, loop, recent, world, cap):
+def death_loop_resume(m, loop, recent, world, cap, *, avoided_zones=()):
     """The walk on to a hub of another zone, for a member that hearthed out of
     its death loop and was not walked on, or None.
 
@@ -7522,7 +7527,7 @@ def death_loop_resume(m, loop, recent, world, cap):
         return None
     if _held_since_hearth(m, hearths, recent) >= RESUME_HELD_RETRIES:
         return None
-    onward = death_loop_onward(m, loop, world, recent, cap)
+    onward = death_loop_onward(m, loop, world, recent, cap, avoided_zones=avoided_zones)
     if onward is None:
         return None
     walk, place = onward
@@ -7698,6 +7703,8 @@ def death_risk_first(
     book=None,
     mates=(),
     looping=(),
+    *,
+    avoided_zones=(),
 ):
     """(the member's step as _member_step returns it), or None: the
     prevention intervention for a member at risk of a death loop (#2591),
@@ -7723,6 +7730,7 @@ def death_risk_first(
         book,
         mates=mates,
         looping=looping,
+        avoided_zones=avoided_zones,
     )
     if found is None:
         return None
@@ -7745,6 +7753,8 @@ def death_loop_first(
     book=None,
     mates=(),
     looping=(),
+    *,
+    avoided_zones=(),
 ):
     """(the member's step as _member_step returns it), or None: the way out of
     the zone a member keeps dying in (deathloop.Loop), ahead of every quest.
@@ -7782,7 +7792,9 @@ def death_loop_first(
     if not _in_loop_zone(m, loop):
         if food is not None:
             return food[0], food[1], "", ""
-        step = death_loop_resume(m, loop, recent, leveling, cap)
+        step = death_loop_resume(
+            m, loop, recent, leveling, cap, avoided_zones=avoided_zones
+        )
         if step is not None:
             return step, step.said, held, ""
         # A member that hearthed out within the resume window is mid-escape:
@@ -7802,10 +7814,14 @@ def death_loop_first(
                 line = _death_loop_no_escape_line(m, loop, leveling, recent, campaign)
                 return None, line, line, ""
         return None
-    step = death_loop_hearth(m, loop, recent, leveling, cap)
+    step = death_loop_hearth(
+        m, loop, recent, leveling, cap, avoided_zones=avoided_zones
+    )
     if step is not None:
         return step, step.said, held, ""
-    step, doing, note = level_step(m, leveling, recent, cap, loop, campaign)
+    step, doing, note = level_step(
+        m, leveling, recent, cap, loop, campaign, avoid_zones=avoided_zones
+    )
     if home_in_loop_zone(m, loop):
         note = _join(
             note,
