@@ -26,7 +26,17 @@ import unittest
 
 import classquest
 import questers
-from test_questers import ELWYNN, NORTHSHIRE, mirra, world
+from test_questers import (
+    ELWYNN,
+    NORTHSHIRE,
+    ended,
+    giver,
+    mirra,
+    quest,
+    spawn,
+    started,
+    world,
+)
 
 
 def still_clock(name, still, young=()):
@@ -45,6 +55,25 @@ def still_clock(name, still, young=()):
     return clock
 
 
+def world_without_the_field():
+    """Quests 1 and 2 of the standard world, but the wolf spawn of quest 1 is
+    gone from the world: the quest is due its turn and has nothing to go to."""
+    quests = [
+        quest(1, NORTHSHIRE, 2, kill=200, count=8, title="Wolves Across the Border"),
+        quest(2, NORTHSHIRE, 3, kill=201, title="Kobold Camp Cleanup"),
+    ]
+    givers = [
+        giver(1, "start", 1001, 100, 0, 0),
+        giver(1, "end", 1001, 100, 0, 0),
+        giver(2, "start", 1002, 101, 60, 0),
+        giver(2, "end", 1002, 101, 60, 0),
+    ]
+    spawns = [spawn(2002, 201, 250, 0, level=3)]
+    starts = [started(1, 200), started(2, 201)]
+    ends = [ended(1, 200), ended(2, 201)]
+    return questers.catalogue(quests, givers, spawns, [], starts, ends)
+
+
 class AQuestWaitingItsTurnIsHunted(unittest.TestCase):
     """Quest 1 is held with its kill 140 yards off; quest 2's giver is 50
     yards off and the log has room. While the quest's objectives have been
@@ -53,13 +82,15 @@ class AQuestWaitingItsTurnIsHunted(unittest.TestCase):
     def test_at_half_the_stall_horizon_it_hunts(self):
         clock = still_clock("Mirra", still=(1,))
         p = questers.plan(
-            world(), mirra(zone_id=NORTHSHIRE, x=10.0), clock, 3600.0
+            world(), mirra(zone_id=NORTHSHIRE, x=10.0, quest_log={1: 3}), clock, 3600.0
         )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 1))
 
     def test_below_the_line_takes_still_win(self):
         clock = still_clock("Mirra", still=(), young=(1,))
-        p = questers.plan(world(), mirra(zone_id=NORTHSHIRE, x=10.0), clock, 700.0)
+        p = questers.plan(
+            world(), mirra(zone_id=NORTHSHIRE, x=10.0, quest_log={1: 3}), clock, 700.0
+        )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 2))
 
     def test_the_quest_still_longest_is_hunted_first(self):
@@ -75,7 +106,10 @@ class AQuestWaitingItsTurnIsHunted(unittest.TestCase):
     def test_a_due_quest_with_no_field_does_not_block_the_takes(self):
         clock = still_clock("Mirra", still=(1,))
         p = questers.plan(
-            world(drop={2001}), mirra(zone_id=NORTHSHIRE, x=10.0), clock, 3600.0
+            world_without_the_field(),
+            mirra(zone_id=NORTHSHIRE, x=10.0, quest_log={1: 3}),
+            clock,
+            3600.0,
         )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 2))
 
@@ -89,7 +123,9 @@ class TheZoneOfAStillQuestIsIrrelevant(unittest.TestCase):
 
     def test_it_hunts_across_zones(self):
         clock = still_clock("Mirra", still=(1,))
-        p = questers.plan(world(), mirra(zone_id=ELWYNN, x=10.0), clock, 3600.0)
+        p = questers.plan(
+            world(), mirra(zone_id=ELWYNN, x=10.0, quest_log={1: 3}), clock, 3600.0
+        )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 1))
 
 
