@@ -1,6 +1,7 @@
 import unittest
 from unittest import mock
 
+import equipscore
 import gearup
 
 
@@ -472,16 +473,44 @@ class GearupTests(unittest.TestCase):
         )
 
     def test_auction_and_vendor_replace_lighter_armor_and_never_downgrade_tier(self):
+        wearer = equipscore.Wearer(
+            "Thokk",
+            1,
+            42,
+            spec="warrior-protection",
+            role="tank",
+            skills=frozenset({293}),
+        )
         warrior = {
             "class": "warrior",
             "level": 42,
             "purse": 50000,
+            "wearer": wearer,
             "equipped": {
-                "chest": {"item_level": 42, "item_class": 4, "item_subclass": 3},
+                "chest": {
+                    "item_level": 42,
+                    "item_class": 4,
+                    "item_subclass": 3,
+                    "inventory_type": 5,
+                    "equipment_slot": 4,
+                    "armor": 100,
+                    "stat_type1": 4,
+                    "stat_value1": 10,
+                },
                 "legs": {"item_level": 40, "item_class": 4, "item_subclass": 4},
             },
         }
-        plate_chest = item(5, subclass=4, id=10, entry=201, ilvl=42, price=100)
+        plate_chest = item(
+            5,
+            subclass=4,
+            id=10,
+            entry=201,
+            ilvl=42,
+            price=100,
+            armor=200,
+            stat_type1=4,
+            stat_value1=12,
+        )
         leather_legs = item(7, subclass=2, id=11, entry=202, ilvl=50, price=100)
         buys = gearup.plan_buys({"Thokk": warrior}, [plate_chest, leather_legs])
         self.assertEqual([("chest", 201)], [(b.slot, b.entry) for b in buys])
@@ -570,7 +599,7 @@ class GearupTests(unittest.TestCase):
         self.assertTrue(
             gearup._worn_is_better("chest", equipped, below_band_plate, 45, class_id=1)
         )
-        self.assertFalse(
+        self.assertTrue(
             gearup._worn_is_better("chest", equipped, near_plate, 45, class_id=1)
         )
 

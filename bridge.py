@@ -14167,6 +14167,16 @@ class Bridge(discord.Client):
         tanks, _ = bag_pressure.tree_tanks(roles, names)
         for name in facts:
             facts[name]["tank"] = name in tanks
+        wearer_rows = await asyncio.to_thread(_fetch_wearers, names)
+        for row in wearer_rows:
+            if row["name"] in facts:
+                facts[row["name"]]["wearer"] = equipscore.wearer_from_row(row, tanks)
+        scored = await asyncio.to_thread(_fetch_scored_gear, names)
+        slot_names = {number: slot for slot, number in gearup._SLOT_NUMBERS.items()}
+        for row in scored:
+            slot = slot_names.get(row.get("equipment_slot"))
+            if slot and row["holder"] in facts:
+                facts[row["holder"]]["equipped"][slot] = row
         return facts
 
     async def _gearup_house(self, names, leader, facts, step, cohort):
@@ -14310,8 +14320,13 @@ class Bridge(discord.Client):
         on_map = {n: f for n, f in facts.items()
                   if standing.get(n) is not None
                   and standing[n].map_id == here.map_id}
+        vendors = await asyncio.to_thread(_fetch_gear_vendors, here)
+        details = await asyncio.to_thread(
+            _fetch_gear_offers, sorted({int(v["entry"]) for v in vendors}))
+        by_entry = {int(row["entry"]): row for row in details}
+        vendors = [dict(v, **by_entry.get(int(v["entry"]), {})) for v in vendors]
         trip = gearup.vendor_trip(
-            on_map, await asyncio.to_thread(_fetch_gear_vendors, here),
+            on_map, vendors,
             map_id=here.map_id,
             repair_floor={n: f["purse"] * towntrip.FLOOR for n, f in on_map.items()},
         )
@@ -14351,7 +14366,8 @@ class Bridge(discord.Client):
         """
         offers = {}
         for name, character in facts.items():
-            if len(character["equipped"]) >= gearup.GEAR_SLOT_COUNT:
+            if (len(character["equipped"]) >= gearup.GEAR_SLOT_COUNT
+                    and not gearup.lighter_armor(character)):
                 continue
             town = await asyncio.to_thread(_fetch_town, name)
             if town.vendor and town.stocks:
@@ -30639,7 +30655,14 @@ class Bridge(discord.Client):
                      int(LEVEL_SKIP_SECONDS // 60))
             self._level_aims.pop(key, None)
             aimed = None
-        quest_id, holders = levelroute.zone_aim(facts, hub.zone_id, skip)
+        preferred = frozenset()
+        if facts.held:
+            gear_facts = await self._gearup_facts_and_tanks(names)
+            held_ids = sorted({int(q) for quests in facts.held.values() for q in quests})
+            rewards = await asyncio.to_thread(_fetch_gear_reward_quests, held_ids)
+            preferred = gearup.reward_quests(gear_facts, rewards, facts.held)
+        quest_id, holders = levelroute.zone_aim(
+            facts, hub.zone_id, skip, preferred=preferred)
         current = await asyncio.to_thread(_family_aims, names)
         if quest_id and all(current.get(n) == quest_id for n in holders):
             if not aimed or aimed[0] != quest_id:
@@ -43136,6 +43159,21 @@ _GEAR_ITEM_EFFECT_COLUMNS = (
     + ") AS has_item_effect, "
 )
 
+_GEAR_ACQUIRE_STATS = (
+    "it.AllowableRace AS allowable_race, it.RequiredSkill AS required_skill, "
+    "it.requiredspell AS required_spell, "
+    "it.RequiredReputationFaction AS required_reputation, it.armor AS armor, "
+    + ", ".join(
+        "it.stat_type%d AS stat_type%d, it.stat_value%d AS stat_value%d"
+        % (n, n, n, n) for n in range(1, 11)
+    )
+    + ", "
+    + ", ".join(
+        "it.spellid_%d AS spellid_%d, it.spelltrigger_%d AS spelltrigger_%d"
+        % (n, n, n, n) for n in range(1, 6)
+    )
+)
+
 
 _GEAR_VENDOR_SQL = (
     "SELECT cr.id AS vendor, ct.name AS vendor_name, cr.map AS map_id, "
@@ -48610,6 +48648,7 @@ def _fetch_gear_offers(entries: list) -> list:
         cur.execute(
             "SELECT entry, BuyPrice AS buyout, InventoryType, class, subclass, "
             "RequiredLevel, AllowableClass, ItemLevel, Quality, "
+            + _GEAR_ACQUIRE_STATS + ", "
             + _GEAR_ITEM_EFFECT_COLUMNS
             + _GEAR_RESISTANCE_ONLY_TEMPLATE_COL
             + " FROM acore_world.item_template it WHERE entry IN (%s) "  # noqa: S608 - placeholders from a COUNT
@@ -48624,6 +48663,7 @@ def _fetch_gearup_listings(house: int) -> list:
             "SELECT a.id AS listing_id, a.buyoutprice AS buyout, ii.itemEntry AS entry, "
             "it.name, it.InventoryType, it.class, it.subclass, it.RequiredLevel, "
             "it.AllowableClass, it.ItemLevel, it.Quality, "
+            + _GEAR_ACQUIRE_STATS + ", "
             + _GEAR_ITEM_EFFECT_COLUMNS
             + _GEAR_RESISTANCE_ONLY_INSTANCE_EXPR
             + " FROM auctionhouse a "
@@ -48631,6 +48671,32 @@ def _fetch_gearup_listings(house: int) -> list:
             "JOIN acore_world.item_template it ON it.entry=ii.itemEntry "
             "WHERE a.houseid=%s AND a.buyoutprice>0 AND it.class IN (2,4) "
             "AND it.InventoryType BETWEEN 1 AND 28", (int(house),))
+        return [dict(row) for row in cur.fetchall()]
+
+
+def _fetch_gear_reward_quests(quest_ids) -> list:
+    """Fixed equipment rewards of quests already in a member's log."""
+    if not quest_ids:
+        return []
+    marks = ",".join(["%s"] * len(quest_ids))
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT q.ID AS quest, it.entry, it.InventoryType, it.class, "
+                "it.subclass, it.RequiredLevel, it.AllowableClass, "
+                "it.ItemLevel, it.Quality, "
+                + _GEAR_ACQUIRE_STATS + " "
+                "FROM acore_world.quest_template q "
+                "JOIN acore_world.item_template it ON it.entry IN ("
+                "q.RewardItem1, q.RewardItem2, q.RewardItem3, q.RewardItem4) "
+                "WHERE q.ID IN (%s) AND it.class = 4 "  # noqa: S608 - bound quest ids
+                "AND it.InventoryType IN (1, 3, 5, 6, 7, 8, 9, 10, 20)" % marks,
+                [int(q) for q in quest_ids],
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return []
+            raise
         return [dict(row) for row in cur.fetchall()]
 
 

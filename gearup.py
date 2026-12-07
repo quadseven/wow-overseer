@@ -73,7 +73,10 @@ def house_trip_shoppers(facts, empty_slots=6, min_purse=20000) -> tuple:
             for name, character in (facts or {}).items()
             if character
             and int(character.get("purse") or 0) >= min_purse
-            and needs_gear_hold(character, empty_slots=empty_slots)
+            and (
+                needs_gear_hold(character, empty_slots=empty_slots)
+                or lighter_armor(character)
+            )
         )
     )
 
@@ -267,7 +270,7 @@ def plan_buys(characters, listings, *, repair_floor=0):
 
 
 def plan_vendor_buys(characters, offers, *, repair_floor=0, replace_stale=False):
-    """Buy vendor equipment for EMPTY slots only, from each member's own reach.
+    """Buy empty slots and usable native armor upgrades from each member's reach.
 
     THE VENDOR IS THE PATH THAT IS ALWAYS OPEN. The auction house needs a walk
     to one counter in a capital and delivers by post; an armour merchant sells
@@ -311,7 +314,11 @@ def plan_vendor_buys(characters, offers, *, repair_floor=0, replace_stale=False)
             else dict(
                 character,
                 equipped={
-                    slot: equipped[slot] if slot == "offhand" else None
+                    slot: (
+                        equipped[slot]
+                        if slot == "offhand" or _lighter_native_slot(character, slot)
+                        else None
+                    )
                     for slot in equipped
                 },
             )
@@ -385,7 +392,8 @@ def vendor_trip(
         for name, c in (characters or {}).items()
         if gear_short(c)
         or shield_short(c)
-        or (replace_stale and (stale_gear(c) or lighter_armor(c)))
+        or lighter_armor(c)
+        or (replace_stale and stale_gear(c))
     }
     if not short:
         return VendorTrip(
@@ -600,6 +608,51 @@ def _armor_rank(item):
         return 0
 
 
+def _lighter_native_slot(character, slot) -> bool:
+    if slot not in ARMOR_SLOTS:
+        return False
+    level = int(_get(character, "level", default=0) or 0)
+    preferred = bag_pressure.preferred_armor_subclass(_class_id(character), level)
+    worn = (_get(character, "equipped", "slots", default={}) or {}).get(slot)
+    return 0 < _armor_rank(worn) < preferred
+
+
+def _scored_armor_row(item) -> dict:
+    """The gear drive's lowercase template fields, alongside shopping fields."""
+    row = dict(item)
+    for lower, aliases in {
+        "item_class": ("class",),
+        "item_subclass": ("subclass",),
+        "inventory_type": ("InventoryType",),
+        "item_level": ("ItemLevel",),
+        "required_level": ("RequiredLevel",),
+        "allowable_class": ("AllowableClass",),
+    }.items():
+        if lower not in row:
+            row[lower] = _get(item, *aliases, default=0)
+    return row
+
+
+def _native_armor_fits(worn, item, wearer) -> bool:
+    """A stat-bearing native upgrade that the module's gear drive will wear."""
+    if wearer is None or wearer.role == "unknown" or not isinstance(worn, dict):
+        return False
+    row = _scored_armor_row(item)
+    old = _scored_armor_row(worn)
+    stats = equipscore.stats_of(row)
+    useful = {
+        name: amount
+        for name, amount in stats.items()
+        if name not in ("armor", "stamina")
+    }
+    if equipscore.role_score(useful, wearer.role) <= 0:
+        return False
+    if equipscore.refusal(row, wearer):
+        return False
+    verdict, _why = equipscore.drive_verdict(row, wearer, [old])
+    return verdict == equipscore.DRIVE_WEAR
+
+
 # A GREY OR WHITE PIECE IS A FLOOR, NOT A KEEPER (#2372). The item-level gain
 # rule below keeps a worn white weapon unless an offer beats it by
 # AUCTION_MIN_UPGRADE_LEVELS, so a white held within that gap is never
@@ -718,10 +771,12 @@ def _worn_is_better(
     item_level = int(_get(item, "ItemLevel", "item_level", default=0) or 0)
     worn_level = int(worn_level)
     pref = bag_pressure.preferred_armor_subclass(class_id, level) if class_id else 0
+    if slot in ARMOR_SLOTS and pref and 0 < worn_rank < item_rank < pref:
+        return True
     if (
         slot in ARMOR_SLOTS
         and pref
-        and 0 < worn_rank < item_rank <= pref
+        and 0 < worn_rank < item_rank == pref
         and item_level >= worn_level
     ):
         scorer = wearer or (
@@ -731,7 +786,9 @@ def _worn_is_better(
             if class_id
             else None
         )
-        return _tier_upgrade_blocked(worn, item, worn_rank, item_rank, scorer)
+        return not _native_armor_fits(worn, item, scorer) or _tier_upgrade_blocked(
+            worn, item, worn_rank, item_rank, scorer
+        )
     if item_level <= worn_level:
         return True
     if _below_quality_floor(slot, worn, item):
@@ -835,7 +892,7 @@ class _Plan:
         self.character = character
         self.class_id = _class_id(character)
         self.level = int(_get(character, "level", default=0) or 0)
-        self.wearer = (
+        self.wearer = _get(character, "wearer", default=None) or (
             equipscore.wearer_from_row(
                 {
                     "name": name or "member",
@@ -881,6 +938,11 @@ class _Plan:
             wearer=self.wearer,
         ):
             if weapon_first and slot != "mainhand":
+                continue
+            if (
+                _lighter_native_slot(self.character, slot)
+                and _get(self.character, "wearer", default=None) is None
+            ):
                 continue
             entry = int(_get(item, "entry", default=0))
             self.buys.append(
@@ -967,6 +1029,44 @@ def lighter_armor(character) -> bool:
         if 0 < rank < pref:
             return True
     return False
+
+
+def reward_quests(characters, rewards, held) -> frozenset:
+    """Held quests with a fixed reward that a lighter-armored member will wear.
+
+    A reward choice is excluded until the quest drive can choose that item.
+    The caller only changes which already-held quest is aimed; normal quest
+    completion and the ordinary equip drive deliver and wear the reward.
+    """
+    wanted = set()
+    for row in rewards or ():
+        quest = int(row.get("quest") or 0)
+        item = _scored_armor_row(row)
+        inv = int(item.get("inventory_type") or 0)
+        if not quest or not SLOT_TYPES.get(inv):
+            continue
+        for name, character in (characters or {}).items():
+            if quest not in (held or {}).get(name, ()):
+                continue
+            wearer = character.get("wearer")
+            equipped = character.get("equipped") or {}
+            if wearer is None or not _allowed(character, item):
+                continue
+            if any(
+                _lighter_native_slot(character, slot)
+                and not _worn_is_better(
+                    slot,
+                    equipped,
+                    item,
+                    int(character.get("level") or 0),
+                    class_id=_class_id(character),
+                    wearer=wearer,
+                )
+                for slot in SLOT_TYPES[inv]
+            ):
+                wanted.add(quest)
+                break
+    return frozenset(wanted)
 
 
 def gear_short(character) -> bool:
