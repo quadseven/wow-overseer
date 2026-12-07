@@ -44352,12 +44352,14 @@ def _post_run_setswap(members) -> None:
     for member in members:
         carried = {int(c.guid): int(c.entry) for c in (member.carried or ())}
         off_guids = sorted(int(g) for g in member.swapped_out)
-        on_guids = sorted(g for g, _entry, _slot in equipped.get(member.name, ()))
-        for index, off_guid in enumerate(off_guids):
+        equipped_by_entry = {}
+        for guid, entry, _slot in equipped.get(member.name, ()):
+            equipped_by_entry.setdefault(int(entry), int(guid))
+        for off_guid in off_guids:
             off_entry = carried.get(off_guid)
             if off_entry is None:
                 continue
-            on_guid = on_guids[index] if index < len(on_guids) else 0
+            on_guid = equipped_by_entry.get(off_entry, 0)
             if on_guid == 0:
                 continue
             swaps.append(setswap.Swap(member.name, off=off_entry, on=on_guid))
