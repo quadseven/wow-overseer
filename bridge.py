@@ -21202,7 +21202,8 @@ class Bridge(discord.Client):
             )
             return True
         found = guildjobs.death_loop_first(
-            _quester_death_job_member(member), loop, death_facts["leveling"],
+            _quester_death_job_member(member, death_facts.get("worn", {}).get(member.name)),
+            loop, death_facts["leveling"],
             death_facts["recent"], cap,
         )
         if found is None:
@@ -46823,7 +46824,7 @@ def _fetch_quester_facts(names: list) -> tuple:
     )
 
 
-def _quester_death_job_member(member):
+def _quester_death_job_member(member, worn=None):
     """The guild-jobs view needed by its shared death-loop escape."""
     return guildjobs.Member(
         name=member.name,
@@ -46845,6 +46846,7 @@ def _quester_death_job_member(member):
         home_y=member.home_y,
         rewarded=member.quests_done,
         taxi_nodes=flightlearn.known_nodes(member.taxi_mask),
+        worn=worn,
     )
 
 
@@ -46869,11 +46871,20 @@ def _fetch_quester_death_facts(members) -> dict:
         return {"loops": loops, "recent": recent, "leveling": None, "avoided": avoided}
     with _connect() as conn, conn.cursor() as cur:
         _read_job_spawns_once(cur)
+        loop_holes = ",".join(["%s"] * len(loops))
+        worn = _job_read(
+            cur, "quester death-loop gear",
+            _JOB_WORN_SQL.format(
+                guids="SELECT guid FROM characters WHERE name IN (" + loop_holes + ")"
+            ),
+            tuple(loops),
+        )
     quests, _spawns = _level_world()
     leveling = guildlevel.world(
         quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
     )
-    return {"loops": loops, "recent": recent, "leveling": leveling, "avoided": avoided}
+    return {"loops": loops, "recent": recent, "leveling": leveling,
+            "avoided": avoided, "worn": _job_worn(worn)}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).

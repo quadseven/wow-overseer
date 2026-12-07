@@ -157,3 +157,20 @@ class TheLoopHearth(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GearAwareEscape(unittest.TestCase):
+    def test_undergeared_capped_member_walks_to_easier_hub(self):
+        from dataclasses import replace
+
+        from gear import CharacterState
+        from test_guildlevel_open_quests import EASTERN_PLAGUE, WORLD
+
+        loop = replace(loop_of(level=60), zone=EASTERN_PLAGUE)
+        m = member(
+            NAME, level=60, class_id=5, zone_id=EASTERN_PLAGUE,
+            worn=CharacterState(NAME, 5, 60, {"chest": 36, "head": 34}),
+        )
+        step, _, _ = guildjobs.level_step(m, WORLD, (), 5000, loop=loop)
+        self.assertIsNotNone(step)
+        self.assertIn("Azshara", step.said)

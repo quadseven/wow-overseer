@@ -145,6 +145,7 @@ from dataclasses import dataclass, field
 
 import classic
 import council
+import gearup
 import levelroute
 import situation
 import travel
@@ -874,6 +875,7 @@ def choose(
     nodes=None,
     avoid=None,
     roamers=None,
+    easier=False,
 ) -> Choice:
     """The hub a member of this level and race is walked to from `map_id`.
 
@@ -894,7 +896,12 @@ def choose(
     if not team:
         return Choice(refused="its side cannot be read off its race")
     level = int(level)
-    fitting = _fitting(team, level, map_id, zone_id, bands, masters, opens, nodes)
+    # A badly undergeared member escaping repeated deaths needs a hub
+    # below its normal band, even when it has reached the level cap.
+    fit_level = max(1, level - gearup.STALE_GEAR_GAP) if easier else level
+    fitting = _fitting(team, fit_level, map_id, zone_id, bands, masters, opens, nodes)
+    if easier:
+        fitting = [f for f in fitting if int(f.band[1]) <= fit_level + council.NEAR_ENOUGH]
     if avoid:
         avoided = {int(avoid)} if isinstance(avoid, int) else {int(z) for z in avoid}
         fitting = [f for f in fitting if f.hub.zone_id not in avoided]

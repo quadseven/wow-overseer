@@ -7108,6 +7108,13 @@ def _roamers(world, m) -> dict:
     return sides.get(guildlevel.side_of(m.race), {})
 
 
+def _undergeared_for_escape(member, loop):
+    worn = member.worn
+    return loop is not None and worn is not None and gearup.stale_gear(
+        {"level": member.level, "equipped": worn.equipped}
+    )
+
+
 def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=()):
     """level_step's (step or None, what it does, a note), and fourth the
     reason of a branch that returns none of the three: blocked
@@ -7142,6 +7149,7 @@ def _level_decision(m, world, recent, cap, loop=None, campaign="", avoid_zones=(
         nodes=m.taxi_nodes,
         avoid=_level_avoid(loop, avoid_zones),
         roamers=_roamers(world, m),
+        easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused:
         return None, "", guildlevel.refused_note(m.name, m.level, why, choice), ""
@@ -7284,6 +7292,7 @@ def death_loop_onward(m, loop, world, recent, cap):
         nodes=m.taxi_nodes,
         avoid=loop.zone,
         roamers=_roamers(world, m),
+        easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused or choice.orb is not None or choice.crosses:
         return None
