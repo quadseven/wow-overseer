@@ -5179,11 +5179,17 @@ def _fetch_watch_world() -> dict:
                 raise
             seats = []
         heads: dict = {}
+        families: dict = {}
         cur.execute("SELECT name, family FROM overseer_roster WHERE enabled = 1 AND `lead` = 1 "
                     "ORDER BY created_at, name")
         for r in cur.fetchall():
             heads.setdefault(str(r.get("family") or "family").lower(), r["name"])
-    return {"spots": spots, "runs": runs, "seats": seats, "heads": heads}
+        cur.execute("SELECT name, family FROM overseer_roster WHERE enabled = 1 "
+                    "ORDER BY created_at, name")
+        for r in cur.fetchall():
+            families.setdefault(str(r.get("family") or "family").lower(), []).append(r["name"])
+    return {"spots": spots, "runs": runs, "seats": seats, "heads": heads,
+            "families": families}
 
 
 def _note_watch(spec: str, target: str, note: str) -> None:
@@ -31952,6 +31958,7 @@ class Bridge(discord.Client):
         row = await asyncio.to_thread(_read_watch)
         if not director.mandate_active(row):
             memory.spec, memory.target = "", ""
+            memory.target_since = None
             await self._watch_rest(memory)
             return
         spec_text = str(row["spec"])
@@ -31965,27 +31972,44 @@ class Bridge(discord.Client):
         watcher = next((s for s in world["spots"] if director.is_watcher(s.name)), None)
         memory.on_presence(watcher is not None)
         new_target = memory.on_order(spec_text)
-        picked = director.pick_target(
-            spec, world["spots"], runs=world["runs"], seats=world["seats"],
-            heads=world["heads"], current=memory.target,
-        )
-        if isinstance(picked, director.Refused):
-            await asyncio.to_thread(_note_watch, spec_text, "", picked.text)
-            return
-        if picked.name != memory.target:
-            new_target = True
-        memory.target = picked.name
-        target = next((s for s in world["spots"] if s.name == picked.name), None)
-        # READ BACK what the last lines became. A line the world refused did not
-        # move the Watcher, and until this read the director counted it as a move
-        # anyway, spent its budget, and the card said "watching" for a camera that
-        # had not moved. A refusal is named on the card and backed off from.
         if memory.sent_ids:
             rows = await asyncio.to_thread(_fetch_command_rows, memory.sent_ids)
             failed = memory.on_results(rows, now)
             if failed:
                 log.warning("watcher: the world refused the last move: %s", failed)
-        if memory.failure and memory.backing_off(now):
+                note = f"{memory.target}: {director.REFUSE}, {failed}"
+                await asyncio.to_thread(_note_watch, spec_text, memory.target, note)
+                return
+        if memory.target and memory.target_since is None:
+            memory.target_since = now
+        rotate = (
+            spec.kind in ("family", "run")
+            and memory.target_since is not None
+            and now - memory.target_since >= director.SPECTATE_DWELL
+        )
+        picked = director.pick_target(
+            spec, world["spots"], runs=world["runs"], seats=world["seats"],
+            heads=world["heads"], families=world.get("families"), current=memory.target,
+            excluded=[name for name, until in memory.refused_targets.items() if now < until],
+            rotate=rotate,
+        )
+        if isinstance(picked, director.Refused):
+            if memory.failure and memory.backing_off(now):
+                note = f"{memory.target}: {director.REFUSE}, {memory.failure}"
+                await asyncio.to_thread(_note_watch, spec_text, memory.target, note)
+            else:
+                await asyncio.to_thread(_note_watch, spec_text, "", picked.text)
+            return
+        if picked.name != memory.target:
+            new_target = True
+            memory.target_since = now
+        elif rotate:
+            memory.target_since = now
+        memory.target = picked.name
+        target = next((s for s in world["spots"] if s.name == picked.name), None)
+        if (memory.failure and memory.backing_off(now)
+                and (memory.sent_action != director.ATTACH
+                     or picked.name in memory.refused_targets)):
             note = (f"{picked.name}: {director.FAILED}, "
                     f"the world refused the move: {memory.failure}")
             await asyncio.to_thread(_note_watch, spec_text, picked.name, note)
@@ -32003,6 +32027,7 @@ class Bridge(discord.Client):
         memory.on_decision(decision, target, now)
         if decision.commands:
             memory.sent_ids, memory.sent_at = list(ids), now
+            memory.sent_action = decision.action
             log.info("watcher: %s -> %s (%s)", decision.action, picked.name, decision.reason)
         note = f"{picked.name}: {decision.action}, {decision.reason}"
         if decision.client_hint and decision.action == director.FOLLOW:
