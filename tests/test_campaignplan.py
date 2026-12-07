@@ -1233,6 +1233,7 @@ class IdleQuestAtLevelCap(unittest.TestCase):
         import jobs
         import profloop
 
+        saved_cases = []
         for key, leader, keyword in (
             ("Zug", "Zug", "lower-blackrock-spire"),
             ("Grug", "Grug", "lower-blackrock-spire"),
@@ -1244,8 +1245,13 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                 pending = {key: [head]}
                 writes = []
                 log_lines = []
-                resting = True
-                regrouping = False
+                case = {
+                    "leader": leader,
+                    "writes": writes,
+                    "log_lines": log_lines,
+                    "resting": True,
+                    "regrouping": False,
+                }
                 ns = _load(
                     ["_idle_quest_pass", "_idle_quest_for"],
                     {
@@ -1255,10 +1261,14 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                         "jobs": jobs,
                         "profloop": profloop,
                         "log": types.SimpleNamespace(
-                            info=lambda msg, *args: log_lines.append(msg % args),
+                            info=lambda msg, *args, case=case: case["log_lines"].append(
+                                msg % args
+                            ),
                             exception=lambda msg, *args: self.fail(msg % args),
                         ),
-                        "_fetch_family_intents": lambda: {leader: self.EMPTY_INTENT},
+                        "_fetch_family_intents": lambda case=case: {
+                            case["leader"]: self.EMPTY_INTENT
+                        },
                         "_queue_level_rows": lambda fam: self._cap_rows(),
                         "_planner_facts": lambda key, fam, levels: facts(
                             HORDE,
@@ -1266,16 +1276,18 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                             level=campaignplan.LEVEL_CAP,
                             unformed=(2, 60),
                         ),
-                        "_fetch_trade_skills": lambda names: {
-                            leader: {"herbalism": 14}
+                        "_fetch_trade_skills": lambda names, case=case: {
+                            case["leader"]: {"herbalism": 14}
                         },
-                        "_insert_job": lambda name, job, source: writes.append(
-                            (name, job, source)
-                        ),
+                        "_insert_job": lambda name, job, source, case=case: case[
+                            "writes"
+                        ].append((name, job, source)),
                         "_append_planned": lambda *args: self.fail(
                             "held order must not be replaced"
                         ),
-                        "_regroup_wait": lambda *args: object() if regrouping else None,
+                        "_regroup_wait": lambda *args, case=case: (
+                            object() if case["regrouping"] else None
+                        ),
                     },
                 )
                 fam = {
@@ -1285,10 +1297,11 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                 me = types.SimpleNamespace()
                 me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
 
-                async def order_hold(_key, _head):
-                    return ({"id": 24, "left_s": 900}, resting)
+                async def order_hold(_key, _head, case=case):
+                    return ({"id": 24, "left_s": 900}, case["resting"])
 
                 me._order_hold = order_hold
+                saved_cases.append((leader, case, ns, order_hold))
                 self.assertFalse(
                     asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
                 )
@@ -1308,8 +1321,8 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                 self.assertIn("held dungeon order", log_lines[0])
 
                 # The timer can expire while the party still needs to regroup.
-                resting = False
-                regrouping = True
+                case["resting"] = False
+                case["regrouping"] = True
                 writes.clear()
                 self.assertFalse(
                     asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
@@ -1318,13 +1331,29 @@ class IdleQuestAtLevelCap(unittest.TestCase):
                 self.assertEqual(pending[key][0], head)
 
                 # Once regrouped, the normal queue step sees the original head.
-                regrouping = False
+                case["regrouping"] = False
                 writes.clear()
                 self.assertFalse(
                     asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
                 )
                 self.assertEqual(writes, [])
                 self.assertEqual(pending[key][0], head)
+
+        # Callbacks kept past the loop must still use their own family's state.
+        for leader, case, ns, order_hold in saved_cases:
+            with self.subTest(saved_leader=leader):
+                self.assertEqual(list(ns["_fetch_family_intents"]()), [leader])
+                self.assertEqual(list(ns["_fetch_trade_skills"]([])), [leader])
+                self.assertFalse(asyncio.run(order_hold(None, None))[1])
+                case["resting"] = True
+                self.assertTrue(asyncio.run(order_hold(None, None))[1])
+                self.assertIsNone(ns["_regroup_wait"]())
+                case["regrouping"] = True
+                self.assertIsNotNone(ns["_regroup_wait"]())
+                ns["_insert_job"](leader, "farm:herbalism", "test")
+                self.assertEqual(case["writes"], [(leader, "farm:herbalism", "test")])
+                ns["log"].info("case %s", leader)
+                self.assertEqual(case["log_lines"][-1], f"case {leader}")
 
     def test_levelling_family_keeps_quest(self):
         sw = campaignplan.idle_quest_switch(
