@@ -1164,7 +1164,7 @@ def _stuck_notes(ctx) -> dict:
 
 
 def _stall_refusal(roster: dict, notes: dict) -> dict:
-    """Name a concrete refusal on the same measured member stall episode."""
+    """Name a concrete refusal on the same stall episode."""
     for member in roster["members"]:
         if member.get("stuck_kind") != "stall":
             continue
@@ -1173,10 +1173,11 @@ def _stall_refusal(roster: dict, notes: dict) -> dict:
             continue
         refusal = re.sub(r"\s+", " ", str(note.get("last_refusal") or "")).strip()
         if refusal and refusal not in (STALL_NO_RESCUE, "no refusal reason recorded"):
-            member["blocker"] = (
-                f"No level gained for {agenda.span(int(member['stalled_s']))}: "
-                f"{refusal}."
+            stalled_s = member["stalled_s"]
+            duration = (
+                f" for {agenda.span(int(stalled_s))}" if stalled_s is not None else ""
             )
+            member["blocker"] = f"No level gained{duration}: {refusal}."
     return roster
 
 
