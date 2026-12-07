@@ -489,8 +489,6 @@ def choose_island_master(masters, wanted, team: str, map_id: int) -> dict:
         return {}
     if here not in (0, 1):
         return {}
-    if here != 1 and 1 not in far_maps(here):
-        return {}
     islands = {name for name, *_bounds in ISLANDS.get(1, ())}
     return _best_master(
         (
