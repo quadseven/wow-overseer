@@ -660,7 +660,9 @@ def build_facts(names, roster, intents, steps, now_at=None, creatures=None) -> d
 # A stand-in note is the craft pass talking about one member and an ended walk
 # is the past: neither says what anyone is doing now, and both stay on the sheet.
 INTENT_ENDED = "intent_end"
-SIDE_KINDS = frozenset({"equip_held", "bank_wait", "standin", INTENT_ENDED, PLANNER_HELD})
+SIDE_KINDS = frozenset(
+    {"equip_held", "bank_wait", "standin", INTENT_ENDED, PLANNER_HELD}
+)
 # The side notes that may still speak when nothing else does. The bank bag slot
 # note is left out on purpose: the slot is bought on any banker visit and holds
 # nothing, so "waiting for a banker" is never a true answer, even alone.
