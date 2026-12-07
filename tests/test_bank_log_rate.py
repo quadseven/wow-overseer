@@ -85,6 +85,29 @@ class _Forecast:
         return "the vault holds %d stack(s)" % len(self.lines)
 
 
+class _DecidedForecast(_Forecast):
+    """A forecast whose give and vendor decisions the bank pass carries out.
+
+    The line the headline names them in must say they are withdrawn, not
+    "the plan only": that sentence predates #2602 and outlived it (#3634).
+    """
+
+    def decisions(self):
+        return [
+            types.SimpleNamespace(
+                action=bankforecast.GIVE,
+                stack=types.SimpleNamespace(guid=7),
+                line="Grug takes Silk x5 (guid 7) from tab 0 to use, the "
+                "forecast gives it to Grug",
+            ),
+            types.SimpleNamespace(
+                action=bankforecast.VENDOR,
+                stack=types.SimpleNamespace(guid=9),
+                line="Grug takes Junk x5 (guid 9) from tab 0 to sell to a vendor",
+            ),
+        ]
+
+
 def _forecast_lines(family, n, moved, tick):
     """n item lines for a family; the first `moved` carry this pass's count."""
     return [
@@ -175,6 +198,18 @@ class TheBankForecastLogsWhatMoved(unittest.TestCase):
     def test_an_empty_forecast_never_logged_says_nothing(self):
         self.say()
         self.assertEqual([], self.log.lines)
+
+    def test_give_and_vendor_decisions_are_said_carried_out_not_plan_only(self):
+        self.forecast = _DecidedForecast(["Tin Ore: 4"])
+        self.say()
+        headline = self.log.lines[0]
+        self.assertIn(
+            "the vault's 2 give and vendor decision(s) are withdrawn by the bank pass",
+            headline,
+            self.log.lines,
+        )
+        self.assertNotIn("plan only", headline)
+        self.assertNotIn("are the plan only", headline)
 
 
 class TwoHoursOfTheMeasuredTrafficStayUnderTheBar(unittest.TestCase):
