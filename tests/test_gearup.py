@@ -574,33 +574,82 @@ class GearupTests(unittest.TestCase):
         )
 
     def test_equal_ilvl_heavier_armor_respects_bounded_score_rule(self):
-        # Unequal scores at equal item level: low-scored Plate loses to strong Mail,
-        # while a comparable Plate piece inside the 5% per-tier bonus replaces it.
+        # Stat-bearing pieces pass the gear drive's wearability check. At equal
+        # item level, the bounded tier bonus lets comparable Plate replace Mail.
         strong_mail = {
             "item_level": 45,
             "item_class": 4,
             "item_subclass": 3,
             "quality": 2,
             "score": 40.0,
+            "inventory_type": 5,
+            "equipment_slot": 4,
+            "armor": 100,
+            "stat_type1": 4,
+            "stat_value1": 16,
         }
         weak_plate = item(
-            5, subclass=4, id=14, entry=401, ilvl=45, price=100, quality=2, score=12.0
+            5,
+            subclass=4,
+            id=14,
+            entry=401,
+            ilvl=45,
+            price=100,
+            quality=2,
+            score=12.0,
+            armor=200,
+            stat_type1=4,
+            stat_value1=18,
         )
         below_band_plate = item(
-            5, subclass=4, id=17, entry=404, ilvl=45, price=100, quality=2, score=37.0
+            5,
+            subclass=4,
+            id=17,
+            entry=404,
+            ilvl=45,
+            price=100,
+            quality=2,
+            score=37.0,
+            armor=200,
+            stat_type1=4,
+            stat_value1=18,
         )
         near_plate = item(
-            5, subclass=4, id=15, entry=402, ilvl=45, price=100, quality=2, score=39.0
+            5,
+            subclass=4,
+            id=15,
+            entry=402,
+            ilvl=45,
+            price=100,
+            quality=2,
+            score=39.0,
+            armor=200,
+            stat_type1=4,
+            stat_value1=18,
         )
         equipped = {"chest": strong_mail}
-        self.assertTrue(
-            gearup._worn_is_better("chest", equipped, weak_plate, 45, class_id=1)
+        wearer = equipscore.Wearer(
+            "Warrior",
+            1,
+            45,
+            spec="warrior-protection",
+            role="tank",
+            skills=frozenset({293}),
         )
         self.assertTrue(
-            gearup._worn_is_better("chest", equipped, below_band_plate, 45, class_id=1)
+            gearup._worn_is_better(
+                "chest", equipped, weak_plate, 45, class_id=1, wearer=wearer
+            )
         )
         self.assertTrue(
-            gearup._worn_is_better("chest", equipped, near_plate, 45, class_id=1)
+            gearup._worn_is_better(
+                "chest", equipped, below_band_plate, 45, class_id=1, wearer=wearer
+            )
+        )
+        self.assertFalse(
+            gearup._worn_is_better(
+                "chest", equipped, near_plate, 45, class_id=1, wearer=wearer
+            )
         )
 
         # Same bounded rule when item stats (stat_type/stat_value) are supplied.
