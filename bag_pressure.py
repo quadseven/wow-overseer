@@ -2832,6 +2832,82 @@ def _floor_row_blocked(row: dict, keep_names=()) -> bool:
     return False
 
 
+def _floor_sale_candidate(row, holder, tier):
+    guid = int(row["item_guid"])
+    count = int(row.get("count", 1) or 1)
+    price = int(row["sell_price"])
+    quality = int(row["quality"])
+    candidate = SellCandidate(
+        holder=holder,
+        item_guid=guid,
+        count=count,
+        item=ItemForSale(quality=quality, sell_price=price),
+    )
+    if tier is None:
+        key = (quality, price * count, guid)
+    else:
+        key = (tier, quality, int(row.get("item_level", 0) or 0), price * count, guid)
+    return key, candidate
+
+
+def _floor_gear_tier(guid, fit, free, declined, waited_seconds):
+    if guid in declined or fit == disposition.FIT_NOBODY:
+        return 0
+    if fit == disposition.FIT_SIBLING and (
+        free == 0
+        or float(waited_seconds.get(guid, 0.0) or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
+    ):
+        return 1
+    if fit == disposition.FIT_UNJUDGEABLE and free == 0:
+        return 2
+    return None
+
+
+def _floor_gear_options(
+    rows, need, free_slots, fits, upgrades, declined, waited_seconds, taken, keep_names
+):
+    by_holder: dict[str, list] = {}
+    for row in rows or ():
+        holder = str(row.get("holder", "") or "")
+        if holder not in need or _floor_row_blocked(row, keep_names):
+            continue
+        if _class_of(row) not in EQUIPMENT_CLASSES:
+            continue
+        guid = int(row["item_guid"])
+        if guid in taken or guid in upgrades:
+            continue
+        fit = fits.get(guid)
+        if fit == disposition.FIT_HOLDER and guid not in declined:
+            continue
+        tier = _floor_gear_tier(guid, fit, free_slots[holder], declined, waited_seconds)
+        if tier is not None:
+            by_holder.setdefault(holder, []).append(
+                _floor_sale_candidate(row, holder, tier)
+            )
+    return by_holder
+
+
+def _floor_recipe_options(rows, need, known_spells, family_skills, taken, keep_names):
+    by_holder: dict[str, list] = {}
+    for row in rows or ():
+        holder = str(row.get("holder", "") or "")
+        if holder not in need or _floor_row_blocked(row, keep_names):
+            continue
+        if _class_of(row) != RECIPE_CLASS:
+            continue
+        guid = int(row["item_guid"])
+        if guid in taken or not recipe_useless_for_family(
+            row,
+            holder_known_spells=known_spells.get(holder, ()),
+            family_skills=family_skills,
+        ):
+            continue
+        by_holder.setdefault(holder, []).append(
+            _floor_sale_candidate(row, holder, None)
+        )
+    return by_holder
+
+
 def bag_floor_sales(
     free_slots: dict[str, int],
     gear_rows: Iterable[dict] = (),
@@ -2884,78 +2960,20 @@ def bag_floor_sales(
     if not need_by_holder:
         return ()
 
-    gear_by_holder: dict[str, list] = {}
-    for row in gear_rows or ():
-        holder = str(row.get("holder", "") or "")
-        if holder not in need_by_holder or _floor_row_blocked(row, keep_names):
-            continue
-        if _class_of(row) not in EQUIPMENT_CLASSES:
-            continue
-        guid = int(row["item_guid"])
-        if guid in taken or guid in holder_upgrades:
-            continue
-        fit = fits.get(guid)
-        if fit == disposition.FIT_HOLDER and guid not in declined:
-            continue
-        free = free_slots[holder]
-        if guid in declined or fit == disposition.FIT_NOBODY:
-            tier = 0
-        elif fit == disposition.FIT_SIBLING and (
-            free == 0
-            or float(waited_seconds.get(guid, 0.0) or 0.0)
-            >= GUILDMATE_UPGRADE_WAIT_SECONDS
-        ):
-            tier = 1
-        elif fit == disposition.FIT_UNJUDGEABLE and free == 0:
-            tier = 2
-        else:
-            continue
-        count = int(row.get("count", 1) or 1)
-        sell_price = int(row["sell_price"])
-        quality = int(row["quality"])
-        item_level = int(row.get("item_level", 0) or 0)
-        gear_by_holder.setdefault(holder, []).append(
-            (
-                (tier, quality, item_level, sell_price * count, guid),
-                SellCandidate(
-                    holder=holder,
-                    item_guid=guid,
-                    count=count,
-                    item=ItemForSale(quality=quality, sell_price=sell_price),
-                ),
-            )
-        )
-
-    recipe_by_holder: dict[str, list] = {}
-    for row in recipe_rows or ():
-        holder = str(row.get("holder", "") or "")
-        if holder not in need_by_holder or _floor_row_blocked(row, keep_names):
-            continue
-        if _class_of(row) != RECIPE_CLASS:
-            continue
-        guid = int(row["item_guid"])
-        if guid in taken:
-            continue
-        if not recipe_useless_for_family(
-            row,
-            holder_known_spells=known_spells.get(holder, ()),
-            family_skills=family_skills,
-        ):
-            continue
-        count = int(row.get("count", 1) or 1)
-        sell_price = int(row["sell_price"])
-        quality = int(row["quality"])
-        recipe_by_holder.setdefault(holder, []).append(
-            (
-                (quality, sell_price * count, guid),
-                SellCandidate(
-                    holder=holder,
-                    item_guid=guid,
-                    count=count,
-                    item=ItemForSale(quality=quality, sell_price=sell_price),
-                ),
-            )
-        )
+    gear_by_holder = _floor_gear_options(
+        gear_rows,
+        need_by_holder,
+        free_slots,
+        fits,
+        holder_upgrades,
+        declined,
+        waited_seconds,
+        taken,
+        keep_names,
+    )
+    recipe_by_holder = _floor_recipe_options(
+        recipe_rows, need_by_holder, known_spells, family_skills, taken, keep_names
+    )
 
     out: list[SellCandidate] = []
     for holder in sorted(need_by_holder):

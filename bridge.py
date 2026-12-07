@@ -4043,11 +4043,36 @@ def _released_floor_fits(
 
 
 _FLOOR_RELIEF_SALES: dict = {}
+_FLOOR_RELIEF_LOCK = threading.Lock()
+
+
+def _floor_relief_context(holder, guid):
+    with _FLOOR_RELIEF_LOCK:
+        return _FLOOR_RELIEF_SALES.get((holder, int(guid)))
+
+
+def _fetch_floor_sale_scope(names, guids):
+    """Authoritative carried (holder, guid) pairs for this vendor pass."""
+    if not names or not guids:
+        return frozenset()
+    sql = (
+        "SELECT c.name AS holder, ii.guid AS item_guid FROM character_inventory ci "
+        "JOIN characters c ON c.guid = ci.guid "
+        "JOIN item_instance ii ON ii.guid = ci.item "
+        "WHERE c.name IN (%s) AND ii.guid IN (%s) "
+        "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+        "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+        "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+    ) % (",".join(["%s"] * len(names)), ",".join(["%s"] * len(guids)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, [*names, *guids])
+        return frozenset((str(r["holder"]), int(r["item_guid"]))
+                         for r in cur.fetchall())
 
 
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
-    fits: dict, sellable_counts: dict,
+    fits: dict, sellable_counts: dict, bank_keeps=None,
 ) -> tuple:
     """Extra vendor sales for family members at or below the bag floor (#3731).
 
@@ -4057,10 +4082,10 @@ def _bag_floor_relief_sales(
     lets those exact rows through `_policy_refusal` / `_policy_refused_pairs`.
     """
     at_floor = _at_floor(names, free_slots)
-    name_set = set(names)
-    for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in name_set]:
-        del _FLOOR_RELIEF_SALES[key]
     if not at_floor:
+        with _FLOOR_RELIEF_LOCK:
+            for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+                del _FLOOR_RELIEF_SALES[key]
         return ()
     wearers = _fetch_wearers(list(names))
     scored = _fetch_scored_gear(list(names))
@@ -4070,11 +4095,9 @@ def _bag_floor_relief_sales(
         plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
                                book=_jev_item_book())
         holder_upgrades = {int(e.guid) for e in plan.equips}
-        declined_guids = {
-            int(r["item_guid"]) for r in gear_rows
-            if str(r.get("holder", "")) in plan.scored
-            and int(r["item_guid"]) not in holder_upgrades
-        }
+        declined_guids = {int(r["item_guid"]) for r in gear_rows
+                          if fits.get(int(r["item_guid"])) == disposition.FIT_NOBODY
+                          and int(r["item_guid"]) not in holder_upgrades}
     recipe_rows = [r for r in _fetch_clearance_items(names)
                    if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
     spells = [int(r.get("taught_spell") or 0) for r in recipe_rows
@@ -4090,13 +4113,29 @@ def _bag_floor_relief_sales(
         family_skills=family_skills, keep_names=OWNER_KEEPS,
         existing_counts=sellable_counts,
     )
+    # Re-read the inventory scope before granting a policy exception. A stale
+    # or mismatched candidate must never acquire a vendor permission.
+    try:
+        carried = _fetch_floor_sale_scope(sorted(at_floor),
+                                          sorted({int(c.item_guid) for c in sales}))
+    except Exception:
+        log.exception("bag floor: cannot validate carried sale scope")
+        carried = frozenset()
+    sales = tuple(c for c in sales
+                  if (c.holder, int(c.item_guid)) in carried
+                  and int(c.item_guid) not in (bank_keeps or {}))
     recipe_guids = {int(r["item_guid"]) for r in recipe_rows}
+    relief = {}
     for cand in sales:
-        _FLOOR_RELIEF_SALES[(cand.holder, int(cand.item_guid))] = {
+        relief[(cand.holder, int(cand.item_guid))] = {
             "free_slots": free_slots.get(cand.holder),
-            "declined": int(cand.item_guid) in declined_guids,
+            "declined": False,
             "recipe_useless": int(cand.item_guid) in recipe_guids,
         }
+    with _FLOOR_RELIEF_LOCK:
+        for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+            del _FLOOR_RELIEF_SALES[key]
+        _FLOOR_RELIEF_SALES.update(relief)
     return sales
 
 
@@ -17320,7 +17359,9 @@ class Bridge(discord.Client):
         floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
         floor_sales = await asyncio.to_thread(
             floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
+            bank_keeps,
         )
+        floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
         _count_sales(sellable_counts, floor_sales,
                      await asyncio.to_thread(refuse, floor_sales))
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
@@ -37359,10 +37400,17 @@ def _policy_refused_pairs(sales) -> frozenset:
             refused.add((sale.holder, guid))
             continue
         verdict = _policy_verdict(sale.holder, row, classes)
-        relief = globals().get("_FLOOR_RELIEF_SALES", {}).get((sale.holder, guid))
-        if not lootpolicy.allowed(verdict, "sell") and not (
-                relief and lootpolicy.floor_relief_allows(
-                    verdict, row, sale.holder, **relief)):
+        # Source-shape tests load this function alone; production installs the
+        # locked reader above. Without it, no exception is granted.
+        relief_reader = globals().get("_floor_relief_context")
+        relief = relief_reader(sale.holder, guid) if relief_reader else None
+        try:
+            allowed_relief = bool(relief and lootpolicy.floor_relief_allows(
+                verdict, row, sale.holder, **relief))
+        except Exception:
+            log.exception("economy: floor relief policy failed for item %s", guid)
+            allowed_relief = False
+        if not lootpolicy.allowed(verdict, "sell") and not allowed_relief:
             refused.add((sale.holder, guid))
     return frozenset(refused)
 
@@ -38841,8 +38889,9 @@ def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
     if lootpolicy.allowed(verdict, kind):
         return None
     if kind == "sell":
-        relief = globals().get("_FLOOR_RELIEF_SALES", {}).get(
-            (holder, int(row.get("item_guid") or 0)))
+        relief_reader = globals().get("_floor_relief_context")
+        relief = (relief_reader(holder, int(row.get("item_guid") or 0))
+                  if relief_reader else None)
         if relief and lootpolicy.floor_relief_allows(
                 verdict, row, holder, **relief):
             return None

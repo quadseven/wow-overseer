@@ -324,6 +324,22 @@ def allowed(verdict: Verdict, kind: str) -> bool:
     return verdict.route == VENDOR
 
 
+def _floor_relief_row_safe(row: dict, free_slots: int | None, floor: int) -> bool:
+    """Facts that must be sound before any floor policy exception applies."""
+    if not isinstance(free_slots, int) or isinstance(free_slots, bool):
+        return False
+    if not 0 <= free_slots <= floor or row.get("equipment_slot") is not None:
+        return False
+    if "quest_needed" in row:
+        needed = row.get("quest_needed")
+        if needed is None or bool(needed):
+            return False
+    if "sell_price" in row and (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    quality = _int(row.get("quality"))
+    return quality is not None and quality < EPIC
+
+
 def floor_relief_allows(
     verdict: Verdict,
     row: dict,
@@ -341,8 +357,8 @@ def floor_relief_allows(
     below `floor`, the policy yields only for:
       * carried non-epic gear that is not an upgrade for `holder` itself:
         declined / non-upgrade gear (BANK_OR_AUCTION, DISENCHANT, or bound
-        HOLD with stays=True), or a guildmate-only UPGRADE that was declined,
-        has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS`, or sits on a
+        HOLD with stays=True), or a guildmate-only UPGRADE that
+        has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a
         member at 0 free slots;
       * recipes marked `recipe_useless` (already known by the holder or
         unlearnable by any family member).
@@ -351,20 +367,7 @@ def floor_relief_allows(
     an open quest needs (or unread quest log), or unreadable facts (HOLD with
     stays=False).
     """
-    if (
-        not isinstance(free_slots, int)
-        or isinstance(free_slots, bool)
-        or free_slots < 0
-        or free_slots > floor
-    ):
-        return False
-    if row.get("equipment_slot") is not None:
-        return False
-    if "quest_needed" in row:
-        needed = row.get("quest_needed")
-        if needed is None or bool(needed):
-            return False
-    if "sell_price" in row and (_int(row.get("sell_price")) or 0) <= 0:
+    if not _floor_relief_row_safe(row, free_slots, floor):
         return False
     if verdict.route == VENDOR:
         return True
@@ -372,14 +375,10 @@ def floor_relief_allows(
         return False
     if verdict.route == UPGRADE and (not holder or holder in (verdict.wanted_by or ())):
         return False
-    quality = _int(row.get("quality"))
-    if quality is None or quality >= EPIC:
-        return False
     if _is_equipment(row):
         if verdict.route == UPGRADE:
             return (
-                bool(declined)
-                or free_slots == 0
+                free_slots == 0
                 or float(waited_seconds or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
             )
         return verdict.route in (BANK_OR_AUCTION, DISENCHANT) or (

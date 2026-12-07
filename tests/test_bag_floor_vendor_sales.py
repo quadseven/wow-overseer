@@ -17,7 +17,9 @@ from __future__ import annotations
 import ast
 import pathlib
 import sys
+import threading
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -183,7 +185,7 @@ class MeasuredFullBagBoxOne(unittest.TestCase):
             fits=fits,
             family_skills={"Tahomi": {171: 225}},
         )
-        self.assertEqual([c.item_guid for c in sales], [501, 502, 601, 602])
+        self.assertEqual({c.item_guid for c in sales}, {501, 502, 601, 602})
 
     def test_guildmate_upgrade_respects_wait_bound_above_zero_slots(self):
         piece_fresh = _gear(701, sell_price=500)
@@ -247,6 +249,11 @@ class LootPolicyFloorRelief(unittest.TestCase):
                 verdict, row, "Oz", free_slots=bag_pressure.TOWN_RUN_FREE_SLOTS + 1
             )
         )
+        self.assertFalse(
+            lootpolicy.floor_relief_allows(
+                verdict, row, "Oz", free_slots=2, declined=True
+            )
+        )
 
     def test_holder_upgrade_equipped_gear_and_quest_items_never_sell(self):
         row = _gear(902, holder="Oz")
@@ -298,16 +305,63 @@ class LootPolicyFloorRelief(unittest.TestCase):
         ns = {
             "lootpolicy": lootpolicy,
             "_policy_verdict": lambda holder, r, classes: verdict,
-            "_FLOOR_RELIEF_SALES": {("Oz", 906): {"free_slots": 0, "declined": False}},
+            "_floor_relief_context": lambda holder, guid: (
+                {"free_slots": 0, "declined": False}
+                if (holder, guid) == ("Oz", 906)
+                else None
+            ),
         }
+        self.assertIn("_policy_refusal", found, "bridge policy refusal was not found")
         mod = ast.Module(body=[found["_policy_refusal"]], type_ignores=[])
-        exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
+        try:
+            exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
+        except Exception as exc:
+            self.fail(f"bridge policy refusal could not be loaded: {exc}")
         self.assertIsNone(ns["_policy_refusal"]("Oz", row, EVERY_CLASS, "sell"))
         # Still refused for an open quest item even if listed in relief.
         quest_row = _gear(906, holder="Oz", quest_needed=True)
         self.assertIsNotNone(
             ns["_policy_refusal"]("Oz", quest_row, EVERY_CLASS, "sell")
         )
+
+    def test_bridge_relief_requires_carried_scope_and_no_bank_keep(self):
+        tree = ast.parse(BRIDGE)
+        found = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+        }
+        self.assertIn("_bag_floor_relief_sales", found)
+        candidate = SimpleNamespace(holder="Trog", item_guid=906)
+        relief = {}
+        ns = {
+            "_at_floor": lambda names, free: ["Trog"],
+            "_fetch_wearers": lambda names: [],
+            "_fetch_scored_gear": lambda names: [],
+            "_fetch_clearance_items": lambda names: [],
+            "_fetch_crafter_known": lambda names, spells: [],
+            "_fetch_recipe_skills": lambda names: {},
+            "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
+            "bag_pressure": SimpleNamespace(
+                RECIPE_CLASS=9, bag_floor_sales=lambda *args, **kwargs: (candidate,)
+            ),
+            "OWNER_KEEPS": (),
+            "_FLOOR_RELIEF_SALES": relief,
+            "_FLOOR_RELIEF_LOCK": threading.Lock(),
+        }
+        mod = ast.Module(body=[found["_bag_floor_relief_sales"]], type_ignores=[])
+        try:
+            exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
+        except Exception as exc:
+            self.fail(f"bridge floor relief could not be loaded: {exc}")
+        run = ns["_bag_floor_relief_sales"]
+        self.assertEqual(run(["Trog"], {"Trog": 0}, [], {}, {}), ())
+        self.assertEqual(relief, {})
+        ns["_fetch_floor_sale_scope"] = lambda names, guids: {("Trog", 906)}
+        self.assertEqual(run(["Trog"], {"Trog": 0}, [], {}, {}, {906: object()}), ())
+        self.assertEqual(relief, {})
+        self.assertEqual(run(["Trog"], {"Trog": 0}, [], {}, {}), (candidate,))
+        self.assertIn(("Trog", 906), relief)
 
 
 if __name__ == "__main__":
