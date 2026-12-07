@@ -17038,6 +17038,22 @@ class Bridge(discord.Client):
             log.info("economy: the family is at the floor and a vendor trip "
                      "would free %d slot(s) between its members at the floor "
                      "(sellable %s), so the trip goes", freed, sellable_counts)
+        # THE VAULT'S TAKER NEEDS THE ROOM, AND THE TOWN TRIGGER IS NOT ITS
+        # QUESTION (#3634). The bank pass notes, when the vault clearance is
+        # skipped for bag room, which taker it waits on. A trip that can lift
+        # that taker past the floor a withdrawal keeps unlocks the vault for
+        # the next bank pass, and the trigger of 3 free slots is the wrong bar
+        # for that need; one the taker cannot pass still stays home, and a
+        # stale or absent ask is no ask at all.
+        vault_room = globals().get("_vault_room_ask")
+        if not trip_worth and vault_room is not None:
+            taker = vault_room(free_slots, sellable_counts)
+            if taker:
+                trip_worth = True
+                log.info("economy: the vault's clearance waits on %s's bag "
+                         "room (free slots %s, sellable %s), so the trip goes "
+                         "to make the withdrawal's room", taker, free_slots,
+                         sellable_counts)
         if not trip_worth and not in_run and any(sellable_counts.values()):
             waited = await asyncio.to_thread(_fetch_vendor_wait_seconds, names)
             # Looked up: the economy tests load this pass in isolation.
@@ -20852,7 +20868,8 @@ class Bridge(discord.Client):
         minutes for a handful of moved counts was a quarter of the log.
         A listing of a vault stack is withdrawn for the house by the guild
         bank pass (`_queue_guild_withdrawals`); a give or a vendor sale of a
-        vault stack is still only the plan, and the line says so.
+        vault stack is withdrawn by the same pass since #2602, and the line
+        says so.
         """
         forecast = await asyncio.to_thread(_bank_forecast, names, True)
         lines = [line.summary for line in forecast.lines]
@@ -20863,8 +20880,8 @@ class Bridge(discord.Client):
         planned = [d for d in forecast.decisions()
                    if d.action in (bankforecast.GIVE, bankforecast.VENDOR)]
         log.info("bank forecast: %s%s%s", forecast.headline(),
-                 "; the vault's %d give and vendor decision(s) are the plan only, "
-                 "and its listings are withdrawn for the house" % len(planned)
+                 "; the vault's %d give and vendor decision(s) are withdrawn "
+                 "by the bank pass" % len(planned)
                  if planned else "",
                  _family_label(cohort))
         for line in fresh:
@@ -38155,6 +38172,101 @@ def _withdrawn_for_sale_routes(names: list) -> dict:
             for row in _fetch_withdrawn_for_sale(names)}
 
 
+# THE VAULT'S ROOM ASK (#3634). The bank pass notes it when the clearance is
+# skipped for bag room; the vendor pass reads it when it judges a trip.
+# In-memory on purpose: the bank pass refreshes it every cycle (ten minutes)
+# and the TTL outlives one, so a stale ask never holds the travel column.
+_VAULT_ROOM_ASK_TTL_SECONDS = 900.0
+# taker name -> (wanted stacks, monotonic when noted, the family that noted it)
+_VAULT_ROOM_ASK: dict = {}
+
+
+def _note_vault_room_ask(names: list, taker: str, wanted: int) -> None:
+    """(Re)note that the vault clearance waits on `taker`'s bag room."""
+    if taker and wanted > 0:
+        _VAULT_ROOM_ASK[str(taker)] = (
+            int(wanted), time.monotonic(),
+            frozenset(str(n) for n in names or ()))
+
+
+def _forget_vault_room_ask(names: list) -> None:
+    """Drop the asks the bank pass `names` noted: nothing waits on them."""
+    family = frozenset(str(n) for n in names or ())
+    # The note is written from the bank pass's worker thread and this read
+    # can run on the loop: iterate a snapshot, never the live dict.
+    for taker in [t for t, (_w, _when, fam) in list(_VAULT_ROOM_ASK.items())
+                  if fam == family]:
+        _VAULT_ROOM_ASK.pop(taker, None)
+
+
+def _vault_room_ask(free_slots: dict, sellable: dict):
+    """The vault taker a vendor trip could lift past the withdrawal floor.
+
+    The withdrawal keeps `WITHDRAW_KEEP_FREE` free slots on its taker, so a
+    trip that cannot carry the taker past that floor cannot unlock the vault
+    and is not worth the walk (infra#4190's rule, asked of the vault's floor
+    rather than the town trigger). Unknown or stale facts fail closed: no
+    name, no trip.
+    """
+    now = time.monotonic()
+    # The keys are snapshotted first: `list(dict)` copies under the GIL in
+    # one C call, while sorting the live dict yields to the bank pass's
+    # worker thread between items and can meet a size change mid-iteration.
+    for taker in sorted(list(_VAULT_ROOM_ASK)):
+        entry = _VAULT_ROOM_ASK.get(taker)
+        if entry is None:  # noted and dropped between the sort and here
+            continue
+        wanted, when, _family = entry
+        if wanted <= 0 or now - when > _VAULT_ROOM_ASK_TTL_SECONDS:
+            _VAULT_ROOM_ASK.pop(taker, None)
+            continue
+        free = (free_slots or {}).get(taker)
+        if not isinstance(free, int) or free < 0:
+            continue
+        offered = int((sellable or {}).get(taker) or 0)
+        if free + offered > bankforecast.WITHDRAW_KEEP_FREE:
+            return taker
+    return None
+
+
+def _vault_room_note(names: list, forecast, takers, placed, pending,
+                     taken: int) -> None:
+    """The vault pass's word on bag room (#3634).
+
+    With the guild master the only taker and its bags full,
+    `plan_surplus_withdrawals` plans nothing and the vault stands still. This
+    logs the skip once per change (not every pass), and notes the ask the
+    vendor pass reads, so a sale that lifts the taker past the withdrawal
+    floor lets the next bank pass take the planned stacks. Nothing is noted
+    when a taker has room (a refusal then was a daily allowance, which a sale
+    cannot lift) or when the pass planned a withdrawal or wants none; either
+    way a note of this family's is dropped.
+    """
+    family = frozenset(str(n) for n in names or ())
+    wanted = len(bankforecast.clearance_candidates(
+        forecast, planned=placed, pending=pending))
+    order = sorted(takers or (), key=lambda w: (w.rank, w.name))
+    if wanted <= 0 or taken > 0 or not order:
+        _forget_vault_room_ask(names)
+        return
+    room, _used = bankforecast.room_after(
+        order, placed, bankforecast.WITHDRAW_VISIT_STACKS,
+        bankforecast.WITHDRAW_KEEP_FREE)
+    stuck = [w for w in order if room[w.name] <= 0]
+    if not stuck or len(stuck) != len(order):
+        return
+    master = stuck[0]
+    line = ("the vault holds %d stack(s) to give or vendor, but %s keeps %d "
+            "free bag slot(s) and a withdrawal keeps %d free on its taker, so "
+            "nothing comes out; the vendor pass is asked to make room" % (
+                wanted, master.name, master.free_slots,
+                bankforecast.WITHDRAW_KEEP_FREE))
+    fresh, _gone = _unsaid("vault clearance", family, [line])
+    for note in fresh:
+        log.info("guild bank: %s", note)
+    _note_vault_room_ask(names, master.name, wanted)
+
+
 def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     """bankforecast.plan_withdrawals over the guild's live facts; blocking.
 
@@ -38174,6 +38286,9 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     clearing = any(d.action in (bankforecast.VENDOR, bankforecast.GIVE)
                    for d in forecast.decisions())
     if not selling and not crafting and not clearing and not gear_routes:
+        # NO CLEARANCE WANTED: an ask this family's earlier passes noted has
+        # nothing left to wait for (#3634).
+        _forget_vault_room_ask(names)
         return ()
     try:
         free = _fetch_free_slots(names)
@@ -38204,8 +38319,12 @@ def _plan_guild_withdrawals(names: list, gear_routes=()) -> tuple:
     if selling:
         placed += bankforecast.plan_withdrawals(
             forecast, takers, pending=pending, planned=placed)
-    return placed + bankforecast.plan_surplus_withdrawals(
+    surplus = bankforecast.plan_surplus_withdrawals(
         forecast, takers, planned=placed, pending=pending)
+    # THE STALL SAYS ITS NAME (#3634): nothing taken out while the vault
+    # wants stacks out is the room note's, not a silent pass.
+    _vault_room_note(names, forecast, takers, placed, pending, len(surplus))
+    return placed + surplus
 
 
 def _clearance_sales(routes) -> tuple:
