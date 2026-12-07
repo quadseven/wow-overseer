@@ -11,12 +11,27 @@ situational replacement by item entry, then queues the re-equip and bank
 deposit.
 """
 
+import types
 import unittest
 from unittest import mock
 
-import bridge
-import guildjobs
-import setswap
+from _stub_modules import PYMYSQL, fresh_import
+
+
+def _import_bridge():
+    stub = types.ModuleType("discord")
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    stub.Client = Client
+    return fresh_import("bridge", discord=stub, pymysql=PYMYSQL)
+
+
+bridge = _import_bridge()
+import guildjobs  # noqa: E402  bridge already loaded it under the stubs
+import setswap  # noqa: E402  bridge already loaded it under the stubs
 
 
 class SetSwapUndoneAfterRun(unittest.TestCase):
@@ -66,6 +81,12 @@ class BridgePostRunSetSwap(unittest.TestCase):
         rows = self.cursor_rows
 
         class _Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
             def execute(self, sql, params=()):
                 rows.append((sql, params))
 
@@ -79,7 +100,7 @@ class BridgePostRunSetSwap(unittest.TestCase):
             def cursor(self):
                 return _Cursor()
 
-        self.mock_connect.return_value = _Conn()
+        self.mock_connect.side_effect = lambda: _Conn()
 
     def _member(self, name, carried=None, swapped_out=None):
         return guildjobs.Member(
@@ -99,8 +120,9 @@ class BridgePostRunSetSwap(unittest.TestCase):
 
     def test_re_equips_original_and_banks_situational(self):
         # Criterion 1: a run swapped off a chest (guid 10, entry 50) and put
-        # on a situational chest (guid 20, entry 55). After the run the bridge
-        # re-equips the original and banks the situational one.
+        # on a situational chest (guid 20, entry 50 - same entry, different
+        # instance). After the run the bridge re-equips the original and banks
+        # the situational one.
         self._install_conn()
         member = self._member(
             "Mender",
@@ -120,7 +142,8 @@ class BridgePostRunSetSwap(unittest.TestCase):
             ),
             swapped_out={10},
         )
-        self.mock_equipped.return_value = {"Mender": [(20, 55, 3)]}
+        # Equipped: situational chest, same entry 50, guid 20
+        self.mock_equipped.return_value = {"Mender": [(20, 50, 3)]}
         bridge._post_run_setswap([member])
         self.assertEqual(
             [
