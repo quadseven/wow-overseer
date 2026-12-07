@@ -4042,6 +4042,112 @@ def _released_floor_fits(
     return released
 
 
+_FLOOR_RELIEF_SALES: dict = {}
+_FLOOR_RELIEF_LOCK = threading.Lock()
+
+
+def _floor_relief_context(holder, guid):
+    with _FLOOR_RELIEF_LOCK:
+        return _FLOOR_RELIEF_SALES.get((holder, int(guid)))
+
+
+def _fetch_floor_sale_scope(names, guids):
+    """Authoritative carried (holder, guid) pairs for this vendor pass."""
+    if not names or not guids:
+        return frozenset()
+    sql = (
+        "SELECT c.name AS holder, ii.guid AS item_guid FROM character_inventory ci "
+        "JOIN characters c ON c.guid = ci.guid "
+        "JOIN item_instance ii ON ii.guid = ci.item "
+        "WHERE c.name IN (%s) AND ii.guid IN (%s) "
+        "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+        "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+        "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+    ) % (",".join(["%s"] * len(names)), ",".join(["%s"] * len(guids)))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, [*names, *guids])
+        return frozenset((str(r["holder"]), int(r["item_guid"]))
+                         for r in cur.fetchall())
+
+
+def _floor_relief_gear_inputs(names, gear_rows, fits):
+    """Read holder upgrades and positively declined carried gear."""
+    wearers = _fetch_wearers(list(names))
+    scored = _fetch_scored_gear(list(names))
+    if not wearers or not scored:
+        return set(), set()
+    plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
+                           book=_jev_item_book())
+    upgrades = {int(e.guid) for e in plan.equips}
+    declined = {int(r["item_guid"]) for r in gear_rows
+                if fits.get(int(r["item_guid"])) == disposition.FIT_NOBODY
+                and int(r["item_guid"]) not in upgrades}
+    return upgrades, declined
+
+
+def _floor_relief_recipe_inputs(names):
+    """Read carried recipes and their holder's known spells and family skills."""
+    recipes = [r for r in _fetch_clearance_items(names)
+               if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
+    spells = [int(r.get("taught_spell") or 0) for r in recipes
+              if int(r.get("taught_spell") or 0) > 0]
+    known: dict = {}
+    for row in _fetch_crafter_known(names, spells):
+        known.setdefault(str(row["name"]), set()).add(int(row["spell"]))
+    return recipes, known, _fetch_recipe_skills(names)
+
+
+def _bag_floor_relief_sales(
+    names: list, free_slots: dict, gear_rows: list,
+    fits: dict, sellable_counts: dict, bank_keeps=None,
+) -> tuple:
+    """Extra vendor sales for family members at or below the bag floor (#3731).
+
+    `bag_pressure.bag_floor_sales` selects just enough declined/waited carried
+    gear and useless recipes to lift each member off the floor, and records the
+    relief context in `_FLOOR_RELIEF_SALES` so `lootpolicy.floor_relief_allows`
+    lets those exact rows through `_policy_refusal` / `_policy_refused_pairs`.
+    """
+    at_floor = _at_floor(names, free_slots)
+    if not at_floor:
+        with _FLOOR_RELIEF_LOCK:
+            for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+                del _FLOOR_RELIEF_SALES[key]
+        return ()
+    holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
+    recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
+    sales = bag_pressure.bag_floor_sales(
+        free_slots, gear_rows, recipe_rows,
+        fits=fits, holder_upgrades=holder_upgrades,
+        declined_guids=declined_guids, known_spells=known_spells,
+        family_skills=family_skills, keep_names=OWNER_KEEPS,
+        existing_counts=sellable_counts,
+    )
+    # Re-read the inventory scope before granting a policy exception. A stale
+    # or mismatched candidate must never acquire a vendor permission.
+    try:
+        carried = _fetch_floor_sale_scope(sorted(at_floor),
+                                          sorted({int(c.item_guid) for c in sales}))
+    except Exception:
+        log.exception("bag floor: cannot validate carried sale scope")
+        carried = frozenset()
+    sales = tuple(c for c in sales
+                  if (c.holder, int(c.item_guid)) in carried
+                  and int(c.item_guid) not in (bank_keeps or {}))
+    recipe_guids = {int(r["item_guid"]) for r in recipe_rows}
+    relief = {}
+    for cand in sales:
+        relief[(cand.holder, int(cand.item_guid))] = {
+            "free_slots": free_slots.get(cand.holder),
+            "recipe_useless": int(cand.item_guid) in recipe_guids,
+        }
+    with _FLOOR_RELIEF_LOCK:
+        for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+            del _FLOOR_RELIEF_SALES[key]
+        _FLOOR_RELIEF_SALES.update(relief)
+    return sales
+
+
 def _bag_hold_read(names, claim_store) -> tuple:
     """Read the bags of a family whose campaign a Jev interlude holds, so an
     interlude does not end its bag hold (#872).
@@ -6234,6 +6340,7 @@ def _fetch_trade_turns() -> dict:
                     counted=float(row["counted_seconds"]),
                     off=float(row["off_seconds"]),
                     released=bool(row["released"]),
+                    finished_at=float(row["finished_at"]),
                 )
                 for row in cur.fetchall()
             }
@@ -6248,7 +6355,7 @@ def _save_trade_turn(family: str, turn) -> None:
         cur.execute(campaignqueue.TURN_UPSERT_SQL,
                     (family, int(turn.run_ended), float(turn.started),
                      1 if turn.over else 0, float(turn.counted), float(turn.off),
-                     1 if turn.released else 0))
+                     1 if turn.released else 0, float(turn.finished_at)))
 
 
 def _fetch_last_run_end(names) -> int | None:
@@ -7854,6 +7961,19 @@ def _fetch_family_intents() -> dict:
     with _connect() as conn, conn.cursor() as cur:
         rows = _situation_try(cur, "family intent", _FAMILY_INTENT_SQL, ())
     return {str(r["leader_name"]): r for r in rows or ()}
+
+
+def _walk_intent_signal(leader: str) -> tuple:
+    """(current_kind, intent_fresh) for the town errand's walk-ended question
+    (#3616): the kind of walk the module's intent book says it is driving,
+    and whether the row is fresh enough to say it (jev_family_intent's
+    FRESH_SECONDS). A realm without the table, or a book gone quiet, reads
+    ("none", False): a book that says nothing proves nothing, and the errand
+    keeps the empty-column rule it has always had."""
+    row = _fetch_family_intents().get(leader, {})
+    age = row.get("module_age")
+    fresh = age is not None and age <= jev_family_intent.FRESH_SECONDS
+    return str(row.get("current_kind") or "none"), fresh
 
 
 def _family_upkeep(names: list) -> dict:
@@ -13660,6 +13780,8 @@ class Bridge(discord.Client):
         facts = await self._prof_loop_facts(key, names, skills, errand)
         door_known, door = await asyncio.to_thread(_queued_run_door, key)
         facts = dataclasses.replace(facts, jobs=on_job, run_queued=door_known)
+        facts = dataclasses.replace(
+            facts, trade_turn=key in globals().get("_TRADE_TURN", ()))
         gather_why = facts.gather_why
         if key not in _PROF_LOOPS:
             await asyncio.to_thread(_prof_loop_restore, key)
@@ -17265,6 +17387,15 @@ class Bridge(discord.Client):
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
         _count_sales(sellable_counts, gear_sales,
                      await asyncio.to_thread(refuse, gear_sales))
+        floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
+        floor_sales = await asyncio.to_thread(
+            floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
+            bank_keeps,
+        )
+        floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
+        floor_sales = _accepted_floor_sales(
+            floor_sales, await asyncio.to_thread(refuse, floor_sales))
+        _count_sales(sellable_counts, floor_sales)
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -17395,6 +17526,11 @@ class Bridge(discord.Client):
         # a bank; a sale here would race them to the counter.
         candidates = _without_bank_keeps(
             candidates, bank_keeps, "economy")
+        if floor_sales:
+            seen_guids = {c.item_guid for c in candidates}
+            candidates = tuple(candidates) + tuple(
+                c for c in floor_sales if c.item_guid not in seen_guids
+            )
         if not candidates:
             log.info("economy: no safe carried vendor goods")
             return
@@ -17805,19 +17941,33 @@ class Bridge(discord.Client):
 
     async def _scored_equips(self, legacy, names, label: str, tanks=()) -> tuple:
         """`legacy` with every member equipscore can judge judged by its spec's
-        gear score instead (equipscore.plan), and the pass said in one line.
+        gear score instead (equipscore.plan), then checked against the bot's
+        own equip verdict. The pass reports the still-unworn usable count.
 
         A member it cannot judge (no class row, or a world without the
-        columns) keeps the item-level pick. A weapon held back only by a
-        weapon skill is named, so the weapon-skill pass has its evidence.
+        columns) is deferred because the pass cannot prove an item usable.
+        A weapon held back only by a weapon skill is named, so the
+        weapon-skill pass has its evidence.
         """
         wearers = await asyncio.to_thread(_fetch_wearers, list(names))
         gear_rows = await asyncio.to_thread(_fetch_scored_gear, list(names))
         if not wearers or not gear_rows:
-            return tuple(legacy)
+            log.warning("equip: cannot verify carried gear and skills; no equip "
+                        "is queued for %d member(s)", len(names))
+            return ()
+        book = _jev_item_book()
         plan = equipscore.plan(
             legacy, wearers, gear_rows, names, keep_names=OWNER_KEEPS,
-            tanks=tanks, book=_jev_item_book())
+            tanks=tanks, book=book)
+        drive = equipscore.drive_verdicts(
+            wearers, gear_rows, names, book, by_guid=True)
+        # The bot's own scorer also judges each `e` command. Its unchanged
+        # answers often kept a better worn piece that the spec scorer called
+        # an upgrade. Use the instance guid because copies of one entry can
+        # have different random properties or enchants.
+        wanted = tuple(e for e in plan.equips
+                       if drive.get(e.holder, {}).get(e.guid) == equipscore.DRIVE_WEAR)
+        declined = len(plan.equips) - len(wanted)
         if plan.waiting:
             log.info("equip: %d %scarried weapon upgrade(s) wait on a weapon skill a "
                      "weapon master teaches: %s", len(plan.waiting), label,
@@ -17825,13 +17975,18 @@ class Bridge(discord.Client):
                      + ("; ..." if len(plan.waiting) > 8 else ""))
         log.info(
             "equip: judged %d %smember(s) by gear score (spec weights): %d "
-            "carried upgrade(s) to put on, %d weapon(s) wait on a weapon skill; "
-            "%d member(s) left to item level",
+            "carried usable upgrade(s) to put on, %d declined or unverified pick(s), "
+            "%d weapon(s) wait on a weapon skill; %d member(s) deferred without "
+            "a drive verdict",
             len(plan.scored), label,
-            sum(1 for e in plan.equips if e.holder in plan.scored),
-            len(plan.waiting), len({str(n) for n in names} - set(plan.scored)),
+            sum(1 for e in wanted if e.holder in plan.scored), declined,
+            len(plan.waiting), len({str(n) for n in names} - set(drive)),
         )
-        return plan.equips
+        if label == "guild ":
+            log.info("equip: guild-wide carried usable upgrades still unworn: %d "
+                     "across %d online guild member(s)",
+                     len(wanted), len(names))
+        return wanted
 
     async def _write_equips(self, wanted, current: list, label: str = "",
                             holders=(), online=None) -> None:
@@ -17971,8 +18126,8 @@ class Bridge(discord.Client):
         if not names:
             return
         roster = await asyncio.to_thread(_fetch_guild_roster, names)
-        members = [str(m.name) for m in roster
-                   if m.online and str(m.name) not in names]
+        online_names = [str(m.name) for m in roster if m.online]
+        members = [m for m in online_names if m not in names]
         # A ROSTER MEMBER'S GEAR IS THE MODULE'S GEAR DRIVE'S (#1089), the
         # same rule the family pass keeps. Every roster member is outside the
         # family on another family's turn, and an `e` row the drive does not
@@ -17984,17 +18139,21 @@ class Bridge(discord.Client):
             log.warning("guild equip: could not read the enabled roster: %s", exc)
             return
         members = [m for m in members if m not in roster_names]
-        if not members:
-            return
         gear_rows = await asyncio.to_thread(_fetch_surplus_gear, members)
         worn = await asyncio.to_thread(_fetch_family_equipped, members)
-        tanks = await asyncio.to_thread(_fetch_shield_tanks, members)
+        tanks = await asyncio.to_thread(_fetch_shield_tanks, online_names)
         wanted = bag_pressure.guild_equips(
             gear_rows, worn, members, names, keep_names=OWNER_KEEPS, tanks=tanks)
         # The scorer reads every quality: the surplus read above keeps its
         # uncommon floor for the hand-off and the vendor, and a level 20
         # member's best chest is often white.
-        wanted = await self._scored_equips(wanted, members, "guild ", tanks=tanks)
+        # Count every online guild member, including the family and roster
+        # whose equips are driven elsewhere. Only non-roster, non-family
+        # picks are ours to write in this pass.
+        wanted = await self._scored_equips(
+            wanted, online_names, "guild ", tanks=tanks)
+        writable = set(members)
+        wanted = tuple(e for e in wanted if e.holder in writable)
         if not wanted:
             return
         history = await asyncio.to_thread(_equip_history, EQUIP_MEMORY_HOURS,
@@ -21138,6 +21297,8 @@ class Bridge(discord.Client):
             if self._quester_death_loop_step(m, death_facts, cap, mono):
                 continue
             held = self._quester_broken.setdefault(m.name, {})
+            for qid in questers.owned_reward_refusal_holds(m, held):
+                held.pop(qid)
             held.update(questers.explain_instance_stalls(cat, m, held))
             judged = self._quester_judged.get(m.name, frozenset())
             retry_stalls = questers.stalled_holds_with_actionable_objectives(
@@ -21208,7 +21369,8 @@ class Bridge(discord.Client):
             )
             return True
         found = guildjobs.death_loop_first(
-            _quester_death_job_member(member), loop, death_facts["leveling"],
+            _quester_death_job_member(member, death_facts.get("worn", {}).get(member.name)),
+            loop, death_facts["leveling"],
             death_facts["recent"], cap,
         )
         if found is None:
@@ -21365,14 +21527,14 @@ class Bridge(discord.Client):
             return False
         if plan.move is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: %s", m.name, plan.line or "no eligible errand")
             return False
         step = plan.boat or questers.step_for(
             m, plan.move, cap, cat.quest(plan.move.quest), hunt=hunt,
             item_form=mono >= getattr(self, "_class_hunt_itemless_until", 0.0))
         if step is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: no supported step for %s", m.name, plan.line)
             return False
         self._quester_last[m.name] = int(plan.move.quest)
         # The marker first, as _start_guild_job_steps does. There is no race:
@@ -22415,7 +22577,9 @@ class Bridge(discord.Client):
         farm = farmassign.assign(
             farmassign.reagent_deficits(lines, guild_facts.members),
             guild_facts.members, guild_facts.posts, busy, recent, cap,
-            standing=[task for task, _ in standing.values()])
+            standing=[task for task, _ in standing.values()], held=extra.get("farm_held"))
+        for task in farm.stopped:
+            standing.pop(task.material, None)
         for task in farm.tasks:
             standing[task.material] = (task, now)
         self._farm_tasks[guild] = standing
@@ -23303,6 +23467,8 @@ class Bridge(discord.Client):
             master = (weaponskill.choose_master(
                 masters, {need.spell}, team, int(m.map_id), at)
                 or weaponskill.choose_far_master(
+                    masters, {need.spell}, team, int(m.map_id))
+                or weaponskill.choose_island_master(
                     masters, {need.spell}, team, int(m.map_id)))
             offers[name] = weaponskill.offer(need, master)
         return offers
@@ -23342,6 +23508,12 @@ class Bridge(discord.Client):
         self._log_stranded_knights(members, plan)
         for name, reason in sorted(plan.class_holds.items()):
             log.info("guild class quest: %s held: %s", name, reason)
+        assigned = {step.holder for step in plan.steps}
+        for member in members:
+            if member.online and member.alive and member.name not in assigned:
+                reason = (plan.class_holds.get(member.name) or plan.lines.get(member.name)
+                          or "no eligible guild job in this planner pass")
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)
@@ -25103,12 +25275,29 @@ class Bridge(discord.Client):
             # ended the walk (a refusal, a stuck leader, a quest drive that
             # took over) and the write below starts it again. Only an EMPTY
             # column counts; another writer's aim is the lease's business
-            # (infra#3703). advance releases the errand at the bound.
+            # (infra#3703). advance releases the errand at the bound. And an
+            # aim still standing over a walk the module put down counts too
+            # (#3616): the module never erases an aim its book did not
+            # claim, the stale aim fences every later aim, and the pass
+            # that wrote it hands that one aim back (walk_ended, then the
+            # exact compare-and-swap) before the empty-column read.
             # Looked up: the adapter tests load this method in isolation.
             column = globals().get("_current_travel_npc")
             if (state.phase == townerrand.GO and state.go_aimed
                     and column is not None):
-                aim_lost = not await asyncio.to_thread(column, leader)
+                standing = await asyncio.to_thread(column, leader)
+                signal = globals().get("_walk_intent_signal")
+                clear = globals().get("_release_trade_errand")
+                intent = None
+                if standing and signal is not None:
+                    intent = await asyncio.to_thread(signal, leader)
+                if (intent is not None and clear is not None
+                        and townerrand.walk_ended(
+                            standing, _hub_aim(hub), *intent)):
+                    await asyncio.to_thread(clear, leader, standing)
+                    aim_lost = not await asyncio.to_thread(column, leader)
+                else:
+                    aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
                 state = townerrand.aimed(state)
         new, line = townerrand.advance(
@@ -28381,9 +28570,19 @@ class Bridge(discord.Client):
             fam = fams.get(key)
             if fam is not None and rows:
                 try:
-                    if key in globals().get("_PROF_LOOP_YIELD", ()):
-                        # The profession loop's slice for this queued run is
-                        # spent: the dungeon job stands, no turn is given.
+                    yielded = key in globals().get("_PROF_LOOP_YIELD", ())
+                    turn = turns.get(key)
+                    if yielded and turn is not None and not turn.over:
+                        deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
+                        if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                            _PROF_LOOP_YIELD.discard(key)
+                            log.info("trade handoff: %s queue -> trade; deadline %.0f",
+                                     campaignqueue._family(key), deadline)
+                            yielded = False
+                    if yielded:
+                        # A run inside, or a queued slice still within its
+                        # bound, keeps the queue's job.
+                        _TRADE_TURN_SEEN.pop(key, None)
                         pass
                     elif await self._trade_turn_family(
                             key, fam, turns.get(key), TRADE_TURN_SECONDS,
@@ -28474,7 +28673,8 @@ class Bridge(discord.Client):
             await asyncio.to_thread(_save_trade_turn, key, said.turn)
             return True
         if said.action == tradeturn.END:
-            await asyncio.to_thread(_save_trade_turn, key, said.turn)
+            await asyncio.to_thread(_save_trade_turn, key,
+                                    dataclasses.replace(said.turn, finished_at=now))
             _TRADE_TURN_SEEN.pop(key, None)
             before = _TRADE_TURN_START.pop(key, None)
             if before is None:
@@ -28495,7 +28695,7 @@ class Bridge(discord.Client):
         if said.action == tradeturn.SKIP:
             await asyncio.to_thread(
                 _save_trade_turn, key,
-                tradeturn.Turn(int(last or 0), now, True))
+                tradeturn.Turn(int(last or 0), now, True, finished_at=now))
             log.info("trade turn: %s skips - %s", label, said.reason)
             return False
         if said.action != tradeturn.START:
@@ -29118,51 +29318,88 @@ class Bridge(discord.Client):
     async def _idle_quest_pass(self, pending: dict, fams: dict) -> bool:
         """Hand a level-60 family off an empty quest drive (#3829).
 
-        Runs after `_plan_campaigns` for families with no pending queue entry.
+        Runs after `_plan_campaigns` for families with no pending queue entry
+        or with an operator order resting in its timed stall-breaker hold or
+        waiting for the party to regroup after that timer.
         Returns True when a dungeon entry was queued so the queue pass
         re-reads `pending`.
         """
         candidates = []
         for key, fam in sorted(fams.items()):
-            if key in pending:
-                continue
             looped_by = globals().get("_prof_loop_family")
             if looped_by is not None and looped_by(key):
                 continue
             leader = str(fam["leader"].get("name") or "")
             job = str(fam["leader"].get("job") or "").strip().lower()
-            if leader and job in ("", jobs.DEFAULT):
-                candidates.append((key, fam, leader, job))
+            if not leader or job not in ("", jobs.DEFAULT):
+                continue
+            held_order = False
+            if key in pending:
+                order_hold = getattr(self, "_order_hold", None)
+                if order_hold is None or not pending[key]:
+                    continue
+                try:
+                    head = pending[key][0]
+                    parked, held_order = await order_hold(key, head)
+                    if parked is not None and not held_order:
+                        waits = await asyncio.to_thread(
+                            _regroup_wait, head, parked, leader, list(fam["names"])
+                        )
+                        held_order = waits is not None
+                except Exception:
+                    log.exception("planner: could not read the held order for %s; "
+                                  "retrying next cycle", campaignqueue._family(key))
+                    continue
+                if not held_order:
+                    continue
+            candidates.append((key, fam, leader, job, held_order))
         if not candidates:
             return False
         intents = await asyncio.to_thread(_fetch_family_intents)
         queued = False
-        for key, fam, leader, job in candidates:
+        for key, fam, leader, job, held_order in candidates:
             intent = intents.get(leader)
             if not campaignplan.empty_quest_drive(intent):
                 continue
             try:
-                queued = await self._idle_quest_for(key, fam, job, intent) or queued
+                queued = await self._idle_quest_for(
+                    key, fam, job, intent, held_order=held_order
+                ) or queued
             except Exception:
                 log.exception("planner: idle-quest switch for %s failed; "
                               "retrying next cycle", campaignqueue._family(key))
         return queued
 
     async def _idle_quest_for(self, key: str, fam: dict, job: str,
-                              intent: dict) -> bool:
+                              intent: dict, *, held_order: bool = False) -> bool:
         """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
         levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
         if not levels or min(levels) < campaignplan.LEVEL_CAP:
             return False
-        facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
-        opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
+        if held_order:
+            opts = []
+        else:
+            facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
+            opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
         skills = await asyncio.to_thread(_fetch_trade_skills, list(fam["names"]))
         gather_job, gather_why = profloop.gather_job(skills)
+        if jobs.farm_order(gather_job) is None:
+            names = list(fam["names"])
+            standing = await asyncio.to_thread(_fetch_standing_crafts, names)
+            spells = profloop.choose_spells(
+                names, _RHYTHM_SPELLS, {n: v[0] for n, v in standing.items()}
+            )
+            if spells:
+                plans = await asyncio.to_thread(
+                    _plan_craft_reagents, names, spells, skills
+                )
+                gather_job, gather_why = profloop.gather_job(skills, plans)
         switch = campaignplan.idle_quest_switch(
             job, level_rows, intent,
             dungeon_options=opts,
             gather_job=gather_job, gather_why=gather_why,
+            held_order=held_order,
         )
         if not switch.job:
             return False
@@ -37287,6 +37524,12 @@ def _count_sales(counts: dict, sales, refused=frozenset()) -> None:
         counts[sale.holder] = counts.get(sale.holder, 0) + 1
 
 
+def _accepted_floor_sales(sales, refused) -> tuple:
+    """Keep only floor sales that the writer's policy would permit."""
+    return tuple(sale for sale in sales
+                 if (sale.holder, _sale_guid(sale)) not in refused)
+
+
 def _policy_refused_pairs(sales) -> frozenset:
     """The (holder, item guid) of each sale the loot policy keeps from a vendor.
 
@@ -37311,8 +37554,21 @@ def _policy_refused_pairs(sales) -> frozenset:
     for sale in sales:
         guid = int(_sale_guid(sale))
         row = rows.get(guid)
-        if row is None or not lootpolicy.allowed(
-                _policy_verdict(sale.holder, row, classes), "sell"):
+        if row is None:
+            refused.add((sale.holder, guid))
+            continue
+        verdict = _policy_verdict(sale.holder, row, classes)
+        # Source-shape tests load this function alone; production installs the
+        # locked reader above. Without it, no exception is granted.
+        relief_reader = globals().get("_floor_relief_context")
+        relief = relief_reader(sale.holder, guid) if relief_reader else None
+        try:
+            allowed_relief = bool(relief and lootpolicy.floor_relief_allows(
+                verdict, row, sale.holder, **relief))
+        except Exception:
+            log.exception("economy: floor relief policy failed for item %s", guid)
+            allowed_relief = False
+        if not lootpolicy.allowed(verdict, "sell") and not allowed_relief:
             refused.add((sale.holder, guid))
     return frozenset(refused)
 
@@ -37782,7 +38038,8 @@ _CLEARANCE_SQL = (
     "ii.count AS count, ii.flags AS instance_flags, it.name AS name, "
     "it.class AS item_class, it.Quality AS quality, it.SellPrice AS sell_price, "
     "it.bonding AS bonding, it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -37819,7 +38076,8 @@ _CLEARANCE_MATERIALS_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -37852,7 +38110,8 @@ _WITHDRAWN_FOR_SALE_SQL = (
     "it.class AS item_class, it.subclass AS subclass, it.Quality AS quality, "
     "it.SellPrice AS sell_price, it.bonding AS bonding, "
     "it.BagFamily AS bag_family, "
-    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank "
+    "it.RequiredSkill AS required_skill, it.RequiredSkillRank AS required_rank, "
+    "it.spellid_2 AS taught_spell "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -38785,7 +39044,16 @@ def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):
     policy lets it go: the one test the row writers and the guild sale plan
     (`_guild_sale_policy`) share."""
     verdict = _policy_verdict(holder, row, classes)
-    return None if lootpolicy.allowed(verdict, kind) else verdict
+    if lootpolicy.allowed(verdict, kind):
+        return None
+    if kind == "sell":
+        relief_reader = globals().get("_floor_relief_context")
+        relief = (relief_reader(holder, int(row.get("item_guid") or 0))
+                  if relief_reader else None)
+        if relief and lootpolicy.floor_relief_allows(
+                verdict, row, holder, **relief):
+            return None
+    return verdict
 
 
 # How long the policy's read of one carried stack is reused by the guild sale
@@ -40020,7 +40288,8 @@ def _route_walkers(holders: list, family_names: list, row_walks: bool = True,
     roster = {str(row.get("name") or "") for row in rows}
     leader_of = {
         cohort.leader: cohort.key
-        for cohort in townslot.other_cohorts(rows, family_names)
+        for cohort in townslot.other_cohorts(rows, family_names,
+                                             raidteams.quester_names())
     }
     if escort:
         escort_leader, escort_cohort = escort
@@ -42367,6 +42636,11 @@ def _fetch_raid_supply_facts(members) -> dict:
         row["name"] = name_of.get(int(row.get("receiver") or 0), "")
     out["ledger"] = rows
     out["recent"] = rows
+    out["farm_held"] = {
+        name: (value.get("map"), value.get("zone"))
+        for name, (value, _) in (_death_hold_memos() or {}).items()
+        if isinstance(value, dict)
+    }
     return out
 
 
@@ -42973,7 +43247,8 @@ def _roster_cohort_rows() -> list:
 
 def _other_cohorts(own_names: list) -> tuple:
     """Every roster family but this bridge's own, with its leader (#150)."""
-    return townslot.other_cohorts(_roster_cohort_rows(), own_names)
+    return townslot.other_cohorts(_roster_cohort_rows(), own_names,
+                                  raidteams.quester_names())
 
 
 def _family_leader(cohort=None) -> str:
@@ -42989,7 +43264,8 @@ def _family_leader(cohort=None) -> str:
 
 def _cohort_leader(key: str) -> str:
     """The leader of the family `key`, read now; "" when it has none."""
-    for cohort in townslot.other_cohorts(_roster_cohort_rows(), ()):
+    for cohort in townslot.other_cohorts(_roster_cohort_rows(), (),
+                                         raidteams.quester_names()):
         if cohort.key == key:
             return cohort.leader
     return ""
@@ -46845,7 +47121,7 @@ def _fetch_quester_facts(names: list) -> tuple:
     )
 
 
-def _quester_death_job_member(member):
+def _quester_death_job_member(member, worn=None):
     """The guild-jobs view needed by its shared death-loop escape."""
     return guildjobs.Member(
         name=member.name,
@@ -46867,6 +47143,7 @@ def _quester_death_job_member(member):
         home_y=member.home_y,
         rewarded=member.quests_done,
         taxi_nodes=flightlearn.known_nodes(member.taxi_mask),
+        worn=worn,
     )
 
 
@@ -46891,11 +47168,20 @@ def _fetch_quester_death_facts(members) -> dict:
         return {"loops": loops, "recent": recent, "leveling": None, "avoided": avoided}
     with _connect() as conn, conn.cursor() as cur:
         _read_job_spawns_once(cur)
+        loop_holes = ",".join(["%s"] * len(loops))
+        worn = _job_read(
+            cur, "quester death-loop gear",
+            _JOB_WORN_SQL.format(
+                guids="SELECT guid FROM characters WHERE name IN (" + loop_holes + ")"
+            ),
+            tuple(loops),
+        )
     quests, _spawns = _level_world()
     leveling = guildlevel.world(
         quests, _JOB_HUB_MASTERS, (), _JOB_ORBS, _JOB_INNS, _JOB_QUEST_FACTS
     )
-    return {"loops": loops, "recent": recent, "leveling": leveling, "avoided": avoided}
+    return {"loops": loops, "recent": recent, "leveling": leveling,
+            "avoided": avoided, "worn": _job_worn(worn)}
 
 
 # The sale rows of a quester with full bags (questers.sell_step, #1813).

@@ -1651,6 +1651,7 @@ def idle_quest_switch(
     dungeon_options: list | None = None,
     gather_job: str = "",
     gather_why: str = "",
+    held_order: bool = False,
 ) -> IdleQuestSwitch:
     """Hand a level-60 family off an empty quest drive (wow-overseer#3829).
 
@@ -1661,6 +1662,9 @@ def idle_quest_switch(
       1. the family's level-60 dungeon campaign (Dire Maul, Blackrock Depths,
          Scholomance, Lower Blackrock Spire, Stratholme);
       2. gathering for its crafters (`farm:<trade>` or `farm:<item>`).
+
+    A held dungeon order is already the next campaign, so no new door is
+    chosen while its retry clock runs.
     """
     standing = str(job or "").strip().lower()
     if standing not in ("", jobs.DEFAULT):
@@ -1675,7 +1679,7 @@ def idle_quest_switch(
 
     cap_opts = [
         opt
-        for opt in (dungeon_options or ())
+        for opt in (() if held_order else (dungeon_options or ()))
         if opt.keyword in CAP_DOORS and jobs.dungeon_job(opt.keyword) is not None
     ]
     pick = heuristic(cap_opts)
@@ -1695,13 +1699,17 @@ def idle_quest_switch(
     farm = jobs.farm_order(gather_job)
     if farm is not None:
         detail = " (%s)" % gather_why if gather_why else ""
+        absence = (
+            "a held dungeon order awaiting retry"
+            if held_order
+            else "no level-%d dungeon door ready" % LEVEL_CAP
+        )
         return IdleQuestSwitch(
             kind="gather",
             job=farm,
             why=(
-                "level-%d family on job=quest with no quest target and no "
-                "level-%d dungeon door ready; switching to gathering %s%s"
-                % (LEVEL_CAP, LEVEL_CAP, farm, detail)
+                "level-%d family on job=quest with no quest target and %s; "
+                "switching to gathering %s%s" % (LEVEL_CAP, absence, farm, detail)
             ),
         )
 

@@ -205,6 +205,7 @@ class FarmPlan:
     tasks: tuple
     steps: tuple
     notes: tuple
+    stopped: tuple = ()
 
 
 def source_for(action, key) -> str:
@@ -235,9 +236,12 @@ def _on_map(member, map_id) -> bool:
     return here is not None and int(here) == int(map_id)
 
 
-def _gatherer_for(posts, members, material, busy):
-    """(the best free gatherer for `material` standing on its map or None,
-    the free gatherers of its skill standing on another map).
+def _held_in(held, name, place) -> bool:
+    return held.get(name) == (place.map_id, ZONE_IDS.get(place.zone))
+
+
+def _gatherer_for(posts, members, material, busy, held):
+    """The best eligible gatherer, with candidates excluded by map or hold.
 
     mod-overseer's walk-to-spawn refuses a spawn on another map than the
     walker outright, so a gatherer elsewhere would be refused, its task
@@ -245,7 +249,8 @@ def _gatherer_for(posts, members, material, busy):
     cands = _online_gatherers(posts, members, material.skill, busy)
     here = [m for m in cands if _on_map(m, material.map_id)]
     away = [m for m in cands if not _on_map(m, material.map_id)]
-    return (here[0] if here else None), away
+    stopped = [m.name for m in here if _held_in(held, m.name, material)]
+    return next((m for m in here if m.name not in stopped), None), away, stopped
 
 
 def _crafter_for(material, members, posts) -> object:
@@ -470,6 +475,8 @@ def assign(
     recent=None,
     cap=guildroute.MAIL_RUN_YARDS,
     standing=(),
+    *,
+    held=None,
 ) -> FarmPlan:
     """One farming assignment per short, trackable material, and the mail
     steps that route what standing assignments gathered.
@@ -480,16 +487,22 @@ def assign(
     (holder, action, key), read with this module's SOURCE prefix.
     `standing` are Tasks given on an earlier pass and still inside their
     stint: their gatherers keep farming, are not assigned again, and post
-    only the stacks they gathered since. Returns the new tasks, the mail
-    steps and any notes.
+    only the stacks they gathered since. `held` maps names to their active
+    death-loop hold's (map, zone). Matching tasks can post their stack on
+    this pass and are then returned in `stopped` for the caller to drop.
     """
     busy = set(busy or ())
     standing = tuple(standing or ())
     steps = _route_collected(standing, members, posts, busy, recent, cap)
     busy |= {t.bot for t in standing}
-    farming = {t.material for t in standing}
+    held = held or {}
+    stopped = tuple(t for t in standing if _held_in(held, t.bot, t))
+    farming = {t.material for t in standing if t not in stopped}
     tasks = []
-    notes = []
+    notes = [
+        "%s stopped farming %s: death-loop hold in %s" % (t.bot, t.name, t.zone)
+        for t in stopped
+    ]
     for d in sorted(deficits, key=lambda d: (d.entry, d.name)):
         if d.short <= 0 or d.entry in farming:
             continue
@@ -497,7 +510,12 @@ def assign(
         if material is None:
             notes.append("no farmed source is known for %s (%d)" % (d.name, d.entry))
             continue
-        gatherer, away = _gatherer_for(posts, members, material, busy)
+        gatherer, away, excluded = _gatherer_for(posts, members, material, busy, held)
+        if excluded:
+            notes.append(
+                "%s held off %s: death-loop hold in %s"
+                % (", ".join(excluded), d.name, material.zone)
+            )
         if gatherer is None and away:
             notes.append(
                 "no %s is free to farm %s: %s stands on another map than %s"
@@ -514,4 +532,4 @@ def assign(
             continue
         busy.add(gatherer.name)
         tasks.append(_new_task(gatherer, material))
-    return FarmPlan(tuple(tasks), tuple(steps), tuple(notes))
+    return FarmPlan(tuple(tasks), tuple(steps), tuple(notes), stopped)

@@ -157,23 +157,25 @@ TURN_CREATE_SQL = (
 )
 # Added after the first release, so an existing table gains them at start-up:
 # the seconds counted on a trade job, the allowance used off one, and whether
-# a town errand was released already.
+# a town errand was released already, and the cooldown after a completed turn.
 TURN_ADDED_COLUMNS = (
     ("counted_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("off_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("released", "TINYINT UNSIGNED NOT NULL DEFAULT 0"),
+    ("finished_at", "DOUBLE NOT NULL DEFAULT 0"),
 )
 TURN_SELECT_SQL = (
     "SELECT family, run_ended, started_at, finished, counted_seconds, "
-    "off_seconds, released FROM overseer_dungeon_queue_turn"
+    "off_seconds, released, finished_at FROM overseer_dungeon_queue_turn"
 )
 TURN_UPSERT_SQL = (
     "INSERT INTO overseer_dungeon_queue_turn (family, run_ended, started_at, "
-    "finished, counted_seconds, off_seconds, released) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+    "finished, counted_seconds, off_seconds, released, finished_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
     "run_ended = VALUES(run_ended), started_at = VALUES(started_at), "
     "finished = VALUES(finished), counted_seconds = VALUES(counted_seconds), "
-    "off_seconds = VALUES(off_seconds), released = VALUES(released)"
+    "off_seconds = VALUES(off_seconds), released = VALUES(released), "
+    "finished_at = VALUES(finished_at)"
 )
 # A PERSON'S ORDER ENDS THE FAMILY'S LIVE TURN (#3805). The decree promises
 # that the first entry starts within a minute, and a live turn makes the queue
@@ -183,7 +185,8 @@ TURN_UPSERT_SQL = (
 # over, so its family takes no new one until a run ends or the ownership
 # ceiling passes again (tradeturn.ceiling_due).
 TURN_END_SQL = (
-    "UPDATE overseer_dungeon_queue_turn SET finished = 1 "
+    "UPDATE overseer_dungeon_queue_turn SET finished = 1, "
+    "finished_at = UNIX_TIMESTAMP() "
     "WHERE family = %s AND finished = 0"
 )
 

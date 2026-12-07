@@ -868,6 +868,15 @@ class TheQueuedRunSlice(unittest.TestCase):
         self.assertFalse(step.state.yielded)
         self.assertEqual(step.state.queued_since, 0.0)
 
+    def test_a_recovered_trade_turn_clears_yield_and_keeps_the_loop_working(self):
+        state = at(profloop.CRAFT, since=9000.0, queued_since=1.0, yielded=True)
+        step = profloop.decide(
+            state, facts(9001.0, run_queued=True, trade_turn=True, casts={"Og": 2})
+        )
+        self.assertFalse(step.state.yielded)
+        self.assertEqual(step.state.queued_since, 0.0)
+        self.assertEqual(step.job, "craft")
+
     def test_a_far_farm_job_is_not_issued_while_a_run_is_queued(self):
         targets = {
             "Bork": "farm:mining",

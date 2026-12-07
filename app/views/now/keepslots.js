@@ -13,6 +13,10 @@
 
 // The wall's slots; the Watcher's card plays its own picture (_spectate.js).
 export const SLOT = "[data-stream]:not([data-spectate-slot])";
+// The Watcher card's slot. _spectate.js's bind() puts its one <video> back
+// in after each draw, so a slot the swap replaced took that picture out of
+// the page on every redraw; it is kept like the wall's.
+export const WATCH_SLOT = "[data-spectate-slot]";
 
 function slotsOf(root) {
   const out = new Map();
@@ -89,11 +93,12 @@ function mapBoxesOf(root) {
 }
 
 // Draw `body` into `main` without taking a kept slot out of the document.
-// False when there is nothing to keep (no slot on screen, or none of them in
-// the new body): the caller swaps the body the plain way.
+// False when there is nothing to keep (no wall or Watcher slot on screen, or
+// none of them in the new body): the caller swaps the body the plain way.
 export function swapKeeping(main, body, doc = document) {
   const olds = slotsOf(main);
-  if (!olds.size) return false;
+  const oldWatch = main.querySelector(WATCH_SLOT);
+  if (!olds.size && !oldWatch) return false;
   const next = doc.createElement("template");
   next.innerHTML = body;
   const news = slotsOf(next.content);
@@ -102,6 +107,8 @@ export function swapKeeping(main, body, doc = document) {
     const neu = news.get(name);
     if (neu) pairs.push({ old, neu });
   });
+  const newWatch = oldWatch ? next.content.querySelector(WATCH_SLOT) : null;
+  if (newWatch) pairs.push({ old: oldWatch, neu: newWatch });
   if (!pairs.length) return false;
   const oldMaps = mapBoxesOf(main);
   if (oldMaps.size) {

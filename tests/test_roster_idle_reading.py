@@ -230,3 +230,22 @@ class AStallForWeeksIsNamedAndFiled(unittest.TestCase):
             runs=["Reed:tank:warrior:29"], levelled=[("Reed", NOW - 8 * 24 * HOUR)]
         )
         self.assertFalse(by["Reed"]["stuck"])
+
+
+class APlannersHoldIsRecorded(unittest.TestCase):
+    def test_quester_reason_reaches_the_roster_and_preserves_the_stall(self):
+        import nowstatus
+
+        reason = "no known transport to the next eligible quest zone"
+        for source in ("questers", "guild jobs"):
+            with self.subTest(source=source):
+                steps = nowstatus.classify(f"{source}: Reed held: {reason}")
+                self.assertEqual(len(steps), 1)
+                hold = vars(steps[0]) | {"first_at": NOW - 45, "last_at": NOW - 5}
+                by, _ = roster(
+                    facts={"Reed": {"steps": [hold]}},
+                    levelled=[("Reed", NOW - 8 * 24 * HOUR)],
+                )
+                self.assertTrue(by["Reed"]["stuck"])
+                self.assertIn(reason, by["Reed"]["blocker"])
+                self.assertIn(reason, by["Reed"]["line"])

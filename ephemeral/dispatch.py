@@ -500,6 +500,7 @@ class Dispatcher:
         self._synthesize(jobs, verdicts)
         jobs = self._withdraw(jobs, verdicts)
         jobs = self._age_out(jobs, verdicts)
+        jobs = self._drop_missing_nodes(jobs, verdicts)
         jobs = self._clear_stuck_pulls(jobs, verdicts)
         jobs = self._requeue_unschedulable(jobs)
         jobs = self._early_stop(jobs, verdicts)
@@ -517,6 +518,33 @@ class Dispatcher:
             return False
         self.kube.delete("jobs", j["metadata"]["name"])
         return True
+
+    def _drop_missing_nodes(self, jobs, verdicts):
+        """Finish queued runs whose assigned Node is confirmed absent."""
+        missing, gone = {}, set()
+        for j in jobs:
+            rid = runids.run_of_job(j)
+            if not rid or not self._waiting(j):
+                continue
+            node = self.claim_node.get(job_claim(j))
+            if node is None or node.name in self.cfg.never_nodes:
+                continue
+            name = node.name
+            if name not in missing:
+                missing[name] = False
+                if self._node_disk(name) is None:
+                    try:
+                        missing[name] = (
+                            self.kube.get("nodes", name, namespace="", missing_ok=True)
+                            is None
+                        )
+                    except KubeError as exc:
+                        self.log(f"could not confirm whether node {name} exists: {exc}")
+            if missing[name] and self._drop_waiting(
+                j, rid, "its node left the cluster", verdicts
+            ):
+                gone.add(j["metadata"]["name"])
+        return [j for j in jobs if j["metadata"]["name"] not in gone]
 
     def _withdraw(self, jobs, verdicts):
         """Remove the suspended Jobs of every batch a withdraw request names."""
