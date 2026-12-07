@@ -140,11 +140,12 @@ def answer_line(member: str, asker: str, place: str) -> str:
 
 
 def enabled(environ=None) -> bool:
-    """Off unless DEATH_ASK says on: no new deathloop ask is posted until
-    the answer side exists (#2344). Expiry never consults this switch."""
+    """On unless DEATH_ASK says off: the answer side (deathparty) seats a
+    filled ask, so new deathloop asks are posted by default. Expiry never
+    consults this switch."""
     env = os.environ if environ is None else environ
-    raw = str(env.get(ENV_SWITCH, "") or "").strip().lower()
-    return raw in ("on", "1", "true", "yes")
+    raw = str(env.get(ENV_SWITCH, "on") or "").strip().lower()
+    return raw not in ("off", "0", "false", "no")
 
 
 def target_of(loop) -> str:
