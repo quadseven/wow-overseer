@@ -2849,7 +2849,7 @@ def bag_floor_sales(
     floor: int = TOWN_RUN_FREE_SLOTS,
     target_free: int | None = None,
 ) -> tuple[SellCandidate, ...]:
-    """Select just enough carried items for each member at or below `floor` to
+    """Pick just enough carried items for each member at or below `floor` to
     reach `target_free` free slots (#3731).
 
     Order per holder at or below `floor`:
@@ -2877,11 +2877,7 @@ def bag_floor_sales(
 
     need_by_holder: dict[str, int] = {}
     for name, free in (free_slots or {}).items():
-        if (
-            isinstance(free, int)
-            and not isinstance(free, bool)
-            and 0 <= free <= floor
-        ):
+        if isinstance(free, int) and not isinstance(free, bool) and 0 <= free <= floor:
             need = target - free - max(0, int(existing_counts.get(name, 0) or 0))
             if need > 0:
                 need_by_holder[str(name)] = need

@@ -4046,7 +4046,7 @@ _FLOOR_RELIEF_SALES: dict = {}
 
 
 def _bag_floor_relief_sales(
-    names: list, free_slots: dict, gear_rows: list, worn: list,
+    names: list, free_slots: dict, gear_rows: list,
     fits: dict, sellable_counts: dict,
 ) -> tuple:
     """Extra vendor sales for family members at or below the bag floor (#3731).
@@ -17319,8 +17319,7 @@ class Bridge(discord.Client):
                      await asyncio.to_thread(refuse, gear_sales))
         floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
         floor_sales = await asyncio.to_thread(
-            floor_relief, names, free_slots, gear_rows, worn, fits,
-            sellable_counts,
+            floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
         )
         _count_sales(sellable_counts, floor_sales,
                      await asyncio.to_thread(refuse, floor_sales))

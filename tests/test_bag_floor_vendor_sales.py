@@ -1,4 +1,4 @@
-"""Bag-floor vendor relief: sell declined gear and useless recipes to reach the floor (#3731).
+"""Bag-floor vendor relief: sell declined gear and useless recipes (#3731).
 
 Proves the first two acceptance criteria of quadseven/wow-overseer#3731:
   1. From a measured full bag (Trog: 81 armor + 1 weapon + 7 recipes + 7 quest
@@ -300,14 +300,14 @@ class LootPolicyFloorRelief(unittest.TestCase):
             "_policy_verdict": lambda holder, r, classes: verdict,
             "_FLOOR_RELIEF_SALES": {("Oz", 906): {"free_slots": 0, "declined": False}},
         }
-        exec(  # noqa: S102
-            compile(ast.Module(body=[found["_policy_refusal"]], type_ignores=[]), "bridge.py", "exec"),
-            ns,
-        )
+        mod = ast.Module(body=[found["_policy_refusal"]], type_ignores=[])
+        exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
         self.assertIsNone(ns["_policy_refusal"]("Oz", row, EVERY_CLASS, "sell"))
         # Still refused for an open quest item even if listed in relief.
         quest_row = _gear(906, holder="Oz", quest_needed=True)
-        self.assertIsNotNone(ns["_policy_refusal"]("Oz", quest_row, EVERY_CLASS, "sell"))
+        self.assertIsNotNone(
+            ns["_policy_refusal"]("Oz", quest_row, EVERY_CLASS, "sell")
+        )
 
 
 if __name__ == "__main__":

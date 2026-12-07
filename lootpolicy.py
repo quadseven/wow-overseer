@@ -370,9 +370,7 @@ def floor_relief_allows(
         return True
     if verdict.route == HOLD and not verdict.stays:
         return False
-    if verdict.route == UPGRADE and (
-        not holder or holder in (verdict.wanted_by or ())
-    ):
+    if verdict.route == UPGRADE and (not holder or holder in (verdict.wanted_by or ())):
         return False
     quality = _int(row.get("quality"))
     if quality is None or quality >= EPIC:
