@@ -1,9 +1,10 @@
 """Patch 0024 re-takes Shazzrah after a Gate changes its victim (#2107).
 
 The patch is vendored for the realm patch series, which is built elsewhere.
-These tests pin the main-tank trigger and the action's boss-targeting order;
-the optional fork check also proves that the complete series applies to the
-pinned playerbot source.
+These tests pin the main-tank trigger and the action's boss-targeting order.
+The fork check is opt-in: it runs only when PLAYERBOTS_SRC names the pinned
+playerbot checkout, and no CI job sets it, so in CI it skips. Run it by hand
+to prove the complete series applies to the pinned source.
 """
 
 import os
@@ -104,6 +105,12 @@ class ShazzrahRetakePatchTest(unittest.TestCase):
         self.assertIn("if (bot->GetVictim() != boss) return Attack(boss);", self.action)
         self.assertIn(
             'botAI->DoSpecificAction("taunt spell", event, true)', self.action
+        )
+        # Retarget comes before the taunt: the taunt only runs on a tick where
+        # the tank already has Shazzrah as its victim.
+        self.assertLess(
+            self.action.index("return Attack(boss);"),
+            self.action.index('DoSpecificAction("taunt spell"'),
         )
 
     def test_patch_touches_only_molten_core_strategy_files(self):

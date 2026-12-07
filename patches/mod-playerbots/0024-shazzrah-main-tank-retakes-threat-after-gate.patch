@@ -9,9 +9,11 @@ but has no main-tank threat recovery.
 WHAT IT DOES
 
 A main-tank-only trigger activates while Shazzrah is alive, in combat, and
-attacking someone else. Its action selects Shazzrah first, then uses the bot's
-class taunt. The action repeats the role and boss-state guards in case either
-changes after trigger evaluation.
+attacking someone else. The action takes two strategy ticks: on the first, if
+the tank is not attacking Shazzrah, it retargets onto Shazzrah and returns; on
+a later tick, with Shazzrah as the tank's victim and the boss still on someone
+else, it uses the bot's class taunt. The action repeats the role and
+boss-state guards in case either changes after trigger evaluation.
 
 WHAT THIS PATCH DELIBERATELY DOES NOT DO
 
