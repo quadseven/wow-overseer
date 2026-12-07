@@ -157,6 +157,47 @@ class ArmorTypeAcquire(unittest.TestCase):
         self.assertEqual("entry:81004 count:1 max:1000", written[0].command)
         self.assertEqual(42, facts["Shaman"]["equipped"]["chest"])
 
+    def test_reward_query_surfaces_bad_columns_but_allows_missing_table(self):
+        method = next(
+            node
+            for node in ast.walk(ast.parse(BRIDGE.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_fetch_gear_reward_quests"
+        )
+
+        class QueryError(Exception):
+            pass
+
+        class Cursor:
+            def __init__(self, error_code):
+                self.error_code = error_code
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def cursor(self):
+                return self
+
+            def execute(self, *_args):
+                raise QueryError(self.error_code, "query error")
+
+        namespace = {
+            "pymysql": SimpleNamespace(err=SimpleNamespace(MySQLError=QueryError)),
+            "_GEAR_ACQUIRE_STATS": "it.stat_type1, it.stat_value1",
+            "_connect": lambda: Cursor(1146),
+        }
+        exec(
+            compile(ast.Module(body=[method], type_ignores=[]), str(BRIDGE), "exec"),
+            namespace,
+        )
+        self.assertEqual([], namespace["_fetch_gear_reward_quests"]([2401]))
+        namespace["_connect"] = lambda: Cursor(1054)
+        with self.assertRaises(QueryError):
+            namespace["_fetch_gear_reward_quests"]([2401])
+
 
 if __name__ == "__main__":
     unittest.main()

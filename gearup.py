@@ -309,14 +309,18 @@ def plan_vendor_buys(characters, offers, *, repair_floor=0, replace_stale=False)
         # `replace_stale` keeps what is worn, so `_worn_is_better` lets a piece
         # AUCTION_STALE_GEAR_LEVEL_GAP or more levels behind the wearer go.
         worn_only = (
-            character
+            dict(character, _replace_stale=True)
             if replace_stale
             else dict(
                 character,
                 equipped={
                     slot: (
                         equipped[slot]
-                        if slot == "offhand" or _lighter_native_slot(character, slot)
+                        if slot == "offhand"
+                        or (
+                            _lighter_native_slot(character, slot)
+                            and _get(character, "wearer", default=None) is not None
+                        )
                         else None
                     )
                     for slot in equipped
@@ -941,7 +945,10 @@ class _Plan:
                 continue
             if (
                 _lighter_native_slot(self.character, slot)
+                and _armor_rank(item)
+                == bag_pressure.preferred_armor_subclass(self.class_id, self.level)
                 and _get(self.character, "wearer", default=None) is None
+                and not _get(self.character, "_replace_stale", default=False)
             ):
                 continue
             entry = int(_get(item, "entry", default=0))

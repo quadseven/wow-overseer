@@ -48694,7 +48694,7 @@ def _fetch_gear_reward_quests(quest_ids) -> list:
                 [int(q) for q in quest_ids],
             )
         except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] in (1054, 1146):
+            if exc.args and exc.args[0] == 1146:
                 return []
             raise
         return [dict(row) for row in cur.fetchall()]
