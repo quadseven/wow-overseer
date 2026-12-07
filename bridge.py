@@ -6228,6 +6228,7 @@ def _fetch_trade_turns() -> dict:
                     counted=float(row["counted_seconds"]),
                     off=float(row["off_seconds"]),
                     released=bool(row["released"]),
+                    finished_at=float(row["finished_at"]),
                 )
                 for row in cur.fetchall()
             }
@@ -6242,7 +6243,7 @@ def _save_trade_turn(family: str, turn) -> None:
         cur.execute(campaignqueue.TURN_UPSERT_SQL,
                     (family, int(turn.run_ended), float(turn.started),
                      1 if turn.over else 0, float(turn.counted), float(turn.off),
-                     1 if turn.released else 0))
+                     1 if turn.released else 0, float(turn.finished_at)))
 
 
 def _fetch_last_run_end(names) -> int | None:
@@ -13654,6 +13655,8 @@ class Bridge(discord.Client):
         facts = await self._prof_loop_facts(key, names, skills, errand)
         door_known, door = await asyncio.to_thread(_queued_run_door, key)
         facts = dataclasses.replace(facts, jobs=on_job, run_queued=door_known)
+        facts = dataclasses.replace(
+            facts, trade_turn=key in globals().get("_TRADE_TURN", ()))
         gather_why = facts.gather_why
         if key not in _PROF_LOOPS:
             await asyncio.to_thread(_prof_loop_restore, key)
@@ -28384,9 +28387,19 @@ class Bridge(discord.Client):
             fam = fams.get(key)
             if fam is not None and rows:
                 try:
-                    if key in globals().get("_PROF_LOOP_YIELD", ()):
-                        # The profession loop's slice for this queued run is
-                        # spent: the dungeon job stands, no turn is given.
+                    yielded = key in globals().get("_PROF_LOOP_YIELD", ())
+                    turn = turns.get(key)
+                    if yielded and turn is not None and not turn.over:
+                        deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
+                        if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                            _PROF_LOOP_YIELD.discard(key)
+                            log.info("trade handoff: %s queue -> trade; deadline %.0f",
+                                     campaignqueue._family(key), deadline)
+                            yielded = False
+                    if yielded:
+                        # A run inside, or a queued slice still within its
+                        # bound, keeps the queue's job.
+                        _TRADE_TURN_SEEN.pop(key, None)
                         pass
                     elif await self._trade_turn_family(
                             key, fam, turns.get(key), TRADE_TURN_SECONDS,
@@ -28477,7 +28490,8 @@ class Bridge(discord.Client):
             await asyncio.to_thread(_save_trade_turn, key, said.turn)
             return True
         if said.action == tradeturn.END:
-            await asyncio.to_thread(_save_trade_turn, key, said.turn)
+            await asyncio.to_thread(_save_trade_turn, key,
+                                    dataclasses.replace(said.turn, finished_at=now))
             _TRADE_TURN_SEEN.pop(key, None)
             before = _TRADE_TURN_START.pop(key, None)
             if before is None:
@@ -28498,7 +28512,7 @@ class Bridge(discord.Client):
         if said.action == tradeturn.SKIP:
             await asyncio.to_thread(
                 _save_trade_turn, key,
-                tradeturn.Turn(int(last or 0), now, True))
+                tradeturn.Turn(int(last or 0), now, True, finished_at=now))
             log.info("trade turn: %s skips - %s", label, said.reason)
             return False
         if said.action != tradeturn.START:
