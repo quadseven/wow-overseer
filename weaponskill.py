@@ -468,6 +468,44 @@ def choose_far_master(masters, wanted, team: str, map_id: int) -> dict:
     return chosen
 
 
+# The known Alliance boat from Auberdine reaches Teldrassil on map 1. The
+# module owns the actual route and berth checks; callers issue a ride-to-stop
+# aimed at the selected master and honor the module's refusal row.
+ISLAND_TEAMS = {1: frozenset({"alliance"})}
+
+
+def choose_island_master(masters, wanted, team: str, map_id: int) -> dict:
+    """A faction-valid master on a supported island reachable from this map.
+
+    Selection only names the known Teldrassil route. It does not assume a
+    berth exists: the ride command is validated by the module, and its hard
+    refusal is retained as a wall by the caller.
+    """
+    if str(team or "").lower() not in ISLAND_TEAMS.get(1, ()):
+        return {}
+    try:
+        here = int(map_id)
+    except (TypeError, ValueError):
+        return {}
+    if here not in (0, 1):
+        return {}
+    if here != 1 and 1 not in far_maps(here):
+        return {}
+    islands = {name for name, *_bounds in ISLANDS.get(1, ())}
+    return _best_master(
+        (
+            r
+            for r in masters or ()
+            if ground_of(r.get("map_id"), r.get("x"), r.get("y")) in islands
+        ),
+        wanted,
+        team,
+        1,
+        None,
+        lambda r: float(r.get("yards") or 0),
+    )
+
+
 def in_reach(master: dict, at: dict, yards: float = IN_REACH_YARDS) -> bool:
     """Is a snapshot reading within `yards` of the master's spawn."""
     if not master or not at:

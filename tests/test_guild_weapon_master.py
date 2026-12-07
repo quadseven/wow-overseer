@@ -385,6 +385,58 @@ DARNASSUS_MASTER = dict(
     MASTER, entry=11866, spawn=601, name="Darnassus Master", faction=80,
     map_id=1, x=9950.0, y=2300.0, yards=10.0,
 )  # fmt: skip
+DARNASSUS_BOW_MASTER = dict(
+    DARNASSUS_MASTER,
+    name="Ilyenia Moonfire",
+    spawn=46349,
+    x=9908.52,
+    y=2329.23,
+    spell=264,
+    cost=1000,
+)
+LIVE_BOW_MASTERS = (
+    dict(
+        MASTER,
+        entry=11868,
+        spawn=4675,
+        name="Sayoc",
+        faction=29,
+        map_id=1,
+        x=2091.02,
+        y=-4826.49,
+        spell=264,
+        cost=1000,
+    ),
+    DARNASSUS_BOW_MASTER,
+    dict(
+        MASTER,
+        entry=2704,
+        spawn=7446,
+        name="Hanashi",
+        faction=876,
+        map_id=1,
+        x=2090.27,
+        y=-4824.21,
+        spell=264,
+        cost=1000,
+    ),
+)
+BORK_BOW_FACTS = {
+    "class": "hunter",
+    "level": 60,
+    "equipped": {"ranged": {"item_level": 47}},
+    "skills": {"weapons": []},
+}
+BORK_BOW_ROW = {
+    "name": "Bork",
+    "entry": 15295,
+    "label": "Quillfire Bow",
+    "subclass": 2,
+    "InventoryType": 15,
+    "ItemLevel": 55,
+    "RequiredLevel": 50,
+    "AllowableClass": -1,
+}
 STORMWIND_MASTER = dict(
     MASTER, entry=11867, spawn=602, name="Stormwind Master", faction=12,
     map_id=0, x=-8800.0, y=600.0, yards=10.0,
@@ -428,6 +480,149 @@ class TheIsland(unittest.TestCase):
         self.assertEqual(
             {},
             weaponskill.choose_far_master([DARNASSUS_MASTER], {201}, "alliance", 0),
+        )
+
+    def test_borks_live_bow_need_selects_the_island_master(self):
+        (bow_need,) = weaponskill.needs({"Bork": BORK_BOW_FACTS}, [BORK_BOW_ROW])
+        self.assertEqual(
+            ("Bork", BOWS, 264, 15295),
+            (bow_need.name, bow_need.skill, bow_need.spell, bow_need.entry),
+        )
+        self.assertFalse(
+            any(
+                int(row["map_id"]) == 0
+                and weaponskill.MASTER_TEAM.get(int(row["faction"])) == "alliance"
+                for row in LIVE_BOW_MASTERS
+            )
+        )
+        self.assertEqual(
+            {}, weaponskill.choose_far_master(LIVE_BOW_MASTERS, {264}, "alliance", 0)
+        )
+        chosen = weaponskill.choose_island_master(
+            LIVE_BOW_MASTERS, {264}, "alliance", 0
+        )
+        self.assertEqual(
+            (11866, 46349, 1, "Ilyenia Moonfire"),
+            (chosen["entry"], chosen["spawn"], chosen["map_id"], chosen["name"]),
+        )
+
+    def test_bork_gets_a_bounded_route_then_trains_with_its_own_gold(self):
+        (bow_need,) = weaponskill.needs({"Bork": BORK_BOW_FACTS}, [BORK_BOW_ROW])
+        bow_offer = offer(bow_need, DARNASSUS_BOW_MASTER)
+        bork = member(
+            name="Bork",
+            class_id=HUNTER,
+            race=1,
+            level=60,
+            map_id=0,
+            x=-7651.05,
+            y=-631.206,
+            money=5000,
+            carried=(
+                carried(
+                    entry=15295,
+                    subclass=2,
+                    inventory_type=15,
+                    required_level=50,
+                    name="Quillfire Bow",
+                    item_level=55,
+                ),
+            ),
+        )
+        first = weapon_steps(
+            guildjobs.plan([bork], weapons={"Bork": bow_offer}), "Bork"
+        )
+        self.assertEqual("cross-to-map map:1", first[0].rows[0].command)
+
+        mainland = member(
+            name="Bork",
+            class_id=HUNTER,
+            race=1,
+            level=60,
+            map_id=1,
+            x=6341.38,
+            y=557.68,
+            money=5000,
+        )
+        crossed = guildjobs.Recent(
+            "Bork",
+            guildjobs.WEAPON_CROSS_ACTION,
+            40,
+            command="cross-to-map map:1",
+            dest=1,
+        )
+        ride = weapon_steps(
+            guildjobs.plan([mainland], weapons={"Bork": bow_offer}, recent=(crossed,)),
+            "Bork",
+        )
+        self.assertEqual(
+            "ride-to-stop map:1 x:9908.5 y:2329.2", ride[0].rows[0].command
+        )
+
+        island = member(
+            name="Bork",
+            class_id=HUNTER,
+            race=1,
+            level=60,
+            map_id=1,
+            x=9908.52,
+            y=2329.23,
+            money=5000,
+        )
+        train = weapon_steps(
+            guildjobs.plan([island], weapons={"Bork": bow_offer}), "Bork"
+        )
+        self.assertEqual("train-weapon skill:45", train[0].rows[0].command)
+        self.assertIn("of its own", train[0].said)
+        self.assertEqual(
+            [],
+            weaponskill.needs(
+                {"Bork": dict(BORK_BOW_FACTS, skills={"weapons": [2]})},
+                [BORK_BOW_ROW],
+            ),
+        )
+
+    def test_an_unavailable_island_route_is_named_and_not_repeated(self):
+        no_route = "no transport its faction may ride"
+        refused = guildjobs.Recent(
+            "Bork",
+            guildjobs.WEAPON_CROSS_ACTION,
+            5,
+            command="ride-to-stop map:1 x:9908.5 y:2329.2",
+            dest=1,
+            refusal=no_route,
+        )
+        bork = member(
+            name="Bork",
+            class_id=HUNTER,
+            race=1,
+            level=60,
+            map_id=1,
+            x=6341.38,
+            y=557.68,
+            money=5000,
+        )
+        bow_need = weaponskill.Need(
+            "Bork",
+            BOWS,
+            264,
+            15295,
+            "Quillfire Bow",
+            "ranged",
+            "item level 55 over 47 worn",
+        )
+        plan = guildjobs.plan(
+            [bork],
+            weapons={"Bork": offer(bow_need, DARNASSUS_BOW_MASTER)},
+            recent=(refused,),
+        )
+        self.assertEqual([], weapon_steps(plan, "Bork"))
+        self.assertTrue(
+            any(
+                no_route in note and "will not take it to Teldrassil" in note
+                for note in plan.notes
+            ),
+            plan.notes,
         )
 
     def test_a_walk_from_auberdine_is_not_sent_to_darnassus(self):
@@ -510,6 +705,7 @@ class TheBridgeReadsTheFarMaster(unittest.TestCase):
             "\n    def ", 1
         )[0]
         self.assertIn("weaponskill.choose_far_master(", body)
+        self.assertIn("weaponskill.choose_island_master(", body)
         self.assertIn("weaponskill.far_maps(", body)
 
     def test_the_family_crosses_when_no_local_master_teaches_the_skill(self):
