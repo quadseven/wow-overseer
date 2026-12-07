@@ -69,6 +69,17 @@ MINER_POST = post("Grug", "miner", MINING, 200, 300)
 
 
 class TheAssignments(unittest.TestCase):
+    def test_only_a_hold_in_the_materials_zone_blocks_assignment(self):
+        members, posts = guild([HERBALIST], [HERBALIST_POST])
+        need = [deficit(DREAMFOIL, "Dreamfoil", 5)]
+        for zone, allowed in ((139, False), (28, True)):
+            with self.subTest(zone=zone):
+                plan = fa.assign(need, members, posts, held={"Hebus": (0, zone)})
+                self.assertEqual(bool(plan.tasks), allowed)
+                if not allowed:
+                    self.assertIn("Hebus", plan.notes[0])
+                    self.assertIn("death-loop hold", plan.notes[0])
+
     def test_a_short_herb_is_assigned_to_a_free_herbalist(self):
         members, posts = guild(
             [HERBALIST, ALCHEMIST, HOLDER], [HERBALIST_POST, ALCHEMIST_POST]

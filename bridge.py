@@ -22410,7 +22410,9 @@ class Bridge(discord.Client):
         farm = farmassign.assign(
             farmassign.reagent_deficits(lines, guild_facts.members),
             guild_facts.members, guild_facts.posts, busy, recent, cap,
-            standing=[task for task, _ in standing.values()])
+            standing=[task for task, _ in standing.values()], held=extra.get("farm_held"))
+        for task in farm.stopped:
+            standing.pop(task.material, None)
         for task in farm.tasks:
             standing[task.material] = (task, now)
         self._farm_tasks[guild] = standing
@@ -42350,6 +42352,11 @@ def _fetch_raid_supply_facts(members) -> dict:
         row["name"] = name_of.get(int(row.get("receiver") or 0), "")
     out["ledger"] = rows
     out["recent"] = rows
+    out["farm_held"] = {
+        name: (value.get("map"), value.get("zone"))
+        for name, (value, _) in (_death_hold_memos() or {}).items()
+        if isinstance(value, dict)
+    }
     return out
 
 
