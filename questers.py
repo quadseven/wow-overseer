@@ -1617,6 +1617,19 @@ def refusals(name, tried, free_slots=None) -> dict:
     return out
 
 
+def owned_reward_refusal_holds(member: Member, held: dict) -> frozenset[int]:
+    """Identify stale hand-in refusals explained by an owned unique reward."""
+    reasons = {
+        _refused_words(REFUSED_TURN_IN, REWARD_REFUSAL),
+        _refused_words(CANNOT_TURN_IN, REWARD_REFUSAL),
+    }
+    return frozenset(
+        qid
+        for qid in member.owned_unique_rewards
+        if qid in member.quest_log and held.get(qid) in reasons
+    )
+
+
 def retry_take_refusals(name, held, tried) -> frozenset:
     """The held quests whose take the world refused, with no refusal left in the
     rows this pass reads: the quester asks again (a refusal is judged from the
