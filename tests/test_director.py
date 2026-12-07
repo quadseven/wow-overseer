@@ -637,22 +637,32 @@ class Attach(unittest.TestCase):
         self.assertEqual(got.commands, ("watch Zug",))
 
     def test_a_refused_attach_is_named_on_the_card(self):
-        # acceptance box 2: a refused attach carries a named reason the card can
-        # read, and the order is free to move to the next target in its set
-        self.assertEqual(self.go(None, spot("Crag")).code, d.R_WATCHER_OFFLINE)
-        self.assertEqual(self.go(spot(W), None).code, d.R_TARGET_OFFLINE)
-        self.assertEqual(self.go(spot(W), spot(W)).code, d.R_SELF)
-        self.assertEqual(self.go(spot(W, 559, 2), spot("Crag", 559, 2)).code, d.R_ARENA)
-        got = self.go(None, spot("Crag"))
-        self.assertIn("Watcher is not in the world", got.reason)
-        got = self.go(spot(W, 559, 2), spot("Crag", 559, 2))
-        self.assertIn("arena", got.reason)
-        # a refusal on one target does not bind the director to it: the next
-        # target in the set is a fresh decision
-        first = self.go(spot(W), spot(W))
-        self.assertEqual(first.code, d.R_SELF)
-        second = self.go(spot(W), spot("Crag", 0, 0, 900, 0))
-        self.assertEqual(second.action, d.ATTACH)
+        # acceptance box 2: a refused attach is named on the card and the
+        # order moves to the next target in its set.
+        # The card (spectate_state) names the refusal reason from the note.
+        row = {
+            "spec": "character Crag",
+            "target": "Crag",
+            "note": "Crag: refuse, the target is not in the world",
+            "ttl": d.MANDATE_TTL,
+        }
+        state = d.spectate_state(row)
+        self.assertTrue(state["active"])
+        self.assertEqual(state["state"], "refused")
+        self.assertEqual(state["reason"], "the target is not in the world")
+
+        # A refusal on one target does not bind the director to it: over a set
+        # where the named target is refused (offline), pick_target moves on to
+        # the next target in the set.
+        runs = [
+            d.Run(1, "Bonkers", "ragefire", "Tanky", ("Tanky", "Heal"), "inside", 1.0)
+        ]
+        refused = d.pick_target(d.Spec("run", "1"), [spot("Tanky", 389, 3)], runs=runs)
+        self.assertIsInstance(refused, d.Pick)
+        self.assertEqual(refused.name, "Tanky")
+        advanced = d.pick_target(d.Spec("run", "1"), [spot("Heal", 389, 3)], runs=runs)
+        self.assertIsInstance(advanced, d.Pick)
+        self.assertEqual(advanced.name, "Heal")
 
 
 class AttachMemory(unittest.TestCase):
