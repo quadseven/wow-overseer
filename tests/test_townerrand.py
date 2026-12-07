@@ -670,6 +670,63 @@ class TheAdapter(unittest.TestCase):
         self.assertIn("town errand", self.fam.slot.reserved)
         self.assertEqual(("town errand", "Grug", "at:0:100,100,10"), self.fam.aims[-1])
 
+    def test_an_aim_standing_over_an_ended_walk_is_handed_back_and_counted(self):
+        # #3616: the module ended the walk but left the errand's own aim in
+        # the column, the stale aim fenced every later aim, and the errand
+        # sat out its whole GO ceiling re-writing a refused aim. The pass
+        # hands the one aim back by its exact compare-and-swap, the empty
+        # column reads as #2151's lost aim, and the bound releases the
+        # errand instead of the ceiling.
+        released = []
+
+        async def _town_errand_release(*a):
+            pass
+
+        self.fam._town_errand_release = _town_errand_release
+        self.ns["_current_travel_npc"] = lambda name: (
+            "" if released else "at:0:100,100,10"
+        )
+        self.ns["_walk_intent_signal"] = lambda leader: ("none", True)
+        self.ns["_release_trade_errand"] = lambda name, aim: (
+            released.append((name, aim)) or True
+        )
+        self.tick()
+        for _ in range(te.GO_RESTART_BOUND):
+            state = self.tick()
+        self.assertEqual(te.DONE, state.phase)
+        self.assertTrue(state.unlanded)
+        self.assertEqual([("Grug", "at:0:100,100,10")], released)
+
+    def test_an_aim_the_book_still_walks_is_never_handed_back(self):
+        # A walk in the module's hand (`errand`) is the module's to finish or
+        # end; the writer of the aim does not pull it out from under it.
+        released = []
+        self.ns["_current_travel_npc"] = lambda name: "at:0:100,100,10"
+        self.ns["_walk_intent_signal"] = lambda leader: ("errand", True)
+        self.ns["_release_trade_errand"] = lambda name, aim: (
+            released.append((name, aim)) or True
+        )
+        for _ in range(7):
+            state = self.tick()
+        self.assertEqual(te.GO, state.phase)
+        self.assertEqual(0, state.go_restarts)
+        self.assertEqual([], released)
+
+    def test_a_stale_intent_row_leaves_the_standing_aim_alone(self):
+        # A book gone quiet proves nothing about who is walking; the errand
+        # keeps today's empty-column rule until the row is fresh again.
+        released = []
+        self.ns["_current_travel_npc"] = lambda name: "at:0:100,100,10"
+        self.ns["_walk_intent_signal"] = lambda leader: ("none", False)
+        self.ns["_release_trade_errand"] = lambda name, aim: (
+            released.append((name, aim)) or True
+        )
+        for _ in range(7):
+            state = self.tick()
+        self.assertEqual(te.GO, state.phase)
+        self.assertEqual(0, state.go_restarts)
+        self.assertEqual([], released)
+
     def test_a_gear_errand_is_not_sent_again_to_a_hub_its_walk_never_reached(self):
         # #1261: bought gear waited in the post, the walk to the capital
         # mailbox stalled out as "did not land", and five minutes later the
@@ -2080,6 +2137,34 @@ class AWalkThatKeepsRestartingIsReleased(unittest.TestCase):
         self.assertEqual(HUB, te.unlanded_aim(old, s))
 
 
+class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase):
+    """#3616. The module ends a failed walk but leaves the bridge's aim in
+    the travel column - its book "did not claim the aim it would have
+    erased" - and that stale aim fences every later aim, so the errand
+    spends its whole GO ceiling re-writing a refused aim. The column holding
+    exactly this errand's aim while the module's fresh intent book no longer
+    says it drives the errand walk is a walk that ended, and the pass that
+    wrote the aim is the one that hands it back."""
+
+    AIM = "at:0:100,100,10"
+
+    def test_our_own_standing_aim_with_a_fresh_non_errand_book_is_the_end(self):
+        self.assertTrue(te.walk_ended(self.AIM, self.AIM, "none", True))
+        self.assertTrue(te.walk_ended(self.AIM, self.AIM, "regroup", True))
+        self.assertTrue(te.walk_ended(self.AIM, self.AIM, "quest", True))
+
+    def test_a_walk_the_module_drives_is_never_declared_ended(self):
+        self.assertFalse(te.walk_ended(self.AIM, self.AIM, te.WALKING_KIND, True))
+
+    def test_a_stale_intent_row_proves_nothing(self):
+        self.assertFalse(te.walk_ended(self.AIM, self.AIM, "none", False))
+
+    def test_an_empty_column_or_a_foreign_aim_is_not_ours_to_release(self):
+        self.assertFalse(te.walk_ended("", self.AIM, "none", True))
+        self.assertFalse(te.walk_ended(None, self.AIM, "none", True))
+        self.assertFalse(te.walk_ended("at:0:200,200,10", self.AIM, "none", True))
+
+
 class TheBridgeCountsALostAim(unittest.TestCase):
     def test_the_pass_hands_advance_whether_the_aim_was_cleared(self):
         self.assertIn("aim_lost=aim_lost", BRIDGE)
@@ -2088,6 +2173,14 @@ class TheBridgeCountsALostAim(unittest.TestCase):
     def test_only_an_empty_column_after_our_own_aim_is_a_lost_aim(self):
         self.assertIn("state.go_aimed", BRIDGE)
         self.assertIn("aim_lost = not await asyncio.to_thread(column, leader)", BRIDGE)
+
+    def test_a_standing_aim_over_an_ended_walk_is_handed_back_and_counted(self):
+        self.assertIn("townerrand.walk_ended(", BRIDGE)
+        self.assertIn("await asyncio.to_thread(clear, leader, standing)", BRIDGE)
+
+    def test_the_handback_wants_a_fresh_intent_row_that_says_not_errand(self):
+        self.assertIn("age <= jev_family_intent.FRESH_SECONDS", BRIDGE)
+        self.assertIn('str(row.get("current_kind") or "none")', BRIDGE)
 
 
 class TheRunWait(unittest.TestCase):

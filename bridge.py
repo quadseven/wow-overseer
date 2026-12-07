@@ -7850,6 +7850,19 @@ def _fetch_family_intents() -> dict:
     return {str(r["leader_name"]): r for r in rows or ()}
 
 
+def _walk_intent_signal(leader: str) -> tuple:
+    """(current_kind, intent_fresh) for the town errand's walk-ended question
+    (#3616): the kind of walk the module's intent book says it is driving,
+    and whether the row is fresh enough to say it (jev_family_intent's
+    FRESH_SECONDS). A realm without the table, or a book gone quiet, reads
+    ("none", False): a book that says nothing proves nothing, and the errand
+    keeps the empty-column rule it has always had."""
+    row = _fetch_family_intents().get(leader, {})
+    age = row.get("module_age")
+    fresh = age is not None and age <= jev_family_intent.FRESH_SECONDS
+    return str(row.get("current_kind") or "none"), fresh
+
+
 def _family_upkeep(names: list) -> dict:
     """Each member's bags, worst durability and quest, for the family intent
     question (#3303). Three reads the bridge already makes for the bag hold,
@@ -25131,12 +25144,29 @@ class Bridge(discord.Client):
             # ended the walk (a refusal, a stuck leader, a quest drive that
             # took over) and the write below starts it again. Only an EMPTY
             # column counts; another writer's aim is the lease's business
-            # (infra#3703). advance releases the errand at the bound.
+            # (infra#3703). advance releases the errand at the bound. And an
+            # aim still standing over a walk the module put down counts too
+            # (#3616): the module never erases an aim its book did not
+            # claim, the stale aim fences every later aim, and the pass
+            # that wrote it hands that one aim back (walk_ended, then the
+            # exact compare-and-swap) before the empty-column read.
             # Looked up: the adapter tests load this method in isolation.
             column = globals().get("_current_travel_npc")
             if (state.phase == townerrand.GO and state.go_aimed
                     and column is not None):
-                aim_lost = not await asyncio.to_thread(column, leader)
+                standing = await asyncio.to_thread(column, leader)
+                signal = globals().get("_walk_intent_signal")
+                clear = globals().get("_release_trade_errand")
+                intent = None
+                if standing and signal is not None:
+                    intent = await asyncio.to_thread(signal, leader)
+                if (intent is not None and clear is not None
+                        and townerrand.walk_ended(
+                            standing, _hub_aim(hub), *intent)):
+                    await asyncio.to_thread(clear, leader, standing)
+                    aim_lost = not await asyncio.to_thread(column, leader)
+                else:
+                    aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
                 state = townerrand.aimed(state)
         new, line = townerrand.advance(
