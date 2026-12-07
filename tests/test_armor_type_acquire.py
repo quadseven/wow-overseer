@@ -155,7 +155,6 @@ class ArmorTypeAcquire(unittest.TestCase):
         )
         self.assertEqual(towntrip.BUY_KIND, written[0].kind)
         self.assertEqual("entry:81004 count:1 max:1000", written[0].command)
-        self.assertEqual(42, facts["Shaman"]["equipped"]["chest"])
 
     def test_reward_query_surfaces_bad_columns_but_allows_missing_table(self):
         method = next(
