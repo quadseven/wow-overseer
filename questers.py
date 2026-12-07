@@ -176,6 +176,7 @@ import guildlevel
 import guildroute
 import levelroute
 import lootpolicy
+import questledger
 import questlog
 import vendorsale
 import weaponskill
@@ -285,7 +286,7 @@ FAILED = "the quest failed in the log"
 OFF_HOME_MAP = (
     "its objective creature %d has no spawn on the quest's map (%d on other maps)"
 )
-STALLED = "its objectives did not move for 2 hours of play"
+STALLED = questledger.STALLED
 NO_OBJECTIVES = "the world rows define no required creature, item, or object objective a quester can work"
 SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
 GIVER_MISSING = "the quest giver is not in the world"
