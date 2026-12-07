@@ -2972,6 +2972,7 @@ def _hunt(
                 if spot is not None:
                     hunts.append((_yards(member, spot), qid, quest, spot))
                     continue
+                continue
             focus_spots = tuple(s for s in use.spots if s.guid not in object_left)
             spot = _nearest(member, focus_spots, object_left)
             if spot is not None:
