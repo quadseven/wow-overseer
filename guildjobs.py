@@ -9548,44 +9548,35 @@ def _room_destroy(m, said, kept, book):
     )
 
 
-def _death_ground_hold(m, move, loop, avoid_zones=()) -> str:
-    """The hold note for a class move whose objective stands on the member's
-    death loop's ground, or "" when it does not.
-
-    A death loop's zone is avoided for deathloop.AVOID_SECONDS after its
-    newest death (#2591), whether or not the loop is still listed: the level
-    walk avoids it (level_step), the quester takes no quest of it
-    (questers.next_move) and the loop's own rung plans no quest in it while
-    it is live (death_loop_first). The class rung had no such gate, and it is
-    the rung that stands closest to the killing ground: a member whose chain
-    quest's objective stands in the zone it keeps dying in was walked into
-    that ground pass after pass (measured on the dev realm on 2026-12-07: a
-    level-60 knight on the start map died 51 times in a week, 30 to the
-    stable master at the stables its stuck chain quest's objective shares,
-    while its pass kept writing walk rows there, #3047). A spot whose zone
-    resolves into the avoided set is held; where the geometry holds no zone
-    id (the knight start map has none), a spot on the member's own map is
-    held while the member itself stands in an avoided zone, because the
-    member's live zone read is then the spot's own. A CROSS move into the
-    avoided ground's map is held the same way; a crossing away never is, so
-    the escapes still work. The hold lifts when the deaths age out
-    (AVOID_SECONDS), so the chain is probed again after, and a chain that can
-    still progress keeps progressing.
-    """
+def _death_ground_zones(loop, avoid_zones) -> set:
+    """The zones one member's death ground holds: those its formed loop left
+    avoided (deathloop.avoided_zones) plus the listed loop's own zone."""
     zones = {int(z) for z in avoid_zones or () if z}
     if loop is not None and loop.zone:
         zones.add(int(loop.zone))
-    if not zones:
+    return zones
+
+
+def _crossing_hold(m, move, loop) -> str:
+    """The hold note for a CROSS move back into the listed loop's map while
+    the member itself stands in the loop's zone, or "". A crossing away, or
+    one with no listed loop, is never held: the escapes still work."""
+    if loop is None or int(move.to_map or -1) != int(loop.map_id):
         return ""
-    if move.kind == classquest.CROSS:
-        if loop is None or int(move.to_map or -1) != int(loop.map_id):
-            return ""
-        if getattr(m, "zone_id", None) is None or int(m.zone_id) != int(loop.zone):
-            return ""
-        return "%s keeps dying in %s: no crossing back into it now" % (
-            m.name,
-            loop.place,
-        )
+    if getattr(m, "zone_id", None) is None or int(m.zone_id) != int(loop.zone):
+        return ""
+    return "%s keeps dying in %s: no crossing back into it now" % (
+        m.name,
+        loop.place,
+    )
+
+
+def _spot_hold(m, move, zones, loop) -> str:
+    """The hold note for a move whose objective spawn stands on the member's
+    death ground, or "". The spot's own zone decides; where the geometry
+    holds no zone id (the knight start map has none), a spot on the member's
+    own map counts while the member itself stands in an avoided zone,
+    because the member's live zone read is then the spot's own."""
     spot = _class_spot(move)
     zone = places.zone_id_at(spot.map_id, spot.x, spot.y)
     on_ground = zone in zones or (
@@ -9610,6 +9601,34 @@ def _death_ground_hold(m, move, loop, avoid_zones=()) -> str:
             move.why or "its class quest",
         )
     )
+
+
+def _death_ground_hold(m, move, loop, avoid_zones=()) -> str:
+    """The hold note for a class move whose objective stands on the member's
+    death loop's ground, or "" when it does not.
+
+    A death loop's zone is avoided for deathloop.AVOID_SECONDS after its
+    newest death (#2591), whether or not the loop is still listed: the level
+    walk avoids it (level_step), the quester takes no quest of it
+    (questers.next_move) and the loop's own rung plans no quest in it while
+    it is live (death_loop_first). The class rung had no such gate, and it is
+    the rung that stands closest to the killing ground: a member whose chain
+    quest's objective stands in the zone it keeps dying in was walked into
+    that ground pass after pass (measured on the dev realm on 2026-12-07: a
+    level-60 knight on the start map died 51 times in a week, 30 to the
+    stable master at the stables its stuck chain quest's objective shares,
+    while its pass kept writing walk rows there, #3047). A CROSS move into
+    the avoided ground's map is held like a spot on it (_crossing_hold); a
+    crossing away never is. The hold lifts when the deaths age out
+    (AVOID_SECONDS), so the chain is probed again after, and a chain that can
+    still progress keeps progressing.
+    """
+    zones = _death_ground_zones(loop, avoid_zones)
+    if not zones:
+        return ""
+    if move.kind == classquest.CROSS:
+        return _crossing_hold(m, move, loop)
+    return _spot_hold(m, move, zones, loop)
 
 
 def class_step(
