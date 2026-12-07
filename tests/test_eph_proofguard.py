@@ -103,6 +103,12 @@ class Guard(unittest.TestCase):
         gh = FakeGh("Proof: read x\n")
         self.assertEqual(run(gh, event()), "removed")
 
+    def test_a_read_proof_needs_ten_characters_as_the_ticket_states(self):
+        # #3890: "`Proof: read <check>` (10 characters or more)". Worked
+        # examples: "123456789" is 9 characters, "1234567890" is 10.
+        self.assertEqual(run(FakeGh("Proof: read 123456789\n"), event()), "removed")
+        self.assertEqual(run(FakeGh("Proof: read 1234567890\n"), event()), "kept")
+
     def test_a_repeat_edits_the_marker_comment_instead_of_posting(self):
         old = [{"id": 55, "body": proofguard.MARKER + "\nold"}]
         gh = FakeGh("nothing\n", comments=old)
