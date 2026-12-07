@@ -56,7 +56,7 @@ class ArmorTypeAcquire(unittest.TestCase):
             "equipped": {"chest": self.worn, "mainhand": 40},
         }
 
-    def test_reachable_int_mail_chest_is_bought_then_worn_by_drive(self):
+    def test_reachable_int_mail_chest_is_selected_and_scores_a_wear_verdict(self):
         offer = chest(3, 5, 12, buyout=1000, vendor=9001, vendor_name="Armorer")
         offer.update(map_id=1, yards=25)
         trip = gearup.vendor_trip({"Shaman": self.character}, [offer], map_id=1)
@@ -122,7 +122,7 @@ class ArmorTypeAcquire(unittest.TestCase):
             frozenset(), gearup.reward_quests({"Shaman": self.character}, [bad], held)
         )
 
-    def test_vendor_drive_queues_a_normal_buy_and_marks_the_equip_slot(self):
+    def test_vendor_drive_queues_a_normal_buy_row_and_command(self):
         method = next(
             node
             for node in ast.walk(ast.parse(BRIDGE.read_text(encoding="utf-8")))
