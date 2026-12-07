@@ -21230,6 +21230,7 @@ class Bridge(discord.Client):
             _quester_death_job_member(member, death_facts.get("worn", {}).get(member.name)),
             loop, death_facts["leveling"],
             death_facts["recent"], cap,
+            avoided_zones=death_facts.get("avoided", {}).get(member.name, ()),
         )
         if found is None:
             log.info(
