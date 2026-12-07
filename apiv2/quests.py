@@ -189,7 +189,7 @@ def quests(query: dict, ctx) -> tuple[int, dict]:
 # a broken ledger row. It records one quester's objectives not moving, which
 # the quester pass itself does not read as a fact about the quest
 # (questers.ledger_state reads a stall row as stalled, not broken).
-STALL_REASON = "its objectives did not move for 2 hours of play"
+STALL_REASON = questledger.STALLED
 STALL_REASON_EXPLAINED = (
     "Its objectives did not move for 2 hours of play for this quester. "
     "A stall is one quester's attempt, not a finding that the quest "

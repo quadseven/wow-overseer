@@ -79,13 +79,26 @@ LAST_SQL = (
     "AND q.source = %s AND q.status IN ('done', 'cancelled') "
     "ORDER BY q.id DESC LIMIT 1"
 )
-# The standing entry: how long it has run, how long since it was written, and
-# whether it has a clear.
+# The head's failed door walks since the entry started: the module's raid run
+# writes one RESTAGE phase row each time the head misses staging. A door the
+# head cannot reach held both families for a whole ceiling on 2026-12-06, with
+# the run walking back and forth at Blackrock Mountain (#3805).
+RESTAGES_TO_END = 2
+_RESTAGES = (
+    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "
+    "e.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND e.kind = 'phase' AND e.phase = 'RESTAGE' "
+    "AND e.created_at >= q.started_at)"
+)
+# The standing entry: how long it has run, how long since it was written,
+# whether it has a clear, and how often its head failed the door walk.
 STANDING_SQL = (
     "SELECT TIMESTAMPDIFF(SECOND, q.started_at, NOW()) AS age, "  # noqa: S608 - constant fragments only
     "TIMESTAMPDIFF(SECOND, q.created_at, NOW()) AS queued_age, "
     + _CLEARED
-    + ") AS cleared FROM overseer_dungeon_queue q WHERE q.id = %s"
+    + ") AS cleared, "
+    + _RESTAGES
+    + " AS restages FROM overseer_dungeon_queue q WHERE q.id = %s"
 )
 SHIFT_SQL = (
     "UPDATE overseer_dungeon_queue SET position = position + 1 "
@@ -338,22 +351,30 @@ def withdrawal(rows: list, short: str, queued_age_seconds: float) -> int | None:
     return None
 
 
-def ending(rows: list, cleared: bool, age_seconds: float):
+def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     """The campaignqueue.Move that ends this module's standing entry, or None.
 
-    An operator's own order is left to the operator. The next pass starts the
-    family's next entry, because the head row has moved on.
+    It ends on a clear, at the night's ceiling, or once the head has failed
+    the door walk RESTAGES_TO_END times. An operator's own order is left to
+    the operator. The next pass starts the family's next entry, because the
+    head row has moved on. Ended without a clear, the next order waits out
+    AFTER_FAILURE_SECONDS.
     """
     if not rows or str(rows[0].get("keyword")) != KEYWORD:
         return None
     head = rows[0]
     if head.get("status") != campaignqueue.ACTIVE or head.get("source") != SOURCE:
         return None
-    if not cleared and age_seconds < CEILING_SECONDS:
+    if cleared:
+        why = "cleared"
+    elif int(restages) >= RESTAGES_TO_END:
+        why = "the head failed the door walk %d times" % int(restages)
+    elif age_seconds >= CEILING_SECONDS:
+        why = "the night's ceiling passed"
+    else:
         return None
     return campaignqueue.Move(
         finish=int(head["id"]),
         quest=True,
-        why="the Upper Spire run is over: %s"
-        % ("cleared" if cleared else "the night's ceiling passed"),
+        why="the Upper Spire run is over: %s" % why,
     )

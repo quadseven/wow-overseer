@@ -391,6 +391,7 @@ class Member:
     target_tree: str = ""
     map_id: int = 0
     grouped: bool = False
+    group_leader: int = 0
     in_combat: bool = False
     alive: bool = True
     online: bool = True
@@ -492,6 +493,7 @@ def member_from_row(row: dict) -> Member | None:
         target_tree=str(row.get("target_tree") or ""),
         map_id=map_id,
         grouped=bool(row.get("group_leader")),
+        group_leader=int(row.get("group_leader") or 0),
         in_combat=bool(row.get("in_combat")),
         alive=_alive(row),
         online=bool(row.get("online", 1)),
@@ -526,11 +528,22 @@ OWES_CLASS_QUEST = "owes a class quest"
 # family to a tank or healer seat (#784).
 FAMILY_MEMBER = "a family member"
 # why_not's word for a character that holds a seat in an ordered raid (#2105).
-# The seat rows are the hold: the bridge reads overseer_raid_seat on every
-# pass, so the hold lasts exactly as long as the order's rows do and ends when
-# they are deleted (the order ended, was cancelled, or was stood down).
+# The seat rows preserve the operator's choice: the bridge reads them on every
+# pass and applies the live-order window below. Deleting the rows removes the
+# seats entirely (the order ended, was cancelled, or was stood down).
 SEATED_IN_RAID = "seated in an ordered raid"
-SEATED_SQL = "SELECT DISTINCT name FROM overseer_raid_seat"
+SEATED_SQL = (
+    "SELECT s.family, s.keyword, s.name, "
+    "TIMESTAMPDIFF(SECOND, s.written_at, NOW()) AS seat_age_seconds, "
+    "(SELECT e.phase FROM overseer_dungeon_run_event e "
+    "WHERE e.family = s.family AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS latest_phase, "
+    "(SELECT TIMESTAMPDIFF(SECOND, e.created_at, NOW()) "
+    "FROM overseer_dungeon_run_event e WHERE e.family = s.family "
+    "AND e.portal = s.keyword AND e.kind = 'phase' "
+    "ORDER BY e.id DESC LIMIT 1) AS phase_age_seconds "
+    "FROM overseer_raid_seat s"
+)
 
 # A SEAT BELOW 60 IS NOT HELD (2026-12-05, Refs #3733). The Molten Core order's
 # seat rows stand for as long as the order is queued, so the hold above kept
@@ -541,6 +554,120 @@ SEATED_SQL = "SELECT DISTINCT name FROM overseer_raid_seat"
 # Blackrock Spire, Dire Maul, Stratholme or Scholomance run formed. A seat
 # levels in those dungeons; only a seat at the raid level is kept for the pull.
 SEAT_HOLD_LEVEL = 60
+
+RAID_SEAT_LIVE_SECONDS = 30 * 60
+RAID_SEAT_PROGRESS_PHASES = frozenset({"ENTER", "HOLD", "CLEAR", "RECOVER"})
+
+
+def _group_seat_orders(rows) -> dict[tuple[str, str], dict]:
+    """Group seat rows by (family, keyword), keeping the freshest row.
+
+    Each value holds the seated names and the row with the smallest
+    seat_age_seconds. Rows missing family, keyword or name are skipped.
+    """
+    orders = {}
+    for row in rows or ():
+        family = str(row.get("family") or "")
+        keyword = str(row.get("keyword") or "")
+        name = str(row.get("name") or "")
+        if not family or not keyword or not name:
+            continue
+        key = (family, keyword)
+        order = orders.setdefault(key, {"names": set(), "row": row})
+        order["names"].add(name)
+        age = row.get("seat_age_seconds")
+        prior_age = order["row"].get("seat_age_seconds")
+        if age is not None and (prior_age is None or int(age) < int(prior_age)):
+            order["row"] = row
+    return orders
+
+
+def _order_is_live(row) -> bool:
+    """An order is live while its seat row is fresh, or while its latest
+    phase event is recent progress past ASSEMBLE."""
+    seat_age = row.get("seat_age_seconds")
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    recent_seat = seat_age is not None and int(seat_age) < RAID_SEAT_LIVE_SECONDS
+    recent_progress = (
+        phase in RAID_SEAT_PROGRESS_PHASES
+        and phase_age is not None
+        and int(phase_age) < RAID_SEAT_LIVE_SECONDS
+    )
+    return recent_seat or recent_progress
+
+
+def _release_reason(row) -> str:
+    """Why a stale order releases its seats."""
+    seat_age = row.get("seat_age_seconds")
+    if seat_age is None:
+        reason = "seat age unavailable"
+    else:
+        reason = "seat rows are %d minutes old" % (int(seat_age) // 60)
+    phase = str(row.get("latest_phase") or "").upper()
+    phase_age = row.get("phase_age_seconds")
+    if phase:
+        if phase_age is None:
+            reason += "; latest phase %s age unavailable" % phase
+        else:
+            reason += "; latest phase %s is %d minutes old" % (
+                phase,
+                int(phase_age) // 60,
+            )
+    else:
+        reason += "; no phase event"
+    return reason
+
+
+# THE PHASES IN WHICH MOD-OVERSEER LETS A SEAT LEAVE ITS RAID FOR A FINDER RUN
+# (OverseerDecisions::RaidRunOwnsTheParty, #3801): idle, forming and restaging.
+# From ASSEMBLE on the raid run owns its party, and the module refuses every
+# finder-run that names one of its members with "is already in a group".
+RAID_LEAVABLE_PHASES = frozenset({"", "IDLE", "FORM", "RESTAGE"})
+
+
+def leavable_raid_heads(rows) -> frozenset:
+    """The raid heads (overseer_raid_seat.family) whose seats the module lets
+    leave the raid for a finder run: every order of that family is in a phase
+    the module does not own (RAID_LEAVABLE_PHASES).
+
+    A released seat counts as free only when its group leader is one of these
+    (why_not's `raid_heads`). A stale order released by age alone (#3749) can
+    still sit in ASSEMBLE, and then the module refuses the member; picking it
+    only wrote a refused finder-run row, 271 of them in a day (#3801)."""
+    owned = set()
+    heads = set()
+    for (family, _keyword), order in _group_seat_orders(rows).items():
+        heads.add(family)
+        phase = str(order["row"].get("latest_phase") or "").upper()
+        if phase not in RAID_LEAVABLE_PHASES:
+            owned.add(family)
+    return frozenset(heads - owned)
+
+
+def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
+    """Return held names and stale raid orders, without changing seat rows.
+
+    An order is live while its seat row is fresh, or while its latest phase
+    event is recent progress past ASSEMBLE. Release details are grouped by
+    (family, keyword) for the bridge's per-order log line.
+    """
+    held = set()
+    released = []
+    for (family, keyword), order in sorted(_group_seat_orders(rows).items()):
+        row = order["row"]
+        if _order_is_live(row):
+            held.update(order["names"])
+            continue
+        released.append(
+            {
+                "family": family,
+                "keyword": keyword,
+                "count": len(order["names"]),
+                "reason": _release_reason(row),
+            }
+        )
+    return frozenset(held), tuple(released)
 
 
 def raid_hold(seated, rows) -> frozenset:
@@ -567,11 +694,21 @@ def why_not(
     benched=frozenset(),
     owed=frozenset(),
     seated=frozenset(),
+    seated_in_raid=frozenset(),
+    raid_heads=frozenset(),
 ) -> str:
     """Why this member cannot be picked now, or "".
 
-    `seated` is the names that hold a seat in an ordered raid: a finder run
-    never takes one, so the raid keeps every seat to the pull (#2105).
+    `seated` is the names the raid holds (guildrun.raid_hold): a finder run
+    never takes one, so the raid keeps every held seat to the pull (#2105).
+
+    `seated_in_raid` is every name that holds a seat in an ordered raid
+    (overseer_raid_seat), held or released. A released seat whose only group
+    is its own family's ordered raid is free for a finder run or ask (#3761).
+
+    `raid_heads` is the group-leader guids of the raid heads: a released seat
+    is free only when its group leader is one of them, so a released seat that
+    has joined another party (a death-loop or class-quest party) stays GROUPED.
 
     `owed` is the names of the members that owe a class quest: the operator's
     rule is that a class quest comes before any dungeon, so none is picked."""
@@ -598,6 +735,12 @@ def why_not(
     if member.in_combat:
         return "in combat"
     if member.grouped:
+        if (
+            member.name in seated_in_raid
+            and member.name not in seated
+            and member.group_leader in raid_heads
+        ):
+            return ""
         return GROUPED
     return ""
 

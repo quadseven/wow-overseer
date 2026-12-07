@@ -34,10 +34,13 @@ from datetime import datetime
 
 import questledger
 import raidteams
+import similar_issues
 
-# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575;
-# a ticket filed under a closed epic fails the plan check's epic row.
-EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "1575"))
+# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575,
+# which reached GitHub's 100 sub-issue limit, so part 3 is #3758. A ticket filed
+# under a closed epic fails the plan check's epic row, and one filed under a full
+# epic is left unlinked.
+EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "3758"))
 REPO = os.environ.get("QUEST_TICKET_REPO", "quadseven/wow-overseer")
 # The station holds a ticket with no `area:` label until a person adds one
 # (#2759), so every issue filed here goes out under exactly one area. STATE
@@ -91,7 +94,7 @@ SCRIPTED_EVENT_NOTE = (
 )
 # questers.STALLED and questers.NO_OBJECTIVES. A stall on a quest with no
 # objective rows is explained from those rows: no counter could move.
-STALLED_REASON = "its objectives did not move for 2 hours of play"
+STALLED_REASON = questledger.STALLED
 NO_OBJECTIVES_REASON = (
     "the world rows define no required creature, item, or object objective "
     "a quester can work"
@@ -103,7 +106,7 @@ NO_OBJECTIVES_NOTE = (
     "with the hunt, loot, use and hand-in moves questers make, and the stored "
     "rows name no other way it completes."
 )
-STALL_REASON = "its objectives did not move for 2 hours of play"
+STALL_REASON = questledger.STALLED
 STALL_SUMMARY = (
     "One quester's objectives did not move for 2 hours of play. That stall "
     "does not establish that the quest cannot be finished."
@@ -338,7 +341,9 @@ def _has_stall(rows) -> bool:
 
 
 def _is_stall_reason(reason: str) -> bool:
-    return reason == STALL_REASON or reason.startswith(STALL_REASON + ";")
+    # A stall says only that one quester's clock ran out, except the unsourced
+    # form, which also names missing world data: that quest is broken (#3494).
+    return questledger.is_stall(reason) and not questledger.is_unsourced_stall(reason)
 
 
 def _stall_only(rows) -> bool:
@@ -653,10 +658,17 @@ def run(
     site: str = "",
     now: float | None = None,
 ) -> dict:
-    """One pass: {filed, copied, stuck, unlinked, retired}. A refused filing frees its
-    quest for the next pass and is raised, so the pass stops and the bridge
-    logs it. A timed-out filing stays at FILING so it is not retried before a
-    person looks. unlinked lists issues filed but not linked under the epic."""
+    """One pass: {filed, matched, copied, stuck, unlinked, retired}. A refused
+    filing frees its quest for the next pass and is raised, so the pass stops
+    and the bridge logs it. A timed-out filing stays at FILING so it is not
+    retried before a person looks. unlinked lists issues filed but not linked
+    under the epic.
+
+    BEFORE A NEW ISSUE, AN OPEN ONE. A client that can read the
+    open issues (`similar`) is asked first: an open issue that already covers
+    the quest gets a comment and the quest's rows take its number (`matched`),
+    and a new issue names up to three related open ones. A read that fails
+    files the new issue as before."""
     ticket_for = getattr(store, "ticket", None)
     catalogue = tuple(catalogue or ())
     done = store.completed() if hasattr(store, "completed") else ()
@@ -674,19 +686,28 @@ def run(
     if hasattr(store, "record_pass"):
         store.record_pass(time.time() if now is None else float(now))
     known = {q.id: q for q in catalogue or ()}
-    filed = 0
+    filed = matched = 0
     for quest, rows in todo.new[:MAX_PER_PASS]:
         info = known.get(quest)
+        heading = title(quest, info, rows)
         text = body(quest, info, rows, store.objectives(quest), site)
+        verdict = _similar(client, heading)
         store.take(quest, FILING)
         try:
-            number = client.file(title(quest, info, rows), text)
+            if verdict.match is not None:
+                number = client.note_match(verdict.match, quest, heading)
+            else:
+                text += similar_issues.related_section(verdict.related)
+                number = client.file(heading, text)
         except Exception as exc:
             if not _is_timeout(exc):
                 store.release(quest)
             raise
         store.filed(quest, number)
-        filed += 1
+        if verdict.match is not None:
+            matched += 1
+        else:
+            filed += 1
     retired = 0
     for quest, ticket in todo.retire:
         if retired >= MAX_RETIRE_PER_PASS:
@@ -697,11 +718,31 @@ def run(
     unlinked, client.unlinked = client.unlinked, []
     return {
         "filed": filed,
+        "matched": matched,
         "copied": len(todo.copies),
         "stuck": list(todo.stuck),
         "unlinked": unlinked,
         "retired": retired,
     }
+
+
+def _similar(client, heading: str):
+    """The client's read of the open issues for `heading`; an empty verdict
+    (file a new issue, name none) when the client cannot read them or the read
+    fails."""
+    similar = getattr(client, "similar", None)
+    if similar is None:
+        return similar_issues.Verdict(None)
+    try:
+        return similar(heading)
+    except (OSError, RuntimeError, ValueError):
+        # The read's own faults: a refused or failed request (RuntimeError,
+        # OSError, a timeout) or an unparsable page. A bug in the scorer
+        # itself is not one of them and is raised.
+        log = getattr(client, "log", None)
+        if log:
+            log.exception("questtickets: open issues not read for %r", heading)
+        return similar_issues.Verdict(None)
 
 
 class Client:
@@ -715,6 +756,30 @@ class Client:
         # names another (corpstickets.py files under its own).
         self.epic = EPIC if epic is None else int(epic)
         self.unlinked: list = []
+        # The repository's open issues, read once per client (one pass).
+        self._open: list | None = None
+
+    def similar(self, heading: str):
+        """similar_issues.find over the repository's open issues; an empty
+        verdict from a GitHub client that cannot list them."""
+        if not callable(getattr(self.github, "pages", None)):
+            return similar_issues.Verdict(None)
+        if self._open is None:
+            self._open = list(self.github.pages("/issues?state=open"))
+        return similar_issues.find(heading, self._open)
+
+    def note_match(self, number: int, quest: int, heading: str) -> int:
+        """Say on open issue `number` that the quest ledger now records the
+        quest it covers, instead of filing a second issue; returns `number`."""
+        marker = "<!-- questtickets: matched quest=%d -->" % quest
+        self.github.comment(
+            number,
+            "The quest ledger now records quest %d as broken (%s). It is tracked "
+            "here instead of in a new issue.\n\n%s" % (quest, heading, marker),
+        )
+        if self.log:
+            self.log.info("questtickets: quest %d matched open #%d", quest, number)
+        return int(number)
 
     def file(self, heading: str, text: str, labels=None) -> int:
         """`labels` default to a broken quest's. Any set with no `area:`

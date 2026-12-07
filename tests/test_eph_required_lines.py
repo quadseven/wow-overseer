@@ -366,7 +366,9 @@ PINS = {
             ),
             module(
                 "INFO",
-                "overseer: '{}' is inside raid map {} - the dungeon brain is "
+                # "raid run map" since mod-overseer 6ed78a5 (#1310), which
+                # holds the brain on a raid door's dungeon-type map too.
+                "overseer: '{}' is inside raid run map {} - the dungeon brain is "
                 "held off until the family's raid run is in CLEAR; the raid "
                 "holds where it stands",
                 "Ugga",
@@ -520,17 +522,20 @@ PINS = {
         writers=(
             module(
                 "WARN",
-                "overseer: '{}' is sent to '{}', {} yards off, and no flight "
-                "carried it. The road it was planned along crosses {} unbroken "
+                # Reworded in mod-overseer c4aea40 (#1216): it names which walk
+                # was judged (ErrandRoadWalkWord) and the road it would walk.
+                "overseer: '{}' is sent to '{}', {} yards off ({}), and no "
+                "flight carried it. The road it would walk crosses {} unbroken "
                 "yards of ground holding creatures ten or more levels above its "
                 "party's youngest member (worst {}), so it is not walked - {} "
-                "(#836)",
+                "(#836, #1209)",
                 "Grug",
                 "Innkeeper Allison",
                 1840,
+                "a walk to a spawn",
                 620,
                 52,
-                "it waits for its hearthstone",
+                "wait for hearth",
             ),
             module(
                 "WARN",
@@ -638,8 +643,13 @@ PINS = {
         "long-dungeon-exits-count-walking-progress",
         "maraudon-party-walks-out-through-trigger-3131",
     ): Pin(
-        writers=(module("INFO", RUN_OVER, 5, 3131, 0),),
-        ignores=(module("INFO", RUN_OVER, 5, 288, 0),),
+        # areatrigger 3131 leads out to Desolace, map 1; the module prints that
+        # map, so a line naming map 0 is one no run writes.
+        writers=(module("INFO", RUN_OVER, 5, 3131, 1),),
+        ignores=(
+            module("INFO", RUN_OVER, 5, 288, 0),
+            module("INFO", RUN_OVER, 5, 3131, 0),
+        ),
     ),
     (
         "long-dungeon-exits-count-walking-progress",
@@ -920,7 +930,7 @@ FARM_PICK = bridge_info(
 )
 FARM_PINS = {
     (
-        "farm-dwells-at-a-node-before-hopping",
+        "farm-dwells-and-picks-copper-ore",
         "the-bridge-logged-a-dwell-at-a-node",
     ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
     ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(

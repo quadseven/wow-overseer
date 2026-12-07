@@ -18,7 +18,17 @@ _CLEARED = re.compile(r" cleared ")
 def run_chronicle(args: dict, reader) -> dict:
     """The Chronicle feed for `args["guilds"]`, as GET /api/v2/chronicle builds it."""
     maps = {int(k): v for k, v in (args.get("maps") or {}).items()}
-    return chronicle.build(reader, list(args["guilds"]), maps, args.get("kin") or [])
+    payload = chronicle.build(
+        reader,
+        list(args["guilds"]),
+        maps,
+        args.get("kin") or [],
+        days=args.get("days", chronicle.DAYS),
+    )
+    if args.get("run") is not None:
+        run = int(args["run"])
+        payload["items"] = [item for item in payload["items"] if item.get("run") == run]
+    return payload
 
 
 def claims_chronicle(payload: dict) -> dict:

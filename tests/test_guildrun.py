@@ -613,10 +613,75 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         self.assertEqual(len(free), 5)
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
 
+    def test_stale_assemble_and_restage_orders_release_every_seat(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 31 * 60,
+            }
+            for phase in ("ASSEMBLE", "RESTAGE")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset())
+        self.assertEqual([r["count"] for r in released], [1, 1])
+        self.assertEqual({r["keyword"] for r in released}, {"assemble", "restage"})
+
+    def test_fresh_seat_rows_hold_even_before_progress(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "moltencore",
+                    "name": "Seat60",
+                    "seat_age_seconds": 29 * 60,
+                    "latest_phase": "ASSEMBLE",
+                    "phase_age_seconds": 29 * 60,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset({"Seat60"}))
+        self.assertEqual(released, ())
+
+    def test_recent_enter_or_later_phase_holds_old_seat_rows(self):
+        seats = [
+            {
+                "family": "Family",
+                "keyword": phase.lower(),
+                "name": phase + "60",
+                "seat_age_seconds": 31 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 29 * 60,
+            }
+            for phase in ("ENTER", "HOLD", "CLEAR", "RECOVER")
+        ]
+        held, released = guildrun.live_raid_seats(seats)
+        self.assertEqual(held, frozenset({r["name"] for r in seats}))
+        self.assertEqual(released, ())
+
+    def test_stale_seats_without_phase_events_are_released(self):
+        held, released = guildrun.live_raid_seats(
+            [
+                {
+                    "family": "Family",
+                    "keyword": "ubrs",
+                    "name": "Seat60",
+                    "seat_age_seconds": 9 * 24 * 60 * 60,
+                    "latest_phase": None,
+                    "phase_age_seconds": None,
+                }
+            ]
+        )
+        self.assertEqual(held, frozenset())
+        self.assertEqual(released[0]["count"], 1)
+        self.assertIn("no phase event", released[0]["reason"])
+
     def test_the_hold_follows_the_seat_rows(self):
-        """The hold is the overseer_raid_seat rows themselves: they are read
-        on every pass, so deleting them (order ended, cancelled, stood down)
-        frees the character with no state of its own to clear."""
+        """Seat rows are read on every pass, and deleting them (order ended,
+        cancelled, stood down) frees the character with no state to clear."""
         free, _ = guildrun.free_members(
             [row("A", 17, MAGE)], set(), set(), set(), seated=frozenset()
         )
@@ -643,6 +708,133 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
         self.assertEqual(skipped, {guildrun.SEATED_IN_RAID: 1})
         fetch = BRIDGE[BRIDGE.index("def _fetch_guild_run_facts(") :]
         self.assertIn("guildrun.raid_hold(", fetch[: fetch.index("\ndef ")])
+
+    def test_a_released_raid_seat_grouped_in_its_family_raid_is_free(self):
+        """#3761: a released raid seat (below 60, not held) whose only group
+        is its own family's ordered raid is free for a finder run or ask."""
+        bluk = member("Bluk", 55, MAGE, group_leader=1062)
+        held = frozenset()
+        full = frozenset({"Bluk"})
+        self.assertEqual(
+            guildrun.why_not(
+                bluk,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            "",
+        )
+
+    def test_a_held_raid_seat_still_returns_the_seated_reason(self):
+        """#3761: a held seat in the same family raid still returns the
+        seated reason."""
+        grug = member("Grug", 60, WARRIOR, group_leader=1062)
+        held = frozenset({"Grug"})
+        full = frozenset({"Grug"})
+        self.assertEqual(
+            guildrun.why_not(
+                grug,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.SEATED_IN_RAID,
+        )
+
+    def test_a_member_grouped_in_another_party_still_grouped(self):
+        """#3761: a member grouped in any other party is still GROUPED."""
+        other = member("Other", 55, MAGE, group_leader=9999)
+        held = frozenset()
+        full = frozenset({"Bluk"})
+        self.assertEqual(
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.GROUPED,
+        )
+
+    def test_a_released_seat_not_grouped_by_a_raid_head_still_grouped(self):
+        """#3761: a released seat whose group leader is not a raid head is
+        not freed, even though it holds a seat in the raid."""
+        other = member("Other", 55, MAGE, group_leader=9999)
+        held = frozenset()
+        full = frozenset({"Other"})
+        self.assertEqual(
+            guildrun.why_not(
+                other,
+                set(),
+                set(),
+                set(),
+                set(),
+                seated=held,
+                seated_in_raid=full,
+                raid_heads={1062},
+            ),
+            guildrun.GROUPED,
+        )
+
+    def test_only_a_raid_the_module_lets_go_frees_its_released_seats(self):
+        """#3801: mod-overseer lets a seat leave its raid for a finder run only
+        while the run is idle, forming or restaging (RaidRunOwnsTheParty). A
+        stale order released by age can still be in ASSEMBLE, where the module
+        refuses every pick with "is already in a group" (271 in a day)."""
+
+        def seat(family, phase, name=None):
+            return {
+                "family": family,
+                "keyword": "moltencore",
+                "name": name or family + "Seat",
+                "seat_age_seconds": 3 * 60 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 3 * 60 * 60,
+            }
+
+        rows = [
+            seat("Idle", None),
+            seat("Forming", "FORM"),
+            seat("Restaging", "RESTAGE"),
+            seat("Zug", "ASSEMBLE"),
+            seat("Grug", "ENTER"),
+        ]
+        self.assertEqual(
+            guildrun.leavable_raid_heads(rows),
+            frozenset({"Idle", "Forming", "Restaging"}),
+        )
+
+    def test_a_family_with_any_order_the_module_owns_is_not_leavable(self):
+        rows = [
+            {"family": "Zug", "keyword": "ubrs", "name": "A", "latest_phase": "FORM"},
+            {
+                "family": "Zug",
+                "keyword": "moltencore",
+                "name": "B",
+                "latest_phase": "ASSEMBLE",
+            },
+        ]
+        self.assertEqual(guildrun.leavable_raid_heads(rows), frozenset())
+
+    def test_the_bridge_reads_raid_heads_from_the_leavable_ones(self):
+        """#3801: raid_heads, the leaders a released seat may be grouped under
+        and still be picked, are only the heads whose raid lets it leave."""
+        fetch = BRIDGE[BRIDGE.index("def _fetch_guild_run_facts(") :]
+        fetch = fetch[: fetch.index("\ndef ")]
+        self.assertIn("guildrun.leavable_raid_heads(seat_rows)", fetch)
+        self.assertNotIn("SELECT DISTINCT family FROM overseer_raid_seat", fetch)
 
     def test_no_item_level_gate_below_sixty(self):
         """#532: the item-level gate held 117 of 132 members out of the
@@ -1679,11 +1871,14 @@ class TheWiring(unittest.TestCase):
         self.assertIn("item_guid=run_id", start)
 
     def test_a_member_in_a_run_is_left_alone_by_the_guild_passes(self):
+        import claims
+
         self.assertEqual(
             BRIDGE.count('busy = set(getattr(self, "_guild_run_names", ())) | '), 0
         )
+        self.assertIn(("guild run", "_guild_run_names"), claims.GUILD_WALK_SOURCES)
         self.assertGreaterEqual(
-            BRIDGE.count('self._claims.busy(getattr(self, "_guild_run_names", ())'),
+            BRIDGE.count("self._claims.guild_busy(self"),
             6,
         )
 

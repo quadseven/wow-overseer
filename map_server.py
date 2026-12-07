@@ -5583,7 +5583,20 @@ def _apply_queue(cur, plan) -> int:
                     "bridge creates it when it starts", campaignqueue.TABLE,
                     exc.args[0])
         return 0
+    if plan.entries:
+        _end_trade_turn(cur, plan.family)
     return changed
+
+
+def _end_trade_turn(cur, family: str) -> None:
+    """End the family's live trade turn, so the order starts on the next
+    queue pass (campaignqueue.TURN_END_SQL, #3805). A realm with no turn
+    table yet has no turn to end."""
+    try:
+        cur.execute(campaignqueue.TURN_END_SQL, (family,))
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in _DEGRADED):
+            raise
 
 
 def _apply_priorities(cur, order: tuple) -> int:

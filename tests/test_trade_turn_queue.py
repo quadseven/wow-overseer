@@ -72,7 +72,8 @@ class TurnWorld(FakeWorld):
         self.turns[family] = turn
         self.saved.append((family, turn))
 
-    def fetch_end(self, leader):
+    def fetch_end(self, names):
+        self.end_reads = getattr(self, "end_reads", []) + [tuple(names)]
         return self.last_end
 
     def fetch_skills(self, names):
@@ -182,6 +183,18 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual("dungeon:ragefire", w.zug()["job"])
         self.assertEqual(7, w.zug()["dungeon_runs_done"], "the count was reset")
         self.assertEqual(set(), w.held)
+
+    def test_the_last_run_is_the_familys_not_the_leaders(self):
+        # #3805: read by the leader alone, a new leader's older run read as
+        # a run that had just ended, and a second turn held the order.
+        w = started_world()
+        w.run_pass()
+        family = {r["name"] for r in w.family("Zug")}
+        self.assertTrue(w.end_reads)
+        for names in w.end_reads:
+            self.assertEqual(family, set(names))
+        self.assertIn("leader_name IN ({holes})", campaignqueue.LAST_RUN_END_SQL)
+        self.assertNotIn("leader_name = %s", campaignqueue.LAST_RUN_END_SQL)
 
     def test_no_second_turn_until_another_run_ends(self):
         w = started_world()

@@ -236,7 +236,7 @@ class Filing(unittest.TestCase):
             env.pop("QUEST_TICKET_EPIC", None)
             with stub_modules(pymysql=PYMYSQL):
                 fresh = importlib.reload(qt)
-        self.assertEqual(1575, fresh.EPIC)
+        self.assertEqual(3758, fresh.EPIC)
 
     def test_with_no_site_the_body_names_the_route_and_no_host(self):
         self.assertIn("Quests page: #/quests/62", qt.body(62, None, [row(62)], [], ""))

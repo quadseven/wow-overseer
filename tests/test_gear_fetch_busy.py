@@ -8,12 +8,15 @@ its stay. bridge.py is read as text, as for the other bridge-only seams.
 """
 
 import pathlib
+import types
 import unittest
+
+import claims
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
 
-WALKS = 'getattr(self, "_gear_fetch_walks", ())'
+GUILD_BUSY = "self._claims.guild_busy("
 
 
 def method(name: str) -> str:
@@ -31,6 +34,13 @@ class TheFetchWalkIsBusy(unittest.TestCase):
         self.assertIn("gearfetch.MEET_STAY_SECONDS", body)
         self.assertIn("self._gear_fetch_walks", body)
 
+    def test_gear_fetch_walks_are_registered_in_claims(self):
+        self.assertIn(
+            ("gear fetch walk", "_gear_fetch_walks"), claims.GUILD_WALK_SOURCES
+        )
+        owner = types.SimpleNamespace(_gear_fetch_walks={"Holder": 1.0})
+        self.assertIn("Holder", claims.Claims().guild_busy(owner))
+
     def test_every_pass_that_builds_a_busy_set_reads_it(self):
         for name in (
             "_gear_routing_walks",
@@ -42,7 +52,7 @@ class TheFetchWalkIsBusy(unittest.TestCase):
             "_guild_social_once",
         ):
             with self.subTest(name):
-                self.assertIn(WALKS, method(name))
+                self.assertIn(GUILD_BUSY, method(name))
 
     def test_the_bridge_imports_the_module(self):
         # Image membership is pinned centrally by test_image_closure.

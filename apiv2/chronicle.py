@@ -108,7 +108,9 @@ def _clip_of(clips: dict | None, key: str) -> dict:
     return clipledger.link(row) if row else {}
 
 
-def first_kill_items(kills: list, kin: list, clips: dict, now: int) -> list:
+def first_kill_items(
+    kills: list, kin: list, clips: dict, now: int, days: int = DAYS
+) -> list:
     """One item per family per boss: that family's first kill, picked by
     clipledger.first_kills, inside the feed window.
 
@@ -119,7 +121,7 @@ def first_kill_items(kills: list, kin: list, clips: dict, now: int) -> list:
     for guild, family, names in kin:
         for row in clipledger.first_kills(kills, names, lambda _n: ""):
             at = int(row["first_seen"])
-            if at < now - DAYS * 24 * HOUR:
+            if at < now - days * 24 * HOUR:
                 continue
             who = row["character_name"]
             boss = row.get("subject_name") or "a boss"
@@ -266,7 +268,7 @@ def _holes(n: int) -> str:
     return ", ".join(["%s"] * n)
 
 
-def _deaths(rd, ids: list, ih: str, conts: str) -> list:
+def _deaths(rd, ids: list, ih: str, conts: str, days: int = DAYS) -> list:
     """The guilds' deaths off the continents this week, each with its guild."""
     members = rd.must(_MEMBERS_SQL.format(holes=ih), tuple(ids))
     guild_by_name = {str(m["name"]).lower(): int(m["guild_id"]) for m in members}
@@ -275,7 +277,7 @@ def _deaths(rd, ids: list, ih: str, conts: str) -> list:
     names = sorted({str(m["name"]) for m in members})
     rows = rd.must(
         _DEATHS_SQL.format(names=_holes(len(names)), continents=conts),
-        (*names, DAYS, MAX_ROWS),
+        (*names, days, MAX_ROWS),
     )
     out = []
     for r in rows:
@@ -311,7 +313,9 @@ def _clip_rows(rd, keys: list) -> dict:
     return {r["event_key"]: r for r in rows}
 
 
-def build(rd, guilds: list, maps: dict, kin: list | None = None) -> dict:
+def build(
+    rd, guilds: list, maps: dict, kin: list | None = None, days: int = DAYS
+) -> dict:
     found = rd.must(_GUILDS_SQL.format(holes=_holes(len(guilds))), tuple(guilds))
     guild_of = {int(r["guildid"]): r["name"] for r in found}
     names = [r["name"] for r in found]
@@ -320,7 +324,7 @@ def build(rd, guilds: list, maps: dict, kin: list | None = None) -> dict:
         ids = list(guild_of)
         ih = _holes(len(ids))
         conts = ", ".join(str(c) for c in CONTINENTS)
-        level_rows = rd.must(_LEVELS_SQL.format(holes=ih), (*ids, DAYS, MAX_ROWS))
+        level_rows = rd.must(_LEVELS_SQL.format(holes=ih), (*ids, days, MAX_ROWS))
         who = sorted({n for _g, _f, members in kin or [] for n in members})
         kills = (
             rd.rows(
@@ -346,13 +350,13 @@ def build(rd, guilds: list, maps: dict, kin: list | None = None) -> dict:
         )
         clips = _clip_rows(rd, keys)
         if kills:
-            items += first_kill_items(kills, kin, clips, int(kills[0]["now"]))
+            items += first_kill_items(kills, kin, clips, int(kills[0]["now"]), days)
         items += level_items(level_rows, guild_of, clips)
-        came_back = guildrun.came_back(rd, names, DAYS, MAX_ROWS)
+        came_back = guildrun.came_back(rd, names, days, MAX_ROWS)
         items += run_items([dict(r, at=r["ended_unix"]) for r in came_back])
-        items += death_items(_deaths(rd, ids, ih, conts), guild_of, maps)
+        items += death_items(_deaths(rd, ids, ih, conts, days), guild_of, maps)
     items.sort(key=lambda i: (-i["at"], i["kind"], i["text"]))
-    return {"guilds": sorted(names), "days": DAYS, "items": items[:LIMIT]}
+    return {"guilds": sorted(names), "days": days, "items": items[:LIMIT]}
 
 
 def chronicle(query: dict, ctx) -> tuple[int, dict]:

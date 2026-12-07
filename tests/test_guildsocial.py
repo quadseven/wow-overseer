@@ -1040,6 +1040,102 @@ class TheDoorsRecordGatesTheAsk(unittest.TestCase):
         with patch.object(guildrun, "fitting_doors", return_value=[temple]):
             self.assertIsNone(gs._recipe_option(board, member, "Cave", "", [option]))
 
+    def preraid_ask(self, level, needs, recipes=None):
+        out = plan(
+            [mate("Auren", level, ROGUE)],
+            needs={"Auren": needs},
+            records=guildrun.shape_records([], NOW),
+            recipes=recipes,
+        )
+        return [p for p in out.posts if p.asker == "Auren"][0]
+
+    def test_at_the_cap_the_top_preraid_need_is_asked_for_ahead_of_the_recipe(self):
+        # #3751: a capped asker levels nothing and its pre-raid list is the
+        # Molten Core goal's next sub-goal, so its highest pre-raid need (the
+        # Depths' Hand of Justice) outranks the Scholomance flask recipe
+        # nobody knows. The recipe door is still offered behind it, named.
+        hand = gs.Need(
+            "Auren",
+            "blackrock-depths",
+            "Hand of Justice",
+            entry=17178,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        talisman = gs.Need(
+            "Auren",
+            "scholomance",
+            "Talisman of Ephemeral Power",
+            entry=18422,
+            gain=3.0,
+            preraid=True,
+            slot="trinket",
+        )
+        flask = "Recipe: Flask of Supreme Power"
+        post = self.preraid_ask(60, [hand, talisman], {"Cave": {289: (flask,)}})
+        self.assertEqual(post.target, "blackrock-depths")
+        self.assertEqual(
+            post.reason,
+            "Hand of Justice, a pre-raid pick for my trinket slot",
+        )
+        self.assertEqual(
+            [o.door.keyword for o in post.options], ["blackrock-depths", "scholomance"]
+        )
+        self.assertIn(flask, gs.door_criteria(post)["scholomance"])
+
+    def test_below_the_cap_the_recipe_door_is_still_asked_for_first(self):
+        # #893 as it stands: at 56 the recipe hunt leads and the Depths need
+        # waits behind it. The flask's Scholomance fits only from 58 up, so
+        # this is the Spire's fire potion recipe, as the test above.
+        hand = gs.Need(
+            "Auren",
+            "blackrock-depths",
+            "Hand of Justice",
+            entry=17178,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        pendant = gs.Need(
+            "Auren",
+            "lower-blackrock-spire",
+            "Black Veil Pendant",
+            entry=3,
+            gain=3.0,
+            preraid=True,
+            slot="neck",
+        )
+        potion = "Recipe: Greater Fire Protection Potion"
+        post = self.preraid_ask(56, [hand, pendant], {"Cave": {229: (potion,)}})
+        self.assertEqual(post.target, "lower-blackrock-spire")
+        self.assertEqual(post.reason, "for %s (nobody knows it)" % potion)
+        self.assertEqual(
+            [o.door.keyword for o in post.options],
+            ["lower-blackrock-spire", "blackrock-depths"],
+        )
+
+    def test_a_recipe_door_that_is_also_the_top_need_is_offered_once(self):
+        # #3751: with the Talisman leading and the flask recipe behind the
+        # same door, the ask asks once, for the item the member wants.
+        talisman = gs.Need(
+            "Auren",
+            "scholomance",
+            "Talisman of Ephemeral Power",
+            entry=18422,
+            gain=9.0,
+            preraid=True,
+            slot="trinket",
+        )
+        flask = "Recipe: Flask of Supreme Power"
+        post = self.preraid_ask(60, [talisman], {"Cave": {289: (flask,)}})
+        self.assertEqual(post.target, "scholomance")
+        self.assertEqual([o.door.keyword for o in post.options], ["scholomance"])
+        self.assertEqual(
+            post.reason,
+            "Talisman of Ephemeral Power, a pre-raid pick for my trinket slot",
+        )
+
     def test_a_healthy_door_still_wins_over_a_failing_better_need(self):
         rows = [ended("deadmines", "wiped")] * guildrun.FAILING_RUNS
         out = plan(
@@ -1328,6 +1424,128 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         crowd[3] = mate("Zappy", 17, MAGE)
         out = carry_plan(crowd, asks=[ask(7, "Auren")], answers=five_yeses())
         self.assertIsNotNone(out.form)
+
+
+class DungeonSourceNeeds(unittest.TestCase):
+    """A named dungeon upgrade target is carried into run planning (#2208).
+
+    Rune Band of Wizardry (22339) drops from NPC 16042 on map 229, which is
+    not an instance_encounters credit entry: the encounter read never sees
+    it, so needs_for produced no lower-blackrock-spire need for a mage with
+    empty fingers. The source rows from the item book close that gap. The
+    sample is chosen for wing=None in preraid.WING_BOSSES, so _drops_at
+    credits it to the Spire door rather than to the Upper Spire, which has
+    no door of its own.
+    """
+
+    SOURCE_NPC = 16042
+    SOURCE_MAP = 229
+    ENTRY = 22339
+
+    def ring_drop(self, **kw):
+        row = {
+            "Item": self.ENTRY,
+            "creature": self.SOURCE_NPC,
+            "item_name": "Rune Band of Wizardry",
+            "item_level": 63,
+            "required_level": 58,
+            "allowable_class": -1,
+            "class": 4,
+            "subclass": 1,
+            "inventory_type": 11,  # finger
+            "armor": 0,
+            "stat_type1": 7,
+            "stat_value1": 12,
+            "stat_type2": 5,
+            "stat_value2": 8,
+        }
+        row.update(kw)
+        return row
+
+    def empty_mage(self):
+        # A level-60 mage with a graded cloth chest so recap can grade cloth,
+        # and no rings worn: the band is an upgrade.
+        raw = mate("Zappy", 60, MAGE)
+        chest = {
+            "name": "Zappy",
+            "slot": 4,
+            "entry": 1,
+            "item_name": "Tunic",
+            "item_level": 1,
+            "class": 4,
+            "subclass": 1,
+            "inventory_type": 5,
+            "armor": 20,
+        }
+        gear = gs.gear_by_name(
+            [{"name": "Zappy", "level": 60, "class_id": MAGE}], [chest], []
+        )
+        return gs.Mate(member=raw.member, gear=gear["Zappy"])
+
+    def spire(self):
+        return next(d for d in DOORS if d.keyword == "lower-blackrock-spire")
+
+    def needs_without_sources(self, mate_):
+        # The old read: encounter bosses only, so NPC 16042 is absent.
+        drops = gs.index_drops([], [self.ring_drop()])
+        return gs.needs_for(mate_, drops, [self.spire()], "Alliance")
+
+    def needs_with_sources(self, mate_):
+        items = {
+            str(self.ENTRY): {
+                "name": "Rune Band of Wizardry",
+                "sources": [
+                    {
+                        "type": "dungeon",
+                        "map": self.SOURCE_MAP,
+                        "instance": "Blackrock Spire",
+                        "npcs": [self.SOURCE_NPC],
+                    },
+                ],
+            }
+        }
+        encounters = gs.source_encounter_rows(items)
+        self.assertEqual(
+            encounters,
+            [
+                {
+                    "map_id": self.SOURCE_MAP,
+                    "creature": self.SOURCE_NPC,
+                    "name": "Rune Band of Wizardry",
+                }
+            ],
+        )
+        drops = gs.index_drops(encounters, [self.ring_drop()])
+        return gs.needs_for(mate_, drops, [self.spire()], "Alliance")
+
+    def test_without_source_rows_the_named_target_is_not_a_need(self):
+        found = self.needs_without_sources(self.empty_mage())
+        self.assertEqual(
+            [n for n in found if n.entry == self.ENTRY],
+            [],
+            "the encounter-only read must not see NPC 16042 (the red half)",
+        )
+
+    def test_with_source_rows_the_named_target_becomes_a_spire_need(self):
+        found = self.needs_with_sources(self.empty_mage())
+        hits = [n for n in found if n.entry == self.ENTRY]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].keyword, "lower-blackrock-spire")
+        self.assertGreater(hits[0].gain, 0)
+
+    def test_the_item_book_names_every_dungeon_source_npc_once(self):
+        import gearscore
+
+        rows = gs.source_encounter_rows(gearscore.load_item_book())
+        self.assertGreater(len(rows), 100)
+        keys = [(r["map_id"], r["creature"]) for r in rows]
+        self.assertEqual(len(keys), len(set(keys)))
+        # The samples the ticket names are in the book's dungeon sources.
+        by_npc = {r["creature"]: r["map_id"] for r in rows}
+        self.assertEqual(by_npc.get(10363), 229)  # Spellweaver's Turban
+        self.assertEqual(by_npc.get(10997), 329)  # Diana's Pearl Necklace
+        self.assertEqual(by_npc.get(10509), 229)  # Briarwood Reed
+        self.assertEqual(by_npc.get(16042), 229)  # Rune Band of Wizardry
 
 
 if __name__ == "__main__":

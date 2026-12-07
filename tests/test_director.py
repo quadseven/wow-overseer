@@ -2,6 +2,7 @@
 the command allow-list that holds ONLY observer commands."""
 
 import os
+import re
 import sys
 import unittest
 
@@ -9,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core
 import director as d
+import modsource
 import relay
 
 W = d.WATCHER_NAME
@@ -402,6 +404,236 @@ class Surfaces(unittest.TestCase):
             body.index("hmac.compare_digest"), body.index("self._read_json_body()")
         )
         self.assertIn("director.parse_watch", body)
+
+
+class Attach(unittest.TestCase):
+    """The spike (#3807): behind OVERSEER_WATCH_ATTACH the camera is pointed
+    at its target by viewpoint with one `watch` line, and given back with one
+    `unwatch` line. With the target on its own map and instance no appear,
+    speed, hop or follow line is written; elsewhere the body is moved first."""
+
+    def go(self, w, t, **kw):
+        kw.setdefault("now", 100.0)
+        kw.setdefault("booted_at", 0.0)
+        kw.setdefault("new_target", True)
+        return d.decide(w, t, attach=True, **kw)
+
+    def test_the_setting_is_off_by_default(self):
+        self.assertFalse(d.attach_mode({}))
+        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "0"}))
+        self.assertTrue(d.attach_mode({"OVERSEER_WATCH_ATTACH": "1"}))
+        self.assertTrue(d.attach_mode({"OVERSEER_WATCH_ATTACH": " On "}))
+
+    def test_watch_crag_is_one_attach_line_and_nothing_else(self):
+        got = self.go(spot(W, 0, 0, 0, 0), spot("Crag", 0, 0, 900, 0))
+        self.assertEqual((got.action, got.commands), (d.ATTACH, ("watch Crag",)))
+        self.assertEqual(got.client_hint, "")
+
+    def test_in_follow_range_still_attaches(self):
+        got = self.go(spot(W, 1, 0, 0, 0), spot("Crag", 1, 0, 5, 0))
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_inside_the_same_dungeon_copy_attaches(self):
+        got = self.go(spot(W, 389, 3), spot("Crag", 389, 3, 300))
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_once_attached_nothing_more_is_written(self):
+        w, t = spot(W, 0, 0), spot("Crag", 0, 0, 900, 50)
+        got = self.go(w, t, attached=d.View("Crag", (0, 0), 90.0), view_held=True)
+        self.assertEqual((got.action, got.commands), (d.ATTACHED, ()))
+
+    def test_no_budget_holds_an_attach(self):
+        spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
+        got = self.go(spot(W), spot("Crag", 0, 0, 900), moves=spent, new_target=False)
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_a_target_that_changed_map_is_attached_again_once_the_watcher_is_there(
+        self,
+    ):
+        got = self.go(
+            spot(W, 1, 0), spot("Crag", 1, 0), attached=d.View("Crag", (0, 0), 90.0)
+        )
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_a_target_in_a_dungeon_is_reached_by_the_old_route_first(self):
+        # Q2 of #3807 needs the Watcher placed in the target's copy, so the
+        # body goes there as before (binds dropped first) and attaches after.
+        got = self.go(spot(W, 0, 0), spot("Crag", 389, 3))
+        self.assertEqual(
+            (got.action, got.commands), (d.APPEAR, (d.UNBIND_COMMAND, ".appear Crag"))
+        )
+        there = self.go(spot(W, 389, 3), spot("Crag", 389, 3), moves=[100.0])
+        self.assertEqual(there.commands, ("watch Crag",))
+
+    def test_a_target_on_another_open_map_is_reached_then_attached(self):
+        got = self.go(spot(W, 0, 0), spot("Crag", 1, 0))
+        self.assertEqual((got.action, got.commands), (d.APPEAR, (".appear Crag",)))
+
+    def test_a_watcher_in_another_copy_of_the_map_hops_out_first(self):
+        got = self.go(spot(W, 389, 2), spot("Crag", 389, 3))
+        self.assertEqual((got.action, got.commands), (d.HOP, (d.HOP_COMMAND,)))
+
+    def test_moving_there_spends_the_move_budget(self):
+        spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
+        got = self.go(spot(W), spot("Crag", 1, 0), moves=spent, new_target=False)
+        self.assertEqual((got.action, got.code), (d.HOLD, d.R_RATE))
+
+    def test_a_grouped_watcher_is_not_moved_into_another_place(self):
+        got = self.go(spot(W, 0, 0, grp=5), spot("Crag", 389, 3))
+        self.assertEqual((got.action, got.code), (d.REFUSE, d.R_GROUPED))
+
+    def test_an_unresolved_instance_is_waited_for(self):
+        got = self.go(spot(W, 0, 0), spot("Crag", 389, 0))
+        self.assertEqual((got.action, got.code), (d.REFUSE, d.R_UNRESOLVED))
+
+    def test_refusals_are_named(self):
+        self.assertEqual(self.go(None, spot("Crag")).code, d.R_WATCHER_OFFLINE)
+        self.assertEqual(self.go(spot(W), None).code, d.R_TARGET_OFFLINE)
+        self.assertEqual(self.go(spot(W), spot(W)).code, d.R_SELF)
+        self.assertEqual(self.go(spot(W, 559, 2), spot("Crag", 559, 2)).code, d.R_ARENA)
+
+    def test_a_grouped_watcher_may_still_attach(self):
+        # The group rule guards `.appear` into a dungeon; a view needs no entry.
+        got = self.go(spot(W, 0, 0, grp=5), spot("Crag", 0, 0, 40))
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_the_observer_lines_still_come_first(self):
+        got = d.decide(spot(W), spot("Crag"), now=100.0, booted_at=None, attach=True)
+        self.assertEqual((got.action, got.commands), (d.BOOT, d.BOOT_COMMANDS))
+
+    def test_watch_off_is_one_release_line(self):
+        got = d.retreat(spot(W, 389, 3), now=100.0, attach=True, view_held=True)
+        self.assertEqual((got.action, got.commands), (d.RELEASE, ("unwatch",)))
+
+    def test_after_the_release_the_rest_is_as_before(self):
+        got = d.retreat(spot(W, 389, 3), now=100.0, attach=True, view_held=False)
+        self.assertEqual(got.commands, (d.HOP_COMMAND,))
+
+    def test_an_offline_watcher_needs_no_release(self):
+        got = d.retreat(None, now=100.0, attach=True, view_held=True)
+        self.assertEqual((got.action, got.commands), (d.HOLD, ()))
+
+    def test_the_setting_off_keeps_the_old_path(self):
+        got = d.decide(
+            spot(W, 0),
+            spot("Crag", 0, 0, 900),
+            now=100.0,
+            booted_at=0.0,
+            new_target=True,
+        )
+        self.assertEqual(got.commands, (".appear Crag",))
+        rest = d.retreat(spot(W, 389, 3), now=100.0, view_held=True)
+        self.assertEqual(rest.commands, (d.HOP_COMMAND,))
+
+    def test_the_allow_list_takes_the_viewpoint_lines(self):
+        for c in ("watch Crag", ".watch Crag", "unwatch", ".unwatch"):
+            self.assertTrue(d.observer_allows(c), c)
+        for c in (
+            "watch",
+            "watch Crag Krog",
+            "watch Cr4g",
+            "unwatch Crag",
+            "watchful Crag",
+            "watch Crag\n.die",
+        ):
+            self.assertFalse(d.observer_allows(c), repr(c))
+
+    def test_every_attach_line_passes_the_allow_list(self):
+        for t in (spot("Crag", 0, 0, 900), spot("Zug", 389, 3)):
+            dec = self.go(spot(W, t.map_id, t.instance_id), t)
+            self.assertTrue(dec.commands and d.commands_ok(dec.commands), dec)
+        rest = d.retreat(spot(W), now=1.0, attach=True, view_held=True)
+        self.assertTrue(d.commands_ok(rest.commands))
+
+    def test_a_refused_attach_is_forgotten(self):
+        m = d.Memory(sent_ids=[7], sent_at=50.0, attached=d.View("Crag", (0, 0), 50.0))
+        m.on_results(
+            [{"id": 7, "status": "error", "detail": "the target is not in the world"}],
+            60.0,
+        )
+        self.assertIsNone(m.attached)
+
+    def test_a_held_view_is_written_again_after_a_while(self):
+        # The module can drop a view the director still believes in (a far
+        # teleport refused after the release), so belief expires.
+        old = d.View("Crag", (0, 0), 100.0 - d.REATTACH_SECONDS)
+        got = self.go(spot(W), spot("Crag", 0, 0, 900), attached=old, view_held=True)
+        self.assertEqual(got.commands, ("watch Crag",))
+
+    def test_switching_to_a_target_on_another_map_releases_the_old_view(self):
+        got = self.go(
+            spot(W, 0, 0),
+            spot("Zug", 389, 3),
+            attached=d.View("Crag", (0, 0), 95.0),
+            view_held=True,
+        )
+        self.assertEqual(
+            (got.action, got.code, got.commands),
+            (d.RELEASE, d.R_OTHER_MAP, ("unwatch",)),
+        )
+
+
+class AttachMemory(unittest.TestCase):
+    """What the loop remembers from each attach decision (bridge._watch_once
+    and _watch_rest hand every decision to Memory.on_decision)."""
+
+    def test_an_attach_is_remembered_without_spending_the_budget(self):
+        m = d.Memory()
+        crag = spot("Crag", 0, 0)
+        m.on_decision(d.Decision(d.ATTACH, ("watch Crag",)), crag, 100.0)
+        self.assertEqual(m.attached, d.View("Crag", (0, 0), 100.0))
+        self.assertTrue(m.view_held)
+        self.assertEqual(m.moves, [])
+
+    def test_a_refused_switch_then_watch_off_still_releases(self):
+        m = d.Memory()
+        m.on_decision(d.Decision(d.ATTACH, ("watch Crag",)), spot("Crag"), 100.0)
+        m.on_decision(
+            d.Decision(d.REFUSE, code=d.R_OTHER_MAP), spot("Zug", 389, 3), 103.0
+        )
+        self.assertIsNone(m.attached)
+        self.assertTrue(m.view_held)
+        rest = d.retreat(spot(W), now=106.0, attach=True, view_held=m.view_held)
+        self.assertEqual(rest.commands, ("unwatch",))
+        m.on_decision(rest, spot(W), 106.0)
+        self.assertFalse(m.view_held)
+
+    def test_a_logout_ends_the_view(self):
+        m = d.Memory(
+            was_present=True, view_held=True, attached=d.View("Crag", (0, 0), 1.0)
+        )
+        m.on_presence(False)
+        self.assertFalse(m.view_held)
+        self.assertIsNone(m.attached)
+
+    def test_the_old_moves_still_spend_the_budget(self):
+        m = d.Memory()
+        m.on_decision(d.Decision(d.APPEAR, (".appear Crag",)), spot("Crag"), 100.0)
+        self.assertEqual(m.moves, [100.0])
+        m.on_decision(d.Decision(d.BOOT, d.BOOT_COMMANDS), spot("Crag"), 110.0)
+        self.assertEqual((m.booted_at, m.moves), (110.0, [100.0]))
+
+
+class WatchLinePin(unittest.TestCase):
+    """ADR 0001: the words the director writes are the words the pinned module
+    parses. Until the pin carries them the setting must stay off by default,
+    because the module answers each line as a retired kind='gm' row."""
+
+    def test_the_words_match_the_pinned_module(self):
+        header = modsource.read(modsource.DECISIONS_H)
+        words = dict(
+            re.findall(
+                r'constexpr char (WATCH_VERB|UNWATCH_VERB)\[\] = "([a-z]+)";', header
+            )
+        )
+        if words:
+            self.assertEqual(
+                words, {"WATCH_VERB": d.WATCH_VERB, "UNWATCH_VERB": d.UNWATCH_COMMAND}
+            )
+            self.assertTrue(d.observer_allows(f"{words['WATCH_VERB']} Crag"))
+            self.assertTrue(d.observer_allows(words["UNWATCH_VERB"]))
+        else:
+            self.assertFalse(d.attach_mode({}))
 
 
 if __name__ == "__main__":
