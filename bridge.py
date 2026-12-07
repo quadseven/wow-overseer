@@ -44303,23 +44303,6 @@ def _fetch_bank_items(names: list) -> list:
         return [dict(row) for row in cur.fetchall()]
 
 
-# A SET SWAP A RUN LEFT BEHIND (wow-overseer#3834). `equipped` names the
-# item_instance a member is wearing (bag 0, slot < 19); `carried` names what
-# sits in the bags. A swap took an equipped piece off (its guid is in
-# Member.swapped_out) and put a situational piece on. After the run the bridge
-# puts the taken-off piece back on and returns the worn situational piece to
-# the member's bank route.
-_SETSWAP_EQUIPPED_SQL = (
-    "SELECT c.name AS holder, ci.slot AS slot, ii.guid AS item_guid, "
-    "       ii.itemEntry AS entry "
-    "FROM characters c "
-    "JOIN character_inventory ci ON ci.guid = c.guid "
-    "AND ci.bag = 0 AND ci.slot < 19 "
-    "JOIN item_instance ii ON ii.guid = ci.item "
-    "WHERE c.name IN (%s)"
-)
-
-
 def _setswap_equipped(names: list) -> dict:
     """holder -> [(guid, entry, slot)] for equipped items; blocking."""
     if not names:
@@ -44338,6 +44321,23 @@ def _setswap_equipped(names: list) -> dict:
                 (int(row["item_guid"]), int(row["entry"]), int(row["slot"]))
             )
     return out
+
+
+# A SET SWAP A RUN LEFT BEHIND (wow-overseer#3834). `equipped` names the
+# item_instance a member is wearing (bag 0, slot < 19); `carried` names what
+# sits in the bags. A swap took an equipped piece off (its guid is in
+# Member.swapped_out) and put a situational piece on. After the run the bridge
+# puts the taken-off piece back on and returns the worn situational piece to
+# the member's bank route.
+_SETSWAP_EQUIPPED_SQL = (
+    "SELECT c.name AS holder, ci.slot AS slot, ii.guid AS item_guid, "
+    "       ii.itemEntry AS entry "
+    "FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "AND ci.bag = 0 AND ci.slot < 19 "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "WHERE c.name IN (%s)"
+)
 
 
 def _post_run_setswap(members) -> None:
