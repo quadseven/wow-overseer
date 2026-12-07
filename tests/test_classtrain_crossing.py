@@ -24,6 +24,7 @@ with stub_modules(pymysql=PYMYSQL):
 
 SHAMAN = 7
 WARRIOR = 1
+PRIEST = 5
 HUMAN = 1
 ORC = 2
 DRAENEI = 11
@@ -142,6 +143,12 @@ class TrainerMapsAndCrossings(unittest.TestCase):
         )
         self.assertIsNone(classtrain.crossing_for(ALLIANCE, EASTERN_KINGDOMS, 0, valid))
 
+    def test_crossing_for_can_leave_a_map_with_only_unreachable_trainers(self):
+        valid = frozenset({KALIMDOR, EASTERN_KINGDOMS})
+        trip = classtrain.crossing_for(ALLIANCE, KALIMDOR, DARKSHORE, valid)
+        self.assertEqual(trip[0], EASTERN_KINGDOMS)
+        self.assertIn("Menethil", trip[1])
+
     def test_trainees_from_rows_keeps_class_and_race(self):
         rows = [
             {
@@ -221,6 +228,36 @@ class StrandedTrainerCrossingPlan(unittest.TestCase):
         )
         self.assertEqual(len(planned), 1)
         self.assertIsInstance(planned[0], classtrain.Cross)
+
+    def test_retryable_water_refusal_sends_mainland_priest_to_other_trainer_map(self):
+        row = self._refused_row("Priest", age=5)
+        row["result"] = json.dumps(
+            {
+                "outcome": "refused",
+                "retryable": True,
+                "reason": classtrain.WATER_TRAINER_REASON
+                + "; the walk holds for the Rut'theran boat rather than swim",
+                "map": KALIMDOR,
+            }
+        )
+        self.assertEqual(classtrain.stranded([row]), {"Priest": KALIMDOR})
+        self.assertNotIn("Priest", classtrain.recent_walkers([row]))
+        spawns = [
+            {"map": m, "class_id": PRIEST, "enemy_group": ALLIANCE_ENEMY_GROUP}
+            for m in (KALIMDOR, EASTERN_KINGDOMS)
+        ]
+        planned, notes = classtrain.plan(
+            [_trainee("Priest", class_id=PRIEST)],
+            {"Priest": _walker("Priest", KALIMDOR, DARKSHORE)},
+            classtrain.recent_walkers([row]),
+            busy=frozenset(),
+            stranded=classtrain.stranded([row]),
+            trainer_spawns=spawns,
+        )
+        self.assertEqual(notes, [])
+        self.assertEqual(len(planned), 1)
+        self.assertIsInstance(planned[0], classtrain.Cross)
+        self.assertEqual(planned[0].target_map, EASTERN_KINGDOMS)
 
     def test_after_crossing_to_map_zero_shaman_walks_immediately_despite_recent_refusal(
         self,
