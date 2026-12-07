@@ -887,6 +887,9 @@ class UpstreamWallTest(unittest.TestCase):
             "bot->SetSkill(static_cast<uint16>(skill), 0, 0, 0);",
             "player->SetSkill(SKILL_RIDING, 0, 0, 0);",
             "player->SetSkill(skill, 0, 0, 0);",
+            # mod-overseer 12b0e8a (#1566): the guarded unlearn-skill command
+            # drops a natural guild seat's gathering skill; it only takes away.
+            "who->SetSkill(static_cast<uint16>(request.skill), 0, 0, 0);",
         }
         lowering = {
             "player->SetSkill(skill, player->GetSkillStep(skill), value, max);",

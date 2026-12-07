@@ -98,6 +98,32 @@ class CliTest(unittest.TestCase):
         self.assertEqual(seen["control"], "auto")
         self.assertEqual(seen["control_history"], "h.json")
 
+    def test_submit_due_hands_the_count_and_auto_control_to_submit_due(self):
+        from unittest import mock
+
+        seen = {}
+
+        def fake_submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
+            seen.update(count=count, opts=opts)
+            return [("r", 1, "a")], []
+
+        with (
+            mock.patch("ephemeral.__main__._runner", lambda a: (None, None, None)),
+            mock.patch("ephemeral.due.submit_due", fake_submit_due),
+        ):
+            code, _ = self.run_cli(
+                "submit", "--due", "2", "--control-history", "h.json"
+            )
+            bad, _ = self.run_cli("submit", "--due", "2")
+            both, _ = self.run_cli(
+                "submit", "d.yaml", "--due", "2", "--control-history", "h.json"
+            )
+            neither, _ = self.run_cli("submit")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["count"], 2)
+        self.assertEqual(seen["opts"]["control_history"], "h.json")
+        self.assertEqual((bad, both, neither), (2, 2, 2))
+
     def test_withdraw_writes_one_request_and_a_repeat_says_so(self):
         import tempfile
         from unittest import mock

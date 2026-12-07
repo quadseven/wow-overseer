@@ -83,5 +83,36 @@ class AHordeQuesterSkipsTheAllianceIsland(unittest.TestCase):
         self.assertEqual({6001, 6002}, {s.guid for s in alliance})
 
 
+class AnIslandQuestGiverIsSkippedForTheHorde(unittest.TestCase):
+    """The giver call site (`friendly_starters`) filters the same ground the
+    hunt does: a quest offered on Teldrassil and on the mainland is taken from
+    the mainland giver by a Horde quester, and from either by the Alliance."""
+
+    def givers_cat(self):
+        q = quest(901, DUROTAR, 10, kill=703, count=5, title="Two Givers")
+        return questers.catalogue(
+            [q],
+            [
+                giver(901, "start", 5901, 901, *ISLAND, map_id=KALIMDOR),
+                giver(901, "start", 5902, 902, *MAINLAND, map_id=KALIMDOR),
+                giver(901, "end", 5902, 902, *MAINLAND, map_id=KALIMDOR),
+            ],
+            [on_mainland()],
+            [],
+            [started(901, 901), started(901, 902)],
+            [ended(901, 902)],
+        )
+
+    def test_the_horde_takes_the_quest_only_from_the_mainland_giver(self):
+        c = self.givers_cat()
+        horde = questers.friendly_starters(c, member(TAUREN), c.quest(901))
+        self.assertEqual({5902}, {s.guid for s in horde})
+
+    def test_the_alliance_may_take_it_from_either_giver(self):
+        c = self.givers_cat()
+        alliance = questers.friendly_starters(c, member(ELF), c.quest(901))
+        self.assertEqual({5901, 5902}, {s.guid for s in alliance})
+
+
 if __name__ == "__main__":
     unittest.main()

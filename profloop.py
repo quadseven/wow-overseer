@@ -154,8 +154,9 @@ READY_CASTS = craft_rhythm.STOCK_CASTS
 # their own, or this long has passed and the visit is tried once more.
 FRUITLESS_SECONDS = 2 * 3600.0
 
-# The node trades a farm job can name (#2417), in the order a tie is broken.
-FARM_TRADES = ("mining", "herbalism")
+# The trades a farm job can name (#2417; skinning is the creature-field
+# slice, #2416), in the order a tie is broken.
+FARM_TRADES = ("mining", "herbalism", "skinning")
 
 
 def families(env=None) -> frozenset:
@@ -366,7 +367,10 @@ def gather_job(skills: dict, plans=None) -> tuple:
             if value > 0:
                 best[trade] = max(best.get(trade, 0), value)
     if not best:
-        return "quest", "nobody holds mining or herbalism, so the family roams"
+        return (
+            "quest",
+            "nobody holds mining, herbalism or skinning, so the family roams",
+        )
     trade = min(best, key=lambda t: (best[t], FARM_TRADES.index(t)))
     job = "farm:%s" % trade
     if not jobs.can_set(job):

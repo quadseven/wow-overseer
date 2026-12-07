@@ -167,11 +167,16 @@ class TheTimer(unittest.TestCase):
 
 
 class FakeServer:
-    def __init__(self, order):
+    """Records the main listener only. The read-only listener serves on a
+    daemon thread; test_readonly_port checks that main() starts it."""
+
+    def __init__(self, order, handler):
         self.order = order
+        self.handler = handler
 
     def serve_forever(self):
-        self.order.append("serve")
+        if self.handler is map_server.Handler:
+            self.order.append("serve")
 
 
 class TheServerStartsIt(unittest.TestCase):
@@ -182,7 +187,9 @@ class TheServerStartsIt(unittest.TestCase):
             mock.patch.object(map_server, "_ensure_stream_store", ensure),
             mock.patch.object(map_server, "start_stream_sweeper", sweeper),
             mock.patch.object(
-                map_server, "ThreadingHTTPServer", lambda *a: FakeServer(order)
+                map_server,
+                "ThreadingHTTPServer",
+                lambda _addr, handler: FakeServer(order, handler),
             ),
             mock.patch.object(logging, "basicConfig"),
         ):

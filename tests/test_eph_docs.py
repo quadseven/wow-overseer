@@ -42,7 +42,11 @@ class EphemeralDocsTest(unittest.TestCase):
 
     def test_states_what_does_not_ship(self):
         self.assertIn("Not shipped", PAGE)
-        self.assertRegex(PAGE, r"has not\s+been run end to end")
+        # The chain is claimed only where it has run: the cluster side is outside
+        # this repository, and the seed, judge and runner still run against fakes
+        # here, which is what keeps those tests runnable without a cluster.
+        self.assertRegex(PAGE, r"has run end to end")
+        self.assertRegex(PAGE, r"fake `kubectl`")
 
     def test_does_not_claim_a_world_refuses_anything_yet(self):
         self.assertNotRegex(PAGE, r"a world refuses")

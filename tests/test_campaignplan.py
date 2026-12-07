@@ -865,7 +865,7 @@ class ADoorThatTeachesNothing(unittest.TestCase):
         )
         self.assertIn("teaches nothing", due.reason)
         self.assertEqual(due.finish, 50)
-        self.assertTrue(due.dry)
+        self.assertTrue(due.finish_without_replacement)
 
     def test_fewer_runs_or_no_read_leave_it_running(self):
         for dry in (self.dry(campaignplan.DRY_RUNS - 1), None, {}):
@@ -902,7 +902,7 @@ class ADoorThatTeachesNothing(unittest.TestCase):
 
     def test_the_bridge_reads_it_and_ends_the_entry_with_nothing_to_follow(self):
         self.assertIn('_planner_dry, list(fam["names"])', BRIDGE)
-        self.assertIn("if pick is None and due.dry:", BRIDGE)
+        self.assertIn("if pick is None and due.finish_without_replacement:", BRIDGE)
 
 
 class ADoorPastItsCeilingAtTheCap(unittest.TestCase):
@@ -935,7 +935,7 @@ class ADoorPastItsCeilingAtTheCap(unittest.TestCase):
         self.assertIn("outgrown Maraudon (the orange wing)", due.reason)
         self.assertIn("tops out at 55", due.reason)
         self.assertEqual(due.finish, 61)
-        self.assertFalse(due.dry)
+        self.assertTrue(due.finish_without_replacement)
         # ... and the next door is chosen: Maraudon is not offered again,
         # however much its loot reads.
         wanted = (preraid.Gain("Grug", 1, 0.3, 40.0, "a ring"),)
@@ -983,13 +983,17 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
 
     SPIRE = (preraid.Gain("Grug", 1, 0.2, 10.0, "a helm"),)
 
-    def run_pass(self, head=None, level_rows=None):
+    def run_pass(self, head=None, level_rows=None, unformed=None):
         log = _Log()
         written = []
         levels = list(level_rows or rows(ALLIANCE, EASTERN_KINGDOMS))
 
         def append(family, rows_, finish, option, source):
             written.append((family, finish, option.keyword))
+            return 1
+
+        def finish_entry(finish):
+            written.append(("finish", finish))
             return 1
 
         ns = _load(
@@ -1008,11 +1012,12 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
                     EASTERN_KINGDOMS,
                     keys=SHADOWFORGE,
                     upgrades={"lower-blackrock-spire": self.SPIRE},
+                    unformed=unformed,
                 ),
                 "_append_planned": append,
                 "_insert_jev_judgment": lambda judgment: None,
                 "_planner_dry": lambda names: None,
-                "_finish_planned": lambda finish: 0,
+                "_finish_planned": finish_entry,
                 "dataclasses": __import__("dataclasses"),
                 "priorities": priorities,
             },
@@ -1043,6 +1048,15 @@ class TheBridgeEndsALowerEntryAtTheCap(unittest.TestCase):
         self.assertTrue(
             any("outgrown Maraudon (the orange wing)" in line for line in lines), lines
         )
+
+    def test_the_outgrown_entry_finishes_while_replacement_planning_rests(self):
+        wrote, written, lines = self.run_pass(unformed=(2, 60))
+        self.assertTrue(wrote)
+        self.assertEqual(written, [("finish", 61)])
+        self.assertTrue(
+            any("outgrown Maraudon (the orange wing)" in line for line in lines), lines
+        )
+        self.assertTrue(any("no door is planned" in line for line in lines), lines)
 
     def test_a_member_inside_keeps_the_run_going(self):
         inside = [dict(r) for r in rows(ALLIANCE, EASTERN_KINGDOMS)]
@@ -1134,3 +1148,139 @@ class ADoorAcrossTheSeaQueuedAndNeverStarted(unittest.TestCase):
         args = campaignplan.unstarted_args("fam", ["a", "b"])
         self.assertEqual(("a", "b", "fam"), args[:2] + args[2:3])
         self.assertEqual(4, len(args))
+
+
+class IdleQuestAtLevelCap(unittest.TestCase):
+    """#3829: a level-60 family on job=quest with no quest target switches to
+    productive level-60 work: dungeon campaign, else gathering."""
+
+    EMPTY_INTENT = {"current_kind": "quest", "current_target": ""}
+    ACTIVE_INTENT = {"current_kind": "quest", "current_target": "creature:3369"}
+
+    def _cap_rows(self, map_id=EASTERN_KINGDOMS):
+        return rows(HORDE, map_id, campaignplan.LEVEL_CAP)
+
+    def _cap_options(self, map_id=EASTERN_KINGDOMS):
+        return campaignplan.options(
+            facts(HORDE, map_id=map_id, level=campaignplan.LEVEL_CAP)
+        )
+
+    def test_capped_family_with_empty_quest_drive_gets_dungeon_campaign(self):
+        opts = self._cap_options()
+        self.assertTrue(opts)
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=opts,
+            gather_job="farm:herbalism",
+            gather_why="herbalism is furthest behind (best 14)",
+        )
+        self.assertEqual(sw.kind, "dungeon")
+        self.assertTrue(sw.job.startswith("dungeon:"))
+        self.assertIn(sw.keyword, campaignplan.CAP_DOORS)
+        self.assertGreater(sw.runs, 0)
+        self.assertIn("no quest target", sw.why)
+
+    def test_capped_family_falls_back_to_gathering_when_no_dungeon_ready(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=[],
+            gather_job="farm:herbalism",
+            gather_why="herbalism is furthest behind (best 14)",
+        )
+        self.assertEqual(sw.kind, "gather")
+        self.assertEqual(sw.job, "farm:herbalism")
+        self.assertIn("farm:herbalism", sw.why)
+
+    def test_family_with_quest_target_keeps_quest(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.ACTIVE_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_levelling_family_keeps_quest(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            rows(HORDE, EASTERN_KINGDOMS, 55),
+            self.EMPTY_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_non_quest_job_is_left_alone(self):
+        sw = campaignplan.idle_quest_switch(
+            "craft",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_bridge_idle_quest_pass_switches_and_logs_one_line(self):
+        import jobs
+        import profloop
+
+        logged = []
+        fake_log = types.SimpleNamespace(
+            info=lambda msg, *a: logged.append(msg % a if a else msg),
+            exception=lambda msg, *a: logged.append("EXC: " + (msg % a if a else msg)),
+        )
+        written_jobs = []
+        queued_entries = []
+        fam = {
+            "names": ["Jork", "Jub"],
+            "leader": {"name": "Jork", "job": "quest"},
+        }
+        ns = _load(
+            ["_idle_quest_pass", "_idle_quest_for"],
+            {
+                "asyncio": asyncio,
+                "campaignplan": campaignplan,
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "profloop": profloop,
+                "log": fake_log,
+                "_fetch_family_intents": lambda: {
+                    "Jork": {"current_kind": "quest", "current_target": ""}
+                },
+                "_queue_level_rows": lambda f: self._cap_rows(),
+                "_planner_facts": lambda key, f, lr: facts(
+                    HORDE,
+                    map_id=EASTERN_KINGDOMS,
+                    level=campaignplan.LEVEL_CAP,
+                    unformed=(2, 60),
+                ),
+                "_fetch_trade_skills": lambda names: {"Jork": {"herbalism": 14}},
+                "_append_planned": lambda key, rows_, finish, opt, source: (
+                    queued_entries.append((key, opt.keyword, source)) or 1
+                ),
+                "_insert_job": lambda name, mode, source: written_jobs.append(
+                    (name, mode, source)
+                ),
+            },
+        )
+        me = types.SimpleNamespace()
+        me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+        wrote = asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam}))
+        self.assertFalse(wrote)
+        self.assertEqual(queued_entries, [])
+        # wow-overseer#3829 What: dungeon campaign, else gathering; with empty
+        # dungeon options (unformed) and herbalism on the family, expect farm:herbalism.
+        self.assertEqual(
+            written_jobs,
+            [
+                ("Jork", "farm:herbalism", campaignplan.IDLE_QUEST_SOURCE),
+                ("Jub", "farm:herbalism", campaignplan.IDLE_QUEST_SOURCE),
+            ],
+        )
+        self.assertEqual(len(logged), 1)
+        self.assertIn("farm:herbalism", logged[0])

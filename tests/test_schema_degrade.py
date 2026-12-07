@@ -292,7 +292,15 @@ class TheArbitrationIsNotRegressed(unittest.TestCase):
         # rather than reading the map itself; the constant has to still be
         # what the book compares against, or the grace is a different length.
         self.assertIn("_travelAims.WithinHandbackGrace(name)", wheel)
-        self.assertIn("TRAVEL_HANDBACK_SECONDS", _code(_handback_grace()))
+        # The book asks MovementOwner() since mod-overseer f89b490 (#1607),
+        # which is built with the constant and compares against it.
+        self.assertIn(
+            "MovementOwner().WithinHandbackGrace(name, ", _code(_handback_grace())
+        )
+        self.assertIn(
+            "MovementOwnership movement{column, TRAVEL_HANDBACK_SECONDS}",
+            _code(_source()),
+        )
         self.assertIn("CanBeSentToNpc(botAI)", wheel)
         self.assertIn("travelTarget.empty()", wheel)
 

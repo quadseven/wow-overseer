@@ -390,6 +390,153 @@ class PerCohortSlots(unittest.TestCase):
         self.assertIsNot(first, second)
         self.assertIsNone(first.holder)
 
+    def test_get_slot_does_not_create_and_all_slots_tracks_live_slots(self):
+        store = claims.Claims(releasable=economy)
+        self.assertIsNone(store.get_slot("Zug"))
+        self.assertEqual(store.all_slots(), ())
+        own = store.slot_for(None)
+        zug = store.slot_for("Zug")
+        self.assertIs(store.get_slot("Zug"), zug)
+        self.assertEqual(set(store.all_slots()), {own, zug})
+        store.forget_slot("Zug")
+        self.assertIsNone(store.get_slot("Zug"))
+        self.assertEqual(store.all_slots(), (own,))
+
+    def test_set_slot_and_slot_key_precedence(self):
+        store = claims.Claims(releasable=economy)
+        custom = claims.new_column_slot(releasable=economy)
+        cohort = types.SimpleNamespace(key="Zug", slot_key="Zug:solo")
+        store.set_slot(cohort, custom)
+        self.assertIs(store.get_slot(cohort), custom)
+        self.assertIs(store.slot_for("Zug:solo"), custom)
+        self.assertIsNone(store.get_slot("Zug"))
+
+
+class WalkLedgerAndOccupancyRegistry(unittest.TestCase):
+    """Single canonical guild walk occupancy seam on Claims (#3766)."""
+
+    def test_registry_covers_all_nine_guild_walk_passes(self):
+        labels = [label for label, _attr in claims.GUILD_WALK_SOURCES]
+        attrs = [attr for _label, attr in claims.GUILD_WALK_SOURCES]
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertEqual(len(attrs), len(set(attrs)))
+        self.assertEqual(
+            set(attrs),
+            {
+                "_guild_run_names",
+                "_job_steps",
+                "_corps_steps",
+                "_dues_walks",
+                "_guild_mail_runs",
+                "_crafter_walks",
+                "_post_walks",
+                "_train_walks",
+                "_gear_fetch_walks",
+            },
+        )
+
+    def test_walk_ledger_tracks_releases_prunes_and_excludes(self):
+        ledger = claims.WalkLedger()
+        ledger.track("post walk", "Brug", 10.0)
+        ledger.track("dues walk", "Grog", 100.0)
+        ledger.register("guild run", lambda: {"Ugga"})
+        self.assertEqual(ledger.busy(), {"Brug", "Grog", "Ugga"})
+        self.assertEqual(ledger.busy(exclude=("guild run",)), {"Brug", "Grog"})
+        self.assertEqual(
+            ledger.holders(exclude=("dues walk",)),
+            {"post walk": {"Brug"}, "guild run": {"Ugga"}},
+        )
+        ledger.prune("post walk", now=200.0, ttl=60.0)
+        self.assertNotIn("Brug", ledger.busy())
+        ledger.release("dues walk", "Grog")
+        self.assertEqual(ledger.busy(), {"Ugga"})
+
+    def test_guild_busy_reads_every_registered_pass_from_owner(self):
+        store = claims.Claims()
+        owner = types.SimpleNamespace(
+            _guild_run_names={"RunBot"},
+            _job_steps={"JobBot": 1.0},
+            _corps_steps={"CorpsBot": 1.0},
+            _dues_walks={"DuesBot": 1.0},
+            _guild_mail_runs={"MailBot": 1.0},
+            _crafter_walks={"CraftBot": 1.0},
+            _post_walks={"PostBot": 1.0},
+            _train_walks={"TrainBot": 1.0},
+            _gear_fetch_walks={"FetchBot": 1.0},
+        )
+        busy = store.guild_busy(owner, {"ExtraBot"})
+        self.assertEqual(
+            busy,
+            {
+                "RunBot",
+                "JobBot",
+                "CorpsBot",
+                "DuesBot",
+                "MailBot",
+                "CraftBot",
+                "PostBot",
+                "TrainBot",
+                "FetchBot",
+                "ExtraBot",
+            },
+        )
+        without_run = store.guild_busy(owner, exclude=("guild run",))
+        self.assertNotIn("RunBot", without_run)
+        self.assertIn("PostBot", without_run)
+
+    def test_guild_busy_rejects_unknown_exclude_label(self):
+        store = claims.Claims()
+        owner = types.SimpleNamespace()
+        with self.assertRaises(ValueError):
+            store.guild_busy(owner, exclude=("not a real walk",))
+
+    def test_guild_held_includes_post_walk_for_stranded_knight_release(self):
+        store = claims.Claims()
+        owner = types.SimpleNamespace(
+            _job_steps={},
+            _post_walks={"Brug": 1.0},
+            _train_walks={"Brug": 2.0},
+        )
+        held = store.guild_held(owner, exclude=("job step",))
+        self.assertEqual(held["post walk"], {"Brug"})
+        self.assertEqual(held["class trainer walk"], {"Brug"})
+        self.assertNotIn("job step", held)
+        freed, labels = store.freed_knights_for(owner, [knight("Brug")])
+        self.assertEqual(freed, {"Brug"})
+        self.assertEqual(labels, {"Brug": ("class trainer walk", "post walk")})
+
+    def test_freed_knights_for_frees_every_non_job_pass_and_filters_labels(self):
+        store = claims.Claims()
+        dk = knight("Brug")
+        warrior = knight("Grug", class_id=1)
+        for label, attr in claims.GUILD_WALK_SOURCES:
+            with self.subTest(label=label, attr=attr):
+                owner = types.SimpleNamespace(**{attr: {"Brug": 1.0, "Grug": 1.0}})
+                freed, labels = store.freed_knights_for(owner, [dk, warrior])
+                if label == "job step":
+                    self.assertEqual(freed, set())
+                    self.assertEqual(labels, {})
+                else:
+                    self.assertEqual(freed, {"Brug"})
+                    self.assertEqual(labels, {"Brug": (label,)})
+
+    def test_freed_knights_for_honors_exclude_and_keeps_own_job_step(self):
+        store = claims.Claims()
+        owner = types.SimpleNamespace(
+            _job_steps={"Brug": 1.0},
+            _post_walks={"Brug": 2.0},
+        )
+        freed, labels = store.freed_knights_for(owner, [knight("Brug")])
+        self.assertEqual(freed, set())
+        self.assertEqual(labels, {})
+
+        only_post = types.SimpleNamespace(_post_walks={"Brug": 2.0})
+        freed_ex, labels_ex = store.freed_knights_for(
+            only_post, [knight("Brug")], exclude=("post walk",)
+        )
+        self.assertEqual(freed_ex, set())
+        self.assertEqual(labels_ex, {})
+
 
 if __name__ == "__main__":
     unittest.main()

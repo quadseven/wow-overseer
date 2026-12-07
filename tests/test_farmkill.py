@@ -5,6 +5,7 @@ last classes read bridge.py and places.py to pin the wiring: the survey SQL,
 the one travel-aim writer, and the zone of a creature spawn.
 """
 
+import dataclasses
 import pathlib
 import re
 import unittest
@@ -260,6 +261,99 @@ class ACreatureSpawnHasAZone(unittest.TestCase):
 
     def test_an_unknown_map_names_none(self):
         self.assertEqual(0, places.zone_id_at(99999, 0.0, 0.0))
+
+
+class SkinningIsACreatureFieldNotANodeField(unittest.TestCase):
+    """`farm:skinning` (#2416): the corpse-field slice of the farm job.
+
+    A skinner's field is beasts its skinning can take, never gathering
+    nodes: the node survey is rejected for this order outright.
+    """
+
+    def skin_order(self):
+        return farmjob.Order(
+            job="farm:skinning", skill="skinning", name="skinning skill"
+        )
+
+    def skinner(self, value=16):
+        skills = {name: {} for name in FAMILY}
+        skills["Bork"] = {"skinning": value}
+        return skills
+
+    def test_a_beast_inside_the_skin_cap_is_the_field(self):
+        # Skinning 16 caps at creature level 11 (guildjobs.skinnable_level).
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(
+                skills=self.skinner(16),
+                creatures=(creature(1000, 0, level=10), creature(2000, 0, level=40)),
+                spawns=(node(500, 0),),
+            ),
+        )
+        self.assertEqual(farmjob.WALK, step.action)
+        self.assertIsInstance(step.spawn, farmjob.Creature)
+        self.assertEqual(10, step.spawn.level)
+
+    def test_no_beast_inside_the_cap_ends_with_the_cap_named(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(skills=self.skinner(16), creatures=(creature(1000, 0, level=40),)),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("level 11", step.line)
+
+    def test_nobody_with_skinning_ends_naming_the_trade(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(
+                skills={name: {} for name in FAMILY},
+                creatures=(creature(1000, 0, level=10),),
+            ),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("nobody in the family has skinning", step.line)
+
+    def test_the_node_survey_is_never_used(self):
+        step = farmjob.decide(
+            self.skin_order(),
+            reads(skills=self.skinner(16), creatures=(), spawns=(node(500, 0),)),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertNotIn("node", step.line)
+
+    def test_the_skin_action_is_bounded_by_the_farm_time_box(self):
+        # The bounded action: one farm order, one time box between renewals,
+        # exactly as for a node trade; the module's grind does the skinning
+        # at the field the walk reaches.
+        order = dataclasses.replace(self.skin_order(), time_box=600)
+        step = farmjob.decide(
+            order,
+            reads(
+                skills=self.skinner(16),
+                creatures=(creature(1000, 0, level=10),),
+                now=601.0,
+            ),
+        )
+        self.assertEqual(farmjob.END, step.action)
+        self.assertIn("10-minute time box", step.line)
+
+    def test_the_skin_cap_matches_the_modules_cap(self):
+        # farmjob.skin_cap mirrors guildjobs.skinnable_level (the module's
+        # own skinning cap); pin the two formulas to each other so the
+        # planner's bound cannot drift from what the world allows skinning.
+        import guildjobs
+
+        for value in (1, 16, 75, 99, 100, 150, 225, 300):
+            self.assertEqual(
+                guildjobs.skinnable_level(value), farmjob.skin_cap(value), value
+            )
+
+    def test_advances_until_the_skinning_cap(self):
+        self.assertTrue(farmjob.advances("farm:skinning", {"skinning": 16}))
+        self.assertTrue(farmjob.advances("farm:skinning", {"skinning": 299}))
+        self.assertFalse(farmjob.advances("farm:skinning", {"skinning": 300}))
+        self.assertFalse(farmjob.advances("farm:skinning", {"skinning": 0}))
+        self.assertFalse(farmjob.advances("farm:skinning", {}))
 
 
 if __name__ == "__main__":

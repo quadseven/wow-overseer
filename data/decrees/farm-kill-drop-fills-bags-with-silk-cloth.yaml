@@ -1,0 +1,62 @@
+# A family on a kill-drop farm order for Silk Cloth (item 4306) walks to a creature field and its bags gain
+# the cloth (wow-overseer issue 2524). Silk Cloth is dropped by creatures and by no node. The control
+# resolves a `farm:<item entry>` order only to gathering nodes, finds none for this entry and ends the
+# job, so the bags stay empty of the cloth. The Zug family starts beside Gazlowe in the Barrens and is
+# grouped around Zug so the followers walk with the leader (a solo headless bot has no master). The act
+# waits for the cast to be online, because a job row for a character who is not online is refused. Four
+# backpack slots are freed for every member so the drops have somewhere to land. The farm order ends on its
+# own at its count or at its 90 minute time box, so the run lasts two hours.
+# Scope: the bags half of the ticket's live box only. At least 1 Silk Cloth held at the end, none at the
+# start. The other half, a crafter's character_skills value rising from a later cast, needs hours of crafting
+# after the farm and a recipe still orange or yellow for the crafter; it is not asserted, and the criterion
+# below names the bags half only, so it matches no checkbox of the ticket and a run can post evidence
+# without ticking the box.
+# Fix: wow-overseer pull 2526.
+decree: v1
+id: farm-kill-drop-fills-bags-with-silk-cloth
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 2524
+    criterion: "Live: a family member's bags gain the farmed entry (Silk Cloth)."
+fix: {repo: quadseven/wow-overseer, commit: "38117d27fe2249ab89179faf4389ace941996a48"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 2h
+cast:
+  - who: family:zug
+    set: {alive: true, free_backpack_slots: 4, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position and free backpack slots"
+arrange:
+  - group: {members: family:zug, leader: Zug}
+act:
+  - at: 0s
+    roster: {who: family:zug, job: "farm:4306"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: the-family-starts-in-the-barrens
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (@cast) AND map_id = 1
+    expect: {scalar: "= 5"}
+  - name: no-silk-cloth-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COALESCE(SUM(count), 0) FROM item_instance WHERE owner_guid IN (@cast) AND itemEntry = 4306
+    expect: {scalar: "= 0"}
+  - name: the-farm-order-was-delivered
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'job' AND command LIKE 'farm%' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: silk-cloth-was-gathered
+    role: check
+    when: end
+    sql: |
+      SELECT COALESCE(SUM(count), 0) FROM item_instance WHERE owner_guid IN (@cast) AND itemEntry = 4306
+    expect: {scalar: ">= 1"}

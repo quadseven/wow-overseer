@@ -665,6 +665,23 @@ class NoProposalCrossesAContinentOrUsesAWithheldDoor(unittest.TestCase):
                                 proposal.keyword, dungeonpath.WITHHELD_DOORS
                             )
 
+    def test_the_party_hears_why_stratholme_waits_as_a_guildmate_would(self):
+        # #3669: the reason a proposal gives for passing over Stratholme is
+        # said in party chat. It names the locked exits, never bots or buttons.
+        said = []
+        for race in (ALLIANCE_RACE, HORDE_RACE, 0):
+            for home in (EASTERN_KINGDOMS, KALIMDOR):
+                for level in range(50, 61):
+                    members, rows = _family(level, race, home)
+                    proposal = council._dungeon_proposal(members, rows, [])
+                    if proposal is not None and "locked gate" in proposal.said:
+                        said.append(proposal.said)
+        self.assertTrue(said, "no proposal passed over Stratholme with its reason")
+        for line in said:
+            with self.subTest(line=line):
+                self.assertIn("no known safe way back out", line)
+                self.assertNotRegex(line.lower(), r"\bbots?\b|button")
+
     def test_a_horde_family_never_gets_a_door_inside_stormwind(self):
         for home in (EASTERN_KINGDOMS, KALIMDOR):
             for level in range(10, 61):

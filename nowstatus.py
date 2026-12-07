@@ -190,6 +190,16 @@ _RULES = (
         ),
     ),
     (
+        # The Molten Core hold (mcorder.standing, #3805): the order stands
+        # queued and the family prepares, so the tile says why the raid waits.
+        re.compile(
+            r"^moltencore: (?P<s>\w+)'s family: Molten Core waits: (?P<why>.+)$"
+        ),
+        "family",
+        "raid_wait",
+        lambda m: ("Preparing for Molten Core", m["why"]),
+    ),
+    (
         re.compile(r"^standin: (?P<s>\w+)'s family: (?P<why>.+)$"),
         "family",
         "standin",
@@ -805,6 +815,9 @@ def _from_intent(intent: dict, steps, now_at, creatures: dict | None = None):
     restarts = _walk_restarts(steps, now_at)
     if restarts >= 3:
         return doing, restart_words(restarts), _first_restart(steps, now_at) or since
+    target = str(intent.get("current_target") or "").strip()
+    if target:
+        return doing, "the walk " + places.walk_words(target, creatures), since
     return doing, "to get there", since
 
 

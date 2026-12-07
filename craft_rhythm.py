@@ -1611,7 +1611,9 @@ def report(plan: Rhythm) -> str:
 
 # The gathering trades a walk to a field serves (#215). Skinning is left out
 # for the reason `gatheraim.lowest_gatherer` gives: it comes off corpses, so
-# roaming is already the walk.
+# roaming is already the walk. wow-overseer#2269 gap 3 decided this stays the
+# case: Skinning does not join NODE_TRADES and gets no separate walk. A family
+# short only of leather roams to kill beasts, which is the skinning walk.
 NODE_TRADES = frozenset({"herbalism", "mining"})
 
 
@@ -1821,7 +1823,7 @@ def route_request(
     if zone_minimums is not None:
         return _route_zone_source(request, label, trade, skills, zone_minimums)
     holders = sorted(
-        (name for name, held in skills.items() if int(held.get(trade, 0)) > 0),
+        (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
         key=lambda name: (name != request.character, name.casefold()),
     )
     if holders:
@@ -1850,9 +1852,9 @@ def _route_zone_source(request, label, trade, skills, zone_minimums):
     minimum = int(minimum)
     holders = sorted(
         (
-            (name, int(held.get(trade, 0)))
-            for name, held in skills.items()
-            if int(held.get(trade, 0)) > 0 and int(held.get(trade, 0)) >= minimum
+            (name, int(trades.get(trade, 0)))
+            for name, trades in skills.items()
+            if int(trades.get(trade, 0)) > 0 and int(trades.get(trade, 0)) >= minimum
         ),
         key=lambda row: (row[0] != request.character, row[0].casefold()),
     )
@@ -1926,6 +1928,7 @@ def take_requests(
     held: dict,
     now: float,
     zone_minimums=None,
+    listed=None,
 ) -> list:
     """Route every request not already acted on; return the new routes.
 
@@ -1935,6 +1938,12 @@ def take_requests(
     answers it. Every route a request still answers has its `seen` refreshed.
     `held` should carry each possible gatherer's count too: a gatherer's count
     at routing is its route's `base`.
+
+    `listed` is entry -> live auction listings (None when the house was not
+    read). An open buy route past GATHER_SECONDS whose reagent the house lists
+    none of falls back to a family member who holds the gathering trade - the
+    inverse of `escalate_requests` - so the rhythm can vote gathering instead
+    of holding job=craft on a purchase with nothing to buy.
     """
     _refresh(pending, requests, now)
     routed = []
@@ -1962,7 +1971,48 @@ def take_requests(
             base=base,
         )
         routed.append(pending[key])
+    _fallback_buy_routes(pending, listed, kinds, skills, held, now)
     return routed
+
+
+def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> None:
+    """Move an open buy route the house cannot answer to a family gatherer, once.
+
+    The inverse of `escalate_requests`: a buy route open past GATHER_SECONDS
+    whose reagent the house lists none of is routed to gather for a member who
+    holds the trade, so the family leaves job=craft to gather it rather than
+    casting nothing while a purchase has nothing to buy. Written in place.
+    """
+    for key, route in sorted(pending.items()):
+        if route.closed or route.how != ROUTE_BUY or now - route.since < GATHER_SECONDS:
+            continue
+        entry = int(route.request.entry)
+        if listed is not None and listed.get(entry, 0) > 0:
+            continue  # the house lists it, keep buying
+        kind = kinds.get(entry)
+        if kind is None:
+            continue
+        item_class, subclass = int(kind[0]), int(kind[1])
+        trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
+        if not trade:
+            continue
+        holders = sorted(
+            (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
+            key=lambda name: (name != route.request.character, name.casefold()),
+        )
+        if not holders:
+            continue
+        who = holders[0]
+        pending[key] = replace(
+            route,
+            how=ROUTE_GATHER,
+            who=who,
+            why="the house lists none of %s, so %s gathers it"
+            % (route.request.label, who),
+            base=(
+                int(held.get((who, entry), 0)) if who != route.request.character else 0
+            ),
+        )
 
 
 def _answered(route: Route, held: dict) -> int:

@@ -33,6 +33,7 @@ the order and what the Watcher is doing.
 | `OVERSEER_WATCHER_NAME` | The observer character's name (default `Watcher`). |
 | `OVERSEER_DIRECTOR_TOKEN` | Key for the HTTP order. Unset closes the HTTP door. |
 | `WATCH_CYCLE_SECONDS` | How often the director decides (default 3). |
+| `OVERSEER_WATCH_ATTACH` | `1` points the Watcher's view at its target (`watch <name>`, `unwatch`) instead of moving it with `.appear` (default off). The worldserver must run a mod-overseer that parses those lines. A target on another map or instance is reached by the old `.appear` route first, then watched. |
 | `WOW_STREAMED_CHARACTERS` | Must list the observer for the site to show its card. |
 
 The character, its game account and the client that logs it in are the
@@ -61,7 +62,8 @@ once: a crash after sending but before acknowledgement may repeat a notice.
 ## Molten Core first-kill self-order
 
 When the guild's eligible approved seats (online, level 50 or more) meet the
-first-kill quorum, no campaign or Molten Core order is ahead, and no order for
+first-kill quorum, the level 60 seats among them meet it too (below),
+no campaign or Molten Core order is ahead, and no order for
 the family ended inside its wait, each bridge queue pass writes the same
 first-kill queue row a typed order writes. It never rewrites the lineup.
 
@@ -71,6 +73,24 @@ first-kill queue row a typed order writes. It never rewrites the lineup.
 
 The log has one `moltencore:` line per family per change: ordered, short (by
 how many seats, tanks or healers), or waiting behind a named queue row.
+
+The order is written only when the formed seats are ready: the quorum counts
+a seat only at level 60. Attunement is not counted: on this realm
+`acore_world.dungeon_access_template` id 24 (map 409) asks only min_level 50,
+and `dungeon_access_requirements` has no row for it. An order
+already standing is held the same way on every queue pass, flag on or off.
+While its approved lineup fails that gate, the order is parked: a started one
+goes back to `queued` (never `cancelled`) and the family's job back to quest,
+and the queue, the planner and every other pass see the family free to level
+and run dungeons. Once the gate passes, the order waits
+for any running entry to finish and the queue starts it again. The family
+tile says why the raid waits ("Molten Core waits: 27 of 40 at level 60; ..."): the
+hold's `moltencore:` line is said on change and again every five minutes while
+the hold lasts, so the tile keeps it. After a bridge restart every queued
+self-order counts as held until the first queue pass has judged it. A started
+order is held on the approved lineup, so a raider logging off never puts it
+back; a queued one is released only when the roster that would form now
+passes the gate.
 
 ## Trade turn between dungeon runs
 
@@ -87,10 +107,15 @@ reorders an entry.
 | `TRADE_TURN_SECONDS` | Length of the turn (default 1200). 0 turns the rule off. |
 
 A turn starts on the first queue pass after a run ends with no run in
-progress, once per finished run, and only when some member has a trade below
+progress, once per finished run (the newest run led by any member of the
+family, so a change of leader is not a new run), and only when some member has a trade below
 the profession cap. Its start is stored in `overseer_dungeon_queue_turn`, so a
 restart resumes the turn with its remaining time. The log has one line for
 each turn start, end and skip, naming the family and the reason.
+
+A person's queue order (the site's decree or the Discord `queue` order) ends
+the family's live turn in the same write, so the order's first entry starts on
+the next queue pass. The overseer's own writers (planner, farm, spire) do not.
 
 ## Realm roller
 
@@ -146,6 +171,41 @@ Each snapshot also includes `pre_wedge`:
 
 The JSONL keeps hashed family keys so a wedge spanning consecutive samples
 is counted once, including across watcher restarts.
+
+## Worldserver log watcher
+
+`tools/log_watcher.py` reads recent worldserver log lines every 5 minutes and
+flags repeating per-character failure signatures:
+
+- `lava`: `stands in lava` or `is in lava again`, 5 or more times in 10 minutes
+  for one character (owning ticket `quadseven/mod-overseer#1573`).
+- `walk_restart`: `the walk has ended and restarted N times` with `N` of 5 or
+  more for one character.
+- `refusal`: the same refusal text repeated 10 or more times in 60 minutes for
+  one character.
+
+Each `(character, signature)` is reported at most once per signature window;
+`--state` (`LOG_WATCHER_STATE`) persists the last alert timestamp across runs.
+Log input comes from `--log-file` (`LOG_WATCHER_LOG_FILE`), `--log-helper`
+(`OVERSEER_REALM_LOGS`), or `kubectl logs` via `--namespace`
+(`LOG_WATCHER_NAMESPACE`). When `--github-comment`
+(`LOG_WATCHER_GITHUB_COMMENT=1`) is set, each alert with an owning ticket
+updates one marked living comment in place; `--fleet-board`
+(`LOG_WATCHER_FLEET_BOARD`) posts one summary line per alert.
+
+The units under `systemd/` run it every 5 minutes as `wow-overseer`:
+
+```sh
+sudo install -D -m 0644 systemd/log-watcher.env.example \
+  /etc/wow-overseer/log-watcher.env
+sudoedit /etc/wow-overseer/log-watcher.env
+sudo install -D -m 0644 systemd/log-watcher.service \
+  /etc/systemd/system/log-watcher.service
+sudo install -D -m 0644 systemd/log-watcher.timer \
+  /etc/systemd/system/log-watcher.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now log-watcher.timer
+```
 
 ## Clip retention
 

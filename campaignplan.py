@@ -109,6 +109,7 @@ from dataclasses import dataclass, replace
 
 import council
 import dungeonpath
+import jobs
 
 # The source a planned queue entry carries, so the queue's own rows say which
 # entries the operator ordered and which this module chose: SOURCE_JEV when
@@ -1293,9 +1294,9 @@ class Due:
 
     reason: str = ""
     finish: int = 0
-    # The head is ended for teaching nothing (#1400), so it ends even when no
-    # other door is chosen, and the family quests.
-    dry: bool = False
+    # A dry door (#1400) or a lower door at the cap (#3282) is retired even
+    # when there is no replacement.
+    finish_without_replacement: bool = False
 
 
 def due(rows: list, leader: dict | None, level_rows: list, dry=None) -> Due:
@@ -1375,10 +1376,15 @@ def _outgrown(head: dict, level_rows: list, dry=None) -> Due:
             "the family has outgrown %s (every member is at the level cap of "
             "%d, it tops out at %d)" % (run.place, LEVEL_CAP, run.ceiling),
             finish=int(head["id"]),
+            finish_without_replacement=True,
         )
     why = _dry(dry, run.keyword, min(weakest) if weakest else 0)
     if weakest and why:
-        return Due("%s is %s" % (run.place, why), finish=int(head["id"]), dry=True)
+        return Due(
+            "%s is %s" % (run.place, why),
+            finish=int(head["id"]),
+            finish_without_replacement=True,
+        )
     return Due()
 
 
@@ -1598,3 +1604,105 @@ def page_view(
 def portal_coverage() -> set:
     """Every portal keyword the planner sends a family through or counts."""
     return set(BY_KEYWORD) | set(ALTERNATES)
+
+
+# Source tag for jobs or queue entries written when a level-60 family's quest
+# drive stands idle with no target (quadseven/wow-overseer#3829).
+IDLE_QUEST_SOURCE = "overseer:idle-quest"
+
+# Level-60 dungeon doors (Dire Maul, Blackrock Depths, Scholomance, Lower
+# Blackrock Spire, Stratholme) that a capped family can run.
+CAP_DOORS = frozenset(run.keyword for run in RUNS if run.ceiling >= LEVEL_CAP)
+
+
+@dataclass(frozen=True)
+class IdleQuestSwitch:
+    """Productive level-60 job for a capped family stuck on job=quest with no
+    quest target (quadseven/wow-overseer#3829).
+
+    `job` is '' when the family keeps its current job. Otherwise `kind` is
+    'dungeon' or 'gather', `job` is the writable job string, `keyword` and
+    `runs` describe a dungeon campaign entry, and `why` explains the switch in
+    one line.
+    """
+
+    kind: str = ""
+    job: str = ""
+    keyword: str = ""
+    runs: int = 0
+    why: str = ""
+
+
+def empty_quest_drive(intent: dict | None) -> bool:
+    """Whether `intent` (a row of overseer_family_intent) shows the quest drive
+    active with no target ('Working its quests, waiting for to get there')."""
+    if not intent:
+        return False
+    kind = str(intent.get("current_kind") or "").strip().lower()
+    target = str(intent.get("current_target") or "").strip()
+    return kind == jobs.DEFAULT and not target
+
+
+def idle_quest_switch(
+    job: str,
+    level_rows: list,
+    intent: dict | None,
+    *,
+    dungeon_options: list | None = None,
+    gather_job: str = "",
+    gather_why: str = "",
+) -> IdleQuestSwitch:
+    """Hand a level-60 family off an empty quest drive (wow-overseer#3829).
+
+    Only acts when the family is on `quest` (or empty default), every member is
+    at `LEVEL_CAP`, and `overseer_family_intent` shows `current_kind='quest'`
+    with an empty `current_target`. Priority order:
+
+      1. the family's level-60 dungeon campaign (Dire Maul, Blackrock Depths,
+         Scholomance, Lower Blackrock Spire, Stratholme);
+      2. gathering for its crafters (`farm:<trade>` or `farm:<item>`).
+    """
+    standing = str(job or "").strip().lower()
+    if standing not in ("", jobs.DEFAULT):
+        return IdleQuestSwitch()
+    levels = [
+        int(row["level"]) for row in (level_rows or ()) if row.get("level") is not None
+    ]
+    if not levels or min(levels) < LEVEL_CAP:
+        return IdleQuestSwitch()
+    if not empty_quest_drive(intent):
+        return IdleQuestSwitch()
+
+    cap_opts = [
+        opt
+        for opt in (dungeon_options or ())
+        if opt.keyword in CAP_DOORS and jobs.dungeon_job(opt.keyword) is not None
+    ]
+    pick = heuristic(cap_opts)
+    if pick is not None:
+        djob = jobs.dungeon_job(pick.keyword)
+        return IdleQuestSwitch(
+            kind="dungeon",
+            job=djob,
+            keyword=pick.keyword,
+            runs=int(pick.runs or AT_CAP_RUNS),
+            why=(
+                "level-%d family on job=quest with no quest target; "
+                "switching to dungeon campaign %s (%s)" % (LEVEL_CAP, pick.place, djob)
+            ),
+        )
+
+    farm = jobs.farm_order(gather_job)
+    if farm is not None:
+        detail = " (%s)" % gather_why if gather_why else ""
+        return IdleQuestSwitch(
+            kind="gather",
+            job=farm,
+            why=(
+                "level-%d family on job=quest with no quest target and no "
+                "level-%d dungeon door ready; switching to gathering %s%s"
+                % (LEVEL_CAP, LEVEL_CAP, farm, detail)
+            ),
+        )
+
+    return IdleQuestSwitch()

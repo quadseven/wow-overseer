@@ -704,5 +704,47 @@ class TheWiring(unittest.TestCase):
             self.assertIn(needle, BRIDGE)
 
 
+class QuestStatusCreditsTheHunt(unittest.TestCase):
+    """A droppable item the quest status already credits ends the hunt.
+
+    The carried read stops at the backpack and worn bags, so an item in
+    the bank counts as not carried there; the world credits it in
+    character_queststatus.itemcount* all the same (#871: Whakk held the
+    Defias Tower Key in the bank while the pass hunted its dropper
+    forever and never reached the chest use behind it).
+    """
+
+    def quest(self):
+        base = book().quests[1498]
+        return dataclasses.replace(
+            base,
+            kills=(),
+            fields=(),
+            uses=(),
+            items=((7923, 1),),
+            droppable=frozenset({7923}),
+            item_slots=(0, 7923, 0, 0, 0, 0),
+        )
+
+    def test_an_item_credited_in_the_status_is_not_hunted(self):
+        # Slot 2 is the key's slot; the member carries nothing.
+        member = who(quest_items={1498: (0, 1, 0, 0, 0, 0)})
+        self.assertFalse(classquest._hunting(self.quest(), member))
+
+    def test_an_item_neither_carried_nor_credited_is_hunted(self):
+        self.assertTrue(classquest._hunting(self.quest(), who()))
+        short = who(quest_items={1498: (0, 0, 0, 0, 0, 0)})
+        self.assertTrue(classquest._hunting(self.quest(), short))
+
+    def test_a_credit_in_the_wrong_slot_does_not_count(self):
+        # Slot 1 is some other item's slot; the key's credit is slot 2 only.
+        member = who(quest_items={1498: (1, 0, 0, 0, 0, 0)})
+        self.assertTrue(classquest._hunting(self.quest(), member))
+
+    def test_the_log_read_carries_the_item_counts(self):
+        for slot in range(1, 7):
+            self.assertIn("itemcount%d" % slot, classquest.LOG_SQL)
+
+
 if __name__ == "__main__":
     unittest.main()
