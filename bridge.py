@@ -17799,19 +17799,33 @@ class Bridge(discord.Client):
 
     async def _scored_equips(self, legacy, names, label: str, tanks=()) -> tuple:
         """`legacy` with every member equipscore can judge judged by its spec's
-        gear score instead (equipscore.plan), and the pass said in one line.
+        gear score instead (equipscore.plan), then checked against the bot's
+        own equip verdict. The pass reports the still-unworn usable count.
 
         A member it cannot judge (no class row, or a world without the
-        columns) keeps the item-level pick. A weapon held back only by a
-        weapon skill is named, so the weapon-skill pass has its evidence.
+        columns) is deferred because the pass cannot prove an item usable.
+        A weapon held back only by a weapon skill is named, so the
+        weapon-skill pass has its evidence.
         """
         wearers = await asyncio.to_thread(_fetch_wearers, list(names))
         gear_rows = await asyncio.to_thread(_fetch_scored_gear, list(names))
         if not wearers or not gear_rows:
-            return tuple(legacy)
+            log.warning("equip: cannot verify carried gear and skills; no equip "
+                        "is queued for %d member(s)", len(names))
+            return ()
+        book = _jev_item_book()
         plan = equipscore.plan(
             legacy, wearers, gear_rows, names, keep_names=OWNER_KEEPS,
-            tanks=tanks, book=_jev_item_book())
+            tanks=tanks, book=book)
+        drive = equipscore.drive_verdicts(
+            wearers, gear_rows, names, book, by_guid=True)
+        # The bot's own scorer also judges each `e` command. Its unchanged
+        # answers often kept a better worn piece that the spec scorer called
+        # an upgrade. Use the instance guid because copies of one entry can
+        # have different random properties or enchants.
+        wanted = tuple(e for e in plan.equips
+                       if drive.get(e.holder, {}).get(e.guid) == equipscore.DRIVE_WEAR)
+        declined = len(plan.equips) - len(wanted)
         if plan.waiting:
             log.info("equip: %d %scarried weapon upgrade(s) wait on a weapon skill a "
                      "weapon master teaches: %s", len(plan.waiting), label,
@@ -17819,13 +17833,18 @@ class Bridge(discord.Client):
                      + ("; ..." if len(plan.waiting) > 8 else ""))
         log.info(
             "equip: judged %d %smember(s) by gear score (spec weights): %d "
-            "carried upgrade(s) to put on, %d weapon(s) wait on a weapon skill; "
-            "%d member(s) left to item level",
+            "carried usable upgrade(s) to put on, %d declined or unverified pick(s), "
+            "%d weapon(s) wait on a weapon skill; %d member(s) deferred without "
+            "a drive verdict",
             len(plan.scored), label,
-            sum(1 for e in plan.equips if e.holder in plan.scored),
-            len(plan.waiting), len({str(n) for n in names} - set(plan.scored)),
+            sum(1 for e in wanted if e.holder in plan.scored), declined,
+            len(plan.waiting), len({str(n) for n in names} - set(drive)),
         )
-        return plan.equips
+        if label == "guild ":
+            log.info("equip: guild-wide carried usable upgrades still unworn: %d "
+                     "across %d online guild member(s)",
+                     len(wanted), len(names))
+        return wanted
 
     async def _write_equips(self, wanted, current: list, label: str = "",
                             holders=(), online=None) -> None:
@@ -17965,8 +17984,8 @@ class Bridge(discord.Client):
         if not names:
             return
         roster = await asyncio.to_thread(_fetch_guild_roster, names)
-        members = [str(m.name) for m in roster
-                   if m.online and str(m.name) not in names]
+        online_names = [str(m.name) for m in roster if m.online]
+        members = [m for m in online_names if m not in names]
         # A ROSTER MEMBER'S GEAR IS THE MODULE'S GEAR DRIVE'S (#1089), the
         # same rule the family pass keeps. Every roster member is outside the
         # family on another family's turn, and an `e` row the drive does not
@@ -17978,17 +17997,21 @@ class Bridge(discord.Client):
             log.warning("guild equip: could not read the enabled roster: %s", exc)
             return
         members = [m for m in members if m not in roster_names]
-        if not members:
-            return
         gear_rows = await asyncio.to_thread(_fetch_surplus_gear, members)
         worn = await asyncio.to_thread(_fetch_family_equipped, members)
-        tanks = await asyncio.to_thread(_fetch_shield_tanks, members)
+        tanks = await asyncio.to_thread(_fetch_shield_tanks, online_names)
         wanted = bag_pressure.guild_equips(
             gear_rows, worn, members, names, keep_names=OWNER_KEEPS, tanks=tanks)
         # The scorer reads every quality: the surplus read above keeps its
         # uncommon floor for the hand-off and the vendor, and a level 20
         # member's best chest is often white.
-        wanted = await self._scored_equips(wanted, members, "guild ", tanks=tanks)
+        # Count every online guild member, including the family and roster
+        # whose equips are driven elsewhere. Only non-roster, non-family
+        # picks are ours to write in this pass.
+        wanted = await self._scored_equips(
+            wanted, online_names, "guild ", tanks=tanks)
+        writable = set(members)
+        wanted = tuple(e for e in wanted if e.holder in writable)
         if not wanted:
             return
         history = await asyncio.to_thread(_equip_history, EQUIP_MEMORY_HOURS,

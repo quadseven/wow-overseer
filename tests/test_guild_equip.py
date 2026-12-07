@@ -218,6 +218,7 @@ class TheModulesGearDriveOwnsTheRoster(unittest.TestCase):
 
     def test_a_roster_member_is_left_to_the_gear_drive(self):
         bridge, _log = _guild_pass(roster={"Ezzo"})
+        self.assertEqual(bridge._scored_equips.await_args.args[1], ["Ezzo", "Blammo"])
         bridge._write_equips.assert_awaited_once()
         wanted = bridge._write_equips.await_args.args[0]
         self.assertEqual([e.holder for e in wanted], ["Blammo"])
@@ -227,6 +228,11 @@ class TheModulesGearDriveOwnsTheRoster(unittest.TestCase):
         bridge, _log = _guild_pass(roster=set())
         wanted = bridge._write_equips.await_args.args[0]
         self.assertEqual({e.holder for e in wanted}, {"Ezzo", "Blammo"})
+
+    def test_a_roster_only_guild_is_still_counted_without_bridge_commands(self):
+        bridge, _log = _guild_pass(roster={"Ezzo", "Blammo"})
+        self.assertEqual(bridge._scored_equips.await_args.args[1], ["Ezzo", "Blammo"])
+        bridge._write_equips.assert_not_awaited()
 
     def test_a_failed_roster_read_writes_nothing(self):
         """Ownership unknown: nobody is asked, the same as the family pass."""
