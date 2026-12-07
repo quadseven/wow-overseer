@@ -44,8 +44,12 @@ FAMILY = "family"
 # Empty Vial, and nothing bought one.
 VENDOR_REAGENTS = "vendor-reagents"
 
+# PROMOTED TO FAMILY (#470). At CORPS the buy reached one alchemist per guild,
+# and a pig held behind other steps held the whole trade with it: every rung
+# of the Alchemy ladder eats a vendor vial. A crafter with no free slot makes
+# room for the buy first (guildjobs._reagent_or_room).
 FEATURES = {
-    VENDOR_REAGENTS: CORPS,
+    VENDOR_REAGENTS: FAMILY,
 }
 
 MAINTENANCE = "maintenance"

@@ -134,6 +134,27 @@ class TransientRefusalsBackOff(unittest.TestCase):
         self.assertEqual(retrygate.hold(nothing).kind, retrygate.GAVE_UP)
 
 
+class PassingRefusalsAreLeftOut(unittest.TestCase):
+    """A caller may name refusals the next moment changes (#2138): they
+    neither count toward the run nor end it."""
+
+    def test_a_run_of_passing_refusals_holds_nothing(self):
+        rows = [combat(1 + 3 * i) for i in range(retrygate.GIVE_UP_AFTER + 1)]
+        passing = frozenset({"character is in combat"})
+        self.assertIsNone(retrygate.hold(rows, passing=passing))
+
+    def test_without_the_set_the_same_rows_give_up(self):
+        rows = [combat(1 + 3 * i) for i in range(retrygate.GIVE_UP_AFTER)]
+        self.assertEqual(retrygate.hold(rows).kind, retrygate.GAVE_UP)
+
+    def test_a_passing_refusal_does_not_end_the_run_behind_it(self):
+        rows = [combat(1), combat(2), other_side(3)]
+        passing = frozenset({"character is in combat"})
+        self.assertEqual(
+            retrygate.hold(rows, passing=passing).kind, retrygate.PERMANENT
+        )
+
+
 class AMisShapedAgeIsNotACrash(unittest.TestCase):
     def test_a_non_numeric_age_reads_as_just_now(self):
         for age in ("2024-01-01 00:00:00", object(), None, ""):

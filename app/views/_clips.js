@@ -8,7 +8,7 @@
 // This only draws them. A clip plays in place in the browser's own video
 // element; nothing is fetched but its metadata until Play.
 
-import { html, raw, state, pendingRead, plural } from "../ui.js";
+import { html, raw, state, pendingRead, plural, item } from "../ui.js";
 import { u } from "../api.js";
 import { clock, toSeconds } from "../models/time.js";
 
@@ -50,6 +50,7 @@ function metaLine(c) {
   parts.push(c.character);
   if (c.view_owner && c.view_owner !== c.character) parts.push("filmed by " + c.view_owner);
   if (c.of > 1) parts.push(c.nth + " of " + c.of);
+  if (c.count > 1) parts.push(c.count + " drops here");
   const when = [dayLabel(c.at), clock(c.at)].filter(Boolean).join(" ");
   if (when) parts.push(when);
   return parts.join(", ");
@@ -81,11 +82,29 @@ export function clipLinks(entry) {
   return html`${list.map((c) => html`<span class="clip-named"><span class="muted">${c.who || c.character}</span> ${clipLink(c)}</span>`)}`;
 }
 
+// The title: a loot clip whose item the server knows draws as the Inventory
+// view draws an item, its icon and its name in the quality colour; anything
+// else is the plain subject.
+function title(c) {
+  if (!c.subject) return "";
+  const known = c.kind === "loot" && c.entry && Number.isFinite(Number(c.quality));
+  return html`<div class="clip-subject">${known ? item({ entry: c.entry, name: c.subject, quality: c.quality, icon: c.icon }) : c.subject}</div>`;
+}
+
+// Each clip folded into a card beyond its newest: a small play button apiece.
+function earlier(c) {
+  const list = c.earlier || [];
+  if (!list.length) return "";
+  return html`<div class="clip-earlier">${list.map((e) => (kept.has(e.url)
+    ? html`<div class="clip-slot" data-clip-slot="${e.url}"></div>`
+    : html`<button type="button" class="clip-link" data-clip="${e.url}"><i class="ph-fill ph-play-circle" aria-hidden="true"></i>Earlier drop, ${clock(e.at) || dayLabel(e.at)}</button>`))}</div>`;
+}
+
 function card(c) {
   const stage = kept.has(c.url)
     ? html`<div class="clip-slot" data-clip-slot="${c.url}"></div>`
     : html`<button type="button" class="clip-stage" data-clip="${c.url}" aria-label="Play the clip: ${c.subject || kindWord(c.kind)}"><i class="ph-fill ph-play" aria-hidden="true"></i></button>`;
-  return html`<article class="card clip-card">${stage}${c.subject ? html`<div class="clip-subject">${c.subject}</div>` : ""}<div class="clip-meta">${metaLine(c)}</div></article>`;
+  return html`<article class="card clip-card">${stage}${title(c)}${c.context ? html`<div class="clip-context">${c.context}</div>` : ""}<div class="clip-meta">${metaLine(c)}</div>${earlier(c)}</article>`;
 }
 
 function chips(clips) {
@@ -122,7 +141,7 @@ export function shelf(read) {
   if (wait) return wait;
   const clips = (read.data && read.data.clips) || [];
   for (const [url, v] of kept) {
-    if (!clips.some((c) => c.url === url)) {
+    if (!clips.some((c) => c.url === url || (c.earlier || []).some((e) => e.url === url))) {
       if (v.pause) v.pause();
       kept.delete(url);
     }

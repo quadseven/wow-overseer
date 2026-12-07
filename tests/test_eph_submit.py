@@ -117,10 +117,28 @@ class ControlAutoTest(Base):
             self.auto()
         self.assertEqual(self.cluster.of("jobs"), [])
 
-    def test_auto_refuses_when_every_set_has_the_fix(self):
+    def test_auto_runs_treatment_alone_when_every_set_has_the_fix(self):
+        # The no-control rule: the fix predates the whole history, so no control
+        # can ever exist. The treatment arm runs alone and the record says so.
         self.compare(OLD, "ahead")
-        with self.assertRaisesRegex(submit.SubmitError, "lacks the fix"):
+        rec = self.auto()
+        self.assertTrue(rec["no_control"])
+        self.assertEqual(rec["runs_wanted"], {"treatment": 3})
+        self.assertEqual({r["arm"] for r in rec["runs"]}, {"treatment"})
+        self.assertTrue(any("control arm: none" in d for d in rec["fidelity_deltas"]))
+        self.assertEqual(len(self.cluster.of("jobs")), 3)
+
+    def test_auto_refuses_when_the_fix_cannot_be_checked(self):
+        # An unreadable comparison is not proof the fix predates every set: refuse.
+        self.compare(OLD, "")
+        with self.assertRaisesRegex(submit.SubmitError, "could not be checked"):
             self.auto()
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_a_named_arm_is_never_widened_to_treatment_alone(self):
+        self.compare(OLD, "ahead")
+        with self.assertRaisesRegex(submit.NoControlError, "lacks the fix"):
+            self.auto(arm="control")
         self.assertEqual(self.cluster.of("jobs"), [])
 
     def test_auto_and_explicit_control_images_are_refused_together(self):
@@ -431,6 +449,33 @@ class ControlAutoTest(Base):
             self.submit(CHECKED, control="manual", control_history=str(self.history))
 
 
+class PickNodeTest(Base):
+    """Without --node a run goes to the lean node with room, not the first listed."""
+
+    def test_a_node_with_room_beats_the_first_listed_node_without(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_the_first_node_wins_when_it_has_the_most_room(self):
+        self.cluster.node_memory.update({"node-a": "32Gi", "node-b": "4Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_when_stats_are_unreadable(self):
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_explicit_node_is_unchanged(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(
+            submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
+        )
+        with self.assertRaises(submit.SubmitError):
+            submit._pick_node(self.cfg, "full", "node-b", self.kube)
+
+    def test_a_class_only_one_node_takes_still_goes_there(self):
+        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
+
+
 class SubmitTest(Base):
     def _run_conf(self, suffix):
         cm = next(
@@ -480,6 +525,30 @@ class SubmitTest(Base):
             if c["metadata"]["name"].endswith(suffix)
         )  # fmt: skip
         return cm["data"][f"{group}.overrides.conf"]
+
+    def test_a_named_cast_member_is_added_to_the_headless_roster_in_both_arms(self):
+        # The world logs in only Overseer.HeadlessRoster names; a quester or raid
+        # seat named in the cast must be listed or it never logs in.
+        text = GUZZLER.replace(
+            "arrange:\n",
+            '  - who: Kellan\n    set: {alive: true}\n    ceiling: "alive only"\narrange:\n',
+            1,
+        )
+        rec = self.submit(text, **CONTROL)
+        for suffix in ("-c1", "-t1"):
+            keys = confmerge.parse(self._conf(suffix))
+            self.assertEqual(keys["Overseer.HeadlessRoster"], '"Grug,Zug,Kellan"')
+        self.assertTrue(
+            any("headless roster: Kellan" in d for d in rec["fidelity_deltas"])
+        )
+
+    def test_a_family_only_cast_leaves_the_headless_roster_alone(self):
+        rec = self.submit(**CONTROL)
+        self.assertEqual(
+            confmerge.parse(self._conf("-t1"))["Overseer.HeadlessRoster"],
+            '"Grug,Zug"',
+        )
+        self.assertFalse(any("headless roster" in d for d in rec["fidelity_deltas"]))
 
     def test_control_drop_keys_removes_them_from_the_control_arm_only(self):
         rec = self.submit(

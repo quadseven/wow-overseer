@@ -1,0 +1,55 @@
+# A level 60 roster family member with the gold and no Riding learns Riding through the roster learn errand
+# (wow-overseer issue 2625). Og is a Human Mage on the roster with no Riding row (skill 762); the start
+# preconditions below check his level, the missing skill and a purse above the fee. Before the fix the family riding
+# step wrote a walk-to-trainer cast row, which mod-overseer's MailWalkGate refuses for every roster character ("aim it
+# through travel_npc"), so no rank was ever bought. The fix (pull 3788) has bridge._ranks_due append skill 762 to the
+# member's due ranks, so the learn errand aims the riding trainer and TrainOnArrival buys the rank.
+# Scope: ONE member learning Apprentice Riding inside 45 minutes. It does not show the ticket's family-wide read, so
+# the criterion below names the single-member claim; a pass posts evidence and ticks nothing. Og starts at the
+# Goldshire inn (Innkeeper Farley, one spawn), a short walk from the Human riding trainer Randal Hunter (one spawn) at
+# Eastvale; no gold, level or skill is granted, so a member too poor for the fee plus float fails the start
+# precondition instead of the check. The family rests, so the learn errand is the only thing that can move him; a
+# member the bridge never aims leaves no Riding row in either arm.
+# Fix: wow-overseer pull 3788 (squash commit below).
+decree: v1
+id: family-member-learns-riding-through-the-learn-errand
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2625, criterion: "a level 60 family member with the gold and no Riding learns Apprentice Riding through the learn errand within 45 minutes (single member; the family-wide count is not asserted here)"}
+fix: {repo: quadseven/wow-overseer, commit: "375841ad8ebe861375aaccc81ac2f0023ad30029"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Og
+    set: {alive: true, at: {creature: "Innkeeper Farley"}}
+    ceiling: "position only; no level, gold, skill or item granted"
+act:
+  - at: 0s
+    roster: {who: Og, job: "rest"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: og-is-level-sixty-with-no-riding
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      WHERE c.guid = @Og AND c.level = 60
+        AND NOT EXISTS (SELECT 1 FROM character_skills s WHERE s.guid = c.guid AND s.skill = 762)
+    expect: {scalar: "= 1"}
+  # The bridge's due rule asks for the trainer's fee plus a one gold float
+  # (guildjobs.FAMILY_RIDING_FLOAT); 20 gold is above any Apprentice fee on this realm.
+  - name: og-holds-more-than-the-apprentice-fee
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters WHERE guid = @Og AND money >= 200000
+    expect: {scalar: "= 1"}
+  - name: og-learned-riding
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_skills WHERE guid = @Og AND skill = 762 AND value >= 1
+    expect: {scalar: "= 1"}

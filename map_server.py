@@ -31,6 +31,7 @@ import apiv2
 from apiv2 import members as v2_members
 from apiv2 import operator as v2_operator
 from apiv2 import presence as v2_presence
+from apiv2 import run as v2_run
 from apiv2._context import Context as _V2Context
 import agenda
 import appbuild
@@ -130,6 +131,16 @@ ITEMS = armory.ItemBook.load(HERE)
 CRAFTBOOK = tradespec.load_craftbook(HERE)
 ITEM_COSTS = itemsource.load_costs(HERE)
 PORT = int(os.environ.get("PORT", "8080"))
+# THE READ-ONLY LISTENER. Same process, same GET table, and no write route at
+# all (ReadOnlyHandler). It exists for callers that may read the realm but
+# must never steer it: an agent pod that runs a third-party model can be
+# talked into a POST, and the main port has no auth by design (see the note
+# above _FRAMES). A network policy admits such callers to this port only.
+READONLY_PORT = int(os.environ.get("READONLY_PORT", "8081"))
+# Both listeners bind every interface: in a pod the only interface outside
+# loopback is the pod network, and the Service and network policies decide
+# who reaches each port.
+LISTEN_HOST = "0.0.0.0"  # noqa: S104 - pod network; access is set by policy
 # WHERE THIS COPY IS MOUNTED. "" at the root, "/dev" under a path. Read
 # once at import exactly as PORT is, and deliberately allowed to raise:
 # basepath.py says why a value that was SET and cannot be read must stop
@@ -4680,8 +4691,79 @@ def _read_boss_kills(roster: list, subjects: list) -> list:
         )
 
 
+# Clears are decided by a credited final-boss kill joined to the run it landed
+# in. This read is independent of the Chronicle's 20,000 events and 500 runs.
+_CLIP_CLEAR_CAP = 5000
+_CLIP_CLEAR_SQL = (
+    "SELECT e.map AS map_id, e.character_name, e.subject_id, "
+    "e.first_seen AS at, r.leader_name AS leader, r.id AS run_id "
+    "FROM overseer_event e JOIN overseer_dungeon_run r "
+    "ON r.map_id = e.map AND e.first_seen >= r.started_at "
+    "AND (r.ended_at IS NULL OR e.first_seen <= r.ended_at) "
+    "WHERE e.kind = 'boss_kill' AND e.character_name IN ({members}) "
+    "AND r.leader_name COLLATE utf8mb4_unicode_ci IN ({leaders}) "
+    "AND e.map IN ({maps}) "
+    "AND e.subject_id IN ({bosses}) ORDER BY e.first_seen ASC LIMIT %s"
+)
+
+
+def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
+    """All credited final-boss kills matched to same-family runs.
+
+    None means the deciding read filled its cap, so this scan must write no
+    clear. Final bosses reuse the encounter order already used by run cards.
+    """
+    maps = sorted({int(map_id) for map_id in maps})
+    if not maps:
+        return []
+    family_of = {
+        str(member): str(family)
+        for family, members in families.items()
+        for member in members
+    }
+    final_bosses = {}
+    with realmread.Session(_connect) as rd:
+        for map_id in maps:
+            bosses = v2_run._boss_creatures(rd, map_id)
+            if bosses:
+                final_bosses[map_id] = int(bosses[-1][0])
+        if not final_bosses:
+            return []
+        sql = _CLIP_CLEAR_SQL.format(
+            members=", ".join(["%s"] * len(roster)),
+            leaders=", ".join(["%s"] * len(roster)),
+            maps=", ".join(["%s"] * len(final_bosses)),
+            bosses=", ".join(["%s"] * len(final_bosses)),
+        )
+        rows = rd.rows(
+            sql,
+            (*roster, *roster, *sorted(final_bosses),
+             *[final_bosses[m] for m in sorted(final_bosses)], _CLIP_CLEAR_CAP),
+            what="clip final-boss clears",
+        )
+    if len(rows) >= _CLIP_CLEAR_CAP:
+        log.error(
+            "clip final-boss clears read hit its cap of %d rows; "
+            "no clear is written on this pass",
+            _CLIP_CLEAR_CAP,
+        )
+        return None
+    return [
+        {
+            "map_id": int(row["map_id"]),
+            "leader": str(row["leader"]),
+            "at": row["at"],
+            "dungeon": "",
+        }
+        for row in rows
+        if family_of.get(str(row["character_name"]))
+        and family_of.get(str(row["character_name"]))
+        == family_of.get(str(row["leader"]))
+    ]
+
+
 _CLIP_SHELF_SQL = (
-    "SELECT id, kind, `character`, event_at, state, file_name, detail"
+    "SELECT id, kind, `character`, event_key, event_at, state, file_name, detail"
     " FROM overseer_clip"
     " WHERE state = 'ready' AND file_name IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
@@ -4691,6 +4773,26 @@ _CLIP_MISSED_SQL = (
     "SELECT state, event_at FROM overseer_clip"
     " WHERE state IN ('no_view', 'failed') AND event_at IS NOT NULL"
     " ORDER BY event_at DESC, id DESC LIMIT %s"
+)
+
+# What the shelf adds to a loot clip: the item, its quality and display id (the
+# icon is that id looked up in ITEMS.icons, as the Inventory view does), the
+# map and zone it dropped in, and when. The run is the dungeon run open on that
+# map at that time, matched in clipledger.run_at from a second read: the two
+# overseer tables sit in different collation groups, so no statement joins them
+# (tests/test_collation_split.py). A realm without overseer_dungeon_run gets no
+# run, and the context names the dungeon alone.
+_CLIP_FACTS_SQL = (
+    "SELECT e.id AS event_id, e.subject_id, e.subject_quality, e.map, e.zone,"
+    " e.first_seen, it.displayid"
+    " FROM overseer_event e"
+    " LEFT JOIN acore_world.item_template it ON it.entry = e.subject_id"
+    " WHERE e.id IN ({holes})"
+)
+_CLIP_FACT_RUNS_SQL = (
+    "SELECT id, map_id, started_at, ended_at FROM overseer_dungeon_run"
+    " WHERE map_id IN ({holes}) AND (ended_at IS NULL OR ended_at >= %s)"
+    " ORDER BY started_at DESC LIMIT 500"
 )
 
 _LEDGER_DOWN = object()
@@ -4763,6 +4865,8 @@ def scan_clips() -> dict:
     # History is needed only to decide a boss or dungeon first.
     if found["run_rows"] or any(e["kind"] == "boss_kill" for e in events):
         maps = {r["map_id"] for r in found["run_rows"]} | {
+            r["map_id"] for r in found.get("open_run_rows", [])
+        } | {
             e["map"] for e in events
             if e["kind"] == "boss_kill" and e.get("map") is not None
         }
@@ -4774,7 +4878,7 @@ def scan_clips() -> dict:
 
         have = {natural(e) for e in history["event_rows"]}
         events = history["event_rows"] + [e for e in events if natural(e) not in have]
-        cleared = history["cleared_runs"]
+        cleared = _read_clip_clears(roster, maps, families) or []
         # The capped history never decides a boss first. The narrow read does.
         subjects = sorted({e["subject_id"] for e in found["event_rows"]
                            if e["kind"] == "boss_kill"})
@@ -5176,13 +5280,35 @@ def _split_app_build(rel: str) -> tuple[str, str]:
 # ETag and `no-cache`, because _send runs for every caller.
 SHARED_READ_SECONDS = 5.0
 SHARED_READS = readcache.ReadCache(SHARED_READ_SECONDS)
+# THE SLOW READS (#2319) take over a second to build cold, so each also keeps
+# a stale window (readcache.py): inside SHARED_READ_SECONDS the cached answer
+# is served at once; for the window after it the old answer is still served at
+# once while one build refreshes it; past the window a caller waits for a
+# build. Only a 200 is ever kept, and a refresh that fails keeps the good one.
+# Every path here is a plain read keyed by path and query, with no per-caller
+# data (tests/test_shared_reads.py lists them and the parameters they take).
+# The decree, council and health routes are #2051's, not these.
+SLOW_READ_STALE_SECONDS = 30.0
+# The aura and meter probes describe a fight in progress: a short window.
+LIVE_PROBE_STALE_SECONDS = 10.0
+SHARED_READ_WINDOWS = {
+    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+}
 # /api/runtimeline reads one post-run report per recent run id (#1603), so it
 # is shared too rather than read once per open family page.
 SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/guildgear", "/api/raidgoals", "/api/wealth",
-    "/api/runtimeline", "/api/guildrouting", "/api/guildruns", "/api/live",
-    "/api/eye",
-})
+    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
+}) | frozenset(SHARED_READ_WINDOWS)
 
 
 class _Captured:
@@ -5457,7 +5583,20 @@ def _apply_queue(cur, plan) -> int:
                     "bridge creates it when it starts", campaignqueue.TABLE,
                     exc.args[0])
         return 0
+    if plan.entries:
+        _end_trade_turn(cur, plan.family)
     return changed
+
+
+def _end_trade_turn(cur, family: str) -> None:
+    """End the family's live trade turn, so the order starts on the next
+    queue pass (campaignqueue.TURN_END_SQL, #3805). A realm with no turn
+    table yet has no turn to end."""
+    try:
+        cur.execute(campaignqueue.TURN_END_SQL, (family,))
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in _DEGRADED):
+            raise
 
 
 def _apply_priorities(cur, order: tuple) -> int:
@@ -5956,7 +6095,8 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            self._send(*SHARED_READS.get(_shared_key(path, query), build))
+            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
+            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
@@ -7814,14 +7954,33 @@ class Handler(BaseHTTPRequestHandler):
         Only clips in a ready row, each with its kind, character, event time
         and the URL the file is served at, plus `view_owner`, the member whose
         live view the clip shows (the subject unless the ledger detail names
-        the leader or a party member). A realm with no ledger yet answers
-        an empty shelf. A failed read answers 503 (_answer).
+        the leader or a party member). A loot clip also carries its item's
+        `entry`, `quality`, `icon` and where it dropped (`context`). A realm
+        with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
         rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
                              what="the clip shelf")
         lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
                              what="the clip shelf")
-        return 200, clipledger.shelf([*rows, *lost])
+        ids = clipledger.loot_event_ids(rows)
+        facts = {}
+        if ids:
+            holes = ", ".join(["%s"] * len(ids))
+            fact_rows = ctx.read.rows(
+                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+                tuple(ids),
+                what="the clip shelf items")
+            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+            runs = (ctx.read.rows(
+                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                    holes=", ".join(["%s"] * len(maps))),
+                (*maps, min(firsts)),
+                what="the clip shelf runs") if maps and firsts else [])
+            facts = clipledger.loot_facts(
+                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+                recap.zone_names(GEO.continents), runs)
+        return 200, clipledger.shelf([*rows, *lost], facts)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
@@ -7988,6 +8147,30 @@ class Handler(BaseHTTPRequestHandler):
     }
 
 
+class ReadOnlyHandler(Handler):
+    """The GET half of Handler, served on READONLY_PORT.
+
+    Every method but GET is refused with 405 in parse_request, before any
+    do_* method or route table is consulted, so an unknown verb is refused
+    the same way POST is. POST_ROUTES is emptied as well: a write route is
+    unreachable here even if a later change dispatched to do_POST.
+    """
+
+    POST_ROUTES: dict = {}
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self.command == "GET":
+            return True
+        # The connection closes after a refusal: a request body may still be
+        # on the socket, and a HEAD client does not read the response body,
+        # so either leftover would otherwise be parsed as the next message.
+        self._send(405, "text/plain", b"read-only port: GET only",
+                   extra_headers=(("Allow", "GET"), ("Connection", "close")))
+        return False
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -8014,7 +8197,14 @@ def main() -> None:
     # that stays broken until restart; it never stops the map.
     start_clip_scanner()
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    # Bound before the main port, so a port clash stops the process at
+    # startup rather than leaving the readers with nothing to dial.
+    readonly = ThreadingHTTPServer((LISTEN_HOST, READONLY_PORT), ReadOnlyHandler)
+    threading.Thread(target=readonly.serve_forever, name="readonly-http",
+                     daemon=True).start()
+    log.info("serving read-only GETs on :%d", READONLY_PORT)
+
+    server = ThreadingHTTPServer((LISTEN_HOST, PORT), Handler)
     log.info("serving on :%d (threads: %s)", PORT, threading.active_count())
     server.serve_forever()
 

@@ -166,6 +166,9 @@ class Store:
     def fetchall(self):
         return []
 
+    def close(self):
+        pass
+
 
 class TheScanAsksForItsCandidatesMaps(unittest.TestCase):
     def scan(self, events=(), runs=()):

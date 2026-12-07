@@ -10,24 +10,37 @@
 # witnesses the cast level, and a world with no seats at the end is a failed check, never a pass.
 # The runner has no operator-order act yet, so the act below is the roster step the sibling raid decrees use
 # and the world's order is the queue entry `queue grug: moltencore first kill 1`, seeded with the run.
-# Fix: wow-overseer pull request for issue 2570.
+# Fix: wow-overseer PR 2763 (first-kill order mode), which contains PR 2442, the seat guard for issue 2104.
+# The door is the raid module's own: on map 0 in Blackrock Mountain, staged at the way-out landing
+# of areatrigger_teleport 2890 (anchor moltencore-raid-staging). No instance is arranged.
 decree: v1
 id: raid-first-kill-forms-from-eligible-seats
 proves:
   - {repo: quadseven/wow-overseer, issue: 2570, criterion: "a first-kill order for one guild writes its seats, and the bridge log names the seats left out"}
   - {repo: quadseven/wow-overseer, issue: 2104, criterion: "an order seats only members of the approved lineup who are online at level 50 or more"}
-fix: {repo: quadseven/wow-overseer, commit: TODO}
+fix: {repo: quadseven/wow-overseer, commit: "4cac687c71077327f89e37944ee088ff096a6e61"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {Overseer.Raid.QuorumSeats: 5, Overseer.Raid.QuorumTanks: 1, Overseer.Raid.QuorumHealers: 1}}
 runs: {control: 3, treatment: 3}
 duration: 15m
 cast:
   - who: family:grug
-    set: {level: 60, alive: true, at: {areatrigger: 2886}}
+    set: {level: 60, alive: true, at: {captured: moltencore-raid-staging}}
     ceiling: "levels 50 to 60, throwaway world only; nothing is seeded on the organic realm"
 act:
   - at: 0s
     roster: {who: family:grug, job: "raid:moltencore"}
 observe:
+  - name: cast-starts-at-the-outside-world-entrance
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
+      WHERE c.guid IN (@cast) AND c.map = a.target_map
+        AND POW(c.position_x - a.target_position_x, 2)
+          + POW(c.position_y - a.target_position_y, 2)
+          + POW(c.position_z - a.target_position_z, 2) <= 1600
+    expect: {scalar: ">= 5"}
   - name: the-cast-is-at-the-door-level
     role: precondition
     when: start

@@ -13,16 +13,28 @@ import unittest
 import classic
 import classquest
 import questers
-from test_questers import WESTFALL, ended, giver, mirra, quest, spawn
+from test_questers import (
+    HORDE_MASK,
+    ORC,
+    WESTFALL,
+    ended,
+    giver,
+    mirra,
+    quest,
+    spawn,
+)
 
 WATCH, WARDROBE = 841, 290
 SILVERPINE = 130
+HILLSBRAD, RESCUE = 267, 498
 WILD_HEARTS, WORG_HEART = 429, 3164
 WORG_ENTRIES = (1765, 1766, 1923, 12431)
 ARUGAL_FOLLY, REMEDY, ARUGAL_CHEST = 422, 3155, 1571
 SHADOWFANG_KEEP = 33
 # Fixture-only entries: the ticket does not include the giver or spawn rows.
 WILD_GIVER, WILD_CHEST = 9002, 9003
+SEEK_REDEMPTION, FEL_CONE, FEL_CONE_OBJECT = 489, 3418, 90003
+TELDRASSIL = 141
 
 
 def chest_spawn(guid, entry, x, y, map_id=0):
@@ -82,6 +94,67 @@ def wild_hearts_world(spawn_droppers=True, spawn_chest=False):
     )
 
 
+def redemption_world():
+    # The ticket supplies quest 489's item 3418 and gameobject loot Entry
+    # 1673. The row shapes below mirror questers.QUESTS_SQL,
+    # classquest.CHEST_SQL and OBJECT_SPAWNS_SQL through bridge._quester_catalogue;
+    # the object entry and spawn are synthetic fixture inputs.
+    redemption = quest(
+        SEEK_REDEMPTION,
+        188,
+        7,
+        min_level=4,
+        prev=488,
+        title="Seek Redemption!",
+    )
+    redemption.update(item1=FEL_CONE, item_count1=3)
+    giver_rows = [
+        giver(
+            SEEK_REDEMPTION,
+            "start",
+            90010,
+            90011,
+            300.0,
+            0.0,
+            map_id=1,
+            name="Quest giver",
+        ),
+        giver(
+            SEEK_REDEMPTION,
+            "end",
+            90012,
+            90011,
+            300.0,
+            0.0,
+            map_id=1,
+            name="Quest giver",
+        ),
+    ]
+    return questers.catalogue(
+        [redemption],
+        giver_rows,
+        [],
+        [],
+        [{"quest": SEEK_REDEMPTION, "kind": "creature", "entry": 90011}],
+        [{"quest": SEEK_REDEMPTION, "kind": "creature", "entry": 90011}],
+        chest_rows=[{"item": FEL_CONE, "entry": FEL_CONE_OBJECT}],
+        object_rows=[chest_spawn(90013, FEL_CONE_OBJECT, 330.0, 0.0, map_id=1)],
+    )
+
+
+def redemption_member(**over):
+    base = dict(
+        level=7,
+        zone_id=TELDRASSIL,
+        map_id=1,
+        x=300.0,
+        y=0.0,
+        quests_done=frozenset({488}),
+    )
+    base.update(over)
+    return mirra(**base)
+
+
 def arugals_folly_world():
     # The ticket supplies the quest, item, and loot entry. These rows use the
     # classquest.QUESTS_SQL, CHEST_SQL, and OBJECT_SPAWNS_SQL result shapes; map
@@ -129,6 +202,51 @@ def holder(**kw):
 
 
 class TheCatalogueReadsTheChest(unittest.TestCase):
+    def test_seek_redemption_can_be_taken_worked_and_turned_in(self):
+        cat = redemption_world()
+        member = redemption_member()
+        self.assertIn(
+            SEEK_REDEMPTION,
+            questers.in_reach(cat, member, TELDRASSIL),
+        )
+
+        take = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(
+            (take.move.kind, take.move.quest), (classquest.TAKE, SEEK_REDEMPTION)
+        )
+
+        holder = redemption_member(
+            quest_log={SEEK_REDEMPTION: questers.STATUS_INCOMPLETE},
+            quest_item_objectives={SEEK_REDEMPTION: {FEL_CONE: 0}},
+        )
+        work = questers.plan(cat, holder, questers.Clock(), 0.0)
+        self.assertEqual(
+            (work.move.kind, work.move.quest), (classquest.USE, SEEK_REDEMPTION)
+        )
+        self.assertEqual(work.move.spot.entry, FEL_CONE_OBJECT)
+        step = questers.step_for(holder, work.move, 0, cat.quest(SEEK_REDEMPTION))
+        self.assertEqual(step.rows[0].command, "use-gameobject %d" % FEL_CONE_OBJECT)
+
+        completed = redemption_member(
+            quest_log={SEEK_REDEMPTION: questers.STATUS_COMPLETE},
+            quest_progress={SEEK_REDEMPTION: 3},
+            quest_item_objectives={SEEK_REDEMPTION: {FEL_CONE: 3}},
+        )
+        hand_in = questers.plan(cat, completed, questers.Clock(), 0.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest),
+            (classquest.TURN_IN, SEEK_REDEMPTION),
+        )
+        reason = questers._broken_reason(
+            cat.quest(SEEK_REDEMPTION),
+            cat.facts[SEEK_REDEMPTION],
+            questers.STATUS_INCOMPLETE,
+            questers.STALL_SECONDS,
+            frozenset(),
+            {},
+        )
+        self.assertEqual(reason, questers.STALLED)
+
     def test_a_required_item_no_creature_drops_is_a_chest_use(self):
         quest64 = heirloom_world().quest(64)
         (use,) = quest64.uses
@@ -314,7 +432,7 @@ class AChestQuestIsWorkedNotUnsourced(unittest.TestCase):
 
     def test_a_quest_with_no_chest_read_still_says_unsourced(self):
         p = self.stall(heirloom_world(chests=False))
-        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED)
+        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED_ITEM % WATCH)
 
     def test_a_waiting_chest_quest_does_not_run_the_clock(self):
         # A quest with a chest to open waits its turn, as one with a creature
@@ -445,6 +563,211 @@ class AChestThatOpenedNothingIsLeftForAWhile(unittest.TestCase):
             heirloom_world(), holder(), last_quest=0, object_left=left
         )
         self.assertIn(64, working)
+
+
+def rescue_world():
+    """Quest 498 (The Rescue): two gameobject objectives. The ticket gives the
+    objective entries; the guids, coordinates and giver rows are test-only."""
+    rescue = quest(RESCUE, HILLSBRAD, 22, min_level=17, title="The Rescue")
+    rescue.update(npc1=-1721, npc_count1=1, npc2=-1722, npc_count2=1)
+    return questers.catalogue(
+        [rescue],
+        [
+            giver(RESCUE, "start", 9004, 9005, 0.0, 0.0, name="Quest giver"),
+            giver(RESCUE, "end", 9004, 9005, 0.0, 0.0, name="Quest giver"),
+        ],
+        [],
+        [],
+        [{"quest": RESCUE, "kind": "creature", "entry": 9005}],
+        [ended(RESCUE, 9005)],
+        object_rows=[
+            chest_spawn(9991, 1721, 100.0, 0.0),
+            chest_spawn(9992, 1722, 200.0, 0.0),
+        ],
+    )
+
+
+def rescue_holder(done=(0, 0)):
+    return mirra(
+        level=22,
+        race=ORC,
+        zone_id=HILLSBRAD,
+        x=0.0,
+        y=0.0,
+        quest_log={RESCUE: questers.STATUS_INCOMPLETE},
+        quest_progress={RESCUE: sum(done)},
+        quest_objectives={RESCUE: {1721: done[0], 1722: done[1]}},
+    )
+
+
+class TheRescueWorksGameobjectObjectives(unittest.TestCase):
+    def move(self, done):
+        plan = questers.plan(rescue_world(), rescue_holder(done), questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+        return plan.move
+
+    def test_each_object_still_short_is_used(self):
+        first = self.move((0, 0))
+        self.assertEqual((first.kind, first.quest), (classquest.USE, RESCUE))
+        self.assertEqual(first.spot.entry, 1721)
+        second = self.move((1, 0))
+        self.assertEqual((second.kind, second.spot.entry), (classquest.USE, 1722))
+
+    def test_one_object_of_two_is_not_a_complete_quest(self):
+        self.assertEqual(self.move((1, 0)).kind, classquest.USE)
+
+    def test_both_objects_used_is_handed_in(self):
+        hand_in = self.move((1, 1))
+        self.assertEqual((hand_in.kind, hand_in.quest), (classquest.TURN_IN, RESCUE))
+
+
+# Quest 815 Break a Few Eggs: Cook Torka (3191) is its starter and ender, and it
+# needs three Taillasher Eggs (4890). CHEST_SQL resolves the egg to the
+# Taillasher Eggs gameobject template 3240, whose Data1 names loot entry 2495
+# (gameobject_loot_template 2495 -> item 4890). The spawn rows are fixtures.
+BREAK_A_FEW_EGGS, COOK_TORKA = 815, 3191
+TAILLASHER_EGG, TAILLASHER_EGGS = 4890, 3240
+DUROTAR = 14
+EGGS_WANTED = 3
+
+
+def break_a_few_eggs_world():
+    eggs = quest(
+        BREAK_A_FEW_EGGS,
+        DUROTAR,
+        8,
+        min_level=6,
+        races=HORDE_MASK,
+        count=0,
+        title="Break a Few Eggs",
+    )
+    eggs.update(item1=TAILLASHER_EGG, item_count1=EGGS_WANTED)
+    givers = [
+        giver(
+            BREAK_A_FEW_EGGS,
+            "start",
+            8151,
+            COOK_TORKA,
+            0.0,
+            0.0,
+            map_id=1,
+            name="Cook Torka",
+        ),
+        giver(
+            BREAK_A_FEW_EGGS,
+            "end",
+            8152,
+            COOK_TORKA,
+            0.0,
+            0.0,
+            map_id=1,
+            name="Cook Torka",
+        ),
+    ]
+    named = [{"quest": BREAK_A_FEW_EGGS, "kind": "creature", "entry": COOK_TORKA}]
+    egg_object = {
+        "guid": 8153240,
+        "entry": TAILLASHER_EGGS,
+        "map_id": 1,
+        "x": 120.0,
+        "y": 0.0,
+        "name": "Taillasher Eggs",
+        "rank": 0,
+        "level": 0,
+        "z": 0.0,
+    }
+    return questers.catalogue(
+        [eggs],
+        givers,
+        [],
+        [],
+        named,
+        named,
+        chest_rows=[{"item": TAILLASHER_EGG, "entry": TAILLASHER_EGGS}],
+        object_rows=[egg_object],
+    )
+
+
+def egg_holder(**over):
+    base = dict(
+        level=8,
+        race=ORC,
+        zone_id=DUROTAR,
+        map_id=1,
+        x=120.0,
+        y=0.0,
+    )
+    base.update(over)
+    return mirra(**base)
+
+
+class BreakAFewEggs(unittest.TestCase):
+    def test_cook_torka_gives_and_ends_it(self):
+        eggs = break_a_few_eggs_world().quest(BREAK_A_FEW_EGGS)
+        self.assertEqual({s.entry for s in eggs.starters}, {COOK_TORKA})
+        self.assertEqual({s.entry for s in eggs.enders}, {COOK_TORKA})
+
+    def test_item_4890_is_the_taillasher_eggs_chest(self):
+        eggs = break_a_few_eggs_world().quest(BREAK_A_FEW_EGGS)
+        self.assertEqual(eggs.items, ((TAILLASHER_EGG, EGGS_WANTED),))
+        self.assertEqual(eggs.drops, ())
+        (use,) = [u for u in eggs.uses if u.item == TAILLASHER_EGG]
+        self.assertEqual(
+            (use.verb, use.item, use.count),
+            (classquest.USE_OBJECT, TAILLASHER_EGG, EGGS_WANTED),
+        )
+        self.assertEqual(use.targets, (TAILLASHER_EGGS,))
+        self.assertEqual({s.entry for s in use.spots}, {TAILLASHER_EGGS})
+
+    def test_it_is_taken_three_eggs_opened_and_handed_in(self):
+        cat = break_a_few_eggs_world()
+        take = questers.plan(cat, egg_holder(), questers.Clock(), 0.0)
+        self.assertEqual(
+            (take.move.kind, take.move.quest),
+            (classquest.TAKE, BREAK_A_FEW_EGGS),
+        )
+        self.assertEqual(take.move.spot.entry, COOK_TORKA)
+
+        for have in range(EGGS_WANTED):
+            holder = egg_holder(
+                quest_log={BREAK_A_FEW_EGGS: questers.STATUS_INCOMPLETE},
+                quest_progress={BREAK_A_FEW_EGGS: have},
+                quest_item_objectives={BREAK_A_FEW_EGGS: {TAILLASHER_EGG: have}},
+            )
+            use = questers.plan(cat, holder, questers.Clock(), 0.0)
+            self.assertEqual(
+                (use.move.kind, use.move.quest),
+                (classquest.USE, BREAK_A_FEW_EGGS),
+            )
+            self.assertEqual(use.move.spot.entry, TAILLASHER_EGGS)
+            step = questers.step_for(holder, use.move, 0, cat.quest(BREAK_A_FEW_EGGS))
+            self.assertEqual(
+                step.rows[0].command, "use-gameobject %d" % TAILLASHER_EGGS
+            )
+
+        done = egg_holder(
+            quest_log={BREAK_A_FEW_EGGS: questers.STATUS_COMPLETE},
+            quest_progress={BREAK_A_FEW_EGGS: EGGS_WANTED},
+            quest_item_objectives={BREAK_A_FEW_EGGS: {TAILLASHER_EGG: EGGS_WANTED}},
+        )
+        hand_in = questers.plan(cat, done, questers.Clock(), 0.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest),
+            (classquest.TURN_IN, BREAK_A_FEW_EGGS),
+        )
+        self.assertEqual(hand_in.move.spot.entry, COOK_TORKA)
+
+    def test_a_stall_on_the_eggs_is_not_reported_unsourced(self):
+        cat = break_a_few_eggs_world()
+        reason = questers._broken_reason(
+            cat.quest(BREAK_A_FEW_EGGS),
+            cat.facts[BREAK_A_FEW_EGGS],
+            questers.STATUS_INCOMPLETE,
+            questers.STALL_SECONDS,
+            frozenset(),
+            {},
+        )
+        self.assertEqual(reason, questers.STALLED)
 
 
 if __name__ == "__main__":

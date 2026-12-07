@@ -278,6 +278,26 @@ class TheEnd(unittest.TestCase):
             spirerun.ending([self.active()], False, spirerun.CEILING_SECONDS - 1)
         )
 
+    def test_a_door_the_head_cannot_reach_ends_it_before_the_ceiling(self):
+        # Live 2026-12-06: both heads failed the Upper Spire door walk twice
+        # in two hours, and the run held the family for its whole ceiling.
+        move = spirerun.ending(
+            [self.active()], False, 3600, restages=spirerun.RESTAGES_TO_END
+        )
+        self.assertEqual(move.finish, 9)
+        self.assertTrue(move.quest)
+        self.assertIn("door", move.why)
+        self.assertIsNone(
+            spirerun.ending(
+                [self.active()], False, 3600, restages=spirerun.RESTAGES_TO_END - 1
+            )
+        )
+
+    def test_the_standing_read_counts_the_failed_door_walks(self):
+        self.assertIn("'RESTAGE'", spirerun.STANDING_SQL)
+        self.assertIn("AS restages", spirerun.STANDING_SQL)
+        self.assertIn("e.created_at >= q.started_at", spirerun.STANDING_SQL)
+
     def test_an_operators_order_is_left_for_the_operator(self):
         mine = row(9, raidrun.UPPER_SPIRE, "active", 0, "discord:someone")
         self.assertIsNone(spirerun.ending([mine], True, 99999))

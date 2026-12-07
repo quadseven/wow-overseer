@@ -177,6 +177,16 @@ class TheLogTapReadsTheBridgesOwnReasons(unittest.TestCase):
         self.assertEqual(s.kind, "queue_held")
         self.assertTrue(s.waiting.startswith("bags are near full"))
 
+    def test_a_molten_core_hold_says_why_the_raid_waits(self):
+        s = self.one(
+            "moltencore: Grug's family: Molten Core waits: 27 of 40 at level 60; "
+            "short by 3 seats at level 60; the order stays queued while the "
+            "family prepares"
+        )
+        self.assertEqual((s.subject, s.scope, s.kind), ("Grug", "family", "raid_wait"))
+        self.assertEqual("Preparing for Molten Core", s.doing)
+        self.assertTrue(s.waiting.startswith("27 of 40 at level 60"))
+
     def test_standin_and_pace_and_town_lines(self):
         s = self.one(
             "standin: Grug's family: no guest at scarlet-library; the family runs four-handed"
@@ -788,6 +798,11 @@ class TookOverCreatureAim(unittest.TestCase):
             got[0].doing,
             "the errand walk took over: walking to a murloc on a town errand",
         )
+
+    def test_an_errand_wait_names_its_destination(self):
+        intent = dict(self.ROW, current_target="Gadgetzan")
+        _, waiting, _ = nowstatus._from_intent(intent, [], NOW)
+        self.assertEqual("the walk to the Gadgetzan", waiting)
 
     def test_the_card_sentence_says_the_unnamed_creature(self):
         # No fresh intent row and no restarts: the stored step is the only

@@ -1,0 +1,55 @@
+# Quest 153 "Red Leather Bandanas" in Westfall, second proof (#1933).
+# The first decree (red-leather-bandanas-quest-153-completable, batch 435ce8)
+# seeded Durga where the realm left her: level 49 in the Hinterlands, a
+# continent's walk from Westfall with fourteen other quests nearer, so 45
+# minutes measured the walk and her other quests, not quest 153. This one
+# starts her beside Scout Galiaan at Sentinel Hill (the giver and ender, one
+# spawn), about 550 yards from the Defias Pillager and Looter camps, so 153
+# is the nearest quest she holds. Item 829 drops at 80 percent, quest-required,
+# from eleven Defias creatures of level 10 to 18. The stall-clock fix
+# abda763 (#1809) predates every image, so the run is treatment-only
+# (pass-uncontrolled) and its evidence ticks the box by hand.
+decree: v1
+id: red-leather-bandanas-quest-153-from-sentinel-hill
+proves:
+  - {repo: quadseven/wow-overseer, issue: 1933, criterion: "A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "abda763d223185fa5efb976be06f04f12696fc6e"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Durga
+    set: {alive: true, quests: {153: incomplete}, free_backpack_slots: 2, at: {creature: "Scout Galiaan"}}
+    ceiling: "quest 153 status, two free backpack slots for bandana drops, and a start position at the quest's giver; no levels, items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Durga, quest: 153}
+  - at: 0s
+    roster: {who: Durga, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-153-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Durga AND quest = 153 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-153-was-rewarded
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Durga AND quest = 153
+    expect: {scalar: ">= 1"}

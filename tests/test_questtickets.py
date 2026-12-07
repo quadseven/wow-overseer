@@ -2,6 +2,7 @@
 
 import importlib
 import pathlib
+import re
 import sys
 import types
 import unittest
@@ -235,7 +236,7 @@ class Filing(unittest.TestCase):
             env.pop("QUEST_TICKET_EPIC", None)
             with stub_modules(pymysql=PYMYSQL):
                 fresh = importlib.reload(qt)
-        self.assertEqual(1575, fresh.EPIC)
+        self.assertEqual(3758, fresh.EPIC)
 
     def test_with_no_site_the_body_names_the_route_and_no_host(self):
         self.assertIn("Quests page: #/quests/62", qt.body(62, None, [row(62)], [], ""))
@@ -653,6 +654,72 @@ class Retirement(unittest.TestCase):
         self.assertIn("2 questers", update["body"])
         self.assertIn("2026-11-19 15:29:00", update["body"])
         log.info.assert_called_once()
+
+
+class LoomClassification(unittest.TestCase):
+    """The ticket body is read by Loom's criteria gate (quadseven/loom
+    bus/criteria_gate.py `kind`, bus/tickets.py `has_proof_request`). Both
+    rules are restated minimally here, not imported: a criterion starting with
+    `Live:` is live, anything else is read as code, and a live-only ticket is
+    briefed when What carries a standalone `Proof:` line."""
+
+    LIVE_RE = re.compile(r"^\s*live\b", re.I)
+    PROOF_RE = re.compile(r"^Proof:[ \t]+\S", re.M)
+
+    def kind(self, text):
+        return "live" if self.LIVE_RE.match(" ".join(text.split())) else "code"
+
+    def sections(self, text):
+        found = {}
+        for m in re.finditer(r"^## (\w[\w ]*)\n(.*?)(?=^## |\Z)", text, re.M | re.S):
+            found[m.group(1)] = m.group(2)
+        return found
+
+    def generated(self):
+        return qt.body(42, None, [row(42)], [], "")
+
+    def criteria(self, text):
+        return [
+            line[len("- [ ] ") :]
+            for line in self.sections(text)["Acceptance criteria"].splitlines()
+            if line.startswith("- [ ] ")
+        ]
+
+    def test_the_old_unmarked_criteria_read_as_code(self):
+        for old in (
+            "A quester can finish this quest, or the ticket says why no one can",
+            "The ledger reason is gone or explained",
+        ):
+            self.assertEqual(self.kind(old), "code")
+
+    def test_each_live_only_criterion_is_marked_live(self):
+        kinds = {c: self.kind(c) for c in self.criteria(self.generated())}
+        self.assertEqual(
+            kinds,
+            {
+                "Live: A quester can finish this quest, or the ticket says why no one can": "live",
+                "A test or a ledger row shows it": "code",
+                "Live: The ledger reason is gone or explained": "live",
+            },
+        )
+
+    def test_what_carries_a_proof_line_naming_a_read_only_ledger_check(self):
+        what = self.sections(self.generated())["What"]
+        lines = [x for x in what.splitlines() if self.PROOF_RE.match(x)]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("SELECT", lines[0])
+        self.assertIn("overseer_quest_ledger WHERE quest = 42", lines[0])
+        self.assertNotIn(
+            "Proof:", "".join(self.sections(self.generated())["Acceptance criteria"])
+        )
+
+    def test_a_stall_only_ticket_is_marked_the_same_way(self):
+        stalled = [dict(row(42), reason="stalled: no progress")]
+        text = qt.body(42, None, stalled, [], "")
+        self.assertEqual(
+            [self.kind(c) for c in self.criteria(text)], ["live", "code", "live"]
+        )
+        self.assertTrue(self.PROOF_RE.search(self.sections(text)["What"]))
 
 
 if __name__ == "__main__":
