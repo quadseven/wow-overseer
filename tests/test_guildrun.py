@@ -1945,13 +1945,13 @@ class TheSeatsThatCarryStandAtTheBossesLevel(unittest.TestCase):
         self.assertIn('"boss_levels": boss_levels', facts)
         self.assertIn("guildrun.BOSS_LEVELS_SQL", BRIDGE)
         self.assertIn("GROUP BY cr.map", guildrun.BOSS_LEVELS_SQL)
-        # The formation pass and the social pass.
+        # Formation, social runs, and the capped-family carry.
         self.assertEqual(BRIDGE.count('guildrun.doors(facts["finder_floors"])'), 0)
         self.assertEqual(
             BRIDGE.count(
                 'guildrun.doors(facts["finder_floors"], facts.get("boss_levels"))'
             ),
-            2,
+            3,
         )
 
 
