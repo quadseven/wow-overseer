@@ -29121,51 +29121,88 @@ class Bridge(discord.Client):
     async def _idle_quest_pass(self, pending: dict, fams: dict) -> bool:
         """Hand a level-60 family off an empty quest drive (#3829).
 
-        Runs after `_plan_campaigns` for families with no pending queue entry.
+        Runs after `_plan_campaigns` for families with no pending queue entry
+        or with an operator order resting in its timed stall-breaker hold or
+        waiting for the party to regroup after that timer.
         Returns True when a dungeon entry was queued so the queue pass
         re-reads `pending`.
         """
         candidates = []
         for key, fam in sorted(fams.items()):
-            if key in pending:
-                continue
             looped_by = globals().get("_prof_loop_family")
             if looped_by is not None and looped_by(key):
                 continue
             leader = str(fam["leader"].get("name") or "")
             job = str(fam["leader"].get("job") or "").strip().lower()
-            if leader and job in ("", jobs.DEFAULT):
-                candidates.append((key, fam, leader, job))
+            if not leader or job not in ("", jobs.DEFAULT):
+                continue
+            held_order = False
+            if key in pending:
+                order_hold = getattr(self, "_order_hold", None)
+                if order_hold is None or not pending[key]:
+                    continue
+                try:
+                    head = pending[key][0]
+                    parked, held_order = await order_hold(key, head)
+                    if parked is not None and not held_order:
+                        waits = await asyncio.to_thread(
+                            _regroup_wait, head, parked, leader, list(fam["names"])
+                        )
+                        held_order = waits is not None
+                except Exception:
+                    log.exception("planner: could not read the held order for %s; "
+                                  "retrying next cycle", campaignqueue._family(key))
+                    continue
+                if not held_order:
+                    continue
+            candidates.append((key, fam, leader, job, held_order))
         if not candidates:
             return False
         intents = await asyncio.to_thread(_fetch_family_intents)
         queued = False
-        for key, fam, leader, job in candidates:
+        for key, fam, leader, job, held_order in candidates:
             intent = intents.get(leader)
             if not campaignplan.empty_quest_drive(intent):
                 continue
             try:
-                queued = await self._idle_quest_for(key, fam, job, intent) or queued
+                queued = await self._idle_quest_for(
+                    key, fam, job, intent, held_order=held_order
+                ) or queued
             except Exception:
                 log.exception("planner: idle-quest switch for %s failed; "
                               "retrying next cycle", campaignqueue._family(key))
         return queued
 
     async def _idle_quest_for(self, key: str, fam: dict, job: str,
-                              intent: dict) -> bool:
+                              intent: dict, *, held_order: bool = False) -> bool:
         """Apply `campaignplan.idle_quest_switch` for one idle level-60 family."""
         level_rows = await asyncio.to_thread(_queue_level_rows, fam)
         levels = [int(r["level"]) for r in level_rows if r.get("level") is not None]
         if not levels or min(levels) < campaignplan.LEVEL_CAP:
             return False
-        facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
-        opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
+        if held_order:
+            opts = []
+        else:
+            facts = await asyncio.to_thread(_planner_facts, key, fam, level_rows)
+            opts = [] if campaignplan.unformed_rest(facts) else campaignplan.options(facts)
         skills = await asyncio.to_thread(_fetch_trade_skills, list(fam["names"]))
         gather_job, gather_why = profloop.gather_job(skills)
+        if jobs.farm_order(gather_job) is None:
+            names = list(fam["names"])
+            standing = await asyncio.to_thread(_fetch_standing_crafts, names)
+            spells = profloop.choose_spells(
+                names, _RHYTHM_SPELLS, {n: v[0] for n, v in standing.items()}
+            )
+            if spells:
+                plans = await asyncio.to_thread(
+                    _plan_craft_reagents, names, spells, skills
+                )
+                gather_job, gather_why = profloop.gather_job(skills, plans)
         switch = campaignplan.idle_quest_switch(
             job, level_rows, intent,
             dungeon_options=opts,
             gather_job=gather_job, gather_why=gather_why,
+            held_order=held_order,
         )
         if not switch.job:
             return False
