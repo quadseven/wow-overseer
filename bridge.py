@@ -15693,9 +15693,10 @@ class Bridge(discord.Client):
             _recent_guild_gift_keys, GIVE_RETRY_MINUTES
         )
         # A GIFT MOVES THE WAY A PLAYER'S WOULD (#189): a give when the two
-        # stand together, a letter when the family holder stands at a
-        # mailbox, and otherwise it waits and the log says for what. Never a
-        # give across a distance, which mod-overseer#566 refuses.
+        # stand together, a letter when the family holder stands settled at a
+        # mailbox (the posting set is judged on the settled read, #3837), and
+        # otherwise it waits and the log says for what. Never a give across a
+        # distance, which mod-overseer#566 refuses.
         family_names, leader = await asyncio.to_thread(_family_of, cohort)
         where, posting = await self._guild_gift_facts(gifts, leader=leader)
         fresh, waits, waiting = [], [], []
@@ -15770,7 +15771,25 @@ class Bridge(discord.Client):
         )
 
     async def _guild_gift_facts(self, gifts, leader: str = "") -> tuple:
-        """Where each gift's two characters stand, and which holders are at a mailbox."""
+        """Where each gift's two characters stand, and which holders are at a mailbox.
+
+        A HOLDER THE FIRST READ PUTS AT A BOX IS JUDGED AGAIN ON A SETTLED
+        READING (#3837), the mail pass's own gate (`_mail_once` judged its
+        takes this way after the measured 2026-09-27 walking-past refusals,
+        pinned in tests/test_mail_settled.py): one fresh row says where a
+        holder WAS, and a family walking past a mailbox covers seven yards a
+        second, so a letter written on it comes back `mailbox not in range` a
+        second later. Measured live on 2026-12-06: three bursts of the same
+        eight letters, all refused, zero delivered. The settled read is
+        fail-closed - a holder it cannot read standing still waits one more
+        pass, which is lateness, never a wrong row.
+
+        ONLY THE POSTING SET IS SETTLED, AND ONLY WHEN IT IS NON-EMPTY: the
+        sleep is per pass and only on a pass that was about to write rows
+        (#1141's reasoning), and the give path stays on the first read - a far
+        give is refused for distance, a fact about one instant, and that
+        refusal never counts toward stuck (`handover.is_range_refusal`).
+        """
         names = sorted(
             {g.holder for g in gifts} | {g.taker for g in gifts}
             | ({leader} if leader else set())
@@ -15778,6 +15797,10 @@ class Bridge(discord.Client):
         positions = await asyncio.to_thread(_fetch_positions, names)
         holders = sorted({g.holder for g in gifts})
         posting = await asyncio.to_thread(_holders_at_mailbox, holders, positions)
+        if posting:
+            settled = await self._settled_positions(sorted(posting))
+            posting = await asyncio.to_thread(
+                _holders_at_mailbox, sorted(posting), settled)
         return handover.spots(positions), posting
 
     async def _guild_gear_share_once(self, family_names: list,
@@ -39941,13 +39964,21 @@ def _recent_guild_gift_keys(minutes: int) -> set:
     window shared across them would let one pass silence another's retry.
     `source` is the column that names which pass wrote a row, so it is the one
     that can answer "did I already ask for this".
+
+    A REFUSAL FOR RANGE IS LEFT OUT, the reading `_recent_mail_keys` gives for
+    takes (#3837): nothing moved, so nothing was spent, and the letter is
+    asked again from the settled reading at the box instead of held for the
+    whole window. Held, the same letters sat out `GIVE_RETRY_MINUTES` after
+    every refused burst and came back on the next pass at a box, refused
+    again - three bursts of the same eight letters in one day, none landed.
     """
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT target_name, target_arg, command FROM overseer_command "
             "WHERE source = 'guildshare' "
-            "  AND created_at > NOW() - INTERVAL %s MINUTE",
-            (int(minutes),),
+            "  AND created_at > NOW() - INTERVAL %s MINUTE "
+            "  AND NOT (kind = 'mail' AND status = 'error' AND detail = %s)",
+            (int(minutes), MAIL_RANGE_REFUSAL),
         )
         return {
             (row["target_name"], row["target_arg"], row["command"])
