@@ -1180,6 +1180,7 @@ class TheDecreeQueueCard(unittest.TestCase):
             map_server._apply_order(order)
         self.assertEqual((campaignqueue.TURN_END_SQL, ("Zug",)), cursor.calls[-1])
         self.assertIn("finished = 1", campaignqueue.TURN_END_SQL)
+        self.assertIn("finished_at = UNIX_TIMESTAMP()", campaignqueue.TURN_END_SQL)
         self.assertNotIn("DELETE", campaignqueue.TURN_END_SQL)
 
     def test_a_clear_leaves_the_trade_turn_alone(self):
