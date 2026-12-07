@@ -190,6 +190,12 @@ class FamilyCarryContract(unittest.TestCase):
         facts["busy"] = {"Learner"}
         asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
         self.assertEqual(1, len(writes))
+        facts["busy"] = set()
+        facts["rows"] = rows[:-1]
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", fam, True))
+        self.assertEqual(1, len(writes), "no guest must write no run or carry job")
+        asyncio.run(ns["_idle_family_carry"](me, "Grug", {"names": fam["names"]}, True))
+        self.assertEqual(1, len(writes), "a missing family head must not write")
 
     def test_writer_records_finder_and_jobs_without_touching_the_order(self):
         carry = self.choose()
@@ -289,6 +295,58 @@ class FamilyCarryContract(unittest.TestCase):
             jobs_written,
         )
         self.assertEqual(pending["Grug"], [{"id": 3829, "status": "queued"}])
+
+        # The real queue step waits while a member is lent, then retries the
+        # same row after the run ends and its carry job is released.
+        row = pending["Grug"][0]
+        row.update(keyword="blackrock-depths", runs_wanted=1)
+        family_row = {
+            "names": names,
+            "leader": {"name": "Grug", "job": familycarry.JOB},
+        }
+        moved = []
+        queue_ns = _load(
+            ["_campaign_queue_family_once"],
+            {
+                "asyncio": asyncio,
+                "campaignqueue": campaignqueue,
+                "_pass_completed": lambda name: True,
+                "_PACE_QUESTING": {"Grug": "held order"},
+                "_apply_queue_move": lambda move, roster, key, claims: moved.append(
+                    (move, roster, key)
+                ),
+                "log": types.SimpleNamespace(info=lambda *args: None),
+            },
+        )
+        me = types.SimpleNamespace()
+        me._claims = types.SimpleNamespace(member_released=lambda names: False)
+        me._activity_holds = lambda key: ""
+
+        async def lent_hold(key, fam):
+            return bool(active & set(fam["names"]))
+
+        async def no_hold(key, rows, fam):
+            return False
+
+        me._family_lent_hold = lent_hold
+        me._queue_holds = no_hold
+        active.add("Grug")
+        asyncio.run(
+            queue_ns["_campaign_queue_family_once"](
+                me, "Grug", pending["Grug"], {"Grug": family_row}, set()
+            )
+        )
+        self.assertEqual([], moved)
+        active.clear()
+        asyncio.run(
+            queue_ns["_campaign_queue_family_once"](
+                me, "Grug", pending["Grug"], {"Grug": family_row}, set()
+            )
+        )
+        self.assertEqual(1, len(moved))
+        self.assertEqual(3829, moved[0][0].start)
+        self.assertEqual("blackrock-depths", moved[0][0].keyword)
+        self.assertIs(pending["Grug"][0], row)
 
 
 if __name__ == "__main__":

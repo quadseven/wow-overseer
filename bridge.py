@@ -29247,6 +29247,9 @@ class Bridge(discord.Client):
 
     async def _idle_family_carry(self, key: str, fam: dict, held_order: bool) -> None:
         """Start a real finder run for an eligible guildmate; leave the queue alone."""
+        head = str((fam.get("leader") or {}).get("name") or "")
+        if not head:
+            return
         bounds = guildrun.limits()
         gate = await asyncio.to_thread(_guild_run_gate)
         if guildrun.settling(gate["uptime"]):
@@ -29270,7 +29273,7 @@ class Bridge(discord.Client):
             )
         ]
         carry = familycarry.choose(
-            head=str(fam["leader"]["name"]),
+            head=head,
             members=members,
             guildmates=guildmates,
             doors=guildrun.doors(facts["finder_floors"], facts.get("boss_levels")),
