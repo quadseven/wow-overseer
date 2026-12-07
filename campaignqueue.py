@@ -767,6 +767,17 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
     if done >= runs or acquired:
         if len(rows) > 1:
             nxt = rows[1]
+            if keyword == raidrun.MOLTEN_CORE:
+                # Finish this order first. The next pass offers the persisted
+                # trade turn before the queued successor may take the job.
+                return Move(
+                    finish=int(head["id"]),
+                    acquired_item=target if acquired else 0,
+                    quest=True,
+                    why=("item %d is owned; " % target if acquired else "")
+                    + "%s is done at %d of %d; the next order waits for a trade turn"
+                    % (place, done, runs),
+                )
             return Move(
                 finish=int(head["id"]),
                 acquired_item=target if acquired else 0,

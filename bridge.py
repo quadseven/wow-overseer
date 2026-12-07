@@ -28420,6 +28420,14 @@ class Bridge(discord.Client):
             said = await asyncio.to_thread(
                 _apply_queue_move, move, fam["names"], key, self._claims
             )
+            if (move.finish and move.quest and len(rows) > 1
+                    and rows[0].get("keyword") == raidrun.MOLTEN_CORE
+                    and not said.startswith("withheld:")):
+                # The finished order no longer owns the job. A yielded
+                # queued-run slice belongs to that order, not its successor.
+                release = globals().get("_prof_loop_release_after_mc")
+                if release is not None:
+                    await asyncio.to_thread(release, key)
             log.info("queue: %s: %s", campaignqueue._family(key), said)
         except Exception:
             # One family's failure must not cost the other its advance.
@@ -28806,25 +28814,35 @@ class Bridge(discord.Client):
             fam = fams.get(key)
             if fam is not None and rows:
                 try:
-                    yielded = key in globals().get("_PROF_LOOP_YIELD", ())
-                    turn = turns.get(key)
-                    if yielded and turn is not None and not turn.over:
-                        deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
-                        if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
-                            _PROF_LOOP_YIELD.discard(key)
-                            log.info("trade handoff: %s queue -> trade; deadline %.0f",
-                                     campaignqueue._family(key), deadline)
-                            yielded = False
-                    if yielded:
-                        # A run inside, or a queued slice still within its
-                        # bound, keeps the queue's job.
-                        _TRADE_TURN_SEEN.pop(key, None)
+                    active_mc = (
+                        rows[0].get("status") == campaignqueue.ACTIVE
+                        and rows[0].get("keyword") == raidrun.MOLTEN_CORE
+                    )
+                    if active_mc:
+                        # A prior finished run may be visible while this
+                        # operator order is still active. Never turn its raid
+                        # job into a craft or quest job before completion.
                         pass
-                    elif await self._trade_turn_family(
-                            key, fam, turns.get(key), TRADE_TURN_SECONDS,
-                            TRADE_TURN_TOWN_SECONDS):
-                        in_turn.add(key)
-                        continue
+                    else:
+                        yielded = key in globals().get("_PROF_LOOP_YIELD", ())
+                        turn = turns.get(key)
+                        if yielded and turn is not None and not turn.over:
+                            deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
+                            if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                                _PROF_LOOP_YIELD.discard(key)
+                                log.info("trade handoff: %s queue -> trade; deadline %.0f",
+                                         campaignqueue._family(key), deadline)
+                                yielded = False
+                        if yielded:
+                            # A run inside, or a queued slice still within its
+                            # bound, keeps the queue's job.
+                            _TRADE_TURN_SEEN.pop(key, None)
+                            pass
+                        elif await self._trade_turn_family(
+                                key, fam, turns.get(key), TRADE_TURN_SECONDS,
+                                TRADE_TURN_TOWN_SECONDS):
+                            in_turn.add(key)
+                            continue
                 except Exception:
                     log.exception("trade turn: the pass for %s failed; its "
                                   "queue stands", campaignqueue._family(key))
@@ -45493,6 +45511,18 @@ def _prof_loop_seed_yield(keys) -> None:
         state = _PROF_LOOPS.get(key)
         if state is not None and state.yielded:
             _PROF_LOOP_YIELD.add(key)
+
+
+def _prof_loop_release_after_mc(key: str) -> None:
+    """Give the successor a fresh queued-run slice after a finished raid."""
+    if key not in _PROF_LOOPS:
+        _prof_loop_restore(key)
+    state = _PROF_LOOPS.get(key)
+    if state is not None and (state.yielded or state.queued_since):
+        state = dataclasses.replace(state, yielded=False, queued_since=0.0)
+        _PROF_LOOPS[key] = state
+        _prof_loop_keep(key, state)
+    _PROF_LOOP_YIELD.discard(key)
 
 
 # The town errand's family key (sorted names) -> the loop's reason to go, read
