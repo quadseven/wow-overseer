@@ -596,7 +596,9 @@ class Attach(unittest.TestCase):
             spot("Flag", 489, 5),
             spot("Boss", 409, 4),
         ]
-        runs = [d.Run(1, "Bonkers", "ragefire", "Tanky", ("Tanky", "Heal"), "inside", 1.0)]
+        runs = [
+            d.Run(1, "Bonkers", "ragefire", "Tanky", ("Tanky", "Heal"), "inside", 1.0)
+        ]
         heads = {"cave": "Grug"}
         cases = {
             d.Spec("character", "Grug"): "Grug",
