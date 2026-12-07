@@ -230,6 +230,16 @@ class UselessRecipesBoxTwo(unittest.TestCase):
         )
         self.assertEqual([c.item_guid for c in sales], [803])
 
+    def test_empty_family_skills_read_keeps_unknown_recipe(self):
+        unknown = _recipe(805, required_skill=197, taught_spell=44005)
+        self.assertFalse(
+            bag_pressure.recipe_useless_for_family(unknown, family_skills={})
+        )
+        self.assertEqual(
+            bag_pressure.bag_floor_sales({"Trog": 0}, (), [unknown], family_skills={}),
+            (),
+        )
+
 
 class LootPolicyFloorRelief(unittest.TestCase):
     """lootpolicy.floor_relief_allows unblocks floor sales and stays fail-closed."""
@@ -250,32 +260,24 @@ class LootPolicyFloorRelief(unittest.TestCase):
             )
         )
         self.assertFalse(
-            lootpolicy.floor_relief_allows(
-                verdict, row, "Oz", free_slots=2, declined=True
-            )
+            lootpolicy.floor_relief_allows(verdict, row, "Oz", free_slots=2)
         )
 
     def test_holder_upgrade_equipped_gear_and_quest_items_never_sell(self):
         row = _gear(902, holder="Oz")
         holder_verdict = lootpolicy.decide(row, EVERY_CLASS, lambda _r: ("Oz", "Zug"))
         self.assertFalse(
-            lootpolicy.floor_relief_allows(
-                holder_verdict, row, "Oz", free_slots=0, declined=True
-            )
+            lootpolicy.floor_relief_allows(holder_verdict, row, "Oz", free_slots=0)
         )
         equipped_row = _gear(903, holder="Oz", equipment_slot=5)
         shelved = lootpolicy.decide(equipped_row, EVERY_CLASS, lambda _r: ())
         self.assertFalse(
-            lootpolicy.floor_relief_allows(
-                shelved, equipped_row, "Oz", free_slots=0, declined=True
-            )
+            lootpolicy.floor_relief_allows(shelved, equipped_row, "Oz", free_slots=0)
         )
         quest_row = _gear(904, holder="Oz", quest_needed=True)
         quest_verdict = lootpolicy.decide(quest_row, EVERY_CLASS, lambda _r: ())
         self.assertFalse(
-            lootpolicy.floor_relief_allows(
-                quest_verdict, quest_row, "Oz", free_slots=0, declined=True
-            )
+            lootpolicy.floor_relief_allows(quest_verdict, quest_row, "Oz", free_slots=0)
         )
 
     def test_useless_recipe_allowed_at_floor_useful_recipe_kept(self):
@@ -306,9 +308,7 @@ class LootPolicyFloorRelief(unittest.TestCase):
             "lootpolicy": lootpolicy,
             "_policy_verdict": lambda holder, r, classes: verdict,
             "_floor_relief_context": lambda holder, guid: (
-                {"free_slots": 0, "declined": False}
-                if (holder, guid) == ("Oz", 906)
-                else None
+                {"free_slots": 0} if (holder, guid) == ("Oz", 906) else None
             ),
         }
         self.assertIn("_policy_refusal", found, "bridge policy refusal was not found")
@@ -336,11 +336,8 @@ class LootPolicyFloorRelief(unittest.TestCase):
         relief = {}
         ns = {
             "_at_floor": lambda names, free: ["Trog"],
-            "_fetch_wearers": lambda names: [],
-            "_fetch_scored_gear": lambda names: [],
-            "_fetch_clearance_items": lambda names: [],
-            "_fetch_crafter_known": lambda names, spells: [],
-            "_fetch_recipe_skills": lambda names: {},
+            "_floor_relief_gear_inputs": lambda names, rows, fits: (set(), set()),
+            "_floor_relief_recipe_inputs": lambda names: ([], {}, {}),
             "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
             "bag_pressure": SimpleNamespace(
                 RECIPE_CLASS=9, bag_floor_sales=lambda *args, **kwargs: (candidate,)

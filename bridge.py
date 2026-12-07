@@ -4070,6 +4070,33 @@ def _fetch_floor_sale_scope(names, guids):
                          for r in cur.fetchall())
 
 
+def _floor_relief_gear_inputs(names, gear_rows, fits):
+    """Read holder upgrades and positively declined carried gear."""
+    wearers = _fetch_wearers(list(names))
+    scored = _fetch_scored_gear(list(names))
+    if not wearers or not scored:
+        return set(), set()
+    plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
+                           book=_jev_item_book())
+    upgrades = {int(e.guid) for e in plan.equips}
+    declined = {int(r["item_guid"]) for r in gear_rows
+                if fits.get(int(r["item_guid"])) == disposition.FIT_NOBODY
+                and int(r["item_guid"]) not in upgrades}
+    return upgrades, declined
+
+
+def _floor_relief_recipe_inputs(names):
+    """Read carried recipes and their holder's known spells and family skills."""
+    recipes = [r for r in _fetch_clearance_items(names)
+               if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
+    spells = [int(r.get("taught_spell") or 0) for r in recipes
+              if int(r.get("taught_spell") or 0) > 0]
+    known: dict = {}
+    for row in _fetch_crafter_known(names, spells):
+        known.setdefault(str(row["name"]), set()).add(int(row["spell"]))
+    return recipes, known, _fetch_recipe_skills(names)
+
+
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
     fits: dict, sellable_counts: dict, bank_keeps=None,
@@ -4087,25 +4114,8 @@ def _bag_floor_relief_sales(
             for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
                 del _FLOOR_RELIEF_SALES[key]
         return ()
-    wearers = _fetch_wearers(list(names))
-    scored = _fetch_scored_gear(list(names))
-    holder_upgrades: set = set()
-    declined_guids: set = set()
-    if wearers and scored:
-        plan = equipscore.plan((), wearers, scored, names, keep_names=OWNER_KEEPS,
-                               book=_jev_item_book())
-        holder_upgrades = {int(e.guid) for e in plan.equips}
-        declined_guids = {int(r["item_guid"]) for r in gear_rows
-                          if fits.get(int(r["item_guid"])) == disposition.FIT_NOBODY
-                          and int(r["item_guid"]) not in holder_upgrades}
-    recipe_rows = [r for r in _fetch_clearance_items(names)
-                   if int(r.get("item_class") or 0) == bag_pressure.RECIPE_CLASS]
-    spells = [int(r.get("taught_spell") or 0) for r in recipe_rows
-              if int(r.get("taught_spell") or 0) > 0]
-    known_spells: dict = {}
-    for row in _fetch_crafter_known(names, spells):
-        known_spells.setdefault(str(row["name"]), set()).add(int(row["spell"]))
-    family_skills = _fetch_recipe_skills(names)
+    holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
+    recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
     sales = bag_pressure.bag_floor_sales(
         free_slots, gear_rows, recipe_rows,
         fits=fits, holder_upgrades=holder_upgrades,
@@ -4129,7 +4139,6 @@ def _bag_floor_relief_sales(
     for cand in sales:
         relief[(cand.holder, int(cand.item_guid))] = {
             "free_slots": free_slots.get(cand.holder),
-            "declined": False,
             "recipe_useless": int(cand.item_guid) in recipe_guids,
         }
     with _FLOOR_RELIEF_LOCK:
@@ -17362,8 +17371,9 @@ class Bridge(discord.Client):
             bank_keeps,
         )
         floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
-        _count_sales(sellable_counts, floor_sales,
-                     await asyncio.to_thread(refuse, floor_sales))
+        floor_sales = _accepted_floor_sales(
+            floor_sales, await asyncio.to_thread(refuse, floor_sales))
+        _count_sales(sellable_counts, floor_sales)
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -37370,6 +37380,12 @@ def _count_sales(counts: dict, sales, refused=frozenset()) -> None:
         if (sale.holder, _sale_guid(sale)) in refused:
             continue
         counts[sale.holder] = counts.get(sale.holder, 0) + 1
+
+
+def _accepted_floor_sales(sales, refused) -> tuple:
+    """Keep only floor sales that the writer's policy would permit."""
+    return tuple(sale for sale in sales
+                 if (sale.holder, _sale_guid(sale)) not in refused)
 
 
 def _policy_refused_pairs(sales) -> frozenset:

@@ -347,7 +347,6 @@ def floor_relief_allows(
     *,
     free_slots: int | None,
     floor: int = bag_pressure.TOWN_RUN_FREE_SLOTS,
-    declined: bool = False,
     waited_seconds: float = 0.0,
     recipe_useless: bool = False,
 ) -> bool:
