@@ -23458,6 +23458,8 @@ class Bridge(discord.Client):
             master = (weaponskill.choose_master(
                 masters, {need.spell}, team, int(m.map_id), at)
                 or weaponskill.choose_far_master(
+                    masters, {need.spell}, team, int(m.map_id))
+                or weaponskill.choose_island_master(
                     masters, {need.spell}, team, int(m.map_id)))
             offers[name] = weaponskill.offer(need, master)
         return offers

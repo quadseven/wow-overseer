@@ -3570,6 +3570,10 @@ def weapon_step(m, offer, recent, cap):
         )
     if m.map_id is not None and int(offer.map_id) != int(m.map_id):
         return weapon_cross_step(m, offer, recent)
+    if m.map_id is not None and weaponskill.ground_of(
+        m.map_id, m.x, m.y
+    ) != weaponskill.ground_of(offer.map_id, offer.x, offer.y):
+        return weapon_island_step(m, offer, recent)
     said = "%s walks to %s to buy skill %d for %s of its own, to wield %s (%s)" % (
         m.name,
         offer.master or "a weapon master",
@@ -3716,6 +3720,67 @@ def weapon_cross_step(m, offer, recent):
             ),
         ),
         goal=where,
+    )
+    return step, ""
+
+
+def weapon_island_step(m, offer, recent):
+    """(step or a reason) to ride on the same map to an island weapon master.
+
+    The module chooses and validates the boat and berth from the master's
+    actual position. One ride row is written at a time, shares the crossing
+    clock, and a hard route refusal becomes an actionable wall.
+    """
+    to_map = int(offer.map_id)
+    target_ground = weaponskill.ground_of(to_map, offer.x, offer.y)
+    if target_ground == weaponskill.MAINLAND:
+        return None, ""
+    wall = class_walls(m.name, recent).get(to_map)
+    if wall:
+        return None, (
+            "%s carries %s (%s) and has no skill %d for it; %s teaches it on %s, "
+            "and the module will not take it to %s (%s)"
+            % (
+                m.name,
+                offer.need.item,
+                offer.need.why,
+                offer.need.skill,
+                offer.master or "a weapon master",
+                target_ground,
+                target_ground,
+                wall,
+            )
+        )
+    if crossing_cooling(m.name, recent):
+        return None, ""
+    if not m.alive:
+        return None, _held_note(m, 0)
+    said = (
+        "%s rides its faction's boat toward %s to buy skill %d for %s of its own, "
+        "to wield %s (%s)"
+        % (
+            m.name,
+            offer.master or target_ground,
+            offer.need.skill,
+            purse.money(offer.cost),
+            offer.need.item,
+            offer.need.why,
+        )
+    )
+    step = guildcorps.Step(
+        m.name,
+        WEAPON_ACTION,
+        int(offer.need.skill),
+        said,
+        rows=(
+            guildcorps.Row(
+                "job",
+                classquest.ride_command(to_map, offer.x, offer.y),
+                "",
+                source_for(WEAPON_CROSS_ACTION, m.name),
+            ),
+        ),
+        goal=offer.master or target_ground,
     )
     return step, ""
 
