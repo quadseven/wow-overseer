@@ -21359,14 +21359,14 @@ class Bridge(discord.Client):
             return False
         if plan.move is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: %s", m.name, plan.line or "no eligible errand")
             return False
         step = plan.boat or questers.step_for(
             m, plan.move, cap, cat.quest(plan.move.quest), hunt=hunt,
             item_form=mono >= getattr(self, "_class_hunt_itemless_until", 0.0))
         if step is None:
             self._quester_last.pop(m.name, None)
-            log.info("questers: %s", plan.line)
+            log.info("questers: %s held: no supported step for %s", m.name, plan.line)
             return False
         self._quester_last[m.name] = int(plan.move.quest)
         # The marker first, as _start_guild_job_steps does. There is no race:
@@ -23336,6 +23336,12 @@ class Bridge(discord.Client):
         self._log_stranded_knights(members, plan)
         for name, reason in sorted(plan.class_holds.items()):
             log.info("guild class quest: %s held: %s", name, reason)
+        assigned = {step.holder for step in plan.steps}
+        for member in members:
+            if member.online and member.alive and member.name not in assigned:
+                reason = (plan.class_holds.get(member.name) or plan.lines.get(member.name)
+                          or "no eligible guild job in this planner pass")
+                log.info("guild jobs: %s held: %s", member.name, reason)
         # One line per member that did not walk for gear this pass: never silent.
         for line in plan.gear_holds:
             log.info("guild gear: %s", line)

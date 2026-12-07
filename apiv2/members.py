@@ -680,6 +680,11 @@ def _member(name, row, ctx_rows) -> dict:
     out.update(zone=zone_of(snap, char), online=reading["online"], life=reading["life"])
     out.update(_doing(now, job))
     out["stalled_s"] = now.get("stalled_s")
+    if not job and now.get("doing") in ("Idle", nowstatus.STALLED):
+        reason = nowstatus.planner_hold_reason(facts, now_at)
+        if reason:
+            out["waiting"] = reason
+            out["line"] = f"Waiting for a quest errand: {reason}."
     return out
 
 
@@ -773,12 +778,16 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
         return None
     if member["life"] in ("dead", "ghost") or not member.get("online"):
         return None
+    reason = member.get("waiting")
+    blocker = (
+        f"No level gained for {agenda.span(int(held))}: {reason}."
+        if reason
+        else "unknown: no level gained for %s, with no errand, hold or refusal "
+        "recorded." % agenda.span(int(held))
+    )
     return {
         "step": member["doing"],
-        "blocker": (
-            "unknown: no level gained for %s, with no errand, hold or refusal "
-            "recorded." % agenda.span(int(held))
-        ),
+        "blocker": blocker,
         "since": int(now_at) - int(held),
         "kind": "stall",
     }
