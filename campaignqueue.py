@@ -1123,7 +1123,8 @@ def _craft_gate(facts: Facts):
     """A family whose crafter is inside its craft window waits (#2369)."""
     if facts.craft_window:
         return Withhold(
-            GATE_CRAFT, "the family's crafter is in its craft window (#2369)"
+            GATE_CRAFT,
+            "the family's crafter is in its craft window (#2369)",
         )
     return None
 

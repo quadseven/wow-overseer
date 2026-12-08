@@ -65,7 +65,9 @@ class ThePlanner(unittest.TestCase):
     def test_the_window_ends_itself_at_the_maximum_length(self):
         standing = opened()
         mid = cr.plan_craft_window(
-            standing, HOME, NOW + cr.CRAFT_WINDOW_MAX_SECONDS - 1
+            standing,
+            HOME,
+            NOW + cr.CRAFT_WINDOW_MAX_SECONDS - 1,
         )
         self.assertIsNone(mid.row)
         self.assertTrue(cr.craft_window_is_open(mid.state, NOW + 1))
@@ -88,15 +90,20 @@ class ThePlanner(unittest.TestCase):
         closed = cr.plan_craft_window(standing, HOME, end).state
         self.assertIsNone(
             cr.plan_craft_window(
-                closed, HOME, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS - 1
-            ).row
+                closed,
+                HOME,
+                end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS - 1,
+            ).row,
         )
         again = cr.plan_craft_window(
-            closed, HOME, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS
+            closed,
+            HOME,
+            end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS,
         )
         self.assertTrue(
             cr.craft_window_is_open(
-                again.state, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS
+                again.state,
+                end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS,
             )
         )
 
@@ -117,7 +124,10 @@ class ThePlanner(unittest.TestCase):
         self.assertIsNone(cr.plan_craft_window(fresh(), HOME, NOW, enabled=False).row)
         standing = opened()
         still = cr.plan_craft_window(
-            standing, HOME, NOW + cr.CRAFT_WINDOW_MAX_SECONDS, enabled=False
+            standing,
+            HOME,
+            NOW + cr.CRAFT_WINDOW_MAX_SECONDS,
+            enabled=False,
         )
         self.assertEqual(standing, still.state)
         self.assertIsNone(still.row)
@@ -125,7 +135,9 @@ class ThePlanner(unittest.TestCase):
     def test_a_crafter_who_leaves_the_roster_ends_the_window_early(self):
         standing = opened()
         got = cr.plan_craft_window(
-            standing, cr.CraftWindowFacts(roster=frozenset({"Og"})), NOW + 60
+            standing,
+            cr.CraftWindowFacts(roster=frozenset({"Og"})),
+            NOW + 60,
         )
         self.assertEqual(cr.CRAFT_WINDOW_REASON_GONE, got.row["reason"])
         self.assertEqual(NOW + 60, got.row["end"])
@@ -137,7 +149,9 @@ class ThePlanner(unittest.TestCase):
         standing = opened()
         end = NOW + cr.CRAFT_WINDOW_MAX_SECONDS
         got = cr.plan_craft_window(
-            standing, cr.CraftWindowFacts(roster=frozenset()), end + 60
+            standing,
+            cr.CraftWindowFacts(roster=frozenset()),
+            end + 60,
         )
         self.assertEqual(cr.CRAFT_WINDOW_REASON_LENGTH, got.row["reason"])
         self.assertEqual(end, got.row["end"])
@@ -178,7 +192,8 @@ class TheSkipPredicate(unittest.TestCase):
         standing = opened()
         self.assertEqual({"Grug"}, cr.craft_window_protected([standing], NOW + 5))
         self.assertEqual(
-            frozenset(), cr.craft_window_protected([standing], standing.ends)
+            frozenset(),
+            cr.craft_window_protected([standing], standing.ends),
         )
         self.assertEqual(frozenset(), cr.craft_window_protected([fresh()], NOW))
 
@@ -196,7 +211,7 @@ class TheMemoAndThePage(unittest.TestCase):
                 "subject": FAMILY,
                 "value": json.dumps(cr.craft_window_encode(planned.state)),
                 "since": NOW,
-            }
+            },
         ]
         got = cr.craft_window_page(rows, NOW + 10)
         self.assertEqual(1, len(got))
@@ -275,7 +290,8 @@ class TheDungeonSeam(unittest.TestCase):
         ns = {
             "jobs": types.SimpleNamespace(dungeon_job=lambda k: "dungeon:rfc"),
             "log": types.SimpleNamespace(
-                info=lambda *a, **k: None, warning=lambda *a, **k: None
+                info=lambda *a, **k: None,
+                warning=lambda *a, **k: None,
             ),
             "_withheld": _withheld,
             "_admission_shadow": lambda keyword, mode, names: settle,
@@ -288,7 +304,7 @@ class TheDungeonSeam(unittest.TestCase):
             "_connect": _Conn,
             "bag_pressure": bag_pressure,
             "pymysql": types.SimpleNamespace(
-                err=types.SimpleNamespace(MySQLError=Exception)
+                err=types.SimpleNamespace(MySQLError=Exception),
             ),
         }
         module = ast.Module(body=[_bridge_function("_drive_dungeon")], type_ignores=[])
@@ -328,7 +344,8 @@ class TheAdmissionShadow(unittest.TestCase):
             "_craft_window_open_for": lambda names: window_open,
         }
         module = ast.Module(
-            body=[_bridge_function("_admission_facts")], type_ignores=[]
+            body=[_bridge_function("_admission_facts")],
+            type_ignores=[],
         )
         exec(compile(module, "bridge.py", "exec"), ns)  # noqa: S102
         return ns["_admission_facts"](["Grug", "Og"], "dungeon:rfc")
@@ -354,18 +371,21 @@ class TheQueueAndTravelRelease(unittest.TestCase):
         body = self.segment("def _queue_owns_job(", "def _pace_reads(")
         self.assertIn("_craft_window_family_open", body)
         self.assertLess(
-            body.index("_craft_window_family_open"), body.index("pending_by_family")
+            body.index("_craft_window_family_open"),
+            body.index("pending_by_family"),
         )
 
     def test_staging_releases_its_claim_during_the_window(self):
         body = self.segment(
-            "async def _staging_campaign(", "async def _hand_back_for_campaign("
+            "async def _staging_campaign(",
+            "async def _hand_back_for_campaign(",
         )
         self.assertIn("_craft_window_open_for", body)
 
     def test_the_tick_is_the_loops_not_a_readers(self):
         loop = self.segment(
-            "async def _craft_rhythm_loop(", "async def _family_rhythm_moves("
+            "async def _craft_rhythm_loop(",
+            "async def _family_rhythm_moves(",
         )
         self.assertIn("_craft_window_tick", loop)
         for reader in ("def _drive_dungeon(", "async def _town_errand_once("):

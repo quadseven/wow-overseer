@@ -65,7 +65,8 @@ class WhoIsLendable(unittest.TestCase):
         # once the window ends (an empty `crafting`).
         self.assertEqual(fs.lendable(GRUG_IDLE, set(), crafting={"Og"}), {"Ugga"})
         self.assertEqual(
-            fs.lendable(GRUG_IDLE, set(), crafting={"Grug"}), {"Ugga", "Og"}
+            fs.lendable(GRUG_IDLE, set(), crafting={"Grug"}),
+            {"Ugga", "Og"},
         )
         self.assertEqual(fs.lendable(GRUG_IDLE, set()), {"Ugga", "Og"})
 

@@ -292,14 +292,16 @@ class TheGuildReadsAreHandlers(unittest.TestCase):
                 "subject": "Grug",
                 "value": json.dumps(cr.craft_window_encode(planned.state)),
                 "since": time.time(),
-            }
+            },
         ]
         ctx = types.SimpleNamespace(
-            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: rows})
+            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: rows}),
         )
         with (
             mock.patch.object(
-                map_server, "_family_scope", return_value=(["Grug"], "Grug", ["Grug"])
+                map_server,
+                "_family_scope",
+                return_value=(["Grug"], "Grug", ["Grug"]),
             ),
             mock.patch.object(map_server, "_fetch_family", return_value=[]),
             mock.patch.object(map_server, "_fetch_profiles", return_value={}),
@@ -315,7 +317,7 @@ class TheGuildReadsAreHandlers(unittest.TestCase):
     def test_the_family_craft_phase_reads_as_no_windows_without_the_store(self):
         cr = map_server.craft_rhythm
         ctx = types.SimpleNamespace(
-            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: realmread.MISSING_TABLE})
+            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: realmread.MISSING_TABLE}),
         )
         self.assertEqual([], map_server._craft_phase_rows(ctx, "Grug"))
         self.assertEqual([], map_server._craft_phase_rows(None, "Grug"))
