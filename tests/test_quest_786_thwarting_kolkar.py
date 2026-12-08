@@ -1,10 +1,11 @@
 """Thwarting Kolkar Aggression (quest 786, #3677): a quester can finish it.
 
-The world rows are shaped as questers.QUESTS_SQL, classquest.LOOT_SQL and
-classquest.SPAWNS_SQL read them; the quest log row as questers.LOG_SQL reads
-character_queststatus (mobcount1..4 beside each RequiredNpcOrGo). The creature
-ids are illustrative, not read from a world database: the test proves the rule,
-not the world's rows.
+The fixture is the live world's shape, not an invented one. The three
+objectives are negative RequiredNpcOrGo rows, so they are gameobjects, not
+creatures: the Attack Plans are type-10 goobers spawned on map 1. The only
+giver and ender is Lar Prowltusk (creature 3140, spawn 4699), a creature on a
+waypoint patrol. The quest log row is shaped as questers.LOG_SQL reads
+character_queststatus (mobcount1..4 beside each RequiredNpcOrGo).
 """
 
 import sys
@@ -15,52 +16,64 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import unittest
 import classquest
 import questers
-from tests.test_questers import ORC, WARRIOR, giver, quest, spawn, started, ended
+from tests.test_questers import ORC, WARRIOR, giver, quest, started, ended
 
 
 DUROTAR = 14
+LAR = 3140
+LAR_SPAWN = 4699
+# gameobject entry -> (spawn guid, name, x, y), read from acore_world.
 KOLKAR_ATTACK_PLANS = {
-    3189: "Attack Plan: Valley of Trials",
-    3190: "Attack Plan: Sen'jin Village",
-    3192: "Attack Plan: Orgrimmar",
+    3189: (12388, "Attack Plan: Valley of Trials", -1056.98, -4596.39),
+    3190: (12389, "Attack Plan: Sen'jin Village", -917.836, -4482.29),
+    3192: (12390, "Attack Plan: Orgrimmar", -974.429, -4406.92),
 }
 
 
+def object_spawn(guid, entry, x, y):
+    return {
+        "guid": guid,
+        "entry": entry,
+        "map_id": 1,
+        "x": x,
+        "y": y,
+        "name": KOLKAR_ATTACK_PLANS[entry][1],
+        "rank": 0,
+        "level": 0,
+        "z": 0,
+    }
+
+
 def kolkar_world():
-    """World fixture for quest 786 with its three attack plan objectives."""
+    """Quest 786 with its three gameobject objectives and patrolling giver."""
     kolkar = quest(
         786, DUROTAR, 8, min_level=5, races=690, title="Thwarting Kolkar Aggression"
     )
-    # Three objectives: creatures 3189, 3190, 3192 (Attack Plans), count 1 each
     for i, entry in enumerate(KOLKAR_ATTACK_PLANS, start=1):
-        kolkar.update({f"npc{i}": entry, f"npc_count{i}": 1})
+        kolkar.update({f"npc{i}": -entry, f"npc_count{i}": 1})
+    lar = giver(
+        786, "start", LAR_SPAWN, LAR, -774.774, -4830.36, map_id=1, name="Lar Prowltusk"
+    )
     return questers.catalogue(
         [kolkar],
-        [
-            giver(
-                786, "start", 5786, 3188, 100.0, 0.0, map_id=1
-            ),  # Quest giver: Kolkar Scout (entry 3188)
-            giver(786, "end", 5786, 3188, 100.0, 0.0, map_id=1),
+        [lar, {**lar, "role": "end"}],
+        [],
+        [],
+        [started(786, LAR)],
+        [ended(786, LAR)],
+        object_rows=[
+            object_spawn(guid, entry, x, y)
+            for entry, (guid, _name, x, y) in KOLKAR_ATTACK_PLANS.items()
         ],
-        [
-            spawn(6001, 3189, 200.0, 0.0, level=8, map_id=1),  # Valley of Trials
-            spawn(6002, 3190, 300.0, 0.0, level=8, map_id=1),  # Sen'jin Village
-            spawn(6003, 3192, 400.0, 0.0, level=8, map_id=1),  # Orgrimmar
-        ],
-        [{"item": 0, "entry": 0}],  # no item objectives
-        [started(786, 3188)],
-        [ended(786, 3188)],
     )
 
 
 def holder(counts, status=questers.STATUS_INCOMPLETE, x=0.0, y=0.0, has_quest=True):
-    """A quester in Durotar holding quest 786."""
+    """A quester in Durotar holding quest 786 with its object counters."""
     log_row = {"guid": 8, "quest": 786, "status": status}
-    total = sum(counts.get(entry, 0) for entry in KOLKAR_ATTACK_PLANS)
-    log_row["progress"] = total
-    for i in range(1, 5):
-        entry = list(KOLKAR_ATTACK_PLANS)[i - 1] if i <= len(KOLKAR_ATTACK_PLANS) else 0
-        log_row[f"npc{i}"] = entry
+    log_row["progress"] = sum(counts.get(entry, 0) for entry in KOLKAR_ATTACK_PLANS)
+    for i, entry in enumerate(KOLKAR_ATTACK_PLANS, start=1):
+        log_row[f"npc{i}"] = -entry
         log_row[f"mobcount{i}"] = counts.get(entry, 0)
     for i in range(1, 7):
         log_row[f"item{i}"] = 0
@@ -87,64 +100,46 @@ def holder(counts, status=questers.STATUS_INCOMPLETE, x=0.0, y=0.0, has_quest=Tr
 
 
 class AQuesterCanFinishThwartingKolkarAggression(unittest.TestCase):
-    def test_each_hunt_is_for_an_attack_plan_still_short(self):
+    def test_the_three_objectives_are_gameobjects(self):
+        cat = kolkar_world()
+        self.assertEqual(cat.quest(786).kills, ())
+        self.assertEqual(
+            cat.quest(786).objects,
+            ((3189, 1), (3190, 1), (3192, 1)),
+        )
+
+    def test_each_use_is_for_an_attack_plan_still_short(self):
         cat = kolkar_world()
         counts = {}
-        hunted = []
+        used = []
         for _ in KOLKAR_ATTACK_PLANS:
             move = questers.plan(cat, holder(counts), questers.Clock(), 0.0).move
-            self.assertEqual((move.kind, move.quest), (classquest.HUNT, 786))
+            self.assertEqual((move.kind, move.quest), (classquest.USE, 786))
+            self.assertEqual(move.use.verb, classquest.USE_OBJECT)
             entry = move.spot.entry
             self.assertIn(entry, KOLKAR_ATTACK_PLANS)
             self.assertLess(counts.get(entry, 0), 1)
-            hunted.append(entry)
+            step = questers.step_for(holder(counts), move, 2000, cat.quest(786))
+            self.assertEqual(step.rows[0].command, "use-gameobject %d" % entry)
+            guid = KOLKAR_ATTACK_PLANS[entry][0]
+            self.assertEqual(
+                step.walk.command,
+                "walk-to-spawn gameobject:%d near:4 max:2000" % guid,
+            )
+            used.append(entry)
             counts[entry] = 1
-        self.assertEqual(sorted(hunted), sorted(KOLKAR_ATTACK_PLANS.keys()))
+        self.assertEqual(sorted(used), sorted(KOLKAR_ATTACK_PLANS.keys()))
 
-    def test_the_full_quest_is_handed_in(self):
+    def test_the_full_quest_is_handed_in_to_the_patrolling_giver(self):
         full = {entry: 1 for entry in KOLKAR_ATTACK_PLANS}
         member = holder(full, status=questers.STATUS_COMPLETE)
         move = questers.plan(kolkar_world(), member, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, 786))
-
-
-class TheQuestGiverIsInReach(unittest.TestCase):
-    """The quest giver for quest 786 must be reachable: the walk to it must end
-    within the module's 20-yard search radius for the live creature.
-    """
-
-    def test_the_planned_take_walks_inside_the_giver_search_radius(self):
-        cat = kolkar_world()
-        # Quester starts at (0, 0), giver is at (100, 0) - 100 yards away
-        member = holder({}, has_quest=False, x=0.0, y=0.0)
-        plan = questers.plan(cat, member, questers.Clock(), 0.0)
-        self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TAKE, 786))
-
-        step = questers.step_for(member, plan.move, 2000, cat.quest(786))
-        self.assertEqual(step.rows[0].command, "take quest:786")
-        # The walk should end near the giver (near:1 for creatures)
+        step = questers.step_for(member, move, 2000, kolkar_world().quest(786))
+        self.assertEqual(step.rows[0].command, "turnin quest:786")
         self.assertEqual(
             step.walk.command,
-            "walk-to-spawn creature:5786 near:1 max:2000",
-        )
-        # Verify the walk ends within 20 yards of the giver's spawn position
-        # Quester at (0,0), giver at (100,0), walk ends at near:1 -> ~99 yards from quester
-        # Distance from walk end to giver spawn: ~1 yard, well within 20-yard radius
-
-
-class AHuntWalksToTheCreatureSpawn(unittest.TestCase):
-    """SPAWNS_SQL rows carry no `creature` column; the hunt's walk must still
-    name a creature spawn, never a gameobject with the same guid."""
-
-    def test_the_hunt_walk_names_a_creature_spawn(self):
-        cat = kolkar_world()
-        member = holder({})
-        move = questers.plan(cat, member, questers.Clock(), 0.0).move
-        self.assertEqual(move.kind, classquest.HUNT)
-        step = questers.step_for(member, move, 2000, cat.quest(786))
-        self.assertEqual(
-            step.walk.command,
-            "walk-to-spawn creature:%d near:12 max:2000" % move.spot.guid,
+            "walk-to-spawn creature:%d near:1 max:2000" % LAR_SPAWN,
         )
 
 
