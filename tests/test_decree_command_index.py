@@ -1,11 +1,9 @@
-"""The decree console's newest-job-per-character read is index-backed (#2051).
+"""The decree's newest-job read uses the composite index's group-by path.
 
-`SELECT target_name, MAX(id) FROM overseer_command WHERE kind = 'job' GROUP BY
-target_name` took 7.0 s on a realm with 877k command rows, because the only
-index that leads with kind (idx_kind_status_updated) covers neither
-target_name nor id: a scan with row lookups and a temp table, past the 10 s
-read timeout, so GET /api/decree answered 503. The bridge now ensures
-(kind, target_name, id), which answers the statement as a loose index scan.
+PR #2054 ensures `(kind, target_name, id)`, but MySQL does not choose the
+loose index group-by path when the query groups only by `target_name`. Since
+`kind` is fixed to `job`, including it in GROUP BY preserves the result while
+matching the leading index prefix. Keep the SQL shape and ensured index aligned.
 """
 
 import re
@@ -70,7 +68,7 @@ def _run_ensure(table_exists=1, index_exists=0):
     return altered
 
 
-class TheJobReadIsIndexBacked(unittest.TestCase):
+class TheJobReadUsesIndexGrouping(unittest.TestCase):
     def test_the_bridge_ensures_the_covering_index(self):
         self.assertEqual(
             _run_ensure(),
@@ -84,12 +82,12 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
         self.assertEqual(_run_ensure(index_exists=1), [])
         self.assertEqual(_run_ensure(table_exists=0), [])
 
-    def test_the_index_matches_the_decree_statement(self):
+    def test_the_index_grouping_matches_the_decree_statement(self):
         src = source_utils.function_source(map_server._fetch_decree)
         flat = re.sub(r'"\s*"', "", src)
         self.assertIn(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY target_name",
+            "WHERE kind = 'job' GROUP BY kind, target_name",
             flat,
         )
         index = re.search(r"\(([^)]*)\)$", _run_ensure()[0]).group(1)
