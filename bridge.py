@@ -44553,7 +44553,8 @@ def _ensure_set_swap_store() -> None:
             " restored_at TIMESTAMP NULL DEFAULT NULL,"
             " PRIMARY KEY (id),"
             " UNIQUE KEY uq_set_swap_member_on (member, on_guid)"
-            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+            "COLLATE=utf8mb4_0900_ai_ci"
         )
 
 
