@@ -386,14 +386,6 @@ def is_failed(reason) -> bool:
     return _kind(reason) in FAILED_KINDS
 
 
-def is_reward_refusal(reason) -> bool:
-    """True when a hand-in was refused because the core would not reward it."""
-    return _kind(reason) in (
-        BrokenKind.REFUSED_TURN_IN_REWARD,
-        BrokenKind.CANNOT_TURN_IN_REWARD,
-    )
-
-
 # The questers of #922, by guild: Cave is the Alliance guild, Bonkers the
 # Horde one. #927 recruits each at level 1 in its race's starting zone.
 # Read from the approved teams, never copied: a copy kept the first ten and

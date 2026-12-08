@@ -486,6 +486,7 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         lines += [unsourced_note, ""]
     no_giver_in_reach = False
     already_in_log = False
+    reward_refused = False
     for row in rows:
         name = str(row.get("character_name") or "")
         reason = str(row.get("reason") or "no reason recorded")
@@ -494,6 +495,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
             no_giver_in_reach = True
         if kind is questledger.BrokenKind.REFUSED_TAKE_IN_LOG:
             already_in_log = True
+        if kind is questledger.BrokenKind.REFUSED_TURN_IN_REWARD:
+            reward_refused = True
         lines += [
             "- Quester: %s (%s)" % (name, party_of(name)),
             "  - Reason: %s" % reason,
@@ -521,7 +524,7 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         ]
     if already_in_log:
         lines += ["", ALREADY_IN_LOG_NOTE]
-    if any(questledger.is_reward_refusal(row.get("reason")) for row in rows):
+    if reward_refused:
         lines += ["", REWARD_REFUSAL_NOTE]
     if _chested_unsourced(info, rows):
         lines += ["", CHESTED_UNSOURCED_NOTE]

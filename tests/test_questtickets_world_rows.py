@@ -16,9 +16,9 @@ with stub_modules(pymysql=PYMYSQL):
     import questtickets as qt
     import questers
 
-NO_GIVER_IN_REACH = questledger.format_reason(
-    questledger.BrokenKind.REFUSED_TAKE_NO_GIVER
-)
+    NO_GIVER_IN_REACH = questledger.format_reason(
+        questledger.BrokenKind.REFUSED_TAKE_NO_GIVER
+    )
 
 
 def quest_row(quest=116, **values):

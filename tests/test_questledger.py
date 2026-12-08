@@ -242,9 +242,7 @@ class TheVerdictProtocol(unittest.TestCase):
         ),
         ql.BrokenKind.GIVER_MISSING: "the quest giver is not in the world",
         ql.BrokenKind.ENDER_MISSING: "the turn-in NPC is not in the world",
-        ql.BrokenKind.OBJECT_ENDER_MISSING: (
-            "the turn-in object is not in the world"
-        ),
+        ql.BrokenKind.OBJECT_ENDER_MISSING: "the turn-in object is not in the world",
         ql.BrokenKind.NO_TURN_IN_NAMED: (
             "the quest names no creature or object to take it in"
         ),
