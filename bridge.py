@@ -29394,25 +29394,9 @@ class Bridge(discord.Client):
                 continue
             if not leader or job not in ("", jobs.DEFAULT):
                 continue
-            held_order = False
-            if key in pending:
-                order_hold = getattr(self, "_order_hold", None)
-                if order_hold is None or not pending[key]:
-                    continue
-                try:
-                    head = pending[key][0]
-                    parked, held_order = await order_hold(key, head)
-                    if parked is not None and not held_order:
-                        waits = await asyncio.to_thread(
-                            _regroup_wait, head, parked, leader, list(fam["names"])
-                        )
-                        held_order = waits is not None
-                except Exception:
-                    log.exception("planner: could not read the held order for %s; "
-                                  "retrying next cycle", campaignqueue._family(key))
-                    continue
-                if not held_order:
-                    continue
+            held_order = await self._idle_held_state(key, fam, leader, pending)
+            if held_order is None:
+                continue
             candidates.append((key, fam, leader, job, held_order))
         if not candidates:
             return False
@@ -29430,6 +29414,34 @@ class Bridge(discord.Client):
                 log.exception("planner: idle-quest switch for %s failed; "
                               "retrying next cycle", campaignqueue._family(key))
         return queued
+
+    async def _idle_held_state(self, key: str, fam: dict, leader: str,
+                               pending: dict) -> bool | None:
+        """Read whether a queued order holds this family (#3829).
+
+        Returns False for a family with no queue entry, True when its head
+        order rests in a timed or regroup hold, and None to skip the family
+        this pass (no hold reader, an empty queue, an order that is runnable,
+        or a read error that retries next cycle).
+        """
+        if key not in pending:
+            return False
+        order_hold = getattr(self, "_order_hold", None)
+        if order_hold is None or not pending[key]:
+            return None
+        try:
+            head = pending[key][0]
+            parked, held_order = await order_hold(key, head)
+            if parked is not None and not held_order:
+                waits = await asyncio.to_thread(
+                    _regroup_wait, head, parked, leader, list(fam["names"])
+                )
+                held_order = waits is not None
+        except Exception:
+            log.exception("planner: could not read the held order for %s; "
+                          "retrying next cycle", campaignqueue._family(key))
+            return None
+        return True if held_order else None
 
     async def _idle_quest_for(self, key: str, fam: dict, job: str,
                               intent: dict, *, held_order: bool = False) -> bool:
