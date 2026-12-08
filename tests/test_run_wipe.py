@@ -312,9 +312,7 @@ class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
         self.assertEqual(found[0]["area"], "deaths")
 
     def test_the_escape_hearths_the_member_out_of_the_hinterlands(self):
-        m = member(
-            name=ELFABULOUS, level=49, zone_id=HINTERLANDS, home_zone=ELWYNN
-        )
+        m = member(name=ELFABULOUS, level=49, zone_id=HINTERLANDS, home_zone=ELWYNN)
         tagged = self.tagged()
         # The hearth goes to the member's home bind, so prove that bind is not
         # the loop's zone before trusting the step's action alone.
