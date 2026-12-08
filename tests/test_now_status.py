@@ -661,13 +661,21 @@ class ARestartKeepsTheClock(unittest.TestCase):
                 self.assertNotIn("INSERT", [v for v, _, _ in log])
 
     def test_the_lookup_is_bounded_by_the_same_step_window(self):
-        log, _ = self.run_store(row_age=60)
+        log, _ = self.run_store(kind="town_errand", row_age=60)
         find = [a for v, sql, a in log if sql == nowstatus.FIND_SQL][0]
         self.assertEqual(find[-1], nowstatus.SAME_STEP_SECONDS)
+        self.assertEqual(find[:5], ("Zug", "character", "town_errand", "a", "b"))
+
+    def test_the_lookup_of_a_vendor_wait_is_bounded_by_the_wait_window(self):
+        log, _ = self.run_store(kind="no_vendor", row_age=60)
+        find = [a for v, sql, a in log if sql == nowstatus.FIND_SQL][0]
+        self.assertEqual(find[-1], nowstatus.VENDOR_WAIT_CONTINUITY_SECONDS)
         self.assertEqual(find[:5], ("Zug", "character", "no_vendor", "a", "b"))
 
     def test_a_stored_row_older_than_the_window_starts_a_new_clock(self):
-        log, seen = self.run_store(row_age=nowstatus.SAME_STEP_SECONDS + 1)
+        log, seen = self.run_store(
+            kind="town_errand", row_age=nowstatus.SAME_STEP_SECONDS + 1
+        )
         self.assertEqual([v for v, _, _ in log].count("INSERT"), 1)
         self.assertNotIn("UPDATE", [v for v, _, _ in log])
         self.assertEqual(list(seen.values())[0][0], 99)
@@ -714,8 +722,10 @@ class ARestartKeepsTheClock(unittest.TestCase):
             sqls.append(sql)
             return [{"seconds": 0}]
 
-        with mock.patch.object(bridge, "_connect", return_value=Conn()), \
-                mock.patch.object(bridge, "_situation_try", capture):
+        with (
+            mock.patch.object(bridge, "_connect", return_value=Conn()),
+            mock.patch.object(bridge, "_situation_try", capture),
+        ):
             bridge._fetch_vendor_wait_seconds(["Zug", "Zrog"])
         self.assertEqual(len(sqls), 1)
         self.assertIn("INTERVAL 1800 SECOND", sqls[0])
