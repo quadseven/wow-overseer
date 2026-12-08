@@ -313,7 +313,6 @@ class TestLogWatcherRunner(unittest.TestCase):
         )
 
 
-
 class TestLogWatcherInCluster(unittest.TestCase):
     """The in-cluster reader talks to the Kubernetes API with a fake opener."""
 
@@ -334,7 +333,10 @@ class TestLogWatcherInCluster(unittest.TestCase):
                 body = {
                     "items": [
                         {"metadata": {"name": "ws-old"}, "status": {"phase": "Failed"}},
-                        {"metadata": {"name": "ws-new"}, "status": {"phase": "Running"}},
+                        {
+                            "metadata": {"name": "ws-new"},
+                            "status": {"phase": "Running"},
+                        },
                     ]
                 }
                 return 200, json.dumps(body).encode()
@@ -370,7 +372,11 @@ class TestLogWatcherInCluster(unittest.TestCase):
             seen.append(headers)
             if "/pods?" in url:
                 return 200, json.dumps(
-                    {"items": [{"metadata": {"name": "ws"}, "status": {"phase": "Running"}}]}
+                    {
+                        "items": [
+                            {"metadata": {"name": "ws"}, "status": {"phase": "Running"}}
+                        ]
+                    }
                 ).encode()
             return 200, b"x\n"
 
@@ -398,7 +404,11 @@ class TestLogWatcherInCluster(unittest.TestCase):
     def test_in_cluster_reader_refuses_when_no_worldserver_pod_runs(self):
         def opener(url, headers):
             return 200, json.dumps(
-                {"items": [{"metadata": {"name": "ws"}, "status": {"phase": "Pending"}}]}
+                {
+                    "items": [
+                        {"metadata": {"name": "ws"}, "status": {"phase": "Pending"}}
+                    ]
+                }
             ).encode()
 
         with self.assertRaises(RuntimeError) as ctx:
@@ -409,6 +419,37 @@ class TestLogWatcherInCluster(unittest.TestCase):
                 opener=opener,
             )
         self.assertIn("no running", str(ctx.exception))
+
+
+class TestErrandNamesAreNotCharacters(unittest.TestCase):
+    def test_errand_name_is_not_read_as_the_character(self):
+        line = (
+            "2026-12-08 10:31:14 WARN [module.overseer] overseer: the family is NOT "
+            "waiting for Uzza (catch-up aim refused: errand 'banker' is outstanding), "
+            "Zork (catch-up aim refused: errand 'banker' is outstanding)"
+        )
+        self.assertIsNone(log_watcher._extract_character(line))
+
+    def test_named_character_still_found_after_an_errand_name(self):
+        line = (
+            "2026-12-08 10:31:24 INFO [module.overseer] overseer: hunt 'hunt-spawn "
+            "creature:11476 item:4306 count:60 max:480' for 'Zinja' refused: the "
+            "character is in an instance"
+        )
+        self.assertEqual(log_watcher._extract_character(line), "Zinja")
+        self.assertEqual(
+            log_watcher._extract_refusal(line), "the character is in an instance"
+        )
+
+    def test_refusal_text_stops_at_the_closing_paren(self):
+        line = (
+            "2026-12-08 10:31:14 WARN [module.overseer] overseer: 'Zork' (catch-up aim "
+            "refused: errand 'banker' is outstanding), Zrog (catch-up aim refused: "
+            "errand 'banker' is outstanding)"
+        )
+        self.assertEqual(
+            log_watcher._extract_refusal(line), "errand 'banker' is outstanding"
+        )
 
 
 if __name__ == "__main__":
