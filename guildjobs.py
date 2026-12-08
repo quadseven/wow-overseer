@@ -1078,6 +1078,10 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == hunterpet.ACTION + "-walk":
+        # A tame walk refused for the hunter's own state asks again on the
+        # short clock (_step_row_wait), so the gate must not give it up (#3499).
+        return hunterpet.PASSING_WALK_REASONS
     return frozenset()
 
 
@@ -1094,7 +1098,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
     retry after a short wait once the member becomes available again. So does
     a hearth that a fight, a move or a cast in flight stopped.
     """
-    if passing_hearth_row(r):
+    if passing_hearth_row(r) or hunterpet.passing_walk(r):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if (
         r.action == guildlevel.ACTION
@@ -4026,7 +4030,9 @@ def pet_due(m, beasts, recent, cap, far=None) -> bool:
     if beasts is None or not m.online or not m.alive:
         return False
     yards = hunterpet.reach(cap)
-    beast = hunterpet.choose(m, beasts, hunterpet.avoided(m.name, recent), yards)
+    beast = hunterpet.choose(
+        m, beasts, hunterpet.avoided(m.name, recent, beasts), yards
+    )
     if beast is None:
         return False
     spot = Spot("creature", beast.guid, beast.map_id, beast.x, beast.y, beast.name)
@@ -4043,7 +4049,9 @@ def pet_step(m, beasts, recent, cap, far=None):
     reason is the note. A beast past the near cap is a far walk, and it waits
     for a realm far walk slot (`far`, classquest.FarSlots) as a class walk does."""
     yards = hunterpet.reach(cap)
-    beast = hunterpet.choose(m, beasts, hunterpet.avoided(m.name, recent), yards)
+    beast = hunterpet.choose(
+        m, beasts, hunterpet.avoided(m.name, recent, beasts), yards
+    )
     if beast is None:
         return (
             None,
