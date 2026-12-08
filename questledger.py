@@ -150,22 +150,18 @@ class _Verdict:
 
 
 _STALLED_CHEST = (
-    STALLED
-    + "; its required-item chests are only in instance maps outside questers' "
+    STALLED + "; its required-item chests are only in instance maps outside questers' "
     "routes"
 )
 _STALLED_GROUP = (
-    STALLED
-    + "; an objective creature is elite or rare at every spawn, so it is a "
+    STALLED + "; an objective creature is elite or rare at every spawn, so it is a "
     "group's quest and a lone quester cannot finish it"
 )
 _NO_OBJECTIVES = (
     "the world rows define no required creature, item, or object objective "
     "a quester can work"
 )
-_SCRIPTED_EVENT = (
-    "the quest completes only by a scripted event no lone quester drives"
-)
+_SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
 _SOURCE_MISSING = "an objective's creature or item is never found in the world"
 _REFUSED_TAKE = "the quest giver would not give it"
 _REFUSED_TURN_IN = "the turn-in NPC would not take it"
@@ -186,9 +182,7 @@ _VERDICTS = {
     BrokenKind.SCRIPTED_EVENT: _Verdict(_SCRIPTED_EVENT),
     BrokenKind.GIVER_MISSING: _Verdict("the quest giver is not in the world"),
     BrokenKind.ENDER_MISSING: _Verdict("the turn-in NPC is not in the world"),
-    BrokenKind.OBJECT_ENDER_MISSING: _Verdict(
-        "the turn-in object is not in the world"
-    ),
+    BrokenKind.OBJECT_ENDER_MISSING: _Verdict("the turn-in object is not in the world"),
     BrokenKind.NO_TURN_IN_NAMED: _Verdict(
         "the quest names no creature or object to take it in"
     ),

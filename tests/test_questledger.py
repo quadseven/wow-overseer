@@ -237,8 +237,7 @@ class TheVerdictProtocol(unittest.TestCase):
             "objective a quester can work"
         ),
         ql.BrokenKind.SCRIPTED_EVENT: (
-            "the quest completes only by a scripted event no lone "
-            "quester drives"
+            "the quest completes only by a scripted event no lone quester drives"
         ),
         ql.BrokenKind.GIVER_MISSING: "the quest giver is not in the world",
         ql.BrokenKind.ENDER_MISSING: "the turn-in NPC is not in the world",
