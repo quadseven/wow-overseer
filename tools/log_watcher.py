@@ -155,12 +155,35 @@ def _normalize_refusal(text: str) -> str:
     return cleaned
 
 
+def _member_list_refusal_text(line: str, match: re.Match[str]) -> str:
+    """Return the refusal text, stopping at the close of a wrapping member list.
+
+    A member list wraps each refusal in parentheses, as in
+    "'Zork' (refused: X), Zrog (refused: Y)". Only a paren opened *before* the
+    refusal text belongs to the member list; a plain refusal with balanced
+    parens ("cannot use item (soulbound)") keeps them.
+    """
+    prefix = line[: match.start(1)]
+    depth = prefix.count("(") - prefix.count(")")
+    if depth <= 0:
+        return match.group(1)
+    kept: list[str] = []
+    for char in match.group(1):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        kept.append(char)
+    return "".join(kept)
+
+
 def _extract_refusal(line: str) -> str | None:
     """Extract normalized refusal text from a log line, or None if not a refusal."""
     match = _REFUSED_COLON_RE.search(line)
     if match:
-        # A member list "(... refused: X), Next (...)" ends the refusal at the paren.
-        text = _normalize_refusal(match.group(1).split(")", 1)[0])
+        text = _normalize_refusal(_member_list_refusal_text(line, match))
         return text or None
     for pattern in _KNOWN_REFUSAL_RES:
         match = pattern.search(line)
@@ -452,12 +475,16 @@ def _default_opener(
     timeout: int = LOG_COMMAND_TIMEOUT,
 ) -> tuple[int, bytes]:
     """GET `url` and return (status, body). The token is sent as a header only."""
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        raise ValueError(f"refusing non-HTTP(S) API URL scheme {scheme!r}")
     context = None
-    if url.startswith("https://"):
+    if scheme == "https":
         context = ssl.create_default_context(cafile=ca_file)
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(
+        # The scheme is constrained to http/https just above.
+        with urllib.request.urlopen(  # noqa: S310
             request, timeout=timeout, context=context
         ) as response:
             return response.status, response.read()

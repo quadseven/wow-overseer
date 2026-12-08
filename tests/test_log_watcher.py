@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 from tools import log_watcher
 
@@ -386,7 +388,10 @@ class TestLogWatcherInCluster(unittest.TestCase):
         self.assertTrue(all("Authorization" not in h for h in seen))
 
     def test_in_cluster_reader_error_names_status_and_path_not_the_token(self):
+        seen: list[dict[str, str]] = []
+
         def opener(url, headers):
+            seen.append(headers)
             return 403, b'{"message":"forbidden"}'
 
         with self.assertRaises(RuntimeError) as ctx:
@@ -396,10 +401,70 @@ class TestLogWatcherInCluster(unittest.TestCase):
                 token="tok-secret-value",
                 opener=opener,
             )
+        # The token really was supplied, so the absence check below is meaningful.
+        self.assertEqual(seen[0].get("Authorization"), "Bearer tok-secret-value")
         message = str(ctx.exception)
         self.assertIn("403", message)
         self.assertIn("/pods", message)
         self.assertNotIn("tok-secret-value", message)
+
+    def test_default_api_base_honors_configured_api_url(self):
+        with mock.patch.dict(
+            os.environ, {"LOG_WATCHER_API_URL": "http://127.0.0.1:8001"}, clear=False
+        ):
+            self.assertEqual(log_watcher._default_api_base(), "http://127.0.0.1:8001")
+
+    def test_default_opener_rejects_non_http_schemes(self):
+        for url in ("file:///etc/passwd", "ftp://example.internal/log"):
+            with self.subTest(url=url), self.assertRaises(ValueError) as ctx:
+                log_watcher._default_opener(url, {})
+            self.assertIn("HTTP", str(ctx.exception))
+
+    def test_default_opener_uses_configured_https_ca_and_http_without_tls(self):
+        class _Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"ok"
+
+        with (
+            mock.patch.object(
+                log_watcher.urllib.request, "urlopen", return_value=_Response()
+            ) as urlopen,
+            mock.patch.object(
+                log_watcher.ssl, "create_default_context"
+            ) as create_context,
+        ):
+            status, body = log_watcher._default_opener(
+                "https://api.example.internal:6443/x",
+                {"Accept": "application/json"},
+                ca_file="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+            )
+            self.assertEqual((status, body), (200, b"ok"))
+            create_context.assert_called_once_with(
+                cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+            )
+            self.assertIs(
+                urlopen.call_args.kwargs["context"], create_context.return_value
+            )
+
+            create_context.reset_mock()
+            log_watcher._default_opener("http://127.0.0.1:8001/x", {})
+            create_context.assert_not_called()
+            self.assertIsNone(urlopen.call_args.kwargs["context"])
+
+    def test_reader_with_default_opener_refuses_non_http_api_base(self):
+        with self.assertRaises(ValueError) as ctx:
+            log_watcher.read_log_lines_in_cluster(
+                namespace="wow-dev", api_base="file:///tmp/logs"
+            )
+        self.assertIn("HTTP", str(ctx.exception))
 
     def test_in_cluster_reader_refuses_when_no_worldserver_pod_runs(self):
         def opener(url, headers):
@@ -449,6 +514,25 @@ class TestErrandNamesAreNotCharacters(unittest.TestCase):
         )
         self.assertEqual(
             log_watcher._extract_refusal(line), "errand 'banker' is outstanding"
+        )
+
+    def test_plain_refusal_keeps_balanced_parentheses(self):
+        line = (
+            "2026-12-08 10:31:24 WARN [module.overseer] overseer: 'Zug' "
+            "refused: cannot use item (soulbound)"
+        )
+        self.assertEqual(
+            log_watcher._extract_refusal(line), "cannot use item (soulbound)"
+        )
+
+    def test_member_list_refusal_keeps_balanced_inner_parentheses(self):
+        line = (
+            "2026-12-08 10:31:24 WARN [module.overseer] overseer: 'Zork' (catch-up aim "
+            "refused: cannot use item (soulbound)), Zrog (catch-up aim refused: "
+            "cannot use item (soulbound))"
+        )
+        self.assertEqual(
+            log_watcher._extract_refusal(line), "cannot use item (soulbound)"
         )
 
 
