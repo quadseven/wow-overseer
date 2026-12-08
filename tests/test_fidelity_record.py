@@ -330,7 +330,10 @@ class RunCommand(unittest.TestCase):
         out_err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "scenario.json"
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out_err):
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(out_err),
+            ):
                 code = record.main(
                     [
                         "--surface",

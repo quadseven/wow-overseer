@@ -119,7 +119,10 @@ class RunLootDerive(unittest.TestCase):
     def test_a_run_capture_with_no_gear_rows_cannot_be_derived(self):
         doc = loot_fixture()
         for read in doc["reads"]:
-            if "overseer_event" in read["sql"] or "overseer_loot_council" in read["sql"]:
+            if (
+                "overseer_event" in read["sql"]
+                or "overseer_loot_council" in read["sql"]
+            ):
                 read["rows"] = []
         with self.assertRaises(derive.NoCreditedRecord):
             derive.claims(fixture.parse(doc))

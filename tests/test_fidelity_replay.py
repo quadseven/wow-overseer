@@ -142,14 +142,32 @@ LOOT_RUN = 88
 LOOT_RUN_WINDOW = ("2026-12-01 20:00:00", "2026-12-01 21:00:00")
 LOOT_ROWS = {
     "overseer_event": [
-        {"member": "Alpha", "entry": 19019, "name": "Thunderfury", "quality": 5,
-         "kind": "item_loot", "at": "2026-12-01 20:30:00"},
-        {"member": "Bravo", "entry": 12345, "name": "Stormhelm", "quality": 4,
-         "kind": "item_equip", "at": "2026-12-01 20:40:00"},
+        {
+            "member": "Alpha",
+            "entry": 19019,
+            "name": "Thunderfury",
+            "quality": 5,
+            "kind": "item_loot",
+            "at": "2026-12-01 20:30:00",
+        },
+        {
+            "member": "Bravo",
+            "entry": 12345,
+            "name": "Stormhelm",
+            "quality": 4,
+            "kind": "item_equip",
+            "at": "2026-12-01 20:40:00",
+        },
     ],
     "overseer_loot_council": [
-        {"member": "Bravo", "entry": 22222, "name": "Ring of Vigor", "quality": 4,
-         "outcome": "won", "at": "2026-12-01 20:50:00"},
+        {
+            "member": "Bravo",
+            "entry": 22222,
+            "name": "Ring of Vigor",
+            "quality": 4,
+            "outcome": "won",
+            "at": "2026-12-01 20:50:00",
+        },
     ],
 }
 LOOT_CLAIMS = [
@@ -187,7 +205,9 @@ class LootSource(realmread.Reader):
 
     def __init__(self, events=None, council=None):
         self.events = LOOT_ROWS["overseer_event"] if events is None else events
-        self.council = LOOT_ROWS["overseer_loot_council"] if council is None else council
+        self.council = (
+            LOOT_ROWS["overseer_loot_council"] if council is None else council
+        )
 
     def _run(self, sql, params):
         if "FROM overseer_guild_run" in sql:
@@ -252,7 +272,8 @@ class LootAttribution(unittest.TestCase):
         )
         result = replay.run(fixture.parse(wrong))
         self.assertTrue(
-            result.problems[0].startswith("run 41: the record says "), result.problems[0]
+            result.problems[0].startswith("run 41: the record says "),
+            result.problems[0],
         )
         self.assertIn(", the overseer said ", result.problems[0])
 

@@ -7,9 +7,9 @@ A change to the overseer is proven twice. [docs/LIVEPROOF.md](LIVEPROOF.md) prov
 One JSON file under `fidelity/scenarios/`, named for what it proves:
 
 - `provenance`: `kind` is `realm` (taken from the realm, with `source` saying where and when) or `synthetic` (rows written to exercise the machinery). A synthetic scenario is never realm truth: its file name starts with `synthetic-` and it cannot list tickets under `proves`.
-- `surface` and `args`: which existing read path runs and what it is asked. The first surface is `chronicle`, the feed behind `GET /api/v2/chronicle`.
+- `surface` and `args`: which existing read path runs and what it is asked. Two surfaces exist: `chronicle`, the feed behind `GET /api/v2/chronicle`, and `run`, the gear of one run behind `GET /api/v2/run` (see below).
 - `reads`: the realm reads that path made, in order, each with its statement, parameters and rows (`gap` when the realm lacked the table).
-- `expect`: the claims the credited record supports. For a run: how many encounters were credited, how many it expects, and whether a clear is credited.
+- `expect`: the claims the credited record supports. For a chronicle run: how many encounters were credited, how many it expects, and whether a clear is credited. For the run surface: one `items` entry per gear item, with its member, entry and source.
 - `proves`: realm scenarios only. The awaiting-live-check tickets whose behavior the scenario proves.
 
 ## Capture a scenario
@@ -27,6 +27,12 @@ The live Chronicle feed defaults to seven days. Set `--days` when the real run i
 1. Read the file. The recorder refuses a capture with no usable credited tally, but it cannot know what else a capture holds.
 2. Add the file and open a pull request with the capture evidence in the description.
 3. If the recorder prints that the overseer disagrees with the record, either the overseer has a defect (the scenario is the proof) or the capture is not what you meant. Settle which before merging.
+
+## The run surface
+
+`--surface run --run <id>` captures one run's gear. The surface runs `guildrun.by_id` and `apiv2.run._gear` unchanged over the reader (the same reads `GET /api/v2/run` makes for its gear, without the boss read, which is not loot). Its claims are `items`: each gear item with the member it landed on, its entry and its source, which is `looted` (an overseer_event loot row), `equipped` (an overseer_event equip row) or `won by loot council` (an overseer_loot_council win). Items are sorted by member, entry and source.
+
+The expected items come from the captured gear rows alone. A capture with no gear rows for the run is refused, because it says nothing about attribution. The recorder needs no `--guild` for this surface; it needs `--run`.
 
 ## Where expected outputs come from
 
@@ -46,4 +52,4 @@ A change that alters credited-encounter behavior fails the replay unless the sce
 
 ## Not yet here
 
-Loot attribution, goal transitions and stuck classification are later surfaces on the same format. The first real Blackrock Depths Chronicle capture is `realm-brd-clear-7077.json`; it replays run 7077 as an 8 of 8 clear. Additional realm fixtures should name only tickets whose behavior they directly demonstrate.
+Goal transitions and stuck classification are later surfaces on the same format. A real capture of a run's loot is not in the suite yet: it needs a realm read, and `synthetic-run-loot-attribution.json` proves the machinery only. The first real Blackrock Depths Chronicle capture is `realm-brd-clear-7077.json`; it replays run 7077 as an 8 of 8 clear. Additional realm fixtures should name only tickets whose behavior they directly demonstrate.
