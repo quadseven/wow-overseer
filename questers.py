@@ -2993,13 +2993,10 @@ def _hunt(
         to_map = classquest.cross_map(member, fields)
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
-    if first:
-        due_hunts = [h for h in hunts if h[1] == first]
-        due_uses = [u for u in chests + uses if u[1] == first]
-        if due_hunts or due_uses:
-            hunts, all_uses = due_hunts, due_uses
-        else:
-            all_uses = chests + uses
+    due_hunts = [h for h in hunts if h[1] == first]
+    due_uses = [u for u in chests + uses if u[1] == first]
+    if first and (due_hunts or due_uses):
+        hunts, all_uses = due_hunts, due_uses
     else:
         all_uses = chests + uses
     if all_uses and (

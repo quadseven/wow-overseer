@@ -1,13 +1,13 @@
 -- ticket: 3850
 -- repo: quadseven/wow-overseer
--- 3850 Quest 891 was never finished on the realm: 350 log rows, no rewarded
--- row, and not one log row with its objectives complete, while every single
--- objective has been attained by someone. The fix gives a held quest's turn
--- a deadline, so the box stays open until a ledger row says completed: proven
--- is a completed ledger row (or a rewarded realm row) for quest 891; until
--- then the probe answers no_evidence and carries the stall counts.
+-- 3850 Quest 891 The Guns of Northwatch never finished on the realm. The fix
+-- gives a held quest a deadline for its turn, so the box stays open until the
+-- realm shows the quest finishing: proven is a completed ledger row or a
+-- rewarded realm row for quest 891, and until then the probe answers
+-- no_evidence and carries the stall counts.
 SELECT '3850' AS ticket,
-       CASE WHEN t.completed > 0 THEN 'proven' ELSE 'no_evidence' END AS verdict,
+       CASE WHEN t.completed > 0 OR t.rewarded > 0 THEN 'proven'
+            ELSE 'no_evidence' END AS verdict,
        CONCAT('log_rows=', t.holders, ' rewarded=', t.rewarded,
               ' objectives_complete=', t.done, ' ledger_completed=', t.completed,
               ' ledger_broken=', t.broken, ' ledger_abandoned=', t.abandoned) AS evidence
