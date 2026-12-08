@@ -21,8 +21,9 @@ member has no unexpired row for. While that row stands it is never rewritten,
 so `since` never moves and the hold cannot be renewed by the next pass: after
 the hold, the member gets REST_SECONDS of its own AI in that zone before a
 loop there can flag it again. A level gained since the flag drops the row (the
-loop's rule clears on a level gain too). A roster or family member is never
-flagged: the module never holds one, and its own levelling owns it.
+loop's rule clears on a level gain too). A roster or family member is flagged
+like any other member: the loop is the same loop whoever it is, and the
+module holds it off its wandering the same way.
 
 PURE: loops, members and memos in, rows out. No MySQL, no clock.
 """
@@ -95,25 +96,20 @@ def flagged(loops, forming) -> dict:
     return out
 
 
-def plan(loops, levels, memos, now, roster=()) -> Plan:
+def plan(loops, levels, memos, now) -> Plan:
     """What to write for the members this pass judged.
 
     `loops` name -> deathloop.Loop; `levels` name -> the member's level now,
     for every member this pass read (only those are touched, so another
     cohort's rows are left alone); `memos` name -> (value, since) for this
-    KIND's unexpired rows; `roster` the roster and family names."""
+    KIND's unexpired rows."""
     loops = loops or {}
     memos = memos or {}
-    roster = set(roster or ())
     writes = []
     drops = []
     for name in sorted(levels or {}):
         old = memos.get(name)
         old_value = old[0] if old else None
-        if name in roster:
-            if old is not None:
-                drops.append(name)
-            continue
         loop = loops.get(name)
         if old is not None:
             gained = isinstance(old_value, dict) and _int(levels.get(name)) > _int(
