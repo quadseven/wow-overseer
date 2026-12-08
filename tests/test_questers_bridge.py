@@ -594,6 +594,46 @@ class TheQuesterPass(unittest.TestCase):
             [(b.quest, b.reason) for b in recorded], [(3, questers.ENDER_MISSING)]
         )
 
+    def test_a_held_unique_reward_quest_the_plan_no_longer_reports_is_cleared_not_broken(self):
+        # A quest whose fixed unique reward is already owned is held by the
+        # plan, not marked broken (#3547). A stale memo from an earlier
+        # refusal must be cleared instead of re-emitted as a broken ledger row.
+        recorded = []
+        state = types.SimpleNamespace(_quester_unledgered=0.0)
+        ledger = {}
+        held = {5401: questers.REWARD_REFUSAL}
+        member = quester(
+            name="Mirra",
+            quest_log={5401: 1},
+            owned_unique_rewards={5401: 12846},
+        )
+
+        async def inline_to_thread(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            mock.patch.object(bridge.asyncio, "to_thread", new=inline_to_thread),
+            mock.patch.object(
+                bridge,
+                "_record_quest_broken",
+                side_effect=lambda row: recorded.append(row) or True,
+            ),
+        ):
+            asyncio.run(
+                bridge.Bridge._quester_ledger(
+                    state,
+                    member,
+                    types.SimpleNamespace(broken=()),
+                    held,
+                    ledger,
+                    {},
+                    0.0,
+                )
+            )
+
+        self.assertEqual(held, {})
+        self.assertEqual(recorded, [])
+
     def test_a_broken_quest_the_ledger_lost_is_written_again(self):
         # The ledger's own pass reads only the log: while the quest is still
         # held it may read it as taken again (#923). The quester puts it back.
