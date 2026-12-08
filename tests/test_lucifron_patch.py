@@ -50,7 +50,9 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
         files = re.findall(r"^diff --git a/(\S+) b/", self.text, re.M)
         self.assertEqual(["src/Ai/Base/Value/PartyMemberToDispel.cpp"], files)
 
-    def test_impending_doom_is_matched_by_its_spell_id_on_molten_core_magic_dispels(self):
+    def test_impending_doom_is_matched_by_its_spell_id_on_molten_core_magic_dispels(
+        self,
+    ):
         block = added_for(self.text, "PartyMemberToDispel.cpp")
         added = "\n".join(added_lines(block))
         self.assertIn("constexpr uint32 SPELL_LUCIFRON_IMPENDING_DOOM = 19702;", added)
@@ -92,7 +94,9 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
         series = os.environ.get("PLAYERBOTS_SERIES_DIR")
         source = os.environ.get("PLAYERBOTS_SRC")
         if not series or not source:
-            self.skipTest("set PLAYERBOTS_SERIES_DIR and PLAYERBOTS_SRC to run the apply check")
+            self.skipTest(
+                "set PLAYERBOTS_SERIES_DIR and PLAYERBOTS_SRC to run the apply check"
+            )
         with tempfile.TemporaryDirectory() as tmp:
             tree = pathlib.Path(tmp) / "fork"
             shutil.copytree(source, tree)
@@ -100,7 +104,12 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
                 if not name.endswith(".patch"):
                     continue
                 result = subprocess.run(
-                    ["git", "apply", "--whitespace=error", str(pathlib.Path(series) / name)],
+                    [
+                        "git",
+                        "apply",
+                        "--whitespace=error",
+                        str(pathlib.Path(series) / name),
+                    ],
                     cwd=tree,
                     capture_output=True,
                     text=True,
