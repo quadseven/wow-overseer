@@ -327,7 +327,9 @@ class TheAdmissionShadow(unittest.TestCase):
             "_queue_stall_floor": lambda names: 0.0,
             "_craft_window_open_for": lambda names: window_open,
         }
-        module = ast.Module(body=[_bridge_function("_admission_facts")], type_ignores=[])
+        module = ast.Module(
+            body=[_bridge_function("_admission_facts")], type_ignores=[]
+        )
         exec(compile(module, "bridge.py", "exec"), ns)  # noqa: S102
         return ns["_admission_facts"](["Grug", "Og"], "dungeon:rfc")
 
