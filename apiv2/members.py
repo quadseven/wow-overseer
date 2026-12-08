@@ -92,17 +92,8 @@ ASK_DAYS = 14
 # A hold that has stood this long is stuck rather than a pause.
 HOLD_STUCK_SECONDS = 30 * 60
 # Doings that are not a hold: out of play, or a walk that is still walking.
-# "Working its quests" is the quest drive: the lowest-ranked intent the module
-# falls back to between errands. It is the default state, not a hold.
 NOT_HOLDS = frozenset(
-    {
-        "Logged out",
-        "Dead",
-        "Fighting",
-        "Idle",
-        "Buying a bank bag slot",
-        "Working its quests",
-    }
+    {"Logged out", "Dead", "Fighting", "Idle", "Buying a bank bag slot"}
     | nowstatus.READ_DOINGS
 )
 WALKING = "to get there"
