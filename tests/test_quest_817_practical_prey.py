@@ -103,9 +103,7 @@ class AQuesterCanFinishPracticalPrey(unittest.TestCase):
 
     def test_the_quest_is_open_to_a_fresh_quester(self):
         fresh = holder(quest_log={}, quest_progress={}, quest_item_objectives={})
-        self.assertTrue(
-            questers.open_to(practical_prey_world(), fresh, PRACTICAL_PREY)
-        )
+        self.assertTrue(questers.open_to(practical_prey_world(), fresh, PRACTICAL_PREY))
 
     def test_a_fresh_quester_takes_it_from_velrin(self):
         fresh = holder(quest_log={}, quest_progress={}, quest_item_objectives={})
@@ -124,9 +122,7 @@ class AQuesterCanFinishPracticalPrey(unittest.TestCase):
 
     def test_with_four_furs_it_hands_in(self):
         done = holder(furs=WANTED, status=questers.STATUS_COMPLETE)
-        move = questers.plan(
-            practical_prey_world(), done, questers.Clock(), 0.0
-        ).move
+        move = questers.plan(practical_prey_world(), done, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, PRACTICAL_PREY))
 
     def test_two_idle_hours_give_the_sourced_stall_not_unsourced(self):
