@@ -48,13 +48,17 @@ observe:
     sql: |
       SELECT COUNT(*) FROM characters WHERE guid = @Og AND money >= 200000
     expect: {scalar: "= 1"}
+  # A rest job that was already the member's mode is recorded `unchanged`, not
+  # `applied` (DoJob in mod-overseer writes `applied` only when the job
+  # changed), so accept both: either one proves the order reached him.
   - name: rest-job-reached-og
     role: precondition
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_command
       WHERE target_name = 'Og' AND source = 'eph-judge' AND kind = 'job'
-        AND status = 'applied' AND created_at >= @t0
+        AND command = 'rest' AND status IN ('applied', 'unchanged')
+        AND created_at >= @t0
     expect: {scalar: ">= 1"}
   - name: og-gained-riding
     role: check
