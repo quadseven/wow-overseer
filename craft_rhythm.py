@@ -1975,13 +1975,33 @@ def take_requests(
     return routed
 
 
+def _gatherers(route: Route, kinds, skills) -> list:
+    """The family members who hold the trade that gathers the route's reagent,
+    the route's own gatherer first and then its requester. Empty when no trade
+    gathers the reagent (a kill drop, or a non-trade item) or nobody holds it."""
+    kind = (kinds or {}).get(int(route.request.entry))
+    if kind is None or not skills:
+        return []
+    item_class, subclass = int(kind[0]), int(kind[1])
+    trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
+    if not trade:
+        return []
+    requester = route.request.character
+    return sorted(
+        (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
+        key=lambda name: (name != route.who, name != requester, name.casefold()),
+    )
+
+
 def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> None:
     """Move an open buy route the house cannot answer to a family gatherer, once.
 
     The inverse of `escalate_requests`: a buy route open past GATHER_SECONDS
     whose reagent the house lists none of is routed to gather for a member who
     holds the trade, so the family leaves job=craft to gather it rather than
-    casting nothing while a purchase has nothing to buy. Written in place.
+    casting nothing while a purchase has nothing to buy. The member is the
+    route's own gatherer when it still holds the trade, and its base is kept
+    then, so gathering already counted is not rebased. Written in place.
     """
     for key, route in sorted(pending.items()):
         if route.closed or route.how != ROUTE_BUY or now - route.since < GATHER_SECONDS:
@@ -1989,29 +2009,23 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
         entry = int(route.request.entry)
         if listed is not None and listed.get(entry, 0) > 0:
             continue  # the house lists it, keep buying
-        kind = kinds.get(entry)
-        if kind is None:
-            continue
-        item_class, subclass = int(kind[0]), int(kind[1])
-        trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
-        if not trade:
-            continue
-        holders = sorted(
-            (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
-            key=lambda name: (name != route.request.character, name.casefold()),
-        )
+        holders = _gatherers(route, kinds, skills)
         if not holders:
             continue
         who = holders[0]
+        if who == route.who:
+            base = route.base
+        elif who == route.request.character:
+            base = 0
+        else:
+            base = int(held.get((who, entry), 0))
         pending[key] = replace(
             route,
             how=ROUTE_GATHER,
             who=who,
             why="the house lists none of %s, so %s gathers it"
             % (route.request.label, who),
-            base=(
-                int(held.get((who, entry), 0)) if who != route.request.character else 0
-            ),
+            base=base,
         )
 
 
@@ -2041,8 +2055,20 @@ def settle_requests(pending, held: dict) -> list:
     return closed
 
 
-def escalate_requests(pending, now: float) -> list:
-    """Send every gather route open past GATHER_SECONDS to the house, once."""
+def escalate_requests(
+    pending, now: float, listed=None, kinds=None, skills=None
+) -> list:
+    """Send every gather route open past GATHER_SECONDS to the house, once.
+
+    A route whose reagent the house lists none of (`listed` None, the house
+    not read, counts as none) stays a gather route while a family member can
+    gather it: buying would move the family to a purchase nothing can make,
+    and `take_requests` would route it straight back, rebasing what the
+    gatherer has collected. It is bought the pass the house lists it. The
+    route keeps its `who` and `base`, so the buy only changes how and why.
+    Without `kinds` and `skills` no family member is counted as a gatherer, so
+    every overdue gather is bought, as it always was.
+    """
     moved = []
     for key, route in sorted(pending.items()):
         if (
@@ -2051,10 +2077,12 @@ def escalate_requests(pending, now: float) -> list:
             or now - route.since < GATHER_SECONDS
         ):
             continue
+        stocked = listed is not None and int(listed.get(route.request.entry, 0)) > 0
+        if not stocked and _gatherers(route, kinds, skills):
+            continue
         pending[key] = replace(
             route,
             how=ROUTE_BUY,
-            who=route.request.character,
             why="gathering had not answered it in %d hours, so it is bought"
             % (GATHER_SECONDS // 3600),
         )
