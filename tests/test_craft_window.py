@@ -64,7 +64,9 @@ class ThePlanner(unittest.TestCase):
 
     def test_the_window_ends_itself_at_the_maximum_length(self):
         standing = opened()
-        mid = cr.plan_craft_window(standing, HOME, NOW + cr.CRAFT_WINDOW_MAX_SECONDS - 1)
+        mid = cr.plan_craft_window(
+            standing, HOME, NOW + cr.CRAFT_WINDOW_MAX_SECONDS - 1
+        )
         self.assertIsNone(mid.row)
         self.assertTrue(cr.craft_window_is_open(mid.state, NOW + 1))
         end = NOW + cr.CRAFT_WINDOW_MAX_SECONDS
@@ -93,7 +95,9 @@ class ThePlanner(unittest.TestCase):
             closed, HOME, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS
         )
         self.assertTrue(
-            cr.craft_window_is_open(again.state, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS)
+            cr.craft_window_is_open(
+                again.state, end + cr.CRAFT_WINDOW_COOLDOWN_SECONDS
+            )
         )
 
     def test_no_window_opens_while_a_run_armed_job_or_errand_is_under_way(self):
@@ -260,6 +264,11 @@ class TheDungeonSeam(unittest.TestCase):
         def settle(gate):
             seen.append(gate)
 
+        def withhold(names, keyword):
+            if window_open:
+                return "the family's crafter is in its craft window"
+            return None
+
         def hand_to_town(*args):
             said.append("hand_to_town")
 
@@ -270,11 +279,7 @@ class TheDungeonSeam(unittest.TestCase):
             ),
             "_withheld": _withheld,
             "_admission_shadow": lambda keyword, mode, names: settle,
-            "_craft_window_withholds": (
-                lambda names, keyword: "the family's crafter is in its craft window"
-                if window_open
-                else None
-            ),
+            "_craft_window_withholds": withhold,
             "_hand_to_town": hand_to_town,
             "_keep_in_town": lambda names: said.append("keep_in_town"),
             "_fetch_free_slots": lambda names: {"Grug": 30, "Og": 30},
