@@ -201,50 +201,94 @@ class ThePost(unittest.TestCase):
         self.assertEqual(handler.sent[-1][0], 503)
 
 
-class TheArrivalCard(unittest.TestCase):
-    """#2948: the Watcher and the target on map 209, instance 6, 0 yards apart,
-    both rows fresh in overseer_snapshot, and the card still said moving."""
+def watch(**kw):
+    """A fake module watch-state row, in the table's column names."""
+    base = {
+        "watcher": d.WATCHER_NAME,
+        "target": "Dug",
+        "target_guild": "Cave",
+        "zone": "Gnomeregan",
+        "subzone": "Engineering Labs",
+        "map_id": 90,
+        "instance_id": 1,
+        "attached": 1,
+        "attached_since": 1_700_000_000.0,
+        "last_replace_reason": "",
+        "refusal_reason": "",
+    }
+    base.update(kw)
+    return base
 
-    def card(self, rows, note="Dug: follow"):
-        fetched = [d.spot_from_row(r) for r in rows]
-        order = row("character Dug", target="Dug", note=note)
-        with mock.patch.object(map_server, "_fetch_watch_spots", return_value=fetched):
-            return map_server._spectate_card(order)
 
-    @staticmethod
-    def snap(name):
-        return {
-            "name": name,
-            "map_id": 209,
-            "instance_id": 6,
-            "pos_x": 1851.2,
-            "pos_y": 727.0,
-            "pos_z": 18.7,
-            "in_combat": 0,
-            "group_leader": 0,
-        }
+class TheConfirmedWatchState(unittest.TestCase):
+    """#3809: the API and card draw a viewpoint only from the module's
+    confirmed row. A follow note or the Watcher's live position is intent."""
 
-    def test_both_rows_present_and_together_read_arrived(self):
-        got = self.card([self.snap("Dug"), self.snap(d.WATCHER_NAME)])
-        self.assertEqual((got["state"], got["arrived"]), ("arrived", True))
+    def routes(self, current, state_row):
+        with (
+            mock.patch.object(map_server, "_read_watch_order", return_value=current),
+            mock.patch.object(map_server, "_read_watch_state", return_value=state_row),
+            mock.patch.object(map_server.family, "broadcast_url", return_value=""),
+        ):
+            spectate = map_server.Handler._spectate_state.__wrapped__({}, None)
+            director_state = map_server.Handler._director_state.__wrapped__({}, None)
+        return spectate, director_state
 
-    def test_a_watcher_on_another_instance_is_still_moving(self):
-        far = dict(self.snap(d.WATCHER_NAME), instance_id=7)
-        got = self.card([self.snap("Dug"), far])
-        self.assertEqual((got["state"], got["arrived"]), ("moving", False))
+    def test_a_confirmed_row_returns_every_named_field_through_both_routes(self):
+        got = watch()
+        (code, sp), (dcode, dp) = self.routes(
+            row("character Dug", target="Dug", note="Dug: follow"), got
+        )
+        self.assertEqual((code, dcode), (200, 200))
+        for payload in (sp, dp):
+            self.assertEqual(set(payload["watch"]), set(d.WATCH_STATE_FIELDS))
+            self.assertEqual(payload["watch"]["target"], "Dug")
+            self.assertEqual(payload["watch"]["target_guild"], "Cave")
+            self.assertEqual(payload["watch"]["zone"], "Gnomeregan")
+            self.assertEqual(payload["watch"]["subzone"], "Engineering Labs")
+            self.assertEqual(
+                (payload["watch"]["map"], payload["watch"]["instance"]), (90, 1)
+            )
+            self.assertTrue(payload["watch"]["attached"])
+            self.assertEqual(payload["watch"]["attached_since"], 1_700_000_000.0)
+            self.assertEqual(payload["watch"]["last_replace_reason"], "")
+            self.assertEqual(payload["watch"]["refusal_reason"], "")
+            self.assertEqual((payload["state"], payload["arrived"]), ("arrived", True))
 
-    def test_an_unreadable_snapshot_is_not_arrived(self):
+    def test_a_refused_row_returns_its_reason_through_both_routes(self):
+        got = watch(attached=0, target="", refusal_reason="Dug is offline")
+        (code, sp), (dcode, dp) = self.routes(
+            row("character Dug", target="Dug", note="Dug: follow"), got
+        )
+        self.assertEqual((code, dcode), (200, 200))
+        for payload in (sp, dp):
+            self.assertEqual((payload["state"], payload["arrived"]), ("refused", False))
+            self.assertEqual(payload["reason"], "Dug is offline")
+            self.assertEqual(payload["watch"]["refusal_reason"], "Dug is offline")
+
+    def test_a_follow_note_and_proximity_are_not_confirmed(self):
         order = row("character Dug", target="Dug", note="Dug: follow")
-        with mock.patch.object(map_server, "_fetch_watch_spots", return_value=None):
+        with mock.patch.object(map_server, "_read_watch_state", return_value=None):
             got = map_server._spectate_card(order)
-        self.assertFalse(got["arrived"])
+        self.assertEqual((got["state"], got["arrived"]), ("unconfirmed", False))
+        self.assertIsNone(got["watch"])
+        self.assertIn("not confirmed", got["reason"])
 
-    def test_a_note_that_is_not_following_never_reads_the_snapshot(self):
-        order = row("character Dug", target="Dug", note="Dug: appear")
-        with mock.patch.object(map_server, "_fetch_watch_spots") as fetch:
-            got = map_server._spectate_card(order)
-        fetch.assert_not_called()
-        self.assertEqual(got["state"], "moving")
+    def test_a_missing_watch_table_is_no_confirmed_state(self):
+        map_server._watch_state_missing = False
+        missing = PYMYSQL.err.ProgrammingError(1146, "table missing")
+        with mock.patch.object(map_server, "_connect", side_effect=missing):
+            with self.assertLogs(map_server.log, "WARNING") as logs:
+                self.assertIsNone(map_server._read_watch_state())
+        self.assertIn("is not created yet", logs.output[0])
+
+    def test_an_inactive_order_clears_a_stale_watch_row(self):
+        stale = row("character Dug", target="Dug", note="Dug: follow", ttl=0)
+        (code, sp), _ = self.routes(stale, watch())
+        self.assertEqual(code, 200)
+        self.assertFalse(sp["active"])
+        self.assertFalse(sp["arrived"])
+        self.assertIsNone(sp["watch"])
 
 
 if __name__ == "__main__":

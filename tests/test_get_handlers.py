@@ -771,6 +771,7 @@ class TheStateReadsAreHandlers(unittest.TestCase):
     def test_no_order_is_an_inactive_director(self):
         with (
             mock.patch.object(map_server, "_read_watch_order", return_value=None),
+            mock.patch.object(map_server, "_read_watch_state", return_value=None),
             mock.patch.object(
                 map_server.director, "mandate_active", return_value=False
             ),
