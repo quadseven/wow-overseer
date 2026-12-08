@@ -9,6 +9,7 @@ import classquest
 import guildjobs
 import questcatalogue
 import questers
+import questledger
 
 ELWYNN, NORTHSHIRE, WESTFALL, REDRIDGE, DUSKWOOD = 12, 9, 40, 44, 10
 BADLANDS = 15
@@ -1601,7 +1602,10 @@ class Broken(unittest.TestCase):
         for i in range(1, 13):
             p = questers.plan(cat, member, clock, 600.0 * i)
         self.assertEqual([b.quest for b in p.broken], [64])
-        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED_ITEM % 841)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, 841
+        )
+        self.assertEqual(p.broken[0].reason, expected)
 
     def test_quest_91_solomons_law_stall_names_no_invented_cause(self):
         # Quest 91 (Solomon's Law) once carried a hard-coded reason that the
@@ -2369,7 +2373,10 @@ class VendorOnlyItemQuest(unittest.TestCase):
         p = questers.plan(cat, mirra(), questers.Clock(), 0.0)
         self.assertNotEqual((p.move.kind, p.move.quest), (classquest.TAKE, 9))
         reason = next(b.reason for b in p.broken if b.quest == 9)
-        self.assertEqual(reason, questers.UNSOURCED_ITEM % COARSE_THREAD)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.UNSOURCED_ITEM, COARSE_THREAD
+        )
+        self.assertEqual(reason, expected)
         self.assertIn("questers cannot buy items from vendors", reason)
 
     def test_a_quester_already_carrying_the_item_may_take_it(self):
@@ -2393,7 +2400,10 @@ class VendorOnlyItemQuest(unittest.TestCase):
             {},
             vendor_item=COARSE_THREAD,
         )
-        self.assertEqual(reason, questers.STALLED_UNSOURCED_ITEM % COARSE_THREAD)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, COARSE_THREAD
+        )
+        self.assertEqual(reason, expected)
 
     def test_a_stall_with_a_huntable_objective_and_no_vendor_item_stays_stalled(self):
         cat = thread_world()
