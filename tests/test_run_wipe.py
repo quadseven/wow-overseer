@@ -221,6 +221,8 @@ class TheRunsAMemberIsInside(unittest.TestCase):
 HINTERLANDS = 47
 ELFABULOUS = "Elfabulous"
 RUN_7198 = 7198
+# A home bind outside the loop's zone (Elwynn Forest).
+ELWYNN = 12
 
 
 def hinterlands_death(age_minutes, level=49, killer="Vilebranch Warrior"):
@@ -310,13 +312,27 @@ class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
         self.assertEqual(found[0]["area"], "deaths")
 
     def test_the_escape_hearths_the_member_out_of_the_hinterlands(self):
-        m = member(name=ELFABULOUS, level=49, zone_id=HINTERLANDS)
+        m = member(
+            name=ELFABULOUS, level=49, zone_id=HINTERLANDS, home_zone=ELWYNN
+        )
+        tagged = self.tagged()
+        # The hearth goes to the member's home bind, so prove that bind is not
+        # the loop's zone before trusting the step's action alone.
+        self.assertFalse(guildjobs.home_in_loop_zone(m, tagged))
         found = guildjobs.death_loop_first(
-            m, self.tagged(), None, (), guildroute.FAR_WALK_YARDS, supply={}
+            m, tagged, None, (), guildroute.FAR_WALK_YARDS, supply={}
         )
         self.assertIsNotNone(found)
         self.assertEqual(found[0].action, "hearth")
+        self.assertEqual(found[0].rows[0].kind, "hearth")
         self.assertIn("run wipe (run 7198)", found[1])
+
+    def test_a_hearthstone_bound_in_the_hinterlands_issues_no_hearth(self):
+        m = member(
+            name=ELFABULOUS, level=49, zone_id=HINTERLANDS, home_zone=HINTERLANDS
+        )
+        self.assertTrue(guildjobs.home_in_loop_zone(m, self.tagged()))
+        self.assertIsNone(guildjobs.death_loop_hearth(m, self.tagged(), ()))
 
 
 if __name__ == "__main__":
