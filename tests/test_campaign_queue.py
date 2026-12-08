@@ -565,6 +565,43 @@ class BagHoldStuckRoster(unittest.TestCase):
         self.assertEqual({"Grog": ("Grog",), "Zug": ("Zug",)}, stuck)
 
 
+class TheFinishedRaidReleasesItsQueuedSlice(unittest.TestCase):
+    """The bridge hands the finished Molten Core order's yielded slice back
+    to the profession loop, including when that order was the last row."""
+
+    def run_pass(self, queue, runs_done):
+        world = FakeWorld(queue)
+        for row in world.family("Zug"):
+            row["job"] = "raid:moltencore"
+        world.row("Zug")["dungeon_runs_done"] = runs_done
+        released = []
+        _queue_pass(world, extra={"_prof_loop_release_after_mc": released.append})
+        return world, released
+
+    def test_a_finished_last_row_releases_the_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0)], runs_done=2
+        )
+        self.assertEqual("done", world.queue[0]["status"])
+        self.assertEqual(["Zug"], released)
+
+    def test_a_finished_order_with_a_successor_releases_the_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=2,
+        )
+        self.assertEqual(["done", "queued"], [r["status"] for r in world.queue])
+        self.assertEqual(["Zug"], released)
+
+    def test_a_live_order_keeps_its_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=1,
+        )
+        self.assertEqual(["active", "queued"], [r["status"] for r in world.queue])
+        self.assertEqual([], released)
+
+
 class TheQueueAdvancesByItself(unittest.TestCase):
     """The acceptance criterion: two entries advance when the first cap is
     reached, and the family returns to questing when the list is empty."""

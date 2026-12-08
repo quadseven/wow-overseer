@@ -28420,11 +28420,14 @@ class Bridge(discord.Client):
             said = await asyncio.to_thread(
                 _apply_queue_move, move, fam["names"], key, self._claims
             )
-            if (move.finish and move.quest and len(rows) > 1
-                    and rows[0].get("keyword") == raidrun.MOLTEN_CORE
-                    and not said.startswith("withheld:")):
+            if (
+                move.finish
+                and rows[0].get("keyword") == raidrun.MOLTEN_CORE
+                and not said.startswith("withheld:")
+            ):
                 # The finished order no longer owns the job. A yielded
-                # queued-run slice belongs to that order, not its successor.
+                # queued-run slice belongs to that order, not its successor,
+                # and a last-row finish must not keep a spent slice either.
                 release = globals().get("_prof_loop_release_after_mc")
                 if release is not None:
                     await asyncio.to_thread(release, key)
