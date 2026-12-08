@@ -4348,6 +4348,141 @@ def _town_errand_withholds(names, keyword):
     return reason
 
 
+CRAFT_WINDOW_MEMO_KIND = craft_rhythm.CRAFT_WINDOW_MEMO_KIND
+
+
+def _craft_window_memos():
+    """The craft-window memo rows as {family: value}, or None when the read
+    fails - which is not the same answer as an empty store, so a caller can
+    refuse to move a window it cannot see. Unlike `_memo_read` this guarded
+    read writes nothing (no purge of expired rows): the gates and the site
+    read through it without advancing any state (#2369)."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT subject, value, since FROM overseer_bridge_memo "
+                "WHERE kind=%s AND expires > %s",
+                (CRAFT_WINDOW_MEMO_KIND, time.time()),
+            )
+            rows = cur.fetchall()
+    except pymysql.err.MySQLError:
+        log.exception("craft window: the memo rows could not be read; "
+                      "no crafter is protected this pass")
+        return None
+    out = {}
+    for row in rows:
+        try:
+            out[str(row["subject"])] = json.loads(row["value"])
+        except (TypeError, ValueError, KeyError):
+            continue
+    return out
+
+
+def _craft_window_names() -> frozenset:
+    """The crafters inside an open craft window now; empty with the switch
+    off and on a failed read (nothing is withheld on a guess). Read-only:
+    this never ticks the planner, so a gate asking cannot open a window."""
+    if not craft_rhythm.craft_window_enabled():
+        return frozenset()
+    memos = _craft_window_memos()
+    if memos is None:
+        return frozenset()
+    now = time.time()
+    states = [
+        craft_rhythm.craft_window_decode(family, memos.get(family))
+        for family in craft_rhythm.CRAFT_WINDOW_SCHEDULE
+    ]
+    return craft_rhythm.craft_window_protected(states, now)
+
+
+def _craft_window_open_for(names) -> bool:
+    """Whether a crafter among `names` is inside an open craft window."""
+    if not names:
+        return False
+    return craft_rhythm.craft_window_barred(_craft_window_names(), names)
+
+
+def _craft_window_family_open(family) -> bool:
+    """Whether the roster family `family` is inside its craft window."""
+    crafter = craft_rhythm.CRAFT_WINDOW_SCHEDULE.get(family or "")
+    return bool(crafter and crafter in _craft_window_names())
+
+
+def _craft_window_withholds(names, keyword):
+    """The gate's answer while the family's crafter is in its craft window
+    (#2369), else None."""
+    if not _craft_window_open_for(names):
+        return None
+    reason = "the family's crafter is in its craft window (#2369)"
+    log.info("goal: withholding dungeon:%s - %s", keyword or "(default)", reason)
+    return reason
+
+
+def _craft_window_tick(now=None) -> list:
+    """Advance every scheduled family's craft window once (#2369).
+
+    THE ONLY WRITER. `_craft_rhythm_loop` calls this once per cycle; the
+    dungeon, town-errand, queue and guild gates only read the timestamped
+    state it leaves, so one pass cannot open the window from whichever
+    reader happens to ask first, and a restart keeps the one deadline the
+    memo row recorded. A state changes - and is written back - only when
+    the planner logs an open or a close; a failed read writes nothing and
+    moves nothing. It writes no job: the craft rhythm and the profession
+    loop stay the job owners where they already are.
+    """
+    if not craft_rhythm.craft_window_enabled():
+        return []
+    now = time.time() if now is None else float(now)
+    memos = _craft_window_memos()
+    if memos is None:
+        return []
+    try:
+        roster = _fetch_queue_roster()
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_LIVE_RUN_LEADERS_SQL)
+            live = {str(r["leader_name"]) for r in cur.fetchall()}
+        guild_out = _guild_run_members_out()
+    except pymysql.err.MySQLError:
+        log.exception("craft window: the window facts could not be read; "
+                      "no window moves this pass")
+        return []
+    if not roster:
+        # An unread roster must not read as "the crafter left": closing a
+        # window on an absence nobody observed would invent its reason.
+        return []
+    states = []
+    for family, crafter in craft_rhythm.CRAFT_WINDOW_SCHEDULE.items():
+        members = sorted({
+            str(r.get("name") or "")
+            for r in roster
+            if str(r.get("family") or "") == family
+        } - {""})
+        old = craft_rhythm.craft_window_decode(family, memos.get(family))
+        armed = any(
+            str(job).startswith("dungeon")
+            for job in _jobs_of(members).values()
+        )
+        facts = craft_rhythm.CraftWindowFacts(
+            roster=frozenset(members),
+            in_run=family in live or crafter in guild_out,
+            armed=armed,
+            town_active=_town_errand_active(members),
+        )
+        step = craft_rhythm.plan_craft_window(old, facts, now)
+        if step.row is not None:
+            _memo_upsert(
+                CRAFT_WINDOW_MEMO_KIND, family,
+                craft_rhythm.craft_window_encode(step.state), now,
+                now + craft_rhythm.CRAFT_WINDOW_MEMO_SECONDS)
+            log.info("craft window: %s %s (%s)", family,
+                     "window opens"
+                     if craft_rhythm.craft_window_is_open(step.state, now)
+                     else "window closes",
+                     step.row["reason"])
+        states.append(step.state)
+    return states
+
+
 def _gear_gate(names, keyword):
     """Apply GEAR UP BEFORE THE DOOR (#146, #147), BUT NEVER A DEADLOCK.
 
@@ -4454,9 +4589,13 @@ def _gear_campaign_hold(names, keyword, in_run):
 
 
 def _admission_facts(names, mode: str) -> campaignqueue.Facts:
-    """What the five gates read, taken without touching any hold clock."""
+    """What the gates read, taken without touching any hold clock."""
     key = tuple(sorted(names))
     gear = _fetch_gearup_facts(names)
+    # The craft window (#2369), read without advancing it: the shadow must
+    # name the same gate `_drive_dungeon` stops at. Looked up, as the gear
+    # helpers are, because the campaign tests load this without it.
+    window = globals().get("_craft_window_open_for")
     return campaignqueue.Facts(
         errand_active=_town_errand_active(names),
         gear=gear,
@@ -4467,6 +4606,7 @@ def _admission_facts(names, mode: str) -> campaignqueue.Facts:
         armed=any(job == mode for job in _jobs_of(names).values()),
         town_since=_TOWN_FIRST_SINCE.get(key),
         stall=_queue_stall_floor(names),
+        craft_window=bool(window is not None and window(names)),
     )
 
 
@@ -4560,6 +4700,18 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
     # The gate names below are campaignqueue.GATE_* (pinned by test_admission).
     shadow = globals().get("_admission_shadow")
     settle = shadow(keyword, mode, names) if shadow else (lambda gate: None)
+    # A CRAFTER IN ITS CRAFT WINDOW IS NOT SENT (#2369). Withheld here, before
+    # the gear/town branch below, so no town handoff and no town job is
+    # written for a family the craft rhythm is using; the pending queue row
+    # is deferred as it stands (not rewritten) and resumes at the deadline,
+    # which `_admission_facts` reads through the same clock check. Looked up,
+    # as the gates below are, for the isolated campaign tests.
+    craft_hold = globals().get("_craft_window_withholds")
+    if craft_hold is not None:
+        reason = craft_hold(names, keyword)
+        if reason:
+            settle("craft-window")
+            return _withheld(withheld, reason)
     gear_gate = globals().get("_gear_gate")
     reason = gear_gate(names, keyword) if gear_gate else None
     if reason:
@@ -6445,6 +6597,15 @@ def _queue_owns_job(family: str | None = None, dungeon: bool = False) -> bool:
             # reagents and craft. Keep the queue pending for the dungeon
             # caller, which still starts the run once everyone has room.
             if _BAG_HOLD_STUCK.get(family):
+                return False
+            # A CRAFT WINDOW HANDS THE JOB BACK (#2369): while the family's
+            # crafter is protected the pending queue waits without owning the
+            # job, so the craft rhythm and the profession loop can work. The
+            # queue row itself is not rewritten; the dungeon caller (above,
+            # `dungeon=True`) still sees it pending and defers at the
+            # deadline. Looked up: isolated tests load this without it.
+            window = globals().get("_craft_window_family_open")
+            if window is not None and window(family):
                 return False
         return bool(campaignqueue.pending_by_family(_fetch_queue_rows()).get(family))
     except Exception:
@@ -13702,6 +13863,16 @@ class Bridge(discord.Client):
         cycle = float(os.environ.get("CRAFT_RHYTHM_CYCLE_SECONDS", "300"))
         await asyncio.sleep(min(cycle, 330.0))
         while not self.is_closed():
+            # THE CRAFT WINDOW'S ONE TRANSITION PATH (#2369): ticked here, on
+            # the rhythm's own clock and before its pass, so the gates only
+            # ever read a state this tick left. Looked up: adapter tests load
+            # this loop in isolation.
+            tick = globals().get("_craft_window_tick")
+            if tick is not None:
+                try:
+                    await asyncio.to_thread(tick)
+                except Exception:
+                    log.exception("craft window failed; retrying next cycle")
             try:
                 await self._craft_rhythm_once()
             except Exception:
@@ -25270,6 +25441,14 @@ class Bridge(discord.Client):
                     log.info("town errand: none starts%s while its trade turn "
                              "runs; the turn released the last one", label)
                 return
+            # A CRAFTER IN ITS CRAFT WINDOW IS OFFERED NO NEW ERRAND (#2369):
+            # the read is the timestamped memo state, so the errand resumes
+            # at the deadline without an expiry write first. Looked up: the
+            # adapter tests load this method in isolation. An errand already
+            # under way is not touched here and finishes as it would.
+            crafting = globals().get("_craft_window_open_for")
+            if crafting is not None and crafting(names):
+                return
             state = await self._town_errand_start(
                 state, names, leader, in_run, now, label)
             _TOWN_ERRANDS[key] = state
@@ -29770,6 +29949,13 @@ class Bridge(discord.Client):
         the leader with the run (#1104), and the label it returns says so.
         """
         if fam is None or not rows:
+            return "", ""
+        # A CRAFT WINDOW RELEASES THE STAGING CLAIM (#2369): the pending run
+        # is deferred as it stands, and its leader's travel column goes back
+        # to the town slot so the craft rhythm and profession loop can work
+        # through the window. Looked up: isolated tests load this without it.
+        window = globals().get("_craft_window_open_for")
+        if window is not None and window(list(fam.get("names") or ())):
             return "", ""
         head, leader = rows[0], fam["leader"]
         name = str(leader.get("name") or "")
@@ -35581,6 +35767,12 @@ def _guild_runs_in_flight() -> int:
 def _fetch_guild_run_facts(bounds) -> dict:
     """Everything one formation pass reads, in one connection."""
     guilds = list(bounds.guilds)
+    # A CRAFTER IN ITS CRAFT WINDOW IS BUSY FOR GUILD RUNS (#2369): read
+    # (never ticked) before the connection opens, so the finder and the
+    # social layer both see it in `busy`. Looked up: isolated tests load
+    # this without it. With the switch off this is an empty set, no read.
+    window = globals().get("_craft_window_names")
+    crafting = window() if window is not None else frozenset()
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(_GUILD_RUN_MEMBERS_SQL.format(holes=",".join(["%s"] * len(guilds))),
                     guilds)
@@ -35679,7 +35871,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
             log.info("guild runs: %d raid seat(s) below level %d are not held and "
                      "level in the dungeons: %s", len(all_seated - seated),
                      guildrun.SEAT_HOLD_LEVEL, ", ".join(sorted(all_seated - seated)))
-    return {"rows": rows, "family": family, "busy": busy | seated, "in_runs": in_runs,
+    return {"rows": rows, "family": family, "busy": busy | seated | set(crafting), "in_runs": in_runs,
             "seated": seated, "seated_in_raid": {str(r["name"]) for r in seat_rows if r.get("name")}, "raid_heads": raid_heads,
             "resting": resting,
             "benched": benched, "family_benched": family_benched,
@@ -36108,6 +36300,11 @@ def _fetch_guild_social_facts(bounds) -> dict:
                     raise
                 lend_held = {}
             lend_held = familyseat.lend_holds(lend_held)
+            # A crafter in its craft window is lent to no guild run (#2369),
+            # read here without advancing the window. Looked up: isolated
+            # tests load this pass without it.
+            window = globals().get("_craft_window_names")
+            crafting = window() if window is not None else frozenset()
             lendable = familyseat.lendable(
                 roster_rows, familyseat.inside(facts["rows"]),
                 facts["in_runs"],
@@ -36116,7 +36313,7 @@ def _fetch_guild_social_facts(bounds) -> dict:
                 campaigns=(familyseat.campaign_families(campaigns)
                            if guarded else ()),
                 seats=familyseat.seats_played(facts["rows"]), guard=guarded,
-                holds=lend_held)
+                holds=lend_held, crafting=crafting)
     facts.update({
         "now": now, "asks": asks, "answers": answers,
         "quests": guildsocial.quests_by_name(quest_rows),
