@@ -90,9 +90,9 @@ def build_suite(root, modules):
     return tests
 
 
-def run_parallel(tests):
+def run_parallel(tests, *args):
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--tests-dir", str(tests)],
+        [sys.executable, str(SCRIPT), "--tests-dir", str(tests), *args],
         capture_output=True,
         text=True,
         timeout=120,
@@ -185,6 +185,12 @@ class ParallelRunnerTest(unittest.TestCase):
 
 
 class CheckWorkflowTest(unittest.TestCase):
+    def _unittest_block(self):
+        text = CHECK_YML.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^  unittest:\n(.*?)(?=^  \S)", text)
+        self.assertIsNotNone(match, "check.yml has no unittest job")
+        return match.group(1)
+
     def test_check_runs_the_parallel_runner(self):
         text = CHECK_YML.read_text(encoding="utf-8")
         cmd = re.search(r"^\s*test-cmd:\s*\"(.*)\"\s*$", text, re.M)
@@ -199,6 +205,13 @@ class CheckWorkflowTest(unittest.TestCase):
         )
         self.assertNotIn("unittest discover", cmd)
 
+    def test_the_hosted_unittest_job_is_a_three_shard_matrix(self):
+        block = self._unittest_block()
+        self.assertRegex(block, r"(?m)^    strategy:\s*$")
+        self.assertIn("fail-fast: false", block)
+        self.assertRegex(block, r"(?m)^        shard: \[1, 2, 3\]\s*$")
+        self.assertIn("--shards 3 --shard ${{ matrix.shard }}", block)
+
 
 def runner_call(command):
     """The runner script and its arguments in the last `&&` step of a shell
@@ -208,6 +221,17 @@ def runner_call(command):
     step = command.split("&&")[-1].split()
     at = len(step) - 1 - step[::-1].index("python3")
     return [arg for arg in step[at + 1 :] if not arg.startswith("-")]
+
+
+# The hosted unittest job's matrix selector. The local wrapper strips it so
+# local and lane runs execute the complete suite (#3853).
+HOSTED_SHARD = re.compile(
+    r"\s+--shards\s+\d+\s+--shard\s+\$\{\{ matrix\.shard \}\}\s*$"
+)
+
+
+def without_hosted_shard(command):
+    return HOSTED_SHARD.sub("", command)
 
 
 class LaneCheckTest(unittest.TestCase):
@@ -232,7 +256,7 @@ class LaneCheckTest(unittest.TestCase):
         text = CHECK_YML.read_text(encoding="utf-8")
         cmd = re.search(r"^\s*test-cmd:\s*\"(.*)\"\s*$", text, re.M)
         self.assertIsNotNone(cmd, "check.yml has no quoted unittest test-cmd")
-        return cmd.group(1)
+        return without_hosted_shard(cmd.group(1))
 
     def test_the_lane_runs_the_runner_ci_runs(self):
         self.assertEqual(runner_call(self.lane_check()), runner_call(self.ci_check()))
@@ -242,6 +266,13 @@ class LaneCheckTest(unittest.TestCase):
 
     def test_the_lane_does_not_run_discover(self):
         self.assertNotIn("unittest discover", self.lane_check())
+
+    def test_the_hosted_selector_is_the_only_difference(self):
+        text = CHECK_YML.read_text(encoding="utf-8")
+        cmd = re.search(r"^\s*test-cmd:\s*\"(.*)\"\s*$", text, re.M).group(1)
+        self.assertIn("--shards 3 --shard ${{ matrix.shard }}", cmd)
+        self.assertNotIn("--shard", without_hosted_shard(cmd))
+        self.assertEqual(without_hosted_shard(cmd), self.lane_check())
 
     def test_the_comparison_sees_a_difference(self):
         self.assertNotEqual(
@@ -354,3 +385,109 @@ class TheWorkerCount(unittest.TestCase):
     def test_never_more_workers_than_modules_or_fewer_than_one(self):
         self.assertEqual(up.worker_count(2, env={}, cpus=12), 2)
         self.assertEqual(up.worker_count(0, env={}, cpus=12), 1)
+
+
+class ShardSelectionTest(unittest.TestCase):
+    """CI splits the discovered modules into three deterministic, disjoint
+    shards (#3853). The local and lane default stays the full suite."""
+
+    def test_shards_are_deterministic_and_disjoint(self):
+        modules = [(f"test_{i:02d}", 1000 - i * 10) for i in range(10)]
+        shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        self.assertEqual([len(shard) for shard in shards], [4, 3, 3])
+        names = [name for shard in shards for name, _ in shard]
+        self.assertEqual(sorted(names), sorted(name for name, _ in modules))
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(shards, [up.shard_modules(modules, i, 3) for i in (1, 2, 3)])
+
+    def test_shards_spread_the_largest_modules(self):
+        modules = [("a", 100), ("b", 80), ("c", 60), ("d", 40), ("e", 20), ("f", 10)]
+        shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        self.assertEqual(
+            [[name for name, _ in s] for s in shards],
+            [
+                ["a", "d"],
+                ["b", "e"],
+                ["c", "f"],
+            ],
+        )
+        sizes = [sum(size for _, size in shard) for shard in shards]
+        self.assertLessEqual(max(sizes) - min(sizes), max(size for _, size in modules))
+
+    def test_bad_shard_arguments_raise(self):
+        for shard, shards in ((0, 3), (4, 3), (1, 0), (0, 0)):
+            with self.subTest(shard=shard, shards=shards):
+                with self.assertRaises(ValueError):
+                    up.shard_modules([], shard, shards)
+
+    def test_every_discovered_module_is_in_exactly_one_shard(self):
+        modules = up.discovered_modules(HERE / "tests")
+        self.assertGreater(len(modules), 0)
+        shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        names = [name for shard in shards for name, _ in shard]
+        self.assertEqual(len(names), len(modules))
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), {name for name, _ in modules})
+
+    @staticmethod
+    def inventory(output):
+        for line in output.splitlines():
+            if line.startswith("Shard ") and " modules: " in line:
+                return set(line.split(" modules: ", 1)[1].split())
+        raise AssertionError(f"no shard inventory line in output:\n{output}")
+
+    def test_three_shards_run_every_module_once(self):
+        modules = {f"test_{letter}": PASSING for letter in "abcdefg"}
+        inventories = []
+        counts = []
+        with tempfile.TemporaryDirectory() as root:
+            tests = build_suite(root, modules)
+            for shard in (1, 2, 3):
+                result = run_parallel(tests, "--shards", "3", "--shard", str(shard))
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                self.assertIn(f"Parallel unittest: shard {shard}/3:", output)
+                inventories.append(self.inventory(output))
+                counts.append(parallel_total(output)[1])
+        self.assertEqual(set().union(*inventories), set(modules))
+        self.assertEqual(sum(len(found) for found in inventories), len(modules))
+        self.assertEqual(sum(counts), len(modules))
+
+    def test_no_selector_runs_every_module(self):
+        modules = {f"test_{letter}": PASSING for letter in "abcdef"}
+        with tempfile.TemporaryDirectory() as root:
+            result = run_parallel(build_suite(root, modules))
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(parallel_total(output), (2 * len(modules), len(modules)))
+        self.assertNotIn("Shard ", output)
+
+    def test_an_out_of_range_shard_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = build_suite(root, {"test_one": PASSING})
+            result = run_parallel(tests, "--shards", "3", "--shard", "4")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--shard must be between 1 and 3", output)
+
+    def test_zero_shards_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = run_parallel(
+                build_suite(root, {"test_one": PASSING}), "--shards", "0"
+            )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--shards must be at least 1", output)
+
+    def test_an_empty_shard_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = run_parallel(
+                build_suite(root, {"test_one": PASSING}),
+                "--shards",
+                "5",
+                "--shard",
+                "4",
+            )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shard 4/5 has no modules", output)
