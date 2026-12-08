@@ -1127,8 +1127,10 @@ class AppTokenSigning(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.key = pathlib.Path(self.dir) / "key.pem"
+        # 3072, not 2048: RSA below 3072 bits is weak by the post-quantum
+        # bar (infra#9097 / infra#9513), throwaway fixtures included.
         subprocess.run(
-            ["openssl", "genrsa", "-out", str(self.key), "2048"],
+            ["openssl", "genrsa", "-out", str(self.key), "3072"],
             check=True,
             capture_output=True,
         )
