@@ -2051,7 +2051,7 @@ def _missing_item_blocker(quest: Quest, member, use: Use) -> tuple:
 def _use_blocker(quest: Quest, member) -> tuple:
     """(kind, sentence) when a quest with uses cannot be done now, else
     ("", "")."""
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if _unmet(quest):
         return _source_blocker(quest)
@@ -2091,7 +2091,7 @@ def _all_elite(spawns) -> bool:
     return bool(spawns) and all(s.rank >= ELITE_RANK for s in spawns)
 
 
-def _elite_only(quest: Quest) -> bool:
+def elite_only(quest: Quest) -> bool:
     """True when some objective can be met only at an elite: every spawn of a
     creature it kills, of every creature that drops an item it needs, or of
     every creature an item is used on is elite (or rare), or every creature a
@@ -2115,8 +2115,8 @@ def _elite_only(quest: Quest) -> bool:
 
 def solo_fields(quest: Quest) -> tuple:
     """The objective spawns a member hunts alone: every one but the elites,
-    unless an objective is met only at elites (a group's hunt, _elite_only)."""
-    if _elite_only(quest):
+    unless an objective is met only at elites (a group's hunt, elite_only)."""
+    if elite_only(quest):
         return quest.fields
     return tuple(s for s in quest.fields if s.rank < ELITE_RANK)
 
@@ -2129,7 +2129,7 @@ def blocker_of(quest: Quest, member) -> tuple:
         return _use_blocker(quest, member)
     if quest.objects:
         return OBJECT, "%s needs a gameobject used, which no verb does" % quest.title
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if (quest.kills or quest.items) and not quest.fields and _unmet(quest):
         return _source_blocker(quest)

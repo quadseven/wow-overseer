@@ -46,6 +46,7 @@ from dataclasses import dataclass, replace
 import classic
 import levelroute
 import places
+import questworld
 
 HORDE = levelroute.HORDE
 ALLIANCE = levelroute.ALLIANCE
@@ -84,29 +85,6 @@ CREATURE_NAMES_SQL = (
 )
 OBJECT_NAMES_SQL = (
     "SELECT entry, name FROM acore_world.gameobject_template WHERE entry IN ({ids})"
-)
-DROP_SQL = (
-    "SELECT l.Item AS item, c.entry AS entry FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.creature_template c ON c.lootid = l.Entry WHERE l.Item IN ({ids}) "
-    "UNION SELECT r.Item, c.entry FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
-    "JOIN acore_world.creature_template c ON c.lootid = l.Entry "
-    "WHERE l.Reference <> 0 AND r.Item IN ({ids}) "
-    # A quest-only drop can be listed in creature_questitem without an
-    # ordinary loot-template row (Ghoul Rib for Ghoulish Effigy, #1931;
-    # the same class the quester loot read fixed for quest 167).
-    "UNION SELECT qi.ItemId AS item, c.entry AS entry "
-    "FROM acore_world.creature_questitem qi "
-    "JOIN acore_world.creature_template c ON c.entry = qi.CreatureEntry "
-    "WHERE qi.ItemId IN ({ids})"
-)
-# Chests that hold an item: a required item with one of these is not
-# "without a source" (#2735, #2736).
-OBJECT_LOOT_SQL = (
-    "SELECT DISTINCT l.Item AS item, g.entry AS entry "
-    "FROM acore_world.gameobject_loot_template l "
-    "JOIN acore_world.gameobject_template g ON g.type = 3 AND g.Data1 = l.Entry "
-    "WHERE l.Item IN ({ids})"
 )
 REWARD_SQL = (
     "SELECT ID AS quest, RewardItem1 AS item FROM acore_world.quest_template "
@@ -355,10 +333,11 @@ def load(read) -> tuple:
             int(r["entry"]): str(r.get("name") or "")
             for r in rows_for(OBJECT_NAMES_SQL, objective_ids)
         }
-        drops = rows_for(DROP_SQL, item_ids)
+        loot = questworld.load(read, item_ids)
+        drops = loot.drops
         rewards = rows_for(REWARD_SQL, item_ids)
         vendors = rows_for(VENDOR_SQL, item_ids)
-        object_loot = rows_for(OBJECT_LOOT_SQL, item_ids)
+        object_loot = loot.object_loot
         spawns = rows_for(SPAWN_COUNTS_SQL, objective_ids)
         object_spawns = rows_for(OBJECT_COUNTS_SQL, objective_ids)
         by_id = {int(r["quest"]): r for r in quest_rows}
