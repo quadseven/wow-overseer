@@ -380,19 +380,24 @@ def _control_auto(gh, decree, args, resolves, deltas):
     if not isinstance(history, list) or not all(isinstance(e, dict) for e in history):
         raise SubmitError("control history must be a JSON list of image sets")
     bridge_fix = fix["repo"].endswith("/wow-overseer")
+    key = controlauto.commit_key(fix["repo"])
     try:
         entry = controlauto.pick_control(
-            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix
+            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix, key
         )
     except controlauto.NoControlError as exc:
         raise NoControlError(f"--control auto: {exc}") from exc
     except controlauto.AutoError as exc:
         raise SubmitError(f"--control auto: {exc}") from exc
+    # control_pin: the bridge commit for a bridge fix, else the overseer pin that
+    # sets the config baseline. control_fix_pin: the commit the fix was judged by.
     pin = entry["bridge_commit" if bridge_fix else "pin"]
+    fix_pin = entry[key]
     filled = {
         "control_worldserver": entry["worldserver"],
         "control_dbimport": entry["dbimport"],
         "control_pin": pin,
+        "control_fix_pin": fix_pin,
     }
     if bridge_fix:
         filled["control_bridge"] = entry["bridge"]  # pick_control checked it resolves
@@ -403,8 +408,9 @@ def _control_auto(gh, decree, args, resolves, deltas):
                 f"--control auto: the chosen set (pin {pin}) has no bridge image that still resolves"
             )
         filled["control_bridge"] = bridge
+    where = f", fix commit {fix_pin}" if fix_pin != pin else ""
     deltas.append(
-        f"control arm: chosen by --control auto from the history: pin {pin}, "
+        f"control arm: chosen by --control auto from the history: pin {pin}{where}, "
         f"worldserver {entry['worldserver']}"
     )
     return {**args, **filled}, entry
@@ -752,7 +758,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
         if from_image and image and image_env and pin_var:
             read = imagecommit.valid_sha(image_env(image, pin_var))
         if arm == "control":
-            pin = args.get("control_pin") or read
+            pin = args.get("control_fix_pin") or args.get("control_pin") or read
         else:
             pin = (
                 args.get("treatment_pin")
