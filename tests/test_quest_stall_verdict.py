@@ -19,6 +19,7 @@ with stub_modules(pymysql=PYMYSQL):
     import questledger as ql
     import questtickets as qt
     import questers
+    from apiv2 import quests as api_quests
 
 
 def stalled_row(reason):
@@ -116,6 +117,18 @@ class TheSentenceHasOneHome(unittest.TestCase):
             if sentence in path.read_text(encoding="utf-8")
         ]
         self.assertEqual(found, ["questledger.py"])
+
+    def test_every_reader_takes_the_sentence_from_the_ledger(self):
+        # questers keeps its name for the sentence, bound to the ledger's own
+        # object; the readers' copies are gone, so none can drift.
+        self.assertIs(questers.STALLED, ql.STALLED)
+        for module, name in (
+            (qt, "STALL_REASON"),
+            (qt, "STALLED_REASON"),
+            (api_quests, "STALL_REASON"),
+        ):
+            with self.subTest(name=f"{module.__name__}.{name}"):
+                self.assertFalse(hasattr(module, name))
 
 
 if __name__ == "__main__":
