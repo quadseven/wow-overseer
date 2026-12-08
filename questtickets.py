@@ -16,7 +16,9 @@ Reopening an issue is the brain's call, never this pass's.
 BOUNDED. Each pass files at most MAX_PER_PASS issues and retires at most
 MAX_RETIRE_PER_PASS open issues whose quests have completion evidence and
 only quester-bound rows (questledger.is_quester_bound, and a timed quest's
-bare failures). Retired tickets keep their ledger links.
+bare failures). Completion evidence is a quester's completed ledger row, or a
+reward on a character whose naturalize reset proves it was earned by play
+(played_completions, #3529, #3418). Retired tickets keep their ledger links.
 
 NO CREDENTIAL, NO PASS. `client_from_env` answers None until the App's Secret
 is mounted and the three settings below name it, and the bridge then skips.
@@ -73,6 +75,20 @@ COMPLETED_SQL = "SELECT DISTINCT quest FROM overseer_quest_ledger WHERE state = 
 COMPLETION_SQL = (
     "SELECT COUNT(*) AS questers, MAX(finished) AS newest "
     "FROM overseer_quest_ledger WHERE quest = %s AND state = %s"
+)
+# THE REALM'S OWN PLAYED COMPLETIONS (#3418). A quest no quester has finished
+# may still be finished by another character under the same world rows, but a
+# random-bot character can be granted quest rewards when the factory creates
+# it, so a bare character_queststatus_rewarded row proves nothing (#3529).
+# The naturalize ledger is the boundary: a `reset` row starts that character
+# over at level 1 with nothing and deletes every rewarded quest (mod-overseer
+# NaturalizeReset). A reward still present after that reset was therefore
+# earned by play. The core records no completion time for such a reward.
+REWARDED_SQL = (
+    "SELECT r.quest AS quest, COUNT(*) AS n "
+    "FROM character_queststatus_rewarded r "
+    "JOIN overseer_naturalized n ON n.guid = r.guid AND n.part = 'reset' "
+    "WHERE r.quest IN ({holes}) GROUP BY r.quest"
 )
 # A stored reason is read by its kind (questledger.classify_reason, #3767): a
 # refusal the world gave one quester at its place and in its bags says nothing
@@ -573,6 +589,24 @@ class SqlStore:
         row = self.cur.fetchone()
         return int(row["questers"]), row["newest"]
 
+    def rewarded(self, quests) -> dict:
+        """{quest: characters rewarded it after a naturalize reset} for those
+        of `quests` that have such a played completion. An older realm whose
+        naturalize ledger is missing answers {}: a ledger that cannot be read
+        proves nothing, as natural.why_not says for contributions."""
+        quests = sorted({int(q) for q in quests})
+        if not quests:
+            return {}
+        try:
+            self.cur.execute(
+                REWARDED_SQL.format(holes=",".join(["%s"] * len(quests))), quests
+            )
+        except Exception as exc:  # noqa: BLE001 - only a missing table/column is read as none
+            if getattr(exc, "args", (None,))[0] in (1054, 1146):
+                return {}
+            raise
+        return {int(r["quest"]): int(r["n"]) for r in self.cur.fetchall()}
+
     def objectives(self, quest: int) -> list:
         self.cur.execute(OBJECTIVES_SQL, (quest,))
         return list(self.cur.fetchall())
@@ -612,6 +646,25 @@ def _is_timeout(exc: Exception) -> bool:
     return False
 
 
+def played_completions(store, broken, done, catalogue) -> dict:
+    """{quest: characters rewarded it after a naturalize reset} for each broken
+    quest no quester has finished, the realm has played, and one character may
+    do: a quest the catalogue holds and does not suggest a group for. Each such
+    reward was earned after the reset removed every rewarded quest, so the
+    stored stall or refusal is one quester's attempt, not a fact about the
+    quest (#1867, #3418, #3529)."""
+    ask = getattr(store, "rewarded", None)
+    quests = {int(r["quest"]) for r in broken or ()} - set(done)
+    if ask is None or not quests:
+        return {}
+    solo = {
+        q.id
+        for q in catalogue
+        if q.id in quests and int(getattr(q, "group", 0) or 0) <= 1
+    }
+    return {q: n for q, n in ask(solo).items() if n > 0}
+
+
 def run(
     store,
     client,
@@ -632,12 +685,14 @@ def run(
     files the new issue as before."""
     ticket_for = getattr(store, "ticket", None)
     catalogue = tuple(catalogue or ())
-    done = store.completed() if hasattr(store, "completed") else ()
+    done = frozenset(store.completed() if hasattr(store, "completed") else ())
     timed = frozenset(q.id for q in catalogue if getattr(q, "time_allowed", 0) > 0)
+    broken = store.broken()
+    played = played_completions(store, broken, done, catalogue)
     todo = plan(
-        store.broken(),
+        broken,
         ticket_for=ticket_for,
-        completed=frozenset(done),
+        completed=done | frozenset(played),
         timed=timed,
     )
     for quest, ticket in todo.copies:
@@ -676,6 +731,9 @@ def run(
         count, newest = store.completion(quest)
         if count and client.retire(ticket, quest, count, newest):
             retired += 1
+        elif not count and quest in played:
+            if client.retire(ticket, quest, played[quest], None, played=True):
+                retired += 1
     unlinked, client.unlinked = client.unlinked, []
     return {
         "filed": filed,
@@ -773,9 +831,17 @@ class Client:
         return int(made["number"])
 
     def retire(
-        self, number: int, quest: int, count: int, newest: datetime | None
+        self,
+        number: int,
+        quest: int,
+        count: int,
+        newest: datetime | None,
+        played: bool = False,
     ) -> bool:
-        """Close an open issue once its quest completion is documented."""
+        """Close an open issue once its quest completion is documented.
+        `played` says the count is characters of the realm, none of them a
+        quester, whose reward followed a naturalize reset and was therefore
+        earned by play, as the core records no time for it."""
         path = f"/issues/{number}"
         issue = self.github.call("GET", path, ok=(200, 404))
         if issue.status == 404 or issue.json()["state"] != "open":
@@ -786,6 +852,14 @@ class Client:
             if newest is not None
             else "The newest completion time is unknown."
         )
+        if played:
+            questers = "character" if count == 1 else "characters"
+            when = (
+                "Each was reset to level 1 with nothing before the reward, and "
+                "the reset deletes every rewarded quest, so these rewards were "
+                "earned by play rather than granted at creation. The core "
+                "records no completion time."
+            )
         # A comment can succeed even when the close fails. Reuse it on retry.
         marker = f"<!-- questtickets: retired quest={quest} -->"
         text = f"Quest {quest} was completed by {count} {questers}. {when}\n\n{marker}"
