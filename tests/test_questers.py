@@ -2037,6 +2037,23 @@ class Broken(unittest.TestCase):
         self.assertEqual(p.broken, ())
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
 
+    def test_live_status_from_duplicate_take_overrides_saved_quest_log(self):
+        member = mirra(quest_log={1: questers.STATUS_INCOMPLETE})
+        tried = [
+            questers.Attempt(
+                "Mirra",
+                "take quest:1",
+                "error",
+                reason=questledger.ALREADY_IN_LOG,
+                age_minutes=1,
+                live_quest_status=questers.STATUS_COMPLETE,
+            )
+        ]
+
+        settled = questers.settled(member, tried)
+
+        self.assertEqual(settled.quest_log[1], questers.STATUS_COMPLETE)
+
     def test_a_hand_in_refused_three_times_is_broken_with_the_worlds_words(self):
         tried = [
             questers.Attempt(

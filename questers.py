@@ -3488,7 +3488,7 @@ def settled(member, tried):
             continue
         verb, qid = found.group(1), int(found.group(2))
         if verb == "take" and qid not in done:
-            if a.live_quest_status and qid not in member.quest_log:
+            if a.live_quest_status:
                 log_now[qid] = a.live_quest_status
             else:
                 log_now.setdefault(qid, STATUS_INCOMPLETE)
