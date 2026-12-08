@@ -352,8 +352,7 @@ class TheQueueAndTravelRelease(unittest.TestCase):
         body = self.segment("def _queue_owns_job(", "def _pace_reads(")
         self.assertIn("_craft_window_family_open", body)
         self.assertLess(
-            body.index("_craft_window_family_open"),
-            body.index("pending_by_family"),
+            body.index("_craft_window_family_open"), body.index("pending_by_family")
         )
 
     def test_staging_releases_its_claim_during_the_window(self):
