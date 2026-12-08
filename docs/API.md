@@ -128,7 +128,7 @@ body is read.
 ## `GET /api/family`
 
 - Query: `family`
-- Answers: a five, with enough to decide whether to look.
+- Answers: a five, with enough to decide whether to look, and its craft phase (current phase, start and end times) and bounded craft-phase log.
 - Example: `overseer get /api/family family=grug`
 
 ## `GET /api/frame`

@@ -49,6 +49,7 @@ import clipcutter
 import clipledger
 import clipserve
 import council
+import craft_rhythm
 import crossing
 import decree
 import priorities
@@ -5368,6 +5369,28 @@ def _answer(sender, handler, query: dict, what: str, **dumps) -> None:
     sender._send(code, "application/json", body)
 
 
+def _craft_phase_rows(ctx, family) -> list:
+    """The chosen family's craft phase, timestamps and log rows (#2369):
+    `craft_rhythm.craft_window_page` over that family's one memo row, read
+    through the request reader. Read-only - the site never advances the
+    window - and a request with no reader, a family with no scheduled
+    window, or a realm without the memo store all read as no windows rather
+    than a failed family page."""
+    reader = getattr(ctx, "read", None) if ctx is not None else None
+    if reader is None or family not in craft_rhythm.CRAFT_WINDOW_SCHEDULE:
+        return []
+    try:
+        rows = reader.rows(
+            craft_rhythm.CRAFT_WINDOW_READ_SQL,
+            (craft_rhythm.CRAFT_WINDOW_MEMO_KIND, family),
+            what="overseer_bridge_memo",
+        )
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("craft phase: the memo rows could not be read")
+        return []
+    return craft_rhythm.craft_window_page(rows, time.time())
+
+
 def _get_route(what: str, **dumps):
     """A v1 GET handler(query, ctx) -> (status, payload) as the method
     GET_ROUTES calls, answered by _answer; `what` is its failure's log line."""
@@ -6313,8 +6336,8 @@ class Handler(BaseHTTPRequestHandler):
         return 200, build_payload(_fetch_rows(), GEO)
 
     @_get_route("family query failed")
-    def _family(query: dict, _ctx) -> tuple[int, dict]:
-        """GET /api/family[?family=X] - a five, with enough to decide whether to look.
+    def _family(query: dict, ctx) -> tuple[int, dict]:
+        """GET /api/family[?family=X] - a five, with enough to decide whether to look, and its craft phase (current phase, start and end times) and bounded craft-phase log.
 
         STILL NO NAME PARAMETER, which was the original rule here and is worth
         restating because this now takes a parameter at all. `family` is not a
@@ -6337,6 +6360,10 @@ class Handler(BaseHTTPRequestHandler):
         payload["families"] = known
         payload["observers"] = family.build_observers(
             _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+        # The craft phase and its log (#2369): the bridge leaves them in the
+        # memo store; a world without the store, or a request with no reader,
+        # reads as no windows rather than a failed page.
+        payload["craft_phase"] = _craft_phase_rows(ctx, chosen)
         return 200, payload
 
     @_get_route("wall query failed")
