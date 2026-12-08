@@ -36,8 +36,6 @@ build here reads any of them (`.dockerignore` drops the directory):
 - `0023`: Prune four known guild advertisements from `ai_playerbot_texts`
   by matching the full `suggest_something` utterances (#1640). The realm
   port is pending.
-- `0024`: the Molten Core main tank retakes Shazzrah when it is attacking
-  another target (#2107). Not yet in the realm tree.
 - `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
   Impending Doom first (#2107). Not yet in the realm tree.
 

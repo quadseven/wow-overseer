@@ -54,7 +54,8 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
         block = added_for(self.text, "PartyMemberToDispel.cpp")
         added = "\n".join(added_lines(block))
         self.assertIn("constexpr uint32 SPELL_LUCIFRON_IMPENDING_DOOM = 19702;", added)
-        self.assertIn("constexpr uint32 MOLTEN_CORE_MAP = 409;", added)
+        # MOLTEN_CORE_MAP is declared by the Gehennas hunk (context), so read the whole block.
+        self.assertIn("constexpr uint32 MOLTEN_CORE_MAP = 409;", block)
         self.assertIn(
             "if (dispelType == DISPEL_MAGIC && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)",
             added,
