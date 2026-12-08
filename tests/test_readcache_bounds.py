@@ -14,6 +14,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 import readcache  # noqa: E402
 
 
@@ -52,6 +53,7 @@ class BoundedRefresh(unittest.TestCase):
         self.running = 0
         self.peak = 0
         self.built = []
+        self.started = threading.Event()
 
     def slow_new(self, key):
         def build():
@@ -59,14 +61,18 @@ class BoundedRefresh(unittest.TestCase):
                 self.running += 1
                 self.peak = max(self.peak, self.running)
                 self.built.append(key)
+            self.started.set()
             self.gate.wait(5)
             with self.lock:
                 self.running -= 1
             return "new " + key
+
         return build
 
     def test_refreshes_never_run_more_builds_than_the_worker_cap(self):
-        cache = readcache.ReadCache(5.0, clock=self.clock, stale=20.0, refresh_workers=2)
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, refresh_workers=2
+        )
         keys = ["/a", "/b", "/c", "/d", "/e"]
         for key in keys:
             cache.get(key, lambda: "old")
@@ -79,29 +85,37 @@ class BoundedRefresh(unittest.TestCase):
         self.assertGreaterEqual(len(self.built), 1)
 
     def test_a_caller_over_the_cap_gets_the_old_answer_and_starts_nothing(self):
-        cache = readcache.ReadCache(5.0, clock=self.clock, stale=20.0, refresh_workers=1)
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, refresh_workers=1
+        )
         cache.get("/a", lambda: "old a")
         cache.get("/b", lambda: "old b")
         self.clock.now += 6
         self.assertEqual(cache.get("/a", self.slow_new("/a")), "old a")
+        self.assertTrue(self.started.wait(5))
         # The one worker is busy with /a; /b is over the cap.
         self.assertEqual(cache.get("/b", self.slow_new("/b")), "old b")
-        self.assertEqual(self.built, ["/a"])
         self.gate.set()
         cache.close()
         self.assertEqual(self.built, ["/a"])
 
     def test_a_refused_refresh_is_tried_by_the_next_caller(self):
-        cache = readcache.ReadCache(5.0, clock=self.clock, stale=20.0, refresh_workers=1)
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, refresh_workers=1
+        )
         cache.get("/a", lambda: "old a")
         cache.get("/b", lambda: "old b")
         self.clock.now += 6
         cache.get("/a", self.slow_new("/a"))
-        cache.get("/b", self.slow_new("/b"))
+        self.assertTrue(self.started.wait(5))
+        self.assertEqual(cache.get("/b", self.slow_new("/b")), "old b")
         self.gate.set()
         cache.close()
-        self.clock.now += 1
-        self.assertEqual(cache.get("/b", self.slow_new("/b")), "new /b")
+        self.assertEqual(self.built, ["/a"])
+        # The next caller for /b starts its refresh, and the one after gets it.
+        self.assertEqual(cache.get("/b", self.slow_new("/b")), "old b")
+        cache.close()
+        self.assertEqual(cache.get("/b", lambda: "unused"), "new /b")
 
 
 class RefreshOpensItsOwnReader(unittest.TestCase):
@@ -110,7 +124,9 @@ class RefreshOpensItsOwnReader(unittest.TestCase):
         self.clock = Clock()
 
     def test_each_share_build_gets_a_reader_it_closes(self):
-        cache = readcache.ReadCache(5.0, clock=self.clock, stale=20.0, open_reader=Reader)
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, open_reader=Reader
+        )
         seen = []
 
         def build(rd):
@@ -141,6 +157,46 @@ class RefreshOpensItsOwnReader(unittest.TestCase):
         cache = readcache.ReadCache(5.0)
         with self.assertRaises(RuntimeError):
             cache.share("/roster", lambda rd: "x")
+
+
+class SharedBuildOnTheServer(unittest.TestCase):
+    """apiv2's one helper: a build reads through a reader the cache owns."""
+
+    def setUp(self):
+        Reader.opened = []
+        self.clock = Clock()
+
+    def test_a_stale_refresh_reads_through_its_own_reader(self):
+        with stub_modules(pymysql=PYMYSQL):
+            from apiv2._context import Context, shared_build
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, open_reader=Reader
+        )
+        request_reader = Reader()
+        ctx = Context(read=request_reader, server=None, shared=cache)
+        seen = []
+
+        def build(c):
+            seen.append(c.read)
+            return "v%d" % len(seen)
+
+        self.assertEqual(shared_build(ctx, "/api/v2/x", build), "v1")
+        request_reader.close()  # the request is over
+        self.clock.now += 6
+        self.assertEqual(shared_build(ctx, "/api/v2/x", build), "v1")
+        cache.close()
+        self.assertEqual(len(seen), 2)
+        self.assertIsNot(seen[1], request_reader)
+        self.assertTrue(seen[1].closed)
+        self.assertEqual(shared_build(ctx, "/api/v2/x", build), "v2")
+
+    def test_without_a_cache_the_build_gets_the_request_context(self):
+        with stub_modules(pymysql=PYMYSQL):
+            from apiv2._context import Context, shared_build
+        ctx = Context(read="the request reader", server=None)
+        self.assertEqual(
+            shared_build(ctx, "/api/v2/x", lambda c: c.read), "the request reader"
+        )
 
 
 class KeptAnswer(unittest.TestCase):

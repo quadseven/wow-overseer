@@ -69,7 +69,8 @@ class TheReadOnlyPortRefusesWritingGets(unittest.TestCase):
         with mock.patch.object(map_server, "_connect") as connect:
             map_server.SHARED_READS.clear()
             map_server.SHARED_READS.get(
-                map_server._shared_key("/api/auras", {}), lambda: kept)
+                map_server._shared_key("/api/auras", {}), lambda: kept
+            )
             status, _headers, body = _request(self.ro_port, "GET", "/api/auras")
             self.assertEqual(status, 200)
             self.assertEqual(body, b'{"kept": true}')
