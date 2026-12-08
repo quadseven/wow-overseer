@@ -678,7 +678,7 @@ def spectate_state(row: Mapping | None, watch: Mapping | None = None) -> dict:
     confirmed = watch_state(watch)
     if confirmed is not None:
         target = confirmed["target"] or target
-        if confirmed["attached"]:
+        if confirmed["attached"] and confirmed["target"]:
             state, reason = "arrived", ""
         elif confirmed["refusal_reason"]:
             state, reason = "refused", confirmed["refusal_reason"]

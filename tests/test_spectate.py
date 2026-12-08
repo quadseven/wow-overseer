@@ -266,6 +266,14 @@ class TheConfirmedWatchState(unittest.TestCase):
             self.assertEqual(payload["reason"], "Dug is offline")
             self.assertEqual(payload["watch"]["refusal_reason"], "Dug is offline")
 
+    def test_an_attached_row_without_a_target_is_not_watching(self):
+        order = row("character Dug", target="Dug", note="Dug: follow")
+        with mock.patch.object(
+            map_server, "_read_watch_state", return_value=watch(target="")
+        ):
+            got = map_server._spectate_card(order)
+        self.assertEqual((got["state"], got["arrived"]), ("unconfirmed", False))
+
     def test_a_follow_note_and_proximity_are_not_confirmed(self):
         order = row("character Dug", target="Dug", note="Dug: follow")
         with mock.patch.object(map_server, "_read_watch_state", return_value=None):
