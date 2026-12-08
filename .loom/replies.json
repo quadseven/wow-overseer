@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "PRRT_kwDOUg1iIc7BaJsP",
+    "reply": "Fixed: settled now writes live_quest_status whenever it is present, even if the saved quest_log already contains the quest (questers.py). Added a regression test covering a stale saved status.",
+    "resolve": true
+  }
+]
