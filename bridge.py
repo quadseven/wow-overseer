@@ -7630,8 +7630,12 @@ def _read_or_none(shape, rows, *args):
     return None if rows is None else shape(rows, *args)
 
 
-def _family_aims(names: list) -> dict:
-    """name -> overseer_roster.drive_quest for these names; {} when unread."""
+def _roster_aims(names: list) -> dict:
+    """name -> overseer_roster.drive_quest for these names; {} when unread.
+
+    The family pass writes the zone aim here and mod-overseer's quest drive
+    reads it; the quester pass reads it too (#3560), so a decree's quest aim
+    reaches the pass that plans the questers' actual moves."""
     if not names:
         return {}
     with _connect() as conn, conn.cursor() as cur:
@@ -21321,6 +21325,10 @@ class Bridge(discord.Client):
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
+        # The roster's aims, once for the pass: an aim on a held quest is
+        # worked before nearer work (#3560). Unread, every aim is 0 and the
+        # pass keeps its ordinary order.
+        aims = await asyncio.to_thread(_roster_aims, names)
         death_facts = await asyncio.to_thread(
             _fetch_quester_death_facts, members
         )
@@ -21382,6 +21390,7 @@ class Bridge(discord.Client):
                 cat, m, self._quester_clock, now, known, tried,
                 self._quester_last.get(m.name, 0), crossings,
                 avoid=death_facts.get("avoided", {}).get(m.name, ()),
+                aim=aims.get(m.name, 0),
             )
             await self._quester_ledger(
                 m, plan, held, ledger, ledger_reasons, mono
@@ -30938,7 +30947,7 @@ class Bridge(discord.Client):
             preferred = gearup.reward_quests(gear_facts, rewards, facts.held)
         quest_id, holders = levelroute.zone_aim(
             facts, hub.zone_id, skip, preferred=preferred)
-        current = await asyncio.to_thread(_family_aims, names)
+        current = await asyncio.to_thread(_roster_aims, names)
         if quest_id and all(current.get(n) == quest_id for n in holders):
             if not aimed or aimed[0] != quest_id:
                 self._level_aims[key] = (quest_id, now)
