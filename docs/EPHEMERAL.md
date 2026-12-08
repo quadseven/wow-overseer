@@ -819,8 +819,10 @@ dists or of a bridge-code fix's manual `--control-pin` (a bridge commit) are not
 `--control-history FILE` is a JSON list of past image sets, newest first, that the deploy
 side writes (never a file in this repository): each entry has `worldserver` and `dbimport`
 digests and the `pin` it was built from, plus `bridge` and `bridge_commit` for a bridge
-build. `submit` takes the newest entry whose pin lacks the fix (the same ancestor check as
-above; for a fix in this repository's bridge code, the entry's `bridge_commit`) and whose
+build, and `dungeon_clear_commit` (optional) for the mod-dungeon-clear commit the worldserver
+was built from. `submit` takes the newest entry whose commit lacks the fix (the same ancestor check as
+above; for a fix in this repository's bridge code, the entry's `bridge_commit`; for a fix in
+mod-dungeon-clear, its `dungeon_clear_commit`; otherwise its `pin`) and whose
 digests the registry still serves, fills `--control-worldserver`, `--control-dbimport` and
 `--control-pin` (and `--control-bridge` from the set's `bridge` when the decree turns the bridge on) from it, and records the choice as
 a fidelity delta. It refuses a `TODO` fix commit, an empty or unreadable history, and
@@ -828,6 +830,7 @@ explicit control image flags, including `--control-bridge`. Before creating any
 Jobs, [submit](../ephemeral/submit.py) asks [the control selector](../ephemeral/controlauto.py)
 to check the registry. It skips an entry whose worldserver or db-import digest
 does not resolve, and also checks the bridge digest when the fix is in bridge code.
+An entry whose commit field is missing or not a full sha is unchecked: it is neither picked nor taken as proof that the fix is absent. Until the history carries `dungeon_clear_commit`, `--control auto` refuses a mod-dungeon-clear fix with "could not be checked".
 Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.

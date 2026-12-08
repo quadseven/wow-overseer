@@ -84,8 +84,18 @@ class ControlAutoTest(Base):
         super().setUp()
         self.resolves = lambda ref: True
         self.history = pathlib.Path(self.tmp.name) / "history.json"
-        newest = {"worldserver": WS, "dbimport": DB, "pin": SHA, "dungeon_clear_commit": SHA}
-        older = {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD, "dungeon_clear_commit": OLD}
+        newest = {
+            "worldserver": WS,
+            "dbimport": DB,
+            "pin": SHA,
+            "dungeon_clear_commit": SHA,
+        }
+        older = {
+            "worldserver": OLD_WS,
+            "dbimport": OLD_DB,
+            "pin": OLD,
+            "dungeon_clear_commit": OLD,
+        }
         self.history.write_text(json.dumps([newest, older]), encoding="utf-8")
         self.compare(SHA, "ahead")  # the live pin and the newest set carry the fix
         self.compare(OLD, "behind")
@@ -149,7 +159,14 @@ class ControlAutoTest(Base):
         self.assertEqual(self.cluster.of("jobs"), [])
 
     def write_history(self, *entries):
-        self.history.write_text(json.dumps(list(entries)), encoding="utf-8")
+        # These tests cover dist and bridge handling, not fix judging. Their sets
+        # carry no dungeon-clear build, so the commit a mod-dungeon-clear fix is
+        # judged by defaults to the set's pin (the setUp compare answers use the
+        # same values).
+        self.history.write_text(
+            json.dumps([{"dungeon_clear_commit": e["pin"], **e} for e in entries]),
+            encoding="utf-8",
+        )
 
     @staticmethod
     def inventory():
@@ -1359,7 +1376,8 @@ class DungeonClearAuto(Base):
             {"worldserver": WS, "dbimport": DB, "pin": NEW_PIN, "dungeon_clear_commit": DC_NEW},
             {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD, "dungeon_clear_commit": DC_OLD},
         )  # fmt: skip
-        self.compare(NEW_PIN, "behind")  # the overseer pin reads absent: the wrong question
+        # The overseer pin reads absent here, which is the wrong question.
+        self.compare(NEW_PIN, "behind")
         self.compare(DC_NEW, "ahead")  # the dungeon-clear commit holds the fix
         self.compare(DC_OLD, "behind")
         self.compare(SHA, "ahead")  # the live dungeon-clear pin, for the treatment arm

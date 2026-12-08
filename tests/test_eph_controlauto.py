@@ -101,7 +101,9 @@ class DungeonClearFix(unittest.TestCase):
 
     def test_commit_key_names_the_field_for_each_fix_repo(self):
         self.assertEqual(self.key(), "dungeon_clear_commit")
-        self.assertEqual(controlauto.commit_key("quadseven/wow-overseer"), "bridge_commit")
+        self.assertEqual(
+            controlauto.commit_key("quadseven/wow-overseer"), "bridge_commit"
+        )
         self.assertEqual(controlauto.commit_key("quadseven/mod-overseer"), "pin")
 
     def test_newest_set_without_the_dungeon_clear_fix_wins_over_the_pin(self):
