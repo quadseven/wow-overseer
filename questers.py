@@ -3419,7 +3419,7 @@ def _walks_to_object(move) -> bool:
     if isinstance(move.spot, ObjectSpawn):
         return True
     named = move.kind in (classquest.TAKE, classquest.TURN_IN)
-    return named and not move.spot.creature
+    return named and not getattr(move.spot, "creature", False)
 
 
 def _walk_row(member, move, cap):
