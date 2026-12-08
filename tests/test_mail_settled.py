@@ -70,6 +70,38 @@ class BothMailPassesUseIt(unittest.TestCase):
         self.assertIn("asyncio.sleep(SETTLE_SECONDS)", body)
 
 
+class TheGuildGiftPassGatesOnASettledReading(unittest.TestCase):
+    """The guildshare gift writer had the reach test and never the settle
+    (#3837). One fresh read put a holder walking past a mailbox inside eight
+    yards, the letter was refused `mailbox not in range` a second later, and
+    the refused letters then waited out the retry window before the next burst
+    - the dev realm's 2026-12-06 burst pattern, 24 refusals, zero deliveries.
+    Pinned here: the settled re-judge of the posting set, and the re-ask."""
+
+    def test_the_facts_rejudge_a_first_read_at_box_on_a_settled_read(self):
+        body = _block("    async def _guild_gift_facts(")
+        first_judge = body.index("_holders_at_mailbox")
+        settle = body.index("await self._settled_positions(")
+        rejudge = body.index("_holders_at_mailbox", first_judge + 1)
+        self.assertLess(first_judge, settle)
+        self.assertLess(settle, rejudge)
+        self.assertLess(rejudge, body.index("return handover.spots"))
+
+    def test_the_rejudge_runs_only_when_somebody_looked_at_a_box(self):
+        body = _block("    async def _guild_gift_facts(")
+        self.assertIn("if posting:", body)
+        self.assertLess(
+            body.index("if posting:"), body.index("await self._settled_positions(")
+        )
+
+    def test_a_refused_gift_letter_is_not_held_for_the_window(self):
+        body = _block("def _recent_guild_gift_keys(")
+        self.assertIn(
+            "AND NOT (kind = 'mail' AND status = 'error' AND detail = %s)", body
+        )
+        self.assertIn("MAIL_RANGE_REFUSAL", body)
+
+
 class ARefusalForRangeIsReApproached(unittest.TestCase):
     def test_a_range_refusal_is_not_held_back_for_the_window(self):
         body = _block("def _recent_mail_keys(")

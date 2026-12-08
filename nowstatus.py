@@ -101,6 +101,7 @@ FRESH_SECONDS = 600
 GUILD_JOBS_DEFAULT_CYCLE_SECONDS = 900
 CLASS_HOLD_HISTORY_SECONDS = GUILD_JOBS_DEFAULT_CYCLE_SECONDS + FRESH_SECONDS
 CLASS_QUEST_HELD = "class_quest_held"
+PLANNER_HELD = "planner_held"
 SHEET_STEPS = 5
 
 # ----------------------------------------------------------------- the log tap --
@@ -127,6 +128,12 @@ def _standin_words(why: str) -> str:
 # mentions a name never matches. Every message here is one the bridge writes
 # itself (the tests carry a real example of each).
 _RULES = (
+    (
+        re.compile(r"^(?:questers|guild jobs): (?P<s>\w+) held: (?P<why>.+)$"),
+        "character",
+        PLANNER_HELD,
+        lambda m: ("Waiting for a quest errand", m["why"]),
+    ),
     (
         re.compile(r"^guild class quest: (?P<s>\w+) held: (?P<why>.+)$"),
         "character",
@@ -653,7 +660,9 @@ def build_facts(names, roster, intents, steps, now_at=None, creatures=None) -> d
 # A stand-in note is the craft pass talking about one member and an ended walk
 # is the past: neither says what anyone is doing now, and both stay on the sheet.
 INTENT_ENDED = "intent_end"
-SIDE_KINDS = frozenset({"equip_held", "bank_wait", "standin", INTENT_ENDED})
+SIDE_KINDS = frozenset(
+    {"equip_held", "bank_wait", "standin", INTENT_ENDED, PLANNER_HELD}
+)
 # The side notes that may still speak when nothing else does. The bank bag slot
 # note is left out on purpose: the slot is bought on any banker visit and holds
 # nothing, so "waiting for a banker" is never a true answer, even alone.
@@ -780,6 +789,19 @@ def idle_reading(now: dict, in_run, level, last_level_at, now_at) -> dict:
     else:
         return out
     return dict(out, doing=doing, waiting="", for_s=held, line=line, known=True)
+
+
+def planner_hold_reason(facts: dict | None, now_at: int | None) -> str:
+    """The member's recent planner reason, independent of its stall clock."""
+    if not now_at:
+        return ""
+    for step in (facts or {}).get("steps") or ():
+        if step.get("kind") == PLANNER_HELD:
+            age = now_at - int(step.get("last_at") or 0)
+            if 0 <= age <= CLASS_HOLD_HISTORY_SECONDS:
+                return reword(step.get("waiting") or "").rstrip(".")
+            break
+    return ""
 
 
 def idle_class_hold(now: dict, facts: dict | None, now_at: int | None) -> dict:

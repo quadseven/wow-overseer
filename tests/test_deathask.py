@@ -155,8 +155,8 @@ class DeathLoopAsks(unittest.TestCase):
         self.assertEqual(len(found.expire), 3)
         self.assertEqual([p.asker for p in found.posts], ["Looper"])
 
-    def test_the_switch_is_off_until_the_answer_side_exists(self):
-        self.assertFalse(deathask.enabled({}))
+    def test_the_switch_is_on_now_that_the_answer_side_exists(self):
+        self.assertTrue(deathask.enabled({}))
         self.assertTrue(deathask.enabled({"DEATH_ASK": "on"}))
         self.assertFalse(deathask.enabled({"DEATH_ASK": "off"}))
 

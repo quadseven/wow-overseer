@@ -877,11 +877,12 @@ def heuristic_why(pick: Option) -> str:
 # --- what the choice changes ---------------------------------------------
 
 
-def zone_aim(facts: Facts, zone_id: int, skip=()) -> tuple:
+def zone_aim(facts: Facts, zone_id: int, skip=(), preferred=()) -> tuple:
     """(quest id, holders) for the family's quest aim inside the chosen zone,
     or (0, ()) when nobody holds one of its quests.
 
-    The quest the most members hold, so the kills pay the most of them; then
+    A held quest with a useful fixed armor reward goes first. Otherwise the
+    quest the most members hold, so the kills pay the most of them; then
     the lowest quest level, so the weakest is not dragged to a red one; then
     the id. A quest over the window (ABOVE the weakest) is not aimed, and
     `skip` names quests whose aim was released unhanded-in.
@@ -902,7 +903,10 @@ def zone_aim(facts: Facts, zone_id: int, skip=()) -> tuple:
                 holders.setdefault(qid, []).append(name)
     if not holders:
         return 0, ()
-    qid = min(holders, key=lambda q: (-len(holders[q]), levels[q], q))
+    preferred = frozenset(preferred)
+    qid = min(
+        holders, key=lambda q: (q not in preferred, -len(holders[q]), levels[q], q)
+    )
     return qid, tuple(sorted(holders[qid]))
 
 
