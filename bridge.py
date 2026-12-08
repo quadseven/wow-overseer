@@ -21326,9 +21326,17 @@ class Bridge(discord.Client):
             log.info("questers: no quester is on the realm yet")
             return
         # The roster's aims, once for the pass: an aim on a held quest is
-        # worked before nearer work (#3560). Unread, every aim is 0 and the
-        # pass keeps its ordinary order.
-        aims = await asyncio.to_thread(_roster_aims, names)
+        # worked before nearer work (#3560). This is only an ordering hint, so
+        # a transient read failure leaves every aim 0 and the pass keeps its
+        # ordinary order instead of losing the pass to the aim read.
+        try:
+            aims = await asyncio.to_thread(_roster_aims, names)
+        except Exception:
+            readtimeout.log_pass_failure(
+                log, "quester aims",
+                "questers: the roster's aims are unread; working the "
+                "ordinary order")
+            aims = {}
         death_facts = await asyncio.to_thread(
             _fetch_quester_death_facts, members
         )
