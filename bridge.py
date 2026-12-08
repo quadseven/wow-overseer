@@ -4099,7 +4099,7 @@ def _floor_relief_recipe_inputs(names):
 
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
-    fits: dict, sellable_counts: dict, bank_keeps=None,
+    fits: dict, sellable_counts: dict, bank_keeps=None, queued=(),
 ) -> tuple:
     """Extra vendor sales for family members at or below the bag floor (#3731).
 
@@ -4107,6 +4107,15 @@ def _bag_floor_relief_sales(
     gear and useless recipes to lift each member off the floor, and records the
     relief context in `_FLOOR_RELIEF_SALES` so `lootpolicy.floor_relief_allows`
     lets those exact rows through `_policy_refusal` / `_policy_refused_pairs`.
+
+    Only `queued`, the gear sales the normal pass already queues and the loot
+    policy accepts, counts toward a member's floor target. `sellable_counts`
+    also holds stacks the vendor reader calls sellable that no writer ever
+    sells (a family's grey junk, a spare bag), and counting those starved the
+    relief: a member with 2 free slots and 9 such stacks needed `4 - 2 - 9`
+    pieces, so no declined gear was ever picked and the trip sold nothing. The
+    same stacks are not picked twice either: a queued piece is never a relief
+    pick. `sellable_counts` is kept for the call's shape and is not read here.
     """
     at_floor = _at_floor(names, free_slots)
     if not at_floor:
@@ -4116,12 +4125,16 @@ def _bag_floor_relief_sales(
         return ()
     holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
     recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
+    queued_counts: dict = {}
+    for sale in queued or ():
+        queued_counts[str(sale.holder)] = queued_counts.get(str(sale.holder), 0) + 1
+    queued_guids = frozenset(int(sale.item_guid) for sale in queued or ())
     sales = bag_pressure.bag_floor_sales(
         free_slots, gear_rows, recipe_rows,
         fits=fits, holder_upgrades=holder_upgrades,
         declined_guids=declined_guids, known_spells=known_spells,
         family_skills=family_skills, keep_names=OWNER_KEEPS,
-        existing_counts=sellable_counts,
+        existing_counts=queued_counts, already_selling=queued_guids,
     )
     # Re-read the inventory scope before granting a policy exception. A stale
     # or mismatched candidate must never acquire a vendor permission.
@@ -17440,12 +17453,14 @@ class Bridge(discord.Client):
         )
         bank_keeps = await asyncio.to_thread(_bank_policy, names, True)
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
-        _count_sales(sellable_counts, gear_sales,
-                     await asyncio.to_thread(refuse, gear_sales))
+        refused_gear = await asyncio.to_thread(refuse, gear_sales)
+        _count_sales(sellable_counts, gear_sales, refused_gear)
         floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
+        # The relief counts the gear this pass queues and the policy accepts,
+        # not every vendor-candidate stack it reads (#3731).
         floor_sales = await asyncio.to_thread(
             floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
-            bank_keeps,
+            bank_keeps, queued=_accepted_floor_sales(gear_sales, refused_gear),
         )
         floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
         floor_sales = _accepted_floor_sales(
