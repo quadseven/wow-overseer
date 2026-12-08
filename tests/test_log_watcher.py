@@ -313,5 +313,103 @@ class TestLogWatcherRunner(unittest.TestCase):
         )
 
 
+
+class TestLogWatcherInCluster(unittest.TestCase):
+    """The in-cluster reader talks to the Kubernetes API with a fake opener."""
+
+    def test_parse_since_accepts_seconds_minutes_and_hours(self):
+        self.assertEqual(log_watcher.parse_since("90s"), 90)
+        self.assertEqual(log_watcher.parse_since("65m"), 3900)
+        self.assertEqual(log_watcher.parse_since("2h"), 7200)
+        for bad in ("", "65", "x", "10d", "-5m"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                log_watcher.parse_since(bad)
+
+    def test_in_cluster_reader_picks_running_pod_and_asks_for_since_seconds(self):
+        calls: list[tuple[str, dict]] = []
+
+        def opener(url, headers):
+            calls.append((url, headers))
+            if "/pods?" in url:
+                body = {
+                    "items": [
+                        {"metadata": {"name": "ws-old"}, "status": {"phase": "Failed"}},
+                        {"metadata": {"name": "ws-new"}, "status": {"phase": "Running"}},
+                    ]
+                }
+                return 200, json.dumps(body).encode()
+            return 200, b"line a\nline b\n"
+
+        lines = log_watcher.read_log_lines_in_cluster(
+            namespace="wow-dev",
+            since="65m",
+            api_base="https://api.example.internal:6443",
+            token="tok-123",
+            opener=opener,
+        )
+        self.assertEqual(lines, ["line a", "line b"])
+        self.assertEqual(len(calls), 2)
+        list_url, list_headers = calls[0]
+        self.assertEqual(
+            list_url,
+            "https://api.example.internal:6443/api/v1/namespaces/wow-dev/pods"
+            "?labelSelector=app%3Dworldserver",
+        )
+        log_url, _ = calls[1]
+        self.assertEqual(
+            log_url,
+            "https://api.example.internal:6443/api/v1/namespaces/wow-dev/pods/ws-new/log"
+            "?container=worldserver&sinceSeconds=3900",
+        )
+        self.assertEqual(list_headers.get("Authorization"), "Bearer tok-123")
+
+    def test_in_cluster_reader_without_token_sends_no_authorization(self):
+        seen: list[dict] = []
+
+        def opener(url, headers):
+            seen.append(headers)
+            if "/pods?" in url:
+                return 200, json.dumps(
+                    {"items": [{"metadata": {"name": "ws"}, "status": {"phase": "Running"}}]}
+                ).encode()
+            return 200, b"x\n"
+
+        log_watcher.read_log_lines_in_cluster(
+            namespace="ns", api_base="http://127.0.0.1:8001", token=None, opener=opener
+        )
+        self.assertTrue(all("Authorization" not in h for h in seen))
+
+    def test_in_cluster_reader_error_names_status_and_path_not_the_token(self):
+        def opener(url, headers):
+            return 403, b'{"message":"forbidden"}'
+
+        with self.assertRaises(RuntimeError) as ctx:
+            log_watcher.read_log_lines_in_cluster(
+                namespace="wow-dev",
+                api_base="https://api.example.internal:6443",
+                token="tok-secret-value",
+                opener=opener,
+            )
+        message = str(ctx.exception)
+        self.assertIn("403", message)
+        self.assertIn("/pods", message)
+        self.assertNotIn("tok-secret-value", message)
+
+    def test_in_cluster_reader_refuses_when_no_worldserver_pod_runs(self):
+        def opener(url, headers):
+            return 200, json.dumps(
+                {"items": [{"metadata": {"name": "ws"}, "status": {"phase": "Pending"}}]}
+            ).encode()
+
+        with self.assertRaises(RuntimeError) as ctx:
+            log_watcher.read_log_lines_in_cluster(
+                namespace="wow-dev",
+                api_base="https://api.example.internal:6443",
+                token="t",
+                opener=opener,
+            )
+        self.assertIn("no running", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
