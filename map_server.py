@@ -2210,32 +2210,47 @@ def _ensure_stream_store() -> None:
             cur.execute(sql)
 
 
-def _fetch_watch_spots() -> list | None:
-    """The live spots a Watcher arrival is checked against; None when unreadable,
-    which reads as not arrived."""
+_watch_state_missing = False
+
+
+def _read_watch_state() -> dict | None:
+    """The module's confirmed per-camera watch row, or None.
+
+    The writer is `quadseven/mod-overseer` at the pinned AC_OVERSEER_SHA, not
+    this repo (see director.WATCH_STATE_TABLE for the exact source locations).
+    Until it publishes a row there is no confirmed viewpoint, so this returns
+    None and the card does not claim one. A missing table (1146) is that same
+    state, logged once, not a 503: the site must keep serving the order.
+    """
+    global _watch_state_missing
     try:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, map_id, instance_id, pos_x, pos_y, pos_z, in_combat, "
-                "group_leader FROM overseer_snapshot "
-                "WHERE updated_at > NOW() - INTERVAL 60 SECOND"
-            )
-            return [director.spot_from_row(r) for r in cur.fetchall()]
-    except pymysql.err.MySQLError:
-        log.exception("spectate: the live spots could not be read")
+            cur.execute(director.WATCH_STATE_SQL, (director.WATCHER_NAME,))
+            return cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            if not _watch_state_missing:
+                _watch_state_missing = True
+                log.warning(
+                    "spectate: %s is not created yet; no confirmed watch state",
+                    director.WATCH_STATE_TABLE,
+                )
+            return None
+        log.exception("spectate: the confirmed watch state could not be read")
         return None
 
 
-def _spectate_card(row: dict | None) -> dict:
-    """The /api/spectate state for `row`. When the director's note says it is
-    following, the Watcher's live spot is read from overseer_snapshot to confirm
-    it: spectate_state with no spots always downgrades an arrival, so the spots
-    must be passed in the one call that decides, not fetched after it."""
-    note = str((row or {}).get("note") or "")
-    target = str((row or {}).get("target") or "")
-    if director.mandate_active(row) and director.note_state(note, target) == "arrived":
-        return director.spectate_state(row, _fetch_watch_spots())
-    return director.spectate_state(row)
+def _spectate_card(row: dict | None, watch: dict | None = None) -> dict:
+    """The /api/spectate state for `row` and the module's confirmed watch row.
+
+    The row's note and the Watcher's live position are not passed here: they
+    are intent, not proof. Only the module's `attached` row makes the card say
+    the camera is watching. With no row (`watch` None after the read) the state
+    is explicit that the viewpoint is not confirmed.
+    """
+    if watch is None:
+        watch = _read_watch_state()
+    return director.spectate_state(row, watch)
 
 
 def _read_watch_order() -> dict | None:
@@ -7669,14 +7684,21 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         row = _read_watch_order()
         active = director.mandate_active(row)
+        state = director.spectate_state(row, _read_watch_state())
         return 200, {
             "watcher": director.WATCHER_NAME,
             "enabled": bool(_DIRECTOR_TOKEN),
             "active": active,
             "spec": row["spec"] if active else "",
+            # The order's target is intent; `watch` below is the confirmed
+            # viewpoint the camera actually holds.
             "target": row["target"] if active else "",
             "note": row["note"] if row else "",
             "expires_in": int(row["ttl"]) if active else 0,
+            "state": state["state"],
+            "arrived": state["arrived"],
+            "reason": state["reason"],
+            "watch": state["watch"],
             "usage": director.USAGE,
         }
 
