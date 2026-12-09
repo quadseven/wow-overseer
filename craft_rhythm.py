@@ -1696,7 +1696,13 @@ class Route:
     when it was routed, `closed` once the bags held what it needed. `seen` is
     the caller's clock at the event's latest last_seen (None: `since`), and
     `base` what a gatherer other than the requester already carried of the
-    reagent when it was routed, so only what it gathers since counts."""
+    reagent when it was routed, so only what it gathers since counts.
+
+    `unanswered` is set for a buy route whose reagent the house WAS read and
+    listed none of: the purchase cannot be filled, so `requested_stands` must
+    not mark the shortage `ROUTED` and silence the vote as a supplied route
+    does. False also means "not read" - an unread house is not a house with
+    nothing in it (#3643)."""
 
     request: MaterialRequest
     how: str
@@ -1706,6 +1712,7 @@ class Route:
     closed: bool = False
     seen: float | None = None
     base: int = 0
+    unanswered: bool = False
 
 
 def material_request(row) -> MaterialRequest | None:
@@ -1984,11 +1991,23 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
     whose reagent the house lists none of is routed to gather for a member who
     holds the trade, so the family leaves job=craft to gather it rather than
     casting nothing while a purchase has nothing to buy. Written in place.
+
+    Every open buy route also carries whether the house was read and listed
+    none of its reagent, recomputed on every pass, because that is the fact
+    `requested_stands` needs the moment the route is routed rather than once
+    the window has passed (#3643).
     """
     for key, route in sorted(pending.items()):
-        if route.closed or route.how != ROUTE_BUY or now - route.since < GATHER_SECONDS:
+        if route.closed or route.how != ROUTE_BUY:
             continue
         entry = int(route.request.entry)
+        # `listed is None` is "not read", never "none listed": an unread house
+        # keeps its route supplied and keeps the purchase its window.
+        unanswered = listed is not None and int(listed.get(entry, 0)) <= 0
+        if route.unanswered != unanswered:
+            pending[key] = route = replace(route, unanswered=unanswered)
+        if now - route.since < GATHER_SECONDS:
+            continue
         if listed is not None and listed.get(entry, 0) > 0:
             continue  # the house lists it, keep buying
         kind = kinds.get(entry)
@@ -2087,7 +2106,14 @@ def open_routes(pending, how: str = "") -> list:
 
 
 def requested_stands(stands, routes) -> tuple:
-    """Apply open material routes to the stand that can answer each one."""
+    """Apply open material routes to the stand that can answer each one.
+
+    A buy route marks its shortage `ROUTED` - the family crafts while the
+    purchase is supplied - EXCEPT one the house was read and listed none of.
+    That purchase cannot be filled, so the stand stays `SHORT` and the vote in
+    `rhythm` can choose gather instead of a family sitting on job=craft with
+    nothing to cast (#3643).
+    """
     routes = tuple(routes or ())
     asks = {r.who: r for r in routes if r.how == ROUTE_GATHER and not r.closed}
     buys = {
@@ -2116,7 +2142,7 @@ def requested_stands(stands, routes) -> tuple:
             )
         if item.verdict == SHORT:
             route = buys.get((item.name, item.thinnest_entry))
-            if route is not None:
+            if route is not None and not route.unanswered:
                 request = route.request
                 item = replace(
                     item,
@@ -2139,6 +2165,7 @@ def route_memo(route: Route, offset: float) -> dict:
         "closed": bool(route.closed),
         "seen": None if route.seen is None else float(route.seen) + offset,
         "base": int(route.base),
+        "unanswered": bool(route.unanswered),
     }
 
 
@@ -2153,6 +2180,7 @@ def route_from_memo(value, offset: float) -> Route:
         closed=bool(value["closed"]),
         seen=None if value.get("seen") is None else float(value["seen"]) - offset,
         base=int(value.get("base") or 0),
+        unanswered=bool(value.get("unanswered", False)),
     )
 
 

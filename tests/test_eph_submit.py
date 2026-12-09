@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 from eph_fakes import (
@@ -20,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUZZLER = (
     ROOT / "data" / "decrees" / "brd-guzzler-exit-zero-patron-deaths.yaml"
 ).read_text(encoding="utf-8")
+GIB = 1024**3
 CHECKED = GUZZLER.replace("issue: TODO", "issue: 12").replace(
     "commit: TODO", f"commit: {FIX}"
 )
@@ -469,19 +471,38 @@ class ControlAutoTest(Base):
 class PickNodeTest(Base):
     """Without --node a run goes to the lean node with room, not the first listed."""
 
+    def publish(self, free, age=0):
+        """Write the dispatcher's published free-memory map, `age` seconds old."""
+        doc = {"at": dispatch._micro(time.time() - age), "free": free}
+        self.cluster.put("configmaps", "wow-ephemeral", dispatch.NODE_MEMORY_MAP, {
+            "data": {"free.json": json.dumps(doc)}})  # fmt: skip
+
     def test_a_node_with_room_beats_the_first_listed_node_without(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
         self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
 
     def test_the_first_node_wins_when_it_has_the_most_room(self):
-        self.cluster.node_memory.update({"node-a": "32Gi", "node-b": "4Gi"})
+        self.publish({"node-a": 32 * GIB, "node-b": 4 * GIB})
         self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
 
-    def test_config_order_is_kept_when_stats_are_unreadable(self):
+    def test_config_order_is_kept_without_a_published_map(self):
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_on_a_stale_map(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB}, age=16 * 60)
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_a_node_the_map_leaves_out_is_not_picked(self):
+        self.publish({"node-a": None, "node-b": 4 * GIB})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_a_node_at_its_cap_is_skipped(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
+        self.cfg.nodes["node-b"].max_worlds = 0
         self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
 
     def test_explicit_node_is_unchanged(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
         self.assertEqual(
             submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
         )
@@ -489,7 +510,7 @@ class PickNodeTest(Base):
             submit._pick_node(self.cfg, "full", "node-b", self.kube)
 
     def test_a_class_only_one_node_takes_still_goes_there(self):
-        self.cluster.node_memory.update({"node-a": "4Gi", "node-b": "32Gi"})
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
         self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
 
 

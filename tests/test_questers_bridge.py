@@ -14,6 +14,7 @@ import raidteams
 from test_guildsocial_bridge import bridge
 from test_questers import (
     ELWYNN,
+    NORTHSHIRE,
     NO_TRANSPORT,
     ORC,
     REDRIDGE,
@@ -82,9 +83,14 @@ class Pass:
         judged=None,
         death_facts=None,
         death_error=None,
+        aims=None,
+        aim_error=None,
         active_steps=None,
+        avoid_memos=None,
     ):
         self.members = list(members)
+        self.avoid_memos = dict(avoid_memos or {})
+        self.avoid_writes, self.avoid_drops = [], []
         self.ledger = dict(ledger or {})
         self.ledger_reasons = dict(ledger_reasons or {})
         self.cat = cat or world()
@@ -94,6 +100,8 @@ class Pass:
         self.judged = dict(judged or {})
         self.death_facts = death_facts or {"loops": {}, "recent": (), "leveling": None}
         self.death_error = death_error
+        self.aims = dict(aims or {})
+        self.aim_error = aim_error
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
@@ -140,8 +148,19 @@ class Pass:
             raise self.death_error
         return self.death_facts
 
+    def _roster_aims(self, _names):
+        if self.aim_error is not None:
+            raise self.aim_error
+        return dict(self.aims)
+
     def _write_memos(self, _clock, broken, _now):
         self.broken_written = {name: dict(rows) for name, rows in broken.items()}
+
+    def _avoid_upsert(self, kind, subject, value, _since, expires):
+        self.avoid_writes.append((subject, value, expires))
+
+    def _avoid_delete(self, kind, subject):
+        self.avoid_drops.append(subject)
 
     def _write_judged(self, judged, _now):
         self.judged_written = dict(judged)
@@ -160,9 +179,13 @@ class Pass:
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
                 _fetch_quester_death_facts=self._death_facts,
+                _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
+                _death_avoid_memos=lambda: dict(self.avoid_memos),
+                _memo_upsert=self._avoid_upsert,
+                _memo_delete=self._avoid_delete,
             ),
             mock.patch.object(bridge.asyncio, "to_thread", to_thread),
             mock.patch.object(bridge.time, "time", return_value=now),
@@ -241,6 +264,44 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(run.started, [])
         self.assertEqual(run.shared, [])
         self.assertIsNone(run.broken_written)
+
+    def test_the_roster_aim_reaches_the_plan_before_nearer_work(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+        ordinary = Pass([member]).run()
+        self.assertEqual(ordinary.started[0].key, 7)
+
+        aimed = Pass([member], aims={"Mirra": 1}).run()
+        (step,) = aimed.started
+        self.assertEqual(step.key, 1)
+        self.assertEqual(
+            [row.command for row in step.rows],
+            ["hunt-spawn creature:200 count:8 max:480"],
+        )
+
+    def test_an_unreadable_roster_aim_keeps_the_ordinary_order(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+
+        run = Pass(
+            [member],
+            aim_error=bridge.pymysql.err.OperationalError("test aim read failure"),
+        ).run(now=100.0)
+
+        (step,) = run.started
+        self.assertEqual(step.key, 7)
 
     def test_a_quest_waiting_for_a_hunt_slot_does_not_stall(self):
         # The item/dropper values mirror the ticket's world rows in the
@@ -668,6 +729,84 @@ class TheQuesterPass(unittest.TestCase):
         (step,) = run.run().started
         self.assertIsNone(step.walk)
         self.assertTrue(step.rows[0].command.startswith("ride-to-stop map:1 "))
+
+
+FERALAS = 357
+TAHOMI_KILLER = "Gordunni Mage-Lord"
+
+
+def feralas_deaths(
+    name="Tahomi", level=42, ages=(60, 600, 1200, 1800, 2400, 3000, 3540)
+):
+    """Seven level-42 deaths in Feralas inside an hour, the measured shape of a loop."""
+    return [
+        {
+            "name": name,
+            "zone": FERALAS,
+            "map": 1,
+            "level": level,
+            "killer": TAHOMI_KILLER,
+            "age": age,
+        }
+        for age in ages
+    ]
+
+
+def loop_facts(rows, levels):
+    loops, _risks, avoided = deathloop.judge(rows, levels)
+    return {"loops": loops, "recent": (), "leveling": None, "avoided": avoided}
+
+
+class TheQuesterDeathAvoidance(unittest.TestCase):
+    """The quester pass publishes the zones a loop leaves avoided (#3642), as the
+    family pass does, so native idle movement keeps a looping quester out of them."""
+
+    def test_a_looping_quester_keeps_its_zone_avoided_outside_it(self):
+        tahomi = quester("Tahomi", level=42, map_id=1, zone_id=ELWYNN)
+        run = Pass(
+            [tahomi],
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 42}),
+        ).run(now=100.0)
+
+        self.assertEqual(
+            [(name, value) for name, value, _ in run.avoid_writes],
+            [("Tahomi", {"zones": [FERALAS]})],
+        )
+        self.assertEqual(run.avoid_drops, [])
+
+    def test_the_avoidance_is_published_when_the_quester_escapes_by_hearth(self):
+        tahomi = quester(
+            "Tahomi",
+            level=42,
+            map_id=1,
+            zone_id=FERALAS,
+            home_map=0,
+            home_zone=1,
+            home_x=50.0,
+            home_y=50.0,
+        )
+        run = Pass(
+            [tahomi],
+            cat=world(),
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 42}),
+        ).run(now=100.0)
+
+        self.assertEqual([step.action for step in run.started], ["hearth"])
+        self.assertEqual(
+            [(name, value) for name, value, _ in run.avoid_writes],
+            [("Tahomi", {"zones": [FERALAS]})],
+        )
+
+    def test_the_avoidance_clears_when_the_quester_gains_a_level(self):
+        tahomi = quester("Tahomi", level=43, map_id=1, zone_id=ELWYNN)
+        run = Pass(
+            [tahomi],
+            avoid_memos={"Tahomi": ({"zones": [FERALAS]}, 1900.0)},
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 43}),
+        ).run(now=100.0)
+
+        self.assertEqual(run.avoid_writes, [])
+        self.assertEqual(run.avoid_drops, ["Tahomi"])
 
 
 if __name__ == "__main__":

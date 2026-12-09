@@ -2069,6 +2069,7 @@ def _unhuntable(
         return False
     if member.placed:
         routable = tuple(s for s in fields if s.guid not in left)
+        routable += _unused_use_spots(member, qid, quest, object_left)
         return classquest.cross_map(member, routable) < 0
     return True
 
@@ -2246,6 +2247,23 @@ def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
     if not here:
         return None
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
+
+
+def _unused_use_spots(member, qid, quest, object_left=frozenset()) -> tuple:
+    """The spawns of the gameobject objectives the quester still has to use, on
+    any map, that a crossing to them is priced on (`_hunt`, `_unhuntable`). An
+    objective it has counted enough of, and a spawn it leaves for now, are not
+    among them. A quest whose only objectives are gameobjects on the other
+    continent was never crossed to (quest 900, #3952)."""
+    progress = member.quest_objectives.get(qid, {})
+    spots = []
+    for use in quest.uses:
+        if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
+            continue
+        if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
+            continue
+        spots.extend(spot for spot in use.spots if spot.guid not in object_left)
+    return tuple(spots)
 
 
 def _fields_gone(quest, gone) -> bool:
@@ -2736,6 +2754,7 @@ def next_move(
     tried=(),
     crossings=(),
     avoid=frozenset(),
+    aim=0,
 ):
     """(move or None, why there is none, quests found broken that it never
     held): the quester's next move toward every quest in reach.
@@ -2744,7 +2763,11 @@ def next_move(
     this pass's Broken rows for the quests it holds (`failures`), `crossings`
     the realm's recent crossing rows (`failed_crossings`), and `avoid` the
     zones a death loop leaves alone (deathloop.avoided_zones): no quest of an
-    avoided zone is taken or hunted, and the zone is not the next one."""
+    avoided zone is taken or hunted, and the zone is not the next one.
+    `aim` is the roster's drive_quest for this quester: an aim on a held
+    incomplete quest is worked before nearer work (#3560), and an aim on
+    anything else is left to the ordinary order."""
+    aim = int(aim or 0)
     avoid = {int(z) for z in avoid or ()}
     left = left_spawns(member.name, tried)
     idle = fruitless_entries(member.name, tried)
@@ -2786,6 +2809,22 @@ def next_move(
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
     if move is not None:
         return move, "", []
+    # 2.5. The roster's aim on a held quest is worked before any nearer work
+    # (#3560): the decree or the family aimed this quester at one quest, and
+    # a nearer take or hunt of another must not starve it - the shape the
+    # November stall of quest 712 took, its dropper 680 yards off while
+    # nearer takes won every pass for a day. The holds still bind: a hunt
+    # just refused for a full bag waits for room, a spawn the module left
+    # stays left, a held crossing waits, and an aim with no actionable move
+    # falls through to the ordinary order, so the pass never pins itself.
+    if aim and aim not in skip and aim in member.quest_log:
+        if not bags_full_hunt(member.name, tried, member.free_slots):
+            move = _hunt(cat, member, skip, left, object_left, idle, only=aim)
+            if move is not None and move.kind == classquest.CROSS:
+                if crossing_held(member.name, move, crossings):
+                    move = None
+            if move is not None:
+                return move, "", []
     # 3. A quest in reach in its zone, the nearest giver first, while the log
     # has room. A quester standing in an avoided zone takes nothing there.
     if avoid and int(member.zone) in avoid:
@@ -2925,18 +2964,27 @@ def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
 
 
 def _hunt(
-    cat: Catalogue, member, skip, left, object_left=frozenset(), idle=frozenset()
+    cat: Catalogue,
+    member,
+    skip,
+    left,
+    object_left=frozenset(),
+    idle=frozenset(),
+    only=0,
 ):
     """The hunt at the nearest objective spawn within the quester's level of
     an incomplete quest it holds, or a crossing to one on the other classic
     continent. A nearby hunt always takes priority over a crossing. A chest
     or required gameobject objective is a USE move at its spawn, and the
-    nearest of the hunts and uses is the move."""
+    nearest of the hunts and uses is the move. `only` narrows the hunt to one
+    held quest (the roster's aim, #3560); every hold still applies to it."""
     hunts = []
     crossings = []
     chests = []
     uses = []
     for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        if only and qid != only:
+            continue
         if _quest_complete(quest, STATUS_INCOMPLETE, member.quest_progress.get(qid, 0)):
             continue
         chest = _nearest_chest(member, qid, quest, object_left)
@@ -2960,7 +3008,9 @@ def _hunt(
         # Darnassus is invisible to both the local hunt and next-zone search.
         # cross_map, not far_map: a spawn only on the starting isles is a
         # crossing away too, on the boat classquest.cross_map knows.
-        to_map = classquest.cross_map(member, fields)
+        to_map = classquest.cross_map(
+            member, fields + _unused_use_spots(member, qid, quest, object_left)
+        )
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
     all_uses = chests + uses
@@ -3493,6 +3543,7 @@ def plan(
     last_quest=0,
     crossings=(),
     avoid=frozenset(),
+    aim=0,
 ) -> Plan:
     """One quester's Plan for this pass. Offline, dead or unplaced, it is
     given no move, but the clock still reads its log (and counts no play).
@@ -3503,7 +3554,9 @@ def plan(
     (guildjobs.class_walls), as the class quest's and the level step's are.
     A move that walks waits while the quester's newest row was refused for a
     far walk wall (`walk_wall`). `avoid` is the zones a death loop leaves
-    alone (deathloop.avoided_zones); no quest there is taken or hunted."""
+    alone (deathloop.avoided_zones); no quest there is taken or hunted.
+    `aim` is the roster's drive_quest for this quester (bridge.py reads it
+    once a pass); an aim on a held quest is worked first (#3560)."""
     member = settled(member, tried)
     found = failures(cat, member, clock, now, tried, last_quest, crossings)
     if not member.online:
@@ -3517,7 +3570,7 @@ def plan(
             member.name, None, tuple(found), "%s has no fresh position" % member.name
         )
     move, why, never_held = next_move(
-        cat, member, broken, found, tried, crossings, avoid
+        cat, member, broken, found, tried, crossings, avoid, aim
     )
     if move is not None and move.kind == classquest.CROSS:
         held = crossing_held(member.name, move, crossings)
