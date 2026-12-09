@@ -14,6 +14,7 @@ import raidteams
 from test_guildsocial_bridge import bridge
 from test_questers import (
     ELWYNN,
+    NORTHSHIRE,
     NO_TRANSPORT,
     ORC,
     REDRIDGE,
@@ -82,6 +83,8 @@ class Pass:
         judged=None,
         death_facts=None,
         death_error=None,
+        aims=None,
+        aim_error=None,
         active_steps=None,
     ):
         self.members = list(members)
@@ -94,6 +97,8 @@ class Pass:
         self.judged = dict(judged or {})
         self.death_facts = death_facts or {"loops": {}, "recent": (), "leveling": None}
         self.death_error = death_error
+        self.aims = dict(aims or {})
+        self.aim_error = aim_error
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
@@ -140,6 +145,11 @@ class Pass:
             raise self.death_error
         return self.death_facts
 
+    def _roster_aims(self, _names):
+        if self.aim_error is not None:
+            raise self.aim_error
+        return dict(self.aims)
+
     def _write_memos(self, _clock, broken, _now):
         self.broken_written = {name: dict(rows) for name, rows in broken.items()}
 
@@ -160,6 +170,7 @@ class Pass:
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
                 _fetch_quester_death_facts=self._death_facts,
+                _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
@@ -241,6 +252,44 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(run.started, [])
         self.assertEqual(run.shared, [])
         self.assertIsNone(run.broken_written)
+
+    def test_the_roster_aim_reaches_the_plan_before_nearer_work(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+        ordinary = Pass([member]).run()
+        self.assertEqual(ordinary.started[0].key, 7)
+
+        aimed = Pass([member], aims={"Mirra": 1}).run()
+        (step,) = aimed.started
+        self.assertEqual(step.key, 1)
+        self.assertEqual(
+            [row.command for row in step.rows],
+            ["hunt-spawn creature:200 count:8 max:480"],
+        )
+
+    def test_an_unreadable_roster_aim_keeps_the_ordinary_order(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+
+        run = Pass(
+            [member],
+            aim_error=bridge.pymysql.err.OperationalError("test aim read failure"),
+        ).run(now=100.0)
+
+        (step,) = run.started
+        self.assertEqual(step.key, 7)
 
     def test_a_quest_waiting_for_a_hunt_slot_does_not_stall(self):
         # The item/dropper values mirror the ticket's world rows in the
