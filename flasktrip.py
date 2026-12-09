@@ -50,9 +50,11 @@ stands down at the reagent gate rather than guess one, the same
 grow-entry-by-entry rule craft.py's recipe table states. Fire Protection
 Potion (7257) is the live case: spellreagents.json lacks it, raidcraft's
 verified block covers its Greater sibling (17574) and not it, and
-raidsupply's notes name its reagents but no counts - so its row carries no
-reagents and the gate refuses it. Flask of Chromatic Resistance (17638) is
-left out of the table altogether for the same reason.
+raidsupply's Make row carries classic's counts but marks them not yet
+checked against the running worldserver - so its row carries no reagents
+and the gate refuses it until a lane verifies them the way raidcraft's
+block was made. Flask of Chromatic Resistance (17638) is left out of the
+table altogether for the same reason.
 
 PURE: facts in, a Step out. No MySQL, no clock, no Discord, no job writes.
 """
@@ -72,13 +74,14 @@ ALCHEMY_LAB_FOCUS = 663
 # `use` verb rides a cast row); HUNT is the recipe item this repo cannot buy,
 # so the trip's group work finds one; TRAIN is the rank the floor asks;
 # GATHER carries the bag shortfall; CAST is the only step that may write a
-# cast, and STAND_DOWN is the honest refusal.
+# cast, and STAND_DOWN is the honest refusal. The lab gate answers
+# STAND_DOWN or CAST (with `aim` on the lab's spawn) - there is no separate
+# lab step, because "go stand at the lab" is the cast's walk, not a state.
 LEARN = "learn"
 BUY = "buy"
 HUNT = "hunt"
 TRAIN = "train"
 GATHER = "gather"
-LAB = "lab"
 STAND_DOWN = "stand down"
 CAST = "cast"
 
@@ -116,14 +119,15 @@ class Trip:
 # md5-verified Spell.dbc block, entry by entry - the same read that settled
 # raidgoals.RECIPES' reagent lines. Fire Protection Potion (7257) is the one
 # row whose counts were never read: spellreagents.json lacks it, raidcraft's
-# block covers its Greater sibling and not it, and raidsupply's notes name
-# its reagents (Small Flame Sac, Fadeleaf, Leaded Vial) but no counts, so its
-# `reagents` stays empty and the reagent gate stands the trip down until a
-# lane reads the counts off the running worldserver the way raidcraft's block
-# was made. Flask of Chromatic Resistance (17638) is left out for the same
-# reason: raidcraft's row names its rank and teaching item but its reagents
-# were never read, and a trip with guessed reagents is a trip that gathers
-# the wrong thing.
+# block covers its Greater sibling and not it, and raidsupply's Make row
+# carries classic's counts (1x Small Flame Sac, 1x Fadeleaf, 1x Leaded Vial
+# from the vendor) but marks them not yet checked against this realm's
+# Spell.dbc, so its `reagents` stays empty and the reagent gate stands the
+# trip down until a lane verifies them the way raidcraft's block was made.
+# Flask of Chromatic Resistance (17638) is left out for the same reason:
+# raidcraft's row names its rank and teaching item but its reagents were
+# never read, and a trip with guessed reagents is a trip that gathers the
+# wrong thing.
 FIRE_PROTECTION_POTION = Trip(
     7257,
     "Fire Protection Potion",
@@ -134,9 +138,11 @@ FIRE_PROTECTION_POTION = Trip(
     reagents=(),
     vendor_recipe=True,
     note="the entry fire potion (raidsupply's low bracket). Recipe item "
-    "6055, no trainer row, sold by vendors; alchemy 165. raidsupply names "
-    "its reagents - Small Flame Sac (4402), Fadeleaf (3818), Leaded Vial "
-    "(3372) - but no counts, so the reagent gate stands it down",
+    "6055, no trainer row, sold by vendors (15 silver); alchemy 165. "
+    "raidsupply's Make row carries classic's counts - 1x Small Flame Sac "
+    "(4402), 1x Fadeleaf (3818), 1x Leaded Vial (3372, vendor) - but marks "
+    "them not yet checked against the running worldserver, so the reagent "
+    "gate stands it down",
 )
 GREATER_FIRE_PROTECTION_POTION = Trip(
     17574,
@@ -292,8 +298,7 @@ def decide(trip: Trip, alchemist: Alchemist, labs: tuple = ()) -> Step:
             TRAIN,
             "%s crafts %s at alchemy %d, under the realm's own floor of %d "
             "(the teaching item's RequiredSkillRank), so the trip trains "
-            "the rank first" % (alchemist.name, trip.name, alchemist.skill,
-                                trip.floor),
+            "the rank first" % (alchemist.name, trip.name, alchemist.skill, trip.floor),
         )
     if not trip.reagents:
         return Step(
@@ -316,7 +321,9 @@ def decide(trip: Trip, alchemist: Alchemist, labs: tuple = ()) -> Step:
             short=short,
         )
     if trip.focus:
-        lab = next((one for one in (labs or ()) if int(one.focus) == int(trip.focus)), None)
+        lab = next(
+            (one for one in (labs or ()) if int(one.focus) == int(trip.focus)), None
+        )
         if lab is None:
             return Step(
                 STAND_DOWN,
