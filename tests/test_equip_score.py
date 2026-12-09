@@ -9,9 +9,13 @@ while a two-hander was worn. These pin the scored judge (equipscore.py) and
 the bridge wiring that makes it the judge for every member it can score.
 """
 
+import asyncio
 import pathlib
 import re
+import textwrap
+import types
 import unittest
+from unittest.mock import Mock
 
 import equipscore as es
 import gear
@@ -530,6 +534,60 @@ class TheBridgeMakesItTheJudge(unittest.TestCase):
         self.assertIn("_fetch_scored_gear", body)
         self.assertIn("_fetch_wearers", body)
         self.assertIn("judged %d %smember(s) by gear score", body)
+
+    def test_the_guild_count_excludes_pieces_the_bot_will_keep(self):
+        good = types.SimpleNamespace(holder="Eggrok", guid=11, entry=101)
+        kept = types.SimpleNamespace(holder="Eggrok", guid=12, entry=102)
+        scorer = types.SimpleNamespace(
+            plan=Mock(
+                return_value=types.SimpleNamespace(
+                    equips=(good, kept), waiting=(), scored=frozenset({"Eggrok"})
+                )
+            ),
+            drive_verdicts=Mock(
+                return_value={"Eggrok": {11: es.DRIVE_WEAR, 12: es.DRIVE_KEEP}}
+            ),
+            DRIVE_WEAR=es.DRIVE_WEAR,
+        )
+        log = Mock()
+        namespace = {
+            "asyncio": asyncio,
+            "equipscore": scorer,
+            "_fetch_wearers": lambda names: [object()],
+            "_fetch_scored_gear": lambda names: [object()],
+            "_jev_item_book": lambda: None,
+            "OWNER_KEEPS": (),
+            "log": log,
+        }
+        exec(textwrap.dedent(_block("    async def _scored_equips(self")), namespace)  # noqa: S102
+        got = asyncio.run(
+            namespace["_scored_equips"](object(), (), ["Eggrok"], "guild ")
+        )
+        self.assertEqual(got, (good,))
+        self.assertTrue(
+            any(
+                "guild-wide carried usable upgrades still unworn: %d" in call.args[0]
+                and call.args[1] == 1
+                for call in log.info.call_args_list
+            )
+        )
+        scorer.drive_verdicts.assert_called_once()
+        self.assertTrue(scorer.drive_verdicts.call_args.kwargs["by_guid"])
+
+    def test_no_scorer_facts_never_fall_back_to_an_unsafe_equip(self):
+        namespace = {
+            "asyncio": asyncio,
+            "_fetch_wearers": lambda names: [],
+            "_fetch_scored_gear": lambda names: [],
+            "log": Mock(),
+        }
+        exec(textwrap.dedent(_block("    async def _scored_equips(self")), namespace)  # noqa: S102
+        self.assertEqual(
+            asyncio.run(
+                namespace["_scored_equips"](object(), (object(),), ["Eggrok"], "guild ")
+            ),
+            (),
+        )
 
     def test_the_scored_read_covers_jewellery_every_quality_and_the_bags_only(self):
         src = BRIDGE.read_text()

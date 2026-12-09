@@ -57,6 +57,10 @@ import jobs
 
 PREFIX = jobs.FARM_PREFIX
 SKILLS = gatheraim.AIMABLE
+# Skinning is a farm skill order too (#2416), but it has no gathering node:
+# its field is beasts in the skinning band, read as creature spawns. It is
+# kept out of SKILLS (the node trades gatheraim aims at) and named here.
+SKINNING = "skinning"
 
 # How many of the material end the job when no count was given. Twenty is the
 # live acceptance number on #2417, and small enough that a first session ends
@@ -127,7 +131,7 @@ WAIT = "wait"
 def job_for(what) -> str | None:
     """The job string for an item entry or a skill name, or None."""
     text = str(what or "").strip().lower()
-    if text in SKILLS:
+    if text in SKILLS or text == SKINNING:
         return PREFIX + text
     if text.isdigit() and not text.startswith("0") and len(text) <= 9:
         return PREFIX + text
@@ -143,7 +147,7 @@ def order_of(job) -> tuple:
     if not text.startswith(PREFIX):
         return 0, ""
     what = text[len(PREFIX) :]
-    if what in SKILLS:
+    if what in SKILLS or what == SKINNING:
         return 0, what
     if what.isdigit() and not what.startswith("0") and len(what) <= 9:
         return int(what), ""
@@ -179,6 +183,18 @@ def skill_locks(skill_name, value) -> list:
     return out
 
 
+def skin_cap(value) -> int:
+    """The highest creature level a skinning value can skin; 0 unlearned.
+
+    Mirrors guildjobs.skinnable_level, which this pure module does not
+    import; the two formulas are pinned to each other by the tests.
+    """
+    value = int(value or 0)
+    if value <= 0:
+        return 0
+    return value // 10 + 10 if value < 100 else value // 5
+
+
 def advances(job, skills) -> bool:
     """Whether the member's own skills still advance the farm SKILL order `job`."""
     skill = order_of(job)[1]
@@ -186,6 +202,10 @@ def advances(job, skills) -> bool:
         have = int((skills or {}).get(skill))
     except (TypeError, ValueError):
         return False
+    if skill == SKINNING:
+        # No node lock bounds it: skinning gains while any beast at or
+        # under the cap remains, which is every value short of the 300 cap.
+        return 0 < have < 300
     return bool(skill and skill_locks(skill, have))
 
 
@@ -366,6 +386,36 @@ def spawn_key(spawn) -> tuple:
     return (int(spawn.map_id), round(float(spawn.x), 1), round(float(spawn.y), 1))
 
 
+def stand_memo(stand):
+    """JSON-safe stand clock for keeping a dwell across bridge restarts."""
+    if not stand or not stand[0] or not stand[1]:
+        return None
+    key = tuple(stand[0])
+    if len(key) != 3:
+        return None
+    return {
+        "key": [int(key[0]), float(key[1]), float(key[2])],
+        "since": float(stand[1]),
+    }
+
+
+def restore_stand_memo(value):
+    """Restore a validated stand clock read from the bridge memo table."""
+    if not isinstance(value, dict):
+        return None
+    key = value.get("key")
+    try:
+        if not isinstance(key, (list, tuple)) or len(key) != 3:
+            return None
+        restored_key = (int(key[0]), float(key[1]), float(key[2]))
+        since = float(value["since"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if since <= 0:
+        return None
+    return restored_key, since
+
+
 def spawn_unsafe(top, levels) -> str:
     """Why one spawn's own neighbourhood is not safe to send the family to, or "".
 
@@ -465,6 +515,36 @@ def usable_kills(order, creatures, levels) -> tuple:
     return [], (
         "%s drops from creatures of level %s and the family may be sent to "
         "level %d to %d only" % (_what(order), ", ".join(map(str, seen)), low, high)
+    )
+
+
+def usable_skins(creatures, skills, levels) -> tuple:
+    """(creature spawns a skinner can take, the refusal when there are none).
+
+    The cap is the family's best skinning value through `skin_cap`; the
+    danger ceiling is the weakest member's, as for kill drops. A creature
+    above the cap cannot be skinned at all, however safe it is to fight.
+    """
+    best = 0
+    for holdings in (skills or {}).values():
+        try:
+            best = max(best, int((holdings or {}).get(SKINNING) or 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if not best:
+        return [], "nobody in the family has skinning"
+    _low, high = kill_band(levels, 0)
+    if not high:
+        return [], (
+            "no member level was read, so the danger ceiling for skinning is unknown"
+        )
+    cap = min(high, skin_cap(best))
+    inside = [c for c in creatures or () if 1 <= int(c.level) <= cap]
+    if inside:
+        return inside, ""
+    return [], (
+        "the family's best skinning (%d) skins creatures up to level %d "
+        "and no beast spawn in that band was read" % (best, cap)
     )
 
 
@@ -715,7 +795,11 @@ def decide(order, reads) -> Step:
     full = gatheraim.bags_block_gathering(reads.free_slots, released=reads.released)
     if full:
         return Step(TOWN, full)
-    if order.item and not reads.spawns and reads.creatures:
+    if order.skill == SKINNING:
+        # Corpses, never nodes: the node survey is not consulted for this
+        # order at all (#2416).
+        open_, refused = usable_skins(reads.creatures, reads.skills, reads.levels)
+    elif order.item and not reads.spawns and reads.creatures:
         open_, refused = usable_kills(order, reads.creatures, reads.levels)
     else:
         open_, refused = usable(order, reads.spawns, reads.skills)

@@ -232,6 +232,20 @@ class Cross:
 
 
 @dataclass(frozen=True)
+class Hearth:
+    """One stranded member hearthed home to a map with a friendly class
+    trainer, where no boat the module can sail takes it (see ISLAND_ZONES)."""
+
+    name: str
+    guild: str
+    bind_map: int
+    source: str
+    command: str = "use"
+    kind: str = "hearth"
+    said: str = ""
+
+
+@dataclass(frozen=True)
 class Walk:
     """One member walked to its class trainer to buy what it can afford."""
 
@@ -371,9 +385,11 @@ def walk_refusal(walker, name, start_map_knight=False) -> str:
 
 
 def _is_no_trainer_refusal(result: dict) -> bool:
-    """True when the module refused the walk for having no class trainer on map."""
+    """True when a trainer walk needs a route change before it can succeed."""
     reason = str(result.get("reason") or "")
-    return _nonretryable(result) and reason.startswith(NO_TRAINER_REASONS)
+    return (_nonretryable(result) and reason.startswith(NO_TRAINER_REASONS)) or (
+        result.get("outcome") == "refused" and reason.startswith(WATER_TRAINER_REASON)
+    )
 
 
 def _passing_refusal(row) -> bool:
@@ -459,6 +475,9 @@ NO_REACHABLE_TRAINER_REASON = (
     "is reachable by a safe crossing"
 )
 NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
+# The module marks this refusal retryable, but repeating the same class walk
+# cannot cross the island's shore. The bridge must ask for a boat or hearth.
+WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
 # How far back the log is read for such a refusal: a member left on a map with
 # no trainer is not asked again for as long as it stays.
 STRANDED_READ_DAYS = 30
@@ -538,7 +557,7 @@ def crossing_for(
 ) -> tuple[int, str] | None:
     """Next (target_map, transport_name) toward a valid trainer map, or None."""
     here = -1 if map_id is None else _int(map_id, -1)
-    if not team or here < 0 or here in valid_maps:
+    if not team or here < 0:
         return None
     wall_set = frozenset(walls or ())
     ground = guildlevel.ground_of(team, here, zone_id)
@@ -556,6 +575,67 @@ def crossing_for(
     if here == 530:
         return _portal_exit(team, valid_maps, wall_set)
     return None
+
+
+# A MEMBER ON TELDRASSIL HEARTHS RATHER THAN SAILS (#2640). The island stands
+# on map 1 with the rest of Kalimdor, and the module's first leg off it is the
+# Rut'theran boat. Read on the dev realm in late 2026-11: the module refused
+# every `cross-to-map` row for a member standing in Teldrassil (zone 141) or
+# Darnassus (zone 1657) "no transport the module knows sails from this map to
+# that map for this faction" (no berth at the Rut'theran stop,
+# mod-overseer#1481). That refusal walls the map for
+# classquest.CROSS_WALL_MINUTES, and the member asked again after each wall, so
+# Draenei shamans that could pay for their class spells stayed on the island for
+# days, though their hearthstones were bound at their starting inn on map 530,
+# where Alliance shaman trainers stand. A player whose boat will not sail uses
+# its hearthstone. So a stranded member on the island, or one no boat takes
+# toward a trainer map, whose hearthstone is bound on a map with a friendly
+# trainer of its class, hearths there instead; the walk then goes on from the
+# inn the next pass. A hearth used inside the hour (`hearthed`) waits for the
+# stone's cooldown.
+ISLAND_MAP = 1
+ISLAND_ZONES = frozenset({141, 1657})
+HEARTH_SOURCE = "guildtrain-hearth"
+
+
+def on_island(walker) -> bool:
+    """Whether the walker stands on Teldrassil (ISLAND_ZONES on ISLAND_MAP)."""
+    return (
+        _int(getattr(walker, "map_id", -1), -1) == ISLAND_MAP
+        and _int(getattr(walker, "zone_id", 0)) in ISLAND_ZONES
+    )
+
+
+def _hearth_home(trainee, here, bind_map, valid_maps, hearthed):
+    """(Hearth or None, note) for a stranded member whose hearthstone is bound
+    on a trainer map other than `here`; (None, "") when it is not."""
+    if bind_map is None or _int(bind_map, -1) == here:
+        return None, ""
+    target = _int(bind_map, -1)
+    if target not in valid_maps:
+        return None, ""
+    if trainee.name in (hearthed or ()):
+        return (
+            None,
+            "%s waits to hearth to map %d for its class trainer: its "
+            "hearthstone was used inside the hour" % (trainee.name, target),
+        )
+    return (
+        Hearth(
+            name=trainee.name,
+            guild=trainee.guild,
+            bind_map=target,
+            source="%s:%s" % (HEARTH_SOURCE, trainee.name),
+            said="%s hearths to map %d for its class trainer: no boat the "
+            "module sails takes it off map %d" % (trainee.name, target, here),
+        ),
+        "",
+    )
+
+
+def _hearth_state(binds, hearthed) -> dict:
+    """plan's state entries for the stranded members' hearths."""
+    return {"binds": dict(binds or {}), "hearthed": frozenset(hearthed or ())}
 
 
 def _active_crossings_by_guild(
@@ -583,7 +663,9 @@ def _plan_stranded_crossing(
     cross_recent,
     started_cross: dict[str, int],
     cross_limit: int,
-) -> tuple[Cross | None, str]:
+    binds=None,
+    hearthed=frozenset(),
+) -> tuple[Cross | Hearth | None, str]:
     """Plan one crossing step for a stranded trainee, or explain why it waits."""
     here = _int(getattr(walker, "map_id", -1), -1)
     if trainer_spawns is None:
@@ -607,6 +689,12 @@ def _plan_stranded_crossing(
     trip = crossing_for(
         team, here, _int(getattr(walker, "zone_id", 0)), valid_maps, walls
     )
+    if trip is None or on_island(walker):
+        home, note = _hearth_home(
+            trainee, here, (binds or {}).get(trainee.name), valid_maps, hearthed
+        )
+        if home is not None or note:
+            return home, note
     if trip is None:
         return (
             None,
@@ -692,7 +780,9 @@ def _plan_walk_step(
     )
 
 
-def _step_for_trainee(t: Trainee, state: dict) -> tuple[Walk | Cross | None, str]:
+def _step_for_trainee(
+    t: Trainee, state: dict
+) -> tuple[Walk | Cross | Hearth | None, str]:
     """Return (step or None, waiting_note) for one ordered trainee."""
     knight = is_stranded_knight(t, state["walkers"].get(t.name))
     if knight and t.online and t.name not in state["recent"]:
@@ -731,6 +821,8 @@ def _step_for_trainee(t: Trainee, state: dict) -> tuple[Walk | Cross | None, str
             state["cross_recent"],
             state["started_cross"],
             state["cross_limit"],
+            state["binds"],
+            state["hearthed"],
         )
     return _plan_walk_step(
         t, walker, state["started"], state["per_guild"], state["cap"]
@@ -749,6 +841,8 @@ def plan(
     cross_recent=(),
     cross_per_guild=None,
     guild_of=None,
+    binds=None,
+    hearthed=frozenset(),
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -758,7 +852,10 @@ def plan(
     member with the most spells it can pay for goes first. A member in
     `stranded` (name -> map, see `stranded`) on that refused map plans a
     boat crossing toward a friendly trainer map up to `cross_per_guild` active
-    crossings, or is named once in the notes and written no row.
+    crossings, or is named once in the notes and written no row. A stranded
+    member on the island, or one no boat takes, whose hearthstone is bound on
+    a trainer map (`binds`, name -> map) hearths there instead, unless it is
+    in `hearthed` (a hearth used inside the hour).
     """
     known_guilds = dict(guild_of or {})
     for t in trainees or ():
@@ -780,6 +877,7 @@ def plan(
         "per_guild": per_guild,
         "cross_limit": cross_limit,
         "cap": cap,
+        **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []
 

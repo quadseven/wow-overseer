@@ -39,8 +39,8 @@ ERRAND_DONE = "errand_done"
 # whose runs never finish (a door held by the pace pass, a run that never
 # opens) would then own the job for ever and no looped family would reach its
 # GATHER phase. When no run has ended and no turn has started for this long, a
-# turn starts anyway, so a queue never keeps a family from its trades for
-# longer than this plus one turn.
+# turn starts anyway. After a turn ends, its persisted end time starts the
+# next cooldown, so a queue gets another chance to open before a new turn.
 OWNED_CEILING_SECONDS = 2 * 3600
 
 START = "start"
@@ -62,6 +62,7 @@ class Turn:
     counted: float = 0.0  # seconds on a trade job (or past the allowance)
     off: float = 0.0  # allowance used: seconds off a trade job, not counted
     released: bool = False  # a town errand was already released once
+    finished_at: float = 0.0  # persisted cooldown anchor, not the start time
 
 
 @dataclass(frozen=True)
@@ -114,11 +115,14 @@ def below_cap(trades: dict) -> list:
 
 
 def ceiling_due(last_run_end, turn: Turn | None, now: float) -> bool:
-    """Whether the family has gone OWNED_CEILING_SECONDS with neither a run
-    ending nor a turn starting. Needs a recorded turn or run to count from."""
+    """Whether the family has gone OWNED_CEILING_SECONDS since its last run
+    or completed turn. Needs a recorded turn or run to count from."""
     if turn is not None and not turn.over:
         return False
-    anchor = max(float(last_run_end or 0), float(turn.started) if turn else 0.0)
+    anchor = max(
+        float(last_run_end or 0),
+        float(turn.finished_at or turn.started) if turn else 0.0,
+    )
     return anchor > 0 and now - anchor >= OWNED_CEILING_SECONDS
 
 

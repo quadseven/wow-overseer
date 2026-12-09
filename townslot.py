@@ -239,6 +239,12 @@ WANT_FRESH_SECONDS = 900.0
 # An hour because it is the bound `NoPassGoesUnservedOverAWholeShift` already
 # claims for the ordinary queue: on that simulation nobody reaches it, so the
 # lane changes nothing there and only catches the passes the bypasses starve.
+#
+# A RESERVATION DOES NOT HOLD IT EITHER (#2299). The 1200s above assumes a
+# reservation lapses, but the town errand takes a fresh one at every step, so
+# a starved pass held at it waited for the whole errand while the errand
+# waited for it. `Slot._gate` lets a starved pass past the reservation, as it
+# lets an earned priority turn.
 STARVED_SECONDS = 3600.0
 
 # WHY THERE IS NO GRACE ON THE HANDOVER, WHICH WAS MEASURED RATHER THAN
@@ -720,7 +726,7 @@ class Cohort:
     names: tuple = ()
 
 
-def other_cohorts(rows, own_names) -> tuple:
+def other_cohorts(rows, own_names, questers=()) -> tuple:
     """Every roster family this bridge does not already drive, with a leader.
 
     `rows` carry name, family and lead, one per enabled roster row. A family
@@ -730,14 +736,23 @@ def other_cohorts(rows, own_names) -> tuple:
     head's name); failing both, the family is left out, because without a
     traveller a vendor errand has nobody to walk and every aim would be
     stranded.
+
+    A QUESTER IS IN NO FAMILY (#3839). `questers` are the questers' names
+    (raidteams.quester_names); their rows are skipped. Live, a quester is a
+    random bot with no roster row, driven only by the questers' pass. A
+    proving world logs a quester cast in through a roster row of its own
+    (ephemeral/sqlgen.py roster_login), and read as a family it got town
+    errands, guild jobs and a campaign queue, which held every questers' step
+    ("held: the member is on a town errand") so no quest decree could pass.
     """
     own = {str(name) for name in own_names}
+    skip = {str(name) for name in questers}
     grouped: dict = {}
     leads: dict = {}
     for row in rows:
         key = str(row.get("family") or "").strip()
         name = str(row.get("name") or "").strip()
-        if not key or not name:
+        if not key or not name or name in skip:
             continue
         grouped.setdefault(key, set()).add(name)
         try:
@@ -1846,6 +1861,12 @@ class Slot:
         why it could not be aimed names whichever of them is in its way.
         """
         holder = self.holder
+        if holder is not None and not holder.claimant and self.campaign:
+            # AN ORPHAN AIM ON A LEADER THE CAMPAIGN OWNS IS THE CAMPAIGN'S
+            # (#2087). The coordinator's staging aims are `at:` points and its
+            # town trip writes `vendor`; neither is in this ledger, so naming
+            # it "unknown" counted a campaign hold as somebody else's.
+            return "the campaign (%s) carrying %r" % (self.campaign, holder.aim)
         if holder is not None:
             return "%s carrying %r" % (holder.claimant or "unknown", holder.aim)
         r = self.reservation
@@ -2108,6 +2129,28 @@ class Slot:
         cannot finish (#227); a pass that passes None is never given up on.
         """
         self.holder = _reconcile(self.holder, leader=leader, column=column, now=now)
+        # A pass may refine a generic errand into this precise aim. The give-up
+        # belongs to the aim, even when another claimant wrote the generic
+        # column, so do not let refinement put the abandoned walk straight back.
+        if (
+            self.holder is not None
+            and self.holder.aim != aim
+            and self.holder.aim in tuple(retaskable or ())
+            and any(
+                spent_aim == aim
+                and now - at < self.spent_window(spent_claimant, spent_aim)
+                for (spent_claimant, spent_aim), at in self._spent.items()
+            )
+        ):
+            self._note_wait(claimant, now)
+            return Decision(
+                verdict=SLOT_WAIT,
+                reason="%s waits: refinement to %r is within the give-up hold, "
+                "so the abandoned walk is not asked for again yet" % (claimant, aim),
+                claimant=claimant,
+                aim=aim,
+                character=character,
+            )
         stop = is_town_stop(claimant, distance)
         gate = self._gate(
             claimant=claimant,
@@ -2190,6 +2233,10 @@ class Slot:
             return False
         return now - _own_wait(claimant, self.wants, now) >= priority_after
 
+    def _starved(self, claimant: str, now: float) -> bool:
+        """Whether `claimant` has waited STARVED_SECONDS for the traveller."""
+        return now - _own_wait(claimant, self.wants, now) >= STARVED_SECONDS
+
     def _gate(
         self,
         *,
@@ -2209,6 +2256,12 @@ class Slot:
         and the town errand hand the reservation to each other with no gap,
         so a pass that waited its bound behind it never got in. The holder
         and orphan leases still apply to it in `decide`.
+
+        Nor is a pass past STARVED_SECONDS (#2299). The town errand takes a
+        fresh reservation at every step, so its hold never lapses while it
+        runs, and `decide` tells the errand the free column is owed to the
+        starved pass: held here as well, neither took the column. Past the
+        reservation, `decide` serves it or names the one gate still closed.
 
         In order: the campaign (which lets only a short town stop through),
         a walk this claimant gave up on, a reservation, and another
@@ -2287,7 +2340,7 @@ class Slot:
             )
         held = (
             None
-            if earned
+            if earned or self._starved(claimant, now)
             else reserved_wait(claimant, character, aim, self.reservation, now)
         )
         if held is not None:

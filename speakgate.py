@@ -24,7 +24,13 @@ from dataclasses import dataclass, field
 DEDUPE_SECONDS = 30.0
 STANDING_SECONDS = 1800.0
 # Sources whose lines are standing asks, repeated only after STANDING_SECONDS.
-STANDING_PREFIXES = ("overseer:craft:",)
+# overseer:guildsocial is guildsocial.SOURCE: its help asks ("Anyone free to
+# group up?") are standing requests too. Measured on the dev realm for
+# 2026-11-30 (#2247): no same-second duplicate on any source, but one member
+# re-sent the identical "Keep dying in The Hinterlands ..." ask at 14:54,
+# 15:21, 15:39, 15:54 and 16:59, each past the 30-second window. The producer
+# stops asking once the need is gone; this holds a repeat to the interval.
+STANDING_PREFIXES = ("overseer:craft:", "overseer:guildsocial")
 
 SEND = "send"
 SAME_LINE = "the same line from the same speaker inside %d seconds"

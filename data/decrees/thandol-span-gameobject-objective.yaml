@@ -1,0 +1,62 @@
+# Start the quester on the cache with quest 633 incomplete; only the gameobject
+# objective route can advance it to the quest reward.
+decree: v1
+id: thandol-span-gameobject-objective
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3493, criterion: "a quester completes quest 633 after using its Cache of Explosives objective"}
+fix: {repo: quadseven/wow-overseer, commit: e8412a561f4832023135450aaaafdf048156ed0f}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Durga
+    set: {alive: true, quests: {633: incomplete}, at: {gameobject: "Cache of Explosives"}}
+    ceiling: "quest 633 and its objective location only; no levels, items, gold, or gear"
+act:
+  - at: 0s
+    roster: {who: Durga, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-starts-incomplete
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Durga AND quest = 633 AND status = 3 AND mobcount1 = 0
+    expect: {scalar: "= 1"}
+  - name: quester-starts-at-the-objective
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot s
+      JOIN acore_world.gameobject g ON g.id = 2704 AND g.map = s.map_id
+      WHERE s.guid = @Durga AND s.updated_at >= DATE_SUB(NOW(), INTERVAL 30 SECOND)
+        AND POW(s.pos_x - g.position_x, 2) + POW(s.pos_y - g.position_y, 2)
+          + POW(s.pos_z - g.position_z, 2) <= 400
+    expect: {scalar: ">= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-objective-use-was-written
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND kind = 'quest'
+        AND command = 'use-gameobject 2704' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-633-was-rewarded
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Durga AND quest = 633
+    expect: {scalar: "= 1"}

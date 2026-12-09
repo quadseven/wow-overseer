@@ -27,6 +27,7 @@ import os
 import re
 from dataclasses import dataclass
 
+import classquest
 import jobs
 import raidroles
 
@@ -228,7 +229,8 @@ GUILD_MEMBERS_SQL = (
 # lineup read plans the order; this current-character read makes a logout,
 # level change, or vanished row between planning and writing fail closed.
 ELIGIBILITY_SQL = (
-    "SELECT c.name, c.level, c.online FROM characters c WHERE c.name IN ({holes})"
+    "SELECT c.name, c.level, c.online, c.class AS class_id, c.map "
+    "FROM characters c WHERE c.name IN ({holes})"
 )
 
 
@@ -390,18 +392,9 @@ def seat_eligibility_refusal(keyword: str, lineup: dict, current_rows: list) -> 
     unavailable = []
     for seat in selected:
         name = seat[2]
-        row = by_name.get(name.casefold())
-        if row is None:
-            unavailable.append("%s (no current character row)" % name)
-            continue
-        reasons = []
-        level = int(row.get("level") or 0)
-        if level < floor:
-            reasons.append("level %d; needs %d" % (level, floor))
-        if int(row.get("online") or 0) != 1:
-            reasons.append("offline")
-        if reasons:
-            unavailable.append("%s (%s)" % (name, ", ".join(reasons)))
+        why = _unavailable_reason(by_name.get(name.casefold()), floor)
+        if why:
+            unavailable.append("%s (%s)" % (name, why))
     if not unavailable:
         return ""
     return (
@@ -517,7 +510,20 @@ def _unavailable_reason(row, floor: int) -> str:
         reasons.append("level %d; needs %d" % (level, floor))
     if int(row.get("online") or 0) != 1:
         reasons.append("offline")
+    if _in_death_knight_start(row):
+        # A raid seat groups it under the raid leader, and the module refuses a
+        # follower's walk, so a seated knight never walks its way out and no
+        # summon moves it (#3666).
+        reasons.append("a death knight still in its starting zone")
     return ", ".join(reasons)
+
+
+def _in_death_knight_start(row) -> bool:
+    return (
+        int(row.get("class_id") or 0) == classquest.DEATH_KNIGHT
+        and row.get("map") is not None
+        and int(row["map"]) == classquest.DEATH_KNIGHT_START_MAP
+    )
 
 
 def first_kill_roster(
@@ -694,7 +700,8 @@ def attunement(names: list, rewarded: set, in_log: set, fragments: dict) -> dict
         "line": "%d of %d attuned to the Core. It opens Lothos Riftwaker's "
         "teleport; neither attunement nor Aqual Quintessence is required on "
         "this core, so the Molten Core window beside him admits a raid without "
-        "them and no plan waits on them." % (done, len(members)),
+        "them. The overseer's own first-kill order waits for a quorum of "
+        "seats at level 60, never for the attunement." % (done, len(members)),
         "members": members,
         "steps": list(STEPS),
         "unproven": STEPS_UNPROVEN,

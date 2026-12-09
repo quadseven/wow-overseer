@@ -96,6 +96,16 @@ KEEP_HOURS = 6
 SAME_STEP_SECONDS = 900
 # A step older than this no longer describes what the character is doing now.
 FRESH_SECONDS = 600
+# Guild jobs sleep this long after each pass. Keep an idle roster's last
+# observed class hold visible through that interval and one pass's grace.
+GUILD_JOBS_DEFAULT_CYCLE_SECONDS = 900
+# Two cycles plus the freshness margin. A family's pass is written about every
+# 30 minutes on the live realm (2026-12-09), more than one cycle with its grace,
+# so one cycle plus grace let the last reason expire before the next pass and
+# the seat read "Idle: no errand and no hold found" for part of every cycle.
+CLASS_HOLD_HISTORY_SECONDS = 2 * GUILD_JOBS_DEFAULT_CYCLE_SECONDS + FRESH_SECONDS
+CLASS_QUEST_HELD = "class_quest_held"
+PLANNER_HELD = "planner_held"
 SHEET_STEPS = 5
 
 # ----------------------------------------------------------------- the log tap --
@@ -123,9 +133,15 @@ def _standin_words(why: str) -> str:
 # itself (the tests carry a real example of each).
 _RULES = (
     (
+        re.compile(r"^(?:questers|guild jobs): (?P<s>\w+) held: (?P<why>.+)$"),
+        "character",
+        PLANNER_HELD,
+        lambda m: ("Waiting for a quest errand", m["why"]),
+    ),
+    (
         re.compile(r"^guild class quest: (?P<s>\w+) held: (?P<why>.+)$"),
         "character",
-        "class_quest_held",
+        CLASS_QUEST_HELD,
         lambda m: ("Waiting for a class quest", m["why"]),
     ),
     (
@@ -183,6 +199,16 @@ _RULES = (
             "Holding the " + m["dg"] + " run",
             m["why"] + ("; " + m["note"] if m["note"] else ""),
         ),
+    ),
+    (
+        # The Molten Core hold (mcorder.standing, #3805): the order stands
+        # queued and the family prepares, so the tile says why the raid waits.
+        re.compile(
+            r"^moltencore: (?P<s>\w+)'s family: Molten Core waits: (?P<why>.+)$"
+        ),
+        "family",
+        "raid_wait",
+        lambda m: ("Preparing for Molten Core", m["why"]),
     ),
     (
         re.compile(r"^standin: (?P<s>\w+)'s family: (?P<why>.+)$"),
@@ -638,7 +664,9 @@ def build_facts(names, roster, intents, steps, now_at=None, creatures=None) -> d
 # A stand-in note is the craft pass talking about one member and an ended walk
 # is the past: neither says what anyone is doing now, and both stay on the sheet.
 INTENT_ENDED = "intent_end"
-SIDE_KINDS = frozenset({"equip_held", "bank_wait", "standin", INTENT_ENDED})
+SIDE_KINDS = frozenset(
+    {"equip_held", "bank_wait", "standin", INTENT_ENDED, PLANNER_HELD}
+)
 # The side notes that may still speak when nothing else does. The bank bag slot
 # note is left out on purpose: the slot is bought on any banker visit and holds
 # nothing, so "waiting for a banker" is never a true answer, even alone.
@@ -767,6 +795,34 @@ def idle_reading(now: dict, in_run, level, last_level_at, now_at) -> dict:
     return dict(out, doing=doing, waiting="", for_s=held, line=line, known=True)
 
 
+def planner_hold_reason(facts: dict | None, now_at: int | None) -> str:
+    """The member's recent planner reason, independent of its stall clock."""
+    if not now_at:
+        return ""
+    for step in (facts or {}).get("steps") or ():
+        if step.get("kind") == PLANNER_HELD:
+            age = now_at - int(step.get("last_at") or 0)
+            if 0 <= age <= CLASS_HOLD_HISTORY_SECONDS:
+                return reword(step.get("waiting") or "").rstrip(".")
+            break
+    return ""
+
+
+def idle_class_hold(now: dict, facts: dict | None, now_at: int | None) -> dict:
+    """Show the last observed reason while a seat has no current activity."""
+    if now.get("doing") != "Idle" or not now_at:
+        return now
+    for step in (facts or {}).get("steps") or ():
+        if step.get("kind") == CLASS_QUEST_HELD and step.get("waiting"):
+            age = now_at - int(step.get("last_at") or 0)
+            if 0 <= age <= CLASS_HOLD_HISTORY_SECONDS:
+                reason = reword(step["waiting"]).rstrip(".")
+                line = f"Last class quest hold: {reason}."
+                return dict(now, doing=line, line=line, waiting="", known=True)
+            break
+    return now
+
+
 # The waiting text for a walk that keeps ending and restarting. apiv2/members.py
 # matches on RESTART_WAITING, so both read the wording from here.
 RESTART_WAITING = "the walk has ended and restarted"
@@ -785,6 +841,9 @@ def _from_intent(intent: dict, steps, now_at, creatures: dict | None = None):
     restarts = _walk_restarts(steps, now_at)
     if restarts >= 3:
         return doing, restart_words(restarts), _first_restart(steps, now_at) or since
+    target = str(intent.get("current_target") or "").strip()
+    if target:
+        return doing, "the walk " + places.walk_words(target, creatures), since
     return doing, "to get there", since
 
 

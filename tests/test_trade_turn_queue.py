@@ -5,6 +5,7 @@ then takes it back. Fake rows and fake adapters; no database.
 """
 
 import asyncio
+import dataclasses
 import types
 import unittest
 
@@ -12,6 +13,7 @@ import campaignqueue  # noqa: E402
 import classic  # noqa: E402
 import craft_rhythm  # noqa: E402
 import jobs  # noqa: E402
+import profloop  # noqa: E402
 import townerrand  # noqa: E402
 import tradeturn  # noqa: E402
 from test_campaign_queue import FakeWorld, _Log, _load, _q, _queue_pass  # noqa: E402
@@ -54,6 +56,15 @@ class TurnWorld(FakeWorld):
         self.marks = {}
         self.last_source = ""
         self.lock = asyncio.Lock()
+        # The profession loop's memory and its stored state (#3743).
+        self.loops = {}
+        self.yielded = set()
+        self.stored_loops = {}
+        self.loop_env = ""
+
+    def restore_loop(self, key):
+        if key in self.stored_loops:
+            self.loops[key] = self.stored_loops[key]
 
     def fetch_turns(self):
         return dict(self.turns)
@@ -62,7 +73,8 @@ class TurnWorld(FakeWorld):
         self.turns[family] = turn
         self.saved.append((family, turn))
 
-    def fetch_end(self, leader):
+    def fetch_end(self, names):
+        self.end_reads = getattr(self, "end_reads", []) + [tuple(names)]
         return self.last_end
 
     def fetch_skills(self, names):
@@ -71,9 +83,18 @@ class TurnWorld(FakeWorld):
     def hooks(self, seconds=SECONDS):
         world = self
         ns = _load(
-            ["_trade_turn_pass", "_trade_turn_family"],
+            ["_trade_turn_pass", "_trade_turn_family", "_prof_loop_seed_yield"],
             {
+                "profloop": types.SimpleNamespace(
+                    families=lambda: profloop.families(
+                        {profloop.ENV_SWITCH: world.loop_env}
+                    )
+                ),
+                "_PROF_LOOPS": self.loops,
+                "_PROF_LOOP_YIELD": self.yielded,
+                "_prof_loop_restore": self.restore_loop,
                 "asyncio": asyncio,
+                "dataclasses": dataclasses,
                 "campaignqueue": campaignqueue,
                 "tradeturn": tradeturn,
                 "jobs": __import__("jobs"),
@@ -164,6 +185,18 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual("dungeon:ragefire", w.zug()["job"])
         self.assertEqual(7, w.zug()["dungeon_runs_done"], "the count was reset")
         self.assertEqual(set(), w.held)
+
+    def test_the_last_run_is_the_familys_not_the_leaders(self):
+        # #3805: read by the leader alone, a new leader's older run read as
+        # a run that had just ended, and a second turn held the order.
+        w = started_world()
+        w.run_pass()
+        family = {r["name"] for r in w.family("Zug")}
+        self.assertTrue(w.end_reads)
+        for names in w.end_reads:
+            self.assertEqual(family, set(names))
+        self.assertIn("leader_name IN ({holes})", campaignqueue.LAST_RUN_END_SQL)
+        self.assertNotIn("leader_name = %s", campaignqueue.LAST_RUN_END_SQL)
 
     def test_no_second_turn_until_another_run_ends(self):
         w = started_world()
@@ -436,6 +469,109 @@ class TheTurnCountsTradeTimeInTheBridge(unittest.TestCase):
         self.assertIn("30 seconds off a trade job", ends[0])
 
 
+class ARestartKeepsTheLoopsYield(unittest.TestCase):
+    """A bridge restart must not give a yielded family a trade turn (#3743).
+
+    On 2026-12-05 the bridge restarted while both Molten Core orders were in
+    ASSEMBLE. The yield lived in memory only, the turn's HOLD wrote every
+    member's job back to quest 56 seconds later, and both raids disbanded.
+    """
+
+    def restarted(self, stored_yield, in_loop="Zug"):
+        w = started_world()
+        w.run_pass()  # the turn starts: the job goes to the default
+        w.loop_env = in_loop
+        w.stored_loops["Zug"] = profloop.State(
+            phase=profloop.GATHER, queued_since=1.0, yielded=stored_yield
+        )
+        # The queue's own job stands on the family, as it did for the raid.
+        for row in w.family("Zug"):
+            row["job"] = "dungeon:ragefire"
+        # A new process: nothing in memory, the stores remain.
+        w.held.clear()
+        w.seen.clear()
+        w.loops.clear()
+        w.yielded.clear()
+        w.clock.now += 30
+        w.run_pass()
+        return w
+
+    def test_a_stored_yield_keeps_the_queue_job_after_a_restart(self):
+        w = self.restarted(stored_yield=True)
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        self.assertIn("Zug", w.yielded)
+        self.assertNotIn("Zug", w.held)
+
+    def test_no_stored_yield_leaves_the_live_turn_as_it_was(self):
+        w = self.restarted(stored_yield=False)
+        self.assertEqual(jobs.DEFAULT, w.zug()["job"])
+        self.assertEqual({"Zug"}, w.held)
+
+    def test_a_family_outside_the_loop_is_not_seeded(self):
+        w = self.restarted(stored_yield=True, in_loop="Grug")
+        self.assertNotIn("Zug", w.yielded)
+        self.assertEqual(jobs.DEFAULT, w.zug()["job"])
+
+    def test_an_old_live_turn_recovers_after_the_queue_stalls(self):
+        w = self.restarted(stored_yield=True)
+        w.clock.now = w.turns["Zug"].started + tradeturn.OWNED_CEILING_SECONDS + 1
+        lines = w.run_pass()
+        self.assertEqual(jobs.DEFAULT, w.zug()["job"])
+        self.assertIn("Zug", w.held)
+        self.assertTrue(any("queue -> trade" in line for line in lines), lines)
+
+    def test_an_old_turn_does_not_interrupt_a_run_inside(self):
+        w = self.restarted(stored_yield=True)
+        w.mid_run = True
+        w.clock.now = w.turns["Zug"].started + tradeturn.OWNED_CEILING_SECONDS + 1
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        self.assertNotIn("Zug", w.held)
+
+    def test_recovered_turn_ends_then_the_queue_gets_a_cooldown(self):
+        w = self.restarted(stored_yield=True)
+        w.clock.now = w.turns["Zug"].started + tradeturn.OWNED_CEILING_SECONDS + 1
+        w.run_pass()
+        w.clock.now += SECONDS + 1
+        w.run_pass()
+        self.assertTrue(w.turns["Zug"].over)
+        self.assertEqual(w.clock.now, w.turns["Zug"].finished_at)
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        w.held.clear()
+        w.seen.clear()
+        w.loops.clear()
+        w.yielded.clear()
+        w.clock.now += 1
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        self.assertEqual(set(), w.held)
+
+    def test_the_other_family_recovers_its_own_saved_turn(self):
+        w = TurnWorld()
+        w.queue = [dict(_q(1, "ragefire", 50, "queued", 0), family="Grug")]
+        w.trades = {"Og": {"Tailoring": 157}}
+        w.run_pass()
+        w.last_end = RUN_END
+        w.run_pass()
+        w.loop_env = "Grug"
+        w.stored_loops["Grug"] = profloop.State(
+            phase=profloop.GATHER, queued_since=1.0, yielded=True
+        )
+        for row in w.family("Grug"):
+            row["job"] = "dungeon:ragefire"
+        w.held.clear()
+        w.seen.clear()
+        w.loops.clear()
+        w.yielded.clear()
+        w.clock.now += 30
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.row("Grug")["job"])
+        w.clock.now = w.turns["Grug"].started + tradeturn.OWNED_CEILING_SECONDS + 1
+        w.run_pass()
+        self.assertEqual(jobs.DEFAULT, w.row("Grug")["job"])
+        self.assertIn("Grug", w.held)
+
+
 class ASavedTurnKeepsItsCounts(unittest.TestCase):
     """The store through a fake connection that keeps one row per family."""
 
@@ -481,7 +617,13 @@ class ASavedTurnKeepsItsCounts(unittest.TestCase):
             },
         )
         saved = tradeturn.Turn(
-            RUN_END, NOW, False, counted=312.5, off=90.0, released=True
+            RUN_END,
+            NOW,
+            True,
+            counted=312.5,
+            off=90.0,
+            released=True,
+            finished_at=NOW + 300,
         )
         ns["_save_trade_turn"]("Zug", saved)
         self.assertEqual({"Zug": saved}, ns["_fetch_trade_turns"]())

@@ -47,6 +47,9 @@ PENDING = (QUEUED, ACTIVE)
 # The source every job row the queue writes carries, so the Decree's read-back
 # and the log can tell a queue advance from any other job order.
 SOURCE = "overseer:queue"
+# The Molten Core first-kill order the bridge writes for itself (mcorder.py).
+# It starts only once its raid can enter, so a queued one says so.
+MC_FIRST_KILL_SOURCE = "overseer:mc-first-kill"
 
 # The campaign columns are SMALLINT UNSIGNED (decree.CAMPAIGN_CEILING says
 # why), and an entry's count is written straight into dungeon_runs_wanted.
@@ -154,28 +157,56 @@ TURN_CREATE_SQL = (
 )
 # Added after the first release, so an existing table gains them at start-up:
 # the seconds counted on a trade job, the allowance used off one, and whether
-# a town errand was released already.
+# a town errand was released already, and the cooldown after a completed turn.
 TURN_ADDED_COLUMNS = (
     ("counted_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("off_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("released", "TINYINT UNSIGNED NOT NULL DEFAULT 0"),
+    ("finished_at", "DOUBLE NOT NULL DEFAULT 0"),
 )
 TURN_SELECT_SQL = (
     "SELECT family, run_ended, started_at, finished, counted_seconds, "
-    "off_seconds, released FROM overseer_dungeon_queue_turn"
+    "off_seconds, released, finished_at FROM overseer_dungeon_queue_turn"
 )
 TURN_UPSERT_SQL = (
     "INSERT INTO overseer_dungeon_queue_turn (family, run_ended, started_at, "
-    "finished, counted_seconds, off_seconds, released) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+    "finished, counted_seconds, off_seconds, released, finished_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
     "run_ended = VALUES(run_ended), started_at = VALUES(started_at), "
     "finished = VALUES(finished), counted_seconds = VALUES(counted_seconds), "
-    "off_seconds = VALUES(off_seconds), released = VALUES(released)"
+    "off_seconds = VALUES(off_seconds), released = VALUES(released), "
+    "finished_at = VALUES(finished_at)"
 )
+# A PERSON'S ORDER ENDS THE FAMILY'S LIVE TURN (#3805). The decree promises
+# that the first entry starts within a minute, and a live turn makes the queue
+# yield the job for up to an hour. On 2026-12-06 Tug's and Jug's families
+# started a turn at 20:44:49, and the operator's orders written at 20:45 sat
+# queued behind it with the heads on the default job. The turn is stored
+# over, so its family takes no new one until a run ends or the ownership
+# ceiling passes again (tradeturn.ceiling_due).
+TURN_END_SQL = (
+    "UPDATE overseer_dungeon_queue_turn SET finished = 1, "
+    "finished_at = UNIX_TIMESTAMP() "
+    "WHERE family = %s AND finished = 0"
+)
+
+
+def ends_trade_turn(source: str) -> bool:
+    """Whether a queue written by `source` ends the family's live trade turn:
+    a person's order does; the overseer's own writers ("overseer:...") do not."""
+    text = str(source or "")
+    return bool(text) and not text.startswith("overseer:")
+
+
 # The newest finished run of a leader, as epoch seconds; NULL with none.
+# THE FAMILY'S, NOT THE LEADER'S (#3805). Read by the leader alone, a change of
+# leader read another member's old run as a run that had just ended: on
+# 2026-12-06 Tug's family, with no run in 48 hours, took a ceiling turn under
+# Ot (stored run 0), and when Tug led two minutes after it ended, Tug's older
+# run read as newer than 0 and a second turn held the operator's order.
 LAST_RUN_END_SQL = (
     "SELECT UNIX_TIMESTAMP(MAX(ended_at)) AS ended FROM overseer_dungeon_run "
-    "WHERE leader_name = %s AND state = 'ended'"
+    "WHERE leader_name IN ({holes}) AND state = 'ended'"
 )
 
 # What the validation reads: each member's saved level, race and map. The
@@ -838,6 +869,9 @@ def progress_line(rows: list, done: int | None) -> str:
         runs = int(row["runs_wanted"])
         if i == 0 and str(row["status"]) == ACTIVE and done is not None:
             said = "%s %d of %d done" % (place, min(int(done), runs), runs)
+        elif row.get("source") == MC_FIRST_KILL_SOURCE and str(row["status"]) == QUEUED:
+            # The bridge holds it until its raid can enter (mcorder.standing).
+            said = "%s %d (starts once the raid can enter)" % (place, runs)
         elif i == 0:
             said = "%s %d (starting)" % (place, runs)
         else:
@@ -1026,6 +1060,7 @@ def views(queue_rows: list, roster_rows: list) -> dict:
 # the log says where the two disagree.
 
 GATE_ERRAND = "town-errand"
+GATE_CRAFT = "craft-window"
 GATE_GEAR = "gear"
 GATE_BAG_STUCK = "bag-hold-stuck"
 GATE_BAG_FULL = "bags-near-full"
@@ -1050,14 +1085,15 @@ class Withhold:
 
 @dataclass(frozen=True)
 class Facts:
-    """What the five gates read, as plain values.
+    """What the six gates read, as plain values.
 
     `gear` is name -> the gear-up reader's facts for that member, `mailed` is
     name -> pieces waiting in the post, `free_slots` is name -> free bag slots.
     `gear_since` and `town_since` are the monotonic times those holds began
     (None: not holding), `stall` the seconds the family's queue head has gone
     without a run, `hold` the previous bag hold reading, `armed` whether any
-    member already carries this dungeon's job.
+    member already carries this dungeon's job, `craft_window` whether the
+    family's crafter is inside its bounded craft window (#2369).
     """
 
     errand_active: bool = False
@@ -1069,6 +1105,7 @@ class Facts:
     armed: bool = False
     town_since: float | None = None
     stall: float = 0.0
+    craft_window: bool = False
 
 
 def _held(since: float | None, now: float, stall: float) -> float:
@@ -1079,6 +1116,16 @@ def _held(since: float | None, now: float, stall: float) -> float:
 def _errand_gate(facts: Facts):
     if facts.errand_active:
         return Withhold(GATE_ERRAND, "the family is on its town errand (#365)")
+    return None
+
+
+def _craft_gate(facts: Facts):
+    """A family whose crafter is inside its craft window waits (#2369)."""
+    if facts.craft_window:
+        return Withhold(
+            GATE_CRAFT,
+            "the family's crafter is in its craft window (#2369)",
+        )
     return None
 
 
@@ -1156,6 +1203,7 @@ def decide_admission(family, keyword: str, facts: Facts, now: float):
     free_slots = facts.free_slots or {}
     for gate in (
         _errand_gate(facts),
+        _craft_gate(facts),
         _gear_gate(facts, now),
         _bag_stuck_gate(facts, now, free_slots),
         _near_full_gate(free_slots),

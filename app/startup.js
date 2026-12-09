@@ -9,6 +9,7 @@ function needsRealmLists(hash) {
   const [section, page] = parts;
   return (
     section === "guilds" ||
+    section === "gaming" ||
     (section === "now" && page === "family") ||
     ["family", "guild", "dungeons", "guildchat", "chronicle", "achievements", "council"].includes(section)
   );

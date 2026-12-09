@@ -548,7 +548,16 @@ def _unique(row: dict) -> bool:
 # --- the choice ----------------------------------------------------------------
 
 
-def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
+def _piece(row) -> tuple:
+    """(entry, item_instance guid) for a worn row, or () for an empty slot."""
+    if not row:
+        return ()
+    return ((_int(row.get("entry")), _int(row.get("item_guid"))),)
+
+
+def _equip(
+    row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str, replaced=()
+):
     return bag_pressure.Equip(
         holder=wearer.name,
         guid=_int(row.get("item_guid")),
@@ -558,6 +567,7 @@ def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
         item_level=_int(row.get("item_level")),
         worn_level=int(worn_level),
         reason=reason,
+        replaced=tuple(replaced),
     )
 
 
@@ -603,6 +613,7 @@ def _singles(wearer, worn, carried, book) -> list:
                     group,
                     _int((old_row or {}).get("item_level")),
                     _said(best[0], old, wearer),
+                    replaced=_piece(old_row),
                 )
             )
     return out
@@ -655,11 +666,23 @@ def _pairs(wearer, worn, carried, book) -> list:
             continue
         floor = min(_int(r.get("item_level")) for r in on) if len(on) == 2 else 0
         said = _said(new, old, wearer)
-        out += [
-            _equip(row, wearer, group, floor, said)
-            for _v, row, is_worn in chosen
-            if not is_worn
+        chosen_guids = {_int(row.get("item_guid")) for _v, row, _worn in chosen}
+        dropped = [
+            _piece(r) for r in on if _int(r.get("item_guid")) not in chosen_guids
         ]
+        for _v, row, is_worn in chosen:
+            if is_worn:
+                continue
+            out.append(
+                _equip(
+                    row,
+                    wearer,
+                    group,
+                    floor,
+                    said,
+                    replaced=dropped.pop(0) if dropped else (),
+                )
+            )
     return out
 
 
@@ -775,10 +798,29 @@ def _hands(wearer, worn, carried, book) -> list:
     out = []
     if m is not None and m is not main and m is not off:
         slot = "two_hand" if _inv(m) == TWO_HAND else "main_hand"
-        out.append(_equip(m, wearer, slot, _int((main or {}).get("item_level")), said))
+        replaced = _piece(main)
+        if _inv(m) == TWO_HAND:
+            replaced += _piece(off)
+        out.append(
+            _equip(
+                m,
+                wearer,
+                slot,
+                _int((main or {}).get("item_level")),
+                said,
+                replaced=replaced,
+            )
+        )
     if o is not None and o is not main and o is not off:
         out.append(
-            _equip(o, wearer, "off_hand", _int((off or {}).get("item_level")), said)
+            _equip(
+                o,
+                wearer,
+                "off_hand",
+                _int((off or {}).get("item_level")),
+                said,
+                replaced=_piece(off),
+            )
         )
     return out
 
@@ -1212,6 +1254,12 @@ def _drive_why(row: dict, new: tuple, old: tuple) -> str:
     )
 
 
+def drive_slot(inventory_type) -> int | None:
+    """The bag 0 equipment slot a piece of this InventoryType goes in first,
+    or None for a piece no equipment slot takes."""
+    return _DRIVE_SLOT.get(_int(inventory_type))
+
+
 def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     """(verdict, why) for one carried piece by the module's gear drive rule:
     DRIVE_WEAR, DRIVE_KEEP, DRIVE_UNDECIDED (the numbers cannot settle it) or
@@ -1238,10 +1286,13 @@ def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     return _drive_compare(new, old), _drive_why(row, new, old)
 
 
-def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
-    """{member: {entry: verdict}} for every carried piece of each named member
-    this can judge, by the module's gear drive rule. A member missing here was
-    not judged (no class row, or no role)."""
+def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -> dict:
+    """{member: {entry or item guid: verdict}} for each carried piece.
+
+    The default entry keys serve item plans. Equip passes use instance keys:
+    two copies of one entry can have different enchants and random properties.
+    A member missing here was not judged (no class row, or no role).
+    """
     wearers = {
         name: w
         for name, w in _wearers(wearer_rows, names, ()).items()
@@ -1258,9 +1309,11 @@ def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
     for name, wearer in wearers.items():
         verdicts: dict = {}
         for row in carried.get(name, ()):
-            entry = _int(row.get("entry"))
+            entry = _int(row.get("item_guid" if by_guid else "entry"))
+            if not entry:
+                continue
             verdict, _why = drive_verdict(row, wearer, worn.get(name, ()), book)
-            if verdicts.get(entry) != DRIVE_WEAR:
+            if by_guid or verdicts.get(entry) != DRIVE_WEAR:
                 verdicts[entry] = verdict
         out[name] = verdicts
     return out

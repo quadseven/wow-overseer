@@ -7,6 +7,7 @@ gained lately, and a long stretch with no level below the raid tracker's next
 level milestone. Run against the roster handler with a fake database.
 """
 
+import json
 import sys
 import unittest
 
@@ -21,7 +22,7 @@ NAMES = ("Moss", "Fern", "Reed", "Oak", "Pip", "Sedge")
 LEVELS = {"Moss": 31, "Fern": 33, "Reed": 29, "Oak": 47, "Pip": 30, "Sedge": 35}
 
 
-def rules(runs=(), levelled=(), jobs=()):
+def rules(runs=(), levelled=(), jobs=(), notes=()):
     chars = [
         {
             "name": n,
@@ -64,17 +65,74 @@ def rules(runs=(), levelled=(), jobs=()):
         (("FROM overseer_guild_run",), [{"members": m} for m in runs]),
         (("FROM overseer_level",), [{"name": n, "at": at} for n, at in levelled]),
         (("FROM overseer_command",), list(jobs)),
+        (("FROM overseer_bridge_memo",), list(notes)),
         (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
     ]
 
 
-def roster(**kw):
-    ctx, _log = ctx_for(rules(**kw), server(guildmates=NAMES))
+def roster(*, facts=None, **kw):
+    ctx, _log = ctx_for(
+        rules(**kw), server(guildmates=NAMES, fetch_now_facts=lambda _: facts or {})
+    )
     _code, payload = members.roster({}, ctx)
     return {m["name"]: m for m in payload["members"]}, ctx
 
 
+def class_hold(age):
+    return {
+        "Oak": {
+            "steps": [
+                {
+                    "kind": "class_quest_held",
+                    "doing": "Waiting for a class quest",
+                    "waiting": "the member is in combat",
+                    "first_at": NOW - age,
+                    "last_at": NOW - age,
+                },
+            ],
+        },
+    }
+
+
 class TheIdleLineIsEarned(unittest.TestCase):
+    def test_a_recent_class_hold_names_the_reason_between_planner_passes(self):
+        by, _ = roster(facts=class_hold(13 * 60))
+        self.assertEqual(
+            by["Oak"]["step"], "Last class quest hold: the member is in combat."
+        )
+        self.assertFalse(by["Oak"]["stuck"])
+
+    def test_a_class_hold_from_the_last_pass_still_names_its_reason(self):
+        # The family pass writes its holds about every 30 minutes (live reads,
+        # 2026-12-09): a reason 35 minutes old is the last one written, not an idle seat.
+        by, _ = roster(facts=class_hold(35 * 60))
+        self.assertEqual(
+            by["Oak"]["step"], "Last class quest hold: the member is in combat."
+        )
+
+    def test_a_class_hold_expires_after_two_planner_cycles_and_grace(self):
+        by, _ = roster(facts=class_hold(2 * 900 + 600 + 1))
+        self.assertEqual(by["Oak"]["line"], "Idle: no errand and no hold found.")
+
+    def test_a_newer_job_or_completion_precedes_the_last_class_hold(self):
+        job = {
+            "name": "Oak",
+            "source": "guildjobs:classquest:Oak",
+            "command": "turnin quest:1",
+            "at": NOW - 11 * 60,
+        }
+        for status in ("claimed", "delivered"):
+            with self.subTest(status=status):
+                by, _ = roster(
+                    facts=class_hold(13 * 60), jobs=[dict(job, status=status)]
+                )
+                self.assertEqual(by["Oak"]["step"], "Guild job: class quest")
+                self.assertNotIn("Last class quest hold", by["Oak"]["line"])
+
+    def test_an_active_guild_run_precedes_the_last_class_hold(self):
+        by, _ = roster(facts=class_hold(13 * 60), runs=["Oak:tank:warrior:47"])
+        self.assertEqual(by["Oak"]["step"], "In a guild run")
+
     def test_a_member_inside_an_active_guild_run_reads_as_in_that_run(self):
         by, _ = roster(runs=["Moss:tank:warrior:31,Pip:dps:mage:30"])
         self.assertEqual(by["Moss"]["doing"], "In a guild run")
@@ -169,6 +227,59 @@ class AStallForWeeksIsNamedAndFiled(unittest.TestCase):
         _code, payload = members.stuck({}, ctx)
         self.assertEqual([m["name"] for m in payload["members"]], ["Reed"])
 
+    def test_a_recorded_refusal_names_a_real_solo_stall_across_reads(self):
+        since = NOW - 8 * 24 * HOUR
+        for refusal, blocker in (
+            ("no known transport", "no known transport"),
+            (None, "unknown"),
+        ):
+            with self.subTest(refusal=refusal):
+                notes = (
+                    [
+                        {
+                            "name": "Reed",
+                            "value": json.dumps(
+                                {
+                                    "since": since,
+                                    "kind": "stall",
+                                    "last_refusal": refusal,
+                                }
+                            ),
+                        }
+                    ]
+                    if refusal
+                    else []
+                )
+                by, ctx = roster(levelled=[("Reed", since)], notes=notes)
+                member = by["Reed"]
+                self.assertEqual(member["doing"], "Stalled")
+                self.assertEqual(member["job"], "")
+                self.assertTrue(member["stuck"])
+                self.assertEqual(member["since"], since)
+                self.assertIn(blocker, member["blocker"])
+
+                _code, payload = members.stuck({}, ctx)
+                (stuck,) = payload["members"]
+                self.assertEqual(stuck["since"], since)
+                self.assertIn(blocker, stuck["blocker"])
+                (finding,) = health.stuck_findings(payload, NOW)
+                self.assertIn(blocker, finding["evidence"])
+                self.assertEqual(finding["since"], health.iso(since))
+
+    def test_an_old_or_default_note_does_not_replace_unknown(self):
+        since = NOW - 8 * 24 * HOUR
+        for note in (
+            {"since": since - HOUR, "kind": "stall", "last_refusal": "old refusal"},
+            {"since": since, "kind": "stall", "last_refusal": members.STALL_NO_RESCUE},
+        ):
+            with self.subTest(note=note):
+                by, _ = roster(
+                    levelled=[("Reed", since)],
+                    notes=[{"name": "Reed", "value": json.dumps(note)}],
+                )
+                self.assertEqual(by["Reed"]["since"], since)
+                self.assertIn("unknown", by["Reed"]["blocker"])
+
     def test_a_stall_under_the_bound_stays_unfiled(self):
         by, _ = roster(levelled=[("Reed", NOW - 6 * 24 * HOUR)])
         self.assertFalse(by["Reed"]["stuck"])
@@ -182,3 +293,22 @@ class AStallForWeeksIsNamedAndFiled(unittest.TestCase):
             runs=["Reed:tank:warrior:29"], levelled=[("Reed", NOW - 8 * 24 * HOUR)]
         )
         self.assertFalse(by["Reed"]["stuck"])
+
+
+class APlannersHoldIsRecorded(unittest.TestCase):
+    def test_quester_reason_reaches_the_roster_and_preserves_the_stall(self):
+        import nowstatus
+
+        reason = "no known transport to the next eligible quest zone"
+        for source in ("questers", "guild jobs"):
+            with self.subTest(source=source):
+                steps = nowstatus.classify(f"{source}: Reed held: {reason}")
+                self.assertEqual(len(steps), 1)
+                hold = vars(steps[0]) | {"first_at": NOW - 45, "last_at": NOW - 5}
+                by, _ = roster(
+                    facts={"Reed": {"steps": [hold]}},
+                    levelled=[("Reed", NOW - 8 * 24 * HOUR)],
+                )
+                self.assertTrue(by["Reed"]["stuck"])
+                self.assertIn(reason, by["Reed"]["blocker"])
+                self.assertIn(reason, by["Reed"]["line"])

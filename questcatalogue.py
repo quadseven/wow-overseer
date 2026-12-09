@@ -57,7 +57,7 @@ FACTIONS = (HORDE, ALLIANCE, BOTH)
 QUESTS_SQL = (
     "SELECT t.ID AS quest, t.LogTitle AS title, t.QuestLevel AS level, "
     "t.MinLevel AS min_level, t.QuestSortID AS sort, t.AllowableRaces AS races, "
-    "t.StartItem AS provided_item, "
+    "t.StartItem AS provided_item, t.TimeAllowed AS time_allowed, "
     + "".join(
         "t.RequiredItemId%d AS item%d, t.RequiredItemCount%d AS item_count%d, "
         % (i, i, i, i)
@@ -91,10 +91,17 @@ DROP_SQL = (
     "UNION SELECT r.Item, c.entry FROM acore_world.creature_loot_template l "
     "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
     "JOIN acore_world.creature_template c ON c.lootid = l.Entry "
-    "WHERE l.Reference <> 0 AND r.Item IN ({ids})"
+    "WHERE l.Reference <> 0 AND r.Item IN ({ids}) "
+    # A quest-only drop can be listed in creature_questitem without an
+    # ordinary loot-template row (Ghoul Rib for Ghoulish Effigy, #1931;
+    # the same class the quester loot read fixed for quest 167).
+    "UNION SELECT qi.ItemId AS item, c.entry AS entry "
+    "FROM acore_world.creature_questitem qi "
+    "JOIN acore_world.creature_template c ON c.entry = qi.CreatureEntry "
+    "WHERE qi.ItemId IN ({ids})"
 )
-# Chests and other lootable gameobjects that hold an item: a required item with one
-# of these is not "without a source" (#2735, #2736).
+# Chests that hold an item: a required item with one of these is not
+# "without a source" (#2735, #2736).
 OBJECT_LOOT_SQL = (
     "SELECT DISTINCT l.Item AS item, g.entry AS entry "
     "FROM acore_world.gameobject_loot_template l "
@@ -157,6 +164,9 @@ class Quest:
     items: tuple = ()
     objectives: tuple = ()
     maps: frozenset = frozenset()  # maps its starters and enders stand on
+    # TimeAllowed in seconds, 0 when untimed: the log fails a timed quest whose
+    # time runs out (questtickets reads such a failure as one quester's, #2291).
+    time_allowed: int = 0
 
     def view(self) -> dict:
         return {
@@ -269,6 +279,7 @@ def build(quest_rows, giver_rows) -> tuple:
                 races=_int(row.get("races")),
                 classes=_int(row.get("classes")),
                 follows=_int(row.get("follows")),
+                time_allowed=_int(row.get("time_allowed")),
                 maps=frozenset(
                     by_quest.get(quest_id, {}).get("start", set())
                     | by_quest.get(quest_id, {}).get("end", set())

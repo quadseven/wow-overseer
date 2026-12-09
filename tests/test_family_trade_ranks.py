@@ -89,11 +89,7 @@ class TheLadderGapsAreNamed(unittest.TestCase):
         # hammer recipes fill every band between them now that DriveCraft
         # walks a smith to an Anvil and fetches the hammer (#1590): no gap.
         BLACKSMITHING: {},
-        ENGINEERING: {
-            # Bronze Framework (3953, taught at 145, grey 195) needs no focus
-            # but eats two Bronze Bars, and nothing smelts bronze yet.
-            (145, 174): "Bronze Framework eats Bronze Bars, which nothing smelts",
-        },
+        ENGINEERING: {},
     }
 
     def test_every_value_has_a_rung_or_a_named_gap(self):

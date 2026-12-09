@@ -316,6 +316,11 @@ class TheOwnershipCeilingGivesAQueueThatNeverFinishesATurn(unittest.TestCase):
         self.assertFalse(tradeturn.ceiling_due(RUN_END, live, NOW))
         self.assertNotEqual(tradeturn.START, decide(last=RUN_END, turn=live).action)
 
+    def test_a_finished_turn_uses_its_end_as_the_cooldown_anchor(self):
+        ended = tradeturn.Turn(RUN_END, NOW - self.CEIL - 1, True, finished_at=NOW - 30)
+        self.assertFalse(tradeturn.ceiling_due(RUN_END, ended, NOW))
+        self.assertTrue(tradeturn.ceiling_due(RUN_END, ended, NOW - 30 + self.CEIL))
+
     def test_every_trade_at_the_cap_skips_instead(self):
         taken = tradeturn.Turn(RUN_END, NOW - self.CEIL - 1, True)
         self.assertEqual(

@@ -263,6 +263,13 @@ class PendingRequestsAreActedOnOnce(unittest.TestCase):
         back = cr.route_from_memo(memo, 1000.0)
         self.assertEqual((back.seen, back.base, back.since), (None, 0, 50.0))
 
+    def test_a_memo_written_before_the_unanswered_flag_still_reads(self):
+        """A route memo from before #3643 has no `unanswered` key at all."""
+        self._take([_request()], now=50.0)
+        memo = cr.route_memo(next(iter(self.pending.values())), 1000.0)
+        del memo["unanswered"]
+        self.assertFalse(cr.route_from_memo(memo, 1000.0).unanswered)
+
 
 class AGathererElsewhereClosesItsRoute(unittest.TestCase):
     def setUp(self):
@@ -449,7 +456,7 @@ class TheBridgeRoutesTheRequests(unittest.TestCase):
         """The bridge supplies the live zone's node and skinning facts."""
         body = self._body("_material_routes")
         self.assertIn("_fetch_zone_gathering_minimums, leader", body)
-        self.assertIn("zone_minimums))", body)
+        self.assertIn("zone_minimums, listed))", body)
         self.assertIn("g.zoneId = %s", self.source)
         self.assertIn("c.zoneId = %s", self.source)
         self.assertIn(
@@ -477,6 +484,172 @@ class TheBridgeRoutesTheRequests(unittest.TestCase):
     def test_pending_requests_survive_a_restart(self):
         self.assertTrue('"material_request"' in self.source)
         self.assertTrue('"_material_requests"' in self.source)
+
+
+class ABuyRouteTheHouseCannotFillFallsBackToGather(unittest.TestCase):
+    # A crafter is short of Peacebloom, the zone measures no herb source, so
+    # the shortage is routed to buy even though a family herbalist can gather
+    # it. The house lists none of it, so a purchase has nothing to buy and the
+    # family sits on job=craft casting nothing. After GATHER_SECONDS the buy
+    # route falls back to a gather route to the herbalist and the rhythm
+    # leaves job=craft.
+
+    def setUp(self):
+        self.pending = {}
+        self.skills = {
+            "Ugga": {"alchemy": 14},
+            "Herbalist": {"herbalism": 132},
+        }
+        self.kinds = {PEACEBLOOM: HERB}
+        # No herb source is measured in the current zone, so route_request
+        # returns ROUTE_BUY even though Herbalist holds herbalism.
+        cr.take_requests(
+            self.pending,
+            [_request(name="Ugga", recipe=2330, entry=PEACEBLOOM)],
+            self.kinds,
+            self.skills,
+            {},
+            0.0,
+            zone_minimums={},
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(route.how, cr.ROUTE_BUY)
+        self.assertEqual(route.who, "Ugga")
+
+    def test_the_route_stays_a_buy_route_before_the_window(self):
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            cr.GATHER_SECONDS - 1,
+            zone_minimums={},
+            listed={PEACEBLOOM: 0},
+        )
+        self.assertEqual(next(iter(self.pending.values())).how, cr.ROUTE_BUY)
+
+    def test_a_buy_route_the_house_lists_none_falls_back_to_gather(self):
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            cr.GATHER_SECONDS + 1,
+            zone_minimums={},
+            listed={PEACEBLOOM: 0},
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(route.how, cr.ROUTE_GATHER)
+        self.assertEqual(route.who, "Herbalist")
+        self.assertIn("the house lists none", route.why)
+
+    def test_the_gather_route_sends_the_family_out_and_leaves_craft(self):
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            cr.GATHER_SECONDS + 1,
+            zone_minimums={},
+            listed={PEACEBLOOM: 0},
+        )
+        routes = cr.open_routes(self.pending)
+        stands = (
+            cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),
+            cr.stand("Herbalist", 2330, {PEACEBLOOM: 20}),
+        )
+        plan = cr.rhythm(cr.requested_stands(stands, routes), cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_GATHER)
+        self.assertTrue(plan.changed)
+
+    def test_with_the_house_listing_peacebloom_the_buy_route_stays(self):
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            cr.GATHER_SECONDS + 1,
+            zone_minimums={},
+            listed={PEACEBLOOM: 5},
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(route.how, cr.ROUTE_BUY)
+        routes = cr.open_routes(self.pending)
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        plan = cr.rhythm(cr.requested_stands(stands, routes), cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_CRAFT)
+
+    def test_an_unanswered_buy_route_does_not_hold_the_family_on_craft(self):
+        """The house was read and lists none, so the purchase is not supplied.
+
+        Inside the window the route stays a buy - the auction pass still sees
+        it and still finds nothing - but a purchase nothing can fill must not
+        silence the vote the way one the house can fill does.
+        """
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed={PEACEBLOOM: 0},
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(route.how, cr.ROUTE_BUY)
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.SHORT)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_GATHER)
+        self.assertTrue(plan.changed)
+        self.assertNotIn("while those routes are supplied", cr.report(plan))
+
+    def test_a_buy_route_the_house_can_fill_still_holds_the_family_crafting(self):
+        """The control: a purchase the house answers keeps its routed stand."""
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed={PEACEBLOOM: 5},
+        )
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.ROUTED)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_CRAFT)
+        self.assertIn("while those routes are supplied", cr.report(plan))
+
+    def test_a_buy_route_whose_listings_were_not_read_keeps_its_routed_stand(self):
+        """`listed is None` is "not read", never "none listed": nothing changes.
+
+        This is the guard on the whole change: a house that could not be read
+        must not be read as a house with nothing in it.
+        """
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed=None,
+        )
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.ROUTED)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_CRAFT)
 
 
 if __name__ == "__main__":

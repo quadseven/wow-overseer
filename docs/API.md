@@ -128,7 +128,7 @@ body is read.
 ## `GET /api/family`
 
 - Query: `family`
-- Answers: a five, with enough to decide whether to look.
+- Answers: a five, with enough to decide whether to look, and its craft phase (current phase, start and end times) and bounded craft-phase log.
 - Example: `overseer get /api/family family=grug`
 
 ## `GET /api/frame`
@@ -325,8 +325,8 @@ body is read.
 
 ## `GET /api/v2/gear/changes`
 
-- Query: `since`, `member`, `guild`
-- Answers: recent loot and equips.
+- Query: `since`, `member`, `guild`, `oldest_first`, `include_boundary`
+- Answers: recent loot and equips with event revisions and an optional acknowledgment batch that reports its latest complete timestamp.
 - Example: `overseer get /api/v2/gear/changes since=X`
 
 ## `GET /api/v2/goal`
@@ -364,6 +364,12 @@ body is read.
 - Query: none
 - Answers: whether operator actions are on for this deployment.
 - Example: `overseer get /api/v2/operator`
+
+## `GET /api/v2/pre-wedge`
+
+- Query: none
+- Answers: recorded death and restart slope actions in the past 24 hours.
+- Example: `overseer get /api/v2/pre-wedge`
 
 ## `GET /api/v2/production`
 

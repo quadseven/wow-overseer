@@ -30,6 +30,7 @@ class Node:
     claim: str
     max_worlds: int
     classes: tuple
+    reserved_deployments: tuple = ()
 
 
 @dataclass
@@ -51,7 +52,14 @@ class Config:
     lease_seconds: int = 60
     head_wait_seconds: int = 30 * 60
     settle_seconds: int = 180
+    image_pull_grace_seconds: int = 10 * 60
+    # A started world whose pod waits this long unscheduled for memory goes
+    # back to the queue, so its slot and quota return (dispatch.py).
+    unschedulable_grace_seconds: int = 10 * 60
     result_keep_days: int = 14
+    queue_max_age_seconds: int = 24 * 3600
+    # Move a waiting Job its node refuses to a node that admits it (dispatch.py).
+    relocate_waiting: bool = True
     template_pull_secret: str = ""
 
 
@@ -78,7 +86,15 @@ def _node(name, spec, never):
     classes = tuple(spec.get("classes") or ("lean",))
     if not set(classes) <= {"lean", "full"}:
         raise ConfigError(f"node {name!r} classes must be lean and/or full")
-    return Node(name, spec["claim"], mx, classes)
+    raw_deps = spec.get("reserved_deployments") or ()
+    if not isinstance(raw_deps, (list, tuple)) or any(
+        not isinstance(d, str) or d.count("/") != 1 or not all(d.split("/", 1))
+        for d in raw_deps
+    ):
+        raise ConfigError(
+            f"node {name!r} reserved_deployments must be 'namespace/name' strings"
+        )
+    return Node(name, spec["claim"], mx, classes, tuple(raw_deps))
 
 
 def _check(cfg):
@@ -93,6 +109,10 @@ def _check(cfg):
         raise ConfigError("source_namespace (the base realm's namespace) is required")
     if not cfg.results_dir:
         raise ConfigError("results_dir is required")
+    if not isinstance(cfg.relocate_waiting, bool):
+        raise ConfigError("relocate_waiting must be true or false")
+    if int(cfg.queue_max_age_seconds) < 1:
+        raise ConfigError("queue_max_age_seconds must be at least 1")
     if not 1 <= int(cfg.min_free_percent) <= 90:
         raise ConfigError("min_free_percent must be between 1 and 90")
 

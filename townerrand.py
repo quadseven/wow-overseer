@@ -1071,6 +1071,26 @@ def aim_now(state: State, now: float) -> bool:
     return now >= state.hearth_until
 
 
+# The intent book's name for the errand walk it is driving: the kind it
+# reports while the leader is in the module's hand on this errand's aim.
+WALKING_KIND = "errand"
+
+
+def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) -> bool:
+    """Whether this errand's walk is over while its own aim still stands
+    (#3616). The module ends a failed walk but deliberately leaves the
+    bridge's aim in the travel column - its book "did not claim the aim it
+    would have erased" - and that stale aim fences every later aim, so the
+    errand spends its whole GO ceiling re-writing a refused aim. The column
+    must hold exactly this errand's aim, the module's intent row must be
+    fresh (a stale book proves nothing), and the book must no longer say the
+    errand walk is the one being driven: a walk in the module's hand
+    (`errand`) is never declared over by the writer of the aim it walks."""
+    return bool(
+        standing and standing == aim and intent_fresh and intent_kind != WALKING_KIND
+    )
+
+
 def end(state: State, now: float, why: str) -> tuple:
     """Release the family, with the reason."""
     return (

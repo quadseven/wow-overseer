@@ -71,6 +71,7 @@ import situation
 from panel import _CLASS_NAMES, _RACE_NAMES
 
 from . import activity
+from ._context import shared_build
 from ._scope import holes
 
 log = logging.getLogger(__name__)
@@ -659,23 +660,32 @@ def _member(name, row, ctx_rows) -> dict:
     char = ctx_rows["chars"].get(name) or {}
     reading = ctx_rows["readings"].get(name) or UNREAD
     snap = ctx_rows["snaps"].get(name) if reading["online"] else None
+    facts = ctx_rows["facts"].get(name)
+    job = ctx_rows["jobs"].get(name)
+    now_at = ctx_rows["now_at"]
     now = nowstatus.compose(
         _presence(reading, snap),
-        ctx_rows["facts"].get(name),
-        ctx_rows["now_at"] or None,
+        facts,
+        now_at or None,
     )
-    if not ctx_rows["jobs"].get(name):
+    if not job:
         now = nowstatus.idle_reading(
             now,
             name in ctx_rows["in_run"],
             _either(char, row, "level"),
             ctx_rows["leveled"].get(name),
-            ctx_rows["now_at"],
+            now_at,
         )
+        now = nowstatus.idle_class_hold(now, facts, now_at)
     out = _identity(name, row, char, ctx_rows["family"])
     out.update(zone=zone_of(snap, char), online=reading["online"], life=reading["life"])
-    out.update(_doing(now, ctx_rows["jobs"].get(name)))
+    out.update(_doing(now, job))
     out["stalled_s"] = now.get("stalled_s")
+    if not job and now.get("doing") in ("Idle", nowstatus.STALLED):
+        reason = nowstatus.planner_hold_reason(facts, now_at)
+        if reason:
+            out["waiting"] = reason
+            out["line"] = f"Waiting for a quest errand: {reason}."
     return out
 
 
@@ -769,12 +779,16 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
         return None
     if member["life"] in ("dead", "ghost") or not member.get("online"):
         return None
+    reason = member.get("waiting")
+    blocker = (
+        f"No level gained for {agenda.span(int(held))}: {reason}."
+        if reason
+        else "unknown: no level gained for %s, with no errand, hold or refusal "
+        "recorded." % agenda.span(int(held))
+    )
     return {
         "step": member["doing"],
-        "blocker": (
-            "unknown: no level gained for %s, with no errand, hold or refusal "
-            "recorded." % agenda.span(int(held))
-        ),
+        "blocker": blocker,
         "since": int(now_at) - int(held),
         "kind": "stall",
     }
@@ -1031,6 +1045,11 @@ def over_bound_rows(rows: list, checked_at: int | None) -> list:
     ]
 
 
+# The last refusal a filed stall carries when none is on record: the reader
+# files the stall, and no later step acts on it (see stuck_watch_updates).
+STALL_NO_RESCUE = "no rescue path acts on a filed stall"
+
+
 def stuck_watch_updates(
     rows: list,
     checked_at: int | None,
@@ -1054,9 +1073,15 @@ def stuck_watch_updates(
             last_logged is None
             or now - float(last_logged) >= STUCK_REPORT_INTERVAL_SECONDS
         )
-        refusal = re.sub(r"\s+", " ", str(refusals.get(name) or "")).strip()
-        refusal = refusal or "no refusal reason recorded"
         kind = re.sub(r"\s+", " ", str(row.get("kind") or "unknown")).strip()
+        refusal = re.sub(r"\s+", " ", str(refusals.get(name) or "")).strip()
+        # A filed stall has no rescue path to refuse it: nothing in the stuck
+        # reader's chain assigns a job, places a hold or writes a command for
+        # it (#2248). Say that, instead of the generic line that reads as a
+        # refusal nobody wrote down.
+        refusal = refusal or (
+            STALL_NO_RESCUE if kind == "stall" else "no refusal reason recorded"
+        )
         note = {
             "kind": kind,
             "last_refusal": refusal,
@@ -1139,6 +1164,29 @@ def _stuck_notes(ctx) -> dict:
     return out
 
 
+def _stall_refusal(roster: dict, notes: dict) -> dict:
+    """Name a concrete refusal on the same measured stall episode.
+
+    A measured stall is one the member's own reading filed (stalled_s set,
+    member_stall_entry). A family stall (stall_entry) or a follower's
+    inherited entry carries stalled_s null: its true sentence already names
+    the family's or the leader's hold, and a rewrite there would hang an
+    unrelated refusal on a stall nobody measured (#3986)."""
+    for member in roster["members"]:
+        if member.get("stuck_kind") != "stall":
+            continue
+        if member.get("stalled_s") is None:
+            continue
+        note = notes.get(member["name"]) or {}
+        if note.get("kind") != "stall" or note.get("since") != member.get("since"):
+            continue
+        refusal = re.sub(r"\s+", " ", str(note.get("last_refusal") or "")).strip()
+        if refusal and refusal not in (STALL_NO_RESCUE, "no refusal reason recorded"):
+            duration = f" for {agenda.span(int(member['stalled_s']))}"
+            member["blocker"] = f"No level gained{duration}: {refusal}."
+    return roster
+
+
 def stuck_view(roster: dict, notes: dict | None = None) -> dict:
     """The /api/v2/stuck shape: the stuck members only, longest first, and
     their digest (stuck_digest)."""
@@ -1182,15 +1230,12 @@ def _roster_payload(ctx) -> dict:
     # /api/v2/roster and /api/v2/stuck are the same build, and a cold page
     # load asks for both at once (the view and the nav badge): one build
     # serves both when the server shares its reads.
-    shared = getattr(ctx, "shared", None)
-    if shared is not None:
-        return shared.get("/api/v2/roster", lambda: _build_roster(ctx))
-    return _build_roster(ctx)
+    return shared_build(ctx, "/api/v2/roster", _build_roster)
 
 
 def _build_roster(ctx) -> dict:
     f = fetch(ctx)
-    return build(
+    roster = build(
         f["families"],
         f["guild"],
         f["chars"],
@@ -1207,6 +1252,9 @@ def _build_roster(ctx) -> dict:
         f.get("leveled"),
         f.get("run_of"),
     )
+    if any(m["stuck_kind"] == "stall" for m in roster["members"]):
+        return _stall_refusal(roster, _stuck_notes(ctx))
+    return roster
 
 
 def roster(_query: dict, ctx) -> tuple[int, dict]:

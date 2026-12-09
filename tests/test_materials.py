@@ -391,7 +391,9 @@ class BlockedTest(unittest.TestCase):
     def test_it_is_said_once_rather_than_silently_dropped(self):
         blocked = self._plan().blocked
         self.assertEqual(len(blocked), 1)
-        self.assertIn("receiver bags are full", blocked[0].said)
+        self.assertEqual(blocked[0].said, "I'll hold onto the Linen Cloth for now, Og.")
+        self.assertNotIn("receiver bags are full", blocked[0].said)
+        self.assertNotIn("bag slots", blocked[0].said)
 
     def test_the_refusal_is_the_world_s_own_words(self):
         self.assertEqual(self._plan().blocked[0].refusal, "receiver bags are full")

@@ -33,7 +33,7 @@ def member(name, guild="Cave", **over):
         class_id=8,
         level=60,
         online=True,
-        map_id=KALIMDOR,
+        map_id=EASTERN_KINGDOMS,
         maintenance=True,
     )
     base.update(over)
@@ -56,7 +56,7 @@ def guild(members=None, posts=None):
     return (tuple(members or ()), tuple(posts or ()))
 
 
-HERBALIST = member("Hebus", skills={HERBALISM: (200, 300)}, map_id=KALIMDOR)
+HERBALIST = member("Hebus", skills={HERBALISM: (200, 300)}, map_id=EASTERN_KINGDOMS)
 HERBALIST_POST = post("Hebus", "herbalist", HERBALISM, 200, 300)
 
 ALCHEMIST = member("Oden", skills={ALCHEMY: (300, 375)}, map_id=KALIMDOR)
@@ -69,6 +69,17 @@ MINER_POST = post("Grug", "miner", MINING, 200, 300)
 
 
 class TheAssignments(unittest.TestCase):
+    def test_only_a_hold_in_the_materials_zone_blocks_assignment(self):
+        members, posts = guild([HERBALIST], [HERBALIST_POST])
+        need = [deficit(DREAMFOIL, "Dreamfoil", 5)]
+        for zone, allowed in ((139, False), (28, True)):
+            with self.subTest(zone=zone):
+                plan = fa.assign(need, members, posts, held={"Hebus": (0, zone)})
+                self.assertEqual(bool(plan.tasks), allowed)
+                if not allowed:
+                    self.assertIn("Hebus", plan.notes[0])
+                    self.assertIn("death-loop hold", plan.notes[0])
+
     def test_a_short_herb_is_assigned_to_a_free_herbalist(self):
         members, posts = guild(
             [HERBALIST, ALCHEMIST, HOLDER], [HERBALIST_POST, ALCHEMIST_POST]
@@ -139,6 +150,37 @@ class TheAssignments(unittest.TestCase):
         )
         self.assertEqual([t.material for t in plan.tasks], [ELEMENTAL_EARTH, DREAMFOIL])
         self.assertEqual([t.bot for t in plan.tasks], ["Grug", "Hebus"])
+
+    # #3357: walk-to-spawn refuses a spawn on another map than the walker, so
+    # a gatherer standing elsewhere was refused, dropped and given the same
+    # node again on the next pass, all day long.
+    def test_a_gatherer_on_another_map_is_not_sent_to_the_node(self):
+        # A Draenei starting land (map 530, The Exodar): a corps gatherer, but
+        # not on the Plaguelands' map.
+        far = member("Farro", skills={HERBALISM: (300, 300)}, map_id=530, zone_id=3557)
+        far_post = post("Farro", "herbalist", HERBALISM, 300, 300)
+        members, posts = guild([far, ALCHEMIST], [far_post, ALCHEMIST_POST])
+        plan = fa.assign([deficit(DREAMFOIL, "Dreamfoil", 5)], members, posts)
+        self.assertEqual(plan.tasks, ())
+        self.assertEqual(len(plan.notes), 1)
+        self.assertIn("Farro", plan.notes[0])
+        self.assertIn("another map than Eastern Plaguelands", plan.notes[0])
+
+    def test_the_gatherer_on_the_materials_map_is_taken_over_a_better_one(self):
+        far = member("Farro", skills={HERBALISM: (300, 300)}, map_id=KALIMDOR)
+        far_post = post("Farro", "herbalist", HERBALISM, 300, 300)
+        members, posts = guild(
+            [far, HERBALIST, ALCHEMIST], [far_post, HERBALIST_POST, ALCHEMIST_POST]
+        )
+        plan = fa.assign([deficit(DREAMFOIL, "Dreamfoil", 5)], members, posts)
+        self.assertEqual([t.bot for t in plan.tasks], ["Hebus"])
+        self.assertEqual(plan.notes, ())
+
+    def test_a_gatherer_with_no_map_read_is_not_sent(self):
+        unread = member("Hebus", skills={HERBALISM: (200, 300)}, map_id=None)
+        members, posts = guild([unread, ALCHEMIST], [HERBALIST_POST, ALCHEMIST_POST])
+        plan = fa.assign([deficit(DREAMFOIL, "Dreamfoil", 5)], members, posts)
+        self.assertEqual(plan.tasks, ())
 
 
 def standing_task(bot="Hebus", baseline=()):

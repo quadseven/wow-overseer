@@ -127,6 +127,9 @@ MEET_READ_SECONDS = 10.0
 # covers the slowest walk, the snapshot reads and a margin, and stays inside the
 # module's ceiling for the word (SPAWN_WALK_STAY_MAX_SECONDS, 2400).
 MEET_STAY_SECONDS = int(MEET_SECONDS + MEET_READS * MEET_READ_SECONDS + 30)
+# A helper who missed this objective is passed over on the next ask. The
+# ban is short: a later change in its route or position may make it useful.
+MEET_MISS_SECONDS = 60 * 60
 
 # Seconds the bridge reads a party-up row's answer before it counts as lost.
 UP_FOLLOW_SECONDS = 90.0
@@ -548,6 +551,7 @@ class PartyRun:
     formed_at: float | None = None
     deadline: float | None = None
     outcome: str = ""
+    retry_after_miss: bool = False
     walks: dict = field(default_factory=dict)
     # Each member's level and map when the ask was planned: what a refused road
     # is held against (Board.refuse_road).
@@ -602,6 +606,7 @@ class Board:
         self._failures: dict = {}
         self._cooling: dict = {}
         self._roads: dict = {} if roads is None else roads
+        self._missed: dict = {}
         self._unsupported_until = 0.0
 
     def runs(self) -> list:
@@ -626,6 +631,10 @@ class Board:
 
     def refuse(self, ask_id, name) -> None:
         self._refused.setdefault(int(ask_id), set()).add(str(name))
+
+    def miss_helper(self, run: PartyRun, name: str, now: float) -> None:
+        """Pass over a helper that missed this quest on the next ask."""
+        self._missed[(int(run.quest), str(name))] = now + MEET_MISS_SECONDS
 
     def refused(self) -> dict:
         return {k: frozenset(v) for k, v in self._refused.items()}
@@ -672,9 +681,13 @@ class Board:
                 held.add(h.member)
         return held
 
-    def road_refused_helpers(self, mates) -> dict:
-        """Quest id -> free mates still on a permanently refused road."""
+    def road_refused_helpers(self, mates, now=None) -> dict:
+        """Quest id -> mates whose road was refused or recently missed."""
         refused = {}
+        if now is not None:
+            self._missed = {
+                key: until for key, until in self._missed.items() if until > now
+            }
         for mate in mates:
             name = mate.name
             road = self._roads.get(name)
@@ -686,6 +699,11 @@ class Board:
                 del self._roads[name]
                 continue
             refused.setdefault(road[0], set()).add(name)
+        if now is not None:
+            known = {mate.name for mate in mates}
+            for (quest, name), _until in self._missed.items():
+                if name in known:
+                    refused.setdefault(quest, set()).add(name)
         return {quest: frozenset(names) for quest, names in refused.items()}
 
     def failures(self, ask_id) -> int:

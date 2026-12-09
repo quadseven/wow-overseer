@@ -11,6 +11,8 @@ bridge sidecar (or whose sidecar could reach a secret or the API), a fix that is
 template whose tokens this code does not know.
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import pathlib
@@ -20,6 +22,9 @@ from urllib.parse import quote
 
 from . import anchors as anchors_mod
 from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
+from .ghx import GhError
+from .dispatch import finished as job_finished
+from .dispatch import read_node_memory
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
@@ -42,6 +47,9 @@ _DURATION = re.compile(r"^(\d+)([smh])$")
 _DIGEST_REF = re.compile(r"^[^\s@]+@sha256:[a-f0-9]{64}$")
 _SHA = re.compile(r"^[a-f0-9]{40}$")
 _LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+# The module repository and the path of its dist, read at the control build's pin.
+MODULE_REPO = "quadseven/mod-overseer"
+MODULE_DIST = "conf/mod_overseer.conf.dist"
 BASELINE = {
     "Overseer.RequireClient": 0,
     "Overseer.Raid.RequireHeadClient": 0,
@@ -60,6 +68,10 @@ BASELINE = {
 
 class SubmitError(Exception):
     """The decree cannot be submitted as written."""
+
+
+class NoControlError(SubmitError):
+    """`--control auto` found the fix in every past image set: no control can exist."""
 
 
 def parse_duration(text):
@@ -368,17 +380,24 @@ def _control_auto(gh, decree, args, resolves, deltas):
     if not isinstance(history, list) or not all(isinstance(e, dict) for e in history):
         raise SubmitError("control history must be a JSON list of image sets")
     bridge_fix = fix["repo"].endswith("/wow-overseer")
+    key = controlauto.commit_key(fix["repo"])
     try:
         entry = controlauto.pick_control(
-            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix
+            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix, key
         )
+    except controlauto.NoControlError as exc:
+        raise NoControlError(f"--control auto: {exc}") from exc
     except controlauto.AutoError as exc:
         raise SubmitError(f"--control auto: {exc}") from exc
+    # control_pin: the bridge commit for a bridge fix, else the overseer pin that
+    # sets the config baseline. control_fix_pin: the commit the fix was judged by.
     pin = entry["bridge_commit" if bridge_fix else "pin"]
+    fix_pin = entry[key]
     filled = {
         "control_worldserver": entry["worldserver"],
         "control_dbimport": entry["dbimport"],
         "control_pin": pin,
+        "control_fix_pin": fix_pin,
     }
     if bridge_fix:
         filled["control_bridge"] = entry["bridge"]  # pick_control checked it resolves
@@ -389,11 +408,120 @@ def _control_auto(gh, decree, args, resolves, deltas):
                 f"--control auto: the chosen set (pin {pin}) has no bridge image that still resolves"
             )
         filled["control_bridge"] = bridge
+    where = f", fix commit {fix_pin}" if fix_pin != pin else ""
     deltas.append(
-        f"control arm: chosen by --control auto from the history: pin {pin}, "
+        f"control arm: chosen by --control auto from the history: pin {pin}{where}, "
         f"worldserver {entry['worldserver']}"
     )
-    return {**args, **filled}
+    return {**args, **filled}, entry
+
+
+def _module_dist(gh, pin):
+    """The module's dist text at `pin`, or a refusal that names the pin."""
+    if not _SHA.match(str(pin or "")):
+        raise SubmitError(
+            f"the control pin {pin!r} is not a full commit sha, so the module dist cannot be read"
+        )
+    try:
+        doc = gh.api(
+            f"repos/{MODULE_REPO}/contents/{MODULE_DIST}?ref={pin}", missing_ok=True
+        )
+        if not isinstance(doc, dict) or doc.get("encoding") != "base64":
+            raise ValueError("no file content in the answer")
+        return base64.b64decode(doc["content"]).decode("utf-8")
+    except (GhError, ValueError, KeyError, TypeError, binascii.Error) as exc:
+        raise SubmitError(
+            f"the module dist {MODULE_DIST} at control pin {pin} cannot be read: {exc}"
+        ) from exc
+
+
+def _baseline_drops(gh, args, module_pin, decree_keys):
+    """Harness baseline keys the control build's module dist does not define, sorted.
+
+    Only baseline keys count: a key the decree sets, or one the base realm's
+    override files carry, still fails closed in seed-conf. Only the module's own
+    group is checked, because its dist is the one this reads.
+    """
+    if not args.get("control_worldserver"):
+        return []  # the control arm runs the live images, which know every baseline key
+    pin = module_pin
+    if not pin:
+        return []  # nothing says which module build the control image holds
+    baseline = {
+        k
+        for k in BASELINE
+        if confmerge.group_of(k) == "overseer" and k not in decree_keys
+    }
+    if not baseline:
+        return []
+    return sorted(baseline - controlauto.dist_keys(_module_dist(gh, pin)))
+
+
+def _control_config(
+    args, entry, files, required, deltas, gh=None, decree_keys=(), module_pin=None
+):
+    prefix = args.get("control_playerbots_prefix")
+    dropped = args.get("control_drop_keys")
+    if "dist_inventory" in entry:
+        if prefix is not None or dropped is not None:
+            raise SubmitError(
+                "a selected dist_inventory cannot be combined with "
+                "--control-drop-keys or --control-playerbots-prefix"
+            )
+        try:
+            control_files, changes = controlauto.inventory_overrides(
+                entry, files, required
+            )
+        except controlauto.AutoError as exc:
+            raise SubmitError(f"--control auto: {exc}") from exc
+        deltas.extend(changes)
+        return control_files
+
+    control_files = files
+    if dropped is not None:
+        names = dropped.split(",")
+        if not all(_KEY.match(n) for n in names):
+            raise SubmitError(
+                "--control-drop-keys must be a comma-separated list of config keys such as Overseer.Raid.QuorumSeats"
+            )
+    # A build whose module dist predates a harness baseline key would fail
+    # seed-conf, so those keys leave the control arm automatically.
+    auto = [
+        k
+        for k in _baseline_drops(gh, args, module_pin, set(decree_keys))
+        if k not in (dropped or "").split(",")
+    ]
+    if auto:
+        control_files = {
+            g: confmerge.drop_keys(t, set(auto)) for g, t in control_files.items()
+        }
+        deltas.append(
+            "control arm: harness baseline keys dropped (the control build's module dist at pin "
+            f"{module_pin} predates them): " + ", ".join(auto)
+        )
+    if dropped is not None:
+        control_files = {
+            g: confmerge.drop_keys(t, set(names)) for g, t in control_files.items()
+        }
+        deltas.append(
+            "control arm: override keys dropped (the control image's dist predates them): "
+            + ", ".join(names)
+        )
+    if prefix is not None:
+        if not _PREFIX.match(prefix):
+            raise SubmitError(
+                "--control-playerbots-prefix must be a bare name such as AiPlayerbot (no dot, no space)"
+            )
+        control_files = {
+            g: confmerge.rename_prefix(t, "Playerbots.", prefix + ".")
+            if g == "playerbots"
+            else t
+            for g, t in control_files.items()
+        }
+        deltas.append(
+            f"control arm: playerbots keys written as {prefix}.* (the control image predates the rename to Playerbots.*)"
+        )
+    return control_files
 
 
 def default_template_image(cfg, kube):
@@ -445,47 +573,45 @@ def submit(
     if not _LABEL.match(decree_id):
         raise SubmitError("decree id is not a label-safe name")
     klass = world["class"]
-    node = _pick_node(cfg, klass, args.get("node"))
+    node = _pick_node(cfg, klass, args.get("node"), kube)
     template, classes, used = read_template(kube)
     if klass not in classes:
         raise SubmitError(f"the template has no numbers for class {klass}")
     live_images, pins, base_files = read_live(cfg, kube)
     live_bridge = read_bridge_image(cfg, kube) if bridge_on else None
-    files, deltas = _config_for(world, base_files, bridge_on)
-    prefix = args.get("control_playerbots_prefix")
-    control_files = files
-    dropped = args.get("control_drop_keys")
-    if dropped is not None:
-        names = dropped.split(",")
-        if not all(_KEY.match(n) for n in names):
-            raise SubmitError(
-                "--control-drop-keys must be a comma-separated list of config keys such as Overseer.Raid.QuorumSeats"
-            )
-        control_files = {
-            g: confmerge.drop_keys(t, set(names)) for g, t in control_files.items()
-        }
-        deltas.append(
-            "control arm: override keys dropped (the control image's dist predates them): "
-            + ", ".join(names)
-        )
-    if prefix is not None:
-        if not _PREFIX.match(prefix):
-            raise SubmitError(
-                "--control-playerbots-prefix must be a bare name such as AiPlayerbot (no dot, no space)"
-            )
-        control_files = {
-            g: confmerge.rename_prefix(t, "Playerbots.", prefix + ".")
-            if g == "playerbots"
-            else t
-            for g, t in control_files.items()
-        }
-        deltas.append(
-            f"control arm: playerbots keys written as {prefix}.* (the control image predates the rename to Playerbots.*)"
-        )
+    files, deltas, required = _config_for(
+        world, base_files, bridge_on, named_cast(decree)
+    )
     arms = ["control", "treatment"] if arm_arg == "both" else [arm_arg]
+    entry = {}
+    no_control = False
     if args.get("control") is not None and "control" in arms:
         resolves = resolves or default_resolves(cfg, kube)
-        args = _control_auto(gh, decree, args, resolves, deltas)
+        try:
+            args, entry = _control_auto(gh, decree, args, resolves, deltas)
+        except NoControlError as exc:
+            # THE NO-CONTROL RULE. The fix predates every image set the history
+            # holds, so a control can never be found and asking again each tick
+            # changes nothing. The treatment arm runs alone: a FAIL is
+            # `disproven`, three PASSes are `pass-uncontrolled` (evidence, the
+            # issue stays open), and the decree stops coming due.
+            if arm_arg != "both":
+                raise
+            arms, no_control = ["treatment"], True
+            args = {k: v for k, v in args.items() if k != "control"}
+            deltas.append(
+                f"control arm: none ({exc}; fix {decree['fix']['commit']} predates every "
+                "image set in the control history), so the treatment arm runs alone and "
+                "the batch can at best be pass-uncontrolled"
+            )
+    # The module pin: the selected history entry's, else --control-pin. For a fix
+    # in the bridge repository --control-pin is a bridge commit, not a module one.
+    bridge_fix = decree["fix"]["repo"].endswith("/wow-overseer")
+    module_pin = entry.get("pin") or (None if bridge_fix else args.get("control_pin"))
+    control_files = _control_config(
+        args, entry, files, required, deltas, gh, set(world.get("config") or {}),
+        module_pin,
+    )  # fmt: skip
     arm_bridge = {
         arm: _images_for(arm, live_images, args, live_bridge).get("bridge")
         for arm in arms
@@ -546,6 +672,7 @@ def submit(
         "template_image": template_ref,
         "fix": decree["fix"], "runs_wanted": {a: decree["runs"][a] for a in arms},
         "presence": presence, "fidelity_deltas": deltas, "runs": runs,
+        "no_control": no_control,
     }  # fmt: skip
     if args.get("dry_run"):
         out(
@@ -562,12 +689,41 @@ def submit(
     return record
 
 
-def _config_for(world, base_files, bridge_on=False):
+HEADLESS_KEY = "Overseer.HeadlessRoster"
+
+
+def named_cast(decree):
+    """The cast entries that name one character, in cast order (no selectors)."""
+    out = []
+    for entry in decree.get("cast") or []:
+        who = str(entry.get("who", ""))
+        if who and not who.startswith(("family:", "guild:")) and who not in out:
+            out.append(who)
+    return out
+
+
+def _headless_with(current, names):
+    """`current` (a HeadlessRoster value) with `names` appended, or None when all are listed."""
+    listed = [n.strip() for n in str(current or "").strip('"').split(",") if n.strip()]
+    added = [n for n in names if n not in listed]
+    return (",".join(listed + added), added) if added else (None, [])
+
+
+def _config_for(world, base_files, bridge_on=False, cast_names=()):
     changes = dict(BASELINE)
     bots = int(world.get("random_bots", 0))
     changes["Playerbots.MinRandomBots"] = bots
     changes["Playerbots.MaxRandomBots"] = bots
     changes.update(world.get("config") or {})
+    # A proving world logs in only the module's headless roster (the template
+    # leaves no random bot to log in), so each named cast member is listed there;
+    # the seed gives one who is off the roster a family-of-one row.
+    current = changes.get(HEADLESS_KEY)
+    if current is None:
+        current = confmerge.parse(base_files.get("overseer", "")).get(HEADLESS_KEY)
+    headless, added = _headless_with(current, cast_names)
+    if headless is not None:
+        changes[HEADLESS_KEY] = headless
     try:
         files, deltas = confmerge.merge(base_files, changes)
     except confmerge.ConfError as exc:
@@ -581,7 +737,14 @@ def _config_for(world, base_files, bridge_on=False):
         f"random bots: {bots}",
         "clients: none (every character is headless)",
     ]
-    return files, deltas
+    if added:
+        deltas.append(
+            "cast logged in by the headless roster: " + ", ".join(added)
+            + " (the live realm keeps them online as guild random bots; a proving"
+            " world has none, so the seed adds any of them that is off the roster"
+            " as a family of one with the job rest)"
+        )  # fmt: skip
+    return files, deltas, set(changes)
 
 
 def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None):
@@ -595,7 +758,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
         if from_image and image and image_env and pin_var:
             read = imagecommit.valid_sha(image_env(image, pin_var))
         if arm == "control":
-            pin = args.get("control_pin") or read
+            pin = args.get("control_fix_pin") or args.get("control_pin") or read
         else:
             pin = (
                 args.get("treatment_pin")
@@ -612,7 +775,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
     return presence
 
 
-def _pick_node(cfg, klass, wanted):
+def _pick_node(cfg, klass, wanted, kube=None):
     if wanted:
         n = cfg.nodes.get(wanted)
         if n is None:
@@ -620,10 +783,48 @@ def _pick_node(cfg, klass, wanted):
         if klass not in n.classes:
             raise SubmitError(f"node {wanted!r} does not take class {klass}")
         return wanted
-    for name, n in cfg.nodes.items():
-        if klass in n.classes:
-            return name
-    raise SubmitError(f"no configured node takes class {klass}")
+    eligible = [
+        name
+        for name, n in cfg.nodes.items()
+        if klass in n.classes and name not in cfg.never_nodes
+    ]
+    if not eligible:
+        raise SubmitError(f"no configured node takes class {klass}")
+    if kube is None:
+        return eligible[0]
+    # Spread runs by the free memory the dispatcher last published (a node out of
+    # memory leaves its worlds Pending). A node at its cap of worlds is left for the
+    # others. A missing or stale map, or unreadable counts, keep config order.
+    free = read_node_memory(kube, time.time())
+    if free is None:
+        return eligible[0]
+    try:
+        counts = _worlds_per_node(cfg, kube)
+    except (KubeError, KeyError, TypeError, ValueError):
+        return eligible[0]
+    room = [
+        (free[name], name)
+        for name in eligible
+        if isinstance(free.get(name), int)
+        and counts.get(name, 0) < cfg.nodes[name].max_worlds
+    ]
+    if not room:
+        return eligible[0]
+    # Most free memory wins; ties keep config order (max keeps the first).
+    return max(room, key=lambda r: r[0])[1]
+
+
+def _worlds_per_node(cfg, kube):
+    claim_node = {n.claim: name for name, n in cfg.nodes.items()}
+    counts = {}
+    for job in kube.list("jobs"):
+        if job_finished(job):
+            continue
+        for vol in job["spec"]["template"]["spec"].get("volumes", []):
+            claim = (vol.get("persistentVolumeClaim") or {}).get("claimName")
+            if claim in claim_node:
+                counts[claim_node[claim]] = counts.get(claim_node[claim], 0) + 1
+    return counts
 
 
 def _used_realms(kube):

@@ -165,10 +165,19 @@ class InTheFamilyPlan(unittest.TestCase):
         plan = self.plan([m], mounts={"Grugg": FACTS})
         self.assertEqual([s.action for s in plan.steps], [mountbuy.ACTION])
 
-    def test_riding_still_comes_before_mount_when_riding_step_is_planned(self):
-        m = mount_seat(level=60, skills={RIDING: (75, 75)}, money=300 * GOLD)
+    def test_the_mount_is_planned_once_riding_is_held_not_the_riding_walk(self):
+        # #3727: with Apprentice held, the next rank buys through the learn
+        # errand, so the family plan holds only the mount step, never a
+        # walk-to-trainer row the world refuses for roster characters. A
+        # carried mount is used in place; with none carried, the refused
+        # vendor walk is dropped too, so nothing is planned (#2642).
+        m = mount_seat(
+            level=60, skills={RIDING: (75, 75)}, money=300 * GOLD, carried=(CARRIED,)
+        )
         plan = self.plan([m], mounts={"Grugg": FACTS})
-        self.assertEqual([s.action for s in plan.steps], [guildjobs.RIDING_ACTION])
+        self.assertEqual([s.action for s in plan.steps], [mountbuy.ACTION])
+        bare = mount_seat(level=60, skills={RIDING: (75, 75)}, money=300 * GOLD)
+        self.assertEqual(self.plan([bare], mounts={"Grugg": FACTS}).steps, ())
 
     def test_class_quest_comes_before_mount(self):
         m = class_member(

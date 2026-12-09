@@ -79,6 +79,8 @@ import gearupgrades
 import guildrun
 import guildsaid
 import jev
+import preraid
+import raidroles
 import recap
 
 ENV_SWITCH = "GUILD_SOCIAL"
@@ -117,8 +119,9 @@ NEW_ASKS_PER_PASS = 2
 # guilds' open asks averaged 3.0 and 3.3 (every slot always taken); 337 of 883
 # asks came from members at 50 or more and formed 7 runs (2.1 percent), 297 came
 # from raid seats under 50 and formed 75 (25.3 percent). A seat that has levels
-# to gain is asked for first, any other member under the gate next, and the gear
-# need ranks within a tier as before. SEATS_LEVEL_FIRST=off restores the old order.
+# to gain asks before other members under the gate, with approved healer seats
+# first within that group. Gear need ranks within a tier as before.
+# SEATS_LEVEL_FIRST=off restores the old order.
 SEATS_LEVEL_FIRST_ENV = "SEATS_LEVEL_FIRST"
 # The Molten Core order's gate: every seat at 50 or more.
 ORDER_LEVEL_GATE = 50
@@ -304,6 +307,37 @@ LOOT_SQL = (
     "(SELECT DISTINCT id FROM acore_world.creature WHERE map IN ({holes})) "
     "AND ct.entry IN (SELECT creditEntry FROM acore_world.instance_encounters "
     "WHERE creditType = 0)"
+)
+# Loot of the dungeon-source NPCs the gear lists name (data/bis/items.json
+# `sources[].npcs`), which instance_encounters never credits: Spellweaver's
+# Turban, Diana's Pearl Necklace, Briarwood Reed and the other named upgrade
+# targets drop from trash and mid-bosses the encounter read leaves out (#2208).
+# One hop of reference loot is included, the same hop _GUILD_ITEM_SET_SQL
+# takes. The item book already named the piece, so Quality is not filtered
+# here. `npc_holes` is the bound creature-entry list.
+_SOURCE_ITEM_COLUMNS = (
+    "it.name AS item_name, it.Quality AS quality, it.ItemLevel AS item_level, "
+    "it.RequiredLevel AS required_level, it.AllowableClass AS allowable_class, "
+    "it.class, it.subclass, it.InventoryType AS inventory_type, it.armor, "
+    "it.block, it.delay, it.dmg_min1, it.dmg_max1, it.holy_res, it.fire_res, "
+    "it.nature_res, it.frost_res, it.shadow_res, it.arcane_res, "
+    + ", ".join("it.stat_type%d, it.stat_value%d" % (n, n) for n in range(1, 11))
+)
+SOURCE_LOOT_SQL = (
+    # S608: the column lists are constants; the npc list is bound.
+    "SELECT clt.Item AS Item, ct.entry AS creature, " + _SOURCE_ITEM_COLUMNS + " "  # noqa: S608
+    "FROM acore_world.creature_loot_template clt "
+    "JOIN acore_world.creature_template ct ON ct.lootid = clt.Entry "
+    "JOIN acore_world.item_template it ON it.entry = clt.Item "
+    "WHERE clt.Reference = 0 AND ct.entry IN ({npc_holes}) "
+    "UNION ALL "
+    "SELECT r.Item AS Item, ct.entry AS creature, " + _SOURCE_ITEM_COLUMNS + " "  # noqa: S608
+    "FROM acore_world.creature_loot_template clt "
+    "JOIN acore_world.reference_loot_template r "
+    "  ON r.Entry = clt.Reference AND r.Reference = 0 "
+    "JOIN acore_world.creature_template ct ON ct.lootid = clt.Entry "
+    "JOIN acore_world.item_template it ON it.entry = r.Item "
+    "WHERE clt.Reference <> 0 AND ct.entry IN ({npc_holes})"
 )
 # The families' campaigns: the dungeon each queue is running now, and since
 # when, so the head says so once per start.
@@ -549,7 +583,8 @@ def drop_gain(drop: dict, gear: dict, spec: str, level: int) -> tuple:
 
 
 def index_drops(encounter_rows: list, loot_rows: list) -> dict:
-    """map id -> [(loot row, boss name)], each boss's drop once."""
+    """map id -> [(loot row, boss name)], each item once per wing: wings share a
+    map id, and a door serves only its own wing's drops (_drops_at, #3532)."""
     boss_name: dict = {}
     bosses_on: dict = {}
     for row in encounter_rows:
@@ -563,13 +598,68 @@ def index_drops(encounter_rows: list, loot_rows: list) -> dict:
     for map_id, creatures in bosses_on.items():
         seen = set()
         for creature in sorted(creatures):
+            wing = _wing_of(map_id, creature)
             for row in loot.get(creature, []):
                 item = int(row.get("Item") or 0)
-                if item in seen:
+                if (wing, item) in seen:
                     continue
-                seen.add(item)
+                seen.add((wing, item))
                 out.setdefault(map_id, []).append((row, boss_name[creature]))
     return out
+
+
+def source_encounter_rows(items: dict) -> list:
+    """Synthetic encounter rows for every dungeon-source NPC in the item book.
+
+    `items` is data/bis/items.json's `items` map. Each `sources` entry of
+    type dungeon names a map and the NPCs that drop the piece; those NPCs are
+    not instance_encounters credit entries, so ENCOUNTERS_SQL never sees them
+    and their loot never reaches needs_for (#2208). One row per (map, npc);
+    the display name is the piece the list named, which is what the need
+    line says anyway.
+    """
+    out: list = []
+    seen: set = set()
+    for entry, item in sorted((items or {}).items(), key=lambda kv: int(kv[0])):
+        name = str(item.get("name") or ("item %s" % entry))
+        for source in item.get("sources") or ():
+            if str(source.get("type") or "") != "dungeon":
+                continue
+            map_id = int(source.get("map") or 0)
+            for npc in source.get("npcs") or ():
+                try:
+                    creature = int(npc)
+                except (TypeError, ValueError):
+                    continue
+                key = (map_id, creature)
+                if map_id and creature and key not in seen:
+                    seen.add(key)
+                    out.append({"map_id": map_id, "creature": creature, "name": name})
+    return out
+
+
+def source_npc_entries(items: dict) -> list:
+    """The creature entries of source_encounter_rows, sorted, for the SQL."""
+    return sorted({int(row["creature"]) for row in source_encounter_rows(items)})
+
+
+def _wing_of(map_id: int, creature: int) -> str | None:
+    """The door keyword whose wing a boss stands in (preraid.WING_BOSSES), None
+    on a map with one door or for a boss that table does not list."""
+    for keyword, bosses in preraid.WING_BOSSES.get(map_id, {}).items():
+        if creature in bosses:
+            return keyword
+    return None
+
+
+def _drops_at(door, drops_by_map: dict) -> list:
+    """The drops reachable through this door: its map's, less another wing's.
+    A boss in no listed wing stays credited to every door of its map."""
+    return [
+        (row, boss)
+        for row, boss in drops_by_map.get(door.map_id, [])
+        if _wing_of(door.map_id, int(row.get("creature") or 0)) in (None, door.keyword)
+    ]
 
 
 def level_doors(level: int, all_doors: list, faction: str) -> list:
@@ -593,7 +683,7 @@ def needs_for(
     for door in doors:
         best = None
         if spec:
-            for drop, _boss in drops_by_map.get(door.map_id, []):
+            for drop, _boss in _drops_at(door, drops_by_map):
                 gain, index = drop_gain(drop, mate.gear, spec, member.level)
                 if index is None:
                     continue
@@ -1444,6 +1534,10 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
     helpers = sum(1 for a in current if a.state == YES and a.stance == HELPS)
     carriers = sum(1 for a in current if a.state == YES and a.stance == CARRIES)
     out = []
+    # Lines already chosen for another helper on this ask are avoided too, so
+    # two helpers never emit the same nonempty sentence (#3683); both keep
+    # their yes replies. `said` carries each member's own recent wording.
+    chosen: list = []
     for _scarce, _neg, name, mate, stance, need in _candidates(
         board, ask, open_seats, spoken
     ):
@@ -1459,25 +1553,25 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
         open_seats.remove(role)
         helpers += 1 if stance == HELPS else 0
         carriers += 1 if stance == CARRIES else 0
-        out.append(
-            Reply(
-                ask.id,
-                name,
-                role,
-                stance,
-                # vary by the ask's id (#1636): the same member answering
-                # two asks does not say the identical sentence twice.
-                answer_line(
-                    name,
-                    role,
-                    stance,
-                    door,
-                    need,
-                    vary=ask.id,
-                    avoid=board.said.get(name, ()),
-                ),
-            )
+        said = board.said.get(name, ())
+        if isinstance(said, Mapping):
+            avoid = {**said, **{line: 0 for line in chosen}}
+        else:
+            avoid = [*said, *chosen]
+        line = answer_line(
+            name,
+            role,
+            stance,
+            door,
+            need,
+            # vary by the ask's id (#1636): the same member answering
+            # two asks does not say the identical sentence twice.
+            vary=ask.id,
+            avoid=avoid,
         )
+        out.append(Reply(ask.id, name, role, stance, line))
+        if line:
+            chosen.append(line)
         spoken.add(name)
     return out
 
@@ -1533,7 +1627,11 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     A RAID RECIPE NOBODY IN THE GUILD KNOWS GOES FIRST (#893). From
     guildrun.RAID_RECIPE_LEVEL up, a door in the tier that drops one and fits
     the asker within guildrun.RECIPE_FIT_SLACK levels of the best fit is asked
-    for ahead of the level order, which is still offered beside it.
+    for ahead of the level order, which is still offered beside it. AT THE
+    LEVEL CAP THE HIGHEST NEED GOES FIRST INSTEAD (#3751): a capped asker
+    levels nothing and its pre-raid list is the Molten Core goal's next
+    sub-goal, so from campaignplan.LEVEL_CAP the recipe door ranks behind the
+    needs - and a door that is both is offered once, as the need it is.
     """
     faction = board.factions.get(guild, "")
     band = guildrun.band_of([mate.member.level])
@@ -1546,7 +1644,14 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     if options and options is not done:
         lowest = min(o.door.floor for o in options)
         options = [o for o in options if o.door.floor == lowest]
-    options = _recipe_first(recipe_option, options)
+    # AT THE LEVEL CAP THE OWN NEED LEADS (#3751): a capped asker gains no
+    # experience and its pre-raid list is the Molten Core goal's next
+    # sub-goal, so its highest need is asked for ahead of the recipe hunt.
+    # Below the cap the recipe still goes first (#893).
+    if int(mate.member.level) >= campaignplan.LEVEL_CAP:
+        options = _needs_first(recipe_option, options)
+    else:
+        options = _recipe_first(recipe_option, options)
     if not options:
         return None
     return (options[0].need.rank, name, mate, tuple(options), band, shape)
@@ -1589,6 +1694,16 @@ def _recipe_first(recipe_option, options: list) -> list:
     return [recipe_option] + [
         o for o in options if o.door.keyword != recipe_option.door.keyword
     ]
+
+
+def _needs_first(recipe_option, options: list) -> list:
+    """`options` in the needs' own order, the raid-recipe option - when there
+    is one and no need already offers its door - offered behind them (#3751)."""
+    if recipe_option is None:
+        return options
+    if any(o.door.keyword == recipe_option.door.keyword for o in options):
+        return options
+    return [*options, recipe_option]
 
 
 def _recipe_option(board: _Board, member, guild: str, faction: str, options: list):
@@ -1658,6 +1773,11 @@ KIND_ASK_DOOR = "guild_ask_door"
 def door_criteria(post: Post) -> dict:
     """keyword -> what asking for that door means, with its record."""
     out = {}
+    best_item = (
+        post.options[0].need.item
+        if post.options and post.options[0].need is not None
+        else ""
+    )
     for option in post.options:
         door, need = option.door, option.need
         gain = ask_reason(need) or "experience at this level"
@@ -1665,14 +1785,19 @@ def door_criteria(post: Post) -> dict:
             gain += "; it drops %s, a raid recipe nobody in the guild knows" % (
                 option.recipe
             )
+        serves_best = door.keyword == post.target or (
+            best_item and need is not None and need.item == best_item
+        )
+        need_tag = " (serves the asker's stated best need)" if serves_best else ""
         out[door.keyword] = (
-            "%s, for levels %d to %d; the asker would gain %s; record for groups "
+            "%s, for levels %d to %d; the asker would gain %s%s; record for groups "
             "of shape %s at band %s: %s"
             % (
                 door.place,
                 door.floor,
                 door.ceiling,
                 gain,
+                need_tag,
                 post.shape,
                 post.band,
                 option.record.words(),
@@ -1687,6 +1812,8 @@ def door_state(post: Post) -> dict:
         "asker": post.asker,
         "level_band": post.band,
         "group_shape": post.shape,
+        "stated_best_need": post.reason or "experience at this level",
+        "stated_best_need_door": post.target,
         "how_runs_are_judged": (
             "cleared = the dungeon finder marks the dungeon finished; a wipe, an "
             "abandoned run or a timeout is a failure; a group the finder turns "
@@ -1702,18 +1829,39 @@ def door_question(post: Post) -> dict:
             "guild chat to run a dungeon with it. Choose the dungeon it should "
             "ask for: one a group of this shape can clear and get into, where it "
             "gains the most. Each option says what the asker would gain and how "
-            "groups of this shape have done there. Prefer a dungeon with a good "
-            "record; a dungeon groups of this shape keep wiping in, or that the "
-            "dungeon finder keeps turning away, is a poor ask whatever it drops.",
+            "groups of this shape have done there. Rank the asker's stated best "
+            "need ahead of historical clear rate among eligible doors: prefer a "
+            "door that serves the stated best need unless groups of this shape "
+            "keep wiping there or the dungeon finder keeps turning them away.",
             door_criteria(post),
         )
     }
 
 
+def _skips_nonfailing_best_need(post: Post, option: DoorOption) -> bool:
+    """Whether `option` skips a best-need door that has not failed for its shape."""
+    if not post.options or post.options[0].recipe:
+        return False
+    best_need = post.options[0].need
+    if best_need is None:
+        return False
+    best_item = best_need.item
+    serving = [
+        candidate
+        for candidate in post.options
+        if candidate.need is not None and candidate.need.item == best_item
+    ]
+    return bool(
+        serving
+        and any(not candidate.record.failing for candidate in serving)
+        and option not in serving
+    )
+
+
 async def choose_door(client, post: Post, environ=None) -> tuple:
-    """(post, judgment or None): the post asking for the door Jev chose when
-    its answer reaches the floor, else the heuristic's. None when there is no
-    choice to make (fewer than two doors) or the kind is off."""
+    """(post, judgment or None): use Jev's door when its answer respects the
+    best-need rule, else the heuristic's. None when fewer than two doors are
+    offered or this kind is off."""
     if len(post.options) < 2:
         return post, None
     rule = guildrun.policy(KIND_ASK_DOOR, environ)
@@ -1759,6 +1907,8 @@ async def choose_door(client, post: Post, environ=None) -> tuple:
     option = next((o for o in post.options if o.door.keyword == judgment.chosen), None)
     if judgment.chosen == post.target or option is None:
         return post, judgment
+    if _skips_nonfailing_best_need(post, option):
+        return post, replace(judgment, acted=jev.HEURISTIC)
     return asking_for(post, option), judgment
 
 
@@ -1816,17 +1966,26 @@ def _best_askers(board: _Board, guild: str, barred: set, asked: set) -> list:
 
 
 def _asker_tier(member: guildrun.Member, environ=None) -> int:
-    """0 for an approved raid seat under ORDER_LEVEL_GATE, 1 for any other
-    member under it, 2 for the rest; always 0 with SEATS_LEVEL_FIRST off, so
-    the need alone ranks. An approved seat carries its plan tree
-    (guildrun.levelling_seats reads it the same way)."""
+    """Rank under-level healers, other raid seats, then other members.
+
+    Use the approved tree for raid seats and put members at the gate last.
+    With SEATS_LEVEL_FIRST off, every member shares a tier.
+    """
     env = os.environ if environ is None else environ
     raw = str(env.get(SEATS_LEVEL_FIRST_ENV, "") or "").strip().lower()
     if raw in ("off", "0", "false", "no"):
         return 0
     if int(member.level) >= ORDER_LEVEL_GATE:
+        return 3
+    if not member.target_tree:
         return 2
-    return 0 if member.target_tree else 1
+    return (
+        0
+        if raidroles.fits_seat(
+            member.class_id, member.target_tree, raidroles.SEAT_HEALER
+        )
+        else 1
+    )
 
 
 def _turn_order(guilds, asks: list) -> list:

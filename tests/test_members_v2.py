@@ -350,6 +350,104 @@ class TheRosterAndStuckReads(unittest.TestCase):
         self.assertEqual(by["Grug"]["zone"], "Stormwind")
         self.assertEqual(payload["checked_at"], NOW)
 
+    def test_matching_stall_refusal_with_and_without_a_member_duration(self):
+        """A recorded refusal names a measured stall only (#3986).
+
+        Level 39's stall is measured (stalled_s set, member_stall_entry), so
+        the refusal names it with its duration. Level 42's is the family
+        stall (stalled_s null, stall_entry): the matching note does not
+        rewrite it, and the true family sentence stands."""
+        name = "TestMember"
+        elapsed = 8 * 86400
+        since = NOW - elapsed
+        note = {
+            "kind": "stall",
+            "since": since,
+            "last_refusal": "no route is available",
+        }
+        for level, duration, blocker in (
+            (
+                42,
+                None,
+                "No quest, level or gear change for the family for 8 days. Nothing "
+                "the bridge recorded says why: TestMember has no errand and no hold.",
+            ),
+            (39, elapsed, "No level gained for 8 days: no route is available."),
+        ):
+            with self.subTest(level=level):
+                ctx, _log = ctx_for(
+                    [
+                        (("FROM characters",), [{"name": name, "level": level}]),
+                        (("FROM overseer_snapshot",), [{"name": name, "health": 100}]),
+                        (("FROM overseer_event",), [{"name": name, "at": since}]),
+                        (("FROM overseer_level",), [{"name": name, "at": since}]),
+                        (
+                            ("FROM overseer_bridge_memo",),
+                            [{"name": name, "value": json.dumps(note)}],
+                        ),
+                        (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+                    ],
+                    server(families={name: [name]}),
+                )
+                code, payload = members.roster({}, ctx)
+                self.assertEqual(code, 200)
+                (member,) = payload["members"]
+                self.assertEqual(member["stuck_kind"], "stall")
+                self.assertEqual(member["stalled_s"], duration)
+                self.assertEqual(member["blocker"], blocker)
+
+                code, payload = members.stuck({}, ctx)
+                self.assertEqual(code, 200)
+                (member,) = payload["members"]
+                self.assertEqual(member["blocker"], blocker)
+
+    def test_a_family_stall_keeps_its_sentence_when_a_note_carries_a_refusal(self):
+        """#3986's shape: the Tug family is stalled as a family (stalled_s
+        null) while the leader's newest refused command was an economy errand
+        ("vendor not in range"). The blocker names the family's quiet, never
+        the refusal."""
+        name = "Tug"
+        elapsed = 8 * 86400
+        since = NOW - elapsed
+        note = {
+            "kind": "stall",
+            "since": since,
+            "last_refusal": "vendor not in range",
+        }
+        ctx, _log = ctx_for(
+            [
+                (("FROM characters",), [{"name": name, "level": 60}]),
+                (("FROM overseer_snapshot",), [{"name": name, "health": 100}]),
+                (("FROM overseer_event",), [{"name": name, "at": since}]),
+                (("FROM overseer_level",), [{"name": name, "at": since}]),
+                (
+                    ("FROM overseer_bridge_memo",),
+                    [{"name": name, "value": json.dumps(note)}],
+                ),
+                (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+            ],
+            server(families={name: [name]}),
+        )
+        code, payload = members.roster({}, ctx)
+        self.assertEqual(code, 200)
+        (member,) = payload["members"]
+        self.assertEqual(member["stuck_kind"], "stall")
+        self.assertIsNone(member["stalled_s"])
+        self.assertTrue(
+            member["blocker"].startswith(
+                "No quest, level or gear change for the family for 8 days."
+            ),
+            member["blocker"],
+        )
+        self.assertNotIn("No level gained", member["blocker"])
+        self.assertNotIn("vendor not in range", member["blocker"])
+
+        code, payload = members.stuck({}, ctx)
+        self.assertEqual(code, 200)
+        (member,) = payload["members"]
+        self.assertEqual(member["kind"], "stall")
+        self.assertNotIn("No level gained", member["blocker"])
+
     def test_stuck_is_the_spec_shape_longest_first(self):
         ctx, _log = ctx_for(roster_rules(), server())
         code, payload = members.stuck({}, ctx)
@@ -850,6 +948,40 @@ class TheStuckWatchNote(unittest.TestCase):
             "the same route is still unavailable",
         )
         self.assertEqual(updated["TestMember"]["last_logged_at"], NOW)
+
+    def test_a_filed_stall_with_no_refusal_says_no_rescue_path_acts_on_it(self):
+        since = NOW - members.STUCK_BOUND_SECONDS - 1
+        stall = stuck_row("Idler", since, "unknown: no level gained.", kind="stall")
+        hold = stuck_row("Waiter", since, "Waiting for movement.")
+
+        notes, lines = members.stuck_watch_updates([stall, hold], NOW, {}, {}, NOW)
+
+        self.assertEqual(
+            notes["Idler"]["last_refusal"], "no rescue path acts on a filed stall"
+        )
+        self.assertEqual(notes["Waiter"]["last_refusal"], "no refusal reason recorded")
+        self.assertIn(
+            "stuck guard: member=Idler kind=stall "
+            "last_refusal=no rescue path acts on a filed stall",
+            lines,
+        )
+
+    def test_a_recorded_refusal_still_wins_over_the_stall_default(self):
+        since = NOW - members.STUCK_BOUND_SECONDS - 1
+        stall = stuck_row("Idler", since, "unknown: no level gained.", kind="stall")
+
+        notes, _lines = members.stuck_watch_updates(
+            [stall], NOW, {"Idler": "no route is available"}, {}, NOW
+        )
+
+        self.assertEqual(notes["Idler"]["last_refusal"], "no route is available")
+
+    def test_an_under_bound_stall_is_not_noted(self):
+        stall = stuck_row("Idler", NOW - 60, "unknown: no level gained.", kind="stall")
+
+        notes, lines = members.stuck_watch_updates([stall], NOW, {}, {}, NOW)
+
+        self.assertEqual((notes, lines), ({}, []))
 
 
 class TheLatestRefusalReason(unittest.TestCase):
