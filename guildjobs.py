@@ -1078,6 +1078,10 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) == hunterpet.ACTION + "-walk":
+        # A tame walk refused for the hunter's own state asks again on the
+        # short clock (_step_row_wait), so the gate must not give it up (#3499).
+        return hunterpet.PASSING_WALK_REASONS
     return frozenset()
 
 
@@ -1094,7 +1098,7 @@ def _step_row_wait(r, minutes: int, passing_wait: int | None = None) -> int:
     retry after a short wait once the member becomes available again. So does
     a hearth that a fight, a move or a cast in flight stopped.
     """
-    if passing_hearth_row(r):
+    if passing_hearth_row(r) or hunterpet.passing_walk(r):
         return min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     if (
         r.action == guildlevel.ACTION
@@ -4026,7 +4030,9 @@ def pet_due(m, beasts, recent, cap, far=None) -> bool:
     if beasts is None or not m.online or not m.alive:
         return False
     yards = hunterpet.reach(cap)
-    beast = hunterpet.choose(m, beasts, hunterpet.avoided(m.name, recent), yards)
+    beast = hunterpet.choose(
+        m, beasts, hunterpet.avoided(m.name, recent, beasts), yards
+    )
     if beast is None:
         return False
     spot = Spot("creature", beast.guid, beast.map_id, beast.x, beast.y, beast.name)
@@ -4043,7 +4049,9 @@ def pet_step(m, beasts, recent, cap, far=None):
     reason is the note. A beast past the near cap is a far walk, and it waits
     for a realm far walk slot (`far`, classquest.FarSlots) as a class walk does."""
     yards = hunterpet.reach(cap)
-    beast = hunterpet.choose(m, beasts, hunterpet.avoided(m.name, recent), yards)
+    beast = hunterpet.choose(
+        m, beasts, hunterpet.avoided(m.name, recent, beasts), yards
+    )
     if beast is None:
         return (
             None,
@@ -6852,7 +6860,7 @@ def _loop_first(
     )
     if found is not None:
         return found
-    if loop is None and risk is not None and _in_loop_zone(m, risk):
+    if risk is not None and _in_loop_zone(m, risk):
         return death_risk_first(
             m,
             risk,
@@ -7462,21 +7470,47 @@ RESUME_MINUTES = 90
 # (#2014): a member whose hold never lifts is not walked at every pass for the
 # whole of RESUME_MINUTES; the loop's other rungs take it from there.
 RESUME_HELD_RETRIES = 3
+# The rows of one ask count once. The bridge writes one overseer row per
+# in-pass attempt of the onward walk (LOOP_HEARTH_WALK_RETRIES, 30 seconds
+# between attempts), so a held ask can stand in `recent` as three rows a
+# minute apart; read on the live realm on 2026-12-08, Krog's walk on after its
+# 13:33 hearth stood as three held rows written within 72 seconds, all three
+# counted, and the resume never asked again — the member stood walk-less at
+# its home (its zone is not outgrown, so no other rung walks it on) until its
+# own wandering took it back into the zone it had just escaped, where it died
+# 19 more times before the next hearth. Two asks stand at least one guild
+# jobs pass apart (900 seconds), so rows this close to the ask they retry are
+# that ask.
+RESUME_ASK_BURST_MINUTES = 5
 
 
 def _held_since_hearth(m, hearths, recent) -> int:
     """How many level walks of `m` the module refused as held by another verb
-    since its newest landed hearth (`hearths`, the applied hearth rows)."""
+    since its newest landed hearth (`hearths`, the applied hearth rows).
+
+    The rows of one ask count once (RESUME_ASK_BURST_MINUTES): the in-pass
+    attempts of a walk share the ask, so the retry bound stays a count of
+    asks, not of the rows one ask wrote."""
     landed = min(int(r.age_minutes) for r in hearths)
-    return sum(
-        1
-        for r in recent or ()
-        if r.name == m.name
-        and r.action == guildlevel.ACTION
-        and r.status == "error"
-        and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
-        and int(r.age_minutes) <= landed
+    ages = sorted(
+        (
+            int(r.age_minutes)
+            for r in recent or ()
+            if r.name == m.name
+            and r.action == guildlevel.ACTION
+            and r.status == "error"
+            and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
+            and int(r.age_minutes) <= landed
+        ),
+        reverse=True,
     )
+    asks = 0
+    ask_age = None
+    for age in ages:
+        if ask_age is None or ask_age - age > RESUME_ASK_BURST_MINUTES:
+            asks += 1
+            ask_age = age
+    return asks
 
 
 # A landed death-loop hearth can keep its verb hold for a short time. Retry its

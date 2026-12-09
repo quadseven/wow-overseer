@@ -77,6 +77,11 @@ class EnsureStoresResilience(unittest.TestCase):
                 make_ensure("_ensure_guild_run_store"),
             ),
             mock.patch.object(
+                bridge,
+                "_ensure_set_swap_store",
+                make_ensure("_ensure_set_swap_store"),
+            ),
+            mock.patch.object(
                 bridge, "_ensure_standin_store", make_ensure("_ensure_standin_store")
             ),
             mock.patch.object(
@@ -199,6 +204,11 @@ class EnsureStoresResilience(unittest.TestCase):
                 bridge,
                 "_ensure_guild_run_store",
                 make_ensure("_ensure_guild_run_store"),
+            ),
+            mock.patch.object(
+                bridge,
+                "_ensure_set_swap_store",
+                make_ensure("_ensure_set_swap_store"),
             ),
             mock.patch.object(
                 bridge, "_ensure_standin_store", make_ensure("_ensure_standin_store")

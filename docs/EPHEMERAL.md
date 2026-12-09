@@ -297,7 +297,7 @@ SQL are checked against a snapshot of the game databases
     decree: v1
     id: <kebab-case>
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
-    # Or, for `eph report`: proves: <issue number> and box: "<checkbox text or stable prefix>"
+    # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
     world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
     runs: {control: 3, treatment: 3}
@@ -371,7 +371,9 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
-`eph report` posts the named decree's batch result, including each run's UTC
+`eph report` accepts a single issue proof in the configured decree repository,
+using either the proof list or the legacy issue number and box. It posts the
+named decree's batch result, including each run's UTC
 start time and judge reason lines. It ticks one uniquely matching checkbox only
 when every declared control run is `FAIL` and every declared treatment run is
 `PASS`; a missing or ambiguous match leaves the body unchanged. The command
@@ -686,10 +688,21 @@ Role must grant exactly these verbs and no others:
 
 - `leases.coordination.k8s.io`: `get`, `create`, `update`
 - `jobs`: `get`, `list`, `create`, `patch`, `delete`
-- `configmaps`: `list`, `create`, `delete`
-- `pods`, `resourcequotas`: `list`
+- `configmaps`: `list`, `get`, `create`, `patch`, `delete` (`patch` and `get`
+  are for the free-memory map `eph-node-memory`, see below)
+- `pods`, `resourcequotas`: `list`, in the ephemeral namespace only
 - `nodes`, `nodes/proxy`: `get`, on the configured nodes only (the node's
-  allocatable memory, and through the proxy its disk stats and its pods)
+  allocatable memory, and through the proxy its kubelet stats summary, which
+  gives its disk and the working set of every pod on it)
+
+The dispatcher reads each configured node's free memory once per tick, under the
+lease, and publishes it to ConfigMap `eph-node-memory` (`free.json` holds `at`
+and `free`, bytes per node or null when the node could not be read). The memory
+gate uses the same figures. Free memory counts this namespace's unfinished pod
+requests on the node, and every other namespace's pods by the working set the
+summary reports, because the dispatcher does not list pods outside its namespace.
+`submit` picks a node from that map and keeps config order when the map is
+missing or more than 15 minutes old.
 
 Each dispatcher also takes a local owner lock (`~/.ephemeral/dispatch.lock`, or
 `EPH_LOCK`) recording the owner, pid and start time; the cluster Lease holder
@@ -819,8 +832,10 @@ dists or of a bridge-code fix's manual `--control-pin` (a bridge commit) are not
 `--control-history FILE` is a JSON list of past image sets, newest first, that the deploy
 side writes (never a file in this repository): each entry has `worldserver` and `dbimport`
 digests and the `pin` it was built from, plus `bridge` and `bridge_commit` for a bridge
-build. `submit` takes the newest entry whose pin lacks the fix (the same ancestor check as
-above; for a fix in this repository's bridge code, the entry's `bridge_commit`) and whose
+build, and `dungeon_clear_commit` (optional) for the mod-dungeon-clear commit the worldserver
+was built from. `submit` takes the newest entry whose commit lacks the fix (the same ancestor check as
+above; for a fix in this repository's bridge code, the entry's `bridge_commit`; for a fix in
+mod-dungeon-clear, its `dungeon_clear_commit`; otherwise its `pin`) and whose
 digests the registry still serves, fills `--control-worldserver`, `--control-dbimport` and
 `--control-pin` (and `--control-bridge` from the set's `bridge` when the decree turns the bridge on) from it, and records the choice as
 a fidelity delta. It refuses a `TODO` fix commit, an empty or unreadable history, and
@@ -828,6 +843,7 @@ explicit control image flags, including `--control-bridge`. Before creating any
 Jobs, [submit](../ephemeral/submit.py) asks [the control selector](../ephemeral/controlauto.py)
 to check the registry. It skips an entry whose worldserver or db-import digest
 does not resolve, and also checks the bridge digest when the fix is in bridge code.
+An entry whose commit field is missing or not a full sha is unchecked: it is neither picked nor taken as proof that the fix is absent. Until the history carries `dungeon_clear_commit`, `--control auto` refuses a mod-dungeon-clear fix with "could not be checked".
 Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.

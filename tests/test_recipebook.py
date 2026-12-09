@@ -666,6 +666,11 @@ class BuyingOneThatIsActuallyUsable(unittest.TestCase):
         )
         self.assertEqual([b.entry for b in buys], [27686])
 
+    def test_the_pass_feeds_it_from_the_same_read_the_learning_half_used(self):
+        body = _code(_block("    async def _recipebook_once("))
+        self.assertIn("owned = {(item.holder, int(item.entry)) for item in held}", body)
+        self.assertIn("settled, seen, owned)", body)
+
     def test_an_unreachable_house_buys_nothing(self):
         buys, skipped = recipebook.plan_purchases(
             ["Og"], [TENDERLOIN], SKILLS, {"Og": 0}, PURSES, SLOTS
@@ -801,13 +806,21 @@ class TheBridgeDecidesNothing(unittest.TestCase):
         body = _code(_block("def _insert_recipe_buy("))
         self.assertIn("auction.AUCTION_KIND", body)
 
-    def test_the_held_query_reads_inventory_recipes(self):
+    def test_the_held_query_reads_the_carried_side_only(self):
+        """The `use` verb reaches worn gear, the backpack and equipped bags and
+        deliberately not the bank. The query reads banked rows too, for
+        purchase dedup (#3888), but marks which rows are carried, and only
+        those are planned a use (`plan_learns` skips `carried=False`)."""
         src = _source()
         sql = src[
             src.index("_RECIPE_HELD_SQL = (") : src.index("def _fetch_held_recipes(")
         ]
         self.assertIn("character_inventory", sql)
+        self.assertNotIn("character_bank", sql)
         self.assertIn("it.spellid_2 > 0", sql)
+        self.assertIn("(ci.bag = 0 AND ci.slot < 39)", sql)
+        self.assertIn("bag.slot BETWEEN 19 AND 22", sql)
+        self.assertIn("AS carried", sql)
 
     def test_the_listing_query_only_takes_buyouts(self):
         src = _source()

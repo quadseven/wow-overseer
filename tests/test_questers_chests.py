@@ -13,6 +13,7 @@ import unittest
 import classic
 import classquest
 import questers
+import questledger
 from test_questers import (
     HORDE_MASK,
     ORC,
@@ -432,7 +433,10 @@ class AChestQuestIsWorkedNotUnsourced(unittest.TestCase):
 
     def test_a_quest_with_no_chest_read_still_says_unsourced(self):
         p = self.stall(heirloom_world(chests=False))
-        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED_ITEM % WATCH)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, WATCH
+        )
+        self.assertEqual(p.broken[0].reason, expected)
 
     def test_a_waiting_chest_quest_does_not_run_the_clock(self):
         # A quest with a chest to open waits its turn, as one with a creature
