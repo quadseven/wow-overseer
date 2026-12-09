@@ -121,7 +121,9 @@ DISPATCHER_RULES = frozenset(
         ("delete", "jobs"),
         ("list", "pods"),
         ("list", "configmaps"),
+        ("get", "configmaps"),
         ("create", "configmaps"),
+        ("patch", "configmaps"),
         ("delete", "configmaps"),
     }
 )  # fmt: skip
