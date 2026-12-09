@@ -192,6 +192,7 @@ import mountbuy
 import tidy
 import overhear
 import operatorhold
+import passwatch
 import persona
 import preraid
 import priorities
@@ -10863,6 +10864,12 @@ class Bridge(discord.Client):
             asyncio.create_task(coro())
             for coro in self._pass_coroutines(headless=False)
         }
+        # WHERE THE ONE CORE GOES (passwatch.Sampler): the bridge runs at a
+        # whole core, and the report names the app work the busy threads do.
+        # Looked up: the start-path tests load this hook in isolation.
+        watch = globals().get("passwatch")
+        if watch is not None and watch.sampler_enabled():
+            watch.start_sampler(log)
         # Held tasks are never collected, so asyncio never logs "Task
         # exception was never retrieved" for them either: a pass whose
         # exception escapes its own loop would end for the life of the
@@ -28411,7 +28418,10 @@ class Bridge(discord.Client):
         await asyncio.sleep(min(cycle, 45.0))
         while not self.is_closed():
             try:
-                await self._campaign_queue_once()
+                # A PASS THAT CRAWLS SAYS WHERE IT WAITS (passwatch.py): on
+                # wow-dev 2026-12-09 one pass ran past 60 minutes on a busy
+                # core and the log said only that it had not completed.
+                await passwatch.watch("queue", self._campaign_queue_once(), log)
                 _mark_pass_completed("campaign_queue")
             except Exception:
                 log.exception("queue: pass failed; retrying next cycle")
