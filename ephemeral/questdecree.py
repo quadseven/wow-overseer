@@ -27,8 +27,63 @@ _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
 _WHO = re.compile(r"^[A-Za-z]{2,12}$")
 _NAME = re.compile(r"^[A-Za-z][A-Za-z' .:-]{0,60}$")
+_ID = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
+_TOKEN = re.compile(r"<<([A-Z_]+)>>")
 BAG_SLOTS = 2
 DURATION = "45m"
+
+# The decree. render() fills each <<TOKEN>> from a checked value; nothing is
+# formatted into the SQL text from an unchecked input.
+TEMPLATE = """\
+# Quest <<QUEST>> "<<TITLE>>": <<WHO>>, held at the quest's level (<<LEVEL>>) with the
+# quest in its log, starts beside <<GIVER>> and works it to a hand-in. Written
+# by `python3 -m ephemeral questdecree` for #<<ISSUE>>: no live quester is in
+# this quest's band, so only a proving world can show the live box.
+decree: v1
+id: <<ID>>
+proves:
+  - {repo: <<REPO>>, issue: <<ISSUE>>, criterion: <<CRITERION>>}
+fix: {repo: <<REPO>>, commit: "<<FIX>>"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: <<DURATION>>
+cast:
+  - who: <<WHO>>
+    set: {alive: true, level: <<LEVEL>>, quests: {<<QUEST>>: incomplete}, at: {creature: <<GIVER_Q>>}, free_backpack_slots: <<BAGS>>}
+    ceiling: "level <<LEVEL>> to <<LEVEL>>, quest <<QUEST>> status, position at the quest giver, and <<BAGS>> free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: <<WHO>>, quest: <<QUEST>>}
+  - at: 0s
+    roster: {who: <<WHO>>, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-<<QUEST>>-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @<<WHO>> AND quest = <<QUEST>> AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = '<<WHO>>' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-<<QUEST>>-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = <<QUEST>> AND guid = @<<WHO>> AND state = 'completed'
+    expect: {scalar: ">= 1"}
+"""
 
 
 class QuestDecreeError(ValueError):
@@ -77,61 +132,28 @@ def render(
         raise QuestDecreeError(f"who {who!r} is not a character name")
     if not _NAME.match(giver or ""):
         raise QuestDecreeError(f"giver {giver!r} is not a creature name")
+    did = decree or decree_id(quest)
+    if not _ID.match(did):
+        raise QuestDecreeError(f"id {did!r} is not kebab-case")
     criterion = " ".join((criterion or "").split())
     if not criterion:
         raise QuestDecreeError("criterion must be the ticket's live box text")
-    title = " ".join((title or "").split())
-    did = decree or decree_id(quest)
-    return f"""\
-# Quest {quest} "{title}": {who}, held at the quest's level ({level}) with the
-# quest in its log, starts beside {giver} and works it to a hand-in. Written
-# by `python3 -m ephemeral questdecree` for #{issue}: no live quester is in
-# this quest's band, so only a proving world can show the live box.
-decree: v1
-id: {did}
-proves:
-  - {{repo: {repo}, issue: {issue}, criterion: {_quoted(criterion)}}}
-fix: {{repo: {repo}, commit: "{fix}"}}
-world: {{class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {{}}}}
-runs: {{control: 3, treatment: 3}}
-duration: {DURATION}
-cast:
-  - who: {who}
-    set: {{alive: true, level: {level}, quests: {{{quest}: incomplete}}, at: {{creature: {_quoted(giver)}}}, free_backpack_slots: {BAG_SLOTS}}}
-    ceiling: "level {level} to {level}, quest {quest} status, position at the quest giver, and {BAG_SLOTS} free backpack slots for quest items; no items, gold, or gear"
-act:
-  - at: 0s
-    quest_aim: {{who: {who}, quest: {quest}}}
-  - at: 0s
-    roster: {{who: {who}, job: "quest"}}
-observe:
-  - name: cast-is-online
-    role: precondition
-    when: start
-    online: cast
-  - name: quest-{quest}-is-incomplete-at-the-start
-    role: precondition
-    when: start
-    sql: |
-      SELECT COUNT(*) FROM character_queststatus
-      WHERE guid = @{who} AND quest = {quest} AND status = 3
-    expect: {{scalar: "= 1"}}
-  - name: quest-job-reaches-the-character
-    role: precondition
-    when: end
-    sql: |
-      SELECT COUNT(*) FROM overseer_command
-      WHERE target_name = '{who}' AND source = 'eph-judge' AND kind = 'job'
-        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
-    expect: {{scalar: ">= 1"}}
-  - name: quest-{quest}-was-completed-in-ledger
-    role: check
-    when: end
-    sql: |
-      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
-      WHERE quest = {quest} AND guid = @{who} AND state = 'completed'
-    expect: {{scalar: ">= 1"}}
-"""
+    values = {
+        "QUEST": str(quest),
+        "TITLE": " ".join((title or "").split()).replace('"', "'"),
+        "WHO": who,
+        "LEVEL": str(level),
+        "GIVER": giver,
+        "GIVER_Q": _quoted(giver),
+        "ISSUE": str(issue),
+        "ID": did,
+        "REPO": repo,
+        "CRITERION": _quoted(criterion),
+        "FIX": fix,
+        "DURATION": DURATION,
+        "BAGS": str(BAG_SLOTS),
+    }
+    return _TOKEN.sub(lambda m: values[m.group(1)], TEMPLATE)
 
 
 def write(out: pathlib.Path, text: str, anchors=None, schema=None) -> list:

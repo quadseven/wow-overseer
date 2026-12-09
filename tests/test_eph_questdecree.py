@@ -34,6 +34,7 @@ class Render(unittest.TestCase):
     def test_the_decree_lints_strict_and_carries_the_box_as_its_criterion(self):
         text = render()
         self.assertEqual(lint.lint_text(text), [])
+        self.assertNotIn("<<", text)
         doc = loads(text)
         self.assertEqual(doc["id"], "quest-826-at-quest-level")
         self.assertEqual(
@@ -72,6 +73,7 @@ class Render(unittest.TestCase):
             {"giver": ""},
             {"criterion": "  "},
             {"repo": "wow-overseer"},
+            {"decree": "Bad_ID"},
         ):
             with self.subTest(**{k: str(v) for k, v in kw.items()}):
                 with self.assertRaises(questdecree.QuestDecreeError):
