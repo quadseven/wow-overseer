@@ -5,17 +5,37 @@ timeout never reads as a finished plan, that concurrent callers share one
 build, that a failure is not stored and is retried only after its backoff,
 and that the readiness handler waits for the catalog only briefly and starts
 it before its base reads.
+
+The fixture tests at the bottom drive the real map_server._fetch_preraid over
+the in-memory realm reader, the seam of test_get_handlers.py: a cold, a
+timed-out and a warm catalog, and two cold requests sharing one build.
 """
 
 import pathlib
+import sys
 import threading
 import unittest
+from unittest import mock
+
+from _stub_modules import PYMYSQL, stub_modules
 
 import preraid
 from preraidcatalog import BUILDING, READY, UNAVAILABLE, CatalogFlight
 
 HERE = pathlib.Path(__file__).resolve().parent
-SERVER = (HERE.parent / "map_server.py").read_text(encoding="utf-8")
+REPO = HERE.parent
+SERVER = (REPO / "map_server.py").read_text(encoding="utf-8")
+
+sys.path.insert(0, str(REPO))
+# The fixture tests below drive the real map_server fetch, so map_server is
+# imported the way test_get_handlers.py imports it: with the driver stubbed.
+with stub_modules(pymysql=PYMYSQL):
+    import map_server
+    import realmread
+
+    # The rows the in-memory realm answers, shared with test_preraid's own
+    # fixtures so the warm scenario plans exactly the loot that file pins.
+    import test_preraid
 
 
 class FakeClock:
@@ -131,6 +151,32 @@ class CatalogFlightTests(unittest.TestCase):
         self.assertEqual(flight.get(5), ({}, UNAVAILABLE))
         self.assertEqual(flight.reason, "the read timed out")
 
+    def test_a_build_dying_on_anything_still_releases_its_waiters(self):
+        """A build that raises past `Exception` (a fixture escape, a kill
+        signal) must leave the same answer as any failure: the flight is
+        cleared, the waiters are told, and the backoff applies. A wedged
+        flight would hold readiness at `building` until the process restarts."""
+
+        class NotAnError(BaseException):
+            pass
+
+        clock = FakeClock()
+        calls = []
+
+        def build():
+            calls.append(1)
+            if len(calls) == 1:
+                raise NotAnError("not an Exception subclass")
+            return {"entry": 9}
+
+        flight = CatalogFlight(build, wait=5, backoff=60, clock=clock)
+        self.assertEqual(flight.get(5), ({}, UNAVAILABLE))
+        self.assertEqual(flight.get(5), ({}, UNAVAILABLE))
+        self.assertEqual(len(calls), 1, "rebuilt inside the backoff")
+        clock.now += 61
+        self.assertEqual(flight.get(5), ({"entry": 9}, READY))
+        self.assertEqual(len(calls), 2)
+
 
 class FamilyViewCatalogTests(unittest.TestCase):
     MEMBERS = [{"name": "Alpha", "level": 60}]
@@ -169,6 +215,122 @@ class FamilyViewCatalogTests(unittest.TestCase):
     def test_default_catalog_state_is_ready(self):
         view = preraid.family_view(["Alpha"], self.MEMBERS, [], {}, [], [], [])
         self.assertEqual(view["catalog"], READY)
+
+
+class ReadinessFetchFixtureTests(unittest.TestCase):
+    """GET /api/raidgoals's fetch over the in-memory realm reader.
+
+    The seam of test_get_handlers.py and test_apiv2_goal.py: the real
+    map_server._fetch_preraid runs against realmread.Memory, and the catalog
+    comes from a CatalogFlight the test controls. A cold, a timed-out and a
+    warm build then show what a request on the readiness path would see,
+    which the source-shape wiring tests above cannot say.
+    """
+
+    NAMES = ["Grug", "Ugga", "Og"]
+
+    @classmethod
+    def setUpClass(cls):
+        # Keyed by the SQL constants themselves: every one is a template
+        # with {holes}, which realmread.Memory matches on any filling.
+        cls.answers = {
+            preraid.MEMBERS_SQL: test_preraid.member_rows(),
+            preraid.WORN_SQL: test_preraid.worn_rows(),
+            preraid.PROGRESS_REWARDED_SQL: [],
+            preraid.PROGRESS_LOG_SQL: [],
+            preraid.PROGRESS_ITEMS_SQL: [],
+        }
+
+    def reader(self):
+        return realmread.Memory(dict(self.answers))
+
+    def fetch(self, flight, rd):
+        with mock.patch.object(map_server, "_CATALOG_FLIGHT", flight):
+            return map_server._fetch_preraid(rd, list(self.NAMES))
+
+    def test_a_cold_catalog_answers_the_reads_and_names_the_plan_unready(self):
+        gate = threading.Event()
+
+        def build():
+            gate.wait(5)
+            return test_preraid.catalog()
+
+        rd = self.reader()
+        flight = CatalogFlight(build, wait=0.05)
+        prep = self.fetch(flight, rd)
+        self.assertEqual(prep["catalog"], BUILDING)
+        self.assertEqual(prep["items"], {})
+        # THE BASE READS STILL RAN while the catalog built: the readiness
+        # answer does not wait on the catalog for its own data.
+        self.assertEqual(len(rd.asked), 5)
+        self.assertTrue(prep["member_rows"], "the roster read did not answer")
+        view = preraid.family_view(list(self.NAMES), **prep)
+        self.assertIn("still being read", view["line"])
+        self.assertEqual(view["members"], [])
+        gate.set()
+
+    def test_a_timed_out_catalog_keeps_the_reads_and_never_reads_complete(self):
+        def build():
+            raise PYMYSQL.err.OperationalError(
+                2013, "Lost connection to MySQL server during query (timed out)"
+            )
+
+        rd = self.reader()
+        flight = CatalogFlight(build, wait=0.05)
+        prep = self.fetch(flight, rd)
+        self.assertEqual(prep["catalog"], UNAVAILABLE)
+        self.assertEqual(prep["items"], {})
+        self.assertEqual(flight.reason, "the read timed out")
+        self.assertEqual(len(rd.asked), 5)
+        self.assertTrue(prep["member_rows"], "the roster read did not answer")
+        view = preraid.family_view(list(self.NAMES), **prep)
+        self.assertIn("could not be read just now", view["line"])
+        self.assertEqual(view["members"], [])
+        self.assertNotEqual(view["catalog"], READY)
+
+    def test_a_ready_catalog_reaches_the_view_with_its_loot_and_sources(self):
+        found = test_preraid.catalog()
+        rd = self.reader()
+        flight = CatalogFlight(lambda: dict(found), wait=0.05)
+        prep = self.fetch(flight, rd)
+        self.assertEqual(prep["catalog"], READY)
+        self.assertEqual(prep["items"], found)
+        view = preraid.family_view(list(self.NAMES), **prep)
+        self.assertIn("Dire Maul", view["line"])
+        grug = next(m for m in view["members"] if m["name"] == "Grug")
+        # The plan's own loot and its source, the same catalog the flight
+        # built, not a view recomputed from anything else.
+        self.assertIn("Breastplate of Valor", grug["line"])
+        self.assertIn("General Drakkisath", grug["line"])
+
+    def test_two_cold_requests_share_one_build_and_both_land_ready(self):
+        gate = threading.Event()
+        calls = []
+
+        def build():
+            calls.append(1)
+            gate.wait(5)
+            return test_preraid.catalog()
+
+        flight = CatalogFlight(build, wait=5)
+        preps = []
+
+        def request():
+            rd = self.reader()
+            preps.append(self.fetch(flight, rd))
+
+        threads = [threading.Thread(target=request) for _ in range(2)]
+        for t in threads:
+            t.start()
+        gate.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(len(calls), 1, "two cold requests built twice")
+        self.assertEqual(len(preps), 2)
+        for prep in preps:
+            self.assertEqual(prep["catalog"], READY)
+            self.assertTrue(prep["items"], "the shared catalog did not land")
+            self.assertEqual(len(prep["member_rows"]), 3)
 
 
 class ReadinessWiringTests(unittest.TestCase):

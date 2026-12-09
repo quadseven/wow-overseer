@@ -93,7 +93,7 @@ class CatalogFlight:
     def _launch_locked(self) -> bool:
         """Start a build if allowed. False while a failure is inside its backoff."""
         if self._value is not None or self._flight is not None:
-            return self._flight is not None or self._value is not None
+            return True
         if (
             self._failed_at is not None
             and self._clock() - self._failed_at < self.backoff
@@ -121,12 +121,17 @@ class CatalogFlight:
             if not value:
                 self.reason = "the realm returned no loot"
                 log.warning("preraid catalog unavailable: %s", self.reason)
-        with self._lock:
-            if value:
-                self._value = value
-                self.reason = ""
-                flight.ok = True
-            else:
-                self._failed_at = self._clock()
-            self._flight = None
-            flight.done.set()
+        finally:
+            # EVERY end of a build releases the waiters and clears the flight,
+            # whatever it raised: a build that dies on anything at all is a
+            # failure to retry after the backoff, never a flight that wedges
+            # the catalog in `building` until the process restarts.
+            with self._lock:
+                if value:
+                    self._value = value
+                    self.reason = ""
+                    flight.ok = True
+                else:
+                    self._failed_at = self._clock()
+                self._flight = None
+                flight.done.set()
