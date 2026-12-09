@@ -99,7 +99,11 @@ FRESH_SECONDS = 600
 # Guild jobs sleep this long after each pass. Keep an idle roster's last
 # observed class hold visible through that interval and one pass's grace.
 GUILD_JOBS_DEFAULT_CYCLE_SECONDS = 900
-CLASS_HOLD_HISTORY_SECONDS = GUILD_JOBS_DEFAULT_CYCLE_SECONDS + FRESH_SECONDS
+# Two cycles plus the freshness margin. A family's pass is written about every
+# 30 minutes on the live realm (2026-12-09), more than one cycle with its grace,
+# so one cycle plus grace let the last reason expire before the next pass and
+# the seat read "Idle: no errand and no hold found" for part of every cycle.
+CLASS_HOLD_HISTORY_SECONDS = 2 * GUILD_JOBS_DEFAULT_CYCLE_SECONDS + FRESH_SECONDS
 CLASS_QUEST_HELD = "class_quest_held"
 PLANNER_HELD = "planner_held"
 SHEET_STEPS = 5
