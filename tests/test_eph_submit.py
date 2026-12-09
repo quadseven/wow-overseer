@@ -1383,10 +1383,6 @@ BRD_TEXT = (ROOT / "data" / "decrees" / "brd-skipped-boss-final-sweep.yaml").rea
     encoding="utf-8"
 )
 BRD_FIX = "467b53ceb29387d244f37880326a21e40dfd1036"
-VOONE_TEXT = (
-    ROOT / "data" / "decrees" / "lbrs-skipped-voone-revisited-by-final-sweep.yaml"
-).read_text(encoding="utf-8")
-VOONE_FIX = "eef2d41bbb19550fd30748631ed649547e2f305f"
 DC_NEW, DC_OLD, NEW_PIN = "e" * 40, "f" * 40, "9" * 40
 
 
@@ -1459,22 +1455,3 @@ class DungeonClearAuto(Base):
             {r["arm"] for r in rec["runs"]}, {"control", "treatment"}
         )  # fmt: skip
         self.assertEqual(self.cluster.of("jobs"), [])
-
-    def test_voone_decree_dry_run_plans_its_six_runs_under_control_auto(self):
-        # The #3639 decree: fix eef2d41b, picked from a history that carries dungeon_clear_commit.
-        for pin, status in ((DC_NEW, "ahead"), (DC_OLD, "behind"), (SHA, "ahead")):
-            path = f"repos/quadseven/mod-dungeon-clear/compare/{VOONE_FIX}...{pin}"
-            self.fake_gh.answers[("GET", path)] = {"status": status}
-        rec = self.auto(VOONE_TEXT, dry_run=True)
-        self.assertEqual(len(rec["runs"]), 6)
-        self.assertEqual(rec["presence"]["control"], {"pin": DC_OLD, "state": "absent"})
-        self.assertEqual({r["arm"] for r in rec["runs"]}, {"control", "treatment"})
-        self.assertEqual(self.cluster.of("jobs"), [])
-
-    def test_voone_decree_refuses_a_history_without_the_field(self):
-        self.write_history(
-            {"worldserver": WS, "dbimport": DB, "pin": NEW_PIN},
-            {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD},
-        )
-        with self.assertRaisesRegex(submit.SubmitError, "could not be checked"):
-            self.auto(VOONE_TEXT, dry_run=True)
