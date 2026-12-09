@@ -71,6 +71,7 @@ import situation
 from panel import _CLASS_NAMES, _RACE_NAMES
 
 from . import activity
+from ._context import shared_build
 from ._scope import holes
 
 log = logging.getLogger(__name__)
@@ -1224,10 +1225,7 @@ def _roster_payload(ctx) -> dict:
     # /api/v2/roster and /api/v2/stuck are the same build, and a cold page
     # load asks for both at once (the view and the nav badge): one build
     # serves both when the server shares its reads.
-    shared = getattr(ctx, "shared", None)
-    if shared is not None:
-        return shared.get("/api/v2/roster", lambda: _build_roster(ctx))
-    return _build_roster(ctx)
+    return shared_build(ctx, "/api/v2/roster", _build_roster)
 
 
 def _build_roster(ctx) -> dict:
