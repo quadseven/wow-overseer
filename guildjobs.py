@@ -7834,6 +7834,14 @@ def death_loop_first(
     if not _in_loop_zone(m, loop):
         if food is not None:
             return food[0], food[1], "", ""
+        # BAG ROOM BEFORE THE WALK ON. A seat with full bags loots nothing and
+        # takes no upgrade, so it walks on to die in the next zone too: 90% of
+        # the members dying 12 or more times a day on 2026-12-09 had no free
+        # slot, and no seat among them banked anything in that day, because
+        # this rung's walk on came first on every pass.
+        step = seat_loop_first(m, kept, recent, cap)
+        if step is not None:
+            return step, step.said, held, ""
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
         )
