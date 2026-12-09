@@ -86,8 +86,11 @@ class Pass:
         aims=None,
         aim_error=None,
         active_steps=None,
+        avoid_memos=None,
     ):
         self.members = list(members)
+        self.avoid_memos = dict(avoid_memos or {})
+        self.avoid_writes, self.avoid_drops = [], []
         self.ledger = dict(ledger or {})
         self.ledger_reasons = dict(ledger_reasons or {})
         self.cat = cat or world()
@@ -153,6 +156,12 @@ class Pass:
     def _write_memos(self, _clock, broken, _now):
         self.broken_written = {name: dict(rows) for name, rows in broken.items()}
 
+    def _avoid_upsert(self, kind, subject, value, _since, expires):
+        self.avoid_writes.append((subject, value, expires))
+
+    def _avoid_delete(self, kind, subject):
+        self.avoid_drops.append(subject)
+
     def _write_judged(self, judged, _now):
         self.judged_written = dict(judged)
 
@@ -174,6 +183,9 @@ class Pass:
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
+                _death_avoid_memos=lambda: dict(self.avoid_memos),
+                _memo_upsert=self._avoid_upsert,
+                _memo_delete=self._avoid_delete,
             ),
             mock.patch.object(bridge.asyncio, "to_thread", to_thread),
             mock.patch.object(bridge.time, "time", return_value=now),
@@ -717,6 +729,84 @@ class TheQuesterPass(unittest.TestCase):
         (step,) = run.run().started
         self.assertIsNone(step.walk)
         self.assertTrue(step.rows[0].command.startswith("ride-to-stop map:1 "))
+
+
+FERALAS = 357
+TAHOMI_KILLER = "Gordunni Mage-Lord"
+
+
+def feralas_deaths(
+    name="Tahomi", level=42, ages=(60, 600, 1200, 1800, 2400, 3000, 3540)
+):
+    """Seven level-42 deaths in Feralas inside an hour, the measured shape of a loop."""
+    return [
+        {
+            "name": name,
+            "zone": FERALAS,
+            "map": 1,
+            "level": level,
+            "killer": TAHOMI_KILLER,
+            "age": age,
+        }
+        for age in ages
+    ]
+
+
+def loop_facts(rows, levels):
+    loops, _risks, avoided = deathloop.judge(rows, levels)
+    return {"loops": loops, "recent": (), "leveling": None, "avoided": avoided}
+
+
+class TheQuesterDeathAvoidance(unittest.TestCase):
+    """The quester pass publishes the zones a loop leaves avoided (#3642), as the
+    family pass does, so native idle movement keeps a looping quester out of them."""
+
+    def test_a_looping_quester_keeps_its_zone_avoided_outside_it(self):
+        tahomi = quester("Tahomi", level=42, map_id=1, zone_id=ELWYNN)
+        run = Pass(
+            [tahomi],
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 42}),
+        ).run(now=100.0)
+
+        self.assertEqual(
+            [(name, value) for name, value, _ in run.avoid_writes],
+            [("Tahomi", {"zones": [FERALAS]})],
+        )
+        self.assertEqual(run.avoid_drops, [])
+
+    def test_the_avoidance_is_published_when_the_quester_escapes_by_hearth(self):
+        tahomi = quester(
+            "Tahomi",
+            level=42,
+            map_id=1,
+            zone_id=FERALAS,
+            home_map=0,
+            home_zone=1,
+            home_x=50.0,
+            home_y=50.0,
+        )
+        run = Pass(
+            [tahomi],
+            cat=world(),
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 42}),
+        ).run(now=100.0)
+
+        self.assertEqual([step.action for step in run.started], ["hearth"])
+        self.assertEqual(
+            [(name, value) for name, value, _ in run.avoid_writes],
+            [("Tahomi", {"zones": [FERALAS]})],
+        )
+
+    def test_the_avoidance_clears_when_the_quester_gains_a_level(self):
+        tahomi = quester("Tahomi", level=43, map_id=1, zone_id=ELWYNN)
+        run = Pass(
+            [tahomi],
+            avoid_memos={"Tahomi": ({"zones": [FERALAS]}, 1900.0)},
+            death_facts=loop_facts(feralas_deaths(), {"Tahomi": 43}),
+        ).run(now=100.0)
+
+        self.assertEqual(run.avoid_writes, [])
+        self.assertEqual(run.avoid_drops, ["Tahomi"])
 
 
 if __name__ == "__main__":
