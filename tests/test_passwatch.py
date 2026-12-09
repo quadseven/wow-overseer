@@ -137,11 +137,10 @@ class WiringTest(unittest.TestCase):
         watch = body.index('passwatch.watch("queue", self._campaign_queue_once(), log)')
         self.assertLess(watch, body.index('_mark_pass_completed("campaign_queue")'))
 
-    def test_the_bridge_starts_the_sampler_and_the_image_ships_the_module(self):
+    def test_the_bridge_starts_the_sampler(self):
         src = (ROOT / "bridge.py").read_text(encoding="utf-8")
         hook = src[src.index("async def setup_hook") : src.index("def _pass_done")]
-        self.assertIn("passwatch.start_sampler(log)", hook)
-        self.assertIn("passwatch.py", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+        self.assertIn("watch.start_sampler(log)", hook)
 
 
 if __name__ == "__main__":

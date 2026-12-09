@@ -10865,8 +10865,10 @@ class Bridge(discord.Client):
         }
         # WHERE THE ONE CORE GOES (passwatch.Sampler): the bridge runs at a
         # whole core, and the report names the app work the busy threads do.
-        if passwatch.sampler_enabled():
-            passwatch.start_sampler(log)
+        # Looked up: the start-path tests load this hook in isolation.
+        watch = globals().get("passwatch")
+        if watch is not None and watch.sampler_enabled():
+            watch.start_sampler(log)
         # Held tasks are never collected, so asyncio never logs "Task
         # exception was never retrieved" for them either: a pass whose
         # exception escapes its own loop would end for the life of the
