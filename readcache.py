@@ -127,12 +127,20 @@ class ReadCache:
         try:
             value = build()
             flight.ok, flight.value = True, value
-            self._store(key, value, ttl, stale)
+            self._store(key, value, ttl, stale, flight)
             return value
         finally:
             with self._lock:
-                self._flights.pop(key, None)
+                self._drop_flight(key, flight)
             flight.done.set()
+
+    def _drop_flight(self, key: str, flight: _Flight) -> None:
+        """Forget `flight` for `key` if it is still the key's flight. Hold the lock.
+
+        A discard may have dropped it already, and a newer flight may own the key.
+        """
+        if self._flights.get(key) is flight:
+            self._flights.pop(key)
 
     def share(
         self,
@@ -182,7 +190,7 @@ class ReadCache:
 
     def _finish_refresh(self, key, flight) -> None:
         with self._lock:
-            self._flights.pop(key, None)
+            self._drop_flight(key, flight)
             self._refreshing -= 1
         flight.done.set()
 
@@ -191,14 +199,24 @@ class ReadCache:
         try:
             value = build()
             flight.ok, flight.value = True, value
-            self._store(key, value, ttl, stale)
+            self._store(key, value, ttl, stale, flight)
         except Exception:
             pass
         finally:
             self._finish_refresh(key, flight)
 
-    def _store(self, key: str, value: Any, ttl: float, stale: float = 0.0) -> None:
+    def _store(
+        self,
+        key: str,
+        value: Any,
+        ttl: float,
+        stale: float = 0.0,
+        flight: _Flight | None = None,
+    ) -> None:
         with self._lock:
+            # A discarded build must not restore an answer from before a write.
+            if flight is not None and self._flights.get(key) is not flight:
+                return
             now = self._clock()
             for k in [k for k, e in self._entries.items() if e[1] <= now]:
                 del self._entries[k]
@@ -218,3 +236,14 @@ class ReadCache:
             pool, self._pool = self._pool, None
         if pool is not None:
             pool.shutdown(wait=wait)
+
+    def discard(self, key: str) -> None:
+        """Forget one key's kept value, leaving the other keys alone.
+
+        A read that a write on the same path invalidates uses this so the
+        next caller builds fresh instead of being served the answer from
+        before the write, without dropping every other shared read.
+        """
+        with self._lock:
+            self._entries.pop(key, None)
+            self._flights.pop(key, None)
