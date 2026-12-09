@@ -1,0 +1,80 @@
+# quadseven/mod-overseer#1813: Bluk, the level 53 draenei shaman, idle in
+# Darnassus because `cross-to-map map:530` came back NoRoute. The module's
+# route now prices (Elune's Blessing, Auberdine to Valaar's Berth, both berths
+# surveyed in the dev realm's 2026-12-09 start-up catalogue; the island first
+# leg to Auberdine is mod-overseer#1481's own live check), so the box's
+# receipt is one of two arms: the crossing applied with Bluk arrived on map
+# 530, or a refusal whose detail names the route wall ("no transport ..." or
+# "no same-map transport ..."), never a transient gate wall (busy, dead, in
+# combat) that would fake the refusal arm. The fix named is the Dark Portal
+# level sentence that arms a level 53 refusal (#1852's squash), but the world's
+# mesh survey is the variable this decree actually watches, so the criterion
+# is deliberately written narrower than the ticket's "Live Bluk" box: a pass
+# posts evidence and ticks nothing. Say so in the PR.
+decree: v1
+id: bluk-cross-to-map-530-from-darnassus
+proves:
+  - repo: quadseven/mod-overseer
+    issue: 1813
+    criterion: "in a proving world, Bluk's cross-to-map map:530 row from Darnassus ends applied with Bluk arrived on map 530, or refused with a detail that names the route wall"
+fix: {repo: quadseven/mod-overseer, commit: "617ef9349e8e422e33bf333039c3220dd808b951"}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Bluk
+    set: {alive: true, at: {captured: bluk-darnassus}}
+    ceiling: "position only; nothing granted"
+act:
+  - at: 0s
+    command: {who: Bluk, kind: job, text: "cross-to-map map:530"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: bluk-starts-an-alive-shaman-in-darnassus
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters
+      WHERE guid = @cast0 AND race = 11 AND class = 7 AND level = 53
+        AND map = 1 AND zone = 1657 AND instance_id = 0 AND health > 0
+    expect: {scalar: "= 1"}
+  # The act reached the character and the row ended. An error receipt counts
+  # only when its detail is the route wall: a gate wall (busy, dead, in
+  # combat, at the cap) means the run never reached the scenario, so the
+  # precondition fails and the run is INVALID rather than a fake pass.
+  - name: the-row-produced-a-terminal-receipt
+    role: precondition
+    when: end
+    sql: |
+      SELECT id, status, detail, JSON_UNQUOTE(JSON_EXTRACT(
+        CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.outcome'))
+      FROM overseer_command WHERE target_name = 'Bluk' AND kind = 'job'
+        AND command = 'cross-to-map map:530'
+        AND source = 'eph-judge' AND created_at >= @t0
+        AND (status, JSON_UNQUOTE(JSON_EXTRACT(
+          CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.outcome')))
+          IN (('applied', 'arrived'), ('error', 'refused'), ('unchanged', 'timeout'))
+        AND (status <> 'error' OR detail LIKE 'no transport%'
+          OR detail LIKE 'no same-map transport%')
+    expect: {rows: 1}
+  - name: bluk-received-a-route-or-a-named-wall
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Bluk' AND kind = 'job'
+        AND command = 'cross-to-map map:530'
+        AND source = 'eph-judge' AND created_at >= @t0
+        AND (
+          (status = 'applied' AND JSON_UNQUOTE(JSON_EXTRACT(
+            CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.outcome')) = 'arrived'
+           AND EXISTS (SELECT 1 FROM characters c
+             WHERE c.guid = @cast0 AND c.map = 530))
+          OR (status = 'error' AND JSON_UNQUOTE(JSON_EXTRACT(
+            CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.outcome')) = 'refused'
+           AND (detail LIKE 'no transport%' OR detail LIKE 'no same-map transport%'))
+        )
+    expect: {scalar: "= 1"}
