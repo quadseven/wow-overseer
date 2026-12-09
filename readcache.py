@@ -218,3 +218,13 @@ class ReadCache:
             pool, self._pool = self._pool, None
         if pool is not None:
             pool.shutdown(wait=wait)
+
+    def discard(self, key: str) -> None:
+        """Forget one key's kept value, leaving the other keys alone.
+
+        A read that a write on the same path invalidates uses this so the
+        next caller builds fresh instead of being served the answer from
+        before the write, without dropping every other shared read.
+        """
+        with self._lock:
+            self._entries.pop(key, None)

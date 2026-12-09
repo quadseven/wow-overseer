@@ -1256,6 +1256,41 @@ def _ensure_command_store() -> None:
             log.info("overseer_command: added idx_kind_target_id")
 
 
+def _ensure_jev_agree_index() -> None:
+    # The Decree's Jev card builds the OpenAI agreement report on every
+    # request (map_server _decree -> _fetch_jev_view -> jev_openai
+    # fetch_report). Its statement is `SELECT kind, SUM(agree = 1), COUNT
+    # (agree) ... WHERE backend = 'openai' AND agree IS NOT NULL AND
+    # created_at > NOW() - INTERVAL 14 DAY GROUP BY kind`. With only
+    # idx_kind_time (kind, created_at) MySQL walks the whole index and looks
+    # up each row for backend and agree: 18.4 s on average and 72 s at peak
+    # on the dev realm (#3624, #2051). (backend, created_at, kind, agree)
+    # answers it as one index range for a single backend, covering every
+    # column the statement reads. The table is the bridge's own, but the
+    # ensure is still guarded and its failure never stops start-up.
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM information_schema.TABLES "
+            "WHERE table_schema = DATABASE() "
+            "  AND table_name = 'overseer_jev_judgment'"
+        )
+        if not (cur.fetchone() or {}).get("n"):
+            return
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM information_schema.STATISTICS "
+            "WHERE table_schema = DATABASE() "
+            "  AND table_name = 'overseer_jev_judgment' "
+            "  AND index_name = 'idx_backend_time_kind_agree'"
+        )
+        if not (cur.fetchone() or {}).get("n"):
+            cur.execute(
+                "ALTER TABLE overseer_jev_judgment "
+                "ADD KEY idx_backend_time_kind_agree "
+                "(backend, created_at, kind, agree)"
+            )
+            log.info("overseer_jev_judgment: added idx_backend_time_kind_agree")
+
+
 def _insert_thought(name: str, source: str, text: str) -> None:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
@@ -10863,6 +10898,7 @@ class Bridge(discord.Client):
             _ensure_dungeon_run_event_store,
             _ensure_event_store,
             _ensure_command_store,
+            _ensure_jev_agree_index,
             _ensure_goal_store,
             _ensure_sample_store,
             _ensure_economy_store,
@@ -10886,6 +10922,7 @@ class Bridge(discord.Client):
                     _ensure_dungeon_run_event_store,
                     _ensure_event_store,
                     _ensure_command_store,
+                    _ensure_jev_agree_index,
                 ):
                     # An index on a worldserver table speeds a read; its
                     # absence never breaks one, so it never stops the bridge.

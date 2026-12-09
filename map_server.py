@@ -5274,11 +5274,15 @@ SHARED_READ_SECONDS = 5.0
 # 200 is ever kept, and a refresh that fails keeps the good one. Every path
 # here is a plain read keyed by path and query, with no per-caller data
 # (tests/test_shared_reads.py lists them and the parameters they take). The
-# decree, council and health routes are #2051's, not these.
+# council and health routes are still #2051's, not these. The decree console's
+# poll joined them in #3624: its GET is a plain read, and a cold build pays the
+# Jev card, so it shares a build and a stale window like the rest. Its POST (an
+# order) stays out of the cache and drops the entry.
 SLOW_READ_STALE_SECONDS = 30.0
 # The aura and meter probes describe a fight in progress: a short window.
 LIVE_PROBE_STALE_SECONDS = 10.0
 ROUTE_META = {
+    "/api/decree": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/raidgoals": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/levelroute": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/needs": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
@@ -7156,6 +7160,10 @@ class Handler(BaseHTTPRequestHandler):
                     "error": order.refusal, "section": order.section,
                 }).encode())
                 return
+            # An accepted order must show on the next poll, so the shared GET
+            # answer built before it is dropped rather than served stale for
+            # its window (#3624). A refusal wrote nothing and keeps it.
+            SHARED_READS.discard(_shared_key("/api/decree", {}))
             log.info("decree: section=%s asked=%d changed=%d",
                      order.section, order.asked, changed)
             self._send(200, "application/json",

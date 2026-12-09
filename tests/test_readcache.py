@@ -88,6 +88,16 @@ class TheCache(unittest.TestCase):
         cache.get("/a", build)
         self.assertEqual(build.calls, 2)
 
+    def test_discard_forgets_one_key_and_leaves_the_others(self):
+        self.cache.get("/a", Counter("a"))
+        self.cache.get("/b", Counter("b"))
+        self.cache.discard("/a")
+        self.assertEqual(sorted(self.cache._entries), ["/b"])
+        build = Counter("a")
+        self.assertEqual(self.cache.get("/a", build), "a 1")
+        self.assertEqual(build.calls, 1)
+        self.assertEqual(self.cache.get("/b", Counter("b")), "b 1")
+
     def test_old_entries_go_and_the_count_is_capped(self):
         cache = readcache.ReadCache(5.0, max_entries=2, clock=self.clock)
         for key in ("/1", "/2", "/3"):
