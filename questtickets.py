@@ -28,6 +28,7 @@ PURE but for `SqlStore` (a cursor) and `client_from_env` (HTTPS).
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ from datetime import datetime
 import questledger
 import raidteams
 import similar_issues
+
+log = logging.getLogger(__name__)
 
 # The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575,
 # which reached GitHub's 100 sub-issue limit, so part 3 is #3758. A ticket filed
@@ -603,6 +606,10 @@ class SqlStore:
             )
         except Exception as exc:  # noqa: BLE001 - only a missing table/column is read as none
             if getattr(exc, "args", (None,))[0] in (1054, 1146):
+                log.warning(
+                    "questtickets: no naturalize ledger to read played completions: %s",
+                    exc,
+                )
                 return {}
             raise
         return {int(r["quest"]): int(r["n"]) for r in self.cur.fetchall()}

@@ -167,7 +167,17 @@ class PlayedCompletionsRetireTheTicket(unittest.TestCase):
     def test_a_missing_naturalize_ledger_reads_as_no_completions(self):
         cur = mock.Mock()
         cur.execute.side_effect = Exception(1146, "table is missing")
-        self.assertEqual(qt.SqlStore(cur).rewarded({QUEST}), {})
+        with self.assertLogs("questtickets", "WARNING"):
+            self.assertEqual(qt.SqlStore(cur).rewarded({QUEST}), {})
+
+    def test_any_other_read_fault_is_raised_not_read_as_none(self):
+        cur = mock.Mock()
+        for exc in (Exception(2013, "lost connection"), Exception(1142, "denied")):
+            with self.subTest(exc=exc):
+                cur.execute.side_effect = exc
+                with self.assertRaises(Exception) as caught:
+                    qt.SqlStore(cur).rewarded({QUEST})
+                self.assertIs(caught.exception, exc)
 
     def test_the_catalogue_reads_the_suggested_group(self):
         self.assertIn("SuggestedGroupNum", questcatalogue.QUESTS_SQL)
