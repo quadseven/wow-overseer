@@ -1724,7 +1724,7 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
     giver and taker of quest 893 Weapons of Choice, waits 275 seconds, and
     three refusals inside one window marked the quest broken ("the quest giver
     would not give it: no giver of that quest in reach"). The take is asked
-    again once the newest refusal is older than the respawn wait, and such
+    again once the newest refusal is at least the respawn wait old, and such
     refusals of a slow giver are no longer counted toward the broken verdict
     (`_giver_failure`). A giver the world brings back sooner, or one of many
     spawns, keeps the old path: its refusals count, and three of them break the
