@@ -1626,16 +1626,19 @@ def refusals(name, tried, free_slots=None) -> dict:
     return out
 
 
-def owned_reward_refusal_holds(member: Member, held: dict) -> frozenset[int]:
-    """Identify stale hand-in refusals explained by an owned unique reward."""
-    reasons = {
-        questledger.format_reason(questledger.BrokenKind.REFUSED_TURN_IN_REWARD),
-        questledger.format_reason(questledger.BrokenKind.CANNOT_TURN_IN_REWARD),
-    }
+def owned_reward_holds(member: Member, held: dict) -> frozenset[int]:
+    """Identify held rows an owned unique reward explains.
+
+    The core cannot award a second copy of a unique item, so a quest whose
+    fixed reward is already owned is held for its turn-in, never judged
+    broken: the hand-in refusal and the no-objective stall it leaves behind
+    are both the one hold. Whatever an earlier pass wrote in the memo is
+    dropped here; the plan re-derives any world fact that still stands.
+    """
     return frozenset(
         qid
         for qid in member.owned_unique_rewards
-        if qid in member.quest_log and held.get(qid) in reasons
+        if qid in member.quest_log and qid in held
     )
 
 
@@ -2806,8 +2809,10 @@ def next_move(
         for qid, status in member.quest_log.items()
         if _quest_complete(cat.quest(qid), status, member.quest_progress.get(qid, 0))
     }
-    # 1. A broken quest it holds is dropped.
-    move = _drop(cat, member, broken, found, complete | logged_complete)
+    # 1. A broken quest it holds is dropped, but never one it only waits to
+    # hand in: an owned unique reward is a hold on the turn-in, not a fault.
+    keep = complete | logged_complete | set(member.owned_unique_rewards)
+    move = _drop(cat, member, broken, found, keep)
     if move is not None:
         return move, "", []
     skip = set(broken) | {b.quest for b in found}

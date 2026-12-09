@@ -69,6 +69,20 @@ def erland_world():
     )
 
 
+def argent_dawn_world():
+    return questers.catalogue(
+        [quest(5401, ELWYNN, 57, title="Argent Dawn Commission")],
+        [
+            giver(5401, "start", 1001, 100, 0, 0),
+            giver(5401, "end", 1001, 100, 0, 0),
+        ],
+        [],
+        [],
+        [started(5401, 100)],
+        [ended(5401, 100)],
+    )
+
+
 class Pass:
     """A bridge with only what the quester pass reads, and what it wrote."""
 
@@ -633,6 +647,46 @@ class TheQuesterPass(unittest.TestCase):
 
         self.assertEqual(run.recorded, [])
         self.assertEqual(run.broken_written, {"Mirra": {2: questers.ENDER_MISSING}})
+
+    def test_a_no_objective_reward_hold_clears_its_stale_memo(self):
+        # Quest 5401 stays active and incomplete while its unique reward is
+        # owned: the plan holds it, so a no-objective row an earlier pass
+        # wrote must not be put back over the ledger's taken row.
+        member = quester(
+            level=57,
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        run = Pass(
+            [member],
+            cat=argent_dawn_world(),
+            broken={"Mirra": {5401: questers.NO_OBJECTIVES}},
+            ledger={("Mirra", 5401): "taken"},
+        ).run()
+
+        self.assertEqual(run.recorded, [])
+        self.assertEqual(run.broken_written, {"Mirra": {}})
+
+    def test_a_reward_held_quest_is_not_dropped_for_an_old_broken_row(self):
+        # The ledger may still say broken from a stale memo. The quester
+        # waits on the owned reward instead of abandoning the quest, which
+        # would only have it take the quest again and retry the same hand-in.
+        member = quester(
+            level=57,
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        run = Pass(
+            [member],
+            cat=argent_dawn_world(),
+            ledger={("Mirra", 5401): questers.LEDGER_BROKEN},
+            ledger_reasons={("Mirra", 5401): questers.NO_OBJECTIVES},
+        ).run()
+
+        commands = [row.command for step in run.started for row in step.rows]
+        self.assertEqual([c for c in commands if c.startswith("abandon")], [])
+        self.assertEqual(run.recorded, [])
+        self.assertEqual(run.broken_written, {"Mirra": {}})
 
     def test_a_world_fact_replaces_a_stale_stall_in_the_ledger(self):
         broken = questers.Broken(
