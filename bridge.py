@@ -15422,17 +15422,11 @@ class Bridge(discord.Client):
                 for row in await asyncio.to_thread(_fetch_guild_money, list(counters))
             }
             slots = await asyncio.to_thread(_fetch_free_slots, list(counters))
-            # WHAT THEY ALREADY HAVE, from the SAME read the learning half used
-            # rather than a second query: a recipe teaches once and is destroyed
-            # doing it, so buying one that is already in the bag is gold for
-            # nothing - and the overlap is the normal case, because the reason a
-            # character is holding an unlearned Pattern is that the trade is not
-            # high enough yet, and the moment it is, this pass would find the
-            # same recipe on the house.
-            carried = {(item.holder, int(item.entry)) for item in held}
+            # Shopping counts every owned recipe, including banked copies.
+            owned = {(item.holder, int(item.entry)) for item in held}
             purchases, shop_skipped = recipebook.plan_purchases(
                 list(counters), listings, skills, houses, purses, slots,
-                settled, seen, carried)
+                settled, seen, owned)
             skipped = list(skipped) + list(shop_skipped)
             for buy in purchases:
                 if await asyncio.to_thread(_insert_recipe_buy, buy.shopper, buy.command):
@@ -50031,16 +50025,16 @@ def _fetch_recipe_skills(names: list) -> dict:
     return out
 
 
-# EVERY CLASS-9 ITEM IN THE FAMILY'S BAGS, WITH THE GATE THAT DECIDES IT.
-#
-# `character_inventory` is the carried side only, which is what this wants: the
-# `use` verb reaches worn gear, the backpack and equipped bags and deliberately
-# not the bank, so a recipe sitting in a bank is not one this pass can drive.
+# Inventory includes banked recipes for purchase deduplication. Mark the
+# locations the use executor can search: worn gear, backpack and equipped bags.
 _RECIPE_HELD_SQL = (
     "SELECT c.name AS holder, ci.item AS item_guid, ii.itemEntry AS entry, "
     "it.name AS label, it.RequiredSkill AS required_skill, "
     "it.RequiredSkillRank AS required_rank, it.spellid_2 AS recipe_spell, "
-    "it.AllowableClass AS allowable_class, it.RequiredLevel AS required_level "
+    "it.AllowableClass AS allowable_class, it.RequiredLevel AS required_level, "
+    "((ci.bag = 0 AND ci.slot < 39) OR ci.bag IN ("
+    "SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22)) AS carried "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -50050,7 +50044,7 @@ _RECIPE_HELD_SQL = (
 
 
 def _fetch_held_recipes(names: list) -> list:
-    """Every class-9 item the named characters are carrying."""
+    """The named characters' held recipes, including banked copies."""
     if not names:
         return []
     sql = _RECIPE_HELD_SQL % ",".join(["%s"] * len(names))  # noqa: S608 - placeholders from a COUNT, values still bound
@@ -50060,7 +50054,7 @@ def _fetch_held_recipes(names: list) -> list:
             rows = cur.fetchall()
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] in (1054, 1146):
-                log.warning("recipebook: cannot read the bags this pass")
+                log.warning("recipebook: cannot read recipe holdings this pass")
                 return []
             raise
     return [
@@ -50078,6 +50072,7 @@ def _fetch_held_recipes(names: list) -> list:
                 else int(row["allowable_class"])
             ),
             required_level=int(row.get("required_level") or 0),
+            carried=bool(row["carried"]),
         )
         for row in rows
     ]
