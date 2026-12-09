@@ -22,7 +22,7 @@ id: raid-head-walks-to-staging-point-no-magma
 proves:
   - {repo: quadseven/mod-overseer, issue: 1573, criterion: "the raid head walks from a Blackrock Mountain approach to within 10 yards of the staging point with zero liquid magma deaths"}
   - {repo: quadseven/mod-overseer, issue: 1557, criterion: "the raid head reaches the Molten Core staging point instead of ending the walk short of it"}
-fix: {repo: quadseven/mod-overseer, commit: TODO}
+fix: {repo: quadseven/mod-overseer, commit: 0741cd4b462a4662db57b11445de16a0824c9c82}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 1h
