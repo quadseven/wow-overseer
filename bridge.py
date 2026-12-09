@@ -23202,12 +23202,15 @@ class Bridge(discord.Client):
         members, quest_lines = await asyncio.to_thread(_seat_untaken_quests, members)
         for line in quest_lines:
             log.info("guild jobs: %s", line)
-        plan = await self._plan_guild_jobs(
-            members, facts, busy, cap, spawn_walks, cohort)
         # The flag the module holds a death-looping member's own wandering by
-        # (deathhold.py, #2152), for this pass's members only.
+        # (deathhold.py, #2152) and the native-avoidance contract
+        # (deathavoid.py, #3664) go out BEFORE planning: the contract must
+        # reach the module even when the plan is slow or raises, or the member
+        # is left with the old hold and the same picker until the next pass.
         await asyncio.to_thread(_flag_death_loop_holds, members, facts)
         await asyncio.to_thread(_write_death_avoids, members, facts)
+        plan = await self._plan_guild_jobs(
+            members, facts, busy, cap, spawn_walks, cohort)
         self._log_guild_job_plan(members, plan)
         _log_capped("guild jobs", plan.notes)
         # The death loop's reasons are never capped (#2152): every listed
