@@ -8,12 +8,15 @@ nor left there, and that a full group still may go.
 The spawn rows are DANGER_SQL's columns as levelroute.cells reads them.
 """
 
+import pathlib
 import unittest
 
 import guildjobs
 import guildlevel
 import guildroute
 import levelroute
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
 
 KALIMDOR = 1
 ORC, PRIEST = 2, 5
@@ -171,6 +174,27 @@ def level_steps(members, leveling):
     return [s for s in result.steps if s.action == guildlevel.ACTION]
 
 
+def unassigned(**over):
+    """One seat outside the lineup, standing in Un'Goro by the Refuge."""
+    base = dict(
+        name="Haggo",
+        guild="Cave",
+        role=guildjobs.UNASSIGNED,
+        level=53,
+        class_id=PRIEST,
+        race=ORC,
+        online=True,
+        map_id=KALIMDOR,
+        x=REFUGE[1] + 900.0,
+        y=REFUGE[2],
+        zone_id=UNGORO,
+        money=0,
+        eligible=True,
+    )
+    base.update(over)
+    return guildjobs.Member(**base)
+
+
 class TheLoneLevelWalk(unittest.TestCase):
     def choose(self, spawns):
         w = world(spawns)
@@ -195,6 +219,64 @@ class TheLoneLevelWalk(unittest.TestCase):
         self.assertEqual(len(steps), 1)
         self.assertIn("Felwood", steps[0].said)
         self.assertEqual(level_steps([member()], world(CAMP)), [])
+
+
+class TheUnassignedSeat(unittest.TestCase):
+    """The seats outside the lineup leave a roamer zone too (#3500).
+
+    Before the walk-out, an unassigned seat got only its death loop's escape,
+    which needs five deaths in one hour (deathloop.MIN_DEATHS) — a devilsaur
+    patrol kills a lone bot two or three times an hour and never forms one.
+    """
+
+    def plan(self, m, recent=()):
+        return guildjobs.plan(
+            [m],
+            masters={"Cave": "Grug"},
+            leveling=world(),
+            cap=guildroute.FAR_WALK_YARDS,
+            recent=recent,
+        )
+
+    def steps(self, m, recent=()):
+        return [
+            s for s in self.plan(m, recent).steps if s.action == guildlevel.ACTION
+        ]
+
+    def test_a_solo_unassigned_member_standing_in_ungoro_walks_out(self):
+        steps = self.steps(unassigned())
+        self.assertEqual(len(steps), 1)
+        self.assertIn("Felwood", steps[0].said)
+
+    def test_a_full_group_member_standing_there_may_stay(self):
+        result = self.plan(unassigned(grouped=True))
+        self.assertEqual(result.steps, ())
+        self.assertTrue(all("roaming elite" not in n for n in result.notes))
+
+    def test_while_the_walk_cools_the_seat_holds(self):
+        cooling = (guildjobs.Recent(name="Haggo", action="level", age_minutes=5),)
+        result = self.plan(unassigned(), recent=cooling)
+        self.assertEqual(result.steps, ())
+        self.assertTrue(
+            any("roaming elite" in n and "no class step" in n for n in result.notes)
+        )
+
+
+class TheJobRead(unittest.TestCase):
+    """The guild jobs read takes the map from a fresh snapshot (#3500).
+
+    `characters.map` only moves at logout, so Drogg stood in Un'Goro while
+    the pass read it on Kalimdor and its walk out became a no-op
+    cross-to-map. bridge.py imports discord, which the test requirements do
+    not carry, so the read is asserted from the source.
+    """
+
+    def test_the_job_read_takes_the_fresh_snapshot_map(self):
+        sql = (REPO / "bridge.py").read_text(encoding="utf-8")
+        self.assertIn(
+            '"COALESCE(s.map_id, c.map) AS map_id, s.pos_x, s.pos_y, s.pos_z, "',
+            sql,
+        )
 
 
 if __name__ == "__main__":

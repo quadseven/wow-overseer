@@ -747,6 +747,11 @@ class Member:
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
     follows: bool = False
+    # In a group at all, leading it or following (the snapshot's group leader
+    # is any guid but its own): a grouped member is not alone against a
+    # roaming elite (levelroute.lone_roamer's full group), so the unassigned
+    # seat's roamer walk-out and its hold pass it by (#3500).
+    grouped: bool = False
     # The guild vault spawn a banker stays beside (a Spot), set by bankerloop.
     vault: object = None
     # A raid seat's bag loop (#2609): what the item plan says to sell and to
@@ -5477,6 +5482,8 @@ def _plan_ordered_member(member, inputs, state):
         return
     if member.role == UNASSIGNED and _plan_unassigned_escape(member, inputs, state):
         return
+    if member.role == UNASSIGNED and _plan_roamer_out(member, inputs, state):
+        return
     if member.role == UNASSIGNED and inputs.classes is not None:
         why = _plan_class_only_member(
             member,
@@ -5562,6 +5569,53 @@ def _plan_unassigned_escape(member, inputs, state) -> bool:
     if note:
         state.notes.append(note)
     state.lines[member.name] = doing
+    _commit_roster_step(member, step, inputs, state)
+    return True
+
+
+def _plan_roamer_out(member, inputs, state) -> bool:
+    """True when a solo seat outside the lineup was walked out of a zone whose
+    roaming elites reach its level, or held with no class step while that walk
+    waits (#3500).
+
+    The unassigned seat's only rung out of a kill zone was its death loop's
+    escape (#2152), and the loop needs MIN_DEATHS deaths in one hour
+    (deathloop.py): a devilsaur patrol kills a lone bot two or three times an
+    hour, so Drogg died twelve times over two days in Un'Goro and never
+    formed one. The zone read itself is the proof of danger — the same
+    guildlevel.roamer_why the level rung walks a roster member out by — and
+    the walk is the same level_step, whose choose never picks a roamer hub.
+    While the walk waits (its cooldown, a way that has killed the member, no
+    hub in reach, or it already stands at the flight master) the seat holds:
+    no class step goes out over it, the death loop's discipline without
+    waiting for five deaths in an hour. A member of a group keeps working
+    with it (the ticket's full group still may), and a member its death loop
+    already owns is left to that path."""
+    world = inputs.leveling
+    if world is None or _offer_for(inputs.loops, member.name) is not None:
+        return False
+    if not member.online or not member.alive or member.in_combat:
+        return False
+    if member.grouped or int(member.level or 0) >= guildlevel.LEVEL_CAP:
+        return False
+    if not guildlevel.roamer_why(
+        member.level, member.zone_id, _roamers(world, member)
+    ):
+        return False
+    step, doing, note, quiet = _level_decision(
+        member, world, inputs.recent, inputs.cap
+    )
+    if step is None:
+        held = "%s plans no class step while it leaves the roaming elite: %s" % (
+            member.name,
+            note or quiet or doing or "its walk out waits",
+        )
+        state.lines[member.name] = held
+        state.notes.append(held)
+        return True
+    state.lines[member.name] = doing
+    if note:
+        state.notes.append(note)
     _commit_roster_step(member, step, inputs, state)
     return True
 
