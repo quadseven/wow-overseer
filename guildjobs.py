@@ -7392,16 +7392,17 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     outside the current loop and earlier avoided zones, or None.
 
     None without a world read, for a roster family member (levelroute walks
-    those), at the level cap, with the home unread, when the hub is reached
-    only by a crossing or an orb, when the member's home is already at the hub,
-    or when a level walk to that hub has killed it (deadly_hub_note). The row
-    is written as a level walk (guildlevel.ACTION), so the level cooldown and
-    the deadly-way read see it."""
+    those), with the home unread, when the hub is reached only by a crossing or
+    an orb, when the member's home is already at the hub, or when a level walk
+    to that hub has killed it (deadly_hub_note). A capped looper may use this
+    travel-only walk; ordinary leveling remains blocked at the cap. The row is
+    written as a level walk (guildlevel.ACTION), so the level cooldown and the
+    deadly-way read see it."""
     if world is None or loop is None:
         return None
     if cap is None:
         cap = guildcorps.NEAR
-    if m.name in world.roster or int(m.level) >= guildlevel.LEVEL_CAP:
+    if m.name in world.roster:
         return None
     home_map = getattr(m, "home_map", None)
     home_x = getattr(m, "home_x", None)
