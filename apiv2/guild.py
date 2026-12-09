@@ -47,6 +47,7 @@ import guildrun
 import places
 import raidteams
 from apiv2 import _scope, presence
+from apiv2._context import shared_build
 
 BLOCKED_HOURS = 2
 TOP_KILLERS = 5
@@ -502,29 +503,26 @@ def guild(query: dict, ctx) -> tuple[int, dict]:
     if name is None:
         return 404, _scope.no_such_guild(ctx)
 
-    def _make() -> tuple[int, dict]:
-        server = ctx.server
+    def _make(c) -> tuple[int, dict]:
+        server = c.server
         zones = server.recap.zone_names(server.GEO.continents)
         maps = server.achievements.MAP_NAMES
-        found = ctx.read.must(_GUILD_SQL, (name,))
+        found = c.read.must(_GUILD_SQL, (name,))
         if not found:
             return 404, {"error": "no such guild", "guild": name}
-        return 200, build(ctx.read, found[0], zones, maps, ctx.families.guilds())
+        return 200, build(c.read, found[0], zones, maps, c.families.guilds())
 
-    shared = getattr(ctx, "shared", None)
-    if shared is None:
-        return _make()
     not_found: list[tuple[int, dict]] = []
 
-    def _cached() -> dict:
-        code, payload = _make()
+    def _cached(c) -> dict:
+        code, payload = _make(c)
         if code != 200:
             not_found.append((code, payload))
             raise LookupError("not a cacheable guild answer")
         return payload
 
     try:
-        return 200, shared.get("/api/v2/guild?guild=" + name, _cached)
+        return 200, shared_build(ctx, "/api/v2/guild?guild=" + name, _cached)
     except LookupError:
         return not_found[0]
 

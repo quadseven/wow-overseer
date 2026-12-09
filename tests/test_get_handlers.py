@@ -722,6 +722,10 @@ class TheStateReadsAreHandlers(unittest.TestCase):
         self.families.families.return_value = {"a": ["Grug"]}
         self.families.names.return_value = ["Grug"]
         self.addCleanup(families.stop)
+        # /api/decree keeps a shared build now (#3624); another module's answer
+        # must not stand in for this one's.
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
 
     def test_a_failed_read_leaves_the_handler(self):
         for path, name, fetch, _what in STATE_READS:
