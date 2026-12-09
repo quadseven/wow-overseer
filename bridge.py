@@ -10799,6 +10799,7 @@ class Bridge(discord.Client):
             _ensure_trade_store,
             _ensure_jev_store,
             _ensure_guild_run_store,
+            _ensure_set_swap_store,
             _ensure_standin_store,
             _ensure_queue_store,
             _ensure_memo_store,
@@ -36129,6 +36130,7 @@ def _follow_guild_runs() -> int:
     """Read each run in flight off its overseer_command row and record what
     it says. A run with no answer by guildrun.LOST_AFTER_MINUTES is lost."""
     changed = 0
+    ended_members = set()
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
@@ -36180,11 +36182,20 @@ def _follow_guild_runs() -> int:
                  seen.get("levels_gained", 0), row["id"]),
             )
             changed += 1
+            ended_members |= {
+                str(member.get("name") or "")
+                for member in guildrun._member_list(row["members"])
+            } - {""}
             _log_guild_carry_xp(cur, row)
             log.info("guild runs: run %d ended - %s (%s); %d death(s), %d of %d bosses, "
                      "%ds inside", row["id"], seen["outcome"], seen.get("why", ""),
                      seen.get("deaths", 0), seen.get("bosses_done", 0),
                      seen.get("bosses_total", 0), seen.get("seconds_inside", 0))
+    if ended_members:
+        try:
+            _restore_set_swaps(sorted(ended_members))
+        except pymysql.err.MySQLError:
+            log.exception("set swap: the run end could not restore its swaps")
     return changed
 
 
@@ -42300,6 +42311,16 @@ def _fetch_job_facts(family_names: list) -> dict:
     # the family to levelroute.
     facts["roster"] = ({str(r.get("name") or "") for r in roster_rows}
                        | set(family_names)) - {""}
+    # A SET SWAP PUTS A WORN PIECE IN THE BAGS AND NO SALE ROUTE MAY TAKE IT
+    # (#3834, sale guard from #3144): the live swap facts mark their off guids.
+    swapped = _fetch_swapped_out(list(guid_of))
+    if swapped:
+        for key in ("members", "class_candidates", "family_members"):
+            facts[key] = [
+                dataclasses.replace(m, swapped_out=swapped[m.name])
+                if m.name in swapped else m
+                for m in facts.get(key, ())
+            ]
     return facts
 
 
@@ -44492,15 +44513,156 @@ def _bank_role_routes(names: list) -> dict:
 
     Called from the blocking bank read, not from the event loop. The bank's
     existing room, visit and counter gates still decide when a row is sent.
+    Each fetched piece also records what it displaces, so the run end can put
+    the original back (#3834). The record is looked up, not named, because the
+    bank-plan test loads this function without the store.
     """
     wearers = _fetch_wearers(names)
     gear_rows = _fetch_scored_gear(names)
     if not wearers or not gear_rows:
         return {}
-    return setswap.bank_routes(
+    plan = setswap.swap_plan(
         wearers, gear_rows, _fetch_scored_gear(names, banked=True), names,
         keep_names=OWNER_KEEPS, book=_jev_item_book(),
     )
+    record = globals().get("_record_set_swaps")
+    if record is not None and plan.swaps:
+        record(plan.swaps)
+    return plan.routes
+
+
+# A SET SWAP IS A DURABLE FACT (#3834). The bank plan names the situational
+# piece it fetches and the worn piece it displaces; the run end restores both.
+# Bridge-owned state, the reason _ensure_thought_store gives: the worldserver
+# never reads it, so it is created here rather than in a game-server image.
+_SET_SWAP_STORE_WARNED = False
+
+
+def _ensure_set_swap_store() -> None:
+    """The set-swap facts, one row per (member, situational item instance)."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS overseer_set_swap ("
+            " id INT UNSIGNED NOT NULL AUTO_INCREMENT,"
+            " member VARCHAR(12) NOT NULL,"
+            " off_entry INT UNSIGNED NOT NULL,"
+            " off_guid INT UNSIGNED NOT NULL,"
+            " on_guid INT UNSIGNED NOT NULL,"
+            " state ENUM('swapped','restored') NOT NULL DEFAULT 'swapped',"
+            " created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+            " restored_at TIMESTAMP NULL DEFAULT NULL,"
+            " PRIMARY KEY (id),"
+            " UNIQUE KEY uq_set_swap_member_on (member, on_guid)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+            "COLLATE=utf8mb4_0900_ai_ci"
+        )
+
+
+def _record_set_swaps(swaps) -> None:
+    """Remember each fetched situational piece and the worn piece it displaced.
+
+    Blocking. `(member, on_guid)` is unique, so the bank plan asking again
+    reopens the same row instead of queueing a duplicate restore. A world
+    image without the table warns once and records nothing.
+    """
+    global _SET_SWAP_STORE_WARNED
+    swaps = list(swaps or ())
+    if not swaps:
+        return
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            for swap in swaps:
+                cur.execute(
+                    "INSERT INTO overseer_set_swap "
+                    "(member, off_entry, off_guid, on_guid) "
+                    "VALUES (%s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE off_entry = VALUES(off_entry), "
+                    "off_guid = VALUES(off_guid), state = 'swapped', "
+                    "restored_at = NULL",
+                    (swap.member, int(swap.off_entry), int(swap.off_guid),
+                     int(swap.on_guid)),
+                )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            if not _SET_SWAP_STORE_WARNED:
+                _SET_SWAP_STORE_WARNED = True
+                log.warning("set swap: the store is not deployed; a fetched "
+                            "situational piece cannot be restored after a run")
+            return
+        raise
+
+
+def _fetch_swapped_out(names: list) -> dict:
+    """name -> frozenset of worn guids a live set swap holds in the bags."""
+    names = [str(n) for n in names or () if n]
+    if not names:
+        return {}
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT member, off_guid FROM overseer_set_swap "
+                "WHERE state = 'swapped' AND member IN (%s)"
+                % ",".join(["%s"] * len(names)),
+                names,
+            )
+            rows = cur.fetchall()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}
+        raise
+    out: dict = {}
+    for row in rows:
+        out.setdefault(str(row["member"]), set()).add(int(row["off_guid"]))
+    return {name: frozenset(guids) for name, guids in out.items()}
+
+
+def _restore_set_swaps(names: list) -> int:
+    """Undo the live set swaps of `names` and mark them restored.
+
+    Blocking. The re-equip and bank commands are written with the swap rows
+    marked restored in one transaction, so a second run end cannot queue the
+    same moves again. Returns the number of commands written.
+    """
+    names = sorted({str(n) for n in names or () if n})
+    if not names:
+        return 0
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, member, off_entry, off_guid, on_guid "
+            "FROM overseer_set_swap WHERE state = 'swapped' AND member IN (%s)"
+            % ",".join(["%s"] * len(names)),
+            names,
+        )
+        rows = list(cur.fetchall())
+        if not rows:
+            return 0
+        swaps = [
+            setswap.Swap(
+                member=str(row["member"]),
+                off_entry=int(row["off_entry"]),
+                off_guid=int(row["off_guid"]),
+                on_guid=int(row["on_guid"]),
+            )
+            for row in rows
+        ]
+        written = 0
+        for member, command in setswap.after_run(swaps):
+            kind = "bank" if command.startswith("deposit") else "bot"
+            cur.execute(
+                "INSERT INTO overseer_command "
+                "(target_name, command, kind, source) "
+                "VALUES (%s, %s, %s, %s)",
+                (member, command, kind, "overseer:setswap"),
+            )
+            written += 1
+        cur.execute(
+            "UPDATE overseer_set_swap SET state = 'restored', restored_at = NOW() "
+            "WHERE id IN (%s)" % ",".join(["%s"] * len(rows)),
+            [int(row["id"]) for row in rows],
+        )
+    log.info("set swap: restored %d swap(s) after the run for %s (%d command(s))",
+             len(rows), ", ".join(names), written)
+    return written
 
 
 # WHAT THE ITEM PLAN SENDS AWAY IS NOT BANKED (#2604), READ ONCE A MINUTE OR

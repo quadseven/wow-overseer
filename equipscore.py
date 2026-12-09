@@ -548,7 +548,16 @@ def _unique(row: dict) -> bool:
 # --- the choice ----------------------------------------------------------------
 
 
-def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
+def _piece(row) -> tuple:
+    """(entry, item_instance guid) for a worn row, or () for an empty slot."""
+    if not row:
+        return ()
+    return ((_int(row.get("entry")), _int(row.get("item_guid"))),)
+
+
+def _equip(
+    row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str, replaced=()
+):
     return bag_pressure.Equip(
         holder=wearer.name,
         guid=_int(row.get("item_guid")),
@@ -558,6 +567,7 @@ def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
         item_level=_int(row.get("item_level")),
         worn_level=int(worn_level),
         reason=reason,
+        replaced=tuple(replaced),
     )
 
 
@@ -603,6 +613,7 @@ def _singles(wearer, worn, carried, book) -> list:
                     group,
                     _int((old_row or {}).get("item_level")),
                     _said(best[0], old, wearer),
+                    replaced=_piece(old_row),
                 )
             )
     return out
@@ -655,11 +666,23 @@ def _pairs(wearer, worn, carried, book) -> list:
             continue
         floor = min(_int(r.get("item_level")) for r in on) if len(on) == 2 else 0
         said = _said(new, old, wearer)
-        out += [
-            _equip(row, wearer, group, floor, said)
-            for _v, row, is_worn in chosen
-            if not is_worn
+        chosen_guids = {_int(row.get("item_guid")) for _v, row, _worn in chosen}
+        dropped = [
+            _piece(r) for r in on if _int(r.get("item_guid")) not in chosen_guids
         ]
+        for _v, row, is_worn in chosen:
+            if is_worn:
+                continue
+            out.append(
+                _equip(
+                    row,
+                    wearer,
+                    group,
+                    floor,
+                    said,
+                    replaced=dropped.pop(0) if dropped else (),
+                )
+            )
     return out
 
 
@@ -775,10 +798,29 @@ def _hands(wearer, worn, carried, book) -> list:
     out = []
     if m is not None and m is not main and m is not off:
         slot = "two_hand" if _inv(m) == TWO_HAND else "main_hand"
-        out.append(_equip(m, wearer, slot, _int((main or {}).get("item_level")), said))
+        replaced = _piece(main)
+        if _inv(m) == TWO_HAND:
+            replaced += _piece(off)
+        out.append(
+            _equip(
+                m,
+                wearer,
+                slot,
+                _int((main or {}).get("item_level")),
+                said,
+                replaced=replaced,
+            )
+        )
     if o is not None and o is not main and o is not off:
         out.append(
-            _equip(o, wearer, "off_hand", _int((off or {}).get("item_level")), said)
+            _equip(
+                o,
+                wearer,
+                "off_hand",
+                _int((off or {}).get("item_level")),
+                said,
+                replaced=_piece(off),
+            )
         )
     return out
 
