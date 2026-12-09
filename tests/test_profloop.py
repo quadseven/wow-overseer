@@ -267,16 +267,20 @@ class GatherTarget(unittest.TestCase):
         with mock.patch("jobs.can_set", side_effect=lambda m: m == "quest"):
             job, why = profloop.gather_job(self.SKILLS)
         self.assertEqual(job, "quest")
-        self.assertIn("mining", why)
+        self.assertIn("skinning", why)
 
     def test_the_trade_furthest_behind_once_farm_is_wired(self):
         with mock.patch("jobs.can_set", return_value=True):
-            self.assertEqual(profloop.gather_job(self.SKILLS)[0], "farm:mining")
+            # Bork's skinning (14) is furthest behind mining (28) now that
+            # skinning is a farm trade (#2416).
+            self.assertEqual(profloop.gather_job(self.SKILLS)[0], "farm:skinning")
             herbs = {"Uzza": {"herbalism": 124}, "Zug": {"mining": 160}}
             self.assertEqual(profloop.gather_job(herbs)[0], "farm:herbalism")
 
-    def test_no_node_trade_roams(self):
-        self.assertEqual(profloop.gather_job({"Bork": {"skinning": 14}})[0], "quest")
+    def test_a_skinning_only_family_farms_skinning(self):
+        self.assertEqual(
+            profloop.gather_job({"Bork": {"skinning": 14}})[0], "farm:skinning"
+        )
 
     def test_kill_drop_shortage_chooses_farm_item(self):
         short = reagentplan.Short(
@@ -330,7 +334,7 @@ class GatherTarget(unittest.TestCase):
         )
         plan = reagentplan.Plan("Og", 3839, True, 2, (), (thin,))
         self.assertEqual(
-            "farm:mining", profloop.gather_job(self.SKILLS, {"Og": plan})[0]
+            "farm:skinning", profloop.gather_job(self.SKILLS, {"Og": plan})[0]
         )
 
     def test_the_bigger_gap_is_farmed_first_across_short_and_thin(self):
@@ -436,7 +440,7 @@ class GatherTarget(unittest.TestCase):
         )
         plan = reagentplan.Plan("Mizu", 12053, True, 0, (short,))
         job, _ = profloop.gather_job(self.SKILLS, {"Mizu": plan})
-        self.assertEqual("farm:mining", job)
+        self.assertEqual("farm:skinning", job)
 
     def test_node_reagent_shortage_falls_back_to_node_trade(self):
         short = reagentplan.Short(
@@ -448,7 +452,7 @@ class GatherTarget(unittest.TestCase):
         )
         plan = reagentplan.Plan("Uzza", 2330, True, 0, (short,))
         job, _ = profloop.gather_job(self.SKILLS, {"Uzza": plan})
-        self.assertEqual("farm:mining", job)
+        self.assertEqual("farm:skinning", job)
 
 
 class TheTownErrandTakesTheLoopsReason(unittest.TestCase):
@@ -863,6 +867,15 @@ class TheQueuedRunSlice(unittest.TestCase):
         step = profloop.decide(state, facts(9000.0, run_queued=True, in_run=True))
         self.assertFalse(step.state.yielded)
         self.assertEqual(step.state.queued_since, 0.0)
+
+    def test_a_recovered_trade_turn_clears_yield_and_keeps_the_loop_working(self):
+        state = at(profloop.CRAFT, since=9000.0, queued_since=1.0, yielded=True)
+        step = profloop.decide(
+            state, facts(9001.0, run_queued=True, trade_turn=True, casts={"Og": 2})
+        )
+        self.assertFalse(step.state.yielded)
+        self.assertEqual(step.state.queued_since, 0.0)
+        self.assertEqual(step.job, "craft")
 
     def test_a_far_farm_job_is_not_issued_while_a_run_is_queued(self):
         targets = {

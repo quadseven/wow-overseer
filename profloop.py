@@ -154,8 +154,9 @@ READY_CASTS = craft_rhythm.STOCK_CASTS
 # their own, or this long has passed and the visit is tried once more.
 FRUITLESS_SECONDS = 2 * 3600.0
 
-# The node trades a farm job can name (#2417), in the order a tie is broken.
-FARM_TRADES = ("mining", "herbalism")
+# The trades a farm job can name (#2417; skinning is the creature-field
+# slice, #2416), in the order a tie is broken.
+FARM_TRADES = ("mining", "herbalism", "skinning")
 
 
 def families(env=None) -> frozenset:
@@ -263,6 +264,7 @@ class Facts:
     queue_owns: bool = False
     # A campaign run is queued or active for this family, whoever holds the job.
     run_queued: bool = False
+    trade_turn: bool = False
     gather_job: str = "quest"
     gather_why: str = ""
     # name -> kill-drop job that crafter's own plan needs (#2502); read only
@@ -366,7 +368,10 @@ def gather_job(skills: dict, plans=None) -> tuple:
             if value > 0:
                 best[trade] = max(best.get(trade, 0), value)
     if not best:
-        return "quest", "nobody holds mining or herbalism, so the family roams"
+        return (
+            "quest",
+            "nobody holds mining, herbalism or skinning, so the family roams",
+        )
     trade = min(best, key=lambda t: (best[t], FARM_TRADES.index(t)))
     job = "farm:%s" % trade
     if not jobs.can_set(job):
@@ -684,6 +689,10 @@ def decide(state: State, facts: Facts) -> Step:
             replace(state, queued_since=0.0, yielded=False),
             line="waits: a dungeon run is under way",
         )
+    if facts.trade_turn:
+        # The recovered turn owns its whole bounded window. The loop may
+        # still gather, craft and train, then a fresh queued slice starts.
+        state = replace(state, queued_since=0.0, yielded=False)
     if not facts.run_queued:
         if state.queued_since or state.yielded:
             state = replace(state, queued_since=0.0, yielded=False)
@@ -691,7 +700,7 @@ def decide(state: State, facts: Facts) -> Step:
         return Step(state)  # said once; the dungeon job stands
     if facts.queue_owns:
         return Step(state, line="waits: the campaign queue owns the job")
-    if facts.run_queued:
+    if facts.run_queued and not facts.trade_turn:
         started = state.queued_since or facts.now
         held = facts.now - started
         if held >= QUEUED_SLICE_SECONDS:

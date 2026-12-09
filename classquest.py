@@ -942,6 +942,7 @@ SPAWNS_SQL = (
 # failed quest (STATUS_FAILED) is read too: it holds its log slot until dropped.
 LOG_SQL = (
     "SELECT guid, quest, status, "
+    "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, "
     "(mobcount1 + mobcount2 + mobcount3 + mobcount4 + itemcount1 + itemcount2 + "
     "itemcount3 + itemcount4 + itemcount5 + itemcount6) AS progress "
     "FROM character_queststatus "
@@ -1067,6 +1068,10 @@ class Quest:
     # (item, quest id) for each required item the reward of another quest of
     # the book hands over: 619 needs item 4457, the reward of 703 (#3469).
     rewarded_by: tuple = ()
+    # ReqItemId1..6 in slot order (0 for an empty slot): character_queststatus
+    # itemcountN counts toward slot N, so a credited item is matched by slot,
+    # not by position in `items` (which compresses empty slots away).
+    item_slots: tuple = ()
 
     @property
     def spells(self) -> frozenset:
@@ -1510,6 +1515,7 @@ def _quest(
         reward_items=tuple(
             i for i in (_int(r.get("ritem%d" % n)) for n in range(1, 5)) if i > 0
         ),
+        item_slots=tuple(_int(r.get("item%d" % n)) for n in range(1, 7)),
     )
 
 
@@ -2001,7 +2007,23 @@ def _hunting(quest: Quest, member) -> bool:
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
         return True
-    return any(member.count(i) < n for i, n in quest.items if i in quest.droppable)
+    return any(
+        _credited(quest, member, i) < n for i, n in quest.items if i in quest.droppable
+    )
+
+
+def _credited(quest: Quest, member, entry) -> int:
+    """How much of `entry` the member is credited with toward this quest:
+    what it carries in the bags the carried read sees, or what the quest
+    status counts in its slot, whichever is greater. An item sitting in
+    the bank is invisible to the carried read but fully credited by the
+    world; trusting the bags alone hunts its dropper forever (#871)."""
+    credited = member.count(entry)
+    slots = getattr(member, "quest_items", {}).get(quest.id) or ()
+    for slot, held_entry in enumerate(quest.item_slots or ()):
+        if held_entry == entry and slot < len(slots):
+            credited = max(credited, int(slots[slot] or 0))
+    return credited
 
 
 def _pending_use(quest: Quest, member):

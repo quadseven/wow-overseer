@@ -1,0 +1,53 @@
+# Quest 498 "The Rescue" in Hillsbrad Foothills: Saelis, held at the quest's
+# level beside Krusk at Tarren Mill, uses both Locked ball and chain objects
+# (gameobjects 1721 and 1722, one spawn each) and hands the quest in to Krusk.
+# PR #3427 made questers use a gameobject objective. No live Horde quester is
+# level 26 or under (the lowest is 41), and the planner leaves a quest more
+# than four levels under the quester, so no live quester will take quest 498;
+# this world is where it can be shown. Level 22 takes every level 35 to 45
+# quest in Saelis's log out of the hunt, and with 22 quests held the log fills
+# after a few takes, so the two objects are the nearest work.
+decree: v1
+id: the-rescue-quest-498-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3267, criterion: "A live level-eligible quester uses both objects and turns in quest 498, or the exact live failure is explained with current quest, object, and ledger evidence."}
+fix: {repo: quadseven/wow-overseer, commit: "23e576f4ebde41b51b3dcda3318a13ac97da8a65"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Saelis
+    set: {alive: true, level: 22, quests: {498: incomplete}, at: {creature: "Krusk"}}
+    ceiling: "level 22 to 22, quest 498 status, and position at the quest giver; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Saelis, quest: 498}
+  - at: 0s
+    roster: {who: Saelis, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-498-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Saelis AND quest = 498 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Saelis' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-498-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 498 AND guid = @Saelis AND state = 'completed'
+    expect: {scalar: ">= 1"}

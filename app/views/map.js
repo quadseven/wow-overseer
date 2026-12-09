@@ -15,19 +15,25 @@ const SEP = " \u00b7 ";
 
 const pickOf = (ctx) => (ctx.params.continent === "ek" ? "ek" : "kal");
 
-// name -> {family, color, ghost, head} for both families and every guildmate.
-function people(ctx) {
+// Roster membership comes from the roster. The wall supplies decoration for
+// streamed family members and an observer overlay, which is outside the roster.
+function people(roster, gear, wall) {
   const out = new Map();
-  // Ghost state is the roster's: neither the wall nor guildgear carries it.
-  const ghosts = rosterModel(ctx.get("/api/v2/roster")).ghostNames();
-  const gear = ctx.get("/api/guildgear");
-  if (D.ok(gear)) {
+  const ghosts = roster.ghostNames();
+  if (roster.ready) {
+    roster.members.forEach((m) => {
+      const cls = classVar(m["class"]);
+      out.set(m.name, { family: !!m.family, color: m.family ? cls : wm.MATE, ghost: ghosts.has(m.name), head: !!m.lead, cls });
+    });
+  } else if (D.ok(gear)) {
     (gear.data.guilds || []).forEach((g) => (g.members || []).forEach((m) => {
-      out.set(m.name, { family: false, color: wm.MATE, ghost: ghosts.has(m.name), head: false, guild: g.name, cls: classVar(m["class"]) });
+      out.set(m.name, { family: false, color: wm.MATE, ghost: false, head: false, cls: classVar(m["class"]) });
     }));
   }
-  wallModel(ctx.get("/api/wall")).members.forEach((m) => {
-    out.set(m.name, { family: true, color: m.class_colour || wm.MATE, ghost: ghosts.has(m.name), head: m.role === "father" || m.role === "chief" || m.leader === true, cls: classVar(m["class"]) });
+  wall.members.forEach((m) => {
+    if (!m.family || (roster.ready && !out.has(m.name))) return;
+    const head = m.role === "father" || m.role === "chief" || m.leader === true || !!out.get(m.name)?.head;
+    out.set(m.name, { family: true, color: m.class_colour || wm.MATE, ghost: ghosts.has(m.name), head, cls: classVar(m["class"]) });
   });
   return out;
 }
@@ -55,11 +61,27 @@ function model(ctx) {
   const shape = shapes.data[cont];
   // A shapes file without this continent cannot be drawn on; say so.
   const value = !shape ? { missing: true } : (() => {
-    const who = people(ctx);
+    const rosterRead = rosterModel(roster);
+    const who = people(rosterRead, gear, wall);
     const dots = wm.dotsFor(shape, cont, map.data.dots, who);
-    const placed = new Set((map.data.dots || []).map((d) => d.name));
-    const fallback = wm.fallbackDots(shape, placed, wall.members);
+    const mapDots = map.data.dots || [];
+    const placed = new Set(mapDots.map((d) => d.name));
+    const family = wall.members.filter((m) => m.family && who.has(m.name));
+    const drawable = new Set(Object.values(wm.CONTINENT));
+    const fallbackByName = new Map();
+    for (const continent of drawable) {
+      const candidate = shapes.data[continent];
+      if (!candidate) continue;
+      for (const dot of wm.fallbackDots(candidate, placed, family)) {
+        // A zone name found on both maps does not locate the member.
+        fallbackByName.set(dot.name, fallbackByName.has(dot.name) ? null : { continent, dot });
+      }
+    }
+    const fallback = [...fallbackByName.values()].filter((entry) => entry?.continent === cont).map((entry) => entry.dot);
     const all = dots.concat(fallback);
+    const unread = [...who.keys()].filter((name) => !placed.has(name) && !fallbackByName.get(name));
+    const observerNames = new Set(wall.members.filter((m) => m.role === "observer" && !who.has(m.name)).map((m) => m.name));
+    const observers = mapDots.filter((d) => d.continent === cont && observerNames.has(d.name)).map((d) => ({ name: d.name, ...wm.place(shape, d) }));
     // The count splits honestly: a fallback dot is a position not read,
     // and a member inside an instance is not standing in the open world.
     const counts = {
@@ -69,11 +91,11 @@ function model(ctx) {
     };
     // Ours on a continent this map cannot draw (its id is neither of
     // the two drawn ones): named on the page, never silently absent.
-    const drawable = new Set(Object.values(wm.CONTINENT));
-    const offMap = (map.data.dots || [])
+    const offMap = mapDots
       .filter((d) => !drawable.has(String(d.continent)) && who.has(d.name))
       .map((d) => ({ name: d.name, continent: String(d.continent) }));
-    return { shape, shapes: shapes.data, cont, who, dots: all, map: map.data, wall, counts, offMap };
+    return { shape, shapes: shapes.data, cont, who, dots: all, map: map.data, wall, counts, offMap,
+      unread, observers, rosterReady: rosterRead.ready };
   })();
   cachedModel = {
     pick, shapesData: shapes.data, mapData: map.data,
@@ -157,13 +179,14 @@ export default {
       return html`${head}${failed ? state("error", "The world did not answer", "Positions come from /api/map, which did not answer, so no dot is drawn.") : html`<div class="wm"><div class="wm-wait">Unrolling the map...</div></div>`}`;
     }
     if (m.missing) return html`${head}${state("unmeasured", "This continent is not drawn", "shapes.json has no shape for it, so no position can be placed on it.")}`;
-    const gear = ctx.get("/api/guildgear");
     return html`${head}${familyChips(m)}
 <div class="wm" data-map-box="full"></div>
 <p class="dim small wm-hint">Drag to pan. Pinch or use the buttons to zoom. Tap a dot for the member, tap a zone to see who is in it.</p>
-${D.ok(gear) ? "" : html`<p class="dim small">Guildmates are not marked: the guild roster read did not answer.</p>`}
+${m.rosterReady ? "" : html`<p class="dim small">The roster did not answer. Counts cover the members the map knows about.</p>`}
 <p class="dim small">Of ours on this continent: ${m.counts.placed} placed${SEP}${m.counts.instanced} in an instance${SEP}${m.counts.unread} position not read.</p>
 ${m.offMap.length ? html`<p class="dim small">Not on a map this page draws: ${offMapText(m.offMap)}.</p>` : ""}
+${m.unread.length ? html`<p class="dim small">Position not read on either map (${m.unread.length}): ${m.unread.join(", ")}.</p>` : ""}
+${m.rosterReady ? html`<p class="dim small">Roster total: ${m.who.size}.</p>` : ""}
 ${m.map.unplaced ? html`<p class="dim small">${plural(m.map.unplaced, "character")} in the world could not be placed on any map.</p>` : ""}
 ${whereList(m)}`;
   },
@@ -171,14 +194,6 @@ ${whereList(m)}`;
     stopPicture();
     const m = model(ctx);
     if (!m || m.missing) return;
-    main.querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () => {
-      const names = new Set((m.wall.families().get(b.getAttribute("data-fam")) || []).map((x) => x.name));
-      const pts = m.dots.filter((d) => names.has(d.name));
-      const vb = pts.length && wm.around(m.shape, pts, false);
-      if (!vb) return;
-      wm.setView("full-" + m.cont, m.shape, vb);
-      window.dispatchEvent(new Event("overseer:redraw"));
-    }));
     main.querySelectorAll("[data-showall]").forEach((b) => b.addEventListener("click", () => {
       shownZones.add(b.getAttribute("data-showall"));
       window.dispatchEvent(new Event("overseer:redraw"));
@@ -195,9 +210,19 @@ ${whereList(m)}`;
       list.push(d.name);
     });
     const summary = "Of ours here: " + m.counts.placed + " placed, " + m.counts.instanced + " in an instance, " + m.counts.unread + " position not read";
-    wm.draw(box, {
-      key: "full-" + m.cont, shape: m.shape, dots: m.dots, compact: false, focus: null, summary,
+    const key = "full-" + m.cont;
+    const paint = () => wm.draw(box, {
+      key, shape: m.shape, dots: m.dots, observers: m.observers, compact: false, focus: null, summary,
       whoIn: (zone) => wm.zoneLabel(m.shape, zone) + (counts.get(zone) ? ": " + counts.get(zone).join(", ") : ""),
     });
+    main.querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () => {
+      const names = new Set((m.wall.families().get(b.getAttribute("data-fam")) || []).map((x) => x.name));
+      const pts = m.dots.filter((d) => names.has(d.name));
+      const vb = pts.length && wm.around(m.shape, pts, false);
+      if (!vb) return;
+      wm.setView(key, m.shape, vb);
+      paint();
+    }));
+    paint();
   },
 };

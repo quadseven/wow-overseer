@@ -21,6 +21,7 @@ import guildjobs
 import guildlevel
 import guildroute
 from test_guildlevel_open_quests import (
+    DUSKWOOD,
     HILLSBRAD,
     QUESTS,
     fact_rows,
@@ -60,7 +61,7 @@ def loop_of(name=NAME, level=26):
     )
 
 
-def plan(members, recent=(), loops=None):
+def plan(members, recent=(), loops=None, avoided=None):
     return guildjobs.plan(
         members,
         masters={"Cave": "Grug", "Bonkers": "Zug"},
@@ -68,6 +69,7 @@ def plan(members, recent=(), loops=None):
         cap=guildroute.FAR_WALK_YARDS,
         recent=recent,
         loops=loops or {},
+        avoided=avoided,
     )
 
 
@@ -112,6 +114,29 @@ class TheHomeZone(unittest.TestCase):
 
 
 class TheLoopHearth(unittest.TestCase):
+    def test_escape_walks_avoid_a_previous_loop_zone(self):
+        from test_guildjobs_death_loop_resume import at_home, hearthed, refused_walk
+
+        for phase, looper, recent in (
+            ("direct", bound_at(SOUTHSHORE_INN, SOUTHSHORE_AREA), ()),
+            ("after hearth", bound_at(GOLDSHIRE_INN, ELWYNN), ()),
+            ("resumed", at_home(), (hearthed(8), refused_walk(8))),
+        ):
+            with self.subTest(phase=phase):
+                result = plan(
+                    [looper],
+                    recent=recent,
+                    loops={NAME: loop_of()},
+                    avoided={NAME: (DUSKWOOD,)},
+                )
+                walks = [
+                    row.command.split()[1]
+                    for step in result.steps
+                    for row in step.rows
+                    if row.command.startswith("walk-to-spawn ")
+                ]
+                self.assertEqual(walks, [f"creature:{spawn_of('wetlands')}"])
+
     def test_a_member_bound_in_the_loop_zone_walks_out_instead_of_hearthing(self):
         m = bound_at(SOUTHSHORE_INN, SOUTHSHORE_AREA)
         result = plan([m], loops={NAME: loop_of()})
@@ -157,3 +182,23 @@ class TheLoopHearth(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GearAwareEscape(unittest.TestCase):
+    def test_undergeared_capped_member_walks_to_easier_hub(self):
+        from dataclasses import replace
+
+        from gear import CharacterState
+        from test_guildlevel_open_quests import EASTERN_PLAGUE, WORLD
+
+        loop = replace(loop_of(level=60), zone=EASTERN_PLAGUE)
+        m = member(
+            NAME,
+            level=60,
+            class_id=5,
+            zone_id=EASTERN_PLAGUE,
+            worn=CharacterState(NAME, 5, 60, {"chest": 36, "head": 34}),
+        )
+        step, _, _ = guildjobs.level_step(m, WORLD, (), 5000, loop=loop)
+        self.assertIsNotNone(step)
+        self.assertIn("Azshara", step.said)

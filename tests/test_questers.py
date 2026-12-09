@@ -9,6 +9,7 @@ import classquest
 import guildjobs
 import questcatalogue
 import questers
+import questledger
 
 ELWYNN, NORTHSHIRE, WESTFALL, REDRIDGE, DUSKWOOD = 12, 9, 40, 44, 10
 BADLANDS = 15
@@ -876,6 +877,60 @@ class Steps(unittest.TestCase):
             questers.step_for(member, p.move, 0, cat.quest(1), hunt=False)
         )
 
+    def test_zalazane_hunts_only_outstanding_objectives_before_hand_in(self):
+        qid = 826
+        zalazane = quest(qid, 14, 10, races=HORDE_MASK, kill=3206, count=8)
+        zalazane.update(npc2=3207, npc_count2=8, item1=4866, item_count1=1)
+        cat = world(
+            extra_quests=[zalazane],
+            extra_givers=[
+                giver(qid, role, 8260, 3188, 0, 0, map_id=1)
+                for role in ("start", "end")
+            ],
+            extra_spawns=[
+                spawn(8261, 3205, 10, 0, level=10, map_id=1),
+                spawn(8262, 3206, 20, 0, level=9, map_id=1),
+                spawn(8263, 3207, 30, 0, level=9, map_id=1),
+            ],
+            extra_loot=[{"item": 4866, "entry": 3205}],
+        )
+        member = mirra(race=ORC, level=10, map_id=1, zone_id=14)
+        take = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (take.kind, take.quest, take.spot.entry), (classquest.TAKE, qid, 3188)
+        )
+
+        for item, voodoo, hexed, expected in (
+            (0, 7, 5, "creature:3205 item:4866 count:1"),
+            (1, 7, 5, "creature:3206 count:1"),
+            (1, 8, 5, "creature:3207 count:3"),
+        ):
+            with self.subTest(objectives=(item, voodoo, hexed)):
+                member = mirra(
+                    race=ORC,
+                    level=10,
+                    map_id=1,
+                    zone_id=14,
+                    quest_log={qid: questers.STATUS_INCOMPLETE},
+                    quest_progress={qid: item + voodoo + hexed},
+                    quest_objectives={qid: {3206: voodoo, 3207: hexed}},
+                    quest_item_objectives={qid: {4866: item}},
+                )
+                move = questers.plan(cat, member, questers.Clock(), 0.0).move
+                step = questers.step_for(member, move, 0, cat.quest(qid))
+                self.assertEqual(
+                    [row.command for row in step.rows],
+                    [f"hunt-spawn {expected} max:480"],
+                )
+
+        member.quest_progress[qid] = 17
+        member.quest_objectives[qid][3207] = 8
+        turn_in = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (turn_in.kind, turn_in.quest, turn_in.spot.entry),
+            (classquest.TURN_IN, qid, 3188),
+        )
+
 
 class Broken(unittest.TestCase):
     def _play(self, member, minutes, clock=None, step=5, progress=None, cat=None):
@@ -1614,7 +1669,10 @@ class Broken(unittest.TestCase):
         for i in range(1, 13):
             p = questers.plan(cat, member, clock, 600.0 * i)
         self.assertEqual([b.quest for b in p.broken], [64])
-        self.assertEqual(p.broken[0].reason, questers.STALLED_UNSOURCED_ITEM % 841)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, 841
+        )
+        self.assertEqual(p.broken[0].reason, expected)
 
     def test_quest_91_solomons_law_stall_names_no_invented_cause(self):
         # Quest 91 (Solomon's Law) once carried a hard-coded reason that the
@@ -2382,7 +2440,10 @@ class VendorOnlyItemQuest(unittest.TestCase):
         p = questers.plan(cat, mirra(), questers.Clock(), 0.0)
         self.assertNotEqual((p.move.kind, p.move.quest), (classquest.TAKE, 9))
         reason = next(b.reason for b in p.broken if b.quest == 9)
-        self.assertEqual(reason, questers.UNSOURCED_ITEM % COARSE_THREAD)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.UNSOURCED_ITEM, COARSE_THREAD
+        )
+        self.assertEqual(reason, expected)
         self.assertIn("questers cannot buy items from vendors", reason)
 
     def test_a_quester_already_carrying_the_item_may_take_it(self):
@@ -2406,7 +2467,10 @@ class VendorOnlyItemQuest(unittest.TestCase):
             {},
             vendor_item=COARSE_THREAD,
         )
-        self.assertEqual(reason, questers.STALLED_UNSOURCED_ITEM % COARSE_THREAD)
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, COARSE_THREAD
+        )
+        self.assertEqual(reason, expected)
 
     def test_a_stall_with_a_huntable_objective_and_no_vendor_item_stays_stalled(self):
         cat = thread_world()

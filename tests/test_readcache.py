@@ -9,6 +9,7 @@ against: the guild-route read behind /api/wealth and the per-member rescoring
 behind /api/raidgoals.
 """
 
+import contextlib
 import json
 import pathlib
 import sys
@@ -421,7 +422,10 @@ class RosterAndStuckAreOneBuild(unittest.TestCase):
     PAYLOAD = {"members": [], "checked_at": 1, "basis": "b"}
 
     def test_stuck_reuses_the_rosters_build(self):
-        ctx = Context(read=None, server=None, shared=readcache.ReadCache(5.0))
+        shared = readcache.ReadCache(
+            5.0, open_reader=lambda: contextlib.nullcontext(None)
+        )
+        ctx = Context(read=None, server=None, shared=shared)
         with mock.patch.object(
             members, "_build_roster", return_value=self.PAYLOAD
         ) as build:

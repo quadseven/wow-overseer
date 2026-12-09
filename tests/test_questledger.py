@@ -165,6 +165,166 @@ class TheStatusOfAQuest(unittest.TestCase):
         self.assertEqual(ql.quest_status(["broken", "completed"]), "completed")
 
 
+class TheVerdictProtocol(unittest.TestCase):
+    """#3767: every stored reason classifies into one BrokenKind, and every
+    kind formats back into the prose it classifies from."""
+
+    # One detail per kind, empty where the kind takes none: every kind has a
+    # round-trip case.
+    DETAILS = {
+        ql.BrokenKind.STALLED: "",
+        ql.BrokenKind.STALLED_UNSOURCED: "",
+        ql.BrokenKind.STALLED_UNSOURCED_ITEM: 841,
+        ql.BrokenKind.STALLED_INSTANCE_CHEST: "",
+        ql.BrokenKind.STALLED_GROUP_ONLY: "",
+        ql.BrokenKind.STALLED_BLOCKED_ROUTE: "no transport",
+        ql.BrokenKind.FAILED: "",
+        ql.BrokenKind.FAILED_EXPLAINED: "its objective creature 435 has no spawn",
+        ql.BrokenKind.NO_OBJECTIVES: "",
+        ql.BrokenKind.SCRIPTED_EVENT: "",
+        ql.BrokenKind.GIVER_MISSING: "",
+        ql.BrokenKind.ENDER_MISSING: "",
+        ql.BrokenKind.OBJECT_ENDER_MISSING: "",
+        ql.BrokenKind.NO_TURN_IN_NAMED: "",
+        ql.BrokenKind.SOURCE_MISSING: "",
+        ql.BrokenKind.UNSOURCED_ITEM: 4457,
+        ql.BrokenKind.UNSUPPORTED: "questers cannot fish",
+        ql.BrokenKind.REFUSED_TAKE: "not eligible",
+        ql.BrokenKind.REFUSED_TAKE_NO_GIVER: "",
+        ql.BrokenKind.REFUSED_TAKE_IN_LOG: "",
+        ql.BrokenKind.REFUSED_TURN_IN: "quest is not complete",
+        ql.BrokenKind.REFUSED_TURN_IN_REWARD: "",
+        ql.BrokenKind.CANNOT_TURN_IN: "no taker of that quest",
+        ql.BrokenKind.CANNOT_TURN_IN_REWARD: "",
+        ql.BrokenKind.ABANDONED: "",
+    }
+
+    # The prose rows written before the protocol, copied by hand from the
+    # modules that wrote them: a row already in the ledger holds exactly these
+    # strings, and each must keep classifying.
+    LEGACY = {
+        ql.BrokenKind.STALLED: "its objectives did not move for 2 hours of play",
+        ql.BrokenKind.STALLED_UNSOURCED: (
+            "its objectives did not move for 2 hours of play, no huntable "
+            "source supplies what it asks for, and questers cannot buy items "
+            "from vendors"
+        ),
+        ql.BrokenKind.STALLED_UNSOURCED_ITEM: (
+            "its objectives did not move for 2 hours of play, requires item 841, "
+            "which no creature drops, no chest holds and no quest hands over; "
+            "questers cannot buy items from vendors"
+        ),
+        ql.BrokenKind.STALLED_INSTANCE_CHEST: (
+            "its objectives did not move for 2 hours of play; its required-item "
+            "chests are only in instance maps outside questers' routes"
+        ),
+        ql.BrokenKind.STALLED_GROUP_ONLY: (
+            "its objectives did not move for 2 hours of play; an objective "
+            "creature is elite or rare at every spawn, so it is a group's quest "
+            "and a lone quester cannot finish it"
+        ),
+        ql.BrokenKind.STALLED_BLOCKED_ROUTE: (
+            "its objectives did not move for 2 hours of play; objective route "
+            "is blocked: no transport"
+        ),
+        ql.BrokenKind.FAILED: "the quest failed in the log",
+        ql.BrokenKind.FAILED_EXPLAINED: (
+            "the quest failed in the log; the world rows define no required "
+            "creature, item, or object objective a quester can work"
+        ),
+        ql.BrokenKind.NO_OBJECTIVES: (
+            "the world rows define no required creature, item, or object "
+            "objective a quester can work"
+        ),
+        ql.BrokenKind.SCRIPTED_EVENT: (
+            "the quest completes only by a scripted event no lone quester drives"
+        ),
+        ql.BrokenKind.GIVER_MISSING: "the quest giver is not in the world",
+        ql.BrokenKind.ENDER_MISSING: "the turn-in NPC is not in the world",
+        ql.BrokenKind.OBJECT_ENDER_MISSING: "the turn-in object is not in the world",
+        ql.BrokenKind.NO_TURN_IN_NAMED: (
+            "the quest names no creature or object to take it in"
+        ),
+        ql.BrokenKind.SOURCE_MISSING: (
+            "an objective's creature or item is never found in the world"
+        ),
+        ql.BrokenKind.UNSOURCED_ITEM: (
+            "requires item 4457, which no creature drops, no chest holds and no "
+            "quest hands over; questers cannot buy items from vendors"
+        ),
+        ql.BrokenKind.UNSUPPORTED: (
+            "Selling Fish (quest 127) requires fishing; questers cannot fish"
+        ),
+        ql.BrokenKind.REFUSED_TAKE: "the quest giver would not give it: not eligible",
+        ql.BrokenKind.REFUSED_TAKE_NO_GIVER: (
+            "the quest giver would not give it: no giver of that quest in reach"
+        ),
+        ql.BrokenKind.REFUSED_TAKE_IN_LOG: (
+            "the quest giver would not give it: already in the quest log"
+        ),
+        ql.BrokenKind.REFUSED_TURN_IN: (
+            "the turn-in NPC would not take it: quest is not complete"
+        ),
+        ql.BrokenKind.REFUSED_TURN_IN_REWARD: (
+            "the turn-in NPC would not take it: the core will not reward it now"
+        ),
+        ql.BrokenKind.CANNOT_TURN_IN: (
+            "the world says no hand-in of it can go through: no taker of that quest"
+        ),
+        ql.BrokenKind.CANNOT_TURN_IN_REWARD: (
+            "the world says no hand-in of it can go through: the core will not "
+            "reward it now"
+        ),
+        ql.BrokenKind.ABANDONED: (
+            "it left the quest log without a reward, and no quester recorded it broken"
+        ),
+    }
+
+    def test_every_kind_has_a_case(self):
+        self.assertEqual(set(self.DETAILS), set(ql.BrokenKind))
+        self.assertEqual(set(self.LEGACY), set(ql.BrokenKind))
+
+    def test_each_kind_formats_and_classifies_back(self):
+        for kind, detail in self.DETAILS.items():
+            with self.subTest(kind=kind):
+                reason = ql.format_reason(kind, detail)
+                self.assertIs(ql.classify_reason(reason), kind)
+
+    def test_legacy_prose_classifies(self):
+        for kind, reason in self.LEGACY.items():
+            with self.subTest(reason=reason):
+                self.assertIs(ql.classify_reason(reason), kind)
+
+    def test_a_kind_that_needs_a_detail_refuses_without_one(self):
+        with self.assertRaises(ValueError):
+            ql.format_reason(ql.BrokenKind.STALLED_UNSOURCED_ITEM)
+
+
+class TheVerdictPredicates(unittest.TestCase):
+    def test_every_stall_form_is_quester_bound_and_retryable(self):
+        for kind in sorted(ql.STALL_KINDS):
+            reason = ql.format_reason(kind, 841)
+            with self.subTest(kind=kind):
+                self.assertTrue(ql.is_quester_bound(reason))
+                self.assertTrue(ql.is_retryable_in_pass(reason))
+
+    def test_a_take_refusal_is_retryable_and_a_hand_in_cannot_is_not(self):
+        take = ql.format_reason(ql.BrokenKind.REFUSED_TAKE, "not eligible")
+        cannot = ql.format_reason(ql.BrokenKind.CANNOT_TURN_IN, "no taker")
+        self.assertTrue(ql.is_take_refusal(take))
+        self.assertTrue(ql.is_retryable_in_pass(take))
+        self.assertFalse(ql.is_take_refusal(cannot))
+        self.assertFalse(ql.is_retryable_in_pass(cannot))
+
+    def test_a_failure_retries_but_a_missing_giver_is_durable(self):
+        failed = ql.format_reason(ql.BrokenKind.FAILED)
+        giver = ql.format_reason(ql.BrokenKind.GIVER_MISSING)
+        self.assertTrue(ql.is_failed(failed))
+        self.assertTrue(ql.is_retryable_in_pass(failed))
+        self.assertFalse(ql.is_quester_bound(giver))
+        self.assertFalse(ql.is_retryable_in_pass(giver))
+
+
 class TheQuesters(unittest.TestCase):
     def test_the_ledger_follows_the_approved_questers(self):
         # Twenty, ten per guild, read from raidteams so the second ten are

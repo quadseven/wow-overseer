@@ -12,6 +12,7 @@ import datetime
 import pathlib
 import types
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import claims
@@ -22,7 +23,7 @@ with stub_modules(pymysql=PYMYSQL):
     import guildsocial as gs
     import jev
     from test_guildsocial import NOW, ask, five_yeses
-    from test_guildsocial import two_door_post
+    from test_guildsocial import two_door_post, nonfailing_best_need_post
     from test_jev_items import FakeJev
 
 
@@ -492,8 +493,30 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
     """#584: each new ask with two doors goes to Jev once before it is
     written, and the judgment is recorded."""
 
-    def test_the_post_is_rewritten_and_the_judgment_recorded(self):
+    def test_the_best_need_stays_and_the_judgment_recorded(self):
+        post = nonfailing_best_need_post()
+        recorded = []
+        client = jev.Client(
+            "k", transport=FakeJev(picks={"door": "wailing"}, confidence=0.9)
+        )
+        with mock.patch.object(bridge, "_insert_jev_judgment", recorded.append):
+            out = asyncio.run(
+                bridge._guild_social_doors(client, gs.Pass(posts=(post,)))
+            )
+        self.assertEqual(out.posts[0].target, "deadmines")
+        self.assertIn("Practice Axe", out.posts[0].said)
+        self.assertEqual([j.kind for j in recorded], [gs.KIND_ASK_DOOR])
+        self.assertEqual(recorded[0].acted, jev.HEURISTIC)
+
+    def test_an_alternative_is_allowed_when_the_best_need_has_failed(self):
         post = two_door_post()
+        best, *others = post.options
+        best = replace(
+            best,
+            record=guildrun.ShapeRecord(turned_away=5, streak=5),
+        )
+        self.assertTrue(best.record.failing)
+        post = replace(post, options=(best, *others))
         recorded = []
         client = jev.Client(
             "k", transport=FakeJev(picks={"door": "wailing"}, confidence=0.9)
@@ -503,7 +526,8 @@ class TheBridgeAsksJevTheDoor(unittest.TestCase):
                 bridge._guild_social_doors(client, gs.Pass(posts=(post,)))
             )
         self.assertEqual(out.posts[0].target, "wailing")
-        self.assertEqual([j.kind for j in recorded], [gs.KIND_ASK_DOOR])
+        self.assertNotEqual(out.posts[0].target, best.door.keyword)
+        self.assertEqual(recorded[0].acted, jev.JEV)
 
     def test_a_failure_keeps_the_heuristics_door(self):
         post = two_door_post()

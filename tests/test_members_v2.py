@@ -350,6 +350,46 @@ class TheRosterAndStuckReads(unittest.TestCase):
         self.assertEqual(by["Grug"]["zone"], "Stormwind")
         self.assertEqual(payload["checked_at"], NOW)
 
+    def test_matching_stall_refusal_with_and_without_a_member_duration(self):
+        name = "TestMember"
+        elapsed = 8 * 86400
+        since = NOW - elapsed
+        note = {
+            "kind": "stall",
+            "since": since,
+            "last_refusal": "no route is available",
+        }
+        for level, duration, blocker in (
+            (42, None, "No level gained: no route is available."),
+            (39, elapsed, "No level gained for 8 days: no route is available."),
+        ):
+            with self.subTest(level=level):
+                ctx, _log = ctx_for(
+                    [
+                        (("FROM characters",), [{"name": name, "level": level}]),
+                        (("FROM overseer_snapshot",), [{"name": name, "health": 100}]),
+                        (("FROM overseer_event",), [{"name": name, "at": since}]),
+                        (("FROM overseer_level",), [{"name": name, "at": since}]),
+                        (
+                            ("FROM overseer_bridge_memo",),
+                            [{"name": name, "value": json.dumps(note)}],
+                        ),
+                        (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+                    ],
+                    server(families={name: [name]}),
+                )
+                code, payload = members.roster({}, ctx)
+                self.assertEqual(code, 200)
+                (member,) = payload["members"]
+                self.assertEqual(member["stuck_kind"], "stall")
+                self.assertEqual(member["stalled_s"], duration)
+                self.assertEqual(member["blocker"], blocker)
+
+                code, payload = members.stuck({}, ctx)
+                self.assertEqual(code, 200)
+                (member,) = payload["members"]
+                self.assertEqual(member["blocker"], blocker)
+
     def test_stuck_is_the_spec_shape_longest_first(self):
         ctx, _log = ctx_for(roster_rules(), server())
         code, payload = members.stuck({}, ctx)

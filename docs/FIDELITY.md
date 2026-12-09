@@ -17,13 +17,14 @@ One JSON file under `fidelity/scenarios/`, named for what it proves:
 ```
 LIVEPROOF_DB_HOST=... LIVEPROOF_DB_USER=... LIVEPROOF_DB_PASSWORD=... \
   python3 -m fidelity.record --surface chronicle --guild <guild> \
-  --name <scenario-name> --source "<where and when>" \
+  --days <lookback-days> --run <run-id> --name <scenario-name> \
+  --source "<where and when>" \
   --alias <real name>=<alias> --out fidelity/scenarios/<scenario-name>.json
 ```
 
-It uses the same read-only account as the live probes. Every statement must be a single SELECT (the liveproof guard) and the connection is read-only. Replace names with aliases (`--alias`, repeatable): a fixture holds no real person, host or address (see AGENTS.md). Then:
+The live Chronicle feed defaults to seven days. Set `--days` when the real run is older; this changes only the recorded lookback, not the live endpoint's default. The recorder accepts 1 to 365 days. Use `--run` to keep the capture and replay focused on one run. Repeat `--proves` for each awaiting-live-check ticket whose behavior the fixture directly demonstrates; only realm captures can prove tickets. The recorder uses the same read-only account as the live probes. Every statement must be a single SELECT (the liveproof guard) and the connection is read-only. Replace names with aliases (`--alias`, repeatable): a fixture holds no real person, host or address (see AGENTS.md). Then:
 
-1. Read the file. The recorder refuses a capture with no credited tally, but it cannot know what else a capture holds.
+1. Read the file. The recorder refuses a capture with no usable credited tally, but it cannot know what else a capture holds.
 2. Add the file and open a pull request with the capture evidence in the description.
 3. If the recorder prints that the overseer disagrees with the record, either the overseer has a defect (the scenario is the proof) or the capture is not what you meant. Settle which before merging.
 
@@ -45,4 +46,4 @@ A change that alters credited-encounter behavior fails the replay unless the sce
 
 ## Not yet here
 
-Loot attribution, goal transitions and stuck classification are later surfaces on the same format. The seed from one real completed Blackrock Depths run needs a capture from the realm and is not in this change; until it lands, the scenarios here are synthetic and say so.
+Loot attribution, goal transitions and stuck classification are later surfaces on the same format. The first real Blackrock Depths Chronicle capture is `realm-brd-clear-7077.json`; it replays run 7077 as an 8 of 8 clear. Additional realm fixtures should name only tickets whose behavior they directly demonstrate.

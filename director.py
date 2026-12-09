@@ -54,6 +54,19 @@ from typing import Iterable, Mapping, Sequence, TypedDict
 
 WATCHER_NAME = os.environ.get("OVERSEER_WATCHER_NAME", "Watcher").strip() or "Watcher"
 
+
+def attach_mode(env: Mapping[str, str]) -> bool:
+    """Is the camera attached by viewpoint (#3807, a spike) instead of moved?
+
+    On unless OVERSEER_WATCH_ATTACH says off. The module answers `watch` and
+    `unwatch` only from the revision that parses them, so the setting is turned
+    on for a world whose worldserver runs that revision."""
+    value = (env.get("OVERSEER_WATCH_ATTACH") or "").strip().lower()
+    return value not in ("0", "false", "off", "no")
+
+
+ATTACH_MODE = attach_mode(os.environ)
+
 _NAME_RE = re.compile(r"^[A-Za-z]{2,12}$")
 
 # ---------------------------------------------------------------- allow-list --
@@ -78,10 +91,17 @@ BOOT_COMMANDS = (
 HOP_COMMAND = ".tele stormwind"
 UNBIND_COMMAND = ".instance unbind all"
 
+# The viewpoint lines (mod-overseer, ParseObserveRow): `watch <name>` points the
+# camera's view at a character on its own map and instance, and `unwatch` gives
+# it back. The module's WATCH_VERB and UNWATCH_VERB are the same words, pinned
+# by tests/test_director.py.
+WATCH_VERB = "watch"
+UNWATCH_COMMAND = "unwatch"
+
 _FIXED = frozenset(
     c.lstrip(".") for c in BOOT_COMMANDS if not c.startswith(".modify")
-) | {HOP_COMMAND.lstrip("."), UNBIND_COMMAND.lstrip(".")}
-_APPEAR_RE = re.compile(r"^appear [a-z]{2,12}$")
+) | {HOP_COMMAND.lstrip("."), UNBIND_COMMAND.lstrip("."), UNWATCH_COMMAND}
+_NAMED_RE = re.compile(r"^(?:appear|" + WATCH_VERB + r") [a-z]{2,12}$")
 _SPEED_RE = re.compile(r"^modify speed all ([0-9]{1,2}(?:\.[0-9])?)$")
 _WS = re.compile(r"\s+")
 
@@ -93,7 +113,7 @@ def _normalize(command: str) -> str:
 def observer_allows(command: str) -> bool:
     """Is this the Watcher's to run? Whole-line match, never a prefix."""
     body = _normalize(command)
-    if body in _FIXED or _APPEAR_RE.match(body):
+    if body in _FIXED or _NAMED_RE.match(body):
         return True
     m = _SPEED_RE.match(body)
     return bool(m) and 0.1 <= float(m.group(1)) <= MAX_SPEED
@@ -215,6 +235,7 @@ R_RATE = "rate_limited"
 R_SETTLING = "settling"
 R_AT_REST = "at_rest"
 R_FAILED = "move_failed"
+R_OTHER_MAP = "other_map"
 
 REFUSALS = {
     R_WATCHER_OFFLINE: "the Watcher is not in the world (its client is not logged in)",
@@ -231,6 +252,8 @@ REFUSALS = {
     R_SETTLING: "the Watcher is still taking up its observer state",
     R_AT_REST: "the order has ended and the Watcher is out of every instance",
     R_FAILED: "the world refused the move",
+    R_OTHER_MAP: "the target is on another map or instance, and the camera's view "
+    "attaches only on its own; the view is given back before the Watcher is moved there",
 }
 
 
@@ -734,7 +757,11 @@ def _biggest_place(spots: Sequence[Spot]) -> list[Spot]:
 
 
 def _run_pick(
-    runs: Sequence[Run], by_name: Mapping[str, Spot], current: str, label: str
+    runs: Sequence[Run],
+    by_name: Mapping[str, Spot],
+    current: str,
+    label: str,
+    rotate: bool = False,
 ):
     inside = [r for r in runs if r.state == "inside"]
     if not inside:
@@ -752,6 +779,8 @@ def _run_pick(
         names = here(run)
         if names:
             keep = current if current in names else names[0]
+            if rotate and current in names:
+                keep = names[(names.index(current) + 1) % len(names)]
             who = "tank" if keep == run.tank else "member"
             return Pick(keep, f"{who} of {run.guild} run {run.id} ({run.keyword})")
     return Refused(R_NO_TARGET, f"no {label} run has a member inside yet")
@@ -764,7 +793,7 @@ def _pick_character(spec, by_name, **_):
     return Pick(name, "the named character")
 
 
-def _pick_family(spec, by_name, *, heads, **_):
+def _pick_family(spec, by_name, *, heads, families, current, rotate=False, **_):
     table = dict(heads or {})
     if not table:
         return Refused(R_NO_TARGET, "no family has a head on record")
@@ -772,6 +801,16 @@ def _pick_family(spec, by_name, *, heads, **_):
     head = table.get(key)
     if head is None:
         return Refused(R_NO_TARGET, f"no family '{key}' ({', '.join(table)})")
+    members = [
+        n for n in dict.fromkeys((head, *(families or {}).get(key, ()))) if n in by_name
+    ]
+    if current in members:
+        chosen = (
+            members[(members.index(current) + 1) % len(members)] if rotate else current
+        )
+        return Pick(chosen, f"member of the {key} family")
+    if members:
+        return Pick(members[0], f"member of the {key} family")
     if head not in by_name:
         text = f"{head}, head of the {key} family, is not in the world"
         return Refused(R_TARGET_OFFLINE, text)
@@ -788,14 +827,14 @@ def _pick_dungeon(spec, by_name, *, runs, current, **_):
     return _run_pick(mine, by_name, current, spec.arg)
 
 
-def _pick_run(spec, by_name, *, runs, current, **_):
+def _pick_run(spec, by_name, *, runs, current, rotate=False, **_):
     run = next((r for r in runs if r.id == int(spec.arg)), None)
     if run is None:
         return Refused(R_NO_TARGET, f"there is no run {spec.arg}")
     if run.state != "inside":
         state = run.state or "not inside"
         return Refused(R_NO_TARGET, f"run {run.id} is {state}, not in a dungeon")
-    return _run_pick([run], by_name, current, f"run {run.id}")
+    return _run_pick([run], by_name, current, f"run {run.id}", rotate=rotate)
 
 
 def _crowd_pick(by_name, maps, current, noun, seats=()):
@@ -841,14 +880,28 @@ def pick_target(
     runs: Sequence[Run] = (),
     seats: Sequence[tuple[str, str]] = (),
     heads: Mapping[str, str] | None = None,
+    families: Mapping[str, Sequence[str]] | None = None,
     current: str = "",
+    excluded: Sequence[str] = (),
+    rotate: bool = False,
 ) -> Pick | Refused:
     """Who the Watcher should be beside, from the order and the world."""
     picker = _PICKERS.get(spec.kind)
     if picker is None:
         return Refused(R_NO_TARGET, USAGE)
-    by_name = {s.name: s for s in spots if not is_watcher(s.name)}
-    return picker(spec, by_name, runs=runs, seats=seats, heads=heads, current=current)
+    by_name = {
+        s.name: s for s in spots if not is_watcher(s.name) and s.name not in excluded
+    }
+    return picker(
+        spec,
+        by_name,
+        runs=runs,
+        seats=seats,
+        heads=heads,
+        families=families,
+        current=current,
+        rotate=rotate,
+    )
 
 
 # ----------------------------------------------------------------- the decision --
@@ -863,6 +916,23 @@ BOOT, HOLD, FOLLOW, HOP, APPEAR, REFUSE, RETREAT = (
     "refuse",
     "retreat",
 )
+ATTACH, ATTACHED, RELEASE = "attach", "attached", "release"
+
+# An attach is written again after this long even when the director believes
+# the view is held: the module releases the view before a far teleport that can
+# still be aborted, and a target can leave and come back between two ticks, so
+# the director's belief can go stale with nothing in the snapshot to show it.
+# The module answers a `watch` for the view it already holds without touching it.
+REATTACH_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class View:
+    """The last `watch` the module was sent and did not refuse."""
+
+    name: str
+    place: tuple[int, int]
+    at: float
 
 
 @dataclass(frozen=True)
@@ -901,8 +971,13 @@ def _refuse(code: str) -> Decision:
     return Decision(REFUSE, reason=REFUSALS[code], code=code)
 
 
-def _refusal_for(watcher: Spot | None, target: Spot | None) -> Decision | None:
-    """The reasons the Watcher must not move at all, in the order they are named."""
+def _refusal_for(
+    watcher: Spot | None, target: Spot | None, *, attach: bool = False
+) -> Decision | None:
+    """The reasons the Watcher must not move at all, in the order they are named.
+
+    A group matters only to `.appear` into a dungeon, so a view set by `watch`
+    is not refused for it."""
     if watcher is None:
         return _refuse(R_WATCHER_OFFLINE)
     if target is None:
@@ -911,9 +986,48 @@ def _refusal_for(watcher: Spot | None, target: Spot | None) -> Decision | None:
         return _refuse(R_SELF)
     if target.map_id in ARENA_MAPS:
         return _refuse(R_ARENA)
-    if watcher.group_leader:
+    if watcher.group_leader and not attach:
         return _refuse(R_GROUPED)
     return None
+
+
+def _attach(
+    watcher: Spot, target: Spot, attached: View | None, view_held: bool, now: float
+) -> Decision:
+    """One `watch` line, or none when the view is already on the target here.
+
+    A target that changed map since the last attach is attached again: the
+    module released the view when it left (OverseerWatchScript). A target on
+    another map, while the camera may still hold a view on somebody else,
+    gets that view released first, so the stream never shows the old target
+    under a card that names the new one. `decide` moves the body after."""
+    if watcher.place != target.place:
+        return Decision(
+            RELEASE, (UNWATCH_COMMAND,), REFUSALS[R_OTHER_MAP], code=R_OTHER_MAP
+        )
+    if (
+        attached is not None
+        and (attached.name, attached.place) == (target.name, target.place)
+        and now - attached.at < REATTACH_SECONDS
+    ):
+        return Decision(ATTACHED, reason=f"the view is on {target.name}")
+    return Decision(
+        ATTACH, (f"{WATCH_VERB} {target.name}",), f"pointing the view at {target.name}"
+    )
+
+
+def _place_for_attach(
+    watcher: Spot, target: Spot, moves, now: float, new_target: bool
+) -> Decision:
+    """Attach mode with the target on another map or instance: the body goes
+    there by the old route (same unbind before an instance), with no move
+    budget, no follow range and no appear gap, and the next tick on the same
+    place writes the `watch` line."""
+    if watcher.group_leader:
+        return _refuse(R_GROUPED)
+    if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
+        return _refuse(R_UNRESOLVED)
+    return _route(watcher, target)
 
 
 def _held(moves, now, new_target) -> Decision | None:
@@ -966,14 +1080,22 @@ def decide(
     moves: Sequence[float] = (),
     booted_at: float | None = None,
     new_target: bool = False,
+    attach: bool = False,
+    attached: View | None = None,
+    view_held: bool = False,
 ) -> Decision:
     """What to do this tick. The only function that turns a world into commands.
 
     `moves` are the times of the Watcher's past `.appear`/hop commands, the
     rate limiter's whole memory. `booted_at` is when the observer lines were
     last queued (None means they have not been since the last login).
+    `attach` (ATTACH_MODE) points the view instead of moving the body, with no
+    move budget, once the Watcher shares the target's map and instance; until
+    then the body moves there as before. `attached` is the last attach the
+    module took, and `view_held` says a `watch` went out since the last
+    `unwatch`.
     """
-    refusal = _refusal_for(watcher, target)
+    refusal = _refusal_for(watcher, target, attach=attach)
     if refusal is not None:
         return refusal
     if booted_at is None:
@@ -982,6 +1104,10 @@ def decide(
         )
     if now - booted_at < BOOT_SETTLE:
         return Decision(HOLD, reason=REFUSALS[R_SETTLING], code=R_SETTLING)
+    if attach:
+        if watcher.place != target.place and not view_held:
+            return _place_for_attach(watcher, target, moves, now, new_target)
+        return _attach(watcher, target, attached, view_held, now)
     if target.map_id in INSTANCE_MAPS and target.instance_id == 0:
         return _refuse(R_UNRESOLVED)
     if watcher.place == target.place and watcher.distance(target) <= FOLLOW_RANGE:
@@ -1006,17 +1132,25 @@ def retreat(
     now: float,
     moves: Sequence[float] = (),
     unbound: bool = False,
+    attach: bool = False,
+    view_held: bool = False,
 ) -> Decision:
     """What an idle Watcher does once its order has ended.
 
+    A view still attached is released first, with one `unwatch` line.
     Inside an instance: hop out (`.instance unbind all` skips the map the GM
     stands in, so the hop comes first). Outside: drop its instance binds, once.
     Then nothing, until a new order. A grouped Watcher is still moved out: the
     hop is the way a stray group stops mattering, so it is not refused here.
+    A Watcher that logged out lost its view with its session.
     """
     if watcher is None:
         return Decision(
             HOLD, reason=REFUSALS[R_WATCHER_OFFLINE], code=R_WATCHER_OFFLINE
+        )
+    if attach and view_held:
+        return Decision(
+            RELEASE, (UNWATCH_COMMAND,), "the order ended: releasing the view"
         )
     if _is_instance(watcher):
         last = max(moves, default=None)
@@ -1094,6 +1228,7 @@ class Memory:
     """What the loop remembers between ticks (in memory: a restart re-boots)."""
 
     target: str = ""
+    target_since: float | None = None
     spec: str = ""
     moves: list[float] = field(default_factory=list)
     booted_at: float | None = None
@@ -1103,8 +1238,12 @@ class Memory:
     rest_at: float = 0.0  # when an idle Watcher was last looked at
     sent_ids: list[int] = field(default_factory=list)  # move rows not yet answered
     sent_at: float = 0.0  # when those rows were queued
+    sent_action: str = ""
     failure: str = ""  # the last refusal, shown until a move goes through
     fail_until: float = 0.0
+    refused_targets: dict[str, float] = field(default_factory=dict)
+    attached: View | None = None  # the last `watch` sent and not refused
+    view_held: bool = False  # a `watch` went out since the last `unwatch`
 
     def on_results(self, rows: Sequence[Mapping], now: float) -> str:
         """Read back what became of the lines last sent.
@@ -1117,8 +1256,11 @@ class Memory:
             return ""
         failure = failure_in(rows)
         if failure:
+            if self.target and self.sent_action == ATTACH:
+                self.refused_targets[self.target] = now + FAIL_BACKOFF
             self.moves = [t for t in self.moves if t != self.sent_at]
             self.sent_ids = []
+            self.attached = None
             self.failure = failure
             self.fail_until = now + FAIL_BACKOFF
             return failure
@@ -1140,16 +1282,47 @@ class Memory:
 
     def on_presence(self, present: bool) -> None:
         """A fresh login needs the observer lines again: the state is not
-        guaranteed to survive a relog, and the lines are idempotent."""
+        guaranteed to survive a relog, and the lines are idempotent. A view
+        ends with the session that held it."""
         if present and not self.was_present:
             self.booted_at = None
+        if not present:
+            self.attached, self.view_held = None, False
         self.was_present = present
+
+    def on_decision(
+        self, decision: "Decision", target: "Spot | None", now: float
+    ) -> None:
+        """Remember what a decision's lines did, once they are queued.
+
+        A view the director did not just confirm is not assumed held: the
+        module releases it whenever the target leaves the map. An attach spends
+        no move budget, because the body does not move."""
+        if decision.action not in (ATTACH, ATTACHED):
+            self.attached = None
+        if not decision.commands:
+            return
+        if decision.action == BOOT:
+            self.booted_at = now
+        elif decision.action == ATTACH and target is not None:
+            self.attached = View(target.name, target.place, now)
+            self.view_held = True
+        elif decision.action == RELEASE:
+            self.view_held = False
+        else:
+            self.record_move(now)
 
     def on_order(self, spec: str) -> bool:
         """True when the order changed, which resets the target."""
         changed = spec != self.spec
         if changed:
             self.spec, self.target = spec, ""
+            self.target_since = None
+            self.refused_targets.clear()
+            self.sent_ids = []
+            self.sent_action = ""
+            self.failure = ""
+            self.fail_until = 0.0
         return changed
 
     def order_active(self) -> None:

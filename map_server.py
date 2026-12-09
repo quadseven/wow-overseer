@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from typing import NamedTuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -49,6 +50,7 @@ import clipcutter
 import clipledger
 import clipserve
 import council
+import craft_rhythm
 import crossing
 import decree
 import priorities
@@ -160,12 +162,9 @@ MODEL_CACHE = modelviewer.DiskCache(
 
 # Aura sampling is deliberately separate from /api/family and /api/wall.
 # Those endpoints are polled frequently and read cheap snapshot rows; this one
-# asks each live character through the worldserver command queue. The short
-# cache prevents overlapping page polls from turning into probe storms.
-AURA_CACHE_SECONDS = 5.0
+# asks each live character through the worldserver command queue. Its short
+# window is a row of ROUTE_META, so overlapping page polls share one sample.
 AURA_PROBE_TIMEOUT_SECONDS = 3.0
-_AURA_CACHE_LOCK = threading.Lock()
-_AURA_CACHE: tuple[float, tuple, dict] | None = None
 
 # This is only the local, committed talent reference. It names the small set of
 # aura spell ids that are talent ranks; every other spell stays an id. The
@@ -565,30 +564,14 @@ def _build_auras_payload(rosters: dict, responses: dict,
             "members": members}
 
 
-def _cached_auras_payload(rosters: dict) -> dict:
-    """Share one short-lived live sample without changing other poll routes."""
-    global _AURA_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _AURA_CACHE_LOCK:
-        now = time.monotonic()
-        if (_AURA_CACHE is not None and now < _AURA_CACHE[0]
-                and signature == _AURA_CACHE[1]):
-            return _AURA_CACHE[2]
-        # Keep one cold-cache request in flight. The sample has a fixed
-        # timeout, and callers arriving during it reuse the result rather than
-        # enqueueing the same family probes again.
-        responses = _sample_auras(rosters)
-        payload = _build_auras_payload(rosters, responses)
-        _AURA_CACHE = (time.monotonic() + AURA_CACHE_SECONDS, signature, payload)
-        return payload
+def _live_auras_payload(rosters: dict) -> dict:
+    """One live sample of the rosters. The route cache keeps it for a moment."""
+    return _build_auras_payload(rosters, _sample_auras(rosters))
 
 
-# The meter asks ONE member per family (the probe answers for the family), on
-# the same short cache as the auras and for the same reason: the page polls,
-# and every poll must not become a row per family on the command queue.
-METER_CACHE_SECONDS = 5.0
-_METER_CACHE_LOCK = threading.Lock()
-_METER_CACHE: tuple[float, tuple, dict] | None = None
+# The meter asks ONE member per family (the probe answers for the family). Its
+# short window is a row of ROUTE_META, for the same reason as the auras: the
+# page polls, and every poll must not become a row per family on the queue.
 
 
 def _meter_probe_result(row: dict) -> dict:
@@ -642,17 +625,8 @@ def _sample_meter(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) ->
         conn.close()
 
 
-def _cached_meter_payload(rosters: dict) -> dict:
-    global _METER_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _METER_CACHE_LOCK:
-        now = time.monotonic()
-        if (_METER_CACHE is not None and now < _METER_CACHE[0]
-                and signature == _METER_CACHE[1]):
-            return _METER_CACHE[2]
-        payload = meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
-        _METER_CACHE = (time.monotonic() + METER_CACHE_SECONDS, signature, payload)
-        return payload
+def _live_meter_payload(rosters: dict) -> dict:
+    return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
 def _fetch_profiles(names) -> dict:
@@ -5278,37 +5252,64 @@ def _split_app_build(rel: str) -> tuple[str, str]:
 # (readcache.py). Keyed by path and query; only a 200 is kept, so an error is
 # never served to anyone who did not cause it. The answer still carries its
 # ETag and `no-cache`, because _send runs for every caller.
+# THE ROUTE TABLE. One row per plain GET on either port that the map server
+# keeps or guards. `ttl` and `stale` are readcache seconds: a 200 is kept for
+# `ttl`, and for `stale` more it is still served at once while one build
+# refreshes it (readcache.py). A row with ttl 0 is never kept. `writes_probe`
+# marks a GET whose build writes (a probe row on the command queue, an expired
+# stream): the read-only port never runs it, and serves a kept answer or 503.
+# The v2 shared builds (apiv2/_context.py shared_build) keep the default window of
+# SHARED_READS: SHARED_READ_SECONDS and no stale window.
+class RouteMeta(NamedTuple):
+    ttl: float
+    stale: float
+    writes_probe: bool = False
+
+
 SHARED_READ_SECONDS = 5.0
-SHARED_READS = readcache.ReadCache(SHARED_READ_SECONDS)
 # THE SLOW READS (#2319) take over a second to build cold, so each also keeps
-# a stale window (readcache.py): inside SHARED_READ_SECONDS the cached answer
-# is served at once; for the window after it the old answer is still served at
-# once while one build refreshes it; past the window a caller waits for a
-# build. Only a 200 is ever kept, and a refresh that fails keeps the good one.
-# Every path here is a plain read keyed by path and query, with no per-caller
-# data (tests/test_shared_reads.py lists them and the parameters they take).
-# The decree, council and health routes are #2051's, not these.
+# a stale window: inside SHARED_READ_SECONDS the cached answer is served at
+# once; for the window after it the old answer is still served at once while
+# one build refreshes it; past the window a caller waits for a build. Only a
+# 200 is ever kept, and a refresh that fails keeps the good one. Every path
+# here is a plain read keyed by path and query, with no per-caller data
+# (tests/test_shared_reads.py lists them and the parameters they take). The
+# decree, council and health routes are #2051's, not these.
 SLOW_READ_STALE_SECONDS = 30.0
 # The aura and meter probes describe a fight in progress: a short window.
 LIVE_PROBE_STALE_SECONDS = 10.0
-SHARED_READ_WINDOWS = {
-    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
-    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+ROUTE_META = {
+    "/api/raidgoals": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/levelroute": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/needs": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/wealth": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/agenda": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildgear": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
+    "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
+    # /api/runtimeline reads one post-run report per recent run id (#1603), so
+    # it is shared too rather than read once per open family page.
+    "/api/map": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/wall": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/runtimeline": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/live": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/eye": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    # Expires stream rows on every read: never kept, never served on the
+    # read-only port.
+    "/api/watch": RouteMeta(0.0, 0.0, writes_probe=True),
 }
-# /api/runtimeline reads one post-run report per recent run id (#1603), so it
-# is shared too rather than read once per open family page.
-SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
-}) | frozenset(SHARED_READ_WINDOWS)
+# The rows a caller shares: every GET with a window.
+SHARED_GET_PATHS = frozenset(p for p, meta in ROUTE_META.items() if meta.ttl > 0)
+# The (ttl, stale) view of the rows that keep a stale window (the slow reads
+# and the live probes); the shared-read tests read it.
+SHARED_READ_WINDOWS = {p: (m.ttl, m.stale) for p, m in ROUTE_META.items() if m.stale > 0}
+# Every builder on the shared cache opens its own realm reader (readcache.share),
+# so a background refresh never reads through a request's closed session.
+SHARED_READS = readcache.ReadCache(
+    SHARED_READ_SECONDS, open_reader=lambda: realmread.Session(_connect))
 
 
 class _Captured:
@@ -5366,6 +5367,28 @@ def _answer(sender, handler, query: dict, what: str, **dumps) -> None:
         sender._send(503, "application/json", b'{"error": "world unreachable"}')
         return
     sender._send(code, "application/json", body)
+
+
+def _craft_phase_rows(ctx, family) -> list:
+    """The chosen family's craft phase, timestamps and log rows (#2369):
+    `craft_rhythm.craft_window_page` over that family's one memo row, read
+    through the request reader. Read-only - the site never advances the
+    window - and a request with no reader, a family with no scheduled
+    window, or a realm without the memo store all read as no windows rather
+    than a failed family page."""
+    reader = getattr(ctx, "read", None) if ctx is not None else None
+    if reader is None or family not in craft_rhythm.CRAFT_WINDOW_SCHEDULE:
+        return []
+    try:
+        rows = reader.rows(
+            craft_rhythm.CRAFT_WINDOW_READ_SQL,
+            (craft_rhythm.CRAFT_WINDOW_MEMO_KIND, family),
+            what="overseer_bridge_memo",
+        )
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("craft phase: the memo rows could not be read")
+        return []
+    return craft_rhythm.craft_window_page(rows, time.time())
 
 
 def _get_route(what: str, **dumps):
@@ -5583,7 +5606,20 @@ def _apply_queue(cur, plan) -> int:
                     "bridge creates it when it starts", campaignqueue.TABLE,
                     exc.args[0])
         return 0
+    if plan.entries:
+        _end_trade_turn(cur, plan.family)
     return changed
+
+
+def _end_trade_turn(cur, family: str) -> None:
+    """End the family's live trade turn, so the order starts on the next
+    queue pass (campaignqueue.TURN_END_SQL, #3805). A realm with no turn
+    table yet has no turn to end."""
+    try:
+        cur.execute(campaignqueue.TURN_END_SQL, (family,))
+    except pymysql.err.MySQLError as exc:
+        if not (exc.args and exc.args[0] in _DEGRADED):
+            raise
 
 
 def _apply_priorities(cur, order: tuple) -> int:
@@ -6082,8 +6118,9 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
-            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
+            meta = ROUTE_META[path]
+            self._send(*SHARED_READS.get(
+                _shared_key(path, query), build, ttl=meta.ttl, stale=meta.stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
@@ -6300,8 +6337,8 @@ class Handler(BaseHTTPRequestHandler):
         return 200, build_payload(_fetch_rows(), GEO)
 
     @_get_route("family query failed")
-    def _family(query: dict, _ctx) -> tuple[int, dict]:
-        """GET /api/family[?family=X] - a five, with enough to decide whether to look.
+    def _family(query: dict, ctx) -> tuple[int, dict]:
+        """GET /api/family[?family=X] - a five, with enough to decide whether to look, and its craft phase (current phase, start and end times) and bounded craft-phase log.
 
         STILL NO NAME PARAMETER, which was the original rule here and is worth
         restating because this now takes a parameter at all. `family` is not a
@@ -6324,6 +6361,10 @@ class Handler(BaseHTTPRequestHandler):
         payload["families"] = known
         payload["observers"] = family.build_observers(
             _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+        # The craft phase and its log (#2369): the bridge leaves them in the
+        # memo store; a world without the store, or a request with no reader,
+        # reads as no windows rather than a failed page.
+        payload["craft_phase"] = _craft_phase_rows(ctx, chosen)
         return 200, payload
 
     @_get_route("wall query failed")
@@ -6379,15 +6420,15 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/auras - current aura samples for the fixed family rosters.
 
         This endpoint deliberately takes no character or family selector. The
-        only targets are names read from the server-owned family roster, and
-        the short cache keeps this live probe separate from the fast snapshot
+        only targets are names read from the server-owned family roster. Its
+        ROUTE_META window keeps this live probe separate from the fast snapshot
         polling performed by /api/family and /api/wall.
         """
         if query:
             self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
             return
         try:
-            payload = _cached_auras_payload(FAMILIES.families())
+            payload = _live_auras_payload(FAMILIES.families())
             self._send(200, "application/json", json.dumps(payload).encode())
         except (pymysql.err.MySQLError, OSError):
             log.exception("aura probe failed")
@@ -6397,13 +6438,13 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/meter - each family's damage, healing and threat this fight.
 
         No selector, like /api/auras: the families come from the roster. One
-        live probe per family, cached for METER_CACHE_SECONDS.
+        live probe per family, kept for its ROUTE_META window.
         """
         if query:
             self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
             return
         try:
-            payload = _cached_meter_payload(FAMILIES.families())
+            payload = _live_meter_payload(FAMILIES.families())
             self._send(200, "application/json", json.dumps(payload).encode())
         except (pymysql.err.MySQLError, OSError):
             log.exception("meter probe failed")
@@ -8144,6 +8185,22 @@ class ReadOnlyHandler(Handler):
     """
 
     POST_ROUTES: dict = {}
+
+    def do_GET(self):  # noqa: N802 (stdlib naming)
+        # A GET that writes never runs here. The kept answer is served when
+        # the route cache holds one; otherwise the port answers 503.
+        path = self.path.split("?", 1)[0]
+        meta = ROUTE_META.get(path)
+        if meta is not None and meta.writes_probe:
+            query = parse_qs(urlsplit(self.path).query)
+            kept = SHARED_READS.peek(_shared_key(path, query))
+            if kept is not None:
+                self._send(*kept)
+                return
+            self._send(503, "application/json",
+                       b'{"error": "this read is served by the main port only"}')
+            return
+        super().do_GET()
 
     def parse_request(self) -> bool:
         if not super().parse_request():
