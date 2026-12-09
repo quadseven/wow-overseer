@@ -25,7 +25,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      panel.py family.py families.py goals.py individual.py protect.py fanout.py chat.py \
      kin.py keep.py cast.py bonds.py council.py family_value.py persona.py \
      bonkers.py retire.py retrygate.py strayfollow.py memberloop.py guildgather.py lowrung.py\
-     quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questledger.py questtickets.py corpstickets.py \
+     quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questledger.py questtickets.py similar_issues.py corpstickets.py \
      questshare.py bankerloop.py questers.py travel.py stream.py frames.py \
      professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py trainjob.py \
      craft_rhythm.py \
@@ -57,10 +57,10 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py fireplan.py recipehunt.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py gearroutingexec.py gearroutingread.py gearroomwait.py \
-     situation.py standstill.py deathhold.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
+     situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
      realmroller.py realmroller_world.py realmroller_plan.py realmroller_act.py \
      zones.json entrances.json shapes.json \
      talents.json items.json icons.json bagicons.json spells.json bagspells.json viewerdisplays.json \
@@ -77,7 +77,7 @@ COPY apiv2 /app/apiv2
 # AI-REVIEW 2026-11-01 [codex/in-process/release-sequence] METRIC-IMAGE-891
 # (standard-ai-review-provenance, PR #1765): scheduled jobs use this image;
 # omitting the CLI or its dependency prevents every snapshot from starting.
-COPY tools/metric_watcher.py tools/realm_state_audit.py /app/tools/
+COPY tools/metric_watcher.py tools/realm_state_audit.py tools/log_watcher.py /app/tools/
 
 # It stays VENDORED. map_server._jquery_file says why - the page reaches no
 # third host for it - and moving it to a CDN to save the same bytes would have

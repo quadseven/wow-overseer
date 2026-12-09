@@ -322,7 +322,7 @@ def main(argv=None):
     s.add_argument(
         "--control-history",
         help="JSON list of past image sets, newest first, written by the deploy side "
-        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit"}])',
+        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit", "dungeon_clear_commit"}])',
     )
     s.add_argument(
         "--control-worldserver", help="control worldserver image, name@sha256:..."

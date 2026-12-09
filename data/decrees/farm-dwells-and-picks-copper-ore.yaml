@@ -8,13 +8,19 @@
 # Scope: the dwell step must be logged by the bridge and a Copper Ore must be held at the end with none
 # at the start. A skill-up alone is not asserted: a copper vein gives one only some picks, and the ore
 # in the bags is the pick itself. Nothing is granted but position and free slots.
+# Fresh id (issue 2482): `eph due` keys results by decree id, and one decided batch under an id is
+# terminal, so that id never comes due again. The old id farm-dwells-at-a-node-before-hopping is
+# decided; pull 3602, which keeps the node-dwell clock across a bridge restart, and pull 3606, which
+# buys the Mining Pick a farm:mining family mines with, both landed after it, and the live box needs
+# both, so this act runs under a fresh id against the current images. The criterion is the ticket's
+# live box word for word, so a proven run ticks it.
 # Fix: wow-overseer pull 2483.
 decree: v1
-id: farm-dwells-at-a-node-before-hopping
+id: farm-dwells-and-picks-copper-ore
 proves:
   - repo: quadseven/wow-overseer
     issue: 2482
-    criterion: "Live: a Copper Ore or a mining skill-up after a dwell at a node."
+    criterion: "In a valid proving run, the treatment logs a dwell lasting at least 120 seconds before hopping and a covered member picks Copper Ore or gains Mining skill; control fails and treatment passes."
 fix: {repo: quadseven/wow-overseer, commit: "dab3111fb359b53f0e78ddb3a0f62aba551af6c4"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}

@@ -1,0 +1,73 @@
+# Quest 808 "Minshina's Skull" in Durotar (QuestLevel 9, MinLevel 4) asks for Minshina's Skull (item 4864).
+# No creature drops it; its only source is gameobject loot entry 2424 of gameobject 3237, Imprisoned
+# Darkspear, with three spawns on map 1 (wow-overseer issue 3679). The giver and ender is Master Gadrin,
+# one spawn. Hulani, a Horde quester whose ledger rows for 808 still carry the stale "no spawned creature"
+# broken reason, starts with the quest in its log at the quest's level beside the giver, so every higher
+# quest in its log is out of the hunt and the skull is the nearest objective.
+# Fix: the ticket names PR 3762, which adds only a test (tests/test_quest_808_minshinas_skull.py) and
+# changes no behaviour. The behaviour that test pins is the quester chest pass from PR 2683
+# (questers.chest_spots, merged 2026-11-15): before it the questers read creature spawns only and wrote the
+# "no spawned creature" reason for an item only a chest holds. fix.commit names that squash merge, so the
+# control arm is a bridge from before the chest pass.
+# Checks: the quester's own `use-gameobject 3237` row is the reason the arms differ, and the ledger's
+# completed row is the objective the ticket's second bullet asks for. The take is seeded, not exercised.
+# Scope: the box is a plain bullet, so this criterion names the narrower claim and ticks nothing.
+decree: v1
+id: minshinas-skull-quest-808-opens-imprisoned-darkspear
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3679, criterion: "A quester at quest level opens the Imprisoned Darkspear for Minshina's Skull and completes quest 808"}
+fix: {repo: quadseven/wow-overseer, commit: "d9e347ce008eead0d121c4fda824846d56054713"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Hulani
+    set: {alive: true, level: 9, quests: {808: incomplete}, at: {creature: "Master Gadrin"}, free_backpack_slots: 1}
+    ceiling: "level 9 to 9, quest 808 status, position at the quest giver, and one free backpack slot for the skull; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Hulani, quest: 808}
+  - at: 0s
+    roster: {who: Hulani, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-808-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Hulani AND quest = 808 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-808-was-never-rewarded
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Hulani AND quest = 808
+    expect: {scalar: "= 0"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Hulani' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-quester-opened-the-imprisoned-darkspear
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Hulani' AND kind = 'quest' AND command = 'use-gameobject 3237'
+        AND source = 'guildjobs:quester:Hulani' AND status IN ('applied', 'delivered') AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-808-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 808 AND guid = @Hulani AND state = 'completed'
+    expect: {scalar: ">= 1"}

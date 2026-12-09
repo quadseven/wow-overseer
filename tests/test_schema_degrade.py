@@ -292,7 +292,15 @@ class TheArbitrationIsNotRegressed(unittest.TestCase):
         # rather than reading the map itself; the constant has to still be
         # what the book compares against, or the grace is a different length.
         self.assertIn("_travelAims.WithinHandbackGrace(name)", wheel)
-        self.assertIn("TRAVEL_HANDBACK_SECONDS", _code(_handback_grace()))
+        # The book asks MovementOwner() since mod-overseer f89b490 (#1607),
+        # which is built with the constant and compares against it.
+        self.assertIn(
+            "MovementOwner().WithinHandbackGrace(name, ", _code(_handback_grace())
+        )
+        self.assertIn(
+            "MovementOwnership movement{column, TRAVEL_HANDBACK_SECONDS}",
+            _code(_source()),
+        )
         self.assertIn("CanBeSentToNpc(botAI)", wheel)
         self.assertIn("travelTarget.empty()", wheel)
 
@@ -337,7 +345,7 @@ class TheCommentThatCausedThisIsCorrected(unittest.TestCase):
     # test_the_citation_points_at_the_line_that_says_it, and the whole of
     # TheTwoImagesReallyAreBumpedIndependently that followed it, removed
     # here: both asserted against quadseven/infra's
-    # production/oke/manifests/wow/{30-db-import,50-worldserver}.yaml, which
+    # path/to/wow/{30-db-import,50-worldserver}.yaml, which
     # this repo does not carry (infra owns the deployment manifests and the
     # ac-playerbots-* images). Equivalent assertions should live in infra's
     # own wow/ render-test suite instead - see the tracking issue for this

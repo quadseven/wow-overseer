@@ -536,6 +536,154 @@ class APhoneRedrawnTenTimesShowsEachSectionOnce(unittest.TestCase):
             )
 
 
+@needs_node
+class AMinuteOfWideRedrawsKeepsEveryPicture(unittest.TestCase):
+    """#2200: the wide wall (1280 px, not a phone) drawn once a second for a
+    scripted minute, the agenda, spectate, live and eye reads changing
+    between draws the way the 5s quick and 30s full reads land. No mounted
+    video may leave the document, and after every draw the page must equal
+    what that body alone draws on an empty page. The Watcher card's own
+    picture is the fourth video and connection."""
+
+    SCRIPT = """
+    const sp = (i) => ({ data: { active: true, state: i % 2 ? "arrived" : "travelling", arrived: i % 2 === 1, character: "Flintt", target: i % 3 ? "Flintt" : "Dire Maul", run: i % 4, stream: "https://s.example/w" }, at: 1, error: null });
+    const live = (n) => ({ data: { dungeons: Array.from({ length: n }, (_, k) => ({ kind: "dungeon", title: "Cave " + k, place: "Cave " + k, progress: k + " of 8 bosses down", seats: [], order: { run: k + 1 } })) }, at: 1, error: null });
+    // Second i of the minute: the 5s reads change every fifth second, the
+    // agenda headline every second.
+    const reads = (i, wall) => {
+      const c = ctx("second " + i + " " + (i % 5 ? "walks on" : "pulls a pack"), wall);
+      const get = c.get;
+      c.get = (p) => {
+        if (p === "/api/spectate") return sp(Math.floor(i / 5));
+        if (p === "/api/live") return i % 30 < 5 ? {} : live(1 + (Math.floor(i / 5) % 3));
+        if (p === "/api/eye") return { data: { tiers: [{ tier: "REALM", state: i % 2 ? "ON" : "OFF" }], strip: [{ label: "IN WORLD", value: String(20 + i) }] }, at: 1, error: null };
+        return get(p);
+      };
+      return c;
+    };
+    const n = (sel) => main.querySelectorAll(sel).length;
+    """
+
+    def test_sixty_changing_draws_disconnect_no_mounted_video(self):
+        got = run(
+            self.SCRIPT
+            + """
+            fx.narrow = false;
+            await draw(reads(0));
+            const first = videos();
+            removedVideos.length = 0;
+            const out = [];
+            const pages = [];
+            for (let i = 1; i <= 60; i++) {
+              const markup = await draw(reads(i));
+              const now = videos();
+              out.push({
+                removed: removedVideos.length,
+                same: now.length === first.length && now.every((v, k) => v === first[k]),
+                connected: first.every((v) => v.isConnected),
+                latest: main.textContent.includes("Grug second " + i + " "),
+                fams: n(".fams"), units: n(".fam"), slots: n("[data-stream]"),
+              });
+              pages.push(drawn(main));
+            }
+            // What each body alone draws on an empty page: the page after
+            // draw i must equal it, whatever the draws before it left.
+            for (let i = 1; i <= 60; i++) {
+              main.innerHTML = "";
+              await draw(reads(i));
+              out[i - 1].asDrawn = drawn(main) === pages[i - 1];
+            }
+            return { mounted: first.length, out };
+            """
+        )
+        self.assertEqual(got["mounted"], 4)
+        self.assertEqual(len(got["out"]), 60)
+        for i, c in enumerate(got["out"], start=1):
+            self.assertEqual(
+                c,
+                {
+                    "removed": 0,
+                    "same": True,
+                    "connected": True,
+                    "latest": True,
+                    "fams": 1,
+                    "units": 3,
+                    "slots": 3,
+                    "asDrawn": True,
+                },
+                "second %d" % i,
+            )
+
+    def test_hear_and_full_screen_hold_through_the_minute(self):
+        got = run(
+            self.SCRIPT
+            + """
+            fx.narrow = false;
+            await draw(reads(0));
+            const grug = slot("Grugling").querySelector("video");
+            const zug = slot("Zugling").querySelector("video");
+            const zugPic = zug.parentNode;
+            zugPic.requestFullscreen = () => { document.fullscreenElement = zugPic; return Promise.resolve(); };
+            const steps = [];
+            for (let i = 1; i <= 60; i++) {
+              if (i === 10) main.querySelector('[data-hear="Grugling"]').fire("click");
+              if (i === 20) { zugPic.querySelector(".st-full").fire("click"); removedVideos.length = 0; }
+              await draw(reads(i));
+              if (i >= 10) steps.push({
+                i,
+                heard: grug.muted === false && grug.isConnected && slot("Grugling").querySelector("video") === grug,
+                pressed: main.querySelector('[data-hear="Grugling"]').getAttribute("aria-pressed"),
+                zugKept: zug.isConnected && (i < 20 ? slot("Zugling").contains(zug) : zug.parentNode === zugPic && zugPic.parentNode === document.body),
+                removed: i >= 20 ? removedVideos.length : 0,
+              });
+            }
+            return steps;
+            """
+        )
+        self.assertEqual(len(got), 51)
+        for c in got:
+            self.assertEqual(
+                {k: v for k, v in c.items() if k != "i"},
+                {"heard": True, "pressed": "true", "zugKept": True, "removed": 0},
+                "second %d" % c["i"],
+            )
+
+    def test_streams_that_end_or_leave_mid_minute_are_released(self):
+        got = run(
+            self.SCRIPT
+            + """
+            fx.narrow = false;
+            await draw(reads(0));
+            const [grug, zug, mok] = ["Grugling", "Zugling", "Mokling"].map((s) => slot(s).querySelector("video"));
+            removedVideos.length = 0;
+            const at = {};
+            for (let i = 1; i <= 60; i++) {
+              // Zug's stream ends for seconds 20 to 29; Mok leaves at 45.
+              const ended = i >= 20 && i < 30 ? ["Zug"] : [];
+              const fams = i >= 45 ? ["Grug", "Zug"] : FAMS;
+              await draw(reads(i, wallRead(fams, ended)));
+              if (i === 25) at.ended = { open: open.size, zug: streams.stateOf("Zugling"), source: zug.srcObject, kept: zug.isConnected };
+              if (i === 35) at.back = { open: open.size, zug: streams.stateOf("Zugling") };
+              if (i === 50) at.left = { open: open.size, held: streams.held(), slot: slot("Mokling") === null, mok: mok.isConnected };
+            }
+            at.removedOnlyMok = removedVideos.length === 1 && removedVideos[0] === mok;
+            at.stayed = grug.isConnected && slot("Grugling").contains(grug);
+            return at;
+            """
+        )
+        self.assertEqual(
+            got["ended"], {"open": 3, "zug": "off", "source": None, "kept": True}
+        )
+        self.assertEqual(got["back"]["open"], 4)
+        self.assertNotEqual(got["back"]["zug"], "off")
+        self.assertEqual(
+            got["left"],
+            {"open": 3, "held": ["Grugling", "Zugling"], "slot": True, "mok": False},
+        )
+        self.assertTrue(got["removedOnlyMok"])
+        self.assertTrue(got["stayed"])
+
+
 # keepslots.js on its own: small bodies, each slot holding a <video>.
 SWAP = r"""
 const keep = await import("./app/views/now/keepslots.js");
@@ -639,12 +787,42 @@ class TheSwapKeepsSlotsInPlace(unittest.TestCase):
         )
         self.assertEqual(got, {"none": False, "gone": False, "untouched": 1})
 
-    def test_the_watchers_slot_is_not_the_walls_to_keep(self):
+    def test_the_watchers_slot_is_kept_but_is_not_a_wall_stream(self):
+        # _spectate.js puts its one picture back after each draw; a replaced
+        # slot took that picture out of the page on every redraw (#2200).
         got = self.swap(
             """
-            const body = '<div class="sp-slot" data-spectate-slot data-stream="w"></div>';
-            main.innerHTML = body;
-            return keep.swapKeeping(main, body);
+            const card = (url, word) => '<section><p>' + word + '</p><div class="sp-slot" data-spectate-slot data-spectate-stream="' + url + '"><p>wait</p></div></section>';
+            main.innerHTML = card("u1", "travelling");
+            const v = main.querySelector("[data-spectate-slot]").appendChild(new N("video"));
+            removedVideos.length = 0;
+            const handled = keep.swapKeeping(main, card("u2", "arrived"));
+            const slot = main.querySelector("[data-spectate-slot]");
+            return {
+              handled, removed: removedVideos.length, kept: v.isConnected && v.parentNode === slot,
+              url: slot.getAttribute("data-spectate-stream"), fresh: main.textContent.includes("arrived"),
+              wall: main.querySelectorAll(keep.SLOT).length,
+            };
+            """
+        )
+        self.assertEqual(
+            got,
+            {
+                "handled": True,
+                "removed": 0,
+                "kept": True,
+                "url": "u2",
+                "fresh": True,
+                "wall": 0,
+            },
+        )
+
+    def test_a_watcher_card_that_goes_away_takes_its_slot(self):
+        got = self.swap(
+            """
+            main.innerHTML = '<div class="sp-slot" data-spectate-slot data-spectate-stream="u"></div>';
+            main.querySelector("[data-spectate-slot]").appendChild(new N("video"));
+            return keep.swapKeeping(main, "<p>no watcher</p>");
             """
         )
         self.assertFalse(got)

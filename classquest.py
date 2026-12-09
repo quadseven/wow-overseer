@@ -307,6 +307,8 @@ FOCUS_ITEMS = {
     # type 223 whose own row names quest 9504 (Data4). Read without it, the bag
     # had no use and 9504 read SOURCE for every draenei shaman.
     23749: 223,
+    # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
+    4702: 3,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
@@ -747,12 +749,15 @@ QUESTS_SQL = (
 # The creatures that start and end each quest, with every spawn of them, and
 # the creature's FactionGroup and EnemyGroup bits (factiontemplate_dbc, 0 when
 # the template is not there): a giver of the other side, or one hostile to the
-# member's side, offers it nothing (questers.hostile_givers, #1998).
+# member's side, offers it nothing (questers.hostile_givers, #1998). Each
+# spawn's spawntimesecs is read too: a take refused at a giver that waits to
+# respawn is held for the wait, not asked every pass through it
+# (questers.take_held, #3906).
 GIVERS_SQL = (
     "SELECT s.quest AS quest, 'start' AS role, c.guid AS guid, c.id AS entry, "
     "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name, "
     "c.position_z AS z, COALESCE(ft.FactionGroup, 0) AS faction_group, "
-    "COALESCE(ft.EnemyGroup, 0) AS enemy_group "
+    "COALESCE(ft.EnemyGroup, 0) AS enemy_group, c.spawntimesecs AS respawn "
     "FROM acore_world.creature_queststarter s "
     "JOIN acore_world.creature c ON c.id = s.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -760,7 +765,8 @@ GIVERS_SQL = (
     "WHERE s.quest IN ({quests}) "
     "UNION ALL "
     "SELECT e.quest, 'end', c.guid, c.id, c.map, c.position_x, c.position_y, ct.name, "
-    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0) "
+    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0), "
+    "c.spawntimesecs "
     "FROM acore_world.creature_questender e "
     "JOIN acore_world.creature c ON c.id = e.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -940,6 +946,7 @@ SPAWNS_SQL = (
 # failed quest (STATUS_FAILED) is read too: it holds its log slot until dropped.
 LOG_SQL = (
     "SELECT guid, quest, status, "
+    "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, "
     "(mobcount1 + mobcount2 + mobcount3 + mobcount4 + itemcount1 + itemcount2 + "
     "itemcount3 + itemcount4 + itemcount5 + itemcount6) AS progress "
     "FROM character_queststatus "
@@ -1033,6 +1040,10 @@ class Quest:
     droppable: frozenset = frozenset()
     # (required item, creature entry that drops it) for every dropper with a spawn.
     drops: tuple = ()
+    # (item, creature entry) each USE_HERE source item the quest needs and
+    # the creatures that drop it (a source field when a dropper spawns).
+    source_drops: tuple = ()
+    source_fields: tuple = ()
     # (kind, entry) of each non-creature start: a gameobject or an item.
     other_starts: tuple = ()
     # quest_template_addon.ExclusiveGroup: a positive group lets a player take
@@ -1061,6 +1072,10 @@ class Quest:
     # (item, quest id) for each required item the reward of another quest of
     # the book hands over: 619 needs item 4457, the reward of 703 (#3469).
     rewarded_by: tuple = ()
+    # ReqItemId1..6 in slot order (0 for an empty slot): character_queststatus
+    # itemcountN counts toward slot N, so a credited item is matched by slot,
+    # not by position in `items` (which compresses empty slots away).
+    item_slots: tuple = ()
 
     @property
     def spells(self) -> frozenset:
@@ -1453,6 +1468,21 @@ def _quest(
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
     )
+    source_drops = tuple(
+        (use.item, e)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+    )
+    source_fields = tuple(
+        (use.item, sp)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+        for sp in by_entry.get(e, ())
+    )
     return Quest(
         qid,
         str(r.get("title") or ""),
@@ -1480,6 +1510,8 @@ def _quest(
             for e in sorted(droppers.get(i, ()))
             if by_entry.get(e)
         ),
+        source_drops,
+        source_fields,
         tuple((others or {}).get(qid, ())),
         max(0, _int(r.get("exclusive"))),
         _sources(r),
@@ -1487,6 +1519,7 @@ def _quest(
         reward_items=tuple(
             i for i in (_int(r.get("ritem%d" % n)) for n in range(1, 5)) if i > 0
         ),
+        item_slots=tuple(_int(r.get("item%d" % n)) for n in range(1, 7)),
     )
 
 
@@ -1978,7 +2011,23 @@ def _hunting(quest: Quest, member) -> bool:
     kills = {e for e, _n in quest.kills if e not in used}
     if any(s.entry in kills for s in quest.fields):
         return True
-    return any(member.count(i) < n for i, n in quest.items if i in quest.droppable)
+    return any(
+        _credited(quest, member, i) < n for i, n in quest.items if i in quest.droppable
+    )
+
+
+def _credited(quest: Quest, member, entry) -> int:
+    """How much of `entry` the member is credited with toward this quest:
+    what it carries in the bags the carried read sees, or what the quest
+    status counts in its slot, whichever is greater. An item sitting in
+    the bank is invisible to the carried read but fully credited by the
+    world; trusting the bags alone hunts its dropper forever (#871)."""
+    credited = member.count(entry)
+    slots = getattr(member, "quest_items", {}).get(quest.id) or ()
+    for slot, held_entry in enumerate(quest.item_slots or ()):
+        if held_entry == entry and slot < len(slots):
+            credited = max(credited, int(slots[slot] or 0))
+    return credited
 
 
 def _pending_use(quest: Quest, member):
@@ -2538,6 +2587,27 @@ def _slow_respawns(book: Book) -> dict:
         for entry, times in seen.items()
         if len(times) <= SLOW_SPAWNS
     }
+
+
+def giver_wait(quest) -> int:
+    """Minutes to wait before a refused take of `quest` is asked again: its
+    givers' soonest starter respawn, rounded up, within RESPAWN_MIN_MINUTES and
+    RESPAWN_CAP_MINUTES (_slow_respawns, over the givers). 0 unless every start
+    is one of SLOW_SPAWNS or fewer creature spawns whose own respawn time is
+    read and rounds up to the wait floor: a giver the world brings back sooner,
+    or one of many spawns, is asked again at once, and a refusal at one is a
+    fact about the quest as it always was (questers.take_held, #3906)."""
+    if not quest.starters or len(quest.starters) > SLOW_SPAWNS:
+        return 0
+    if any(kind != "creature" for kind, _entry in quest.other_starts):
+        return 0
+    times = [int(s.respawn) for s in quest.starters]
+    if not times or min(times) <= 0:
+        return 0
+    soonest = -(-min(times) // 60)
+    if soonest < RESPAWN_MIN_MINUTES:
+        return 0
+    return min(RESPAWN_CAP_MINUTES, soonest)
 
 
 def spawn_entries(book: Book) -> dict:

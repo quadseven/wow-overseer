@@ -403,6 +403,90 @@ class TheExecutorListsThem(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class TheBankedRecipeExit(unittest.TestCase):
+    """A banked recipe whose same instance failed two listings leaves the bank (#2605).
+
+    The carried path already vendors after two failures; these tests pin the
+    banked path the live inventory needs (348 personal-bank stacks on
+    2026-12-03): one failure keeps it listed, two failures route it out to
+    the vendor, and nothing is generated when no real instance exists.
+    """
+
+    def banked(self, entry=9001, **kw):
+        base = dict(
+            holder="Uzza",
+            entry=entry,
+            name="Recipe %d" % entry,
+            item_class=itemplan.C_RECIPE,
+            subclass=6,
+            quality=2,
+            sell=2000,
+            required_skill_rank=200,
+            required_skill=ALCHEMY,
+            loc=itemplan.BANK,
+            guid=12345,
+        )
+        base.update(kw)
+        return stack(**base)
+
+    def row_for(self, s):
+        return {
+            "holder": s.holder,
+            "item_guid": s.guid,
+            "entry": s.entry,
+            "name": s.name,
+            "quality": s.quality,
+            "count": s.count,
+            "sell_price": s.sell,
+            "item_class": s.item_class,
+            "quest_item": False,
+        }
+
+    def test_one_failed_listing_keeps_a_banked_recipe_listed(self):
+        r = self.banked()
+        once = ctx(failed_listings={("Uzza", r.entry): 1})
+        d = one([r], [UZZA], r, once)
+        self.assertEqual(d.route, AUCTION)
+        self.assertNotEqual(d.route, SELL_VENDOR)
+
+    def test_two_failed_listings_send_a_banked_recipe_to_the_vendor(self):
+        r = self.banked()
+        twice = ctx(
+            failed_listings={("Uzza", r.entry): itemplan.FAILED_LISTINGS_BEFORE_VENDOR}
+        )
+        d = one([r], [UZZA], r, twice)
+        self.assertEqual(d.route, SELL_VENDOR)
+        self.assertIn("vendor fallback", d.reason)
+
+    def test_the_bank_pass_routes_only_the_two_failure_instance_out(self):
+        once = self.banked(entry=9001, guid=12345)
+        twice = self.banked(entry=9002, guid=12346)
+        c = ctx(
+            failed_listings={
+                ("Uzza", 9001): 1,
+                ("Uzza", 9002): itemplan.FAILED_LISTINGS_BEFORE_VENDOR,
+            }
+        )
+        _by_key, plan = decide([once, twice], [UZZA], c)
+        pairs = [
+            (once, self.row_for(once)),
+            (twice, self.row_for(twice)),
+        ]
+        out = shadow.class9_from_bank(plan, pairs, frozenset({SELL_VENDOR}))
+        self.assertNotIn(12345, out)
+        self.assertIn(12346, out)
+
+    def test_no_banked_instance_means_no_exit_and_no_stock(self):
+        import itemplan_data
+
+        history = [{"item_guid": "777", "listings": 2}]
+        # A history row with no matching real instance invents nothing.
+        self.assertEqual(itemplan_data.failed_listings(history, []), {})
+        r = self.banked()
+        d = one([r], [UZZA], r, ctx())
+        self.assertNotIn(d.route, (SELL_VENDOR,))
+
+
 class FakeCursor:
     def __init__(self, rows):
         self.rows = rows

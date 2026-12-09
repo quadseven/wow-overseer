@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch worldserver logs for repeating per-character failures
+
+[Service]
+Type=oneshot
+User=wow-overseer
+Group=wow-overseer
+EnvironmentFile=/etc/wow-overseer/log-watcher.env
+WorkingDirectory=/opt/wow-overseer
+ExecStart=/usr/bin/python3 /opt/wow-overseer/tools/log_watcher.py

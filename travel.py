@@ -415,6 +415,25 @@ def describe(value, creatures: dict | None = None):
     return "the nearest %s" % target
 
 
+def _validated_writer_target(target, *, allow_empty):
+    """Return a column-safe aim for either Python roster writer.
+
+    The worldserver owns ground-coordinate parsing. Here a ground aim is a
+    bounded opaque value, while roles, creature entries, and flight nodes
+    pass through the Python vocabulary resolver.
+    """
+    if not target:
+        if allow_empty:
+            return None
+        raise ValueError("an aim needs a target")
+    resolved = str(target) if is_ground_aim(target) else resolve(target)
+    if resolved is None:
+        raise ValueError("not a travel target: %r" % (target,))
+    if len(resolved) > COLUMN_WIDTH:
+        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    return resolved
+
+
 def aim_statements(names, target):
     """The writes that aim `names` at `target` and clear everyone else.
 
@@ -429,11 +448,7 @@ def aim_statements(names, target):
     clearing everyone else in the same pass is what makes the column say
     exactly who is travelling.
     """
-    resolved = resolve(target) if target else None
-    if target and resolved is None:
-        raise ValueError("not a travel target: %r" % (target,))
-    if resolved is not None and len(resolved) > COLUMN_WIDTH:
-        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    resolved = _validated_writer_target(target, allow_empty=True)
 
     chosen = sorted({str(n) for n in (names or [])})
     if not chosen:
@@ -497,16 +512,7 @@ def aim_only_statements(names, target):
     walk, and is aimed again on a later pass once the column is clear. The
     same guard the learn aim uses (learnaim.py, `travel_npc = ''`).
     """
-    if not target:
-        raise ValueError("an aim needs a target")
-    # A GROUND AIM IS A TARGET HERE TOO (#2406): a mailbox is a gameobject
-    # with no role keyword, so a member's own walk to one is an `at:` aim.
-    # `ground_aim` built it, and `resolve` knows keywords and entries only.
-    resolved = str(target) if is_ground_aim(target) else resolve(target)
-    if resolved is None:
-        raise ValueError("not a travel target: %r" % (target,))
-    if len(resolved) > COLUMN_WIDTH:
-        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    resolved = _validated_writer_target(target, allow_empty=False)
     chosen = sorted({str(n) for n in (names or [])})
     if not chosen:
         return []
