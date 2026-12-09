@@ -24,7 +24,7 @@ from . import anchors as anchors_mod
 from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
 from .ghx import GhError
 from .dispatch import finished as job_finished
-from .dispatch import node_free_memory
+from .dispatch import read_node_memory
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
@@ -792,18 +792,22 @@ def _pick_node(cfg, klass, wanted, kube=None):
         raise SubmitError(f"no configured node takes class {klass}")
     if kube is None:
         return eligible[0]
-    # Spread runs by free memory instead of piling every one on the first node
-    # listed (a node out of memory leaves its worlds Pending). A node at its
-    # cap of worlds is left for the others; unreadable stats keep config order.
+    # Spread runs by the free memory the dispatcher last published (a node out of
+    # memory leaves its worlds Pending). A node at its cap of worlds is left for the
+    # others. A missing or stale map, or unreadable counts, keep config order.
+    free = read_node_memory(kube, time.time())
+    if free is None:
+        return eligible[0]
     try:
         counts = _worlds_per_node(cfg, kube)
-        room = [
-            (node_free_memory(kube, name), name)
-            for name in eligible
-            if counts.get(name, 0) < cfg.nodes[name].max_worlds
-        ]
     except (KubeError, KeyError, TypeError, ValueError):
         return eligible[0]
+    room = [
+        (free[name], name)
+        for name in eligible
+        if isinstance(free.get(name), int)
+        and counts.get(name, 0) < cfg.nodes[name].max_worlds
+    ]
     if not room:
         return eligible[0]
     # Most free memory wins; ties keep config order (max keeps the first).
