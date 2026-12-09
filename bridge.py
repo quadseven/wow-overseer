@@ -10898,12 +10898,12 @@ class Bridge(discord.Client):
             _ensure_dungeon_run_event_store,
             _ensure_event_store,
             _ensure_command_store,
-            _ensure_jev_agree_index,
             _ensure_goal_store,
             _ensure_sample_store,
             _ensure_economy_store,
             _ensure_trade_store,
             _ensure_jev_store,
+            _ensure_jev_agree_index,
             _ensure_guild_run_store,
             _ensure_set_swap_store,
             _ensure_standin_store,
@@ -10924,8 +10924,8 @@ class Bridge(discord.Client):
                     _ensure_command_store,
                     _ensure_jev_agree_index,
                 ):
-                    # An index on a worldserver table speeds a read; its
-                    # absence never breaks one, so it never stops the bridge.
+                    # These optional indexes speed reads; their absence
+                    # never breaks one, so they never stop the bridge.
                     log.exception(
                         "%s: index ensure failed; continuing startup", ensure.__name__)
                 else:

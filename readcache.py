@@ -127,11 +127,12 @@ class ReadCache:
         try:
             value = build()
             flight.ok, flight.value = True, value
-            self._store(key, value, ttl, stale)
+            self._store(key, value, ttl, stale, flight)
             return value
         finally:
             with self._lock:
-                self._flights.pop(key, None)
+                if self._flights.get(key) is flight:
+                    self._flights.pop(key)
             flight.done.set()
 
     def share(
@@ -182,7 +183,9 @@ class ReadCache:
 
     def _finish_refresh(self, key, flight) -> None:
         with self._lock:
-            self._flights.pop(key, None)
+            # A discard may have dropped this flight and a newer one may own the key.
+            if self._flights.get(key) is flight:
+                self._flights.pop(key)
             self._refreshing -= 1
         flight.done.set()
 
@@ -191,14 +194,24 @@ class ReadCache:
         try:
             value = build()
             flight.ok, flight.value = True, value
-            self._store(key, value, ttl, stale)
+            self._store(key, value, ttl, stale, flight)
         except Exception:
             pass
         finally:
             self._finish_refresh(key, flight)
 
-    def _store(self, key: str, value: Any, ttl: float, stale: float = 0.0) -> None:
+    def _store(
+        self,
+        key: str,
+        value: Any,
+        ttl: float,
+        stale: float = 0.0,
+        flight: _Flight | None = None,
+    ) -> None:
         with self._lock:
+            # A discarded build must not restore an answer from before a write.
+            if flight is not None and self._flights.get(key) is not flight:
+                return
             now = self._clock()
             for k in [k for k, e in self._entries.items() if e[1] <= now]:
                 del self._entries[k]
@@ -228,3 +241,4 @@ class ReadCache:
         """
         with self._lock:
             self._entries.pop(key, None)
+            self._flights.pop(key, None)

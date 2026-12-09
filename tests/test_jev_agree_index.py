@@ -106,7 +106,7 @@ class TheAgreementReadIsIndexBacked(unittest.TestCase):
 
     def test_the_index_is_ensured_at_start_up_and_never_stops_it(self):
         src = source_utils.function_source(bridge.Bridge._ensure_stores)
-        self.assertRegex(src, r"_ensure_command_store,\s+_ensure_jev_agree_index,")
+        self.assertRegex(src, r"_ensure_jev_store,\s+_ensure_jev_agree_index,")
         self.assertRegex(
             src,
             r"_ensure_command_store,\s+_ensure_jev_agree_index,\s+\):",
