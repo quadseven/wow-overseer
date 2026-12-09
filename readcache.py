@@ -131,9 +131,16 @@ class ReadCache:
             return value
         finally:
             with self._lock:
-                if self._flights.get(key) is flight:
-                    self._flights.pop(key)
+                self._drop_flight(key, flight)
             flight.done.set()
+
+    def _drop_flight(self, key: str, flight: _Flight) -> None:
+        """Forget `flight` for `key` if it is still the key's flight. Hold the lock.
+
+        A discard may have dropped it already, and a newer flight may own the key.
+        """
+        if self._flights.get(key) is flight:
+            self._flights.pop(key)
 
     def share(
         self,
@@ -183,9 +190,7 @@ class ReadCache:
 
     def _finish_refresh(self, key, flight) -> None:
         with self._lock:
-            # A discard may have dropped this flight and a newer one may own the key.
-            if self._flights.get(key) is flight:
-                self._flights.pop(key)
+            self._drop_flight(key, flight)
             self._refreshing -= 1
         flight.done.set()
 
