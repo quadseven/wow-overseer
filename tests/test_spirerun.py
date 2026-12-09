@@ -12,8 +12,13 @@ What these pin:
      and nobody is there to clear this one.
 """
 
+import ast
+import contextlib
 import pathlib
+import types
 import unittest
+
+from test_raidrun import BRIDGE, _function
 
 import campaignplan
 import campaignqueue
@@ -390,6 +395,142 @@ class TheLogSaysWhy(unittest.TestCase):
     def test_nothing_ahead_says_nothing(self):
         slot = spirerun.order_slot([], None, NOW)
         self.assertEqual(spirerun.behind_line([], slot), "")
+
+
+class AReplacedQueueIsNotAStop(unittest.TestCase):
+    """THE LIVE CASE (2026-12-06 20:45 UTC to 2026-12-09). A person's queue
+    order replaced Grug's and Zug's whole queues, and the replace cancelled the
+    running Upper Spire entries with the rest. The pass read those rows as a
+    person's stop and logged "waits: its last order was cancelled by a person,
+    3 days 22 hours left" for both families, so no Upper Spire order was
+    written for a week. The person's new entries already keep their turn in
+    front of the order (order_slot), so a replace waits only as long as the
+    run's own outcome asks."""
+
+    # Three days and two hours after the replace, as on 2026-12-09 22:37 UTC.
+    LIVE_AGE = 3 * 86400 + 2 * 3600
+
+    def test_three_days_after_a_replace_the_order_is_written(self):
+        last = spirerun.Last(
+            finished_at=NOW - self.LIVE_AGE,
+            cleared=False,
+            cancelled=True,
+            replaced=True,
+        )
+        self.assertIsNotNone(spirerun.order_slot([], last, NOW))
+
+    def test_a_replace_waits_out_a_failed_night_and_no_longer(self):
+        inside = spirerun.Last(
+            finished_at=NOW - spirerun.AFTER_FAILURE_SECONDS + 3600,
+            cleared=False,
+            cancelled=True,
+            replaced=True,
+        )
+        self.assertIsNone(spirerun.order_slot([], inside, NOW))
+        line = spirerun.wait_line(inside, NOW)
+        self.assertIn("replaced by a person's queue", line)
+        self.assertIn("1 hours left", line)
+        self.assertNotIn("cancelled by a person", line)
+
+    def test_a_replace_after_a_clear_waits_the_clears_week(self):
+        cleared = spirerun.Last(
+            finished_at=NOW - self.LIVE_AGE,
+            cleared=True,
+            cancelled=True,
+            replaced=True,
+        )
+        self.assertIsNone(spirerun.order_slot([], cleared, NOW))
+        self.assertIn("cleared", spirerun.wait_line(cleared, NOW))
+
+    def test_a_plain_cancel_still_stops_it_for_the_week(self):
+        stopped = spirerun.Last(
+            finished_at=NOW - self.LIVE_AGE, cleared=False, cancelled=True
+        )
+        self.assertIsNone(spirerun.order_slot([], stopped, NOW))
+        self.assertIn("cancelled by a person", spirerun.wait_line(stopped, NOW))
+
+    def test_the_read_names_a_persons_entry_written_with_the_cancel(self):
+        sql = " ".join(spirerun.LAST_SQL.split())
+        self.assertIn("AS replaced", sql)
+        self.assertIn("n.family = q.family", sql)
+        self.assertIn("n.id > q.id", sql)
+        # A person's source: every source the bridge itself writes starts so.
+        self.assertIn("LEFT(n.source, 9) <> 'overseer:'", sql)
+        # The statement runs with parameters, so it holds no literal percent.
+        self.assertNotIn("%", sql.replace("%s", ""))
+
+
+class TheBridgeReadsTheReplace(unittest.TestCase):
+    """_spire_family on the live rows: the family at the floor with ten seats,
+    and its last Upper Spire entry cancelled 74 hours ago."""
+
+    def run_pass(self, done):
+        source = "\n\n".join(
+            ast.get_source_segment(BRIDGE, _function(name))
+            for name in ("_spire_say", "_spire_family")
+        )
+        sql = []
+
+        class Cursor:
+            rowcount = 1
+
+            def execute(self, text, args=()):
+                sql.append((text, args))
+
+            def fetchone(self):
+                return done if sql[-1][0] == spirerun.LAST_SQL else None
+
+        class Conn:
+            def cursor(self):
+                return contextlib.nullcontext(Cursor())
+
+        said = []
+
+        class Log:
+            def info(self, fmt, *args):
+                said.append(fmt % args)
+
+            warning = info
+
+        namespace = {
+            "spirerun": spirerun,
+            "raidrun": raidrun,
+            "campaignqueue": campaignqueue,
+            "time": types.SimpleNamespace(time=lambda: NOW),
+            "log": Log(),
+            "_SPIRE_SAID": {},
+            "_connect": lambda: contextlib.nullcontext(Conn()),
+            "_queue_level_rows": lambda fam: [
+                {"name": name, "level": 60} for name in FAMILY
+            ],
+            "_spire_guild": lambda names: guild(),
+        }
+        exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+        moved = namespace["_spire_family"]("Grug", {"names": FAMILY}, [])
+        return moved, sql, said
+
+    def last_row(self, replaced):
+        return {
+            "id": 299,
+            "status": "cancelled",
+            "finished_at": NOW - AReplacedQueueIsNotAStop.LIVE_AGE,
+            "cleared": 0,
+            "replaced": replaced,
+        }
+
+    def test_the_live_replace_writes_the_order(self):
+        moved, sql, said = self.run_pass(self.last_row(1))
+        self.assertTrue(moved)
+        self.assertEqual(1, sum(1 for text, _ in sql if text == spirerun.ORDER_SQL))
+        self.assertFalse(any("cancelled by a person" in line for line in said))
+
+    def test_a_plain_cancel_still_waits_and_says_so(self):
+        moved, sql, said = self.run_pass(self.last_row(0))
+        self.assertFalse(moved)
+        self.assertFalse(any(text == spirerun.ORDER_SQL for text, _ in sql))
+        self.assertTrue(
+            any("cancelled by a person, 3 days 22 hours left" in line for line in said)
+        )
 
 
 if __name__ == "__main__":
