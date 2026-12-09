@@ -1624,16 +1624,19 @@ def owned_reward_refusal_holds(member: Member, held: dict) -> frozenset[int]:
     )
 
 
-def retry_take_refusals(name, held, tried) -> frozenset:
-    """The held quests whose take the world refused, with no refusal left in the
-    rows this pass reads: the quester asks again (a refusal is judged from the
-    last day's rows, `refusals`)."""
-    now = refusals(name, tried)
+def retry_take_refusals(member, held, tried) -> frozenset:
+    """Release a take hold once the quest is in the log or refusals fall below
+    the threshold. A share can put the quest in the log while the earlier
+    refusals are still recent."""
+    now = refusals(member.name, tried)
     return frozenset(
         int(qid)
         for qid, reason in held.items()
         if questledger.is_take_refusal(reason)
-        and now.get(("take", int(qid)), (0, ""))[0] < FAILS_BEFORE_BROKEN
+        and (
+            int(qid) in member.quest_log
+            or now.get(("take", int(qid)), (0, ""))[0] < FAILS_BEFORE_BROKEN
+        )
     )
 
 

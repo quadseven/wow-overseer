@@ -45,12 +45,12 @@ class ARefusedTakeIsNotBrokenForGood(unittest.TestCase):
 
     def test_a_held_refusal_with_none_left_on_record_is_asked_again(self):
         held = {1: questers.REFUSED_TAKE + ": " + NOT_ELIGIBLE, 2: questers.STALLED}
-        self.assertEqual(questers.retry_take_refusals("Mirra", held, ()), {1})
+        self.assertEqual(questers.retry_take_refusals(mirra(), held, ()), {1})
 
     def test_a_refusal_still_on_record_stays_held(self):
         tried = [refused_take(age=m) for m in (300, 200, 100)]
         held = {1: questers.REFUSED_TAKE}
-        self.assertEqual(questers.retry_take_refusals("Mirra", held, tried), set())
+        self.assertEqual(questers.retry_take_refusals(mirra(), held, tried), set())
 
 
 class AnItemHuntRefusedForBagRoomSellsFirst(unittest.TestCase):

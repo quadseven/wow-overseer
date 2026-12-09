@@ -21629,10 +21629,11 @@ class Bridge(discord.Client):
                     m.name,
                     qid,
                 )
-            for qid in questers.retry_take_refusals(m.name, held, tried):
+            for qid in questers.retry_take_refusals(m, held, tried):
                 held.pop(qid)
-                log.info("questers: %s asks again for quest %d, whose take was "
-                         "refused and has no refusal left on record", m.name, qid)
+                log.info("questers: %s clears the take refusal for quest %d: %s",
+                         m.name, qid, "quest is in the log" if qid in m.quest_log
+                         else "recent refusals are below the threshold")
             for qid in questers.retry_failed_attempts(m.name, held, m.quest_log, tried):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose failed "
