@@ -9973,29 +9973,89 @@ def class_boat_step(m, move, spot, recent, hunts=None, now=0.0):
         class_crossing_cooling,
         hunts,
         now,
+        hearth_cross=True,
+    )
+
+
+def _home_off_island(m):
+    """True when the member's hearthstone is bound off the island (another map,
+    or the mainland of the island's map), False when it is bound on the island,
+    None when the bind cannot be read."""
+    home_map = getattr(m, "home_map", None)
+    home_x = getattr(m, "home_x", None)
+    home_y = getattr(m, "home_y", None)
+    if home_map is None or int(home_map) < 0 or home_x is None or home_y is None:
+        return None
+    ground = weaponskill.ground_of(home_map, home_x, home_y)
+    return ground == weaponskill.MAINLAND
+
+
+def island_hearth_step(m, recent):
+    """The hearth home of an islander whose boat the module refused (#3957),
+    or None: online and alive, its hearthstone bound off the island
+    (_home_off_island) and not used inside the hearth cooldown."""
+    if not (m.online and m.alive):
+        return None
+    if not _home_off_island(m):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    said = (
+        "%s hearths home to map %d: the module sails no boat off the island for it"
+        % (m.name, int(m.home_map))
+    )
+    return guildcorps.Step(
+        m.name,
+        "hearth",
+        0,
+        said,
+        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
     )
 
 
 def island_boat_step(
-    m, move, spot, recent, action, cross_action, cooling, hunts=None, now=0.0
+    m,
+    move,
+    spot,
+    recent,
+    action,
+    cross_action,
+    cooling,
+    hunts=None,
+    now=0.0,
+    *,
+    hearth_cross=False,
 ):
     """class_boat_step for any caller: the ride row is sourced as `cross_action`
     and held by that caller's crossing clock `cooling`. The class quest and the
-    quester (#2194) share this one step and this one hold."""
+    quester (#2194) share this one step and this one hold.
+
+    A WALLED BOAT IS LEFT BY THE HEARTHSTONE (#3957). Read on 2026-12-09: nine
+    of 13 guild members on Teldrassil had their hearthstones bound off the
+    island, and each was held on the module's boat refusal for six hours and
+    asked the same boat again, for days. With `hearth_cross` (a caller whose
+    `recent` carries the hearth rows, so the hearth cooldown is read), a
+    walled member bound off the island hearths there instead
+    (island_hearth_step). One bound on the island is held, named."""
     if not across_the_water(m, spot):
         return None
     if not m.alive:
         return None, move.said, _held_note(m, 0)
     wall = class_walls(m.name, recent).get(ISLAND_MAP)
     if wall:
+        refused = (
+            "%s: across the water; no boat step available (the module refused it: %s)"
+            % (m.name, wall)
+        )
+        if hearth_cross:
+            hearth = island_hearth_step(m, recent)
+            if hearth is not None:
+                return hearth, hearth.said, refused
         if hunts:
             hunts.pause(m.name, move.quest, now)
-        return (
-            None,
-            "",
-            "%s: across the water; no boat step available (the module refused it: %s)"
-            % (m.name, wall),
-        )
+        if hearth_cross and _home_off_island(m) is False:
+            refused += "; its hearthstone is bound on the island too"
+        return None, "", refused
     if cooling(m.name, recent):
         if hunts:
             hunts.pause(m.name, move.quest, now)
