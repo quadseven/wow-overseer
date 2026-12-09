@@ -249,6 +249,26 @@ STALL_SECONDS = 2 * 60 * 60
 # the bridge is not.
 PLAY_GAP_SECONDS = 10 * 60
 
+# A QUEST WAITED ITS TURN AND WAS DROPPED UNWORKED (#3850). The questers take
+# every quest in reach first and then hunt them one at a time, the nearest
+# spawn first (`next_move`), and a hunt is asked only when the log has no room
+# for a take. A quest whose objectives stand a zone-corner away from the strip
+# the quester works therefore waits every hunt out: measured on the live realm
+# 2026-10-17 to 2026-10-27, quest 891 was taken at its giver by three questers
+# and shared into three more logs, and not one of them ever hunted it — the
+# command history holds no hunt aimed at any of its five objective creatures.
+# After two hours of play the stall clock judged it (the last move's quest
+# runs its clock even while it is only waiting its turn) or the bot's own
+# grey-quest trim dropped it, and a share put it straight back: one quester
+# dropped and re-acquired it seven times in four days. Realm-wide 350
+# characters hold the quest, none has ever been rewarded. So a held incomplete
+# quest whose objectives have been still for half the stall horizon gets its
+# turn: it is hunted before more takes are queued and before another quest's
+# nearer field wins. The hunt moves the objectives, the clock resets on
+# progress, and the two-hour drop stays as the safety net for a quest that
+# genuinely cannot be hunted.
+TURN_WAIT_SECONDS = STALL_SECONDS // 2
+
 # The quest log's hard cap (MAX_QUEST_LOG_SIZE): a full log refuses every take.
 LOG_SLOTS = questlog.LOG_SLOTS
 
@@ -2862,6 +2882,7 @@ def next_move(
     tried=(),
     crossings=(),
     avoid=frozenset(),
+    clock=None,
     aim=0,
 ):
     """(move or None, why there is none, quests found broken that it never
@@ -2872,9 +2893,11 @@ def next_move(
     the realm's recent crossing rows (`failed_crossings`), and `avoid` the
     zones a death loop leaves alone (deathloop.avoided_zones): no quest of an
     avoided zone is taken or hunted, and the zone is not the next one.
-    `aim` is the roster's drive_quest for this quester: an aim on a held
-    incomplete quest is worked before nearer work (#3560), and an aim on
-    anything else is left to the ordinary order."""
+    `clock` is the stall clock: a held quest still at half the stall horizon
+    (`TURN_WAIT_SECONDS`) gets its turn before more takes are queued. `aim`
+    is the roster's drive_quest for this quester: an aim on a held incomplete
+    quest is worked before nearer work (#3560), and an aim on anything else
+    is left to the ordinary order."""
     aim = int(aim or 0)
     avoid = {int(z) for z in avoid or ()}
     left = left_spawns(member.name, tried)
@@ -2922,6 +2945,9 @@ def next_move(
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
     if move is not None:
         return move, "", []
+    # The held quest that has waited its turn the longest, or 0 when none has
+    # (`TURN_WAIT_SECONDS`): it is hunted before more takes are queued.
+    due = _due_turn(cat, member, clock, skip, left, object_left, idle)
     # 2.5. The roster's aim on a held quest is worked before any nearer work
     # (#3560): the decree or the family aimed this quester at one quest, and
     # a nearer take or hunt of another must not starve it - the shape the
@@ -2945,7 +2971,7 @@ def next_move(
     else:
         takes, never_held = _takes(cat, member, take_skip, left, tried)
     skip |= {b.quest for b in never_held}
-    if takes and len(member.quest_log) < LOG_SLOTS:
+    if takes and len(member.quest_log) < LOG_SLOTS and due == 0:
         _d, _q, quest, spot = min(takes, key=_by_yards)
         said = "%s walks to %s and takes %s" % (
             member.name,
@@ -2961,8 +2987,9 @@ def next_move(
             % (member.name, BAG_HUNT_RETRY_MINUTES),
             never_held,
         )
-    # 4. A quest it holds: the nearest objective spawn within its level.
-    move = _hunt(cat, member, skip, left, object_left, idle)
+    # 4. A quest it holds: the nearest objective spawn within its level, the
+    # quest due its turn first (`due`).
+    move = _hunt(cat, member, skip, left, object_left, idle, first=due)
     crossing_wait = ""
     if move is not None and move.kind == classquest.CROSS:
         crossing_wait = crossing_held(member.name, move, crossings)
@@ -3084,6 +3111,7 @@ def _hunt(
     left,
     object_left=frozenset(),
     idle=frozenset(),
+    first=0,
     only=0,
 ):
     """The hunt at the nearest objective spawn within the quester's level of
@@ -3091,7 +3119,9 @@ def _hunt(
     continent. A nearby hunt always takes priority over a crossing. A chest
     or required gameobject objective is a USE move at its spawn, and the
     nearest of the hunts and uses is the move. `only` narrows the hunt to one
-    held quest (the roster's aim, #3560); every hold still applies to it."""
+    held quest (the roster's aim, #3560); every hold still applies to it.
+    `first` is the quest due its turn (`_due_turn`): when it has an option
+    here, the choice is made among its options alone."""
     hunts = []
     crossings = []
     chests = []
@@ -3148,7 +3178,12 @@ def _hunt(
         )
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
-    all_uses = chests + uses
+    due_hunts = [h for h in hunts if h[1] == first]
+    due_uses = [u for u in chests + uses if u[1] == first]
+    if first and (due_hunts or due_uses):
+        hunts, all_uses = due_hunts, due_uses
+    else:
+        all_uses = chests + uses
     if all_uses and (
         not hunts or min(all_uses, key=_by_yards)[0] <= min(hunts, key=_by_yards)[0]
     ):
@@ -3184,6 +3219,33 @@ def _hunt(
         spot.name or "its objective",
     )
     return _move(classquest.HUNT, member, quest, spot, said)
+
+
+def _due_turn(cat, member, clock, skip, left, object_left, idle) -> int:
+    """The quest id of the held incomplete quest due its turn, or 0 when none
+    is: the quest whose objectives have been still the longest at half the
+    stall horizon (`TURN_WAIT_SECONDS`) with a field, chest or gameobject use
+    to go to. A quest with nothing to go to is not due: its stall is judged by
+    the clock as before (`_broken_reason`)."""
+    if clock is None:
+        return 0
+    due, played_of = 0, 0.0
+    for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        if _quest_complete(quest, STATUS_INCOMPLETE, member.quest_progress.get(qid, 0)):
+            continue
+        played = clock.played(member.name, qid)
+        if played < TURN_WAIT_SECONDS or played <= played_of:
+            continue
+        chest = _nearest_chest(member, qid, quest, object_left)
+        use = _nearest_gameobject_use(member, qid, quest, object_left)
+        fields = tuple(
+            spot
+            for spot in _held_objective_fields(member, qid, quest)
+            if spot.guid not in left and spot.entry not in idle
+        )
+        if chest is not None or use is not None or fields:
+            due, played_of = qid, played
+    return due
 
 
 def stalled_holds_with_actionable_objectives(
@@ -3712,7 +3774,7 @@ def plan(
             member.name, None, tuple(found), "%s has no fresh position" % member.name
         )
     move, why, never_held = next_move(
-        cat, member, broken, found, tried, crossings, avoid, aim
+        cat, member, broken, found, tried, crossings, avoid, clock=clock, aim=aim
     )
     if move is not None and move.kind == classquest.CROSS:
         held = crossing_held(member.name, move, crossings)
