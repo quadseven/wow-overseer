@@ -93,6 +93,7 @@ import nowstatus
 import raidgear
 import raidroles
 import preraid
+import preraidcatalog
 import raidready
 import raidsupply
 import readcache
@@ -3002,38 +3003,69 @@ def _fetch_raid_supply(rd, guild_ids: list) -> dict:
         spot["bank_drink"] += int(row.get("units") or 0)
     return out
 # preraid's catalog of every piece the level 60 dungeons drop or reward. The
-# world's loot tables do not change under a running server, so it is read
-# once per process and kept, like the bridge planner's copy (#280).
-_PRERAID_CATALOG: dict | None = None
+# world's loot tables do not change under a running server, so it is read once
+# per process and kept (preraidcatalog.CatalogFlight, wow-overseer#3900). It is
+# built on a session of its own, single flight, in the background: the
+# readiness answer waits for it at most PRERAID_CATALOG_WAIT_SECONDS and
+# otherwise says the plan is still being read, so a slow or failing catalog
+# never takes the rest of the page down with it.
+PRERAID_CATALOG_WAIT_SECONDS = float(
+    os.environ.get("PRERAID_CATALOG_WAIT_SECONDS", "3")
+)
 
 
 def _preraid_catalog(rd) -> dict:
-    """preraid's catalog, read once; {} when this realm cannot answer."""
-    global _PRERAID_CATALOG
-    if _PRERAID_CATALOG is not None:
-        return _PRERAID_CATALOG
-    drops = rd.rows(preraid.DROPS_SQL, (), what="level 60 loot")
-    anchors = rd.rows(preraid.ANCHORS_SQL, (), what="wing bosses")
-    rewards = rd.rows(preraid.REWARDS_SQL, (), what="dungeon rewards")
+    """preraid's catalog from `rd`; {} when this realm cannot answer. Each read
+    is timed, so a cold build's cost shows in the log by stage."""
+    started = time.monotonic()
+    stages: dict = {}
+
+    def read(name: str, sql: str, args: tuple, what: str) -> list:
+        began = time.monotonic()
+        out = rd.rows(sql, args, what=what)
+        stages[name] = round(time.monotonic() - began, 2)
+        return out
+
+    drops = read("drops", preraid.DROPS_SQL, (), "level 60 loot")
+    anchors = read("anchors", preraid.ANCHORS_SQL, (), "wing bosses")
+    rewards = read("rewards", preraid.REWARDS_SQL, (), "dungeon rewards")
     entries = preraid.catalog_entries(drops, rewards)
-    items = rd.rows(
+    items = read(
+        "items",
+        # S608: the placeholders are sized by a list this process owns; every
+        # value is bound.
         preraid.ITEMS_SQL.format(holes=preraid.holes(len(entries))),  # noqa: S608
-        tuple(entries) or (0,), what="level 60 items")
+        tuple(entries) or (0,), "level 60 items")
     found = preraid.catalog(drops, anchors, rewards, items)
-    if found:
-        _PRERAID_CATALOG = found
-        log.info("raid: read the level 60 dungeon catalog, %d pieces", len(found))
+    log.info("raid: level 60 catalog read in %.2fs %s, %d pieces",
+             time.monotonic() - started, stages, len(found))
     return found
 
 
+def _build_preraid_catalog() -> dict:
+    """The catalog on its own session, so a timeout here cannot take the
+    readiness read's cursor down with it."""
+    with realmread.Session(_connect) as rd:
+        return _preraid_catalog(rd)
+
+
+_CATALOG_FLIGHT = preraidcatalog.CatalogFlight(
+    lambda: _build_preraid_catalog(), wait=PRERAID_CATALOG_WAIT_SECONDS
+)
+
+
 def _fetch_preraid(rd, names: list) -> dict:
-    """The pre-raid plan's reads for `names`, on the raid fetch's cursor."""
+    """The pre-raid plan's reads for `names`, on the raid fetch's cursor. The
+    catalog comes from its flight, waited for at most the flight's wait; its
+    state rides along so the view can say why there is no plan."""
+    items, state = _CATALOG_FLIGHT.get()
     holes = preraid.holes(len(names))
     args = tuple(names)
     # S608: `holes` is a run of placeholders sized by a list this process
     # owns; every value is bound.
     return {
-        "items": _preraid_catalog(rd),
+        "items": items,
+        "catalog": state,
         "member_rows": rd.rows(preraid.MEMBERS_SQL.format(holes=holes),  # noqa: S608
                                args, what="preraid members"),
         "worn_rows": rd.rows(preraid.WORN_SQL.format(holes=holes),  # noqa: S608
@@ -3133,6 +3165,10 @@ def _fetch_raidgoals() -> dict:
     name_holes = ", ".join(["%s"] * len(plan_names))
     spells = raidgoals.craft_spells()
     spell_holes = ", ".join(["%s"] * len(spells))
+    # THE CATALOG STARTS FIRST, before any base read, so a cold build runs
+    # beside them and never after them on the request's critical path. Nothing
+    # waits on it here: _fetch_preraid collects it, bounded.
+    _CATALOG_FLIGHT.start()
     with realmread.Session(_connect) as rd:
         # S608 throughout: every `holes` is a run of placeholders sized by
         # a list this process owns, and every VALUE is still bound by the
