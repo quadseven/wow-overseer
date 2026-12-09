@@ -6281,10 +6281,7 @@ def _apply_queue_move(
         if not _mark_queue(finish_sql, move.finish):
             return "withheld: the queue entry changed before completion"
     if move.quest:
-        current = _jobs_of(names)
         for name in names:
-            if jobs.is_raid_job(current.get(name, "")):
-                continue  # don't overwrite an active raid order with quest
             try:
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
@@ -45554,7 +45551,7 @@ def _nearest_vault(name: str):
 # a Guild Vault is judged by. So any spawn will do.
 _MAILBOX_SQL = (
     "SELECT g.map AS map_id, g.position_x AS x, g.position_y AS y, "
-    "g.position_z AS z, "
+    "g.position_z AS z, s.race AS race, "
     "(POW(g.position_x - s.pos_x, 2) + POW(g.position_y - s.pos_y, 2)) AS d2 "
     "FROM overseer_snapshot s "
     "JOIN acore_world.gameobject g ON g.map = s.map_id "
@@ -45573,8 +45570,21 @@ def _spawn_yards(spawn) -> float | None:
         return None
 
 
-# The same read, for a caller that skips the mailboxes it has given up on.
+# The same read, for a caller that skips the mailboxes it has given up on, and
+# for the town check, which passes over a box of the other side's town (#3829).
 _MAILBOXES_SQL = _MAILBOX_SQL.replace("LIMIT 1", "LIMIT 8")
+
+# THE TOWN AROUND A MAILBOX (#3829): the EnemyGroup of every NPC that serves
+# (any npcflag) within travel.MAILBOX_TOWN_YARDS of the box, for
+# travel.mailbox_in_hostile_town. A faction template the dbc table lacks reads
+# NULL and counts for neither side.
+_MAILBOX_TOWN_SQL = (
+    "SELECT ft.EnemyGroup AS enemy_group FROM acore_world.creature c "
+    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
+    "WHERE c.map = %s AND ct.npcflag <> 0 "
+    "AND c.position_x BETWEEN %s AND %s AND c.position_y BETWEEN %s AND %s"
+)
 
 # THE NEAREST BANKER OR VENDOR ON THE CHARACTER'S MAP, for the town stop's
 # distance only. The errand itself stays the `banker` or `vendor` keyword,
@@ -45633,11 +45643,15 @@ def _nearest_mailbox(name: str, skip=None):
     mailbox on this map, no gameobject tables at all - because every one of them
     means the same thing to the caller: nobody can be sent to a mailbox this
     pass. `travel.mailbox_aim` is where they are told apart for the log.
+
+    A BOX IN A TOWN OF THE OTHER SIDE IS PASSED OVER (#3829) for the next
+    nearest, so the nearest few are read whether or not there is a `skip`:
+    an orc was sent to Theramore's box, and trolls to Menethil Harbor's, by
+    straight-line yards alone (`travel.mailbox_in_hostile_town`).
     """
     with _connect() as conn, conn.cursor() as cur:
         try:
-            cur.execute(_MAILBOX_SQL if skip is None else _MAILBOXES_SQL,
-                        (name, travel.MAILBOX_GO_TYPE))
+            cur.execute(_MAILBOXES_SQL, (name, travel.MAILBOX_GO_TYPE))
         except pymysql.err.MySQLError as exc:
             # 1054 missing column, 1146 missing table. A world image with no
             # overseer_snapshot cannot say where anybody is standing, and one
@@ -45647,11 +45661,41 @@ def _nearest_mailbox(name: str, skip=None):
                 log.warning("mail: cannot see where the family is standing")
                 return None
             raise
-        if skip is None:
-            row = cur.fetchone()
-            return dict(row) if row else None
         rows = [dict(r) for r in cur.fetchall()]
-    return next((r for r in rows if not skip(r)), None)
+        for row in rows:
+            if skip is not None and skip(row):
+                continue
+            if _mailbox_in_hostile_town(cur, name, row):
+                continue
+            return row
+    return None
+
+
+def _mailbox_in_hostile_town(cur, name: str, box: dict) -> bool:
+    """Whether `box` (a `_MAILBOX_SQL` row, which carries the reader's race)
+    stands in a town of the side that attacks `name` (#3829). A race or a
+    town that cannot be read is no refusal: the box is kept as before."""
+    race = box.get("race")
+    if not race:
+        return False
+    reach = travel.MAILBOX_TOWN_YARDS
+    try:
+        x, y = float(box["x"]), float(box["y"])
+        cur.execute(_MAILBOX_TOWN_SQL,
+                    (int(box["map_id"]), x - reach, x + reach, y - reach, y + reach))
+    except (KeyError, TypeError, ValueError):
+        return False
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return False
+        raise
+    groups = [r.get("enemy_group") for r in cur.fetchall()]
+    if not travel.mailbox_in_hostile_town(groups, race):
+        return False
+    log.info("mail: %s passes over the mailbox at map %s (%.1f, %.1f): it "
+             "stands in a town of the other side, whose guards end the walk",
+             name, box.get("map_id"), x, y)
+    return True
 
 
 # EVERY LETTER IN THE FAMILY'S MAILBOXES, ONE ROW PER ATTACHMENT.
@@ -47767,15 +47811,6 @@ def _fetch_quester_facts(names: list) -> tuple:
         ledger = _job_read(cur, "quest ledger", questers.LEDGER_SQL.format(names=marks),
                            list(names))
         hunts = _hunts_open(cur)
-        # Inside the connection (#3796 read it after the block had closed the
-        # cursor, and every questers pass failed with "Cursor closed"). The
-        # query names guids only, so it takes no parameters.
-        bag_rows = _job_read(
-            cur, "quester bag items",
-            "SELECT DISTINCT ci.guid, ii.itemEntry AS item "
-            "FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item "
-            "WHERE ci.guid IN ({guids})".format(guids=guids),
-        )
     members = questers.members_from_rows(
         rows, log_rows, done_rows, rep_rows, skill_rows
     )
@@ -47791,7 +47826,13 @@ def _fetch_quester_facts(names: list) -> tuple:
     # (quest 746 Broken Tools: Prospector's Pick 4702 at the Forge) can fire
     # when the member holds the source item.
     carried_by_guid = {}
-    for row in bag_rows:
+    for row in _job_read(
+        cur, "quester bag items",
+        "SELECT DISTINCT ci.guid, ii.itemEntry AS item "
+        "FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item "
+        "WHERE ci.guid IN ({guids})".format(guids=guids),
+        list(names),
+    ):
         carried_by_guid.setdefault(int(row["guid"]), set()).add(int(row["item"]))
     members = [dataclasses.replace(m, carried=frozenset(carried_by_guid.get(
         int(row["guid"]), ()))) for m, row in zip(members, rows)]
