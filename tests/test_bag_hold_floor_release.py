@@ -44,6 +44,7 @@ def _load(visits, bank_plan=None):
         "time": time,
         "bag_pressure": bag_pressure,
         "FLOOR_BANK_PLAN_CACHE_SECONDS": 60.0,
+        "FLOOR_BANK_PLAN_CACHE_MAX": 64,
         "_FLOOR_BANK_PLAN_CACHE": {},
         "_plan_bank": lambda names: bank_plan if bank_plan is not None else bank.Plan(),
         "log": _Log(),
@@ -98,6 +99,29 @@ class BagHoldFloorRelease(unittest.TestCase):
         self.assertNotIn("B", free)
         self.assertEqual(0, free["D"])
         self.assertTrue(jev_activity.withheld(True, free))
+
+    def test_bank_plan_cache_evicts_oldest_without_losing_recent_families(self):
+        limit = bag_pressure.VENDOR_VISIT_LIMIT
+        plan = bank.Plan(moves=(SimpleNamespace(character="B", verb=bank.DEPOSIT),))
+        ns = _load({"B": limit}, plan)
+        calls = []
+        ns["_plan_bank"] = lambda names: (calls.append(tuple(names)), plan)[1]
+        maximum = ns["FLOOR_BANK_PLAN_CACHE_MAX"]
+
+        for i in range(maximum + 1):
+            ns["_floor_release"](["B", f"member-{i}"], {"B": 0, f"member-{i}": 10})
+
+        cache = ns["_FLOOR_BANK_PLAN_CACHE"]
+        self.assertEqual(maximum, len(cache))
+        self.assertNotIn(("B", "member-0"), cache)
+        self.assertIn(("B", f"member-{maximum}"), cache)
+        ns["_floor_release"](
+            ["B", f"member-{maximum}"], {"B": 0, f"member-{maximum}": 10}
+        )
+        self.assertEqual(maximum + 1, len(calls))
+        ns["_floor_release"](["B", "member-0"], {"B": 0, "member-0": 10})
+        self.assertEqual(maximum + 2, len(calls))
+        self.assertEqual(maximum, len(cache))
 
     def test_an_unreadable_bank_plan_keeps_the_vendor_only_release(self):
         limit = bag_pressure.VENDOR_VISIT_LIMIT
