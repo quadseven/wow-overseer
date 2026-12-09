@@ -1227,7 +1227,7 @@ def _ensure_event_store() -> None:
 def _ensure_command_store() -> None:
     # The decree console's newest-job-per-character read (map_server
     # _fetch_decree) is `SELECT target_name, MAX(id) ... WHERE kind = 'job'
-    # GROUP BY target_name`. The table ships with idx_kind_status_updated,
+    # GROUP BY kind, target_name`. The table ships with idx_kind_status_updated,
     # which covers neither target_name nor id, so on a table that is never
     # pruned the read was a scan with row lookups and a temp table: 7.0 s on
     # a realm with 877k rows, past the site's 10 s read timeout (#2051).

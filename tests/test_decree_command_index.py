@@ -89,7 +89,7 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
         flat = re.sub(r'"\s*"', "", src)
         self.assertIn(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY target_name",
+            "WHERE kind = 'job' GROUP BY kind, target_name",
             flat,
         )
         index = re.search(r"\(([^)]*)\)$", _run_ensure()[0]).group(1)

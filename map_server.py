@@ -5531,7 +5531,7 @@ def _fetch_decree() -> dict:
         # decree.py tell "a later order replaced it" from "it never took".
         newest_job_rows = rd.rows(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY target_name",
+            "WHERE kind = 'job' GROUP BY kind, target_name",
             (), what="overseer_command")
         _with_family(rd, roster_rows)
         # The campaign queue (#209). The bridge's table, so a realm whose
