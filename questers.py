@@ -2084,6 +2084,7 @@ def _unhuntable(
         return False
     if member.placed:
         routable = tuple(s for s in fields if s.guid not in left)
+        routable += _unused_use_spots(member, qid, quest, object_left)
         return classquest.cross_map(member, routable) < 0
     return True
 
@@ -2261,6 +2262,23 @@ def _nearest_gameobject_use(member, qid, quest, object_left=frozenset()):
     if not here:
         return None
     return min(here, key=lambda o: (_yards(member, o[1]), o[1].guid))
+
+
+def _unused_use_spots(member, qid, quest, object_left=frozenset()) -> tuple:
+    """The spawns of the gameobject objectives the quester still has to use, on
+    any map, that a crossing to them is priced on (`_hunt`, `_unhuntable`). An
+    objective it has counted enough of, and a spawn it leaves for now, are not
+    among them. A quest whose only objectives are gameobjects on the other
+    continent was never crossed to (quest 900, #3952)."""
+    progress = member.quest_objectives.get(qid, {})
+    spots = []
+    for use in quest.uses:
+        if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
+            continue
+        if all(int(progress.get(entry, 0)) >= use.count for entry in use.targets):
+            continue
+        spots.extend(spot for spot in use.spots if spot.guid not in object_left)
+    return tuple(spots)
 
 
 def _fields_gone(quest, gone) -> bool:
@@ -3005,7 +3023,9 @@ def _hunt(
         # Darnassus is invisible to both the local hunt and next-zone search.
         # cross_map, not far_map: a spawn only on the starting isles is a
         # crossing away too, on the boat classquest.cross_map knows.
-        to_map = classquest.cross_map(member, fields)
+        to_map = classquest.cross_map(
+            member, fields + _unused_use_spots(member, qid, quest, object_left)
+        )
         if to_map >= 0:
             crossings.append((qid, quest, to_map))
     all_uses = chests + uses
