@@ -161,6 +161,27 @@ is not.
    a box, write `criterion` narrower than the box (see "Proving less than the
    box" below).
 
+### A quest no live quester can take
+
+A quest ticket whose body has a `Proof queue: proving world` line was queued
+by infra's live-close step: its fix has merged, its open boxes are live, and
+every live quester is more than `questers.WORTH_BELOW` levels over the quest, so
+no live read can pass. Write its decree with one command instead of by hand:
+
+    python3 -m ephemeral questdecree --issue 3708 --quest 826 --title Zalazane \
+      --level 10 --who Grakk --giver "Master Gadrin" \
+      --fix <squash merge sha> --criterion "<the ticket's live box, as written>"
+
+It writes `data/decrees/quest-<id>-at-quest-level.yaml` in the shape of the
+shipped at-level quest decrees (the quester held at the quest's level with the
+quest in its log and two free bag slots, placed at the giver, given the quest as
+its aim, judged on a `completed` ledger row), lints it, never overwrites a file,
+and prints the `Proof: decree <id>` line for the ticket. The quester, the giver's
+exact creature name and the quest level come from a read of the world
+(`wowsql`); pick a quester of the quest's faction. Then open the decree pull
+request, replace the ticket's `Proof: read` line with the printed one, and
+delete the queue line.
+
 ### What a decree cannot show
 
 Stop early on these. A decree sets world server config and the seeded state in
