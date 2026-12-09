@@ -19,6 +19,7 @@ import unittest
 
 import classquest
 import guildjobs
+import weaponskill
 from test_classquest import class_plan, who
 from test_classquest_across_water import WALL, boat_row, recent
 
@@ -32,29 +33,32 @@ def hrunt(**over):
     base = dict(
         map_id=1,
         zone_id=141,
-        x=9822.0,
-        y=953.0,
+        x=9905.6,
+        y=999.5,
         home_map=0,
         home_zone=271,
-        home_x=-857.0,
-        home_y=-571.0,
+        home_x=-857.1,
+        home_y=-570.8,
     )
     base.update(over)
     return who("Hrunt", **base)
 
 
 def cronk():
-    """Cronk as read: in Darnassus, bound in Theramore on map 1's mainland."""
+    """Cronk as read on 2026-12-09 (characters and character_homebind): it
+    STANDS in Darnassus on the island (map 1 zone 1657, 9935.9, 2514.7) and its
+    hearthstone is BOUND in Theramore on map 1's mainland (zone 513, -3616.1,
+    -4470.8). The two grounds are pinned below, off the Teldrassil box."""
     return who(
         "Cronk",
         map_id=1,
         zone_id=1657,
-        x=9950.0,
-        y=2300.0,
+        x=9935.9,
+        y=2514.7,
         home_map=1,
         home_zone=513,
-        home_x=-3616.0,
-        home_y=-4471.0,
+        home_x=-3616.1,
+        home_y=-4470.8,
     )
 
 
@@ -63,12 +67,12 @@ def crag(**over):
     base = dict(
         map_id=1,
         zone_id=1657,
-        x=9924.0,
-        y=2316.0,
+        x=9924.3,
+        y=2316.4,
         home_map=1,
         home_zone=141,
-        home_x=10311.0,
-        home_y=832.0,
+        home_x=10311.3,
+        home_y=832.5,
     )
     base.update(over)
     return who("Crag", **base)
@@ -106,7 +110,14 @@ class OffTheWall(unittest.TestCase):
         self.assertIn(WALL, note)
 
     def test_a_walled_islander_bound_on_the_mainland_of_its_map_hearths(self):
-        step, _said, _note = step_for(cronk(), walled("Cronk"))
+        m = cronk()
+        # The read rows themselves: standing on the island, bound off it.
+        self.assertEqual(weaponskill.ground_of(m.map_id, m.x, m.y), "Teldrassil")
+        self.assertEqual(
+            weaponskill.ground_of(m.home_map, m.home_x, m.home_y),
+            weaponskill.MAINLAND,
+        )
+        step, _said, _note = step_for(m, walled("Cronk"))
         self.assertIsNotNone(step)
         self.assertEqual(step.action, "hearth")
 
