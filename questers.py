@@ -1320,6 +1320,8 @@ class Attempt:
     # the hunt ended (FRUITLESS_HUNT / KILLING_HUNT, "" for any other end).
     hunt_entry: int = 0
     hunt_end: str = ""
+    live_quest_status: int = 0
+    row_id: int = 0
 
     @property
     def use_entry(self) -> int:
@@ -1347,21 +1349,34 @@ def attempts(rows) -> tuple:
         read = guildjobs.recent_from_rows([row])
         recent = read[0] if read else None
         spawn, kind = _spawn_named(row.get("command"), recent)
+        reason = (recent.reason or recent.refusal) if recent else ""
+        status = str(row.get("status") or "")
         out.append(
             Attempt(
                 name=str(row.get("target_name") or ""),
                 command=str(row.get("command") or ""),
-                status=str(row.get("status") or ""),
-                reason=(recent.reason or recent.refusal) if recent else "",
+                status=status,
+                reason=reason,
                 spawn=spawn,
                 spawn_kind=kind,
                 age_minutes=_int(row.get("age"), 10**6),
                 retryable='"retryable":false' not in str(row.get("result") or ""),
                 hunt_entry=classhunt.entry_of(row.get("command")),
                 hunt_end=_hunt_end(row),
+                live_quest_status=_live_take_status(row, status, reason),
+                row_id=_int(row.get("id")),
             )
         )
     return tuple(out)
+
+
+def _live_take_status(row, status, reason) -> int:
+    """Read the live quest log status echoed by a duplicate take refusal."""
+    if status not in _FAILED or reason != questledger.ALREADY_IN_LOG:
+        return 0
+    found = re.search(r'"status":(\d+)(?=[,}])', str(row.get("result") or ""))
+    value = int(found.group(1)) if found else 0
+    return value if value in (STATUS_INCOMPLETE, STATUS_COMPLETE) else 0
 
 
 def _use_entry(command) -> int:
@@ -3546,11 +3561,12 @@ def settled(member, tried):
     """The quester with what its rows did inside classquest.TAKE_SETTLE_MINUTES
     put into its log: the saved log trails the live game by up to a save
     (guildjobs.with_recent_takes), so a quest just taken is in the log, one
-    just handed in is done and one just dropped is gone."""
+    just handed in is done and one just dropped is gone. A duplicate take
+    can also report a held quest before it appears in the saved log."""
     log_now = dict(member.quest_log)
     done = set(member.quests_done)
-    for a in sorted(tried or (), key=lambda a: -a.age_minutes):
-        if a.name != member.name or a.status not in _WENT:
+    for a in sorted(tried or (), key=lambda a: (-a.age_minutes, a.row_id)):
+        if a.name != member.name or (a.status not in _WENT and not a.live_quest_status):
             continue
         if a.age_minutes >= classquest.TAKE_SETTLE_MINUTES:
             continue
@@ -3559,13 +3575,16 @@ def settled(member, tried):
             continue
         verb, qid = found.group(1), int(found.group(2))
         if verb == "take" and qid not in done:
-            log_now.setdefault(qid, STATUS_INCOMPLETE)
+            if a.live_quest_status:
+                log_now[qid] = a.live_quest_status
+            else:
+                log_now.setdefault(qid, STATUS_INCOMPLETE)
         elif verb == "turnin":
             log_now.pop(qid, None)
             done.add(qid)
         else:
             log_now.pop(qid, None)
-    if log_now == member.quest_log and done == set(member.quests_done):
+    if (log_now, done) == (member.quest_log, member.quests_done):
         return member
     return replace(member, quest_log=log_now, quests_done=frozenset(done))
 

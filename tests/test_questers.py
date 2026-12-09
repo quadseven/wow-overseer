@@ -311,6 +311,64 @@ class EveryQuestInReach(unittest.TestCase):
         p = questers.plan(world(), mirra(x=0.0), questers.Clock(), 0.0, tried=tried)
         self.assertNotEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
 
+    def test_northwatch_uses_the_live_log_status_from_a_refused_take(self):
+        northwatch = quest(891, 17, 20, min_level=13, kill=3393)
+        northwatch.update(
+            npc2=3455, npc_count2=1, npc3=3454, npc_count3=1, item1=5078, item_count1=10
+        )
+        droppers = (3393, 3455, 3454, 3385, 3386)
+        cat = world(
+            extra_quests=[northwatch],
+            # The brief has no giver or ender row. Use a fixture-only relation
+            # separate from the objective creatures and synthetic distances.
+            extra_givers=[
+                giver(891, role, 1891, 2891, 0, 0, map_id=1)
+                for role in ("start", "end")
+            ],
+            extra_spawns=[
+                spawn(2891 + i, entry, 40 * i, 0, level=20, map_id=1)
+                for i, entry in enumerate(droppers, 1)
+            ],
+            extra_loot=[{"item": 5078, "entry": entry} for entry in droppers],
+        )
+        member = mirra(level=20, race=ORC, zone_id=17, map_id=1)
+        # DoQuest writes the status it read from the live log into its result.
+        # The saved log used by the planner is still empty in this fixture.
+        for reason, status, age, expected in (
+            ("already in the quest log", 3, 1, classquest.HUNT),
+            ("already in the quest log", 1, 1, classquest.TURN_IN),
+            (
+                "already in the quest log",
+                3,
+                classquest.TAKE_SETTLE_MINUTES,
+                classquest.TAKE,
+            ),
+            ("no giver of that quest in reach", 0, 1, classquest.TAKE),
+        ):
+            with self.subTest(reason=reason, status=status, age=age):
+                tried = questers.attempts(
+                    [
+                        {
+                            "target_name": member.name,
+                            "command": "take quest:891",
+                            "source": guildjobs.source_for(
+                                questers.ACTION, member.name
+                            ),
+                            "status": "error",
+                            "age": age,
+                            "result": (
+                                '{"outcome":"refused","reason":"%s",'
+                                '"who":"Mirra","quest_id":891,"giver":%d,"holder":"creature",'
+                                '"status":%d,"retryable":true,"request":"take quest:891"}'
+                                % (reason, 2891 if status else 0, status)
+                            ),
+                        }
+                    ]
+                )
+                plan = questers.plan(cat, member, questers.Clock(), 0.0, tried=tried)
+                self.assertEqual(plan.broken, ())
+                self.assertEqual((plan.move.kind, plan.move.quest), (expected, 891))
+
 
 class AQuestTheBotDropsAsBelowItIsNotTaken(unittest.TestCase):
     """The bot's own quest-log trim drops a quest it is more than
@@ -2045,6 +2103,23 @@ class Broken(unittest.TestCase):
         p = questers.plan(world(), mirra(x=0.0), questers.Clock(), 0.0, tried=tried)
         self.assertEqual(p.broken, ())
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
+
+    def test_live_status_from_duplicate_take_overrides_saved_quest_log(self):
+        member = mirra(quest_log={1: questers.STATUS_INCOMPLETE})
+        tried = [
+            questers.Attempt(
+                "Mirra",
+                "take quest:1",
+                "error",
+                reason=questledger.ALREADY_IN_LOG,
+                age_minutes=1,
+                live_quest_status=questers.STATUS_COMPLETE,
+            )
+        ]
+
+        settled = questers.settled(member, tried)
+
+        self.assertEqual(settled.quest_log[1], questers.STATUS_COMPLETE)
 
     def test_a_hand_in_refused_three_times_is_broken_with_the_worlds_words(self):
         tried = [
