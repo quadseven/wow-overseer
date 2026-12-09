@@ -30,11 +30,7 @@ TELDRASSIL = 141
 
 
 def mist():
-    return catalogue(
-        [
-            row(MIST, "Mist", TELDRASSIL, 12, 7, special=2, area_trigger=0)
-        ]
-    )
+    return catalogue([row(MIST, "Mist", TELDRASSIL, 12, 7, special=2, area_trigger=0)])
 
 
 def quester(status=None):
