@@ -454,6 +454,8 @@ class AReplacedQueueIsNotAStop(unittest.TestCase):
         self.assertIn("AS replaced", sql)
         self.assertIn("n.family = q.family", sql)
         self.assertIn("n.id > q.id", sql)
+        window = "INTERVAL %d SECOND" % spirerun.REPLACE_WINDOW_SECONDS
+        self.assertEqual(2, sql.count(window))
         # A person's source: every source the bridge itself writes starts so.
         self.assertIn("LEFT(n.source, 9) <> 'overseer:'", sql)
         # The statement runs with parameters, so it holds no literal percent.

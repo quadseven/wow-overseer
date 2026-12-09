@@ -76,13 +76,15 @@ _CLEARED = (
 # entries it writes land within seconds of the cancel. Every source the bridge
 # writes itself starts "overseer:", so a planner or self-order entry that happens
 # to follow a plain clear is never read as the person's.
+# The window is written into the statement as a literal; the test holds the two
+# equal.
 REPLACE_WINDOW_SECONDS = 10
 _REPLACED = (
     "EXISTS(SELECT 1 FROM overseer_dungeon_queue n WHERE n.family = q.family "
     "AND n.id > q.id AND LEFT(n.source, 9) <> 'overseer:' "
-    "AND n.created_at BETWEEN q.finished_at - INTERVAL {window} SECOND "
-    "AND q.finished_at + INTERVAL {window} SECOND) AS replaced"
-).format(window=REPLACE_WINDOW_SECONDS)
+    "AND n.created_at BETWEEN q.finished_at - INTERVAL 10 SECOND "
+    "AND q.finished_at + INTERVAL 10 SECOND) AS replaced"
+)
 
 # The last entry this module wrote and did not take back itself, newest first.
 LAST_SQL = (
