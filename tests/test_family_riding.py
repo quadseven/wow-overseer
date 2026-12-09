@@ -11,6 +11,7 @@ learn errand like a profession rank: bridge._ranks_due appends skill 762 to
 the member's due ranks and learnaim.rank_errand names it.
 """
 
+import pathlib
 import unittest
 
 import guildjobs
@@ -222,3 +223,24 @@ class WhichHoldDecides(unittest.TestCase):
         member = seat(skills={RIDING: (75, 75)})
         with self.assertNoLogs(guildjobs.log, level="INFO"):
             guildjobs.log_riding_hold(member, "cooldown")
+
+
+class RankFactsReadRidingTest(unittest.TestCase):
+    """#3959: _RANK_FACTS_SQL names the skills it reads, and Riding (762) was
+    not among them. Every family member then read a Riding ceiling of 0, was
+    asked for Apprentice Riding forever, and kept a learn errand that
+    learnaim.finished never clears, which held the family's travel aim."""
+
+    BRIDGE = pathlib.Path(__file__).resolve().parent.parent / "bridge.py"
+
+    def test_the_rank_facts_query_reads_riding(self):
+        source = self.BRIDGE.read_text(encoding="utf-8")
+        start = source.index("_RANK_FACTS_SQL = (")
+        end = source.index("\n)\n", start)
+        self.assertIn("purse.RIDING_SKILL", source[start:end])
+
+    def test_a_member_at_riding_225_is_not_due_apprentice(self):
+        # A member at Riding 225 with the gold for Apprentice Riding is not
+        # due a riding rank: the ceiling it has already reached decides it.
+        self.assertEqual(
+            guildjobs.riding_due_skill(60, 74615, {RIDING: (225, 225)}), ())
