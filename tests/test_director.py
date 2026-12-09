@@ -244,9 +244,12 @@ class Targets(unittest.TestCase):
 
 
 class Decisions(unittest.TestCase):
+    # The move-and-follow path (attach off): the spike's attach path is tested
+    # in the Attach class, which passes attach=True explicitly.
     def go(self, w, t, **kw):
         kw.setdefault("now", 100.0)
         kw.setdefault("booted_at", 0.0)
+        kw.setdefault("attach", False)
         return d.decide(w, t, **kw)
 
     def test_refusals_come_first_and_are_named(self):
@@ -418,11 +421,15 @@ class Attach(unittest.TestCase):
         kw.setdefault("new_target", True)
         return d.decide(w, t, attach=True, **kw)
 
-    def test_the_setting_is_off_by_default(self):
-        self.assertFalse(d.attach_mode({}))
-        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "0"}))
+    def test_attach_mode_defaults_on(self):
+        self.assertTrue(d.attach_mode({}))
+        self.assertTrue(d.attach_mode({"OVERSEER_WATCH_ATTACH": ""}))
         self.assertTrue(d.attach_mode({"OVERSEER_WATCH_ATTACH": "1"}))
         self.assertTrue(d.attach_mode({"OVERSEER_WATCH_ATTACH": " On "}))
+        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "0"}))
+        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "false"}))
+        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "off"}))
+        self.assertFalse(d.attach_mode({"OVERSEER_WATCH_ATTACH": "no"}))
 
     def test_watch_crag_is_one_attach_line_and_nothing_else(self):
         got = self.go(spot(W, 0, 0, 0, 0), spot("Crag", 0, 0, 900, 0))
@@ -473,10 +480,13 @@ class Attach(unittest.TestCase):
         got = self.go(spot(W, 389, 2), spot("Crag", 389, 3))
         self.assertEqual((got.action, got.commands), (d.HOP, (d.HOP_COMMAND,)))
 
-    def test_moving_there_spends_the_move_budget(self):
+    def test_moving_there_no_longer_spends_the_move_budget(self):
+        # in attach mode the body is moved to the target's place without the
+        # 12-move budget, the follow range or the appear gap
         spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
         got = self.go(spot(W), spot("Crag", 1, 0), moves=spent, new_target=False)
-        self.assertEqual((got.action, got.code), (d.HOLD, d.R_RATE))
+        self.assertEqual(got.action, d.APPEAR)
+        self.assertEqual(got.commands, (".appear Crag",))
 
     def test_a_grouped_watcher_is_not_moved_into_another_place(self):
         got = self.go(spot(W, 0, 0, grp=5), spot("Crag", 389, 3))
@@ -520,6 +530,7 @@ class Attach(unittest.TestCase):
             now=100.0,
             booted_at=0.0,
             new_target=True,
+            attach=False,
         )
         self.assertEqual(got.commands, (".appear Crag",))
         rest = d.retreat(spot(W, 389, 3), now=100.0, view_held=True)
@@ -572,6 +583,57 @@ class Attach(unittest.TestCase):
             (d.RELEASE, d.R_OTHER_MAP, ("unwatch",)),
         )
 
+    def test_each_order_kind_resolves_its_target_set_and_yields_one_attach_line(
+        self,
+    ):
+        # acceptance box 1: every order kind resolves to a target set and the
+        # director yields exactly one attach line per target change
+        spots = [
+            spot("Grug", 0, 0),
+            spot("Zug", 0, 0),
+            spot("Tanky", 389, 3),
+            spot("Heal", 389, 3),
+            spot("Flag", 489, 5),
+            spot("Boss", 409, 4),
+        ]
+        runs = [
+            d.Run(1, "Bonkers", "ragefire", "Tanky", ("Tanky", "Heal"), "inside", 1.0)
+        ]
+        heads = {"cave": "Grug"}
+        cases = {
+            d.Spec("character", "Grug"): "Grug",
+            d.Spec("character", "zug"): "Zug",
+            d.Spec("family"): "Grug",
+            d.Spec("family", "cave"): "Grug",
+            d.Spec("guild", "Bonkers"): "Tanky",
+            d.Spec("dungeon", "ragefire"): "Tanky",
+            d.Spec("run", "1"): "Tanky",
+            d.Spec("bg"): "Flag",
+            d.Spec("raid"): "Boss",
+        }
+        for spec, want in cases.items():
+            picked = d.pick_target(spec, spots, runs=runs, heads=heads)
+            self.assertIsInstance(picked, d.Pick, spec)
+            self.assertEqual(picked.name, want, spec)
+            target = next(s for s in spots if s.name == picked.name)
+            watcher = spot(W, *target.place)
+            got = self.go(watcher, target, new_target=True)
+            self.assertEqual(got.action, d.ATTACH, spec)
+            self.assertEqual(got.commands, (f"watch {picked.name}",), spec)
+
+    def test_attach_switches_targets_with_spent_move_budget(self):
+        # Switching to a supplied target in attach mode ignores the spent
+        # move budget. The watch-tick test covers the dwell timer.
+        spent = [10.0 + i for i in range(d.APPEAR_BUDGET[0])]
+        got = self.go(
+            spot(W, 0, 0), spot("Crag", 0, 0, 900, 0), moves=spent, new_target=True
+        )
+        self.assertEqual(got.commands, ("watch Crag",))
+        got = self.go(
+            spot(W, 0, 0), spot("Zug", 0, 0, 10, 0), moves=spent, new_target=True
+        )
+        self.assertEqual(got.commands, ("watch Zug",))
+
 
 class AttachMemory(unittest.TestCase):
     """What the loop remembers from each attach decision (bridge._watch_once
@@ -615,9 +677,7 @@ class AttachMemory(unittest.TestCase):
 
 
 class WatchLinePin(unittest.TestCase):
-    """ADR 0001: the words the director writes are the words the pinned module
-    parses. Until the pin carries them the setting must stay off by default,
-    because the module answers each line as a retired kind='gm' row."""
+    """ADR 0001: the pinned module must parse the director's watch words."""
 
     def test_the_words_match_the_pinned_module(self):
         header = modsource.read(modsource.DECISIONS_H)
@@ -633,7 +693,7 @@ class WatchLinePin(unittest.TestCase):
             self.assertTrue(d.observer_allows(f"{words['WATCH_VERB']} Crag"))
             self.assertTrue(d.observer_allows(words["UNWATCH_VERB"]))
         else:
-            self.assertFalse(d.attach_mode({}))
+            self.fail("pinned module lacks the watch verbs required by attach mode")
 
 
 if __name__ == "__main__":

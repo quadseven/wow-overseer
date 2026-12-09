@@ -12,8 +12,13 @@ from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 
 with stub_modules(pymysql=PYMYSQL):
     import questcatalogue as qc
+    import questledger
     import questtickets as qt
     import questers
+
+    NO_GIVER_IN_REACH = questledger.format_reason(
+        questledger.BrokenKind.REFUSED_TAKE_NO_GIVER
+    )
 
 
 def quest_row(quest=116, **values):
@@ -274,9 +279,18 @@ class WorldRows(unittest.TestCase):
         self.assertNotIn(qt.NO_OBJECTIVES_NOTE, qt.body(116, info, [stall], [], ""))
 
     def test_the_stored_reasons_match_the_quester_pass(self):
-        self.assertEqual(qt.STALLED_REASON, questers.STALLED)
-        self.assertEqual(qt.NO_OBJECTIVES_REASON, questers.NO_OBJECTIVES)
-        self.assertEqual(qt.SCRIPTED_EVENT_REASON, questers.SCRIPTED_EVENT)
+        self.assertEqual(
+            questledger.classify_reason(questers.STALLED),
+            questledger.BrokenKind.STALLED,
+        )
+        self.assertEqual(
+            questledger.classify_reason(questers.NO_OBJECTIVES),
+            questledger.BrokenKind.NO_OBJECTIVES,
+        )
+        self.assertEqual(
+            questledger.classify_reason(questers.SCRIPTED_EVENT),
+            questledger.BrokenKind.SCRIPTED_EVENT,
+        )
 
     def test_quest_start_item_is_a_source_for_its_required_item(self):
         row = quest_row(item1=1353, item_count1=1, provided_item=1353)
@@ -444,7 +458,7 @@ class WorldRows(unittest.TestCase):
                 qc.VENDOR_SQL.format(ids="3110"): [],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             416,
             catalogue[0],
@@ -506,7 +520,7 @@ class WorldRows(unittest.TestCase):
                 ],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             483,
             catalogue[0],
@@ -567,7 +581,7 @@ class WorldRows(unittest.TestCase):
                 qc.VENDOR_SQL.format(ids="3622"): [],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             437,
             catalogue[0],

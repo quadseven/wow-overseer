@@ -385,9 +385,11 @@ def walk_refusal(walker, name, start_map_knight=False) -> str:
 
 
 def _is_no_trainer_refusal(result: dict) -> bool:
-    """True when the module refused the walk for having no class trainer on map."""
+    """True when a trainer walk needs a route change before it can succeed."""
     reason = str(result.get("reason") or "")
-    return _nonretryable(result) and reason.startswith(NO_TRAINER_REASONS)
+    return (_nonretryable(result) and reason.startswith(NO_TRAINER_REASONS)) or (
+        result.get("outcome") == "refused" and reason.startswith(WATER_TRAINER_REASON)
+    )
 
 
 def _passing_refusal(row) -> bool:
@@ -473,6 +475,9 @@ NO_REACHABLE_TRAINER_REASON = (
     "is reachable by a safe crossing"
 )
 NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
+# The module marks this refusal retryable, but repeating the same class walk
+# cannot cross the island's shore. The bridge must ask for a boat or hearth.
+WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
 # How far back the log is read for such a refusal: a member left on a map with
 # no trainer is not asked again for as long as it stays.
 STRANDED_READ_DAYS = 30
@@ -552,7 +557,7 @@ def crossing_for(
 ) -> tuple[int, str] | None:
     """Next (target_map, transport_name) toward a valid trainer map, or None."""
     here = -1 if map_id is None else _int(map_id, -1)
-    if not team or here < 0 or here in valid_maps:
+    if not team or here < 0:
         return None
     wall_set = frozenset(walls or ())
     ground = guildlevel.ground_of(team, here, zone_id)

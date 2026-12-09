@@ -71,6 +71,7 @@ import situation
 from panel import _CLASS_NAMES, _RACE_NAMES
 
 from . import activity
+from ._context import shared_build
 from ._scope import holes
 
 log = logging.getLogger(__name__)
@@ -1163,6 +1164,29 @@ def _stuck_notes(ctx) -> dict:
     return out
 
 
+def _stall_refusal(roster: dict, notes: dict) -> dict:
+    """Name a concrete refusal on the same measured stall episode.
+
+    A measured stall is one the member's own reading filed (stalled_s set,
+    member_stall_entry). A family stall (stall_entry) or a follower's
+    inherited entry carries stalled_s null: its true sentence already names
+    the family's or the leader's hold, and a rewrite there would hang an
+    unrelated refusal on a stall nobody measured (#3986)."""
+    for member in roster["members"]:
+        if member.get("stuck_kind") != "stall":
+            continue
+        if member.get("stalled_s") is None:
+            continue
+        note = notes.get(member["name"]) or {}
+        if note.get("kind") != "stall" or note.get("since") != member.get("since"):
+            continue
+        refusal = re.sub(r"\s+", " ", str(note.get("last_refusal") or "")).strip()
+        if refusal and refusal not in (STALL_NO_RESCUE, "no refusal reason recorded"):
+            duration = f" for {agenda.span(int(member['stalled_s']))}"
+            member["blocker"] = f"No level gained{duration}: {refusal}."
+    return roster
+
+
 def stuck_view(roster: dict, notes: dict | None = None) -> dict:
     """The /api/v2/stuck shape: the stuck members only, longest first, and
     their digest (stuck_digest)."""
@@ -1206,15 +1230,12 @@ def _roster_payload(ctx) -> dict:
     # /api/v2/roster and /api/v2/stuck are the same build, and a cold page
     # load asks for both at once (the view and the nav badge): one build
     # serves both when the server shares its reads.
-    shared = getattr(ctx, "shared", None)
-    if shared is not None:
-        return shared.get("/api/v2/roster", lambda: _build_roster(ctx))
-    return _build_roster(ctx)
+    return shared_build(ctx, "/api/v2/roster", _build_roster)
 
 
 def _build_roster(ctx) -> dict:
     f = fetch(ctx)
-    return build(
+    roster = build(
         f["families"],
         f["guild"],
         f["chars"],
@@ -1231,6 +1252,9 @@ def _build_roster(ctx) -> dict:
         f.get("leveled"),
         f.get("run_of"),
     )
+    if any(m["stuck_kind"] == "stall" for m in roster["members"]):
+        return _stall_refusal(roster, _stuck_notes(ctx))
+    return roster
 
 
 def roster(_query: dict, ctx) -> tuple[int, dict]:

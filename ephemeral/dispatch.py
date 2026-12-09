@@ -96,6 +96,10 @@ _OPTIONAL_QUOTA = (
     "pods",
 )
 RESULT_PREFIX = "eph-result-"
+# The lease holder publishes each node's free memory here each tick (see
+# node_free_memory); the picker in submit reads it and ignores a stale map.
+NODE_MEMORY_MAP = "eph-node-memory"
+NODE_MEMORY_MAX_AGE_SECONDS = 15 * 60
 # Kubelet waiting reasons that mean a container's image will not arrive by
 # itself. A slow pull reads ContainerCreating or PodInitializing instead.
 PULL_FAILURES = frozenset(
@@ -121,7 +125,9 @@ DISPATCHER_RULES = frozenset(
         ("delete", "jobs"),
         ("list", "pods"),
         ("list", "configmaps"),
+        ("get", "configmaps"),
         ("create", "configmaps"),
+        ("patch", "configmaps"),
         ("delete", "configmaps"),
     }
 )  # fmt: skip
@@ -306,22 +312,54 @@ def _pod_memory(pod):
     return _spec_memory(pod.get("spec") or {})
 
 
-def node_free_memory(kube, node):
-    """Allocatable memory minus the requests of every pod bound to the node
-    that has not finished: the room the scheduler has left. Raises KubeError,
-    KeyError, TypeError or ValueError when the cluster cannot say."""
+def node_summary(kube, node):
+    """The kubelet's stats summary for a node, read through the node proxy."""
+    return kube.raw(f"/api/v1/nodes/{node}/proxy/stats/summary")
+
+
+def node_free_memory(kube, node, summary=None, pods=None):
+    """Free memory by the scheduler's count: allocatable memory on the node, less
+    the requests of this namespace's unfinished pods bound to it, less the working
+    set the kubelet summary reports for every other namespace's pods on it. No
+    pod list leaves this namespace. `summary` and `pods` may be passed in when the
+    caller already holds them. Raises KubeError, KeyError, TypeError, ValueError
+    or AttributeError when the cluster cannot say."""
     alloc = quantity(
         kube.raw(f"/api/v1/nodes/{node}")["status"]["allocatable"]["memory"]
     )
-    # The kubelet's own list, through the node proxy the disk read already uses:
-    # listing bound pods through the API would need pods list in every namespace.
-    pods = kube.raw(f"/api/v1/nodes/{node}/proxy/pods")["items"]
-    used = sum(
-        _pod_memory(p)
-        for p in pods
-        if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
-    )
+    if pods is None:
+        pods = kube.list("pods")
+    if summary is None:
+        summary = node_summary(kube, node)
+    used = 0
+    for p in pods:
+        if (p.get("spec") or {}).get("nodeName") != node:
+            continue
+        if (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        used += _pod_memory(p)
+    for p in summary.get("pods") or []:
+        if (p.get("podRef") or {}).get("namespace") == kube.namespace:
+            continue  # counted by request above
+        for c in p.get("containers") or []:
+            used += int((c.get("memory") or {}).get("workingSetBytes") or 0)
     return alloc - used
+
+
+def read_node_memory(kube, now, max_age=NODE_MEMORY_MAX_AGE_SECONDS):
+    """The free memory the lease holder last published, {node: bytes or None},
+    or None when the map is missing, unreadable or older than `max_age` seconds."""
+    try:
+        cm = kube.get("configmaps", NODE_MEMORY_MAP, missing_ok=True)
+        if cm is None:
+            return None
+        doc = json.loads(cm["data"]["free.json"])
+        if now - _parse_micro(doc["at"]) > max_age:
+            return None
+        free = doc["free"]
+        return free if isinstance(free, dict) else None
+    except (KubeError, KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 class Dispatcher:
@@ -332,6 +370,7 @@ class Dispatcher:
         self.holder = f"{owner}@{who}" if owner else who
         self.claim_node = {n.claim: n for n in cfg.nodes.values()}
         self._stats = {}
+        self._free_mem = {}
         self._holding = False
 
     def log(self, msg):
@@ -406,29 +445,81 @@ class Dispatcher:
             self.log(f"could not release the dispatcher lease: {exc}")
 
     # -- cluster reads --
-    def _node_disk(self, node):
-        if node not in self._stats:
+    def _node_summary(self, node):
+        """The node's kubelet summary, read once per tick; None when unreadable."""
+        key = ("summary", node)
+        if key not in self._stats:
             try:
-                fs = self.kube.raw(f"/api/v1/nodes/{node}/proxy/stats/summary")["node"][
-                    "fs"
-                ]
-                avail, cap = int(fs["availableBytes"]), int(fs["capacityBytes"])
-                self._stats[node] = (avail, cap) if cap > 0 and avail >= 0 else None
+                self._stats[key] = node_summary(self.kube, node)
             except (KubeError, KeyError, TypeError, ValueError) as exc:
                 self.log(f"node stats unreadable ({type(exc).__name__}): {exc}")
-                self._stats[node] = None
+                self._stats[key] = None
+        return self._stats[key]
+
+    def _node_disk(self, node):
+        if node not in self._stats:
+            self._stats[node] = None
+            summary = self._node_summary(node)
+            if summary is not None:
+                try:
+                    fs = summary["node"]["fs"]
+                    avail, cap = int(fs["availableBytes"]), int(fs["capacityBytes"])
+                    self._stats[node] = (avail, cap) if cap > 0 and avail >= 0 else None
+                except (KeyError, TypeError, ValueError) as exc:
+                    self.log(f"node stats unreadable ({type(exc).__name__}): {exc}")
         return self._stats[node]
 
     def _node_free_memory(self, node):
-        """Free memory by the scheduler's count, or None when unreadable."""
-        key = ("mem", node)
-        if key not in self._stats:
+        """Free memory this tick's publish computed, or None when unreadable."""
+        return self._free_mem.get(node)
+
+    def _publish_free_memory(self):
+        """Read every configured node's free memory, publish the map, and return it.
+
+        Runs once per tick under the lease. A node the cluster cannot describe is
+        published as null, so the picker leaves it out. Never-nodes are not
+        published."""
+        free = {}
+        try:
+            pods = self.kube.list("pods")
+        except KubeError as exc:
+            self.log(f"pods unreadable ({type(exc).__name__}): {exc}")
+            pods = None
+        for name in self.cfg.nodes:
+            if name in self.cfg.never_nodes:
+                continue
+            free[name] = None
+            summary = self._node_summary(name)
+            if summary is None or pods is None:
+                continue
             try:
-                self._stats[key] = node_free_memory(self.kube, node)
-            except (KubeError, KeyError, TypeError, ValueError) as exc:
+                free[name] = node_free_memory(self.kube, name, summary, pods)
+            except (KubeError, KeyError, TypeError, ValueError, AttributeError) as exc:
                 self.log(f"node memory unreadable ({type(exc).__name__}): {exc}")
-                self._stats[key] = None
-        return self._stats[key]
+        self._publish_node_memory(free)
+        return free
+
+    def _publish_node_memory(self, free):
+        """Write the free-memory map to ConfigMap eph-node-memory. A failed write is
+        logged and the tick goes on."""
+        data = {"free.json": json.dumps({"at": _micro(self.clock()), "free": free})}
+        try:
+            if self.kube.get("configmaps", NODE_MEMORY_MAP, missing_ok=True) is None:
+                self.kube.create(
+                    {
+                        "apiVersion": "v1",
+                        "kind": "ConfigMap",
+                        "metadata": {
+                            "name": NODE_MEMORY_MAP,
+                            "namespace": self.cfg.namespace,
+                        },
+                        "data": data,
+                    }
+                )
+            else:
+                self.kube.patch_merge("configmaps", NODE_MEMORY_MAP, {"data": data})
+        except KubeError as exc:
+            self.log(f"could not publish node memory: {exc}")
 
     def _deployment_ready(self, ref):
         """True when a guarded Deployment has all desired replicas ready."""
@@ -492,6 +583,7 @@ class Dispatcher:
     def tick(self):
         self._lease()
         self._stats = {}
+        self._free_mem = self._publish_free_memory()
         jobs = sorted(
             self.kube.list("jobs", selector=runids.JOB_LABEL_ARM),
             key=lambda j: (j["metadata"]["creationTimestamp"], j["metadata"]["name"]),
@@ -500,6 +592,7 @@ class Dispatcher:
         self._synthesize(jobs, verdicts)
         jobs = self._withdraw(jobs, verdicts)
         jobs = self._age_out(jobs, verdicts)
+        jobs = self._drop_missing_nodes(jobs, verdicts)
         jobs = self._clear_stuck_pulls(jobs, verdicts)
         jobs = self._requeue_unschedulable(jobs)
         jobs = self._early_stop(jobs, verdicts)
@@ -517,6 +610,33 @@ class Dispatcher:
             return False
         self.kube.delete("jobs", j["metadata"]["name"])
         return True
+
+    def _drop_missing_nodes(self, jobs, verdicts):
+        """Finish queued runs whose assigned Node is confirmed absent."""
+        missing, gone = {}, set()
+        for j in jobs:
+            rid = runids.run_of_job(j)
+            if not rid or not self._waiting(j):
+                continue
+            node = self.claim_node.get(job_claim(j))
+            if node is None or node.name in self.cfg.never_nodes:
+                continue
+            name = node.name
+            if name not in missing:
+                missing[name] = False
+                if self._node_disk(name) is None:
+                    try:
+                        missing[name] = (
+                            self.kube.get("nodes", name, namespace="", missing_ok=True)
+                            is None
+                        )
+                    except KubeError as exc:
+                        self.log(f"could not confirm whether node {name} exists: {exc}")
+            if missing[name] and self._drop_waiting(
+                j, rid, "its node left the cluster", verdicts
+            ):
+                gone.add(j["metadata"]["name"])
+        return [j for j in jobs if j["metadata"]["name"] not in gone]
 
     def _withdraw(self, jobs, verdicts):
         """Remove the suspended Jobs of every batch a withdraw request names."""
