@@ -922,6 +922,60 @@ class Steps(unittest.TestCase):
             questers.step_for(member, p.move, 0, cat.quest(1), hunt=False)
         )
 
+    def test_zalazane_hunts_only_outstanding_objectives_before_hand_in(self):
+        qid = 826
+        zalazane = quest(qid, 14, 10, races=HORDE_MASK, kill=3206, count=8)
+        zalazane.update(npc2=3207, npc_count2=8, item1=4866, item_count1=1)
+        cat = world(
+            extra_quests=[zalazane],
+            extra_givers=[
+                giver(qid, role, 8260, 3188, 0, 0, map_id=1)
+                for role in ("start", "end")
+            ],
+            extra_spawns=[
+                spawn(8261, 3205, 10, 0, level=10, map_id=1),
+                spawn(8262, 3206, 20, 0, level=9, map_id=1),
+                spawn(8263, 3207, 30, 0, level=9, map_id=1),
+            ],
+            extra_loot=[{"item": 4866, "entry": 3205}],
+        )
+        member = mirra(race=ORC, level=10, map_id=1, zone_id=14)
+        take = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (take.kind, take.quest, take.spot.entry), (classquest.TAKE, qid, 3188)
+        )
+
+        for item, voodoo, hexed, expected in (
+            (0, 7, 5, "creature:3205 item:4866 count:1"),
+            (1, 7, 5, "creature:3206 count:1"),
+            (1, 8, 5, "creature:3207 count:3"),
+        ):
+            with self.subTest(objectives=(item, voodoo, hexed)):
+                member = mirra(
+                    race=ORC,
+                    level=10,
+                    map_id=1,
+                    zone_id=14,
+                    quest_log={qid: questers.STATUS_INCOMPLETE},
+                    quest_progress={qid: item + voodoo + hexed},
+                    quest_objectives={qid: {3206: voodoo, 3207: hexed}},
+                    quest_item_objectives={qid: {4866: item}},
+                )
+                move = questers.plan(cat, member, questers.Clock(), 0.0).move
+                step = questers.step_for(member, move, 0, cat.quest(qid))
+                self.assertEqual(
+                    [row.command for row in step.rows],
+                    [f"hunt-spawn {expected} max:480"],
+                )
+
+        member.quest_progress[qid] = 17
+        member.quest_objectives[qid][3207] = 8
+        turn_in = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (turn_in.kind, turn_in.quest, turn_in.spot.entry),
+            (classquest.TURN_IN, qid, 3188),
+        )
+
 
 class Broken(unittest.TestCase):
     def _play(self, member, minutes, clock=None, step=5, progress=None, cat=None):
