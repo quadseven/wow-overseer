@@ -9615,8 +9615,14 @@ _RANK_FACTS_SQL = (
     "FROM characters c LEFT JOIN character_skills k ON k.guid = c.guid "
     "AND k.skill IN ("
     + ",".join(
+        # Riding (762) is in the list too (#3959): its rank table is
+        # purse.RIDING_RANKS, and a member at Riding 225 must read as 225. Left
+        # out, every member read a ceiling of 0, was asked for Apprentice
+        # Riding it already knew, and kept a learn errand that never cleared.
         str(int(s))
-        for s in sorted(guildjobs.RANKS) + sorted(set(craft.RECIPES) - set(guildjobs.RANKS))
+        for s in sorted(guildjobs.RANKS)
+        + sorted(set(craft.RECIPES) - set(guildjobs.RANKS))
+        + [purse.RIDING_SKILL]
     )
     + ") WHERE c.name IN (%s)"
 )

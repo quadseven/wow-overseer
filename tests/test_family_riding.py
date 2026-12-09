@@ -243,4 +243,5 @@ class RankFactsReadRidingTest(unittest.TestCase):
         # A member at Riding 225 with the gold for Apprentice Riding is not
         # due a riding rank: the ceiling it has already reached decides it.
         self.assertEqual(
-            guildjobs.riding_due_skill(60, 74615, {RIDING: (225, 225)}), ())
+            guildjobs.riding_due_skill(60, 74615, {RIDING: (225, 225)}), ()
+        )
