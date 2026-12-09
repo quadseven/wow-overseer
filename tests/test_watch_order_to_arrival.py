@@ -258,6 +258,21 @@ class ARunWatchIsOnlyArrivedWhereTheWatcherStands(unittest.TestCase):
         s = d.spectate_state(self.run_row(note), confirmed("Gronk"))
         self.assertEqual((s["state"], s["arrived"]), ("arrived", True))
 
+    def test_a_missing_watcher_or_target_is_not_arrival(self):
+        # No module row, an empty one, or one naming no target is not arrival.
+        note = "Gronk: follow, within 35 yards of Gronk"
+        self.assertFalse(d.spectate_state(self.run_row(note))["arrived"])
+        self.assertFalse(d.spectate_state(self.run_row(note), {})["arrived"])
+        self.assertFalse(d.spectate_state(self.run_row(note), confirmed(""))["arrived"])
+
+    def test_too_far_on_the_same_copy_is_not_arrival(self):
+        # Same map and copy, but the module did not attach the viewpoint (the
+        # body too far for the far-sight read-back): not arrival.
+        note = "Gronk: follow, within 35 yards of Gronk"
+        unattached = dict(confirmed("Gronk"), map_id=289, instance_id=12, attached=0)
+        s = d.spectate_state(self.run_row(note), unattached)
+        self.assertEqual((s["state"], s["arrived"]), ("unconfirmed", False))
+
 
 if __name__ == "__main__":
     unittest.main()

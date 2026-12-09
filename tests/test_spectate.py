@@ -299,5 +299,39 @@ class TheConfirmedWatchState(unittest.TestCase):
         self.assertIsNone(sp["watch"])
 
 
+class TheArrivalCard(unittest.TestCase):
+    """#2948 pinned when the card reads arrived. Since #3809 the second row is
+    the module's confirmed watch row, not the Watcher's snapshot position, so
+    each case keeps its outcome: the order and a confirmed row together read
+    arrived, and a viewpoint that is not proven never does."""
+
+    def card(self, state_row, note="Dug: follow"):
+        order = row("character Dug", target="Dug", note=note)
+        with mock.patch.object(map_server, "_read_watch_state", return_value=state_row):
+            return map_server._spectate_card(order)
+
+    def test_both_rows_present_and_together_read_arrived(self):
+        got = self.card(watch())
+        self.assertEqual((got["state"], got["arrived"]), ("arrived", True))
+
+    def test_a_watcher_on_another_instance_is_still_moving(self):
+        # The module row on another instance, not attached: no watch is
+        # claimed. The follow note now reads "unconfirmed" rather than "moving".
+        got = self.card(watch(instance_id=7, attached=0))
+        self.assertEqual((got["state"], got["arrived"]), ("unconfirmed", False))
+
+    def test_an_unreadable_snapshot_is_not_arrived(self):
+        got = self.card(None)
+        self.assertFalse(got["arrived"])
+        self.assertIsNone(got["watch"])
+
+    def test_a_note_that_is_not_following_never_reads_the_snapshot(self):
+        # The Watcher's snapshot position is no longer read for any note; a
+        # non-follow note keeps its own state even beside an unattached row.
+        self.assertFalse(hasattr(map_server, "_fetch_watch_spots"))
+        got = self.card(watch(attached=0), note="Dug: appear")
+        self.assertEqual((got["state"], got["arrived"]), ("moving", False))
+
+
 if __name__ == "__main__":
     unittest.main()

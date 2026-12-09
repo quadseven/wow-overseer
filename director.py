@@ -682,8 +682,6 @@ def spectate_state(row: Mapping | None, watch: Mapping | None = None) -> dict:
             state, reason = "arrived", ""
         elif confirmed["refusal_reason"]:
             state, reason = "refused", confirmed["refusal_reason"]
-        elif state == "arrived":
-            state, reason = "unconfirmed", "the camera's viewpoint is not confirmed"
     return {
         "active": True,
         "run": order_run(spec),
