@@ -70,8 +70,15 @@ def samophlange_world():
     )
 
 
-def holder(x=830.0, y=-2680.0, map_id=KALIMDOR, zone=BARRENS, level=14, counts=None,
-           complete=False):
+def holder(
+    x=830.0,
+    y=-2680.0,
+    map_id=KALIMDOR,
+    zone=BARRENS,
+    level=14,
+    counts=None,
+    complete=False,
+):
     counts = counts or {}
     return mirra(
         name="Quester",
@@ -104,7 +111,9 @@ class SamophlangeValves(unittest.TestCase):
             entry = move.use.targets[0]
             self.assertNotIn(entry, counts)
             used.append(entry)
-            step = questers.step_for(holder(counts=counts), move, 0, cat.quest(SAMOPHLANGE))
+            step = questers.step_for(
+                holder(counts=counts), move, 0, cat.quest(SAMOPHLANGE)
+            )
             self.assertEqual(step.rows[0].command, "use-gameobject %d" % entry)
             counts[entry] = 1
         self.assertEqual(sorted(used), sorted(entry for entry, *_ in VALVES))
