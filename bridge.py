@@ -47767,6 +47767,15 @@ def _fetch_quester_facts(names: list) -> tuple:
         ledger = _job_read(cur, "quest ledger", questers.LEDGER_SQL.format(names=marks),
                            list(names))
         hunts = _hunts_open(cur)
+        # Inside the connection (#3796 read it after the block had closed the
+        # cursor, and every questers pass failed with "Cursor closed"). The
+        # query names guids only, so it takes no parameters.
+        bag_rows = _job_read(
+            cur, "quester bag items",
+            "SELECT DISTINCT ci.guid, ii.itemEntry AS item "
+            "FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item "
+            "WHERE ci.guid IN ({guids})".format(guids=guids),
+        )
     members = questers.members_from_rows(
         rows, log_rows, done_rows, rep_rows, skill_rows
     )
@@ -47782,13 +47791,7 @@ def _fetch_quester_facts(names: list) -> tuple:
     # (quest 746 Broken Tools: Prospector's Pick 4702 at the Forge) can fire
     # when the member holds the source item.
     carried_by_guid = {}
-    for row in _job_read(
-        cur, "quester bag items",
-        "SELECT DISTINCT ci.guid, ii.itemEntry AS item "
-        "FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item "
-        "WHERE ci.guid IN ({guids})".format(guids=guids),
-        list(names),
-    ):
+    for row in bag_rows:
         carried_by_guid.setdefault(int(row["guid"]), set()).add(int(row["item"]))
     members = [dataclasses.replace(m, carried=frozenset(carried_by_guid.get(
         int(row["guid"]), ()))) for m, row in zip(members, rows)]
