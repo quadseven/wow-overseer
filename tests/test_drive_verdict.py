@@ -272,6 +272,16 @@ class GrugsSeal(unittest.TestCase):
             },
         )
 
+    def test_instance_verdicts_do_not_conflate_copies_of_one_entry(self):
+        worn = [dict(ARCHAEDIC, equipment_slot=10), dict(NAGLERING, equipment_slot=11)]
+        weak = ring("Band", 99001, 101, level=20, req=10, stats=((STA, 1),))
+        strong = ring("Band", 99001, 102, level=60, req=10, stats=((STA, 100),))
+        verdicts = equipscore.drive_verdicts(
+            [GRUG], [*worn, weak, strong], ["Grug"], BOOK, by_guid=True
+        )
+        self.assertNotEqual(verdicts["Grug"][101], equipscore.DRIVE_WEAR)
+        self.assertEqual(verdicts["Grug"][102], equipscore.DRIVE_WEAR)
+
 
 def trinket(name, entry, guid, *, slot=None, level, req, stats=(), **kw):
     return ring(

@@ -361,9 +361,31 @@ def armor_counts(row: dict, wearer: Wearer, stats: dict) -> bool:
     )
 
 
+# WHAT A PIECE IS WORTH IS KEPT (#3992). `choose` judges every worn piece
+# again for each candidate, and `wanted_by` and the routing passes call it
+# per candidate and per member, so the same piece was valued thousands of
+# times a pass and gear scoring held the bridge's one core. The answer reads
+# only the row, the wearer, the hand and the item book, so it is kept by all
+# of the row's columns and values, the wearer, the hand and the book. The
+# book is held in the kept answer, so its id cannot be reused while kept.
+_VALUES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+_DRIVE_SCORES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+
+
+def _row_key(row: dict) -> tuple:
+    return (tuple(row), tuple(row.values()))
+
+
 def value(row: dict, wearer: Wearer, key: str = "", book=None) -> tuple:
     """(gear score, role score, armor tier) of one piece for this member, in hand `key`."""
-    if row is None or resistance_only(row, book):
+    if row is None:
+        return (0.0, 0.0, 0)
+    memo_key = (_row_key(row), wearer, key, id(book))
+    return _VALUES.get(memo_key, lambda: (book, _value(row, wearer, key, book)))[1]
+
+
+def _value(row: dict, wearer: Wearer, key: str, book) -> tuple:
+    if resistance_only(row, book):
         return (0.0, 0.0, 0)
     stats = stats_of(row, book)
     if "armor" in stats and not armor_counts(row, wearer, stats):
@@ -548,7 +570,16 @@ def _unique(row: dict) -> bool:
 # --- the choice ----------------------------------------------------------------
 
 
-def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
+def _piece(row) -> tuple:
+    """(entry, item_instance guid) for a worn row, or () for an empty slot."""
+    if not row:
+        return ()
+    return ((_int(row.get("entry")), _int(row.get("item_guid"))),)
+
+
+def _equip(
+    row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str, replaced=()
+):
     return bag_pressure.Equip(
         holder=wearer.name,
         guid=_int(row.get("item_guid")),
@@ -558,6 +589,7 @@ def _equip(row: dict, wearer: Wearer, slot: str, worn_level: int, reason: str):
         item_level=_int(row.get("item_level")),
         worn_level=int(worn_level),
         reason=reason,
+        replaced=tuple(replaced),
     )
 
 
@@ -603,6 +635,7 @@ def _singles(wearer, worn, carried, book) -> list:
                     group,
                     _int((old_row or {}).get("item_level")),
                     _said(best[0], old, wearer),
+                    replaced=_piece(old_row),
                 )
             )
     return out
@@ -655,11 +688,23 @@ def _pairs(wearer, worn, carried, book) -> list:
             continue
         floor = min(_int(r.get("item_level")) for r in on) if len(on) == 2 else 0
         said = _said(new, old, wearer)
-        out += [
-            _equip(row, wearer, group, floor, said)
-            for _v, row, is_worn in chosen
-            if not is_worn
+        chosen_guids = {_int(row.get("item_guid")) for _v, row, _worn in chosen}
+        dropped = [
+            _piece(r) for r in on if _int(r.get("item_guid")) not in chosen_guids
         ]
+        for _v, row, is_worn in chosen:
+            if is_worn:
+                continue
+            out.append(
+                _equip(
+                    row,
+                    wearer,
+                    group,
+                    floor,
+                    said,
+                    replaced=dropped.pop(0) if dropped else (),
+                )
+            )
     return out
 
 
@@ -775,10 +820,29 @@ def _hands(wearer, worn, carried, book) -> list:
     out = []
     if m is not None and m is not main and m is not off:
         slot = "two_hand" if _inv(m) == TWO_HAND else "main_hand"
-        out.append(_equip(m, wearer, slot, _int((main or {}).get("item_level")), said))
+        replaced = _piece(main)
+        if _inv(m) == TWO_HAND:
+            replaced += _piece(off)
+        out.append(
+            _equip(
+                m,
+                wearer,
+                slot,
+                _int((main or {}).get("item_level")),
+                said,
+                replaced=replaced,
+            )
+        )
     if o is not None and o is not main and o is not off:
         out.append(
-            _equip(o, wearer, "off_hand", _int((off or {}).get("item_level")), said)
+            _equip(
+                o,
+                wearer,
+                "off_hand",
+                _int((off or {}).get("item_level")),
+                said,
+                replaced=_piece(off),
+            )
         )
     return out
 
@@ -1107,8 +1171,15 @@ def _drive_property(row: dict, book=None) -> tuple:
 def drive_score(row: dict, role: str, book=None) -> tuple:
     """(score, floor): what the module's GearScore gives this piece for this
     role, and whether that number is only a floor. An unknown role scores
-    (0.0, True): no opinion the comparison may act on."""
-    if row is None or resistance_only(row, book):
+    (0.0, True): no opinion the comparison may act on. Kept like `value`."""
+    if row is None:
+        return 0.0, False
+    memo_key = (_row_key(row), role, id(book))
+    return _DRIVE_SCORES.get(memo_key, lambda: (book, _drive_score(row, role, book)))[1]
+
+
+def _drive_score(row: dict, role: str, book) -> tuple:
+    if resistance_only(row, book):
         return 0.0, False
     weights = statweights.stat_weights(role)
     if not weights:
@@ -1244,10 +1315,13 @@ def drive_verdict(row: dict, wearer: Wearer, worn, book=None) -> tuple:
     return _drive_compare(new, old), _drive_why(row, new, old)
 
 
-def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
-    """{member: {entry: verdict}} for every carried piece of each named member
-    this can judge, by the module's gear drive rule. A member missing here was
-    not judged (no class row, or no role)."""
+def drive_verdicts(wearer_rows, gear_rows, names, book=None, *, by_guid=False) -> dict:
+    """{member: {entry or item guid: verdict}} for each carried piece.
+
+    The default entry keys serve item plans. Equip passes use instance keys:
+    two copies of one entry can have different enchants and random properties.
+    A member missing here was not judged (no class row, or no role).
+    """
     wearers = {
         name: w
         for name, w in _wearers(wearer_rows, names, ()).items()
@@ -1264,9 +1338,11 @@ def drive_verdicts(wearer_rows, gear_rows, names, book=None) -> dict:
     for name, wearer in wearers.items():
         verdicts: dict = {}
         for row in carried.get(name, ()):
-            entry = _int(row.get("entry"))
+            entry = _int(row.get("item_guid" if by_guid else "entry"))
+            if not entry:
+                continue
             verdict, _why = drive_verdict(row, wearer, worn.get(name, ()), book)
-            if verdicts.get(entry) != DRIVE_WEAR:
+            if by_guid or verdicts.get(entry) != DRIVE_WEAR:
                 verdicts[entry] = verdict
         out[name] = verdicts
     return out

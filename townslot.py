@@ -726,7 +726,7 @@ class Cohort:
     names: tuple = ()
 
 
-def other_cohorts(rows, own_names) -> tuple:
+def other_cohorts(rows, own_names, questers=()) -> tuple:
     """Every roster family this bridge does not already drive, with a leader.
 
     `rows` carry name, family and lead, one per enabled roster row. A family
@@ -736,14 +736,23 @@ def other_cohorts(rows, own_names) -> tuple:
     head's name); failing both, the family is left out, because without a
     traveller a vendor errand has nobody to walk and every aim would be
     stranded.
+
+    A QUESTER IS IN NO FAMILY (#3839). `questers` are the questers' names
+    (raidteams.quester_names); their rows are skipped. Live, a quester is a
+    random bot with no roster row, driven only by the questers' pass. A
+    proving world logs a quester cast in through a roster row of its own
+    (ephemeral/sqlgen.py roster_login), and read as a family it got town
+    errands, guild jobs and a campaign queue, which held every questers' step
+    ("held: the member is on a town errand") so no quest decree could pass.
     """
     own = {str(name) for name in own_names}
+    skip = {str(name) for name in questers}
     grouped: dict = {}
     leads: dict = {}
     for row in rows:
         key = str(row.get("family") or "").strip()
         name = str(row.get("name") or "").strip()
-        if not key or not name:
+        if not key or not name or name in skip:
             continue
         grouped.setdefault(key, set()).add(name)
         try:

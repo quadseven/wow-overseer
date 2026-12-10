@@ -33,6 +33,13 @@ class Derive(unittest.TestCase):
             claims, {"runs": [{"run": 41, "credited": 18, "of": 19, "clear": False}]}
         )
 
+    def test_a_run_with_a_zero_credited_tally_is_a_valid_no_clear(self):
+        doc = scenario([run_row(40, "cleared", 0, 19)], [])
+        self.assertEqual(
+            derive.claims(fixture.parse(doc)),
+            {"runs": [{"run": 40, "credited": 0, "of": 19, "clear": False}]},
+        )
+
     def test_every_encounter_credited_on_a_cleared_run_is_a_clear(self):
         claims = derive.claims(fixture.parse(FULL_CLEAR))
         self.assertEqual(
@@ -45,10 +52,19 @@ class Derive(unittest.TestCase):
         self.assertFalse(claims["runs"][0]["clear"])
 
     def test_a_run_with_no_tally_cannot_be_derived(self):
-        doc = scenario([run_row(44, "cleared", 0, 19)], [])
+        doc = scenario([run_row(44, "cleared", 0, 0)], [])
         with self.assertRaises(derive.NoCreditedRecord) as caught:
             derive.claims(fixture.parse(doc))
         self.assertIn("run 44", str(caught.exception))
+
+    def test_a_run_without_a_tally_does_not_hide_a_credited_run(self):
+        doc = scenario(
+            [run_row(44, "stalled", 0, 0), run_row(45, "cleared", 19, 19)], []
+        )
+        self.assertEqual(
+            derive.claims(fixture.parse(doc)),
+            {"runs": [{"run": 45, "credited": 19, "of": 19, "clear": True}]},
+        )
 
     def test_the_deriver_imports_nothing_from_the_overseer(self):
         tree = ast.parse((HERE / "fidelity" / "derive.py").read_text())
@@ -82,7 +98,7 @@ class Verify(unittest.TestCase):
         self.assertTrue(verify.problems(fixture.parse(doc)))
 
     def test_a_capture_with_no_tally_is_refused_not_crashed(self):
-        doc = scenario([run_row(44, "cleared", 0, 19)], [])
+        doc = scenario([run_row(44, "cleared", 0, 0)], [])
         problems = verify.problems(fixture.parse(doc))
         self.assertIn("run 44", problems[0])
 

@@ -619,6 +619,32 @@ def _release_reason(row) -> str:
     return reason
 
 
+# THE PHASES IN WHICH MOD-OVERSEER LETS A SEAT LEAVE ITS RAID FOR A FINDER RUN
+# (OverseerDecisions::RaidRunOwnsTheParty, #3801): idle, forming and restaging.
+# From ASSEMBLE on the raid run owns its party, and the module refuses every
+# finder-run that names one of its members with "is already in a group".
+RAID_LEAVABLE_PHASES = frozenset({"", "IDLE", "FORM", "RESTAGE"})
+
+
+def leavable_raid_heads(rows) -> frozenset:
+    """The raid heads (overseer_raid_seat.family) whose seats the module lets
+    leave the raid for a finder run: every order of that family is in a phase
+    the module does not own (RAID_LEAVABLE_PHASES).
+
+    A released seat counts as free only when its group leader is one of these
+    (why_not's `raid_heads`). A stale order released by age alone (#3749) can
+    still sit in ASSEMBLE, and then the module refuses the member; picking it
+    only wrote a refused finder-run row, 271 of them in a day (#3801)."""
+    owned = set()
+    heads = set()
+    for (family, _keyword), order in _group_seat_orders(rows).items():
+        heads.add(family)
+        phase = str(order["row"].get("latest_phase") or "").upper()
+        if phase not in RAID_LEAVABLE_PHASES:
+            owned.add(family)
+    return frozenset(heads - owned)
+
+
 def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
     """Return held names and stale raid orders, without changing seat rows.
 

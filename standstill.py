@@ -154,8 +154,8 @@ def all_minutes(anchors, now) -> dict:
 # bot of any level is sent into Outland.
 
 START_LAND_SOURCE = "start-land-hearth"
-# The sea north of Eversong Woods, where stuck blood elves stand. Not a starting land
-# (classic.STARTING_LAND_ZONES), but a bot there came from one.
+# The sea north of Eversong Woods, where stuck blood elves stand. A starting land
+# since mod-overseer#1528 (classic.NORTH_SEA); kept named here for readers.
 NORTH_SEA_ZONE = 3455
 # A rest, a drink or a wait for a boat lasts minutes; a stuck bot stands for
 # hours. Half the guild members' hour, because these bots have no other pass.

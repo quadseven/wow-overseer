@@ -700,8 +700,8 @@ def attunement(names: list, rewarded: set, in_log: set, fragments: dict) -> dict
         "line": "%d of %d attuned to the Core. It opens Lothos Riftwaker's "
         "teleport; neither attunement nor Aqual Quintessence is required on "
         "this core, so the Molten Core window beside him admits a raid without "
-        "them. The overseer's own first-kill order still waits for a quorum "
-        "of attuned seats at level 60." % (done, len(members)),
+        "them. The overseer's own first-kill order waits for a quorum of "
+        "seats at level 60, never for the attunement." % (done, len(members)),
         "members": members,
         "steps": list(STEPS),
         "unproven": STEPS_UNPROVEN,

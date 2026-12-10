@@ -395,14 +395,15 @@ class TheMigrationMatchesWhatTheCodeWrites(unittest.TestCase):
                 "%s is written by FlushDeaths but missing from the migration" % column,
             )
 
-    def test_the_create_table_has_no_if_not_exists(self):
-        """Matching overseer_event's own reasoning verbatim: dbimport tracks
-        applied files by content hash, so IF NOT EXISTS would make a later
-        edit to this file a silent no-op against a database that already ran
-        it once."""
+    def test_the_create_table_is_safe_to_re_apply(self):
+        """The rule was reversed on purpose in mod-overseer 4f947ed (#1343):
+        dbimport re-applies any file whose hash changed, so a bare CREATE
+        TABLE turned the first later edit to this file into a failed import.
+        Every base migration now carries IF NOT EXISTS, overseer_event's
+        included, and a change to the table goes in a new dated ALTER."""
         migration = _migration()
-        self.assertIn("CREATE TABLE `overseer_death` (", migration)
-        self.assertNotIn("CREATE TABLE IF NOT EXISTS `overseer_death`", migration)
+        self.assertIn("CREATE TABLE IF NOT EXISTS `overseer_death` (", migration)
+        self.assertNotIn("CREATE TABLE `overseer_death` (", migration)
 
     def test_retention_is_swept_on_its_own_schedule(self):
         code = _code(_source())

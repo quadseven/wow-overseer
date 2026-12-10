@@ -28,6 +28,7 @@ def _quest(
     zone=ZULFARRAK_ZONE,
     min_level=45,
     races=0,
+    required_items=(),
 ):
     return dungeonquests.Quest(
         quest_id=quest_id,
@@ -37,6 +38,7 @@ def _quest(
         prev_quest_id=prev_quest_id,
         starter=starter,
         ender=ender,
+        required_items=required_items,
     )
 
 
@@ -47,7 +49,14 @@ def _member(name, level=50, race=1, map_id=ZULFARRAK_ZONE, x=10.0, y=10.0, z=0.0
 
 
 def _facts(
-    quests, members, rewarded=None, statuses=None, spawn=None, due=True, mid_run=False
+    quests,
+    members,
+    rewarded=None,
+    statuses=None,
+    spawn=None,
+    due=True,
+    mid_run=False,
+    held=None,
 ):
     return dungeonquests.Facts(
         dungeon="zulfarrak",
@@ -58,6 +67,7 @@ def _facts(
         spawn=spawn or (ZULFARRAK_ZONE, 10.0, 10.0, 0.0),
         due=due,
         mid_run=mid_run,
+        held=held or {},
     )
 
 
@@ -203,6 +213,98 @@ class EligibilityComesFromWorldData(unittest.TestCase):
                 members=(_member("Grug", level=19, race=1),),
             ),
             {},
+        )
+
+
+class LibramTurnInsGoToTheHolder(unittest.TestCase):
+    """A Dire Maul libram hand-in is only taken by a member carrying it (#2422)."""
+
+    LIBRAM_QUEST = 7483  # Libram of Rapidity, ended at Lorekeeper Lydros
+    LIBRAM_ENTRY = 18332
+
+    def _quest(self):
+        return _quest(
+            self.LIBRAM_QUEST,
+            starter=14368,
+            ender=14368,
+            required_items=((self.LIBRAM_ENTRY, 1), (18335, 1)),
+        )
+
+    def _member(self, name):
+        return _member(name, map_id=ZULFARRAK_ZONE, x=10.0, y=10.0)
+
+    def test_a_member_without_the_libram_is_not_offered_the_take(self):
+        facts = _facts(
+            quests=(self._quest(),),
+            members=(self._member("Bork"),),
+            held={"Bork": {18335: 1}},
+        )
+        step = dungeonquests.step(facts)
+        self.assertEqual(step.rows, ())
+        self.assertEqual(step.verdict, dungeonquests.DONE)
+
+    def test_the_libram_holder_is_offered_the_take(self):
+        facts = _facts(
+            quests=(self._quest(),),
+            members=(self._member("Oz"),),
+            held={"Oz": {self.LIBRAM_ENTRY: 1, 18335: 1}},
+        )
+        step = dungeonquests.step(facts)
+        self.assertEqual(step.rows, (("Oz", "take quest:7483"),))
+
+    def test_the_libram_holder_turns_it_in_when_complete(self):
+        facts = _facts(
+            quests=(self._quest(),),
+            members=(self._member("Oz"),),
+            statuses={"Oz": {self.LIBRAM_QUEST: dungeonquests.STATUS_COMPLETE}},
+            held={"Oz": {self.LIBRAM_ENTRY: 1, 18335: 1}},
+        )
+        step = dungeonquests.step(facts)
+        self.assertEqual(step.rows, (("Oz", "turnin quest:7483"),))
+
+    def test_an_ordinary_quest_is_not_gated_by_a_libram(self):
+        quest = _quest(10, required_items=((12345, 5),))
+        facts = _facts(
+            quests=(quest,),
+            members=(self._member("Grug"),),
+            held={"Grug": {}},
+        )
+        step = dungeonquests.step(facts)
+        self.assertEqual(step.rows, (("Grug", "take quest:10"),))
+
+    def test_facts_from_rows_keep_the_required_items(self):
+        row = {
+            "quest": self.LIBRAM_QUEST,
+            "zone": ZULFARRAK_ZONE,
+            "min_level": 54,
+            "races": 0,
+            "prev_quest": 0,
+            "starter": 14368,
+            "ender": 14368,
+            "req_item1": self.LIBRAM_ENTRY,
+            "req_count1": 1,
+            "req_item2": 18335,
+            "req_count2": 1,
+        }
+        facts = dungeonquests.facts_from_rows(
+            "zulfarrak",
+            "Oz",
+            [{"name": "Oz", "level": 60, "race": 7}],
+            [row],
+            [],
+            [],
+            [],
+            [],
+            [],
+            due=True,
+            held={"Oz": {self.LIBRAM_ENTRY: 1, 18335: 1}},
+        )
+        self.assertEqual(
+            facts.quests[0].required_items,
+            ((self.LIBRAM_ENTRY, 1), (18335, 1)),
+        )
+        self.assertEqual(
+            dungeonquests.libram_items(facts.quests[0]), ((self.LIBRAM_ENTRY, 1),)
         )
 
 

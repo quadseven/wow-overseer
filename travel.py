@@ -415,6 +415,25 @@ def describe(value, creatures: dict | None = None):
     return "the nearest %s" % target
 
 
+def _validated_writer_target(target, *, allow_empty):
+    """Return a column-safe aim for either Python roster writer.
+
+    The worldserver owns ground-coordinate parsing. Here a ground aim is a
+    bounded opaque value, while roles, creature entries, and flight nodes
+    pass through the Python vocabulary resolver.
+    """
+    if not target:
+        if allow_empty:
+            return None
+        raise ValueError("an aim needs a target")
+    resolved = str(target) if is_ground_aim(target) else resolve(target)
+    if resolved is None:
+        raise ValueError("not a travel target: %r" % (target,))
+    if len(resolved) > COLUMN_WIDTH:
+        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    return resolved
+
+
 def aim_statements(names, target):
     """The writes that aim `names` at `target` and clear everyone else.
 
@@ -429,11 +448,7 @@ def aim_statements(names, target):
     clearing everyone else in the same pass is what makes the column say
     exactly who is travelling.
     """
-    resolved = resolve(target) if target else None
-    if target and resolved is None:
-        raise ValueError("not a travel target: %r" % (target,))
-    if resolved is not None and len(resolved) > COLUMN_WIDTH:
-        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    resolved = _validated_writer_target(target, allow_empty=True)
 
     chosen = sorted({str(n) for n in (names or [])})
     if not chosen:
@@ -497,16 +512,7 @@ def aim_only_statements(names, target):
     walk, and is aimed again on a later pass once the column is clear. The
     same guard the learn aim uses (learnaim.py, `travel_npc = ''`).
     """
-    if not target:
-        raise ValueError("an aim needs a target")
-    # A GROUND AIM IS A TARGET HERE TOO (#2406): a mailbox is a gameobject
-    # with no role keyword, so a member's own walk to one is an `at:` aim.
-    # `ground_aim` built it, and `resolve` knows keywords and entries only.
-    resolved = str(target) if is_ground_aim(target) else resolve(target)
-    if resolved is None:
-        raise ValueError("not a travel target: %r" % (target,))
-    if len(resolved) > COLUMN_WIDTH:
-        raise ValueError("travel target too long for the column: %r" % (resolved,))
+    resolved = _validated_writer_target(target, allow_empty=False)
     chosen = sorted({str(n) for n in (names or [])})
     if not chosen:
         return []
@@ -678,6 +684,51 @@ class MailboxAim:
 
     aim: str = ""
     refused: str = ""
+
+
+# A MAILBOX IN A TOWN OF THE OTHER SIDE IS NOT A WALK (#3829). The mail passes
+# took the nearest mailbox on the taker's map by straight-line yards alone, and
+# on wow-dev 2026-12-09 that sent an orc to Theramore's box, two trolls to
+# Menethil Harbor's and an orc to Ironforge's, where each walk ends at the
+# guards while the family waits or splits. The town is read off the NPCs that
+# serve in it (any npcflag) within MAILBOX_TOWN_YARDS of the box: a box with at
+# least MAILBOX_TOWN_FOES of them belonging to the other side, and at least
+# MAILBOX_TOWN_RATIO times as many as of the taker's own side, is passed over.
+# An NPC of no side (a holiday reveller, a neutral goblin) counts for neither,
+# so Everlook and Light's Hope, which keeps a flight master of each side, stay.
+MAILBOX_TOWN_YARDS = 60.0
+MAILBOX_TOWN_FOES = 3
+MAILBOX_TOWN_RATIO = 3
+# The faction template's EnemyGroup bits: the side an NPC attacks.
+_ENEMY_OF_ALLIANCE = 2
+_ENEMY_OF_HORDE = 4
+
+
+def mailbox_in_hostile_town(enemy_groups, race) -> bool:
+    """Is a mailbox, served by town NPCs whose faction templates carry
+    `enemy_groups` (EnemyGroup, None when unread), in a town of the side that
+    attacks a character of `race`? False when the race or the town is unread."""
+    try:
+        race = int(race or 0)
+    except (TypeError, ValueError):
+        return False
+    if race in _ALLIANCE_RACES:
+        foe_bit, friend_bit = _ENEMY_OF_ALLIANCE, _ENEMY_OF_HORDE
+    elif race in _HORDE_RACES:
+        foe_bit, friend_bit = _ENEMY_OF_HORDE, _ENEMY_OF_ALLIANCE
+    else:
+        return False
+    foes = friends = 0
+    for group in enemy_groups or ():
+        try:
+            group = int(group)
+        except (TypeError, ValueError):
+            continue
+        if group & foe_bit and not group & friend_bit:
+            foes += 1
+        elif group & friend_bit and not group & foe_bit:
+            friends += 1
+    return foes >= MAILBOX_TOWN_FOES and foes >= MAILBOX_TOWN_RATIO * friends
 
 
 def mailbox_aim(spawn, standing_on):

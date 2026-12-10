@@ -74,9 +74,12 @@ class TheGivePathIsReachable(unittest.TestCase):
         self.assertTrue({"chat", "gm", "probe"} <= exempt, exempt)
 
     def test_the_outcome_reaches_the_row(self):
+        # One WriteCommandRow carries every command write-back since
+        # mod-overseer 2c77205 (#1351); it escapes the result with EscLong.
         src = _source()
         self.assertIn("result = '{}'", src)
-        self.assertIn("EscLong(rowResult)", src)
+        self.assertIn("EscLong(result)", src)
+        self.assertIn('WriteCommandRow(id, status, detail, rowResult, "claimed", ', src)
 
 
 class EveryRefusalIsReported(unittest.TestCase):

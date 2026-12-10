@@ -6,12 +6,16 @@ first-kill quorum, this pass offers the same order the Upper Spire run writes
 for itself (spirerun.order_slot), through the same queue row a typed first-kill
 order writes. The queue then seats and starts it by the existing path.
 
-ONLY A RAID THAT CAN ENTER (#3805). The quorum counts a seat only at level 60
-with Attunement to the Core rewarded (gate). An order written on 2026-11-28 with
-nobody attuned stood 'active' for eight days and held both families out of
-every other run. An order already standing is held by the same gate
-(standing): parked and, when started, put back to 'queued', never cancelled,
-so the family prepares meanwhile; it starts again once the gate passes.
+ONLY A READY RAID (#3805). The quorum counts a seat only at level 60 (gate).
+An order written on 2026-11-28 stood 'active' for eight days and held both
+families out of every other run. An order already standing is held by the
+same gate (standing): parked and, when started, put back to 'queued', never
+cancelled, so the family levels and runs dungeons meanwhile; it starts again
+once the gate passes.
+
+NO ATTUNEMENT IN THE GATE. On this realm acore_world.dungeon_access_template
+id 24 (map 409) asks only min_level 50, and dungeon_access_requirements has no
+row for it, so Molten Core needs neither Attunement to the Core nor a key.
 
 OFF BY DEFAULT. The operator turns it on with RAID_MC_SELF_ORDER=1 in the
 bridge's environment (see docs/OPERATIONS.md).
@@ -25,7 +29,6 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-import attunestep
 import campaignplan
 import campaignqueue
 import raidrun
@@ -49,37 +52,29 @@ ORDER_SQL = (
 )
 
 
-# A first kill wants the level cap, not the window's level 50 floor
+# A first kill wants the level cap, not the door's level 50 floor
 # (raidrun.MIN_LEVEL): a raider under it is still levelling.
 FLOOR = campaignplan.LEVEL_CAP
-# Who holds Attunement to the Core, either faction's row, among the seats.
-ATTUNED_SQL = attunestep.REWARDED_SQL.replace("{quests}", attunestep.quest_list())
 
 
 @dataclass(frozen=True)
 class Readiness:
-    """Who of the approved seats can enter the raid: each one's level, and the
-    names that hold Attunement to the Core. Names are casefolded."""
+    """Each approved seat's level, by casefolded name."""
 
     levels: dict
-    attuned: frozenset
 
     @classmethod
-    def read(cls, level_rows: list, attuned_rows: list) -> Readiness:
-        """From raidrun.ELIGIBILITY_SQL rows and ATTUNED_SQL rows."""
+    def read(cls, level_rows: list) -> Readiness:
+        """From raidrun.ELIGIBILITY_SQL rows."""
         return cls(
             {
                 str(r.get("name") or "").casefold(): int(r.get("level") or 0)
                 for r in level_rows or []
-            },
-            frozenset(str(r.get("name") or "").casefold() for r in attuned_rows or []),
+            }
         )
 
     def at_floor(self, name: str) -> bool:
         return self.levels.get(str(name).casefold(), 0) >= FLOOR
-
-    def is_attuned(self, name: str) -> bool:
-        return str(name).casefold() in self.attuned
 
 
 def _members(lineup: dict) -> list:
@@ -99,31 +94,22 @@ def _gaps(have: tuple, quorum: tuple) -> list:
 def gate(lineup: dict, ready: Readiness, quorum: tuple) -> str:
     """Why the raid cannot enter yet, or "" when it can.
 
-    A seat of `lineup` counts toward the quorum only at the level cap with
-    Attunement to the Core rewarded. The line names each prerequisite's count
-    over every approved seat `ready` read, then what `lineup` lacks.
+    A seat of `lineup` counts toward the quorum only at the level cap. The
+    line names how many approved seats `ready` read are there, then what
+    `lineup` lacks.
     """
-    can = [
-        m
-        for m in _members(lineup)
-        if ready.at_floor(m.get("name")) and ready.is_attuned(m.get("name"))
-    ]
+    can = [m for m in _members(lineup) if ready.at_floor(m.get("name"))]
     roles = [m.get("role") for m in can]
     gaps = _gaps((len(can), roles.count("tank"), roles.count("healer")), quorum)
     if not gaps:
         return ""
     seats = list(ready.levels)
-    return (
-        "Molten Core waits: %d of %d attuned, %d of %d at level %d; short by %s "
-        "that can enter"
-        % (
-            len([n for n in seats if ready.is_attuned(n)]),
-            len(seats),
-            len([n for n in seats if ready.at_floor(n)]),
-            len(seats),
-            FLOOR,
-            ", ".join(gaps),
-        )
+    return "Molten Core waits: %d of %d at level %d; short by %s at level %d" % (
+        len([n for n in seats if ready.at_floor(n)]),
+        len(seats),
+        FLOOR,
+        ", ".join(gaps),
+        FLOOR,
     )
 
 

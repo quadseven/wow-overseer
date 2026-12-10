@@ -179,13 +179,13 @@ class TheLogTapReadsTheBridgesOwnReasons(unittest.TestCase):
 
     def test_a_molten_core_hold_says_why_the_raid_waits(self):
         s = self.one(
-            "moltencore: Grug's family: Molten Core waits: 0 of 40 attuned, "
-            "40 of 40 at level 60; short by 30 seats, 3 tanks, 8 healers that "
-            "can enter; the order stays queued while the family prepares"
+            "moltencore: Grug's family: Molten Core waits: 27 of 40 at level 60; "
+            "short by 3 seats at level 60; the order stays queued while the "
+            "family prepares"
         )
         self.assertEqual((s.subject, s.scope, s.kind), ("Grug", "family", "raid_wait"))
         self.assertEqual("Preparing for Molten Core", s.doing)
-        self.assertTrue(s.waiting.startswith("0 of 40 attuned"))
+        self.assertTrue(s.waiting.startswith("27 of 40 at level 60"))
 
     def test_standin_and_pace_and_town_lines(self):
         s = self.one(
