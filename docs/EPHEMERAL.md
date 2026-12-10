@@ -381,11 +381,15 @@ A ticket names its decree with one body line, `Proof: decree <id>`, on a line of
 its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
 in `quadseven/wow-overseer` and `quadseven/mod-overseer` whose Proof line names a
 decree that is on the default branch, proves that issue (either `proves` form),
-and has no files yet under `<results_dir>/<id>/` (no
-submission record and no result). A decree whose every batch was decided
+and no batch under `<results_dir>/<id>/` holds its
+slot. A decree whose every batch of the current version was decided
 `unclear` (an INVALID run, or fix presence unverified) posts nothing, so it comes
-due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A pending
-batch, any other outcome or an unreadable decision keeps it off the list. It
+due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A decided
+batch of an older version (the batch record's `decree_sha256` is not the hash of
+the decree now on the default branch) holds nothing either, so a rewritten decree
+comes due again under the same id instead of needing a rename. A pending
+batch, any other outcome for the current version, or an unreadable decision keeps
+it off the list. It
 prints `owner/name#N <id>` oldest first and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
