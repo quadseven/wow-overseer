@@ -27,6 +27,7 @@ import unittest
 
 import classquest
 import questers
+import questledger
 from test_questers import (
     HUMAN,
     PRIEST,
@@ -185,7 +186,10 @@ class AQuesterCannotFinishIt(unittest.TestCase):
         p = questers.plan(cat, member(), questers.Clock(), 0.0)
         self.assertTrue(p.move is None or p.move.quest != BARTOLO_YETI_FUR_CLOAK)
         reasons = [b.reason for b in p.broken if b.quest == BARTOLO_YETI_FUR_CLOAK]
-        self.assertEqual(reasons, [questers.UNSOURCED_ITEM % FINE_THREAD])
+        expected = questledger.format_reason(
+            questledger.BrokenKind.UNSOURCED_ITEM, FINE_THREAD
+        )
+        self.assertEqual(reasons, [expected])
 
     def test_a_held_quest_stalls_with_the_unsourced_item_reason(self):
         cat = yeti_fur_world()
@@ -203,7 +207,10 @@ class AQuesterCannotFinishIt(unittest.TestCase):
                 cat, held, clock, 600.0 * i, last_quest=BARTOLO_YETI_FUR_CLOAK
             )
         reasons = [b.reason for b in p.broken if b.quest == BARTOLO_YETI_FUR_CLOAK]
-        self.assertEqual(reasons, [questers.STALLED_UNSOURCED_ITEM % FINE_THREAD])
+        expected = questledger.format_reason(
+            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, FINE_THREAD
+        )
+        self.assertEqual(reasons, [expected])
         self.assertNotEqual(reasons, [questers.STALLED])
 
 

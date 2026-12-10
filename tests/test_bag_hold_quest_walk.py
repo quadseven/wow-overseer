@@ -179,6 +179,8 @@ def _run_vendor_once(stuck):
             "_sellable_per_holder",
             "_without_bank_keeps",
             "_take_vendor_aim",
+            "_sale_guid",
+            "_accepted_floor_sales",
             "_count_sales",
             "_queue_vendor_sales",
             "_report_vendor_claim",

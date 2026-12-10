@@ -32,7 +32,7 @@ The live Chronicle feed defaults to seven days. Set `--days` when the real run i
 
 From the realm's credited record at capture time, never from the code under test. `fidelity/derive.py` reads the credited tally out of the captured rows and states the claim; it imports nothing from the overseer, and a test pins that. A fixture whose expectations the code under test wrote would agree with the code by construction and prove nothing.
 
-The rule it applies came out of the Blackrock Depths incident: trust credited encounter records, never a run's own complete flag. A run is a clear only when it ended `cleared` and its tally holds every encounter it expects. A run that ended `cleared` at 18 of 19 credits no clear.
+The rule it applies came out of the Blackrock Depths incident: trust credited encounter records, never a run's own complete flag. A run is a clear only when it ended `cleared` and its tally holds every encounter it expects. A run that ended `cleared` at 18 of 19 credits no clear. The scenario `fidelity/scenarios/synthetic-not-a-full-clear.json` holds that shape: a Blackrock Depths run that ended `cleared` at 18 of 19.
 
 Before the recorder keeps a fixture, `fidelity/verify.py` re-derives the claims from the same capture and refuses the fixture if they differ. The suite runs the same check on every scenario, so a claim edited after capture is refused.
 

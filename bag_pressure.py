@@ -2750,6 +2750,281 @@ def floor_release_lines(before, after, gear_rows) -> list:
     return lines
 
 
+# Bounded wait for a guildmate-upgrade piece before a member at or below the
+# town-run floor may vendor it (#3731). At 0 free slots the guildmate keep
+# yields immediately so hand-offs cannot deadlock.
+GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
+_FLOOR_EPIC_QUALITY = 4
+
+
+def _recipe_taught_spell(row: dict) -> int:
+    """The spell this recipe teaches, or 0 when the row carries none."""
+    try:
+        return int(row.get("taught_spell") or row.get("spellid_2") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _recipe_required_skill(row: dict) -> int:
+    """The trade skill this recipe needs, or 0 when it names none."""
+    try:
+        return int(row.get("required_skill") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _recipe_known_by_holder(row: dict, holder_known_spells) -> bool:
+    """Is the recipe's taught spell already in its holder's known spells?"""
+    taught = _recipe_taught_spell(row)
+    known = {int(s) for s in (holder_known_spells or ()) if s is not None}
+    return taught > 0 and taught in known
+
+
+def _family_member_learns(req_skill: int, family_skills: dict) -> bool:
+    """Does any family member hold the skill at a rank above zero?"""
+    for skills in family_skills.values():
+        if isinstance(skills, dict):
+            if int(skills.get(req_skill, 0) or 0) > 0:
+                return True
+        elif skills and req_skill in skills:
+            return True
+    return False
+
+
+def _recipe_unlearnable_by_family(row: dict, family_skills: dict | None) -> bool:
+    """Does no member of the family have the skill this recipe needs (#3731)?
+
+    Fail closed: without observed family skills, or when the recipe names no
+    trade skill, this is not proof, so it returns False.
+    """
+    # The skills reader prepopulates member names before its query. A missing
+    # table or column returns {name: {}} for each member, which is not proof
+    # that the family cannot learn an unknown recipe.
+    if not family_skills or not any(family_skills.values()):
+        return False
+    req_skill = _recipe_required_skill(row)
+    if req_skill <= 0:
+        return False
+    return not _family_member_learns(req_skill, family_skills)
+
+
+def recipe_useless_for_family(
+    row: dict,
+    *,
+    holder_known_spells=(),
+    family_skills: dict | None = None,
+) -> bool:
+    """Is this carried recipe already known by its holder, or unlearnable by
+    every member of the family (#3731)?
+
+    Returns True when:
+      1. The recipe's taught spell (`taught_spell` or `spellid_2`, > 0) is in
+         `holder_known_spells`; or
+      2. `family_skills` contains observed skills, the recipe requires a trade
+         skill (`required_skill > 0`), and no member holds that skill (rank > 0).
+
+    Fail closed: when neither condition is positively established, returns
+    False.
+    """
+    if _class_of(row) != RECIPE_CLASS:
+        return False
+    if _recipe_known_by_holder(row, holder_known_spells):
+        return True
+    return _recipe_unlearnable_by_family(row, family_skills)
+
+
+def _floor_row_blocked(row: dict, keep_names=()) -> bool:
+    """True when this carried row must never be sold for bag-floor relief."""
+    if row.get("equipment_slot") is not None:
+        return True
+    if "quest_needed" in row:
+        needed = row.get("quest_needed")
+        if needed is None or bool(needed):
+            return True
+    if _class_of(row) == 12:
+        return True
+    try:
+        entry = int(row.get("entry", 0) or 0)
+        quality = int(row["quality"])
+        sell_price = int(row["sell_price"])
+        guid = int(row["item_guid"])
+        count = int(row.get("count", 1) or 1)
+    except (KeyError, TypeError, ValueError):
+        return True
+    if guid <= 0 or count <= 0 or sell_price <= 0 or quality >= _FLOOR_EPIC_QUALITY:
+        return True
+    if entry == GUILD_TABARD_ENTRY:
+        return True
+    name = str(row.get("name", "") or "")
+    if owner_keeps(name, keep_names) or is_darkmoon(name):
+        return True
+    if disposition.tool_trades(entry, int(row.get("bag_family", 0) or 0)):
+        return True
+    return False
+
+
+def _floor_sale_candidate(row, holder, tier):
+    guid = int(row["item_guid"])
+    count = int(row.get("count", 1) or 1)
+    price = int(row["sell_price"])
+    quality = int(row["quality"])
+    candidate = SellCandidate(
+        holder=holder,
+        item_guid=guid,
+        count=count,
+        item=ItemForSale(quality=quality, sell_price=price),
+    )
+    if tier is None:
+        key = (quality, price * count, guid)
+    else:
+        key = (tier, quality, int(row.get("item_level", 0) or 0), price * count, guid)
+    return key, candidate
+
+
+def _floor_gear_tier(guid, fit, free, declined, waited_seconds):
+    if guid in declined or fit == disposition.FIT_NOBODY:
+        return 0
+    if fit == disposition.FIT_SIBLING and (
+        free == 0
+        or float(waited_seconds.get(guid, 0.0) or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
+    ):
+        return 1
+    if fit == disposition.FIT_UNJUDGEABLE and free == 0:
+        return 2
+    return None
+
+
+def _floor_gear_options(
+    rows, need, free_slots, fits, upgrades, declined, waited_seconds, taken, keep_names
+):
+    by_holder: dict[str, list] = {}
+    for row in rows or ():
+        holder = str(row.get("holder", "") or "")
+        if holder not in need or _floor_row_blocked(row, keep_names):
+            continue
+        if _class_of(row) not in EQUIPMENT_CLASSES:
+            continue
+        guid = int(row["item_guid"])
+        if guid in taken or guid in upgrades:
+            continue
+        fit = fits.get(guid)
+        if fit == disposition.FIT_HOLDER and guid not in declined:
+            continue
+        tier = _floor_gear_tier(guid, fit, free_slots[holder], declined, waited_seconds)
+        if tier is not None:
+            by_holder.setdefault(holder, []).append(
+                _floor_sale_candidate(row, holder, tier)
+            )
+    return by_holder
+
+
+def _floor_recipe_options(rows, need, known_spells, family_skills, taken, keep_names):
+    by_holder: dict[str, list] = {}
+    for row in rows or ():
+        holder = str(row.get("holder", "") or "")
+        if holder not in need or _floor_row_blocked(row, keep_names):
+            continue
+        if _class_of(row) != RECIPE_CLASS:
+            continue
+        guid = int(row["item_guid"])
+        if guid in taken or not recipe_useless_for_family(
+            row,
+            holder_known_spells=known_spells.get(holder, ()),
+            family_skills=family_skills,
+        ):
+            continue
+        by_holder.setdefault(holder, []).append(
+            _floor_sale_candidate(row, holder, None)
+        )
+    return by_holder
+
+
+def bag_floor_sales(
+    free_slots: dict[str, int],
+    gear_rows: Iterable[dict] = (),
+    recipe_rows: Iterable[dict] = (),
+    *,
+    fits: dict | None = None,
+    holder_upgrades: frozenset | set = frozenset(),
+    declined_guids: frozenset | set = frozenset(),
+    waited_seconds: dict | None = None,
+    known_spells: dict | None = None,
+    family_skills: dict | None = None,
+    keep_names=(),
+    already_selling: frozenset | set = frozenset(),
+    existing_counts: dict[str, int] | None = None,
+    floor: int = TOWN_RUN_FREE_SLOTS,
+    target_free: int | None = None,
+) -> tuple[SellCandidate, ...]:
+    """Pick just enough carried items for each member at or below `floor` to
+    reach `target_free` free slots (#3731).
+
+    Order per holder at or below `floor`:
+      1. Carried gear the gear drive declined (`declined_guids` or FIT_NOBODY),
+         then carried gear kept for a guildmate (FIT_SIBLING) that has waited
+         at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a member at 0
+         free slots (or FIT_UNJUDGEABLE at 0 free slots). Cheapest / lowest
+         quality and item level first.
+      2. Recipes the holder already knows or no family member's profession can
+         learn (`recipe_useless_for_family`).
+
+    Never sells equipped gear, real upgrades for the holder itself
+    (`holder_upgrades`, or FIT_HOLDER not in `declined_guids`), quest items an
+    open quest needs (or unread quest log), owner-kept items, trade tools,
+    epics, or items with no vendor price.
+    """
+    target = (floor + 1) if target_free is None else int(target_free)
+    fits = fits or {}
+    waited_seconds = waited_seconds or {}
+    known_spells = known_spells or {}
+    existing_counts = existing_counts or {}
+    holder_upgrades = {int(g) for g in (holder_upgrades or ())}
+    declined = {int(g) for g in (declined_guids or ())}
+    taken = {int(g) for g in (already_selling or ())}
+
+    need_by_holder: dict[str, int] = {}
+    for name, free in (free_slots or {}).items():
+        if isinstance(free, int) and not isinstance(free, bool) and 0 <= free <= floor:
+            need = target - free - max(0, int(existing_counts.get(name, 0) or 0))
+            if need > 0:
+                need_by_holder[str(name)] = need
+    if not need_by_holder:
+        return ()
+
+    gear_by_holder = _floor_gear_options(
+        gear_rows,
+        need_by_holder,
+        free_slots,
+        fits,
+        holder_upgrades,
+        declined,
+        waited_seconds,
+        taken,
+        keep_names,
+    )
+    recipe_by_holder = _floor_recipe_options(
+        recipe_rows, need_by_holder, known_spells, family_skills, taken, keep_names
+    )
+
+    out: list[SellCandidate] = []
+    for holder in sorted(need_by_holder):
+        need = need_by_holder[holder]
+        picked: list[SellCandidate] = []
+        for _key, cand in sorted(gear_by_holder.get(holder, ()), key=lambda p: p[0]):
+            if len(picked) >= need:
+                break
+            picked.append(cand)
+        if len(picked) < need:
+            for _key, cand in sorted(
+                recipe_by_holder.get(holder, ()), key=lambda p: p[0]
+            ):
+                if len(picked) >= need:
+                    break
+                picked.append(cand)
+        out.extend(picked)
+    return tuple(out)
+
+
 # gear.claims' two answers that are not a name, re-exported so a reader of
 # claimants never imports gear itself (this module is its one adapter).
 CLAIM_NOBODY = gear.NOBODY

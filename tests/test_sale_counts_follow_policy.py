@@ -95,6 +95,15 @@ class CountingSkipsRefusedSales(unittest.TestCase):
         self.ns["_count_sales"](counts, [_sale("Oz", 1), _sale("Oz", 2)])
         self.assertEqual({"Oz": 2}, counts)
 
+    def test_refused_floor_sale_is_neither_counted_nor_queued(self):
+        ns = _load(["_sale_guid", "_accepted_floor_sales"], {})
+        sales = (_sale("Oz", 1), _sale("Oz", 2))
+        accepted = ns["_accepted_floor_sales"](sales, {("Oz", 2)})
+        counts = {}
+        self.ns["_count_sales"](counts, accepted)
+        self.assertEqual(counts, {"Oz": 1})
+        self.assertEqual([sale.item_guid for sale in accepted], [1])
+
 
 def _policy_ns(facts, verdicts, fail=False):
     log = _Log()

@@ -289,6 +289,18 @@ class Reporter:
                 raise ReportError("batch decree id is not label-safe")
             if not _SHA256.fullmatch(record.get("decree_sha256", "")):
                 raise ReportError("batch decree hash is invalid")
+            proves = record.get("proves")
+            if isinstance(proves, list):
+                if len(proves) != 1 or not isinstance(proves[0], dict):
+                    raise ReportError("decree must name exactly one issue proof")
+                target = proves[0]
+                if target.get("repo") != self.cfg.decree_repo:
+                    raise ReportError("report target must be in the decree repository")
+                record = {
+                    **record,
+                    "proves": target.get("issue"),
+                    "box": target.get("criterion"),
+                }
             records.append(record)
             paths[batch] = matches[0]
         first = records[0]
@@ -374,7 +386,7 @@ class Reporter:
 
         issue_number = first.get("proves")
         if not isinstance(issue_number, int) or isinstance(issue_number, bool):
-            raise ReportError("decree must name one issue with numeric proves")
+            raise ReportError("decree must name one issue by number")
         issue = self.gh.issue(self.cfg.decree_repo, issue_number)
         private_names = tuple(getattr(self.cfg, "nodes", {}).keys()) + tuple(
             job.get("metadata", {}).get("name", "") for job in jobs

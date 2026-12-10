@@ -70,12 +70,29 @@ _CLEARED = (
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
 )
 
+# A CANCEL THAT CAME WITH A PERSON'S NEW QUEUE IS A REPLACE, NOT A STOP. A
+# person's queue order replaces the family's whole pending queue
+# (campaignqueue.CANCEL_SQL, then the new entries, in one bridge call), so the
+# entries it writes land within seconds of the cancel. Every source the bridge
+# writes itself starts "overseer:", so a planner or self-order entry that happens
+# to follow a plain clear is never read as the person's.
+# The window is written into the statement as a literal; the test holds the two
+# equal.
+REPLACE_WINDOW_SECONDS = 10
+_REPLACED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_queue n WHERE n.family = q.family "
+    "AND n.id > q.id AND LEFT(n.source, 9) <> 'overseer:' "
+    "AND n.created_at BETWEEN q.finished_at - INTERVAL 10 SECOND "
+    "AND q.finished_at + INTERVAL 10 SECOND) AS replaced"
+)
+
 # The last entry this module wrote and did not take back itself, newest first.
 LAST_SQL = (
     "SELECT q.id, q.status, UNIX_TIMESTAMP(q.finished_at) AS finished_at, "  # noqa: S608 - constant fragments only
     + _CLEARED
-    + " AND e.created_at <= q.finished_at) AS cleared "
-    "FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
+    + " AND e.created_at <= q.finished_at) AS cleared, "
+    + _REPLACED
+    + " FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
     "AND q.source = %s AND q.status IN ('done', 'cancelled') "
     "ORDER BY q.id DESC LIMIT 1"
 )
@@ -144,6 +161,13 @@ class Last:
     finished_at: float
     cleared: bool
     cancelled: bool = False
+    # Cancelled by a person's queue order that wrote new entries with it.
+    replaced: bool = False
+
+    @property
+    def stopped(self) -> bool:
+        """A person's stop: cancelled, and no new queue came with the cancel."""
+        return self.cancelled and not self.replaced
 
 
 def _seat_of(member: dict) -> str:
@@ -278,7 +302,9 @@ def order_slot(
     ):
         return None
     if last is not None:
-        if last.cancelled:
+        # A replace waits out the run's own outcome: the person's new entries
+        # already stand in front of this order (_stands_ahead).
+        if last.stopped:
             wait = AFTER_CANCEL_SECONDS
         else:
             wait = AFTER_CLEAR_SECONDS if last.cleared else AFTER_FAILURE_SECONDS
@@ -319,8 +345,11 @@ def held_line(reason: str) -> str:
 
 def wait_line(last: Last, now: float) -> str:
     """Why the order waits out the family's last entry, and for how long."""
-    if last.cancelled:
+    if last.stopped:
         what, wait = "its last order was cancelled by a person", AFTER_CANCEL_SECONDS
+    elif last.replaced and not last.cleared:
+        what = "its last order was replaced by a person's queue and did not clear"
+        wait = AFTER_FAILURE_SECONDS
     elif last.cleared:
         what, wait = "its last run cleared", AFTER_CLEAR_SECONDS
     else:

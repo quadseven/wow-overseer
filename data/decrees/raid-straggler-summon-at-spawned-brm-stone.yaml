@@ -1,0 +1,77 @@
+# The Molten Core door's straggler summon uses a Blackrock Mountain meeting stone the world actually spawns
+# (mod-overseer issue 1570). Before the fix the door table named stones 179587 and 179586, which have
+# templates but no spawn, so the summon found no stone and never ran. The fix names 179584 and 179585.
+# The cast mirrors raid-straggler-summon-at-stone (issue 922): the Grug family stands at the Molten Core
+# staging point, Zug is a straggler at Ratchet on Kalimdor, and the guild warlock Workwork stands at the
+# Blackrock Mountain stone. The first precondition witnesses the raid seats, so a world with no seats is
+# INVALID, never a pass.
+# Scope: rows only, so nothing here needs a log pin. The summon row for the straggler must be applied (the
+# module writes it applied only after the read-back puts the member on a map), none may end in error, and
+# the straggler must end inside Molten Core or within 40 yards of the outside-world door. The stone entry is
+# not read from a row: no row records which stone was clicked. On the control image the summon has no stone
+# to use, so no applied summon row exists and the straggler stays on Kalimdor.
+# Fix: mod-overseer pull 1571.
+decree: v1
+id: raid-straggler-summon-at-spawned-brm-stone
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1570, criterion: "Live: a straggler is summoned at a Blackrock Mountain stone and the readback confirms the member is on the map."}
+fix: {repo: quadseven/mod-overseer, commit: "e0bf7ba21d01a285e5442623e7832374deb91b35"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: family:grug
+    set: {alive: true, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Zug
+    set: {alive: true, at: {creature: "Gazlowe"}}
+    ceiling: "nothing granted but position"
+  - who: Workwork
+    set: {alive: true, at: {captured: brm-meeting-stone}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: family:grug, leader: Grug}
+act:
+  - at: 0s
+    roster: {who: family:grug, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: seats-were-written
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat WHERE family IN ('Grug', 'Zug')
+    expect: {scalar: ">= 5"}
+  - name: straggler-starts-on-kalimdor
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters WHERE guid = @Zug AND map = 1
+    expect: {scalar: "= 1"}
+  - name: summon-row-applied-for-the-straggler
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'summon' AND target_name = 'Zug' AND created_at >= @t0 AND status = 'applied'
+    expect: {scalar: ">= 1"}
+  - name: no-summon-for-the-straggler-was-refused
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'summon' AND target_name = 'Zug' AND created_at >= @t0 AND status = 'error'
+    expect: {scalar: "= 0"}
+  - name: straggler-is-inside-the-raid-or-at-the-door
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM characters ch
+      JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
+      WHERE ch.guid = @Zug
+        AND (ch.map = 409 OR (ch.map = a.target_map
+          AND POW(ch.position_x - a.target_position_x, 2)
+            + POW(ch.position_y - a.target_position_y, 2)
+            + POW(ch.position_z - a.target_position_z, 2) <= 1600))
+    expect: {scalar: "= 1"}
