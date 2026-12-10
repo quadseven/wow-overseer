@@ -24,7 +24,7 @@ class TheFreedKnight(unittest.TestCase):
         self.assertIn("DEATH_KNIGHT_START_MAP", CLAIMS)
         self.assertIn("def is_stranded_knight", CLAIMS)
         self.assertIn("def stranded_knights", CLAIMS)
-        self.assertIn("self._claims.freed_knights(", BRIDGE)
+        self.assertIn("self._claims.freed_knights_for(", BRIDGE)
 
     def test_only_a_knight_in_its_start_zone_not_on_its_own_step_is_freed(self):
         body = CLAIMS.split("def stranded_knights", 1)[1]
@@ -33,9 +33,49 @@ class TheFreedKnight(unittest.TestCase):
         self.assertIn("m.name not in self._job_steps", body)
 
     def test_the_sets_that_held_it_are_logged(self):
-        body = BRIDGE.split("def _stranded_knights_freed", 1)[1]
-        for word in ("guild run", "hand-over run", "crafter walk"):
-            self.assertIn(word, body)
+        import claims
+
+        body = BRIDGE.split("def _stranded_knights_freed", 1)[1].split("\n    def ", 1)[
+            0
+        ]
+        self.assertIn("self._claims.freed_knights_for(self, members)", body)
+        labels = {label for label, _attr in claims.GUILD_WALK_SOURCES}
+        for word in ("guild run", "hand-over run", "crafter walk", "post walk"):
+            self.assertIn(word, labels)
+
+    def test_a_class_trainer_walk_does_not_hold_the_knight(self):
+        # 2026-12-04 (#3666): the hourly trainer walk the module refuses at
+        # once held Brug for its 45 minute step window, so the class quest
+        # pass met "is already on another guild walk" nearly every time.
+        from types import SimpleNamespace
+
+        import claims
+
+        owner = SimpleNamespace(
+            _train_walks={"Brug": 1.0},
+            _gear_fetch_walks={"Brug": 1.0},
+            _post_walks={"Brug": 1.0},
+        )
+        held = claims.Claims().guild_held(owner, exclude=("job step",))
+        self.assertIn("Brug", held["class trainer walk"])
+        self.assertIn("Brug", held["gear fetch walk"])
+        self.assertIn("Brug", held["post walk"])
+
+    def test_a_trainer_walk_alone_frees_the_stranded_knight(self):
+        from types import SimpleNamespace
+
+        import claims
+        import classquest
+
+        knight = SimpleNamespace(
+            name="Brug",
+            online=True,
+            class_id=classquest.DEATH_KNIGHT,
+            map_id=classquest.DEATH_KNIGHT_START_MAP,
+        )
+        held = {"class trainer walk": {"Brug": 1.0}, "crafter walk": {}}
+        self.assertEqual(claims.stranded_knights([knight], {}, held), {"Brug"})
+        self.assertEqual(claims.stranded_knights([knight], {"Brug": 1.0}, held), set())
 
 
 class TheCampaignDoorRead(unittest.TestCase):

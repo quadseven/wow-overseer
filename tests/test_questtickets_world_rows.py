@@ -12,8 +12,14 @@ from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 
 with stub_modules(pymysql=PYMYSQL):
     import questcatalogue as qc
+    import questworld as qw
+    import questledger
     import questtickets as qt
     import questers
+
+    NO_GIVER_IN_REACH = questledger.format_reason(
+        questledger.BrokenKind.REFUSED_TAKE_NO_GIVER
+    )
 
 
 def quest_row(quest=116, **values):
@@ -60,7 +66,7 @@ class WorldRows(unittest.TestCase):
                     {"entry": 1262, "name": "Finely Woven Cloak"},
                     {"entry": 1941, "name": "Cleverly Written Letter"},
                 ],
-                qc.DROP_SQL.format(ids="1262, 1941"): [],
+                qw.DROP_SQL.format(ids="1262, 1941"): [],
                 qc.REWARD_SQL.format(ids="1262, 1941"): [{"quest": 117, "item": 1262}],
                 qc.VENDOR_SQL.format(ids="1262, 1941"): [{"item": 1941, "entry": 277}],
             },
@@ -71,6 +77,7 @@ class WorldRows(unittest.TestCase):
         self.assertIn("Required item 1941 x1 (Cleverly Written Letter)", text)
         self.assertIn("sold by vendor entries 277", text)
         self.assertNotIn("no source in the world rows", text)
+        self.assertNotIn("The world rows show no source", text)
 
     def test_gameobject_loot_and_vendor_sale_are_sources(self):
         row = quest_row(item1=2640, item_count1=4, item2=1941, item_count2=1)
@@ -82,10 +89,10 @@ class WorldRows(unittest.TestCase):
                     {"entry": 2640, "name": "Miners' Gear"},
                     {"entry": 1941, "name": "Cleverly Written Letter"},
                 ],
-                qc.DROP_SQL.format(ids=ids): [],
+                qw.DROP_SQL.format(ids=ids): [],
                 qc.REWARD_SQL.format(ids=ids): [],
                 qc.VENDOR_SQL.format(ids=ids): [{"item": 1941, "entry": 277}],
-                qc.OBJECT_LOOT_SQL.format(ids=ids): [{"item": 2640, "entry": 2059}],
+                qw.OBJECT_LOOT_SQL.format(ids=ids): [{"item": 2640, "entry": 2059}],
             },
         )
         text = qt.body(116, catalogue[0], [], [], "")
@@ -101,7 +108,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="1262"): [
                     {"entry": 1262, "name": "Finely Woven Cloak"}
                 ],
-                qc.DROP_SQL.format(ids="1262"): [],
+                qw.DROP_SQL.format(ids="1262"): [],
                 qc.REWARD_SQL.format(ids="1262"): [],
                 qc.VENDOR_SQL.format(ids="1262"): [],
             },
@@ -109,6 +116,65 @@ class WorldRows(unittest.TestCase):
         self.assertIn(
             "no source in the world rows", qt.body(116, catalogue[0], [], [], "")
         )
+
+    def test_dwarven_digging_explains_why_its_unsourced_item_stalls(self):
+        # These quest_template and source rows mirror the ticket: level 8,
+        # minimum level 6, and five Broken Tools (4703) with no source rows.
+        # The ledger reason is the quester pass's stored unsourced-stall value.
+        quest_id, item_id = 746, 4703
+        world_row = quest_row(
+            quest_id,
+            title="Dwarven Digging",
+            level=8,
+            min_level=6,
+            sort=215,
+            item1=item_id,
+            item_count1=5,
+        )
+        ids = str(item_id)
+        info = self.catalogue(
+            world_row,
+            {
+                qc.ITEM_NAMES_SQL.format(ids=ids): [
+                    {"entry": item_id, "name": "Broken Tools"}
+                ],
+                qw.DROP_SQL.format(ids=ids): [],
+                qc.REWARD_SQL.format(ids=ids): [],
+                qc.VENDOR_SQL.format(ids=ids): [],
+                qw.OBJECT_LOOT_SQL.format(ids=ids): [],
+            },
+        )[0]
+        ledger = [
+            {
+                "quest": quest_id,
+                "guid": 7,
+                "character_name": "Test Quester",
+                "reason": questers.STALLED_UNSOURCED,
+            }
+        ]
+
+        text = qt.body(
+            quest_id,
+            info,
+            ledger,
+            [{"guid": 7, "itemcount1": 0}],
+            "",
+        )
+
+        self.assertIn(
+            "The world rows show no source for required item Broken Tools (4703).",
+            text,
+        )
+        self.assertIn(
+            "Questers cannot buy items from vendors, so the listed rows give them "
+            "no supported way to obtain the required copies.",
+            text,
+        )
+        self.assertIn(
+            "Required item 4703 x5 (Broken Tools): no source in the world rows", text
+        )
+        self.assertIn("Reason: " + questers.STALLED_UNSOURCED, text)
+        self.assertIn("Last objective counts: all zero", text)
 
     def test_pyrewood_ambush_ticket_explains_the_event_reason(self):
         # This quest_template row mirrors the ticket's read-only world snapshot.
@@ -166,6 +232,67 @@ class WorldRows(unittest.TestCase):
             text,
         )
 
+    def test_investigate_the_camp_ticket_explains_its_stall(self):
+        # This quest_template row mirrors the ticket's world rows: quest 201,
+        # level 32, MinLevel 28, Stranglethorn Vale, no objective columns. Its
+        # ledger reason is written by bridge._record_quest_broken; the bridge
+        # handing it a STALLED row is covered in test_questers_bridge's
+        # test_a_stalled_quest_is_recorded_broken_with_its_reason_and_dropped.
+        world_row = quest_row(
+            201, title="Investigate the Camp", level=32, min_level=28, sort=33
+        )
+        info = self.catalogue(world_row, {})[0]
+        self.assertEqual((info.items, info.objectives), ((), ()))
+        rows = [
+            {
+                "quest": 201,
+                "guid": guid,
+                "character_name": "Quester %d" % guid,
+                "state": "broken",
+                "reason": questers.STALLED,
+            }
+            for guid in (7, 8)
+        ]
+
+        text = qt.body(201, info, rows, [], "")
+
+        self.assertIn("- Quest: 201, Investigate the Camp", text)
+        self.assertIn("- Zone: Stranglethorn Vale", text)
+        self.assertIn("- QuestLevel: 32; MinLevel: 28", text)
+        self.assertIn("- No required item or creature/object rows.", text)
+        self.assertEqual(text.count("Reason: " + questers.STALLED), 2)
+        self.assertIn(qt.NO_OBJECTIVES_NOTE, text)
+        self.assertIn(questers.NO_OBJECTIVES, qt.NO_OBJECTIVES_NOTE)
+        self.assertNotIn(qt.SCRIPTED_EVENT_NOTE, text)
+
+    def test_a_stall_with_objective_rows_gets_no_missing_objectives_note(self):
+        row = quest_row(item1=1262, item_count1=1)
+        info = self.catalogue(
+            row,
+            {
+                qc.ITEM_NAMES_SQL.format(ids="1262"): [
+                    {"entry": 1262, "name": "Finely Woven Cloak"}
+                ],
+                qw.DROP_SQL.format(ids="1262"): [{"item": 1262, "entry": 40}],
+            },
+        )[0]
+        stall = {"quest": 116, "guid": 7, "reason": questers.STALLED}
+        self.assertNotIn(qt.NO_OBJECTIVES_NOTE, qt.body(116, info, [stall], [], ""))
+
+    def test_the_stored_reasons_match_the_quester_pass(self):
+        self.assertEqual(
+            questledger.classify_reason(questers.STALLED),
+            questledger.BrokenKind.STALLED,
+        )
+        self.assertEqual(
+            questledger.classify_reason(questers.NO_OBJECTIVES),
+            questledger.BrokenKind.NO_OBJECTIVES,
+        )
+        self.assertEqual(
+            questledger.classify_reason(questers.SCRIPTED_EVENT),
+            questledger.BrokenKind.SCRIPTED_EVENT,
+        )
+
     def test_quest_start_item_is_a_source_for_its_required_item(self):
         row = quest_row(item1=1353, item_count1=1, provided_item=1353)
         catalogue = self.catalogue(
@@ -174,7 +301,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="1353"): [
                     {"entry": 1353, "name": "Shaw's Report"}
                 ],
-                qc.DROP_SQL.format(ids="1353"): [],
+                qw.DROP_SQL.format(ids="1353"): [],
                 qc.REWARD_SQL.format(ids="1353"): [],
                 qc.VENDOR_SQL.format(ids="1353"): [],
             },
@@ -324,7 +451,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="3110"): [
                     {"entry": 3110, "name": "Tunnel Rat Ear"}
                 ],
-                qc.DROP_SQL.format(ids="3110"): [
+                qw.DROP_SQL.format(ids="3110"): [
                     {"item": 3110, "entry": entry}
                     for entry in (1172, 1173, 1174, 1175, 1176, 1177, 1202)
                 ],
@@ -332,7 +459,7 @@ class WorldRows(unittest.TestCase):
                 qc.VENDOR_SQL.format(ids="3110"): [],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             416,
             catalogue[0],
@@ -383,10 +510,10 @@ class WorldRows(unittest.TestCase):
                     {"entry": 3407, "name": "Sapphire of Sky"},
                     {"entry": 3408, "name": "Rune of Nesting"},
                 ],
-                qc.DROP_SQL.format(ids="3405, 3406, 3407, 3408"): [],
+                qw.DROP_SQL.format(ids="3405, 3406, 3407, 3408"): [],
                 qc.REWARD_SQL.format(ids="3405, 3406, 3407, 3408"): [],
                 qc.VENDOR_SQL.format(ids="3405, 3406, 3407, 3408"): [],
-                qc.OBJECT_LOOT_SQL.format(ids="3405, 3406, 3407, 3408"): [
+                qw.OBJECT_LOOT_SQL.format(ids="3405, 3406, 3407, 3408"): [
                     {"item": 3405, "entry": 2740},
                     {"item": 3406, "entry": 2739},
                     {"item": 3407, "entry": 2741},
@@ -394,7 +521,7 @@ class WorldRows(unittest.TestCase):
                 ],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             483,
             catalogue[0],
@@ -450,12 +577,12 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="3622"): [
                     {"entry": 3622, "name": "Essence of Nightlash"}
                 ],
-                qc.DROP_SQL.format(ids="3622"): [{"item": 3622, "entry": 1983}],
+                qw.DROP_SQL.format(ids="3622"): [{"item": 3622, "entry": 1983}],
                 qc.REWARD_SQL.format(ids="3622"): [],
                 qc.VENDOR_SQL.format(ids="3622"): [],
             },
         )
-        reason = qt.NO_GIVER_IN_REACH
+        reason = NO_GIVER_IN_REACH
         ticket = qt.body(
             437,
             catalogue[0],

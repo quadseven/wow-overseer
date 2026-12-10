@@ -114,7 +114,7 @@ class TheEndpoint(unittest.TestCase):
         self.assertIn("acore_world.player_race_stats", fetch)
 
     # test_the_dev_world_saves_stats_for_external_readers removed here: it
-    # read quadseven/infra's production/oke/manifests/wow-dev/config/
+    # read quadseven/infra's path/to/wow-dev/config/
     # worldserver.overrides.conf, which this repo does not carry. An
     # equivalent check should live in infra's own wow-dev render-test suite
     # instead - see the tracking issue for this split.

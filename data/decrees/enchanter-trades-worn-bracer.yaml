@@ -1,0 +1,121 @@
+# A guild enchanter gives a second member's worn bracer a permanent enchant
+# through the trade-window verb (mod-overseer#1581, merged by #1582).
+# The copied realm has an Apprentice enchanter with a Runed Copper Rod but no
+# persisted recipe. Grant only the known recipe and three Strange Dust, then put
+# the two guild members together. The item is from the copied realm; its empty
+# permanent-enchant slot is a start precondition, not a grant.
+# The control image lacks the trade verb and must leave the item unchanged.
+decree: v1
+id: enchanter-trades-worn-bracer
+proves:
+  - repo: quadseven/mod-overseer
+    issue: 1581
+    criterion: "Live: `item_instance.enchantments` on a guild member's item shows the enchant"
+fix: {repo: quadseven/mod-overseer, commit: "589fb14c23c61a4c78d3f609183e02650f30653c"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 10m
+cast:
+  - who: Oz
+    set:
+      alive: true
+      free_backpack_slots: 1
+      skills: {Enchanting: {value: 75, max: 75}}
+      spells_add: [7457]
+      items: [{name: "Strange Dust", count: 3}]
+      at: {creature: "Krinkle Goodsteel"}
+    ceiling: "Apprentice Enchanting at 75, one enchant recipe, and three Strange Dust; one free bag slot; no gear or gold"
+  - who: Zork
+    set: {alive: true, at: {creature: "Krinkle Goodsteel"}}
+    ceiling: "nothing granted but position"
+  - who: Zug
+    set: {alive: true, at: {creature: "Krinkle Goodsteel"}}
+    ceiling: "nothing granted but position"
+act:
+  - at: 0s
+    roster: {who: Oz, job: "rest"}
+  - at: 0s
+    roster: {who: Zork, job: "rest"}
+  - at: 0s
+    roster: {who: Zug, job: "rest"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: family-cast-starts-together
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot a
+      JOIN overseer_snapshot b ON b.guid = @cast1
+      JOIN overseer_snapshot c ON c.guid = @cast2
+      WHERE a.guid = @cast0 AND a.map_id = b.map_id AND a.map_id = c.map_id
+        AND SQRT(POW(a.pos_x - b.pos_x, 2) + POW(a.pos_y - b.pos_y, 2) + POW(a.pos_z - b.pos_z, 2)) < 8
+        AND SQRT(POW(a.pos_x - c.pos_x, 2) + POW(a.pos_y - c.pos_y, 2) + POW(a.pos_z - c.pos_z, 2)) < 8
+    expect: {scalar: "= 1"}
+  - name: enchanter-has-apprentice-skill
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_skills WHERE guid = @cast0 AND skill = 333 AND value >= 75 AND max >= 75
+    expect: {scalar: "= 1"}
+  - name: enchanter-knows-the-recipe-and-has-rod
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_spell sp WHERE sp.guid = @cast0 AND sp.spell = 7457
+    expect: {scalar: "= 1"}
+  - name: enchanter-has-strange-dust
+    role: precondition
+    when: start
+    sql: |
+      SELECT COALESCE(SUM(ii.count), 0) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = @cast0 AND ii.itemEntry = 10940
+    expect: {scalar: ">= 3"}
+  - name: enchanter-has-runed-copper-rod
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = @cast0 AND ii.itemEntry = 6218
+    expect: {scalar: ">= 1"}
+  - name: worn-bracer-starts-unenchanted
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = @cast1 AND ci.bag = 0 AND ci.slot = 8 AND ii.itemEntry = 22204 AND ii.enchantments LIKE '0 %'
+    expect: {scalar: "= 1"}
+  - name: the-headless-bridge-sampled-oz
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_sample WHERE character_name = 'Oz' AND taken_at >= DATE_SUB(@t0, INTERVAL 15 MINUTE)
+    expect: {scalar: ">= 1"}
+  - name: family-cast-stays-together
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot a
+      JOIN overseer_snapshot b ON b.guid = @cast1
+      JOIN overseer_snapshot c ON c.guid = @cast2
+      WHERE a.guid = @cast0 AND a.map_id = b.map_id AND a.map_id = c.map_id
+        AND SQRT(POW(a.pos_x - b.pos_x, 2) + POW(a.pos_y - b.pos_y, 2) + POW(a.pos_z - b.pos_z, 2)) < 8
+        AND SQRT(POW(a.pos_x - c.pos_x, 2) + POW(a.pos_y - c.pos_y, 2) + POW(a.pos_z - c.pos_z, 2)) < 8
+    expect: {scalar: "= 1"}
+  - name: family-cast-sampled-after-actions
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(DISTINCT character_name) FROM overseer_sample WHERE character_name IN ('Oz', 'Zork', 'Zug') AND taken_at >= @t0
+    expect: {scalar: "= 3"}
+  - name: trade-command-was-applied
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE kind = 'trade' AND target_name = 'Oz' AND target_arg = 'Zork' AND command LIKE 'enchant-for target:% slot:8 spell:7457' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: "= 1"}
+  - name: guild-members-worn-bracer-has-minor-stamina
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = @cast1 AND ci.bag = 0 AND ci.slot = 8 AND ii.itemEntry = 22204 AND ii.owner_guid = @cast1 AND ii.enchantments LIKE '66 %'
+    expect: {scalar: "= 1"}

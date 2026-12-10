@@ -1,14 +1,17 @@
-"""A roster family member learns to ride between runs (ticket 2625).
+"""A roster family member learns to ride between runs (tickets 2625, 3727).
 
 Read on the dev realm on 2026-11-15: 9 of the 10 level 60 family members held
 no Riding skill though each carried far more than the 4 gold Apprentice Riding
 costs. guildjobs.riding_step serves guild members off the roster through their
-purchase order; a family member has none and was never planned a step, so
-nobody walked it to a riding trainer. The walk is the same row, bounded like a
-family class step: only between runs, never while following, offline, dead or
-fighting.
+purchase order; a family member has none. The first fix planned the same
+`walk-to-trainer` row for family members, but mod-overseer refuses that walk
+for any roster character ("aim it through travel_npc"), so the rank could
+never be bought (#3727). A family member's riding rank now rides the roster
+learn errand like a profession rank: bridge._ranks_due appends skill 762 to
+the member's due ranks and learnaim.rank_errand names it.
 """
 
+import pathlib
 import unittest
 
 import guildjobs
@@ -41,67 +44,73 @@ def ago(minutes, action=guildjobs.RIDING_ACTION, name="Grugg", **over):
     )
 
 
-class WhoIsWalkedToTheTrainer(unittest.TestCase):
-    def step(self, member, recent=()):
-        return guildjobs.family_riding_step(member, list(recent))
+class TheRidingDueRule(unittest.TestCase):
+    def due(self, member):
+        return guildjobs.riding_due_skill(member.level, member.money, member.skills)
 
-    def test_a_level_60_member_with_gold_and_no_riding_walks_for_apprentice(self):
-        step, _note = self.step(seat())
-        self.assertIsNotNone(step)
-        self.assertEqual(step.action, guildjobs.RIDING_ACTION)
-        command = step.rows[0].command
-        self.assertIn("walk-to-trainer skill:%d" % RIDING, command)
-        self.assertIn("learn:%d" % purse.APPRENTICE.spell, command)
-
-    def test_the_walk_is_bounded_like_a_family_class_walk(self):
-        step, _note = self.step(seat())
-        self.assertIn("max:%d" % int(familyclass.WALK_YARDS), step.rows[0].command)
+    def test_a_level_60_member_with_gold_and_no_riding_is_due_apprentice(self):
+        self.assertEqual((RIDING,), self.due(seat()))
 
     def test_apprentice_held_and_the_gold_for_journeyman_buys_it(self):
-        step, _note = self.step(seat(skills={RIDING: (75, 75)}))
-        self.assertIn("learn:%d" % purse.JOURNEYMAN.spell, step.rows[0].command)
+        # The journeyman rank is due: riding_due_skill names 762, and the
+        # learn errand buys it (the old walk row this test name pinned is
+        # refused for roster characters, #3727).
+        self.assertEqual((RIDING,), self.due(seat(skills={RIDING: (75, 75)})))
 
     def test_apprentice_held_and_too_little_gold_for_journeyman_waits(self):
         poor = seat(skills={RIDING: (75, 75)}, money=20 * GOLD)
-        step, note = self.step(poor)
-        self.assertIsNone(step)
-        self.assertIn("saves for", note)
+        self.assertEqual((), self.due(poor))
 
     def test_journeyman_held_at_60_wants_nothing_more(self):
-        step, _note = self.step(seat(skills={RIDING: (150, 150)}))
-        self.assertIsNone(step)
+        self.assertEqual((), self.due(seat(skills={RIDING: (150, 150)})))
 
     def test_below_level_20_there_is_no_rank_to_buy(self):
-        step, _note = self.step(seat(level=19))
-        self.assertIsNone(step)
+        self.assertEqual((), self.due(seat(level=19)))
 
-    def test_a_member_at_40_with_no_riding_buys_apprentice_first(self):
-        step, _note = self.step(seat(level=40))
-        self.assertIn("learn:%d" % purse.APPRENTICE.spell, step.rows[0].command)
+    def test_a_member_at_40_with_no_riding_is_due_apprentice_first(self):
+        self.assertEqual((RIDING,), self.due(seat(level=40)))
 
     def test_the_apprentice_fee_leaves_the_member_a_float(self):
-        broke = seat(money=purse.APPRENTICE.cost)
-        step, note = self.step(broke)
-        self.assertIsNone(step)
-        self.assertIn("saves for", note)
+        broke = seat(money=purse.APPRENTICE.cost + guildjobs.FAMILY_RIDING_FLOAT - 1)
+        self.assertEqual((), self.due(broke))
+        flush = seat(money=purse.APPRENTICE.cost + guildjobs.FAMILY_RIDING_FLOAT)
+        self.assertEqual((RIDING,), self.due(flush))
+
+    def test_the_due_rank_becomes_a_roster_learn_errand(self):
+        # Acceptance for #3727: bridge._ranks_due appends 762 to Row.ranks,
+        # and learnaim.rank_errand is what writes learn_skill=762 with the
+        # trainer aim. No walk-to-trainer cast row is involved.
+        import learnaim
+
+        row = learnaim.Row(
+            character="Grugg",
+            learn_skill=0,
+            ranks=guildjobs.riding_due_skill(60, 300 * GOLD, {}),
+        )
+        self.assertEqual(("Grugg", RIDING), learnaim.rank_errand([row]))
 
 
-class WhenItIsHeld(unittest.TestCase):
-    def step(self, member, recent=()):
-        return guildjobs.family_riding_step(member, list(recent))[0]
+class WhenTheErrandIsHeld(unittest.TestCase):
+    """The holds the deleted walk step was gated by, now named by
+    `family_riding_hold`: each still decides whether the learn errand is
+    due this pass (#3727 kept the gates, retired the walk)."""
+
+    def hold(self, member, recent=()):
+        return guildjobs.family_riding_hold(member, list(recent))
 
     def test_not_while_offline_dead_or_fighting(self):
-        for over in (dict(online=False), dict(alive=False), dict(in_combat=True)):
-            self.assertIsNone(self.step(seat(**over)), over)
+        self.assertEqual("offline", self.hold(seat(online=False)))
+        self.assertEqual("dead", self.hold(seat(alive=False)))
+        self.assertEqual("in_combat", self.hold(seat(in_combat=True)))
 
     def test_not_while_following_its_leader(self):
-        self.assertIsNone(self.step(seat(follows=True)))
+        self.assertEqual("following", self.hold(seat(follows=True)))
 
     def test_not_twice_inside_the_riding_cooldown(self):
-        self.assertIsNone(self.step(seat(), [ago(30)]))
+        self.assertEqual("cooldown", self.hold(seat(), [ago(30)]))
 
     def test_asked_again_after_the_cooldown(self):
-        self.assertIsNotNone(self.step(seat(), [ago(600)]))
+        self.assertEqual("learn_errand", self.hold(seat(), [ago(600)]))
 
     def test_a_refusal_for_no_trainer_on_the_map_is_not_asked_again_there(self):
         refused = ago(
@@ -110,10 +119,10 @@ class WhenItIsHeld(unittest.TestCase):
             skill_id=RIDING,
             map_id=1,
         )
-        self.assertIsNone(self.step(seat(map_id=1), [refused]))
+        self.assertEqual("no_trainer_on_map", self.hold(seat(map_id=1), [refused]))
 
     def test_unread_ground_is_not_a_bounded_walk(self):
-        self.assertIsNone(self.step(seat(x=None)))
+        self.assertEqual("unread_ground", self.hold(seat(x=None)))
 
 
 class InThePlan(unittest.TestCase):
@@ -126,10 +135,24 @@ class InThePlan(unittest.TestCase):
             far_slots=None,
         )
 
-    def test_an_idle_family_member_is_planned_the_riding_walk(self):
+    def test_the_walk_is_bounded_like_a_family_class_walk(self):
+        # The bound is now absolute for roster members (#3727): no
+        # walk-to-trainer row is written at any distance, because the world
+        # refuses it; the rank rides the learn errand instead.
         plan = self.plan([seat()])
-        self.assertEqual([s.action for s in plan.steps], [guildjobs.RIDING_ACTION])
-        self.assertEqual([s.holder for s in plan.steps], ["Grugg"])
+        for step in plan.steps:
+            for row in step.rows:
+                self.assertNotIn("walk-to-trainer", row.command)
+
+    def test_an_idle_family_member_gets_no_walk_to_trainer_row(self):
+        # #3727: the plan must not write the row the world refuses. The rank
+        # arrives through the learn errand (TheRidingDueRule above), so an
+        # idle member with no Riding and no mount offer plans no step here.
+        plan = self.plan([seat()])
+        self.assertEqual(plan.steps, ())
+        for step in plan.steps:
+            for row in step.rows:
+                self.assertNotIn("walk-to-trainer", row.command)
 
     def test_a_member_with_riding_is_planned_nothing(self):
         plan = self.plan([seat(skills={RIDING: (150, 150)})])
@@ -179,17 +202,11 @@ class WhichHoldDecides(unittest.TestCase):
             ("unread_ground", seat(x=None), ()),
             ("no_trainer_on_map", seat(map_id=1), (refused,)),
             ("cooldown", seat(), (ago(30),)),
-            ("fired", seat(), ()),
+            ("learn_errand", seat(), ()),
         ]
         for name, member, recent in cases:
             self.assertEqual(self.hold(member, recent), name)
         self.assertEqual({c[0] for c in cases}, set(guildjobs.RIDING_HOLDS))
-
-    def test_fired_exactly_when_the_step_is_offered(self):
-        for over in (dict(), dict(online=False), dict(follows=True), dict(x=None)):
-            member = seat(**over)
-            step, _ = guildjobs.family_riding_step(member, [])
-            self.assertEqual(step is not None, self.hold(member) == "fired", over)
 
     def test_one_log_line_per_change_of_hold(self):
         guildjobs._riding_hold_logged.clear()
@@ -197,7 +214,7 @@ class WhichHoldDecides(unittest.TestCase):
         with self.assertLogs(guildjobs.log, level="INFO") as got:
             guildjobs.log_riding_hold(member, "cooldown")
             guildjobs.log_riding_hold(member, "cooldown")
-            guildjobs.log_riding_hold(member, "fired")
+            guildjobs.log_riding_hold(member, "learn_errand")
         self.assertEqual(len(got.records), 2)
         self.assertIn("hold: cooldown", got.output[0])
 
@@ -206,3 +223,25 @@ class WhichHoldDecides(unittest.TestCase):
         member = seat(skills={RIDING: (75, 75)})
         with self.assertNoLogs(guildjobs.log, level="INFO"):
             guildjobs.log_riding_hold(member, "cooldown")
+
+
+class RankFactsReadRidingTest(unittest.TestCase):
+    """#3959: _RANK_FACTS_SQL names the skills it reads, and Riding (762) was
+    not among them. Every family member then read a Riding ceiling of 0, was
+    asked for Apprentice Riding forever, and kept a learn errand that
+    learnaim.finished never clears, which held the family's travel aim."""
+
+    BRIDGE = pathlib.Path(__file__).resolve().parent.parent / "bridge.py"
+
+    def test_the_rank_facts_query_reads_riding(self):
+        source = self.BRIDGE.read_text(encoding="utf-8")
+        start = source.index("_RANK_FACTS_SQL = (")
+        end = source.index("\n)\n", start)
+        self.assertIn("purse.RIDING_SKILL", source[start:end])
+
+    def test_a_member_at_riding_225_is_not_due_apprentice(self):
+        # A member at Riding 225 with the gold for Apprentice Riding is not
+        # due a riding rank: the ceiling it has already reached decides it.
+        self.assertEqual(
+            guildjobs.riding_due_skill(60, 74615, {RIDING: (225, 225)}), ()
+        )

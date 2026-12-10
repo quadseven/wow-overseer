@@ -451,7 +451,6 @@ def _bridge_self(world, clock, log):
     me = types.SimpleNamespace(
         _claims=claim_store,
         _town_slot=claim_store.slot_for(None),
-        _cohort_town_slots={},
     )
 
     async def mid_run(names):
@@ -526,7 +525,7 @@ class TheBagTripKeepsTheTraveller(unittest.TestCase):
         world.queued = False
         clock, log = Clock(1000.0), _Log()
         me = _bridge_self(world, clock, log)
-        me._cohort_town_slots["Zug"] = slot
+        me._claims.set_slot("Zug", slot)
         asyncio.run(me._aim_at_bag_vendor(_needy(), list(HORDE.names), HORDE))
         self.assertIsNone(slot.reservation)
 
@@ -619,6 +618,8 @@ def _run_vendor_once(queued, at_vendor=True, extra=None):
             "_without_bank_keeps",
             # The pieces `_vendor_once` was split into (wow-overseer#977).
             "_take_vendor_aim",
+            "_sale_guid",
+            "_accepted_floor_sales",
             "_count_sales",
             "_queue_vendor_sales",
             "_report_vendor_claim",

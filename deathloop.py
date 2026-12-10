@@ -362,7 +362,9 @@ def avoided_zones(rows, levels=None) -> dict:
     after that window lapses (#2591), so this read ignores the quiet clock
     and judges every window the rows hold. A level gained since the loop
     (the member's level now differs from the loop's) clears the avoidance, and
-    so does AVOID_SECONDS without a death in the zone."""
+    so does AVOID_SECONDS without a death in the zone. The slow rule counts
+    too (#3664): a member dying a dozen times a day in one zone, never five in
+    an hour, is still held out of it for the same bound."""
     levels = levels or {}
     out = {}
     for name, deaths in _deaths_of(rows).items():
@@ -374,7 +376,10 @@ def avoided_zones(rows, levels=None) -> dict:
             for zone, zone_deaths in by_zone.items()
             if zone
             and zone_deaths[0].age <= AVOID_SECONDS
-            and _zone_loop(name, zone_deaths, levels.get(name)) is not None
+            and (
+                _zone_loop(name, zone_deaths, levels.get(name)) is not None
+                or _slow_zone_loop(name, zone_deaths, levels.get(name)) is not None
+            )
         }
         if zones:
             out[name] = zones

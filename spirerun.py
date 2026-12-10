@@ -70,22 +70,52 @@ _CLEARED = (
     "AND e.kind = 'cleared' AND e.created_at >= q.started_at"
 )
 
+# A CANCEL THAT CAME WITH A PERSON'S NEW QUEUE IS A REPLACE, NOT A STOP. A
+# person's queue order replaces the family's whole pending queue
+# (campaignqueue.CANCEL_SQL, then the new entries, in one bridge call), so the
+# entries it writes land within seconds of the cancel. Every source the bridge
+# writes itself starts "overseer:", so a planner or self-order entry that happens
+# to follow a plain clear is never read as the person's.
+# The window is written into the statement as a literal; the test holds the two
+# equal.
+REPLACE_WINDOW_SECONDS = 10
+_REPLACED = (
+    "EXISTS(SELECT 1 FROM overseer_dungeon_queue n WHERE n.family = q.family "
+    "AND n.id > q.id AND LEFT(n.source, 9) <> 'overseer:' "
+    "AND n.created_at BETWEEN q.finished_at - INTERVAL 10 SECOND "
+    "AND q.finished_at + INTERVAL 10 SECOND) AS replaced"
+)
+
 # The last entry this module wrote and did not take back itself, newest first.
 LAST_SQL = (
     "SELECT q.id, q.status, UNIX_TIMESTAMP(q.finished_at) AS finished_at, "  # noqa: S608 - constant fragments only
     + _CLEARED
-    + " AND e.created_at <= q.finished_at) AS cleared "
-    "FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
+    + " AND e.created_at <= q.finished_at) AS cleared, "
+    + _REPLACED
+    + " FROM overseer_dungeon_queue q WHERE q.family = %s AND q.keyword = %s "
     "AND q.source = %s AND q.status IN ('done', 'cancelled') "
     "ORDER BY q.id DESC LIMIT 1"
 )
-# The standing entry: how long it has run, how long since it was written, and
-# whether it has a clear.
+# The head's failed door walks since the entry started: the module's raid run
+# writes one RESTAGE phase row each time the head misses staging. A door the
+# head cannot reach held both families for a whole ceiling on 2026-12-06, with
+# the run walking back and forth at Blackrock Mountain (#3805).
+RESTAGES_TO_END = 2
+_RESTAGES = (
+    "(SELECT COUNT(*) FROM overseer_dungeon_run_event e WHERE "
+    "e.family = q.family COLLATE utf8mb4_unicode_ci "
+    "AND e.kind = 'phase' AND e.phase = 'RESTAGE' "
+    "AND e.created_at >= q.started_at)"
+)
+# The standing entry: how long it has run, how long since it was written,
+# whether it has a clear, and how often its head failed the door walk.
 STANDING_SQL = (
     "SELECT TIMESTAMPDIFF(SECOND, q.started_at, NOW()) AS age, "  # noqa: S608 - constant fragments only
     "TIMESTAMPDIFF(SECOND, q.created_at, NOW()) AS queued_age, "
     + _CLEARED
-    + ") AS cleared FROM overseer_dungeon_queue q WHERE q.id = %s"
+    + ") AS cleared, "
+    + _RESTAGES
+    + " AS restages FROM overseer_dungeon_queue q WHERE q.id = %s"
 )
 SHIFT_SQL = (
     "UPDATE overseer_dungeon_queue SET position = position + 1 "
@@ -131,6 +161,13 @@ class Last:
     finished_at: float
     cleared: bool
     cancelled: bool = False
+    # Cancelled by a person's queue order that wrote new entries with it.
+    replaced: bool = False
+
+    @property
+    def stopped(self) -> bool:
+        """A person's stop: cancelled, and no new queue came with the cancel."""
+        return self.cancelled and not self.replaced
 
 
 def _seat_of(member: dict) -> str:
@@ -261,7 +298,9 @@ def order_slot(
     if any(str(r.get("keyword")) == keyword for r in rows):
         return None
     if last is not None:
-        if last.cancelled:
+        # A replace waits out the run's own outcome: the person's new entries
+        # already stand in front of this order (_stands_ahead).
+        if last.stopped:
             wait = AFTER_CANCEL_SECONDS
         else:
             wait = AFTER_CLEAR_SECONDS if last.cleared else AFTER_FAILURE_SECONDS
@@ -302,8 +341,11 @@ def held_line(reason: str) -> str:
 
 def wait_line(last: Last, now: float) -> str:
     """Why the order waits out the family's last entry, and for how long."""
-    if last.cancelled:
+    if last.stopped:
         what, wait = "its last order was cancelled by a person", AFTER_CANCEL_SECONDS
+    elif last.replaced and not last.cleared:
+        what = "its last order was replaced by a person's queue and did not clear"
+        wait = AFTER_FAILURE_SECONDS
     elif last.cleared:
         what, wait = "its last run cleared", AFTER_CLEAR_SECONDS
     else:
@@ -338,22 +380,30 @@ def withdrawal(rows: list, short: str, queued_age_seconds: float) -> int | None:
     return None
 
 
-def ending(rows: list, cleared: bool, age_seconds: float):
+def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     """The campaignqueue.Move that ends this module's standing entry, or None.
 
-    An operator's own order is left to the operator. The next pass starts the
-    family's next entry, because the head row has moved on.
+    It ends on a clear, at the night's ceiling, or once the head has failed
+    the door walk RESTAGES_TO_END times. An operator's own order is left to
+    the operator. The next pass starts the family's next entry, because the
+    head row has moved on. Ended without a clear, the next order waits out
+    AFTER_FAILURE_SECONDS.
     """
     if not rows or str(rows[0].get("keyword")) != KEYWORD:
         return None
     head = rows[0]
     if head.get("status") != campaignqueue.ACTIVE or head.get("source") != SOURCE:
         return None
-    if not cleared and age_seconds < CEILING_SECONDS:
+    if cleared:
+        why = "cleared"
+    elif int(restages) >= RESTAGES_TO_END:
+        why = "the head failed the door walk %d times" % int(restages)
+    elif age_seconds >= CEILING_SECONDS:
+        why = "the night's ceiling passed"
+    else:
         return None
     return campaignqueue.Move(
         finish=int(head["id"]),
         quest=True,
-        why="the Upper Spire run is over: %s"
-        % ("cleared" if cleared else "the night's ceiling passed"),
+        why="the Upper Spire run is over: %s" % why,
     )

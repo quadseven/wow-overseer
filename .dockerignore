@@ -10,6 +10,7 @@ tests/
 tools/*
 !tools/metric_watcher.py
 !tools/realm_state_audit.py
+!tools/log_watcher.py
 mod-overseer/
 patches/
 wow-addons/

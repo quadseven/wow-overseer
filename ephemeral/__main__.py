@@ -1,4 +1,4 @@
-"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due> ...`: the `eph` command line."""
+"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due|rehearsal-report|grants-scope|questdecree> ...`: the `eph` command line."""
 
 import argparse
 import json
@@ -108,7 +108,7 @@ def _guarded(fn):
 
 
 def _submit(args):
-    from . import submit
+    from . import ghx, kube, runcfg, submit
 
     cfg, k, gh = _runner(args)
     opts = {
@@ -121,7 +121,29 @@ def _submit(args):
         "control_bridge": args.control_bridge, "treatment_bridge": args.treatment_bridge,
         "decree_pr": args.decree_pr, "dry_run": args.dry_run,
     }  # fmt: skip
-    submit.submit(cfg, k, gh, args.decree, opts)
+    if args.due is None:
+        if not args.decree:
+            raise submit.SubmitError("give a decree file or --due N")
+        submit.submit(cfg, k, gh, args.decree, opts)
+        return 0
+    if args.decree or args.due < 1 or args.control not in (None, "auto"):
+        raise submit.SubmitError(
+            "--due N takes a count of 1 or more, no decree file, and only --control auto"
+        )
+    if not args.control_history:
+        raise submit.SubmitError("--due needs --control-history (control auto)")
+    errors = (
+        submit.SubmitError, runcfg.ConfigError, kube.KubeError, ghx.GhError, OSError,
+    )  # fmt: skip
+    done, _skipped = due_mod.submit_due(
+        cfg,
+        gh,
+        args.due,
+        opts,
+        lambda path, o: submit.submit(cfg, k, gh, path, o),
+        errors,
+    )
+    print(f"{len(done)} of {args.due} due decrees processed")
     return 0
 
 
@@ -182,6 +204,86 @@ def _due(args):
     return 0
 
 
+def _rehearsal_report(args):
+    """One raid night's measures from the rows `rehearsal.READS` selected."""
+    from . import rehearsal
+
+    try:
+        rows = json.loads(pathlib.Path(args.rows).read_text(encoding="utf-8"))
+        m = rehearsal.measure(
+            rows.get("events") or [],
+            rows.get("loot") or [],
+            rows.get("refusals") or [],
+            seats=[s["name"] for s in rows.get("seats") or []],
+            family=args.family,
+            keyword=args.keyword,
+            map_id=args.map,
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"error: {args.rows}: {exc}")
+        return 2
+    for line in rehearsal.report_lines(m):
+        print(line)
+    return 0
+
+
+def _questdecree(args):
+    """Write and lint the at-level quest decree; print the ticket's Proof line."""
+    from . import questdecree
+
+    did = args.id or questdecree.decree_id(args.quest)
+    try:
+        text = questdecree.render(
+            issue=args.issue,
+            quest=args.quest,
+            title=args.title,
+            level=args.level,
+            who=args.who,
+            giver=args.giver,
+            fix=args.fix,
+            criterion=args.criterion,
+            repo=args.repo,
+            decree=did,
+        )
+        findings = questdecree.write(pathlib.Path(args.dir) / f"{did}.yaml", text)
+    except questdecree.QuestDecreeError as exc:
+        print(f"error: {exc}")
+        return 2
+    for f in findings:
+        print(f"{did}: {f}")
+    if findings:
+        return 1
+    print(f"wrote {args.dir}/{did}.yaml; put this line in #{args.issue}'s body:")
+    print(f"Proof: decree {did}")
+    return 0
+
+
+def _grants_scope(args):
+    """Name each tracked deployment file that carries a grant flag; 1 if any."""
+    import subprocess
+
+    from . import rehearsal
+
+    root = pathlib.Path(args.root)
+    out = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+    files = [p for p in out.split("\0") if p]
+
+    def read(rel):
+        path = root / rel
+        if not path.is_file():  # a submodule entry
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    bad = rehearsal.grant_flag_carriers(files, read)
+    for rel in bad:
+        print(f"{rel}: carries a grant flag outside its two example configs")
+    if not bad:
+        print(f"ok: none of {len(files)} tracked files carries a grant flag")
+    return 1 if bad else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="eph")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -225,7 +327,14 @@ def main(argv=None):
     s = sub.add_parser(
         "submit", help="queue a decree as suspended Jobs; starts nothing"
     )
-    s.add_argument("decree")
+    s.add_argument("decree", nargs="?", help="decree file (omit with --due)")
+    s.add_argument(
+        "--due",
+        type=int,
+        metavar="N",
+        help="instead of a file: submit the first N due decrees (see `due`) with "
+        "--control auto, skipping any whose dry run fails; needs --control-history",
+    )
     s.add_argument("--config", help=cfg_help)
     s.add_argument(
         "--anchors", help="anchors.yaml (default: data/decrees/anchors.yaml)"
@@ -244,7 +353,7 @@ def main(argv=None):
     s.add_argument(
         "--control-history",
         help="JSON list of past image sets, newest first, written by the deploy side "
-        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit"}])',
+        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit", "dungeon_clear_commit"}])',
     )
     s.add_argument(
         "--control-worldserver", help="control worldserver image, name@sha256:..."
@@ -352,6 +461,48 @@ def main(argv=None):
     )
     du.add_argument("--config", help=cfg_help)
     du.set_defaults(func=_guarded(_due))
+    rr = sub.add_parser(
+        "rehearsal-report",
+        help="print one rehearsal raid night's measures from the rows rehearsal.READS selected",
+    )
+    rr.add_argument(
+        "rows",
+        help='JSON file {"events": [...], "loot": [...], "refusals": [...], "seats": [...]}, '
+        "each list the rows of the READS statement of that name",
+    )
+    rr.add_argument("--family", required=True, help="the raiding family")
+    rr.add_argument("--keyword", default="moltencore", help="the raid's portal keyword")
+    rr.add_argument("--map", type=int, default=409, help="the raid's map id")
+    rr.set_defaults(func=_rehearsal_report)
+    gs = sub.add_parser(
+        "grants-scope",
+        help="fail if a tracked deployment file outside the two example configs "
+        "carries a grant flag",
+    )
+    gs.add_argument("--root", default=".", help="the repository to scan (default: .)")
+    gs.set_defaults(func=_grants_scope)
+    qd = sub.add_parser(
+        "questdecree",
+        help="write the at-level quest decree for a quest ticket no live quester can take",
+    )
+    qd.add_argument("--issue", type=int, required=True, help="the quest ticket")
+    qd.add_argument("--quest", type=int, required=True, help="the quest id")
+    qd.add_argument("--title", required=True, help="the quest's title")
+    qd.add_argument("--level", type=int, required=True, help="the quest's level")
+    qd.add_argument("--who", required=True, help="a quester of the quest's faction")
+    qd.add_argument(
+        "--giver", required=True, help="the quest giver's exact creature name"
+    )
+    qd.add_argument("--fix", required=True, help="the fix's squash merge sha on main")
+    qd.add_argument(
+        "--criterion", required=True, help="the ticket's live box, as written"
+    )
+    qd.add_argument(
+        "--repo", default="quadseven/wow-overseer", help="the ticket's repo"
+    )
+    qd.add_argument("--id", help="decree id (default quest-<id>-at-quest-level)")
+    qd.add_argument("--dir", default="data/decrees", help="where to write it")
+    qd.set_defaults(func=_questdecree)
     args = parser.parse_args(argv)
     return args.func(args)
 

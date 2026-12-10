@@ -324,6 +324,92 @@ class MemberClaims:
         self._holds.pop(self.key(names), None)
 
 
+# Canonical registry of guild walking/occupancy passes: (human label, Bridge attr).
+# A new guild walking pass joins once here so every pass's busy set and the
+# stranded-knight release see it automatically, with intentional omissions
+# spelled out via `exclude=`.
+GUILD_WALK_SOURCES: tuple[tuple[str, str], ...] = (
+    ("guild run", "_guild_run_names"),
+    ("job step", "_job_steps"),
+    ("corps step", "_corps_steps"),
+    ("dues walk", "_dues_walks"),
+    ("hand-over run", "_guild_mail_runs"),
+    ("crafter walk", "_crafter_walks"),
+    ("post walk", "_post_walks"),
+    ("class trainer walk", "_train_walks"),
+    ("gear fetch walk", "_gear_fetch_walks"),
+)
+_GUILD_WALK_LABELS = frozenset(label for label, _attr in GUILD_WALK_SOURCES)
+
+
+def _names_of(source) -> set:
+    if callable(source):
+        source = source()
+    if not source:
+        return set()
+    return set(source.keys() if hasattr(source, "keys") else source)
+
+
+class WalkLedger:
+    """In-process ledger of active guild walks, keyed by pass label.
+
+    Supports both direct tracking (`track`, `release`, `prune`) and registered
+    external sources (`register` with a mapping, set, or zero-arg callable).
+    """
+
+    def __init__(self) -> None:
+        self._timed: dict[str, dict[str, float]] = {}
+        self._sources: dict[str, object] = {}
+
+    def register(self, label: str, source) -> None:
+        """Bind a pass label to a mapping, set, or zero-arg callable."""
+        self._sources[str(label)] = source
+
+    def track(self, label: str, member: str, now: float) -> None:
+        """Record `member` as active on `label` starting at monotonic `now`."""
+        self._timed.setdefault(str(label), {})[str(member)] = float(now)
+
+    def release(self, label: str, member: str) -> None:
+        """Clear `member` from `label` when its walk ends."""
+        bucket = self._timed.get(str(label))
+        if bucket is not None:
+            bucket.pop(str(member), None)
+
+    def prune(self, label: str, now: float, ttl: float) -> dict[str, float]:
+        """Drop tracked walks for `label` older than `ttl` seconds."""
+        key = str(label)
+        bucket = self._timed.get(key)
+        if not bucket:
+            return {}
+        live = {
+            name: started for name, started in bucket.items() if now - started < ttl
+        }
+        self._timed[key] = live
+        return dict(live)
+
+    def labels(self) -> frozenset[str]:
+        return frozenset(self._timed) | frozenset(self._sources)
+
+    def holders(self, *, exclude=()) -> dict[str, set]:
+        """Map each non-excluded pass label to the set of members it holds."""
+        excluded = {str(label) for label in exclude or ()}
+        out: dict[str, set] = {}
+        for label in sorted(self.labels()):
+            if label in excluded:
+                continue
+            names: set = set()
+            if label in self._timed:
+                names.update(self._timed[label].keys())
+            if label in self._sources:
+                names.update(_names_of(self._sources[label]))
+            out[label] = names
+        return out
+
+    def busy(self, *extra, exclude=()) -> set:
+        """Union of every non-excluded tracked/registered pass plus `extra`."""
+        return busy_members(*self.holders(exclude=exclude).values(), *extra)
+
+
 def busy_members(*sets) -> set:
     """Every member another pass has put on a walk.
 
@@ -441,18 +527,35 @@ class Claims:
         )
         self._slots: dict = {}
         self.members = MemberClaims()
+        self.walks = WalkLedger()
+
+    @staticmethod
+    def _slot_key(cohort=None) -> str:
+        raw = getattr(cohort, "slot_key", getattr(cohort, "key", cohort))
+        return str(raw or "")
 
     def slot_for(self, cohort=None, **options):
         """The column ledger for one family's cohort key."""
-        key = str(getattr(cohort, "key", cohort) or "")
+        key = self._slot_key(cohort)
         if key not in self._slots:
             self._slots[key] = new_column_slot(**(self.kwargs | options))
         return self._slots[key]
 
+    def get_slot(self, cohort=None):
+        """Return the existing column ledger for `cohort`, or None without creating."""
+        return self._slots.get(self._slot_key(cohort))
+
+    def set_slot(self, cohort, slot) -> None:
+        """Bind `slot` as the column ledger for `cohort`."""
+        self._slots[self._slot_key(cohort)] = slot
+
+    def all_slots(self) -> tuple:
+        """Every live column ledger currently tracked by this store."""
+        return tuple(self._slots.values())
+
     def forget_slot(self, cohort=None) -> None:
         """Drop an independent column ledger once its guarded aim is released."""
-        key = str(getattr(cohort, "key", cohort) or "")
-        self._slots.pop(key, None)
+        self._slots.pop(self._slot_key(cohort), None)
 
     def want_column(self, cohort=None, **ask) -> Decision:
         """May this pass have the traveller now, and what says so."""
@@ -484,6 +587,54 @@ class Claims:
 
     def busy(self, *sets) -> set:
         return busy_members(*sets)
+
+    def guild_held(self, owner=None, *, exclude=()) -> dict[str, set]:
+        """Map every guild walk label to its active members.
+
+        Reads registered `self.walks` entries merged with every canonical
+        `GUILD_WALK_SOURCES` attribute present on `owner`, skipping labels
+        explicitly named in `exclude`.
+        """
+        excluded = {str(label) for label in exclude or ()}
+        known = _GUILD_WALK_LABELS | self.walks.labels()
+        unknown = excluded - known
+        if unknown:
+            raise ValueError(
+                "unknown guild walk label(s) in exclude: %s"
+                % ", ".join(sorted(unknown))
+            )
+        held = self.walks.holders(exclude=excluded)
+        if owner is not None:
+            for label, attr in GUILD_WALK_SOURCES:
+                if label in excluded:
+                    continue
+                bucket = held.setdefault(label, set())
+                bucket.update(_names_of(getattr(owner, attr, ())))
+        return held
+
+    def guild_busy(self, owner=None, *extra, exclude=()) -> set:
+        """Every member held by any non-excluded guild walk pass plus `extra`."""
+        return busy_members(*self.guild_held(owner, exclude=exclude).values(), *extra)
+
+    def freed_knights_for(
+        self, owner, members, *, own_label: str = "job step", exclude=()
+    ) -> tuple[set, dict]:
+        """Stranded death knights to free from other passes, with holder labels."""
+        all_held = self.guild_held(owner)
+        if own_label not in all_held and own_label not in _GUILD_WALK_LABELS:
+            raise ValueError("unknown guild walk label for own_label: %s" % own_label)
+        excluded = (own_label, *(exclude or ()))
+        held = self.guild_held(owner, exclude=excluded)
+        own_steps = all_held.get(own_label, set())
+        freed = self.freed_knights(members, own_steps, held)
+        labels = {
+            name: holder_labels
+            for name, holder_labels in self.stranded_held_labels(
+                members, own_steps, held
+            ).items()
+            if name in freed
+        }
+        return freed, labels
 
     def freed_knights(self, members, own_steps, held) -> set:
         return stranded_knights(members, own_steps, held)

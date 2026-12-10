@@ -357,10 +357,7 @@ def _blocked(holding, taker: str, skill: str, refusal: str) -> Blocked:
         material=holding.material,
         skill=skill,
         refusal=refusal,
-        said=(
-            f"{holding.holder} no give {taker} {holding.material} - "
-            f"{refusal}. {holding.holder} wait."
-        ),
+        said=f"I'll hold onto the {holding.material} for now, {taker}.",
     )
 
 

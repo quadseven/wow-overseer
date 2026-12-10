@@ -177,6 +177,23 @@ class ReportTest(unittest.TestCase):
         self.assertIn("checkbox: ticked", comment)
         self.assertFalse(any('"state": "closed"' in (x[2] or "") for x in writes))
 
+    def test_single_list_proof_uses_its_criterion(self):
+        rec = batch(box="unused legacy box")
+        rec["proves"] = [{"repo": REPO, "issue": ISSUE, "criterion": BOX}]
+        preview = self._run(rec=rec)
+        self.assertIn(f"- [x] {BOX}", preview["updated_issue_body"])
+        self.assertEqual([method for method, _, _ in self._writes()], ["PATCH", "POST"])
+
+    def test_ambiguous_or_foreign_list_proof_does_not_write(self):
+        target = {"repo": REPO, "issue": ISSUE, "criterion": BOX}
+        for proves in (
+            [target, {**target, "issue": 45}],
+            [{**target, "repo": "org/other"}],
+        ):
+            with self.subTest(proves=proves), self.assertRaises(report.ReportError):
+                self._run(rec={**batch(), "proves": proves})
+        self.assertEqual(self._writes(), [])
+
     def test_one_pair_only_posts_but_does_not_tick(self):
         rec = batch(pair_count=1)
         rec["runs_wanted"] = {"control": 3, "treatment": 3}

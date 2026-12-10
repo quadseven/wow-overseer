@@ -300,6 +300,71 @@ class AQuesterSale(FollowerTest):
         self.assertEqual(len(inserts), 1)
 
 
+class ARaidSeatBagLoop(FollowerTest):
+    """A raid seat's bag loop walks while the seat follows the raid head (#3745).
+
+    A seat sits in the head's raid from FORM until the order ends, and raid
+    orders stand back to back, so a seat follows nearly all day. On 2026-12-05
+    Cooltusk sat at 0 free slots with 26 stacks its plan banks, unchanged since
+    2026-12-03. Its sale walk (`walk-to-vendor any`) and its walk to a banker
+    (`walk-to-spawn`) are written; the module lets them through its follower
+    wall when it reads the bags short (mod-overseer#1395 for the sale, the
+    bank twin for the deposit)."""
+
+    def seat_row(self, action, command, kind="job"):
+        source = bridge.guildjobs.source_for(action + "-walk", "Cooltusk")
+        return bridge.guildcorps.Row(kind, command, "", source)
+
+    def test_a_following_seat_s_bank_walk_is_written(self):
+        row = self.seat_row(
+            bridge.guildjobs.SEAT_BANK_ACTION, "walk-to-spawn creature:777 max:20000"
+        )
+        with self.assertLogs(bridge.log, "INFO") as said:
+            row_id, inserts = self.write(
+                bridge._insert_corps_row, "Cooltusk", row, group=FOLLOWER
+            )
+        self.assertEqual(row_id, 41)
+        self.assertEqual(
+            [a[1] for a in inserts], ["walk-to-spawn creature:777 max:20000"]
+        )
+        self.assertIn(
+            "seat bags: Cooltusk is grouped as a follower and walks to make bag room",
+            "\n".join(said.output),
+        )
+
+    def test_a_following_seat_s_sale_walk_is_written(self):
+        row = self.seat_row(
+            bridge.guildjobs.SEAT_SELL_ACTION, "walk-to-vendor any max:20000", "buy"
+        )
+        row_id, inserts = self.write(
+            bridge._insert_corps_row, "Cooltusk", row, group=FOLLOWER
+        )
+        self.assertEqual(row_id, 41)
+        self.assertEqual([a[1] for a in inserts], ["walk-to-vendor any max:20000"])
+
+    def test_the_seat_s_other_walks_are_still_held(self):
+        for row in (
+            # the bank step's source with a walk that is not a spawn walk
+            self.seat_row(bridge.guildjobs.SEAT_BANK_ACTION, "walk-to-mailbox max:600"),
+            # the sale step's source with an item vendor walk
+            self.seat_row(
+                bridge.guildjobs.SEAT_SELL_ACTION, "walk-to-vendor item:2901", "buy"
+            ),
+            # a spawn walk from any other pass
+            bridge.guildcorps.Row(
+                "job",
+                "walk-to-spawn creature:777",
+                "",
+                bridge.guildjobs.source_for("collect-walk", "Cooltusk"),
+            ),
+        ):
+            with self.subTest(row=row):
+                row_id, inserts = self.write(
+                    bridge._insert_corps_row, "Cooltusk", row, group=FOLLOWER
+                )
+                self.assertEqual((row_id, inserts), (0, []))
+
+
 class EveryWalkWriter(unittest.TestCase):
     """Every writer a guild walk row goes through asks before it inserts."""
 

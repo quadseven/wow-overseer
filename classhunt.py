@@ -135,11 +135,13 @@ def is_hunt_row(command) -> bool:
     return str(command or "").split(" ", 1)[0] == VERB
 
 
-def command(quest: classquest.Quest, entry, held=None, item_form=True) -> str:
+def command(
+    quest: classquest.Quest, entry, held=None, item_form=True, *, kills_done=0
+) -> str:
     """The `hunt-spawn` row for `entry`, a creature of the quest's objective,
     or "" when the quest has no creature to hunt there.
 
-    A kill objective asks for its own kill count, so the row finishes by itself.
+    A kill objective asks for the remaining kills, so the row finishes by itself.
     An item the creature drops names the full inventory target,
     `item:<entry> count:<total>`: the module loots the corpse and compares
     the target with everything the bot holds. The member's saved `held`
@@ -152,7 +154,7 @@ def command(quest: classquest.Quest, entry, held=None, item_form=True) -> str:
         return ""
     kills = dict(quest.kills)
     if entry in kills:
-        word = " count:%d" % min(MAX_COUNT, max(1, int(kills[entry])))
+        word = " count:%d" % min(MAX_COUNT, max(1, int(kills[entry]) - kills_done))
         return "%s creature:%d%s max:%d" % (VERB, entry, word, MAX_SECONDS)
     wants = dict(quest.items)
     candidates = [i for i, e in quest.drops if e == entry and i in wants]
@@ -181,9 +183,13 @@ def plain_form(row) -> str:
 
 
 def wanted(quest: classquest.Quest) -> int:
-    """The sum of every kill and item count the quest requires: what the
-    counters of character_queststatus add up to when the objective is done."""
-    return sum(n for _e, n in quest.kills) + sum(n for _i, n in quest.items)
+    """The sum of every kill, item and gameobject count the quest requires:
+    what the counters of character_queststatus add up to when it is done."""
+    return (
+        sum(n for _e, n in quest.kills)
+        + sum(n for _i, n in quest.items)
+        + sum(n for _e, n in quest.objects)
+    )
 
 
 def finished(quest: classquest.Quest, status, progress, held=None) -> bool:
@@ -194,7 +200,7 @@ def finished(quest: classquest.Quest, status, progress, held=None) -> bool:
     try:
         if int(status) == classquest.STATUS_COMPLETE:
             return True
-        if held and quest.items and not quest.kills:
+        if held and quest.items and not quest.kills and not quest.objects:
             if all(int(held.get(i, 0)) >= n for i, n in quest.items):
                 return True
         return 0 < wanted(quest) <= int(progress)

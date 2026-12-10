@@ -19,6 +19,7 @@ import craft
 import craft_supply
 import familytools
 import guildjobs
+import jobs
 from towntrip import Town
 
 SMITHING, MINING = guildjobs.BLACKSMITHING, guildjobs.MINING
@@ -229,6 +230,7 @@ class TheSupplyPass(unittest.IsolatedAsyncioTestCase):
             craft_supply=craft_supply,
             guildcorps=guildcorps,
             individual=individual,
+            jobs=jobs,
             _names_of=lambda cohort: ["Grug"],
             _individual_family=lambda cohort=None: None,
             _standing_jobs=lambda family: {"Grug": "quest"},

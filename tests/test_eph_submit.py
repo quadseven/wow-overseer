@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 from eph_fakes import (
@@ -20,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUZZLER = (
     ROOT / "data" / "decrees" / "brd-guzzler-exit-zero-patron-deaths.yaml"
 ).read_text(encoding="utf-8")
+GIB = 1024**3
 CHECKED = GUZZLER.replace("issue: TODO", "issue: 12").replace(
     "commit: TODO", f"commit: {FIX}"
 )
@@ -84,8 +86,18 @@ class ControlAutoTest(Base):
         super().setUp()
         self.resolves = lambda ref: True
         self.history = pathlib.Path(self.tmp.name) / "history.json"
-        newest = {"worldserver": WS, "dbimport": DB, "pin": SHA}
-        older = {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD}
+        newest = {
+            "worldserver": WS,
+            "dbimport": DB,
+            "pin": SHA,
+            "dungeon_clear_commit": SHA,
+        }
+        older = {
+            "worldserver": OLD_WS,
+            "dbimport": OLD_DB,
+            "pin": OLD,
+            "dungeon_clear_commit": OLD,
+        }
         self.history.write_text(json.dumps([newest, older]), encoding="utf-8")
         self.compare(SHA, "ahead")  # the live pin and the newest set carry the fix
         self.compare(OLD, "behind")
@@ -117,10 +129,28 @@ class ControlAutoTest(Base):
             self.auto()
         self.assertEqual(self.cluster.of("jobs"), [])
 
-    def test_auto_refuses_when_every_set_has_the_fix(self):
+    def test_auto_runs_treatment_alone_when_every_set_has_the_fix(self):
+        # The no-control rule: the fix predates the whole history, so no control
+        # can ever exist. The treatment arm runs alone and the record says so.
         self.compare(OLD, "ahead")
-        with self.assertRaisesRegex(submit.SubmitError, "lacks the fix"):
+        rec = self.auto()
+        self.assertTrue(rec["no_control"])
+        self.assertEqual(rec["runs_wanted"], {"treatment": 3})
+        self.assertEqual({r["arm"] for r in rec["runs"]}, {"treatment"})
+        self.assertTrue(any("control arm: none" in d for d in rec["fidelity_deltas"]))
+        self.assertEqual(len(self.cluster.of("jobs")), 3)
+
+    def test_auto_refuses_when_the_fix_cannot_be_checked(self):
+        # An unreadable comparison is not proof the fix predates every set: refuse.
+        self.compare(OLD, "")
+        with self.assertRaisesRegex(submit.SubmitError, "could not be checked"):
             self.auto()
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_a_named_arm_is_never_widened_to_treatment_alone(self):
+        self.compare(OLD, "ahead")
+        with self.assertRaisesRegex(submit.NoControlError, "lacks the fix"):
+            self.auto(arm="control")
         self.assertEqual(self.cluster.of("jobs"), [])
 
     def test_auto_and_explicit_control_images_are_refused_together(self):
@@ -131,7 +161,14 @@ class ControlAutoTest(Base):
         self.assertEqual(self.cluster.of("jobs"), [])
 
     def write_history(self, *entries):
-        self.history.write_text(json.dumps(list(entries)), encoding="utf-8")
+        # These tests cover dist and bridge handling, not fix judging. Their sets
+        # carry no dungeon-clear build, so the commit a mod-dungeon-clear fix is
+        # judged by defaults to the set's pin (the setUp compare answers use the
+        # same values).
+        self.history.write_text(
+            json.dumps([{"dungeon_clear_commit": e["pin"], **e} for e in entries]),
+            encoding="utf-8",
+        )
 
     @staticmethod
     def inventory():
@@ -431,6 +468,52 @@ class ControlAutoTest(Base):
             self.submit(CHECKED, control="manual", control_history=str(self.history))
 
 
+class PickNodeTest(Base):
+    """Without --node a run goes to the lean node with room, not the first listed."""
+
+    def publish(self, free, age=0):
+        """Write the dispatcher's published free-memory map, `age` seconds old."""
+        doc = {"at": dispatch._micro(time.time() - age), "free": free}
+        self.cluster.put("configmaps", "wow-ephemeral", dispatch.NODE_MEMORY_MAP, {
+            "data": {"free.json": json.dumps(doc)}})  # fmt: skip
+
+    def test_a_node_with_room_beats_the_first_listed_node_without(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_the_first_node_wins_when_it_has_the_most_room(self):
+        self.publish({"node-a": 32 * GIB, "node-b": 4 * GIB})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_without_a_published_map(self):
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_config_order_is_kept_on_a_stale_map(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB}, age=16 * 60)
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_a_node_the_map_leaves_out_is_not_picked(self):
+        self.publish({"node-a": None, "node-b": 4 * GIB})
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-b")
+
+    def test_a_node_at_its_cap_is_skipped(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
+        self.cfg.nodes["node-b"].max_worlds = 0
+        self.assertEqual(submit._pick_node(self.cfg, "lean", None, self.kube), "node-a")
+
+    def test_explicit_node_is_unchanged(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
+        self.assertEqual(
+            submit._pick_node(self.cfg, "lean", "node-a", self.kube), "node-a"
+        )
+        with self.assertRaises(submit.SubmitError):
+            submit._pick_node(self.cfg, "full", "node-b", self.kube)
+
+    def test_a_class_only_one_node_takes_still_goes_there(self):
+        self.publish({"node-a": 4 * GIB, "node-b": 32 * GIB})
+        self.assertEqual(submit._pick_node(self.cfg, "full", None, self.kube), "node-a")
+
+
 class SubmitTest(Base):
     def _run_conf(self, suffix):
         cm = next(
@@ -480,6 +563,30 @@ class SubmitTest(Base):
             if c["metadata"]["name"].endswith(suffix)
         )  # fmt: skip
         return cm["data"][f"{group}.overrides.conf"]
+
+    def test_a_named_cast_member_is_added_to_the_headless_roster_in_both_arms(self):
+        # The world logs in only Overseer.HeadlessRoster names; a quester or raid
+        # seat named in the cast must be listed or it never logs in.
+        text = GUZZLER.replace(
+            "arrange:\n",
+            '  - who: Kellan\n    set: {alive: true}\n    ceiling: "alive only"\narrange:\n',
+            1,
+        )
+        rec = self.submit(text, **CONTROL)
+        for suffix in ("-c1", "-t1"):
+            keys = confmerge.parse(self._conf(suffix))
+            self.assertEqual(keys["Overseer.HeadlessRoster"], '"Grug,Zug,Kellan"')
+        self.assertTrue(
+            any("headless roster: Kellan" in d for d in rec["fidelity_deltas"])
+        )
+
+    def test_a_family_only_cast_leaves_the_headless_roster_alone(self):
+        rec = self.submit(**CONTROL)
+        self.assertEqual(
+            confmerge.parse(self._conf("-t1"))["Overseer.HeadlessRoster"],
+            '"Grug,Zug"',
+        )
+        self.assertFalse(any("headless roster" in d for d in rec["fidelity_deltas"]))
 
     def test_control_drop_keys_removes_them_from_the_control_arm_only(self):
         rec = self.submit(
@@ -1270,3 +1377,81 @@ class ConfMergeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+BRD_TEXT = (ROOT / "data" / "decrees" / "brd-skipped-boss-final-sweep.yaml").read_text(
+    encoding="utf-8"
+)
+BRD_FIX = "467b53ceb29387d244f37880326a21e40dfd1036"
+DC_NEW, DC_OLD, NEW_PIN = "e" * 40, "f" * 40, "9" * 40
+
+
+class DungeonClearAuto(Base):
+    """A mod-dungeon-clear fix: the dungeon-clear commit judges presence; the overseer pin stays the baseline."""
+
+    def setUp(self):
+        super().setUp()
+        self.resolves = lambda ref: True
+        self.history = pathlib.Path(self.tmp.name) / "history.json"
+        self.write_history(
+            {"worldserver": WS, "dbimport": DB, "pin": NEW_PIN, "dungeon_clear_commit": DC_NEW},
+            {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD, "dungeon_clear_commit": DC_OLD},
+        )  # fmt: skip
+        # The overseer pin reads absent here, which is the wrong question.
+        self.compare(NEW_PIN, "behind")
+        self.compare(DC_NEW, "ahead")  # the dungeon-clear commit holds the fix
+        self.compare(DC_OLD, "behind")
+        self.compare(SHA, "ahead")  # the live dungeon-clear pin, for the treatment arm
+
+    def write_history(self, *entries):
+        self.history.write_text(json.dumps(list(entries)), encoding="utf-8")
+
+    def auto(self, text=CHECKED, **args):
+        return self.submit(
+            text, control="auto", control_history=str(self.history), **args
+        )  # fmt: skip
+
+    def test_newest_set_without_the_dungeon_clear_fix_is_picked(self):
+        rec = self.auto()
+        self.assertEqual(rec["presence"]["control"], {"pin": DC_OLD, "state": "absent"})
+        control = [
+            j for j in self.cluster.of("jobs")
+            if j["metadata"]["labels"]["eph/arm"] == "control"
+        ]  # fmt: skip
+        self.assertEqual(len(control), 3)
+        self.assertTrue(all(OLD_WS in json.dumps(j) for j in control))
+
+    def test_control_baseline_reads_the_overseer_pin_not_the_fix_commit(self):
+        rec = self.auto()
+        self.assertTrue(any(f"ref={OLD}" in str(c) for c in self.fake_gh.calls))
+        self.assertFalse(any(f"ref={DC_OLD}" in str(c) for c in self.fake_gh.calls))
+        self.assertTrue(any(f"pin {OLD}" in d for d in rec["fidelity_deltas"]))
+
+    def test_every_set_with_the_dungeon_clear_fix_runs_treatment_alone(self):
+        self.compare(DC_OLD, "ahead")
+        rec = self.auto()
+        self.assertTrue(rec["no_control"])
+        self.assertEqual(rec["runs_wanted"], {"treatment": 3})
+        self.assertEqual({r["arm"] for r in rec["runs"]}, {"treatment"})
+
+    def test_sets_missing_the_dungeon_clear_commit_refuse_and_create_nothing(self):
+        self.write_history(
+            {"worldserver": WS, "dbimport": DB, "pin": NEW_PIN},
+            {"worldserver": OLD_WS, "dbimport": OLD_DB, "pin": OLD},
+        )
+        with self.assertRaisesRegex(submit.SubmitError, "could not be checked"):
+            self.auto()
+        self.assertEqual(self.cluster.of("jobs"), [])
+
+    def test_brd_decree_dry_run_plans_its_six_runs_under_control_auto(self):
+        # The supported fixture: the BRD decree on main, judged by its dungeon-clear commit.
+        for pin, status in ((DC_NEW, "ahead"), (DC_OLD, "behind"), (SHA, "ahead")):
+            path = f"repos/quadseven/mod-dungeon-clear/compare/{BRD_FIX}...{pin}"
+            self.fake_gh.answers[("GET", path)] = {"status": status}
+        rec = self.auto(BRD_TEXT, dry_run=True)
+        self.assertEqual(len(rec["runs"]), 6)
+        self.assertEqual(rec["presence"]["control"], {"pin": DC_OLD, "state": "absent"})
+        self.assertEqual(
+            {r["arm"] for r in rec["runs"]}, {"control", "treatment"}
+        )  # fmt: skip
+        self.assertEqual(self.cluster.of("jobs"), [])

@@ -407,6 +407,7 @@ class TheShareRetryLogic(unittest.TestCase):
             "            SHARE_REFUSAL_MEMORY_DAYS,\n"
             "            questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),\n"
             "            SHARE_BACKOFF_CAP_HOURS,\n"
+            "            names,\n"
             "        ),\n"
             "        SHARE_RETRY_MINUTES,\n"
             "        SHARE_BACKOFF_CAP_HOURS,\n"
@@ -424,7 +425,7 @@ class TheShareRetryLogic(unittest.TestCase):
         age comes from the database's clock, not the container's."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("def _answered_share_rows") : bridge.index("def _insert_share")
+            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
         self.assertIn(
             "SELECT target_name, target_arg, command, status, result, ", helper
@@ -432,10 +433,10 @@ class TheShareRetryLogic(unittest.TestCase):
         # the answer's age, not the ask's: a row can sit pending or claimed
         # before the worldserver reaches it, and measured from created_at a
         # queue delay would eat the quiet time (Codex, round 4)
-        self.assertIn("TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_s", helper)
+        self.assertIn("TIMESTAMPDIFF(SECOND, o.updated_at, NOW()) AS age_s", helper)
         self.assertIn("updated_at > NOW() - INTERVAL %s DAY", helper)
         self.assertNotIn("created_at >", helper)
-        self.assertNotIn("TIMESTAMPDIFF(SECOND, created_at", helper)
+        self.assertNotIn("TIMESTAMPDIFF(SECOND, o.created_at", helper)
         # delivered rows too: a delivery resets the streak (Codex, round 3)
         self.assertIn("status IN ('delivered', 'error')", helper)
         self.assertIn("INTERVAL %s DAY", helper)
@@ -457,18 +458,25 @@ class TheShareRetryLogic(unittest.TestCase):
         non-JSON result is an error rather than a NULL."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("def _answered_share_rows") : bridge.index("def _insert_share")
+            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
         self.assertIn(
-            "def _answered_share_rows(days: int, depth: int, recent_hours: int)", helper
+            "def _answered_share_rows(days: int, depth: int, recent_hours: int, holders)",
+            helper,
         )
         self.assertIn("ROW_NUMBER() OVER (", helper)
-        self.assertIn("PARTITION BY target_name, target_arg, command, status, ", helper)
-        self.assertIn("CASE WHEN JSON_VALID(result) ", helper)
-        self.assertIn("THEN JSON_UNQUOTE(JSON_EXTRACT(result, '$.reason')) END", helper)
-        self.assertIn("ORDER BY updated_at DESC) AS rn", helper)
+        self.assertIn(
+            "PARTITION BY o.target_name, o.target_arg, o.command, o.status, ", helper
+        )
+        self.assertIn("CASE WHEN JSON_VALID(o.result) ", helper)
+        self.assertIn(
+            "THEN JSON_UNQUOTE(JSON_EXTRACT(o.result, '$.reason')) END", helper
+        )
+        self.assertIn("ORDER BY o.updated_at DESC) AS rn", helper)
         self.assertIn("WHERE rn <= %s", helper)
-        self.assertIn("(int(days), int(recent_hours), int(depth))", helper)
+        self.assertIn(
+            "(int(recent_hours), *names, int(days), *names, int(depth))", helper
+        )
 
     def test_only_triples_answered_inside_the_cap_are_read(self):
         """backed_off() never holds a triple whose youngest counted answer is
@@ -477,12 +485,19 @@ class TheShareRetryLogic(unittest.TestCase):
         recent answer keeps its whole ninety-day streak."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("def _answered_share_rows") : bridge.index("def _insert_share")
+            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
-        self.assertIn("AND (target_name, target_arg, command) IN (", helper)
-        self.assertIn("AND updated_at > NOW() - INTERVAL %s HOUR)", helper)
+        # A joined DISTINCT derived table, not a row-value IN: MySQL ran the
+        # IN as a semijoin walking each holder's whole history once per
+        # recent row, and the read timed out on every pass (Refs #2342).
+        self.assertNotIn("(target_name, target_arg, command) IN (", helper)
+        self.assertIn(
+            "SELECT DISTINCT target_name, target_arg, command FROM overseer_command ",
+            helper,
+        )
+        self.assertIn("AND updated_at > NOW() - INTERVAL %s HOUR ", helper)
         # the recent test is on the same statuses and kind as the main read
-        sub = helper[helper.index("AND (target_name, target_arg, command) IN (") :]
+        sub = helper[helper.index("SELECT DISTINCT target_name, target_arg, command") :]
         self.assertIn("kind = 'share' AND status IN ('delivered', 'error')", sub)
 
     def test_the_read_has_an_index_shaped_like_it(self):

@@ -35,6 +35,7 @@ from typing import NamedTuple
 
 import flightlearn
 import modsource
+import raidprep
 import raidrun
 from ephemeral import judge, lint, podpaths, submit
 from ephemeral.miniyaml import loads
@@ -177,6 +178,20 @@ BARRIER_HOLDS = "overseer: dungeon run BARRIER holds - {}"
 RUN_OVER = (
     "overseer: all {} roster members came back out through "
     "areatrigger {} and are on map {} - the run is over"
+)
+
+
+GUILD_RUN_QUEUED = (
+    "overseer: GUILD FINDER RUN {} - '{}' leads '{}', '{}', '{}', '{}' into finder "
+    "dungeon {} ('{}', map {}); after the role check the group is in state {}{}{}"
+)
+ARRIVAL_DECREE = "raid-order-seats-arrive-at-door"
+RAID_PREP_CYCLE = (
+    "raid prep: family '%s' cycle: mail pass, craft pass, "
+    "guild bank deposit pass (%d member(s))"
+)
+RAID_WALK = (
+    "overseer: raid run for family '{}' is walking '{}' to the {} door from map {}"
 )
 
 
@@ -351,7 +366,9 @@ PINS = {
             ),
             module(
                 "INFO",
-                "overseer: '{}' is inside raid map {} - the dungeon brain is "
+                # "raid run map" since mod-overseer 6ed78a5 (#1310), which
+                # holds the brain on a raid door's dungeon-type map too.
+                "overseer: '{}' is inside raid run map {} - the dungeon brain is "
                 "held off until the family's raid run is in CLEAR; the raid "
                 "holds where it stands",
                 "Ugga",
@@ -505,17 +522,20 @@ PINS = {
         writers=(
             module(
                 "WARN",
-                "overseer: '{}' is sent to '{}', {} yards off, and no flight "
-                "carried it. The road it was planned along crosses {} unbroken "
+                # Reworded in mod-overseer c4aea40 (#1216): it names which walk
+                # was judged (ErrandRoadWalkWord) and the road it would walk.
+                "overseer: '{}' is sent to '{}', {} yards off ({}), and no "
+                "flight carried it. The road it would walk crosses {} unbroken "
                 "yards of ground holding creatures ten or more levels above its "
                 "party's youngest member (worst {}), so it is not walked - {} "
-                "(#836)",
+                "(#836, #1209)",
                 "Grug",
                 "Innkeeper Allison",
                 1840,
+                "a walk to a spawn",
                 620,
                 52,
-                "it waits for its hearthstone",
+                "wait for hearth",
             ),
             module(
                 "WARN",
@@ -623,8 +643,13 @@ PINS = {
         "long-dungeon-exits-count-walking-progress",
         "maraudon-party-walks-out-through-trigger-3131",
     ): Pin(
-        writers=(module("INFO", RUN_OVER, 5, 3131, 0),),
-        ignores=(module("INFO", RUN_OVER, 5, 288, 0),),
+        # areatrigger 3131 leads out to Desolace, map 1; the module prints that
+        # map, so a line naming map 0 is one no run writes.
+        writers=(module("INFO", RUN_OVER, 5, 3131, 1),),
+        ignores=(
+            module("INFO", RUN_OVER, 5, 288, 0),
+            module("INFO", RUN_OVER, 5, 3131, 0),
+        ),
     ),
     (
         "long-dungeon-exits-count-walking-progress",
@@ -686,6 +711,167 @@ PINS = {
             ),
         ),
     ),
+    # The queue line of a guild finder run, which names the tank and the four
+    # seats it leads. Written at WARN, so the world's module logger keeps it.
+    ("guild-brd-keyed-wing", "the-guild-run-was-queued-with-five-named-seats"): Pin(
+        writers=(
+            module(
+                "WARN",
+                GUILD_RUN_QUEUED,
+                7,
+                "Grug",
+                "Ugga",
+                "Zug",
+                "Workwork",
+                "Hrunt",
+                30,
+                "blackrock-depths",
+                230,
+                3,
+                "",
+                "",
+            ),
+        ),
+        ignores=(
+            module(
+                "WARN",
+                GUILD_RUN_QUEUED,
+                7,
+                "Grug",
+                "Ugga",
+                "Zug",
+                "Workwork",
+                "Hrunt",
+                34,
+                "maraudon-orange",
+                349,
+                3,
+                "",
+                "",
+            ),
+            module(
+                "WARN",
+                "overseer: GUILD FINDER RUN {} ('{}', '{}') is over - {}: {}. {} death(s), {} "
+                "of {} bosses, {}s inside",
+                7,
+                "Grug",
+                "blackrock-depths",
+                "cleared",
+                "the finder finished",
+                0,
+                1,
+                19,
+                600,
+            ),
+        ),
+    ),
+    # The bridge's order line, then the module's per-seat walk line.
+    (ARRIVAL_DECREE, "the-order-line-names-how-each-away-raider-arrives"): Pin(
+        writers=(
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [
+                        {"name": "Grug", "how": raidrun.THERE, "by": ""},
+                        {"name": "Zug", "how": raidrun.WALK, "by": ""},
+                    ],
+                ),
+            ),
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [
+                        {"name": "Grug", "how": raidrun.THERE, "by": ""},
+                        {"name": "Zug", "how": raidrun.SUMMON, "by": "Hrunt"},
+                    ],
+                ),
+            ),
+        ),
+        ignores=(
+            # Everyone at the door: nobody to name.
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.MOLTEN_CORE,
+                    [{"name": "Grug", "how": raidrun.THERE, "by": ""}],
+                ),
+            ),
+            # Another raid's order.
+            bridge_info(
+                "%s",
+                raidrun.arrival_line(
+                    raidrun.UPPER_SPIRE,
+                    [{"name": "Zug", "how": raidrun.WALK, "by": ""}],
+                ),
+            ),
+        ),
+    ),
+    (ARRIVAL_DECREE, "the-summoner-waits-on-call-at-the-stone"): Pin(
+        # _log_on_call_lines (#2767) writes the plan's on-call sentence through
+        # _log_changed, which formats "%s: %s" with the "guild jobs" prefix.
+        writers=(
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood waits on call at the meeting stone at Blackrock Mountain",
+            ),
+        ),
+        ignores=(
+            # The siblings the same pass writes for a summoner not on call.
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood farms near the meeting stone at Blackrock Mountain "
+                "between summons",
+            ),
+            bridge_info(
+                "%s: %s",
+                "guild jobs",
+                "Swoleblood answers a summon at Blackrock Mountain",
+            ),
+            # Another line of the plan log that names a door.
+            bridge_info(
+                "guild jobs: %s: %d natural of %d placed; trades %s; doors %s",
+                "Grug",
+                3,
+                5,
+                "none",
+                "Swoleblood Blackrock Mountain",
+            ),
+        ),
+    ),
+    ("raid-prep-mail-and-bank-cycle", "the-cycle-is-logged-naming-the-family"): Pin(
+        writers=(bridge_info(RAID_PREP_CYCLE, "Grug", 5),),
+        ignores=(
+            # The report the plan's own wording gives, written only on a gap.
+            bridge_info(
+                "%s",
+                raidprep.report(
+                    raidprep.RaidPrepPlan(profession_gaps=(("Grug", "Alchemy", 1, 75),))
+                ),
+            ),
+            bridge_info("%s", raidprep.report(raidprep.RaidPrepPlan(why_not="Nobody"))),
+            # Another family's cycle.
+            bridge_info(RAID_PREP_CYCLE, "Zug", 5),
+        ),
+    ),
+    (ARRIVAL_DECREE, "a-raider-was-walked-to-the-door"): Pin(
+        writers=(module("INFO", RAID_WALK, "Grug", "Zug", "Molten Core", 1),),
+        ignores=(
+            module("INFO", RAID_WALK, "Grug", "Zug", "Upper Blackrock Spire", 1),
+            module(
+                "INFO",
+                "overseer: raid run for family '{}' goes in without {} raider(s) "
+                "still away from the {} door: {}",
+                "Grug",
+                1,
+                "Molten Core",
+                "Zug",
+            ),
+        ),
+    ),
 }
 
 
@@ -723,17 +909,40 @@ BRIDGE_PINS = {
         writers=(REFUSED_ORDER,), ignores=(ACCEPTED_ORDER, OTHER_SEAT_REFUSED)
     ),
 }
-ALL_PINS = PINS | BRIDGE_PINS
+FARM_LINE = "farm: %s %s: %s"
+FARM_DWELL = bridge_info(
+    FARM_LINE,
+    "Zug's family",
+    "wait",
+    "dwelling at a mining skill spawn for 0 of 120 seconds so the bots gather it",
+)
+FARM_HOP = bridge_info(
+    FARM_LINE,
+    "Zug's family",
+    "hop",
+    "hopping 80 yards to the next mining skill spawn in zone 17, 0 gathered so far",
+)
+FARM_NO_MATERIAL = bridge_info(
+    "farm: %s end: job=%s names no material", "Zug's family", "farm"
+)
+FARM_PICK = bridge_info(
+    "farm: %s picked %d %s (%d gathered, %d held)", "Zug's family", 3, "Mageroyal", 3, 3
+)
+FARM_PINS = {
+    (
+        "farm-dwells-and-picks-copper-ore",
+        "the-bridge-logged-a-dwell-at-a-node",
+    ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
+    ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
+        writers=(FARM_PICK,), ignores=(FARM_HOP, FARM_DWELL, FARM_NO_MATERIAL)
+    ),
+}
+ALL_PINS = PINS | BRIDGE_PINS | FARM_PINS
 
 # Decrees whose header still says a criterion was narrowed for want of a
 # positive log check, and why `at_least` does not restore it from this repo.
 STILL_NARROWED = {
-    # The line is bridge text. These decrees are bridge-on, and since #3062 the
-    # judge reads the bridge sidecar's log on a bridge-on decree, so a pattern
-    # pinned to the bridge call can now restore them; that is not done here.
-    "guild-brd-keyed-wing": "bridge line, not yet restored",
-    "raid-order-seats-arrive-at-door": "bridge line, not yet restored",
-    "raid-prep-mail-and-bank-cycle": "bridge line, not yet restored",
+    # Bridge lines on a bridge-on decree, which the judge reads since #3062.
     # The line is written by the dungeon module, whose source is not in this repo.
     "blackfathom-gelihast-stranded-rescue": "dungeon module source not here",
     "brd-ale-run-rested-party": "dungeon module source not here",
@@ -768,6 +977,14 @@ UNPINNABLE_KINDS = {CORE, DUNGEON_MODULE, NEWER_MODULE, OUTSIDE}
 # NEWER_MODULE entry names the mod-overseer commit that added the wording: pin
 # it (and delete it here) when the submodule pin reaches that commit.
 UNPINNABLE = {
+    (
+        "individual-member-gathers-alone-in-band",
+        "uzza-roams-alone-was-logged",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
+    (
+        "individual-member-gathers-alone-in-band",
+        "uzza-did-not-lose-roam-grant",
+    ): Unpinnable(NEWER_MODULE, "mod-overseer 2aa4a0a (#1518)"),
     (
         "alliance-brd-campaign-home",
         "alliance-named-home-refusal-was-recorded",
@@ -895,9 +1112,12 @@ RESTORED = {
     "aimed-quest-complete-handin",
     "dungeon-member-leaves-and-rejoins",
     "gnomeregan-exit-hearth-on-cooldown",
+    "guild-brd-keyed-wing",
     "leader-boards-lady-mehley",
     "majordomo-reflect-hold",
     "raid-durability-before-each-boss",
+    "raid-order-seats-arrive-at-door",
+    "raid-prep-mail-and-bank-cycle",
     # Not one of #3010's: written later with its quorum lines required.
     RAID_DOOR,
     "raid-straggler-summon-at-stone",

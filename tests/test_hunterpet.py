@@ -305,3 +305,173 @@ class BeforeABattlegroundQueue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A HUNTER OUTSIDE THE LINEUP TAMES TOO (#3499). Read on the dev realm over 14
+# days to 2026-12-01: 498 of 740 deaths of hunters in six zones were three
+# hunters with no pet; two of them know Tame Beast (spell 1515), have no
+# character_pet row, and the command log holds no hunterpet row for either, ever.
+# Both held no seat in the lineup (role UNASSIGNED), which the planner offers a
+# class step only, and the bridge read pet offers for lineup members only, so
+# the pet rung (a class tool, ahead of the ordinary jobs) never reached them.
+def seat_plan(m, **over):
+    """The pass as the bridge runs it: a class book is read (the unassigned seat
+    is offered only a class step without one), and the hunter has none owed."""
+    from test_classquest import book
+
+    over.setdefault("classes", book())
+    return plan([], class_candidates=[m], **over)
+
+
+class AHunterOutsideTheLineup(unittest.TestCase):
+    def test_it_tames_its_first_pet(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        steps = [s for s in seat_plan(m).steps if s.holder == "Grunty"]
+        self.assertEqual([s.action for s in steps], [hunterpet.ACTION])
+
+    def test_a_death_loop_escape_still_comes_first(self):
+        import deathloop
+
+        m = member(role=guildjobs.UNASSIGNED)
+        loop = deathloop.Loop(
+            name="Grunty",
+            zone=m.zone_id,
+            map_id=1,
+            deaths=7,
+            killer="Boar",
+            level=15,
+            first_age=3000,
+            last_age=120,
+        )
+        result = seat_plan(m, loops={"Grunty": loop})
+        self.assertEqual([s.action for s in result.steps], ["hearth"])
+
+    def test_it_tames_once_the_loop_has_been_left(self):
+        import deathloop
+
+        m = member(role=guildjobs.UNASSIGNED)
+        loop = deathloop.Loop(
+            name="Grunty",
+            zone=999,
+            map_id=1,
+            deaths=7,
+            killer="Boar",
+            level=15,
+            first_age=3000,
+            last_age=120,
+        )
+        result = seat_plan(m, loops={"Grunty": loop})
+        self.assertEqual([s.action for s in result.steps], [hunterpet.ACTION])
+
+    def test_one_with_a_pet_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        self.assertFalse(pet_steps(seat_plan(m, pets={})))
+
+    def test_one_in_a_fight_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED, in_combat=True)
+        self.assertFalse(pet_steps(seat_plan(m, pets={})), "no offer is read")
+        # The planner itself also refuses a fight when an offer was read.
+        self.assertFalse(pet_steps(seat_plan(m, pets={"Grunty": BEASTS})))
+
+    def test_one_inside_the_tame_cooldown_is_not_asked_again(self):
+        m = member(role=guildjobs.UNASSIGNED)
+        row = guildjobs.Recent("Grunty", hunterpet.ACTION, 5, status="unchanged")
+        self.assertFalse(pet_steps(seat_plan(m, recent=(row,))))
+
+    def test_one_without_a_beast_in_reach_is_given_no_step(self):
+        m = member(role=guildjobs.UNASSIGNED, map_id=0)
+        self.assertFalse(pet_steps(seat_plan(m)))
+
+    def test_the_bridge_reads_pet_offers_for_the_seats_outside_the_lineup(self):
+        source = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text()
+        self.assertIn(
+            "pets = await self._job_pet_offers(\n"
+            '            list(members) + list(facts.get("class_candidates") or ()),',
+            source,
+        )
+
+
+# A TAME WALK REFUSED FOR THE HUNTER'S OWN STATE, AND A DEATH ON THE WAY
+# (#3499, 2026-12-07). Read on the dev realm: a petless level 50 hunter's tame
+# walks were refused "held by another verb", "on a flight path" and "a walk is
+# already under way" more often than not, each left its beast avoided and the
+# step cooling, and it died twice on the way to beasts of one pack.
+HELD = "character is held by another verb"
+# A beast of the band far from the Barrens pack, past DEATH_YARDS of it.
+RAPTOR = row(16000, 3254, -1212.0, -2400.0, 16, 11, "Sunscale Lashtail")
+WIDE = hunterpet.beasts_from_rows([HYENA, PROWLER, RAPTOR])
+
+
+def walk_row(age, status, reason, spawn=14193):
+    return guildjobs.Recent(
+        "Grunty",
+        hunterpet.ACTION,
+        age,
+        status=status,
+        walk=True,
+        spawn=spawn,
+        reason=reason,
+    )
+
+
+class PassingAndDeadly(unittest.TestCase):
+    def test_a_walk_refused_while_held_leaves_the_beast_free(self):
+        avoid = hunterpet.avoided("Grunty", (walk_row(30, "error", HELD),), WIDE)
+        self.assertEqual(hunterpet.choose(member(), WIDE, avoid).guid, 14193)
+
+    def test_every_passing_word_is_the_hunters_state_not_the_way(self):
+        for words in hunterpet.PASSING_WALK_REASONS:
+            self.assertNotIn(words, guildjobs.classquest.SPAWN_REFUSALS, words)
+
+    def test_a_walk_that_stalled_still_leaves_the_beast(self):
+        stalled = walk_row(30, "unchanged", "stopped getting nearer the spawn")
+        avoid = hunterpet.avoided("Grunty", (stalled,), WIDE)
+        self.assertIn(14193, avoid)
+
+    def test_a_held_walk_asks_again_once_the_hold_wall_lapses(self):
+        # The realm's held walk wall (guildjobs.job_walk_backoff) still runs
+        # first; past it, the tame cooldown no longer holds the step.
+        age = guildjobs.classquest.BACKOFF_MINUTES[HELD] + 1
+        self.assertLess(age, hunterpet.COOLDOWN_MINUTES)
+        held = walk_row(age, "error", HELD)
+        steps = [
+            s
+            for s in plan([member()], pets={"Grunty": WIDE}, recent=(held,)).steps
+            if s.action == hunterpet.ACTION
+        ]
+        self.assertEqual(len(steps), 1)
+        self.assertIn("creature:14193", steps[0].walk.command)
+
+    def test_a_held_walk_still_waits_the_short_clock(self):
+        held = walk_row(1, "error", HELD)
+        result = plan([member()], pets={"Grunty": WIDE}, recent=(held,))
+        self.assertFalse([s for s in result.steps if s.action == hunterpet.ACTION])
+
+    def test_the_retry_gate_does_not_give_up_a_held_walk(self):
+        passing = guildjobs.retry_passing(
+            guildjobs.source_for(hunterpet.ACTION + "-walk", "Grunty")
+        )
+        self.assertIn(HELD, passing)
+        self.assertNotIn(hunterpet.DEATH_REASON, passing)
+
+    def test_a_death_on_the_way_leaves_the_whole_pack(self):
+        died = walk_row(200, "error", hunterpet.DEATH_REASON)
+        avoid = hunterpet.avoided("Grunty", (died,), WIDE)
+        self.assertTrue({14193, 13198} <= avoid)
+        self.assertEqual(hunterpet.choose(member(), WIDE, avoid, 5000.0).guid, 16000)
+
+    def test_the_pack_is_free_again_after_the_death_hold(self):
+        died = walk_row(hunterpet.DEATH_AVOID_MINUTES, "error", hunterpet.DEATH_REASON)
+        self.assertEqual(hunterpet.avoided("Grunty", (died,), WIDE), frozenset())
+
+    def test_in_the_pass_a_death_sends_the_hunter_elsewhere(self):
+        died = walk_row(200, "error", hunterpet.DEATH_REASON)
+        steps = [
+            s
+            for s in plan(
+                [member()], pets={"Grunty": WIDE}, recent=(died,), cap=FAR
+            ).steps
+            if s.action == hunterpet.ACTION
+        ]
+        self.assertTrue(steps)
+        self.assertIn("creature:16000", steps[0].walk.command)

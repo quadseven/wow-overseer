@@ -15,9 +15,10 @@ Reopening an issue is the brain's call, never this pass's.
 
 BOUNDED. Each pass files at most MAX_PER_PASS issues and retires at most
 MAX_RETIRE_PER_PASS open issues whose quests have completion evidence and
-only quester-bound rows (refusals and stalls, QUESTER_BOUND, and a timed
-quest's bare failures, TIMED_FAILURE_REASON). Retired
-tickets keep their ledger links.
+only quester-bound rows (questledger.is_quester_bound, and a timed quest's
+bare failures). Completion evidence is a quester's completed ledger row, or a
+reward on a character whose naturalize reset proves it was earned by play
+(played_completions, #3529, #3418). Retired tickets keep their ledger links.
 
 NO CREDENTIAL, NO PASS. `client_from_env` answers None until the App's Secret
 is mounted and the three settings below name it, and the bridge then skips.
@@ -27,6 +28,7 @@ PURE but for `SqlStore` (a cursor) and `client_from_env` (HTTPS).
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -34,10 +36,15 @@ from datetime import datetime
 
 import questledger
 import raidteams
+import similar_issues
 
-# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575;
-# a ticket filed under a closed epic fails the plan check's epic row.
-EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "1575"))
+log = logging.getLogger(__name__)
+
+# The open quest epic. #922 closed on 2026-11-01 and its part 2 is #1575,
+# which reached GitHub's 100 sub-issue limit, so part 3 is #3758. A ticket filed
+# under a closed epic fails the plan check's epic row, and one filed under a full
+# epic is left unlinked.
+EPIC = int(os.environ.get("QUEST_TICKET_EPIC", "3758"))
 REPO = os.environ.get("QUEST_TICKET_REPO", "quadseven/wow-overseer")
 # The station holds a ticket with no `area:` label until a person adds one
 # (#2759), so every issue filed here goes out under exactly one area. STATE
@@ -72,24 +79,37 @@ COMPLETION_SQL = (
     "SELECT COUNT(*) AS questers, MAX(finished) AS newest "
     "FROM overseer_quest_ledger WHERE quest = %s AND state = %s"
 )
-# A refusal the world gave one quester at its place and in its bags: the take or
-# the hand-in was turned down ("no giver in reach", "not eligible", "the core
-# will not reward it now"). Where another quester has completed the quest, such
-# a row says nothing about the quest, so it files nothing by itself.
-QUESTER_REFUSALS = (
-    "the quest giver would not give it",
-    "the turn-in NPC would not take it",
+# THE REALM'S OWN PLAYED COMPLETIONS (#3418). A quest no quester has finished
+# may still be finished by another character under the same world rows, but a
+# random-bot character can be granted quest rewards when the factory creates
+# it, so a bare character_queststatus_rewarded row proves nothing (#3529).
+# The naturalize ledger is the boundary: a `reset` row starts that character
+# over at level 1 with nothing and deletes every rewarded quest (mod-overseer
+# NaturalizeReset). A reward still present after that reset was therefore
+# earned by play. The core records no completion time for such a reward.
+REWARDED_SQL = (
+    "SELECT r.quest AS quest, COUNT(*) AS n "
+    "FROM character_queststatus_rewarded r "
+    "JOIN overseer_naturalized n ON n.guid = r.guid AND n.part = 'reset' "
+    "WHERE r.quest IN ({holes}) GROUP BY r.quest"
 )
-# The quester ledger keeps a broken reason once written. Explain this stored
-# reason from the quest's world rows when it has no objective rows.
-SCRIPTED_EVENT_REASON = (
-    "the quest completes only by a scripted event no lone quester drives"
-)
+# A stored reason is read by its kind (questledger.classify_reason, #3767): a
+# refusal the world gave one quester at its place and in its bags says nothing
+# about the quest where another quester completed it, and a stall is one
+# quester's clock, not a fact about the quest (#1867). The notes below explain
+# the kinds that need it.
 SCRIPTED_EVENT_NOTE = (
     "The world rows list no required item or creature/object objectives, "
     "so the stored reason is the only evidence of how it completes: a scripted event."
 )
-STALL_REASON = "its objectives did not move for 2 hours of play"
+_NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
+NO_OBJECTIVES_NOTE = (
+    "The world rows list no required item or creature/object objectives, so "
+    "no objective counter could move: the quester pass now names such a quest "
+    "'" + _NO_OBJECTIVES + "' and drops it. No quester can finish it "
+    "with the hunt, loot, use and hand-in moves questers make, and the stored "
+    "rows name no other way it completes."
+)
 STALL_SUMMARY = (
     "One quester's objectives did not move for 2 hours of play. That stall "
     "does not establish that the quest cannot be finished."
@@ -98,37 +118,17 @@ STALL_REASON_NOTE = (
     "The stored stall reason records one quester's attempt; it does not show "
     "that the quest cannot be finished."
 )
-# A STALL IS ONE QUESTER'S HOURS, NOT A FACT ABOUT THE QUEST (#1867). Every
-# stall reason the quester pass writes begins with STALL_REASON (questers
-# STALLED, STALLED_UNSOURCED and the blocked-route suffix), and the pass itself
-# reads such a row as LEDGER_STALLED, never as the quest being broken. Where
-# another quester completed the quest, a stall says no more than a refusal:
-# the quest can be finished, and that quester's clock did not see it move.
-# Many such stalls were judged by stall clocks since replaced (#1809, #2678).
-QUESTER_BOUND = QUESTER_REFUSALS + (STALL_REASON,)
-# A TIMED QUEST'S FAILURE IS ONE QUESTER'S CLOCK TOO (#2291). The ledger writes
-# questledger.FAILED_REASON for a quest the log holds as failed, and the log
-# fails a quest with a TimeAllowed when its time runs out (A Hunter's Boast,
-# quest 257, allows 900 seconds; its failed rows came 13 and 16 minutes after
-# the ledger first saw it in the log). Where another quester completed such a quest, a bare failure says
-# no more than a stall. A failure the quester pass wrote with a world note
-# (questers._failed_reason) is not bare, and still files.
-TIMED_FAILURE_REASON = questledger.FAILED_REASON
-# The stored take reason from questers._giver_failure and the module's
-# QuestErrandRefusal. The module uses different reasons for an object
-# starter and for a quest without a starter relation.
-NO_GIVER_IN_REACH = "the quest giver would not give it: no giver of that quest in reach"
-ALREADY_IN_LOG_REFUSAL = "already in the quest log"
+CHESTED_UNSOURCED_NOTE = (
+    "The world rows above name a gameobject loot source for every required "
+    "item. The quester pass opens a spawned chest for such an item "
+    "(use-gameobject), and it stores the 'no huntable source' stall only when "
+    "the chest spawns it read held none of these chests. The loot rows above "
+    "are template rows: they do not show whether those chests are spawned."
+)
 ALREADY_IN_LOG_NOTE = (
     "The take refusal records that the quest was already in the character's "
     "quest log at the time. It is a log-state observation, not evidence that "
     "the quest's objectives cannot be completed."
-)
-# The stored hand-in reason when the core's CanRewardQuest refused a quest the
-# quester's log held complete with its taker in reach (questers.REFUSED_TURN_IN
-# and the module's QUEST_CORE_WILL_NOT_REWARD, which it marks retryable).
-REWARD_REFUSAL_REASON = (
-    "the turn-in NPC would not take it: the core will not reward it now"
 )
 REWARD_REFUSAL_NOTE = (
     "At that hand-in, the quester's log held the quest complete and the "
@@ -214,13 +214,17 @@ def _quest_ticket(group, quest: int, ticket_for) -> tuple[int | None, bool]:
 
 
 def _quester_bound(group, timed=False) -> bool:
-    """Every broken row of the quest is one quester's: a refusal to it, a
-    stall of its clock (QUESTER_BOUND), or, on a timed quest, a bare failure
-    in the log (TIMED_FAILURE_REASON)."""
-    return all(
-        reason.startswith(QUESTER_BOUND) or (timed and reason == TIMED_FAILURE_REASON)
-        for reason in (str(r.get("reason") or "") for r in group)
-    )
+    """Every broken row of the quest is one quester's: a refusal to it or a
+    stall of its clock (questledger.is_quester_bound), or, on a timed quest, a
+    bare failure in the log (#2291)."""
+    for row in group:
+        kind = questledger.classify_reason(row.get("reason"))
+        if questledger.is_quester_bound(kind):
+            continue
+        if timed and kind is questledger.BrokenKind.FAILED:
+            continue
+        return False
+    return True
 
 
 def plan(rows, ticket_for=None, completed=(), timed=()) -> Plan:
@@ -309,12 +313,28 @@ def _has_stall(rows) -> bool:
 
 
 def _is_stall_reason(reason: str) -> bool:
-    return reason == STALL_REASON or reason.startswith(STALL_REASON + ";")
+    # A stall says only that one quester's clock ran out, except the unsourced
+    # form, which also names missing world data: that quest is broken (#3494).
+    return questledger.is_stall(reason) and not questledger.is_unsourced_stall(reason)
 
 
 def _stall_only(rows) -> bool:
     reasons = [str(row.get("reason") or "") for row in rows or ()]
     return bool(reasons) and all(_is_stall_reason(reason) for reason in reasons)
+
+
+# Loom reads a criterion that starts with `Live:` as one only a live result can
+# meet, and a standalone `Proof:` line under What as the read-only check that
+# answers it (loom bus/criteria_gate.py `kind`, bus/tickets.py
+# `has_proof_request`). Without them a lane is told its pull request ticks a
+# criterion that only a quester in the live world can meet.
+LIVE_FINISH = "Live: A quester can finish this quest, or the ticket says why no one can"
+LIVE_REASON = "Live: The ledger reason is gone or explained"
+PROOF_LINE = (
+    "Proof: read-only, after the change ships: SELECT state, reason, finished "
+    "FROM overseer_quest_ledger WHERE quest = %d ORDER BY guid "
+    "(a completed row, or a reason the ticket explains)"
+)
 
 
 def title(quest: int, info, rows=()) -> str:
@@ -387,6 +407,60 @@ def _world_rows(info) -> list[str]:
     return lines + [""]
 
 
+def _unsourced_item_note(info) -> str:
+    """Explain required items with no source among the world rows shown."""
+    items = getattr(info, "items", ()) if info is not None else ()
+    missing = [
+        item
+        for item in items
+        if not (
+            item.get("provided")
+            or item.get("droppers")
+            or item.get("rewards")
+            or item.get("vendors")
+            or item.get("objects")
+        )
+    ]
+    if not missing:
+        return ""
+    label = "item" if len(missing) == 1 else "items"
+    names = ", ".join(
+        "%s (%d)" % (item.get("name") or "item", int(item["id"])) for item in missing
+    )
+    return (
+        "The world rows show no source for required %s %s. Questers cannot buy "
+        "items from vendors, so the listed rows give them no supported way to "
+        "obtain the required copies."
+    ) % (label, names)
+
+
+def _no_objectives_note(info, rows) -> str:
+    """The note explaining stored reasons on a quest with no objective rows:
+    a scripted event, or a stall (or its NO_OBJECTIVES successor). "" when
+    the quest has objective rows or no stored reason needs one."""
+    if info is None or getattr(info, "items", ()) or getattr(info, "objectives", ()):
+        return ""
+    kinds = {questledger.classify_reason(row.get("reason")) for row in rows or ()}
+    if questledger.BrokenKind.SCRIPTED_EVENT in kinds:
+        return SCRIPTED_EVENT_NOTE
+    if any(
+        kind is questledger.BrokenKind.NO_OBJECTIVES or questledger.is_stall(kind)
+        for kind in kinds
+    ):
+        return NO_OBJECTIVES_NOTE
+    return ""
+
+
+def _chested_unsourced(info, rows) -> bool:
+    """A stored unsourced stall on a quest whose world rows name a gameobject
+    loot source for every required item (CHESTED_UNSOURCED_NOTE)."""
+    items = getattr(info, "items", ()) if info is not None else ()
+    if not (items and all(item.get("objects") for item in items)):
+        return False
+    kinds = {questledger.classify_reason(row.get("reason")) for row in rows}
+    return questledger.BrokenKind.STALLED_UNSOURCED in kinds
+
+
 def body(quest: int, info, rows, objectives, site: str) -> str:
     """The issue body. `site` is the site's public base; without one the
     Quests page is named by its route, since no host may be guessed."""
@@ -416,6 +490,8 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
         what,
         "",
+        PROOF_LINE % quest,
+        "",
         "- Quest: %d, %s" % (quest, info.title if info else "not in the catalogue"),
         "- Zone: %s" % (info.zone_name if info and info.zone_name else "not measured"),
         "- Level: %s" % (info.level if info else "not measured"),
@@ -424,27 +500,30 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         "",
     ]
     lines.extend(_world_rows(info))
+    unsourced_note = _unsourced_item_note(info)
+    if unsourced_note:
+        lines += [unsourced_note, ""]
     no_giver_in_reach = False
     already_in_log = False
-    scripted_event = False
+    reward_refused = False
     for row in rows:
         name = str(row.get("character_name") or "")
         reason = str(row.get("reason") or "no reason recorded")
-        no_giver_in_reach |= reason == NO_GIVER_IN_REACH
-        already_in_log |= reason.endswith(": " + ALREADY_IN_LOG_REFUSAL)
-        scripted_event |= reason == SCRIPTED_EVENT_REASON
+        kind = questledger.classify_reason(reason)
+        if kind is questledger.BrokenKind.REFUSED_TAKE_NO_GIVER:
+            no_giver_in_reach = True
+        if kind is questledger.BrokenKind.REFUSED_TAKE_IN_LOG:
+            already_in_log = True
+        if kind is questledger.BrokenKind.REFUSED_TURN_IN_REWARD:
+            reward_refused = True
         lines += [
             "- Quester: %s (%s)" % (name, party_of(name)),
             "  - Reason: %s" % reason,
             "  - Last objective counts: %s" % _objectives(counts.get(int(row["guid"]))),
         ]
-    if (
-        scripted_event
-        and info is not None
-        and not getattr(info, "items", ())
-        and not getattr(info, "objectives", ())
-    ):
-        lines += ["", SCRIPTED_EVENT_NOTE]
+    note = _no_objectives_note(info, rows)
+    if note:
+        lines += ["", note]
     if no_giver_in_reach:
         note = (
             "At that take, the quest command found no live creature giver within "
@@ -464,17 +543,19 @@ def body(quest: int, info, rows, objectives, site: str) -> str:
         ]
     if already_in_log:
         lines += ["", ALREADY_IN_LOG_NOTE]
-    if any(row.get("reason") == REWARD_REFUSAL_REASON for row in rows):
+    if reward_refused:
         lines += ["", REWARD_REFUSAL_NOTE]
+    if _chested_unsourced(info, rows):
+        lines += ["", CHESTED_UNSOURCED_NOTE]
     if stalled:
         lines += ["", STALL_REASON_NOTE]
     lines += [
         "",
         "## Acceptance criteria",
         "",
-        "- [ ] A quester can finish this quest, or the ticket says why no one can",
+        "- [ ] " + LIVE_FINISH,
         "- [ ] A test or a ledger row shows it",
-        "- [ ] The ledger reason is gone or explained",
+        "- [ ] " + LIVE_REASON,
         "",
         "## Size",
         "",
@@ -510,6 +591,28 @@ class SqlStore:
         self.cur.execute(COMPLETION_SQL, (quest, questledger.COMPLETED))
         row = self.cur.fetchone()
         return int(row["questers"]), row["newest"]
+
+    def rewarded(self, quests) -> dict:
+        """{quest: characters rewarded it after a naturalize reset} for those
+        of `quests` that have such a played completion. An older realm whose
+        naturalize ledger is missing answers {}: a ledger that cannot be read
+        proves nothing, as natural.why_not says for contributions."""
+        quests = sorted({int(q) for q in quests})
+        if not quests:
+            return {}
+        try:
+            self.cur.execute(
+                REWARDED_SQL.format(holes=",".join(["%s"] * len(quests))), quests
+            )
+        except Exception as exc:  # noqa: BLE001 - only a missing table/column is read as none
+            if getattr(exc, "args", (None,))[0] in (1054, 1146):
+                log.warning(
+                    "questtickets: no naturalize ledger to read played completions: %s",
+                    exc,
+                )
+                return {}
+            raise
+        return {int(r["quest"]): int(r["n"]) for r in self.cur.fetchall()}
 
     def objectives(self, quest: int) -> list:
         self.cur.execute(OBJECTIVES_SQL, (quest,))
@@ -550,6 +653,25 @@ def _is_timeout(exc: Exception) -> bool:
     return False
 
 
+def played_completions(store, broken, done, catalogue) -> dict:
+    """{quest: characters rewarded it after a naturalize reset} for each broken
+    quest no quester has finished, the realm has played, and one character may
+    do: a quest the catalogue holds and does not suggest a group for. Each such
+    reward was earned after the reset removed every rewarded quest, so the
+    stored stall or refusal is one quester's attempt, not a fact about the
+    quest (#1867, #3418, #3529)."""
+    ask = getattr(store, "rewarded", None)
+    quests = {int(r["quest"]) for r in broken or ()} - set(done)
+    if ask is None or not quests:
+        return {}
+    solo = {
+        q.id
+        for q in catalogue
+        if q.id in quests and int(getattr(q, "group", 0) or 0) <= 1
+    }
+    return {q: n for q, n in ask(solo).items() if n > 0}
+
+
 def run(
     store,
     client,
@@ -557,18 +679,27 @@ def run(
     site: str = "",
     now: float | None = None,
 ) -> dict:
-    """One pass: {filed, copied, stuck, unlinked, retired}. A refused filing frees its
-    quest for the next pass and is raised, so the pass stops and the bridge
-    logs it. A timed-out filing stays at FILING so it is not retried before a
-    person looks. unlinked lists issues filed but not linked under the epic."""
+    """One pass: {filed, matched, copied, stuck, unlinked, retired}. A refused
+    filing frees its quest for the next pass and is raised, so the pass stops
+    and the bridge logs it. A timed-out filing stays at FILING so it is not
+    retried before a person looks. unlinked lists issues filed but not linked
+    under the epic.
+
+    BEFORE A NEW ISSUE, AN OPEN ONE. A client that can read the
+    open issues (`similar`) is asked first: an open issue that already covers
+    the quest gets a comment and the quest's rows take its number (`matched`),
+    and a new issue names up to three related open ones. A read that fails
+    files the new issue as before."""
     ticket_for = getattr(store, "ticket", None)
     catalogue = tuple(catalogue or ())
-    done = store.completed() if hasattr(store, "completed") else ()
+    done = frozenset(store.completed() if hasattr(store, "completed") else ())
     timed = frozenset(q.id for q in catalogue if getattr(q, "time_allowed", 0) > 0)
+    broken = store.broken()
+    played = played_completions(store, broken, done, catalogue)
     todo = plan(
-        store.broken(),
+        broken,
         ticket_for=ticket_for,
-        completed=frozenset(done),
+        completed=done | frozenset(played),
         timed=timed,
     )
     for quest, ticket in todo.copies:
@@ -578,19 +709,28 @@ def run(
     if hasattr(store, "record_pass"):
         store.record_pass(time.time() if now is None else float(now))
     known = {q.id: q for q in catalogue or ()}
-    filed = 0
+    filed = matched = 0
     for quest, rows in todo.new[:MAX_PER_PASS]:
         info = known.get(quest)
+        heading = title(quest, info, rows)
         text = body(quest, info, rows, store.objectives(quest), site)
+        verdict = _similar(client, heading)
         store.take(quest, FILING)
         try:
-            number = client.file(title(quest, info, rows), text)
+            if verdict.match is not None:
+                number = client.note_match(verdict.match, quest, heading)
+            else:
+                text += similar_issues.related_section(verdict.related)
+                number = client.file(heading, text)
         except Exception as exc:
             if not _is_timeout(exc):
                 store.release(quest)
             raise
         store.filed(quest, number)
-        filed += 1
+        if verdict.match is not None:
+            matched += 1
+        else:
+            filed += 1
     retired = 0
     for quest, ticket in todo.retire:
         if retired >= MAX_RETIRE_PER_PASS:
@@ -598,14 +738,37 @@ def run(
         count, newest = store.completion(quest)
         if count and client.retire(ticket, quest, count, newest):
             retired += 1
+        elif not count and quest in played:
+            if client.retire(ticket, quest, played[quest], None, played=True):
+                retired += 1
     unlinked, client.unlinked = client.unlinked, []
     return {
         "filed": filed,
+        "matched": matched,
         "copied": len(todo.copies),
         "stuck": list(todo.stuck),
         "unlinked": unlinked,
         "retired": retired,
     }
+
+
+def _similar(client, heading: str):
+    """The client's read of the open issues for `heading`; an empty verdict
+    (file a new issue, name none) when the client cannot read them or the read
+    fails."""
+    similar = getattr(client, "similar", None)
+    if similar is None:
+        return similar_issues.Verdict(None)
+    try:
+        return similar(heading)
+    except (OSError, RuntimeError, ValueError):
+        # The read's own faults: a refused or failed request (RuntimeError,
+        # OSError, a timeout) or an unparsable page. A bug in the scorer
+        # itself is not one of them and is raised.
+        log = getattr(client, "log", None)
+        if log:
+            log.exception("questtickets: open issues not read for %r", heading)
+        return similar_issues.Verdict(None)
 
 
 class Client:
@@ -619,6 +782,30 @@ class Client:
         # names another (corpstickets.py files under its own).
         self.epic = EPIC if epic is None else int(epic)
         self.unlinked: list = []
+        # The repository's open issues, read once per client (one pass).
+        self._open: list | None = None
+
+    def similar(self, heading: str):
+        """similar_issues.find over the repository's open issues; an empty
+        verdict from a GitHub client that cannot list them."""
+        if not callable(getattr(self.github, "pages", None)):
+            return similar_issues.Verdict(None)
+        if self._open is None:
+            self._open = list(self.github.pages("/issues?state=open"))
+        return similar_issues.find(heading, self._open)
+
+    def note_match(self, number: int, quest: int, heading: str) -> int:
+        """Say on open issue `number` that the quest ledger now records the
+        quest it covers, instead of filing a second issue; returns `number`."""
+        marker = "<!-- questtickets: matched quest=%d -->" % quest
+        self.github.comment(
+            number,
+            "The quest ledger now records quest %d as broken (%s). It is tracked "
+            "here instead of in a new issue.\n\n%s" % (quest, heading, marker),
+        )
+        if self.log:
+            self.log.info("questtickets: quest %d matched open #%d", quest, number)
+        return int(number)
 
     def file(self, heading: str, text: str, labels=None) -> int:
         """`labels` default to a broken quest's. Any set with no `area:`
@@ -651,9 +838,17 @@ class Client:
         return int(made["number"])
 
     def retire(
-        self, number: int, quest: int, count: int, newest: datetime | None
+        self,
+        number: int,
+        quest: int,
+        count: int,
+        newest: datetime | None,
+        played: bool = False,
     ) -> bool:
-        """Close an open issue once its quest completion is documented."""
+        """Close an open issue once its quest completion is documented.
+        `played` says the count is characters of the realm, none of them a
+        quester, whose reward followed a naturalize reset and was therefore
+        earned by play, as the core records no time for it."""
         path = f"/issues/{number}"
         issue = self.github.call("GET", path, ok=(200, 404))
         if issue.status == 404 or issue.json()["state"] != "open":
@@ -664,6 +859,14 @@ class Client:
             if newest is not None
             else "The newest completion time is unknown."
         )
+        if played:
+            questers = "character" if count == 1 else "characters"
+            when = (
+                "Each was reset to level 1 with nothing before the reward, and "
+                "the reset deletes every rewarded quest, so these rewards were "
+                "earned by play rather than granted at creation. The core "
+                "records no completion time."
+            )
         # A comment can succeed even when the close fails. Reuse it on retry.
         marker = f"<!-- questtickets: retired quest={quest} -->"
         text = f"Quest {quest} was completed by {count} {questers}. {when}\n\n{marker}"

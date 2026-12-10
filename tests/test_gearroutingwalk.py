@@ -255,8 +255,7 @@ class TheBridgeWalksThem(unittest.TestCase):
             "family_only=False",
             "GEAR_ROUTING_WALKS_PER_DAY",
             "GEAR_ROUTING_WALKS_PER_PASS",
-            "_job_steps",
-            "_guild_run_names",
+            'self._claims.guild_busy(self, exclude=("hand-over run",))',
         ):
             self.assertIn(needle, body)
         for banned in ("travel_npc", "_write_trade_errand", "_insert_mail_walk"):
