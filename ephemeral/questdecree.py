@@ -2,7 +2,7 @@
 
 A quest ticket whose quest no live quester can take (every quester is more than
 `questers.WORTH_BELOW` levels over it) can only be proven in a proving world.
-infra#9880's live-close step queues such a ticket with a `Proof queue: proving
+the live-close step queues such a ticket with a `Proof queue: proving
 world` line; this writes its decree in the shape the shipped at-level quest
 decrees share (`forgotten-heirloom-quest-64-at-quest-level`,
 `the-rescue-quest-498-at-quest-level`): one named quester of the quest's
