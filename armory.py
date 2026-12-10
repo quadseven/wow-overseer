@@ -848,10 +848,7 @@ def parse_enchantments(text: str | None) -> list[int]:
     """
     if not text:
         return [0] * ENCHANT_SLOTS
-    try:
-        return list(_parse_enchantments(text))
-    except TypeError:
-        return _parse_enchantments.__wrapped__(text)
+    return list(_parse_enchantments(text))
 
 
 @functools.lru_cache(maxsize=16384)
