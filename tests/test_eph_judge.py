@@ -376,6 +376,7 @@ class MoltenCoreEncounterTest(unittest.TestCase):
         world.answer("FROM instance WHERE id = 42 AND map = 230", [(end,)])
         log = (
             "[MC] majordomo: 2 casters holding, magic reflection on Flamewaker\n"
+            "[MC] majordomo: area-target hold, caster magic reflection on Flamewaker\n"
             "raid run for family 'Grug': lowest durability Ugga 81%; "
             "0 seat(s) under the 25% floor (before encounter 1)"
         )
