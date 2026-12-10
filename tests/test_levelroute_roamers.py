@@ -239,9 +239,7 @@ class TheUnassignedSeat(unittest.TestCase):
         )
 
     def steps(self, m, recent=()):
-        return [
-            s for s in self.plan(m, recent).steps if s.action == guildlevel.ACTION
-        ]
+        return [s for s in self.plan(m, recent).steps if s.action == guildlevel.ACTION]
 
     def test_a_solo_unassigned_member_standing_in_ungoro_walks_out(self):
         steps = self.steps(unassigned())

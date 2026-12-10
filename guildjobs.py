@@ -5598,13 +5598,9 @@ def _plan_roamer_out(member, inputs, state) -> bool:
         return False
     if member.grouped or int(member.level or 0) >= guildlevel.LEVEL_CAP:
         return False
-    if not guildlevel.roamer_why(
-        member.level, member.zone_id, _roamers(world, member)
-    ):
+    if not guildlevel.roamer_why(member.level, member.zone_id, _roamers(world, member)):
         return False
-    step, doing, note, quiet = _level_decision(
-        member, world, inputs.recent, inputs.cap
-    )
+    step, doing, note, quiet = _level_decision(member, world, inputs.recent, inputs.cap)
     if step is None:
         held = "%s plans no class step while it leaves the roaming elite: %s" % (
             member.name,
