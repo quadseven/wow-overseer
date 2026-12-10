@@ -188,7 +188,7 @@ class WouldListTest(unittest.TestCase):
 # DeployedConfTest (whole class) and DriftTest's
 # test_a_roster_that_has_outgrown_the_conf_is_named_with_both_numbers
 # removed here: both read quadseven/infra's
-# production/oke/manifests/wow-dev/config/ahbot.overrides.conf, which this
+# path/to/wow-dev/config/ahbot.overrides.conf, which this
 # repo does not carry. Equivalent checks should live in infra's own wow-dev
 # render-test suite instead - see the tracking issue for this split.
 
