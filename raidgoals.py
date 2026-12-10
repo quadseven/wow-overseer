@@ -11,7 +11,7 @@ for Molten Core" had no page at all.
 WHY MOLTEN CORE AND NOT NORTHREND. This realm runs a 3.3.5a client with
 `MaxPlayerLevel = 60`, which is the operator's deliberate choice and is
 reasoned out in full in
-`path/to/wow-dev/config/worldserver.overrides.conf` rather
+`production/oke/manifests/wow-dev/config/worldserver.overrides.conf` rather
 than here. The short version that file proves against this realm's own
 `creature_template`: the level 60 raid tier IS the endgame, and Onyxia and
 Naxxramas in this client are the level 80 rebuilds and are not part of it.

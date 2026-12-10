@@ -83,20 +83,12 @@ class APlanForOnePass(unittest.TestCase):
         self.assertEqual((), out.writes)
         self.assertEqual((NAME,), out.drops)
 
-    def test_a_roster_member_is_flagged_like_any_other_member(self):
+    def test_a_roster_member_is_never_flagged_and_its_row_is_dropped(self):
         out = deathhold.plan({NAME: loop()}, {NAME: 60}, {}, NOW, roster={NAME})
-        self.assertEqual(1, len(out.writes))
-        w = out.writes[0]
-        self.assertEqual(NAME, w.name)
-        self.assertEqual({"map": 1, "zone": 1377, "level": 60}, w.value)
-        self.assertEqual(NOW, w.since)
-        self.assertEqual((), out.drops)
-
-    def test_a_roster_member_standing_row_is_kept(self):
-        memos = {NAME: ({"map": 1, "zone": 1377, "level": 60}, NOW - 7200)}
-        out = deathhold.plan({NAME: loop()}, {NAME: 60}, memos, NOW, roster={NAME})
         self.assertEqual((), out.writes)
-        self.assertEqual((), out.drops)
+        memos = {NAME: ({"map": 1, "zone": 1377, "level": 60}, NOW - 60)}
+        out = deathhold.plan({NAME: loop()}, {NAME: 60}, memos, NOW, roster={NAME})
+        self.assertEqual((NAME,), out.drops)
 
     def test_a_member_this_pass_did_not_read_is_left_alone(self):
         memos = {"Other": ({"map": 1, "zone": 1377, "level": 60}, NOW - 60)}
@@ -162,8 +154,8 @@ class TheFormingLoop(unittest.TestCase):
     def test_the_escape_rule_still_needs_five(self):
         self.assertEqual({}, deathloop.loops(deaths(14, 4), {NAME: 50}))
 
-    def test_a_roster_member_is_flagged(self):
-        self.assertEqual(1, len(forming_plan(deaths(14, 3), roster={NAME}).writes))
+    def test_a_roster_member_is_never_flagged(self):
+        self.assertEqual((), forming_plan(deaths(14, 3), roster={NAME}).writes)
 
     def test_a_second_zone_is_flagged_and_the_first_row_kept(self):
         rows = deaths(14, 3, newest=1200) + deaths(15, 3, newest=60)

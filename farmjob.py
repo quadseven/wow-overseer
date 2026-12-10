@@ -679,9 +679,8 @@ DWELL_SECONDS = 120.0
 def stand_update(prev, spawns, leader_at, now):
     """(spawn key the leader stands at, since when) after this pass.
 
-    `prev` is the last answer. Keep its start while that spawn is in reach,
-    even when another is nearer. Start a new clock at the nearest spawn
-    after leaving the previous one, or return (None, 0.0) outside all spawns.
+    `prev` is the last answer. The start is kept while the leader stays at the
+    same spawn and restarts at another; (None, 0.0) when it stands at none.
     """
     if not leader_at or leader_at.get("map_id") is None:
         return (None, 0.0)
@@ -696,14 +695,14 @@ def stand_update(prev, spawns, leader_at, now):
         if int(spawn.zone_id or 0) != int(leader_at.get("zone_id") or 0):
             continue
         gap = gatheraim.yards(spawn, origin)
-        if gap < HOP_MIN_YARDS:
-            if prev and prev[1] and spawn_key(spawn) == prev[0]:
-                return prev
-            if best is None or gap < best[0]:
-                best = (gap, spawn)
+        if gap < HOP_MIN_YARDS and (best is None or gap < best[0]):
+            best = (gap, spawn)
     if best is None:
         return (None, 0.0)
-    return (spawn_key(best[1]), float(now))
+    key = spawn_key(best[1])
+    if prev and prev[0] == key and prev[1]:
+        return prev
+    return (key, float(now))
 
 
 def _hop(open_, reads, what, standing):

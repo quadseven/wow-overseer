@@ -31,8 +31,6 @@ from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 with stub_modules(pymysql=PYMYSQL):
     import classquest
     import questcatalogue as qc
-    import questworld as qw
-    import questledger
     import questers
     import questtickets as qt
 
@@ -206,7 +204,7 @@ def ticket_info():
             {"entry": 4489, "name": "Maiden's Folly Log"},
             {"entry": 4490, "name": "Spirit of Silverpine Log"},
         ],
-        qw.OBJECT_LOOT_SQL.format(ids=items): [
+        qc.OBJECT_LOOT_SQL.format(ids=items): [
             {"item": i, "entry": e} for i, e in CHESTS.items()
         ],
     }
@@ -229,10 +227,7 @@ def ledger_rows(reason):
 
 class TheTicketExplainsTheStoredReason(unittest.TestCase):
     def test_the_ticket_reason_is_the_quester_pass_reason(self):
-        self.assertEqual(
-            questledger.format_reason(questledger.BrokenKind.STALLED_UNSOURCED),
-            questers.STALLED_UNSOURCED,
-        )
+        self.assertEqual(qt.UNSOURCED_STALL_REASON, questers.STALLED_UNSOURCED)
 
     def test_the_world_rows_name_a_chest_for_every_item(self):
         text = qt.body(

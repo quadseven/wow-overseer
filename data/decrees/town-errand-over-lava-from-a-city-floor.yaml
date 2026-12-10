@@ -12,7 +12,7 @@ id: town-errand-over-lava-from-a-city-floor
 proves:
   - {repo: quadseven/wow-overseer, issue: 2457, criterion: "a death disc of lava condemns the liquid only: a walk whose ends stand well above the pool is not refused"}
   - {repo: quadseven/wow-overseer, issue: 1261, criterion: "a family at the bag floor beside a city banker is given its town errand and not refused for lava far below the floor"}
-fix: {repo: quadseven/wow-overseer, commit: "a3a66dab799ae38352054c47148c6b90e9ae5506"}
+fix: {repo: quadseven/wow-overseer, commit: "TODO"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 45m

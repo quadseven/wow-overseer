@@ -106,9 +106,6 @@ COLLATIONS = {
     # Bridge-owned (the guild coordinator), named in
     # bridge._ensure_guild_run_store the same way overseer_jev_judgment is.
     "overseer_guild_run": "utf8mb4_0900_ai_ci",
-    # Bridge-owned (the set swap, #3834), named in
-    # bridge._ensure_set_swap_store the same way.
-    "overseer_set_swap": "utf8mb4_0900_ai_ci",
     # Bridge-owned (the guild's asks and answers, #568), named in
     # guildsocial.ASK_TABLE_SQL and ANSWER_TABLE_SQL the same way.
     "overseer_guild_ask": "utf8mb4_0900_ai_ci",
@@ -220,7 +217,6 @@ STRING_COLUMNS = {
         }
     ),
     "overseer_dungeon_run": frozenset({"ended_reason", "leader_name", "state"}),
-    "overseer_set_swap": frozenset({"member", "state"}),
     "overseer_dungeon_run_report": frozenset({"outcome"}),
     "overseer_dungeon_run_summary": frozenset(
         {"character_name", "detail", "kind", "subject_name"}

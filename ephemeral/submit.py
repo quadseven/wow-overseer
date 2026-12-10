@@ -24,7 +24,7 @@ from . import anchors as anchors_mod
 from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
 from .ghx import GhError
 from .dispatch import finished as job_finished
-from .dispatch import read_node_memory
+from .dispatch import node_free_memory
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
@@ -380,24 +380,19 @@ def _control_auto(gh, decree, args, resolves, deltas):
     if not isinstance(history, list) or not all(isinstance(e, dict) for e in history):
         raise SubmitError("control history must be a JSON list of image sets")
     bridge_fix = fix["repo"].endswith("/wow-overseer")
-    key = controlauto.commit_key(fix["repo"])
     try:
         entry = controlauto.pick_control(
-            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix, key
+            history, lambda sha: fix_presence(gh, fix, sha), resolves, bridge_fix
         )
     except controlauto.NoControlError as exc:
         raise NoControlError(f"--control auto: {exc}") from exc
     except controlauto.AutoError as exc:
         raise SubmitError(f"--control auto: {exc}") from exc
-    # control_pin: the bridge commit for a bridge fix, else the overseer pin that
-    # sets the config baseline. control_fix_pin: the commit the fix was judged by.
     pin = entry["bridge_commit" if bridge_fix else "pin"]
-    fix_pin = entry[key]
     filled = {
         "control_worldserver": entry["worldserver"],
         "control_dbimport": entry["dbimport"],
         "control_pin": pin,
-        "control_fix_pin": fix_pin,
     }
     if bridge_fix:
         filled["control_bridge"] = entry["bridge"]  # pick_control checked it resolves
@@ -408,9 +403,8 @@ def _control_auto(gh, decree, args, resolves, deltas):
                 f"--control auto: the chosen set (pin {pin}) has no bridge image that still resolves"
             )
         filled["control_bridge"] = bridge
-    where = f", fix commit {fix_pin}" if fix_pin != pin else ""
     deltas.append(
-        f"control arm: chosen by --control auto from the history: pin {pin}{where}, "
+        f"control arm: chosen by --control auto from the history: pin {pin}, "
         f"worldserver {entry['worldserver']}"
     )
     return {**args, **filled}, entry
@@ -758,7 +752,7 @@ def _presence(cfg, gh, decree, arms, args, pins, arm_bridge=None, image_env=None
         if from_image and image and image_env and pin_var:
             read = imagecommit.valid_sha(image_env(image, pin_var))
         if arm == "control":
-            pin = args.get("control_fix_pin") or args.get("control_pin") or read
+            pin = args.get("control_pin") or read
         else:
             pin = (
                 args.get("treatment_pin")
@@ -792,22 +786,18 @@ def _pick_node(cfg, klass, wanted, kube=None):
         raise SubmitError(f"no configured node takes class {klass}")
     if kube is None:
         return eligible[0]
-    # Spread runs by the free memory the dispatcher last published (a node out of
-    # memory leaves its worlds Pending). A node at its cap of worlds is left for the
-    # others. A missing or stale map, or unreadable counts, keep config order.
-    free = read_node_memory(kube, time.time())
-    if free is None:
-        return eligible[0]
+    # Spread runs by free memory instead of piling every one on the first node
+    # listed (a node out of memory leaves its worlds Pending). A node at its
+    # cap of worlds is left for the others; unreadable stats keep config order.
     try:
         counts = _worlds_per_node(cfg, kube)
+        room = [
+            (node_free_memory(kube, name), name)
+            for name in eligible
+            if counts.get(name, 0) < cfg.nodes[name].max_worlds
+        ]
     except (KubeError, KeyError, TypeError, ValueError):
         return eligible[0]
-    room = [
-        (free[name], name)
-        for name in eligible
-        if isinstance(free.get(name), int)
-        and counts.get(name, 0) < cfg.nodes[name].max_worlds
-    ]
     if not room:
         return eligible[0]
     # Most free memory wins; ties keep config order (max keeps the first).

@@ -11,8 +11,8 @@
     "runs": [
       {
         "clear": false,
-        "credited": 18,
-        "of": 19,
+        "credited": 5,
+        "of": 6,
         "run": 41
       }
     ]
@@ -58,12 +58,12 @@
       ],
       "rows": [
         {
-          "bosses_done": 18,
-          "bosses_total": 19,
+          "bosses_done": 5,
+          "bosses_total": 6,
           "ended_unix": 1041,
           "guild": "Cave",
           "id": 41,
-          "keyword": "blackrock-depths",
+          "keyword": "razorfen-kraul",
           "members": "",
           "outcome": "cleared"
         }

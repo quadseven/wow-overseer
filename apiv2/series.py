@@ -43,7 +43,6 @@ from __future__ import annotations
 import statistics
 
 from apiv2 import _scope
-from apiv2._context import shared_build
 
 DAY = 86400
 HOUR = 3600
@@ -364,8 +363,8 @@ def series(query: dict, ctx) -> tuple[int, dict]:
     if name and not _scope.may_answer(ctx, name):
         return 404, {"error": "no such character", "name": name}
 
-    def _make(c) -> tuple[int, dict]:
-        rd = c.read
+    def _make() -> tuple[int, dict]:
+        rd = ctx.read
         now = float(_one(rd, _NOW_SQL)["now"])
         table = {int(r["level"]): int(r["xp"]) for r in rd.must(_XP_TABLE_SQL, ())}
         if name:
@@ -381,20 +380,23 @@ def series(query: dict, ctx) -> tuple[int, dict]:
         events = _events(rd, [int(c["guid"]) for c in chars], now)
         return 200, guild_series(row["name"], chars, events, table, now)
 
+    shared = getattr(ctx, "shared", None)
+    if shared is None:
+        return _make()
     cache_key = (
         "/api/v2/series?name=" + name if name else "/api/v2/series?guild=" + guild_name
     )
     not_found: list[tuple[int, dict]] = []
 
-    def _cached(c) -> dict:
-        code, payload = _make(c)
+    def _cached() -> dict:
+        code, payload = _make()
         if code != 200:
             not_found.append((code, payload))
             raise LookupError("not a cacheable series answer")
         return payload
 
     try:
-        return 200, shared_build(ctx, cache_key, _cached)
+        return 200, shared.get(cache_key, _cached)
     except LookupError:
         return not_found[0]
 

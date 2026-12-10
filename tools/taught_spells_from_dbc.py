@@ -15,7 +15,7 @@ USAGE
    d8c11abfcfe70596cb9068c0e97a1d9a too).
 
 2. The class trainer list, read-only through the agent_reader route
-   (quadseven/infra path/to/wow-dev-agent-db-reader):
+   (quadseven/infra production/oke/manifests/wow-dev-agent-db-reader):
 
      SELECT DISTINCT t.Requirement, ts.SpellId
      FROM acore_world.trainer_spell ts

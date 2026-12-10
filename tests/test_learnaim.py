@@ -602,37 +602,3 @@ class TheBridgeReallyRunsIt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class StaleRidingErrandIsCleared(unittest.TestCase):
-    """#3959: a learn errand for Riding (762) that the roster no longer asks
-    for is cleared. The failure was a rank that looked due for a member who
-    already held Riding 225: a due rank is never "over", so the errand stayed
-    forever and held the family's travel aim."""
-
-    def test_a_riding_errand_the_roster_does_not_ask_for_is_cleared(self):
-        row = learnaim.Row(
-            character="Grugg",
-            learn_skill=762,
-            travel_npc="trainer:4732",
-            leads=True,
-            wanted=(171, 182),
-            traded=(),
-            settled=(),
-            ranks=(),
-        )
-        plan = learnaim.plan([row])
-        self.assertEqual([(s.character, s.skill) for s in plan.clear], [("Grugg", 762)])
-
-    def test_a_riding_rank_still_due_keeps_the_errand(self):
-        row = learnaim.Row(
-            character="Grugg",
-            learn_skill=762,
-            travel_npc="trainer:4732",
-            leads=True,
-            wanted=(171, 182),
-            traded=(),
-            settled=(),
-            ranks=(762,),
-        )
-        self.assertEqual(learnaim.plan([row]).clear, ())

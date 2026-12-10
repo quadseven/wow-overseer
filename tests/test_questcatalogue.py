@@ -9,7 +9,6 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 import questcatalogue as qc  # noqa: E402
-import questworld as qw  # noqa: E402
 
 HORDE_ONLY = 2 | 16 | 32 | 128 | 512
 ALLIANCE_ONLY = 1 | 4 | 8 | 64 | 1024
@@ -160,9 +159,9 @@ class TheDropRead(unittest.TestCase):
         # loot-template row, the same class the quester loot read fixed
         # for quest 167. The catalogue read must pass those rows through
         # too, or the quests page lists the item with no source.
-        self.assertIn("acore_world.creature_questitem qi", qw.DROP_SQL)
-        self.assertIn("qi.ItemId AS item, c.entry AS entry", qw.DROP_SQL)
-        self.assertIn("c.entry = qi.CreatureEntry", qw.DROP_SQL)
+        self.assertIn("acore_world.creature_questitem qi", qc.DROP_SQL)
+        self.assertIn("qi.ItemId AS item, c.entry AS entry", qc.DROP_SQL)
+        self.assertIn("c.entry = qi.CreatureEntry", qc.DROP_SQL)
 
 
 class TheFilters(unittest.TestCase):

@@ -185,9 +185,11 @@ def quests(query: dict, ctx) -> tuple[int, dict]:
     )
 
 
-# The generic stall reason records one quester's objectives not moving, which
+# The questers' generic stall reason (questers.STALLED), stored verbatim on
+# a broken ledger row. It records one quester's objectives not moving, which
 # the quester pass itself does not read as a fact about the quest
-# (questledger.is_retryable_in_pass reads a stall as retryable, not broken).
+# (questers.ledger_state reads a stall row as stalled, not broken).
+STALL_REASON = questledger.STALLED
 STALL_REASON_EXPLAINED = (
     "Its objectives did not move for 2 hours of play for this quester. "
     "A stall is one quester's attempt, not a finding that the quest "
@@ -198,10 +200,9 @@ STALL_REASON_EXPLAINED = (
 def _attempt(row) -> dict:
     name = str(row.get("character_name") or "")
     reason = str(row.get("reason") or "")
-    kind = questledger.classify_reason(reason)
-    if kind is questledger.BrokenKind.FAILED:
+    if reason == questledger.FAILED_REASON:
         reason = "The quest log reported a failure. The cause was not recorded."
-    elif kind is questledger.BrokenKind.STALLED:
+    elif reason == STALL_REASON:
         reason = STALL_REASON_EXPLAINED
     return {
         "character": name,

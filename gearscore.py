@@ -238,19 +238,10 @@ def load_spec(spec: str) -> dict:
 
 
 def spec_ids() -> list:
-    """Every spec that has a data file, sorted.
-
-    The directory is read once: the files ship in the image and do not change
-    while it runs, and a glob on every call took a fifth of the bridge's core
-    on the dev realm (#3992)."""
-    return list(_spec_ids())
-
-
-@functools.lru_cache(maxsize=1)
-def _spec_ids() -> tuple:
+    """Every spec that has a data file, sorted."""
     skip = {"items", "situational", "ratings-l60", "weights-wowsims"}
     files = {p.stem for p in DATA_DIR.glob("*.json") if p.stem not in skip}
-    return tuple(sorted(files | set(DERIVED_SPECS)))
+    return sorted(files | set(DERIVED_SPECS))
 
 
 @functools.lru_cache(maxsize=None)
@@ -295,53 +286,6 @@ def rating_to_pct(stat: str, rating: float, class_name: str, level: int = 60) ->
     return rating / rating_per_pct(_RATING_KIND[stat], class_name, level)
 
 
-# --- memo ------------------------------------------------------------------
-#
-# THE SAME PIECE WAS SCORED OVER AND OVER (#3992). On the dev realm on
-# 2026-12-10 the bridge's one core went to gear scoring (stats_from_row 34%,
-# parse_enchantments 23%, spec_ids 19%, score 12% of the samples) while the
-# campaign queue pass ran past 25 minutes. The planners judge each member's
-# worn pieces again for every candidate they weigh, on every pass, and each
-# answer is a pure function of the piece's columns. So the answers are kept,
-# keyed by exactly the inputs they read.
-
-
-class BoundedMemo:
-    """Answers kept by key, all forgotten at once when `limit` is reached.
-
-    A key that cannot be hashed (a column holding a list) is computed and not
-    kept. Each read and write is one dict operation, safe across the bridge's
-    worker threads.
-    """
-
-    _MISS = object()
-
-    def __init__(self, limit: int):
-        self.limit = limit
-        self._store: dict = {}
-
-    def get(self, key, compute):
-        try:
-            hit = self._store.get(key, self._MISS)
-        except TypeError:
-            return compute()
-        if hit is self._MISS:
-            hit = compute()
-            if len(self._store) >= self.limit:
-                self._store.clear()
-            self._store[key] = hit
-        return hit
-
-    def clear(self) -> None:
-        self._store.clear()
-
-    def __len__(self) -> int:
-        return len(self._store)
-
-
-MEMO_LIMIT = 16384
-
-
 # --- item stats ------------------------------------------------------------
 
 
@@ -352,11 +296,6 @@ def stats_from_row(row: dict) -> dict:
     columns and `dmg_min1`/`dmg_max1`/`delay` (as `weapon_dps`). Stats that
     come from equip spells are not in the row; add them to the result.
     """
-    key = tuple(map(row.get, _ROW_STAT_COLUMNS))
-    return dict(_ROW_STATS.get(key, lambda: _stats_from_row(row)))
-
-
-def _stats_from_row(row: dict) -> dict:
     out: dict = {}
 
     def add(name, value):
@@ -377,20 +316,6 @@ def _stats_from_row(row: dict) -> dict:
         if mid > 0:
             out["weapon_dps"] = mid / (delay / 1000.0)
     return out
-
-
-# Every column `_stats_from_row` reads: its memo key.
-_ROW_STAT_COLUMNS = (
-    *(f"stat_type{n}" for n in range(1, 11)),
-    *(f"stat_value{n}" for n in range(1, 11)),
-    "armor",
-    "block",
-    *_RESISTANCES,
-    "delay",
-    "dmg_min1",
-    "dmg_max1",
-)
-_ROW_STATS = BoundedMemo(MEMO_LIMIT)
 
 
 def add_stats(base: dict, extra: dict) -> dict:
@@ -428,17 +353,6 @@ def score(item_stats: dict, spec: str, level: int = 60, slot: str = "") -> float
     `slot` picks the weapon DPS weight (main hand and two hand, off hand,
     ranged); it matters only for an item with `weapon_dps`.
     """
-    try:
-        key = (tuple(sorted(item_stats.items())), spec, level, slot)
-    except TypeError:
-        return _score(item_stats, spec, level, slot)
-    return _SCORES.get(key, lambda: _score(item_stats, spec, level, slot))
-
-
-_SCORES = BoundedMemo(MEMO_LIMIT)
-
-
-def _score(item_stats: dict, spec: str, level: int, slot: str) -> float:
     data = load_spec(spec)
     w = data["weights"]["values"]
     cls = data.get("rating_class") or data["class"]

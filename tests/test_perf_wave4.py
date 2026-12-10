@@ -1,6 +1,5 @@
 """Wave 4 backend SQL/API performance regressions: batching, caching, and scope."""
 
-import contextlib
 import pathlib
 import sys
 import unittest
@@ -137,12 +136,8 @@ class GuildAndSeriesSharedCache(unittest.TestCase):
         return fam
 
     def test_v2_guild_shares_200_and_never_caches_404(self):
-        current = {}
-        shared = readcache.ReadCache(
-            5.0, open_reader=lambda: contextlib.nullcontext(current["rd"])
-        )
+        shared = readcache.ReadCache(5.0)
         rd = realmread.Memory({v2_guild._GUILD_SQL: [{"guildid": 1, "name": "Cave"}]})
-        current["rd"] = rd
         server = mock.Mock()
         server.recap.zone_names.return_value = {}
         server.GEO.continents = {}
@@ -159,7 +154,6 @@ class GuildAndSeriesSharedCache(unittest.TestCase):
         # A 404 (guild row absent in DB) must not be cached.
         shared.clear()
         rd_miss = realmread.Memory({v2_guild._GUILD_SQL: []})
-        current["rd"] = rd_miss
         ctx_miss = Context(
             read=rd_miss, server=server, families=self._families(), shared=shared
         )
@@ -168,10 +162,7 @@ class GuildAndSeriesSharedCache(unittest.TestCase):
         self.assertEqual(len(rd_miss.asked), 2)
 
     def test_v2_series_shares_200_and_never_caches_404(self):
-        current = {}
-        shared = readcache.ReadCache(
-            5.0, open_reader=lambda: contextlib.nullcontext(current["rd"])
-        )
+        shared = readcache.ReadCache(5.0)
         rd = realmread.Memory(
             {
                 v2_series._NOW_SQL: [{"now": 1_800_000_000}],
@@ -182,7 +173,6 @@ class GuildAndSeriesSharedCache(unittest.TestCase):
                 v2_series._EVENTS_SQL: [],
             }
         )
-        current["rd"] = rd
         ctx = Context(read=rd, server=None, families=self._families(), shared=shared)
 
         c1, p1 = v2_series.series({"name": ["Grug"]}, ctx)
@@ -201,7 +191,6 @@ class GuildAndSeriesSharedCache(unittest.TestCase):
                 v2_series._MEMBER_SQL: [],
             }
         )
-        current["rd"] = rd_miss
         ctx_miss = Context(
             read=rd_miss, server=None, families=self._families(), shared=shared
         )

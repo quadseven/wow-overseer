@@ -46,7 +46,6 @@ from dataclasses import dataclass, replace
 import classic
 import levelroute
 import places
-import questworld
 
 HORDE = levelroute.HORDE
 ALLIANCE = levelroute.ALLIANCE
@@ -59,7 +58,6 @@ QUESTS_SQL = (
     "SELECT t.ID AS quest, t.LogTitle AS title, t.QuestLevel AS level, "
     "t.MinLevel AS min_level, t.QuestSortID AS sort, t.AllowableRaces AS races, "
     "t.StartItem AS provided_item, t.TimeAllowed AS time_allowed, "
-    "t.SuggestedGroupNum AS grp, "
     + "".join(
         "t.RequiredItemId%d AS item%d, t.RequiredItemCount%d AS item_count%d, "
         % (i, i, i, i)
@@ -86,6 +84,29 @@ CREATURE_NAMES_SQL = (
 )
 OBJECT_NAMES_SQL = (
     "SELECT entry, name FROM acore_world.gameobject_template WHERE entry IN ({ids})"
+)
+DROP_SQL = (
+    "SELECT l.Item AS item, c.entry AS entry FROM acore_world.creature_loot_template l "
+    "JOIN acore_world.creature_template c ON c.lootid = l.Entry WHERE l.Item IN ({ids}) "
+    "UNION SELECT r.Item, c.entry FROM acore_world.creature_loot_template l "
+    "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
+    "JOIN acore_world.creature_template c ON c.lootid = l.Entry "
+    "WHERE l.Reference <> 0 AND r.Item IN ({ids}) "
+    # A quest-only drop can be listed in creature_questitem without an
+    # ordinary loot-template row (Ghoul Rib for Ghoulish Effigy, #1931;
+    # the same class the quester loot read fixed for quest 167).
+    "UNION SELECT qi.ItemId AS item, c.entry AS entry "
+    "FROM acore_world.creature_questitem qi "
+    "JOIN acore_world.creature_template c ON c.entry = qi.CreatureEntry "
+    "WHERE qi.ItemId IN ({ids})"
+)
+# Chests that hold an item: a required item with one of these is not
+# "without a source" (#2735, #2736).
+OBJECT_LOOT_SQL = (
+    "SELECT DISTINCT l.Item AS item, g.entry AS entry "
+    "FROM acore_world.gameobject_loot_template l "
+    "JOIN acore_world.gameobject_template g ON g.type = 3 AND g.Data1 = l.Entry "
+    "WHERE l.Item IN ({ids})"
 )
 REWARD_SQL = (
     "SELECT ID AS quest, RewardItem1 AS item FROM acore_world.quest_template "
@@ -146,10 +167,6 @@ class Quest:
     # TimeAllowed in seconds, 0 when untimed: the log fails a timed quest whose
     # time runs out (questtickets reads such a failure as one quester's, #2291).
     time_allowed: int = 0
-    # SuggestedGroupNum: 0 or 1 is a quest one character may finish. The ticket
-    # pass counts a realm completion only for such a solo quest (questtickets.
-    # played_completions, #3418).
-    group: int = 0
 
     def view(self) -> dict:
         return {
@@ -263,7 +280,6 @@ def build(quest_rows, giver_rows) -> tuple:
                 classes=_int(row.get("classes")),
                 follows=_int(row.get("follows")),
                 time_allowed=_int(row.get("time_allowed")),
-                group=_int(row.get("grp")),
                 maps=frozenset(
                     by_quest.get(quest_id, {}).get("start", set())
                     | by_quest.get(quest_id, {}).get("end", set())
@@ -339,11 +355,10 @@ def load(read) -> tuple:
             int(r["entry"]): str(r.get("name") or "")
             for r in rows_for(OBJECT_NAMES_SQL, objective_ids)
         }
-        loot = questworld.load(read, item_ids)
-        drops = loot.drops
+        drops = rows_for(DROP_SQL, item_ids)
         rewards = rows_for(REWARD_SQL, item_ids)
         vendors = rows_for(VENDOR_SQL, item_ids)
-        object_loot = loot.object_loot
+        object_loot = rows_for(OBJECT_LOOT_SQL, item_ids)
         spawns = rows_for(SPAWN_COUNTS_SQL, objective_ids)
         object_spawns = rows_for(OBJECT_COUNTS_SQL, objective_ids)
         by_id = {int(r["quest"]): r for r in quest_rows}

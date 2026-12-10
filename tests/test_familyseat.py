@@ -59,17 +59,6 @@ class WhoIsLendable(unittest.TestCase):
     def test_never_the_head_whom_its_family_follows(self):
         self.assertNotIn("Grug", fs.lendable(GRUG_IDLE, set()))
 
-    def test_never_a_crafter_in_its_craft_window(self):
-        # (#2369) The protected crafter lends to nobody while its window
-        # stands; the rest of the family still lends, and it lends again
-        # once the window ends (an empty `crafting`).
-        self.assertEqual(fs.lendable(GRUG_IDLE, set(), crafting={"Og"}), {"Ugga"})
-        self.assertEqual(
-            fs.lendable(GRUG_IDLE, set(), crafting={"Grug"}),
-            {"Ugga", "Og"},
-        )
-        self.assertEqual(fs.lendable(GRUG_IDLE, set()), {"Ugga", "Og"})
-
     def test_never_a_family_on_a_campaign_job(self):
         for job in ("dungeon", "dungeon:deadmines", "raid:molten-core", "town run"):
             with self.subTest(job):

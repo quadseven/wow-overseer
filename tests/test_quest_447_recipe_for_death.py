@@ -25,7 +25,6 @@ import unittest
 
 import classquest
 import questers
-import questledger
 from test_questers import ended, giver, mirra, quest, spawn
 
 SILVERPINE = 130
@@ -95,24 +94,18 @@ class ARecipeForDeathWithOneUnsourcedItemIsNotTaken(unittest.TestCase):
         cat = recipe_world(spawn_spiders=False)
         plan = questers.plan(cat, member(), questers.Clock(), 0.0)
         self.assertTrue(plan.move is None or plan.move.quest != RECIPE_FOR_DEATH)
-        expected_reason = questledger.format_reason(
-            questledger.BrokenKind.UNSOURCED_ITEM, SKITTERING_BLOOD
-        )
         self.assertEqual(
             [b.reason for b in plan.broken if b.quest == RECIPE_FOR_DEATH],
-            [expected_reason],
+            [questers.UNSOURCED_ITEM % SKITTERING_BLOOD],
         )
 
     def test_hearts_with_no_spawned_dropper_are_recorded_unsourced(self):
         cat = recipe_world(spawn_bears=False)
         plan = questers.plan(cat, member(), questers.Clock(), 0.0)
         self.assertTrue(plan.move is None or plan.move.quest != RECIPE_FOR_DEATH)
-        expected_reason = questledger.format_reason(
-            questledger.BrokenKind.UNSOURCED_ITEM, BEAR_HEART
-        )
         self.assertEqual(
             [b.reason for b in plan.broken if b.quest == RECIPE_FOR_DEATH],
-            [expected_reason],
+            [questers.UNSOURCED_ITEM % BEAR_HEART],
         )
 
 
@@ -139,12 +132,9 @@ class ARecipeForDeathWithSpawnedSourcesWorks(unittest.TestCase):
             plan = questers.plan(
                 cat, holder(), clock, 600.0 * minute, last_quest=RECIPE_FOR_DEATH
             )
-        expected_reason = questledger.format_reason(
-            questledger.BrokenKind.STALLED_UNSOURCED_ITEM, BEAR_HEART
-        )
         self.assertEqual(
             [b.reason for b in plan.broken if b.quest == RECIPE_FOR_DEATH],
-            [expected_reason],
+            [questers.STALLED_UNSOURCED_ITEM % BEAR_HEART],
         )
 
 

@@ -1,25 +1,17 @@
-# A quester hunts the Bracers of Rock Binding and turns in quest 712. The
-# aim reaches the quester pass itself: an aimed held quest is worked before
-# nearer work (#3560). The cast stands at Lotwil Veriatus, the giver, where
-# the November quester held the quest incomplete 0/5 for a day and never
-# worked it - a pinned position keeps the proof about selection and the
-# hunt, not about a far walk from wherever the live clone last stood.
+# A quester hunts the Bracers of Rock Binding and turns in quest 712.
 decree: v1
 id: study-of-the-elements-rock-quest-712-completable
 proves:
   - {repo: quadseven/wow-overseer, issue: 3560, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
   - {repo: quadseven/wow-overseer, issue: 3560, criterion: "Live: The ledger reason is gone or explained"}
-# The squash merge that teaches the quester pass the roster's aim (#3947),
-# on the default branch, so the proof arms split on it - the repin the
-# heirloom decree needed (#3701).
-fix: {repo: quadseven/wow-overseer, commit: "e496b9a717910358bb1fa806d9206558784e0ade"}
+fix: {repo: quadseven/wow-overseer, commit: "b3580a8976f4445a6f5f9c765fe9227bf0b8431a"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 2h
 cast:
   - who: Fizzik
-    set: {alive: true, level: 42, quests: {711: rewarded, 712: incomplete}, free_backpack_slots: 5, at: {creature: "Lotwil Veriatus"}}
-    ceiling: "level 42, quest 711 and 712 statuses, the giver's position, and five free backpack slots; no items, gold, or gear"
+    set: {alive: true, level: 42, quests: {711: rewarded, 712: incomplete}, free_backpack_slots: 5}
+    ceiling: "level 42, quest 711 and 712 statuses, and five free backpack slots; no items, gold, or gear"
 act:
   - at: 0s
     quest_aim: {who: Fizzik, quest: 712}

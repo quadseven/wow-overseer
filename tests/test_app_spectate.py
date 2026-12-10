@@ -6,7 +6,6 @@ id and nothing else, and that a refusal is shown in words.
 """
 
 import json
-import time
 import unittest
 
 from test_app_flagship import app_file, needs_node, run_node
@@ -157,83 +156,6 @@ class TheCameraCard(unittest.TestCase):
     def test_names_from_the_realm_are_escaped(self):
         bad = dict(RUN, guild="<img src=x onerror=alert(1)>")
         m = stage(cam(active=True, run=285), runs=(bad,))
-        self.assertNotIn("<img", m)
-
-    def test_the_confirmed_watch_names_the_character_guild_and_place(self):
-        w = {
-            "watcher": "Watcher",
-            "target": "Crag",
-            "target_guild": "Cave",
-            "zone": "Gnomeregan",
-            "subzone": "Engineering Labs",
-            "map": 90,
-            "instance": 1,
-            "attached": True,
-            "attached_since": time.time() - 180,
-            "last_replace_reason": "",
-            "refusal_reason": "",
-        }
-        m = stage(cam(active=True, run=285, target="Crag", watch=w, expires_in=27 * 60))
-        self.assertIn("data-spectate-watch", m)
-        self.assertIn("Watching Crag (Cave), Gnomeregan, Engineering Labs", m)
-        self.assertIn("for 3 minutes", m)
-        self.assertIn("lapses in 27 minutes", m)
-
-    def test_a_refused_watch_renders_its_reason(self):
-        w = {
-            "watcher": "Watcher",
-            "target": "Crag",
-            "target_guild": "Cave",
-            "zone": "",
-            "subzone": "",
-            "map": 0,
-            "instance": 0,
-            "attached": False,
-            "attached_since": None,
-            "last_replace_reason": "",
-            "refusal_reason": "Crag is offline",
-        }
-        m = stage(
-            cam(
-                active=True,
-                run=285,
-                target="Crag",
-                state="refused",
-                arrived=False,
-                reason="Crag is offline",
-                watch=w,
-            )
-        )
-        self.assertIn("data-spectate-refusal", m)
-        self.assertIn("Could not watch Crag (Cave): Crag is offline", m)
-        self.assertNotIn("Now watching", m)
-
-    def test_a_refusal_is_escaped(self):
-        w = {
-            "watcher": "Watcher",
-            "target": "<img src=x onerror=alert(1)>",
-            "target_guild": "",
-            "zone": "",
-            "subzone": "",
-            "map": 0,
-            "instance": 0,
-            "attached": False,
-            "attached_since": None,
-            "last_replace_reason": "",
-            "refusal_reason": "<script>alert(1)</script>",
-        }
-        m = stage(
-            cam(
-                active=True,
-                run=285,
-                target="Crag",
-                state="refused",
-                arrived=False,
-                reason="<script>alert(1)</script>",
-                watch=w,
-            )
-        )
-        self.assertNotIn("<script>", m)
         self.assertNotIn("<img", m)
 
 

@@ -71,32 +71,6 @@ def compare(
                 "run %s: %s %s, %s %s"
                 % (run, words[0], want.get(run), words[1], got.get(run))
             )
-    problems.extend(
-        _compare_items(expected.get("items", []), observed.get("items", []), words)
-    )
-    return problems
-
-
-def _item_text(claim: dict) -> str:
-    return "%s %s (%s)" % (claim["member"], claim["entry"], claim["source"])
-
-
-def _compare_items(want: list, got: list, words: tuple) -> list:
-    """Gear claims as a multiset: each claim the record holds must be observed
-    once, and each observed claim the record lacks is a problem."""
-    remaining = list(got)
-    problems = []
-    for claim in want:
-        if claim in remaining:
-            remaining.remove(claim)
-        else:
-            problems.append(
-                "item %s: %s it, %s nothing" % (_item_text(claim), words[0], words[1])
-            )
-    for claim in remaining:
-        problems.append(
-            "item %s: %s nothing, %s it" % (_item_text(claim), words[0], words[1])
-        )
     return problems
 
 

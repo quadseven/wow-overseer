@@ -21,10 +21,7 @@ the pass's walk (BEAST_YARDS, or FAR_BEAST_YARDS on a far walk): a walk to that
 spawn, then `use-spell-on creature:<entry> spell:1515` (quadseven/mod-overseer,
 the cast a client sends at its target). The core tames it or does not. A beast
 this hunter was walked to lately is left for another (AVOID_MINUTES), so a beast
-that died, wandered or could not be reached is not asked for again at once. A
-walk refused for the hunter's own passing state (a fight, a flight, another
-verb's hold: PASSING_WALK_REASONS) leaves the beast free, and a death on the
-way leaves every beast near that spawn for DEATH_AVOID_MINUTES (avoided).
+that died, wandered or could not be reached is not asked for again at once.
 
 NOTHING IS GRANTED. No pet is created here: the core's TAME_CREATURE effect
 makes it when the channel ends with the beast alive.
@@ -47,37 +44,6 @@ ACTION = "hunterpet"
 COOLDOWN_MINUTES = 20
 # A beast walked to lately is left for another this long.
 AVOID_MINUTES = 90
-# A WALK REFUSED FOR THE HUNTER'S OWN STATE SAYS NOTHING ABOUT THE BEAST
-# (2026-12-07). Read on the dev realm: of a petless level 50 hunter's 19 tame
-# walks from 2026-12-04 21:00 to 2026-12-07 13:43 UTC, 10 were refused "held by
-# another verb", "on a flight path" or "a walk is already under way", and each
-# left its beast avoided for AVOID_MINUTES and the step cooling, so the hunter
-# was sent ever farther, across lethal ground, while the near beasts stood
-# untried. These words (mod-overseer's SpawnWalkRefusal, matched exactly) leave
-# the beast free; the step asks again on the short clock (guildjobs).
-PASSING_WALK_REASONS = frozenset(
-    {
-        "character is in combat",
-        "character is on a flight path",
-        "character is logging out",
-        "character is not in the world",
-        "character is inside an instance or battleground",
-        "a walk is already under way for this character",
-        "character is held by another verb",
-        "entered combat on the way to the spawn",
-        "took a flight on the way to the spawn",
-        "left the world on the way to the spawn",
-        "the realm has as many far walks under way as it allows",
-    }
-)
-# A DEATH ON THE WAY MARKS THE GROUND, NOT ONE SPAWN. The same hunter died on
-# the way to beasts in Searing Gorge, then was sent to the next spawn of the
-# same pack. After a death on the way, every beast within DEATH_YARDS of that
-# spawn is left for DEATH_AVOID_MINUTES (classquest.DEATH_BACKOFF_MINUTES, the
-# hold a class quest spawn gets after deaths on the way).
-DEATH_REASON = "died on the way to the spawn"
-DEATH_YARDS = 400.0
-DEATH_AVOID_MINUTES = 360
 # At most this many tame steps per guild per pass.
 STEPS_PER_GUILD = 4
 # How far a hunter is sent for a beast on a walk the module takes without a
@@ -184,50 +150,14 @@ def beasts_from_rows(rows) -> tuple:
     return tuple(out)
 
 
-def passing_walk(r) -> bool:
-    """Whether a tame walk row failed for the hunter's own passing state
-    (PASSING_WALK_REASONS), which says nothing about the beast or the way."""
-    return (
-        r.action == ACTION
-        and r.walk
-        and r.status in ("error", "unchanged")
-        and (getattr(r, "refusal", "") or getattr(r, "reason", ""))
-        in PASSING_WALK_REASONS
-    )
-
-
-def _died_on_way(r) -> bool:
-    return (getattr(r, "refusal", "") or getattr(r, "reason", "")) == DEATH_REASON
-
-
-def avoided(name, recent, beasts=()) -> frozenset:
-    """The beast spawns this hunter is not sent to now: each it was walked to
-    inside AVOID_MINUTES, unless the walk failed for a passing reason
-    (passing_walk), and every beast in `beasts` within DEATH_YARDS of a spawn
-    it died on the way to inside DEATH_AVOID_MINUTES."""
-    rows = [
-        r for r in recent or ()
+def avoided(name, recent) -> frozenset:
+    """The beast spawns this hunter was walked to inside AVOID_MINUTES."""
+    return frozenset(
+        int(r.spawn)
+        for r in recent or ()
         if r.name == name and r.action == ACTION and r.walk and r.spawn
-    ]  # fmt: skip
-    out = {
-        int(r.spawn)
-        for r in rows
-        if int(r.age_minutes) < AVOID_MINUTES and not passing_walk(r)
-    }
-    dead = {
-        int(r.spawn)
-        for r in rows
-        if _died_on_way(r) and int(r.age_minutes) < DEATH_AVOID_MINUTES
-    }
-    out |= dead
-    marks = [b for b in beasts or () if b.guid in dead]
-    for b in beasts or ():
-        if any(
-            b.map_id == d.map_id and math.hypot(b.x - d.x, b.y - d.y) <= DEATH_YARDS
-            for d in marks
-        ):
-            out.add(b.guid)
-    return frozenset(out)
+        and int(r.age_minutes) < AVOID_MINUTES
+    )  # fmt: skip
 
 
 def reach(cap) -> float:

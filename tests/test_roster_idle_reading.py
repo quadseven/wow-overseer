@@ -102,16 +102,8 @@ class TheIdleLineIsEarned(unittest.TestCase):
         )
         self.assertFalse(by["Oak"]["stuck"])
 
-    def test_a_class_hold_from_the_last_pass_still_names_its_reason(self):
-        # The family pass writes its holds about every 30 minutes (live reads,
-        # 2026-12-09): a reason 35 minutes old is the last one written, not an idle seat.
-        by, _ = roster(facts=class_hold(35 * 60))
-        self.assertEqual(
-            by["Oak"]["step"], "Last class quest hold: the member is in combat."
-        )
-
-    def test_a_class_hold_expires_after_two_planner_cycles_and_grace(self):
-        by, _ = roster(facts=class_hold(2 * 900 + 600 + 1))
+    def test_a_class_hold_expires_after_the_planner_cadence_and_grace(self):
+        by, _ = roster(facts=class_hold(25 * 60 + 1))
         self.assertEqual(by["Oak"]["line"], "Idle: no errand and no hold found.")
 
     def test_a_newer_job_or_completion_precedes_the_last_class_hold(self):

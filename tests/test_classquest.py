@@ -21,7 +21,6 @@ import guildjobs
 import guildlevel
 import guildroute
 import member_rungs
-import questworld
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -185,17 +184,19 @@ class TheBook(unittest.TestCase):
         self.assertEqual(classquest.klass_of({"classes": 1024, "sort": 0}), 11)
 
     def test_the_statements_name_the_world_database(self):
-        for sql in (classquest.QUESTS_SQL, classquest.GIVERS_SQL, questworld.DROP_SQL):
+        for sql in (classquest.QUESTS_SQL, classquest.GIVERS_SQL, classquest.LOOT_SQL):
             self.assertIn("acore_world.", sql)
         self.assertIn("AllowableClasses", classquest.QUESTS_SQL)
 
     def test_loot_read_resolves_creature_reference_tables(self):
-        self.assertIn("reference_loot_template", questworld.DROP_SQL)
+        self.assertIn("reference_loot_template", classquest.LOOT_SQL)
 
     def test_loot_read_resolves_quest_only_creature_items(self):
-        self.assertIn("SELECT qi.ItemId AS item, c.entry AS entry", questworld.DROP_SQL)
-        self.assertIn("acore_world.creature_questitem qi", questworld.DROP_SQL)
-        self.assertIn("c.entry = qi.CreatureEntry", questworld.DROP_SQL)
+        self.assertIn(
+            "SELECT qi.ItemId AS item, ct.entry AS entry", classquest.LOOT_SQL
+        )
+        self.assertIn("acore_world.creature_questitem qi", classquest.LOOT_SQL)
+        self.assertIn("ct.entry = qi.CreatureEntry", classquest.LOOT_SQL)
 
 
 class TheNextMove(unittest.TestCase):

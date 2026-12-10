@@ -666,10 +666,6 @@ AGREE_SQL = (
     "FROM overseer_jev_judgment WHERE backend = 'openai' AND agree IS NOT NULL "
     "AND created_at > NOW() - INTERVAL %s DAY GROUP BY kind"
 )
-# The bridge ensures idx_backend_time_kind_agree (backend, created_at, kind,
-# agree) on the table, which answers AGREE_SQL as one covering index range
-# (#3624). Without it the statement walks every kind's index entries with a
-# row lookup per entry and can pass the site's read timeout.
 CALLS_PAGE = 5000
 PRUNE_DAYS = 100
 PRUNE_SQL = "DELETE FROM overseer_jev_spend WHERE created_at < NOW() - INTERVAL %s DAY"

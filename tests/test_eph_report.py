@@ -177,45 +177,6 @@ class ReportTest(unittest.TestCase):
         self.assertIn("checkbox: ticked", comment)
         self.assertFalse(any('"state": "closed"' in (x[2] or "") for x in writes))
 
-    def test_a_met_standard_opens_with_the_shared_ticket_evidence_section(self):
-        self._run(body=f"## Acceptance\n- [ ] {BOX} today\n  Proof: decree {DECREE}\n")
-        comment = self._comment()
-        self.assertTrue(comment.startswith("## Ticket evidence\n\n"))
-        lines = comment.splitlines()
-        self.assertEqual(lines[2], f"- [x] {BOX} today")
-        self.assertTrue(
-            lines[3].startswith(f"  Evidence: decree `{DECREE}` (batch {BATCH}) met")
-        )
-        self.assertIn(f"<!-- eph-report:v1 {DECREE} ", comment)
-
-    def test_a_failed_verdict_posts_no_ticket_evidence_section(self):
-        for kwargs in (
-            {"treatment": ["PASS", "FAIL", "PASS"]},
-            {"box": "a different acceptance criterion"},
-        ):
-            with self.subTest(**kwargs):
-                self.fg.comments.clear()
-                self._run(**kwargs)
-                self.assertNotIn("Ticket evidence", self._comment())
-                self.assertTrue(self._comment().startswith("<!-- eph-report:v1 "))
-
-    def test_single_list_proof_uses_its_criterion(self):
-        rec = batch(box="unused legacy box")
-        rec["proves"] = [{"repo": REPO, "issue": ISSUE, "criterion": BOX}]
-        preview = self._run(rec=rec)
-        self.assertIn(f"- [x] {BOX}", preview["updated_issue_body"])
-        self.assertEqual([method for method, _, _ in self._writes()], ["PATCH", "POST"])
-
-    def test_ambiguous_or_foreign_list_proof_does_not_write(self):
-        target = {"repo": REPO, "issue": ISSUE, "criterion": BOX}
-        for proves in (
-            [target, {**target, "issue": 45}],
-            [{**target, "repo": "org/other"}],
-        ):
-            with self.subTest(proves=proves), self.assertRaises(report.ReportError):
-                self._run(rec={**batch(), "proves": proves})
-        self.assertEqual(self._writes(), [])
-
     def test_one_pair_only_posts_but_does_not_tick(self):
         rec = batch(pair_count=1)
         rec["runs_wanted"] = {"control": 3, "treatment": 3}

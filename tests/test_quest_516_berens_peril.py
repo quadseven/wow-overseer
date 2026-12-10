@@ -116,7 +116,7 @@ class BerensPeril(unittest.TestCase):
 
     def test_it_is_not_a_group_s_quest(self):
         peril = peril_world().quest(QUEST_ID)
-        self.assertFalse(classquest.elite_only(peril))
+        self.assertFalse(classquest._elite_only(peril))
         self.assertEqual(classquest.blocker_of(peril, quester())[0], "")
 
     def test_a_quester_holding_it_hunts_the_drudgers_then_the_guardians(self):

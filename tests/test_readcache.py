@@ -9,7 +9,6 @@ against: the guild-route read behind /api/wealth and the per-member rescoring
 behind /api/raidgoals.
 """
 
-import contextlib
 import json
 import pathlib
 import sys
@@ -87,37 +86,6 @@ class TheCache(unittest.TestCase):
         cache.get("/a", build)
         cache.get("/a", build)
         self.assertEqual(build.calls, 2)
-
-    def test_discard_forgets_one_key_and_leaves_the_others(self):
-        self.cache.get("/a", Counter("a"))
-        self.cache.get("/b", Counter("b"))
-        self.cache.discard("/a")
-        self.assertEqual(sorted(self.cache._entries), ["/b"])
-        build = Counter("a")
-        self.assertEqual(self.cache.get("/a", build), "a 1")
-        self.assertEqual(build.calls, 1)
-        self.assertEqual(self.cache.get("/b", Counter("b")), "b 1")
-
-    def test_discard_detaches_an_in_flight_build(self):
-        started, release = threading.Event(), threading.Event()
-        cache = self.cache
-        result = []
-
-        def old():
-            started.set()
-            release.wait(5)
-            return "before order"
-
-        thread = threading.Thread(target=lambda: result.append(cache.get("/a", old)))
-        thread.start()
-        self.assertTrue(started.wait(5))
-        cache.discard("/a")
-        self.assertEqual(cache.get("/a", lambda: "after order"), "after order")
-        release.set()
-        thread.join(5)
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(result, ["before order"])
-        self.assertEqual(cache.get("/a", lambda: "wrong"), "after order")
 
     def test_old_entries_go_and_the_count_is_capped(self):
         cache = readcache.ReadCache(5.0, max_entries=2, clock=self.clock)
@@ -453,10 +421,7 @@ class RosterAndStuckAreOneBuild(unittest.TestCase):
     PAYLOAD = {"members": [], "checked_at": 1, "basis": "b"}
 
     def test_stuck_reuses_the_rosters_build(self):
-        shared = readcache.ReadCache(
-            5.0, open_reader=lambda: contextlib.nullcontext(None)
-        )
-        ctx = Context(read=None, server=None, shared=shared)
+        ctx = Context(read=None, server=None, shared=readcache.ReadCache(5.0))
         with mock.patch.object(
             members, "_build_roster", return_value=self.PAYLOAD
         ) as build:

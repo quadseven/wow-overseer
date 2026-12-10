@@ -115,7 +115,7 @@ class VanquishTheBetrayers(unittest.TestCase):
 
     def test_it_is_not_a_group_s_quest(self):
         betrayers = betrayers_world().quest(QUEST_ID)
-        self.assertFalse(classquest.elite_only(betrayers))
+        self.assertFalse(classquest._elite_only(betrayers))
         self.assertEqual(classquest.blocker_of(betrayers, quester())[0], "")
 
     def test_a_quester_holding_it_hunts_each_creature_in_turn(self):

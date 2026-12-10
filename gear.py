@@ -1676,10 +1676,6 @@ class Equip:
     item_level: int
     worn_level: int
     reason: str
-    # (entry, item_instance guid) of each worn piece this pick takes off, in
-    # the order the core displaces them. Empty for an empty slot. A set swap
-    # reads it to record exactly what the situational piece replaced (#3834).
-    replaced: tuple = ()
 
     @property
     def command(self) -> str:

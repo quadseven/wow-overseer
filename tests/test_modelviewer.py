@@ -338,7 +338,7 @@ class TheEndpoint(unittest.TestCase):
         self.assertIn("except urllib.error.HTTPError", fetch)
 
     # test_the_cache_is_an_emptydir_on_the_pod removed here: it asserted
-    # against quadseven/infra's path/to/wow/80-map.yaml,
+    # against quadseven/infra's production/oke/manifests/wow/80-map.yaml,
     # which this repo does not carry (infra owns the deployment manifests).
     # An equivalent assertion should live in infra's own render-test suite
     # for that manifest instead - see the tracking issue for this split.

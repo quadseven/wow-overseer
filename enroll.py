@@ -15,7 +15,7 @@ WHAT IT REFUSES TO DO, AND THE ORDER THOSE REFUSALS MATTER IN. It creates no
 accounts and no characters: `Player::Create` is only wired into
 `RandomPlayerbotFactory` in this pinned core, so a character is made by a
 person at a game client and never server-side (see `tools/seed_roster.py` and
-quadseven/infra's `path/to/wow-dev/README.md`). It never re-homes a row that already
+quadseven/infra's `production/oke/manifests/wow-dev/README.md`). It never re-homes a row that already
 belongs to another cohort. And it refuses the whole enrollment, not merely a
 candidate, when the world cannot yet tell two cohorts apart - see THE TWO
 GATES below, which is the part of this file worth reading first.

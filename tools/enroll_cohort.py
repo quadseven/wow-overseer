@@ -20,7 +20,7 @@ character, its race, its guild, its existing cohort - comes from SELECTs. It
 creates no accounts and no characters: `Player::Create` is only wired into
 `RandomPlayerbotFactory` in this pinned core, so characters are made by a
 person at a game client (see `seed_roster.py` and quadseven/infra's
-path/to/wow-dev/README.md).
+production/oke/manifests/wow-dev/README.md).
 
 THE ONE FACT THIS TOOL CANNOT PROBE, AND SO REFUSES TO GUESS. Whether the
 running worldserver's mod-overseer reads the `family` column is a property of

@@ -488,19 +488,6 @@ class TheLeaderDwellsAtANode(unittest.TestCase):
         again = farmjob.stand_update(first, (near, far), here, 130.0)
         self.assertEqual(again, first)
 
-    def test_a_nearer_spawn_does_not_restart_an_in_range_dwell(self):
-        first, second, far = spawn(0, 0), spawn(30, 0), spawn(300, 0)
-        spawns = (first, second, far)
-        stand = farmjob.stand_update(None, spawns, leader_at(0, 0, zone=490), 100.0)
-        here = leader_at(25, 0, zone=490)
-        stand = farmjob.stand_update(stand, spawns, here, 160.0)
-        step = farmjob.decide(
-            order(),
-            reads(spawns=spawns, leader_at=here, stood_since=stand[1], now=220.0),
-        )
-        self.assertEqual(step.action, farmjob.HOP)
-        self.assertEqual(step.spawn, far)
-
     def test_a_spawn_in_another_zone_does_not_start_the_clock(self):
         across = spawn(0, 10, zone=361)
         got = farmjob.stand_update(

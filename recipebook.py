@@ -151,7 +151,7 @@ def use_command(*, item_guid: int | None = None, entry: int | None = None) -> st
 
 @dataclass(frozen=True)
 class Held:
-    """One class-9 item in a character's carried inventory or bank.
+    """One class-9 item sitting in one character's bags.
 
     `recipe_spell` is item_template.spellid_2, which is what the item teaches.
     It is carried for the log and for the report and is deliberately NOT used to
@@ -169,7 +169,6 @@ class Held:
     recipe_spell: int = 0
     allowable_class: int = -1
     required_level: int = 0
-    carried: bool = True
 
 
 @dataclass(frozen=True)
@@ -291,8 +290,6 @@ def plan_learns(
     for item in sorted(
         held, key=lambda h: (h.holder, -int(h.required_rank), int(h.item_guid))
     ):
-        if not item.carried:
-            continue
         mine = skills.get(item.holder, {})
         if (item.holder, int(item.entry)) in settled:
             skipped.append(
@@ -459,7 +456,7 @@ def plan_purchases(
                house or the neutral one, never the other side's.
     `settled`  entries the worldserver has already refused for that character.
                Keyed (character, entry) like plan_learns'.
-    `carried`  (character, entry) pairs already owned, including banked copies.
+    `carried`  (character, entry) pairs that character is ALREADY HOLDING.
 
     WHY `carried` IS NOT OPTIONAL IN PRACTICE, even though the signature allows
     it to be omitted. A recipe teaches its spell once and is destroyed doing it,

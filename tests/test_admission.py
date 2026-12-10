@@ -39,16 +39,6 @@ class Gates(unittest.TestCase):
         self.assertEqual(verdict.gate, cq.GATE_ERRAND)
         self.assertIn("dungeon:rfc", verdict.reason)
 
-    def test_a_crafter_in_its_craft_window_withholds_then_admits(self):
-        verdict = decide(craft_window=True)
-        self.assertEqual(verdict.gate, cq.GATE_CRAFT)
-        self.assertIn("craft window", verdict.reason)
-        self.assertEqual(decide(), cq.Admit())
-
-    def test_the_craft_window_speaks_after_the_errand(self):
-        verdict = decide(errand_active=True, craft_window=True)
-        self.assertEqual(verdict.gate, cq.GATE_ERRAND)
-
     def test_funded_gear_gap_withholds(self):
         self.assertEqual(decide(gear={"Grug": NAKED}).gate, cq.GATE_GEAR)
 
@@ -152,7 +142,6 @@ class ChainNamesTheSameGates(unittest.TestCase):
         used |= set(re.findall(r'else\s*"([a-z-]+)"\)', body))
         gates = {
             cq.GATE_ERRAND,
-            cq.GATE_CRAFT,
             cq.GATE_GEAR,
             cq.GATE_BAG_STUCK,
             cq.GATE_BAG_FULL,

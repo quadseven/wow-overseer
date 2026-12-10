@@ -79,7 +79,7 @@ class TheEndpointIsAnAdapter(unittest.TestCase):
         each roster row belongs to, both read in the console's own fetch."""
         fetch = SERVER[SERVER.index("def _fetch_decree") :]
         fetch = fetch[: fetch.index("def _fetch_roster_rows")]
-        self.assertIn("WHERE kind = 'job' GROUP BY kind, target_name", fetch)
+        self.assertIn("WHERE kind = 'job' GROUP BY target_name", fetch)
         self.assertIn('"newest_job_rows": newest_job_rows', fetch)
         self.assertIn("_with_family(rd, roster_rows)", fetch)
         self.assertIn("SELECT name, family FROM overseer_roster", fetch)

@@ -28,7 +28,6 @@ import classquest
 import classuse
 import guildjobs
 import guildroute
-import questworld
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
@@ -337,7 +336,7 @@ class TheUsesAreReadFromTheWorld(unittest.TestCase):
     def test_the_new_reads_name_the_world_database_and_the_spell_condition(self):
         for sql in (
             classquest.USE_ITEMS_SQL,
-            questworld.OBJECT_LOOT_SQL,
+            classquest.CHEST_SQL,
             classquest.OBJECT_SPAWNS_SQL,
         ):
             self.assertIn("acore_world.", sql)
@@ -359,17 +358,15 @@ class TheUsesAreReadFromTheWorld(unittest.TestCase):
             "CREATE TABLE acore_world.gameobject_template "
             "(entry INTEGER, type INTEGER, Data1 INTEGER)"
         )
-        db.executemany(
-            "INSERT INTO acore_world.gameobject_loot_template VALUES (?, ?)",
-            [(1673, 3418), (1673, 3418)],
+        db.execute(
+            "INSERT INTO acore_world.gameobject_loot_template VALUES (1673, 3418)"
         )
         db.executemany(
             "INSERT INTO acore_world.gameobject_template VALUES (?, ?, ?)",
             [(90003, 3, 1673), (90004, 5, 1673), (90005, 10, 1673)],
         )
         rows = [
-            dict(row)
-            for row in db.execute(questworld.OBJECT_LOOT_SQL.format(ids="3418"))
+            dict(row) for row in db.execute(classquest.CHEST_SQL.format(items="3418"))
         ]
         db.close()
         self.assertEqual(rows, [{"item": 3418, "entry": 90003}])
@@ -940,7 +937,7 @@ class TheBridgeFollowsTheAnswer(unittest.TestCase):
     def test_the_book_reads_the_uses_and_the_bags_carry_their_items(self):
         for needle in (
             "classquest.USE_ITEMS_SQL",
-            "questworld.OBJECT_LOOT_SQL",
+            "classquest.CHEST_SQL",
             "classquest.OBJECT_SPAWNS_SQL",
             "book.watch_items()",
         ):
@@ -957,7 +954,7 @@ class TheBridgeFollowsTheAnswer(unittest.TestCase):
         self.assertIn('provided = {int(r["provided0"]) for r in quests', body)
         self.assertNotIn('r[f"provided{i}"]', body)
         self.assertIn('r.get(f"source{i}")', body)
-        self.assertIn('"ids", items | sources | set(classquest.FOCUS_ITEMS))', body)
+        self.assertIn('"items", items | sources | set(classquest.FOCUS_ITEMS))', body)
 
     def test_the_use_row_is_written_as_a_quest_row_of_the_class_step(self):
         body = BRIDGE[BRIDGE.index("def _insert_corps_row") :]

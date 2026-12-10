@@ -350,7 +350,7 @@ def options(f: Facts) -> dict:
 
 
 def heuristic(f: Facts) -> tuple:
-    """Use a safe option when a lost walk or repeat deaths make carrying on reckless."""
+    """Use a safe option when repeat deaths make carrying on reckless."""
     safety = safety_action(f)
     if safety is not None:
         return safety
@@ -358,16 +358,14 @@ def heuristic(f: Facts) -> tuple:
 
 
 def safety_action(f: Facts) -> tuple | None:
-    """The action no answer may overrule: repeat deaths, a bad floor, or a lost walk."""
+    """The action no answer may overrule: repeat deaths, or a leader under
+    the ground."""
     if beneath(f):
         return HEARTH_LEADER, (
             "the leader stands under the ground the family stands on; it "
             "cannot walk up, so it uses the hearthstone"
         )
-    repeated_deaths = repeated_death_action(f)
-    if repeated_deaths is not None:
-        return repeated_deaths
-    return lost_errand_action(f)
+    return repeated_death_action(f)
 
 
 def repeated_death_action(f: Facts) -> tuple | None:
@@ -386,23 +384,6 @@ def repeated_death_action(f: Facts) -> tuple | None:
     if f.errand:
         return DROP_ERRAND, "%d recent deaths; stop the walk to %s" % (deaths, f.errand)
     return None
-
-
-def lost_errand_action(f: Facts) -> tuple | None:
-    """Drop only this process's active walk when the leader is lost from its goal."""
-    progress = f.where.lead_progress
-    if (
-        not f.errand
-        or f.where.goal is None
-        or progress is None
-        or progress.verdict not in LOST
-    ):
-        return None
-    status = "stuck" if progress.verdict == situation.STUCK else "circling"
-    return DROP_ERRAND, (
-        "the leader is %s with an unreached goal; stop the walk to %s"
-        % (status, f.errand)
-    )
 
 
 def _yards_word(a, b):

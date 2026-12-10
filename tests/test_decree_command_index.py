@@ -89,7 +89,7 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
         flat = re.sub(r'"\s*"', "", src)
         self.assertIn(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY kind, target_name",
+            "WHERE kind = 'job' GROUP BY target_name",
             flat,
         )
         index = re.search(r"\(([^)]*)\)$", _run_ensure()[0]).group(1)
@@ -100,11 +100,7 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
     def test_the_index_is_ensured_at_start_up_and_never_stops_it(self):
         src = source_utils.function_source(bridge.Bridge._ensure_stores)
         self.assertRegex(src, r"_ensure_event_store,\s+_ensure_command_store,")
-        self.assertRegex(
-            src,
-            r"_ensure_event_store,\s+_ensure_command_store,\s+"
-            r"_ensure_jev_agree_index,\s+\):",
-        )
+        self.assertRegex(src, r"_ensure_event_store,\s+_ensure_command_store,\s+\):")
 
 
 if __name__ == "__main__":

@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import re
 
-import guildrun
 from apiv2 import chronicle
-from apiv2 import run as apiv2_run
 
 _BOSSES = re.compile(r"(\d+) of (\d+) bosses")
 _CLEARED = re.compile(r" cleared ")
@@ -55,36 +53,9 @@ def claims_chronicle(payload: dict) -> dict:
     return {"runs": sorted(runs, key=lambda r: r["run"])}
 
 
-def run_run(args: dict, reader) -> dict:
-    """One run's gear as GET /api/v2/run reads it: the run by id, then its gear
-    over the same reader. The boss read is not loot, so it is not asked."""
-    view = guildrun.by_id(reader, int(args["run"]))
-    gear = apiv2_run._gear(reader, view) if view is not None else []
-    return {"run": view, "gear": gear}
-
-
-def _item_order(claim: dict) -> tuple:
-    return (claim["member"], claim["entry"], claim["source"])
-
-
-def claims_run(payload: dict) -> dict:
-    """Per gear item: who it landed on, which item, and how it got there
-    (`looted`, `equipped` or `won by loot council`), sorted stably."""
-    items = [
-        {"member": item["member"], "entry": item["entry"], "source": item["source"]}
-        for item in payload["gear"]
-    ]
-    return {"items": sorted(items, key=_item_order)}
-
-
-def default_args(surface: str, guilds: list, run_id: int | None = None) -> dict:
+def default_args(surface: str, guilds: list) -> dict:
     """What the recorder asks `surface` for `guilds`: the site's own dungeon
-    names, and no family (so no first-kill items, which need the live roster).
-    The run surface is asked for one run id and nothing else."""
-    if surface == "run":
-        if run_id is None:
-            raise ValueError("the run surface needs a run id")
-        return {"run": int(run_id)}
+    names, and no family (so no first-kill items, which need the live roster)."""
     if surface != "chronicle":
         raise KeyError(surface)
     import achievements
@@ -95,7 +66,4 @@ def default_args(surface: str, guilds: list, run_id: int | None = None) -> dict:
     }
 
 
-SURFACES = {
-    "chronicle": (run_chronicle, claims_chronicle),
-    "run": (run_run, claims_run),
-}
+SURFACES = {"chronicle": (run_chronicle, claims_chronicle)}

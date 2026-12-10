@@ -59,53 +59,6 @@ class TheJudgement(unittest.TestCase):
         self.assertEqual("hearth", steps_of(result)[0].action)
 
 
-class CrossZoneLoopAndRisk(unittest.TestCase):
-    """A member with a death loop in one zone and a risk in another, standing
-    in the risk zone: the prevention intervention issues for the risk zone
-    even though a loop exists elsewhere (#3662)."""
-
-    FELWOOD, FERALAS = 361, 357
-
-    def feralas_loop_rows(self):
-        """5 Feralas deaths within an hour at level 49: a death loop."""
-        return deaths(5, every=8, start=2, zone=self.FERALAS, level=49)
-
-    def felwood_risk_rows(self):
-        """4 Felwood deaths within an hour at level 49: a pre-loop risk."""
-        return deaths(4, every=10, start=2, zone=self.FELWOOD, level=49)
-
-    def test_risk_intervention_issues_when_member_in_risk_zone_with_loop_elsewhere(
-        self,
-    ):
-        """Risk escape fires when a loop exists in another zone."""
-        rows = self.felwood_risk_rows() + self.feralas_loop_rows()
-        loops, risks, avoided = deathloop.judge(rows, {"Clunk": 49})
-        self.assertIn("Clunk", loops)
-        self.assertIn("Clunk", risks)
-        # The loop zone (Feralas) is avoided so the member never selects it again.
-        self.assertEqual({"Clunk": {self.FERALAS}}, avoided)
-        # Member stands in the Felwood risk zone, not the Feralas loop zone.
-        here = member(level=49, zone_id=self.FELWOOD)
-        result = plan([here], loops=loops, risks=risks, avoided=avoided)
-        steps = steps_of(result)
-        self.assertEqual(len(steps), 1)
-        self.assertEqual(steps[0].action, "hearth")
-        self.assertIn("prevention", result.lines["Clunk"])
-
-    def test_member_leaves_loop_zone_when_loop_qualifies(self):
-        """Member in the loop zone leaves it when the loop qualifies (#3662)."""
-        rows = self.felwood_risk_rows() + self.feralas_loop_rows()
-        loops, risks, avoided = deathloop.judge(rows, {"Clunk": 49})
-        self.assertIn("Clunk", loops)
-        # Member stands in the Feralas loop zone (the repeated-death zone).
-        here = member(level=49, zone_id=self.FERALAS)
-        result = plan([here], loops=loops, risks=risks, avoided=avoided)
-        steps = steps_of(result)
-        self.assertEqual(len(steps), 1)
-        self.assertEqual(steps[0].action, "hearth")
-        self.assertIn("Feralas", result.lines["Clunk"])
-
-
 class TheAvoidanceExpires(unittest.TestCase):
     def test_it_holds_inside_the_bound(self):
         rows = deaths(6, start=150, level=21)

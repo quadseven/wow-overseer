@@ -101,16 +101,19 @@ def plan(loops, levels, memos, now, roster=()) -> Plan:
     `loops` name -> deathloop.Loop; `levels` name -> the member's level now,
     for every member this pass read (only those are touched, so another
     cohort's rows are left alone); `memos` name -> (value, since) for this
-    KIND's unexpired rows; `roster` is accepted for the call signature but no
-    longer exempts anyone: a rostered member who deaths loops in one zone is
-    flagged and held like any other member (#3713)."""
+    KIND's unexpired rows; `roster` the roster and family names."""
     loops = loops or {}
     memos = memos or {}
+    roster = set(roster or ())
     writes = []
     drops = []
     for name in sorted(levels or {}):
         old = memos.get(name)
         old_value = old[0] if old else None
+        if name in roster:
+            if old is not None:
+                drops.append(name)
+            continue
         loop = loops.get(name)
         if old is not None:
             gained = isinstance(old_value, dict) and _int(levels.get(name)) > _int(

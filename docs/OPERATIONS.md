@@ -188,11 +188,7 @@ Each `(character, signature)` is reported at most once per signature window;
 `--state` (`LOG_WATCHER_STATE`) persists the last alert timestamp across runs.
 Log input comes from `--log-file` (`LOG_WATCHER_LOG_FILE`), `--log-helper`
 (`OVERSEER_REALM_LOGS`), or `kubectl logs` via `--namespace`
-(`LOG_WATCHER_NAMESPACE`), or `--in-cluster` (`LOG_WATCHER_IN_CLUSTER=1`), which reads the
-worldserver log through the Kubernetes API with the pod's service account, so the image needs no
-`kubectl`. The service account needs `get` on `pods` and `pods/log` in its namespace and nothing
-else. `--api-url` (`LOG_WATCHER_API_URL`) points the same reader at a local `kubectl proxy`, with no
-token. When `--github-comment`
+(`LOG_WATCHER_NAMESPACE`). When `--github-comment`
 (`LOG_WATCHER_GITHUB_COMMENT=1`) is set, each alert with an owning ticket
 updates one marked living comment in place; `--fleet-board`
 (`LOG_WATCHER_FLEET_BOARD`) posts one summary line per alert.

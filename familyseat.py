@@ -166,7 +166,6 @@ def lendable(
     seats=None,
     guard: bool = True,
     holds: dict | None = None,
-    crafting=(),
 ) -> set:
     """The family members who may take a guild run's tank or healer seat now:
     every member of an idle family but its head (the family key is the head's
@@ -183,14 +182,9 @@ def lendable(
     off restores the old lend.
 
     THE OPERATOR HOLD: a family `holds` covers (operatorhold.held, lend_holds)
-    lends nobody, because a loan puts its member inside a dungeon.
-
-    A CRAFTER IN AN OPEN CRAFT WINDOW (`crafting`, the bridge's protected
-    crafters, #2369) is lent to nobody until the window ends; the rest of
-    its family lends as before."""
+    lends nobody, because a loan puts its member inside a dungeon."""
     idle = idle_families(roster, inside_names, in_runs)
     busy_campaign = set(campaigns or ()) if guard else set()
-    crafting_now = set(crafting or ())
     out = set()
     for family, members in _families(roster).items():
         if not family or family not in idle:
@@ -198,7 +192,7 @@ def lendable(
         if operatorhold.held(holds, family, "lending") is not None:
             continue
         for name, _job in members:
-            if name == family or name in crafting_now:
+            if name == family:
                 continue
             if family in busy_campaign:
                 if seats is None:

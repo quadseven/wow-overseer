@@ -16,8 +16,8 @@ script, which no lone quester drives, so the ledger reason explains it.
 import unittest
 
 import classquest
-import questledger
 import questers
+import questtickets
 from test_questers_eligibility import HUMAN, catalogue, member, row
 
 SUNKEN_TREASURE = 665
@@ -85,10 +85,7 @@ class SunkenTreasure(unittest.TestCase):
         )
 
     def test_the_quest_ticket_explains_the_reason(self):
-        self.assertEqual(
-            questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT),
-            questers.SCRIPTED_EVENT,
-        )
+        self.assertEqual(questtickets.SCRIPTED_EVENT_REASON, questers.SCRIPTED_EVENT)
 
 
 if __name__ == "__main__":

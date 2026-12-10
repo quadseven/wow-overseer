@@ -318,7 +318,7 @@ metric moved. Name both in the ticket before the roll. Typical proof sources:
 | Site and API | the site API from inside the cluster | the field or view returns the new shape |
 | Progression | `overseer_death`, `overseer_dungeon_run`, `overseer_guild_run`, level counts per guild | deaths down, runs and clears up over the window |
 
-Two read-only helpers in infra, under `path/to/realm-log-archive/`, replace reading logs by
+Two read-only helpers in infra, under `production/oke/manifests/realm-log-archive/`, replace reading logs by
 hand:
 
 - `live_since.py <repo> <PR>` (repo is `mod-overseer` or `wow-overseer`; a commit SHA works in place of the PR)

@@ -127,7 +127,7 @@ class ACasualQuesterCanFinishEach(unittest.TestCase):
 
     def test_none_of_them_is_a_group_s_quest(self):
         for qid, cat, _zone, _level in CASES:
-            self.assertFalse(classquest.elite_only(cat.quest(qid)), qid)
+            self.assertFalse(classquest._elite_only(cat.quest(qid)), qid)
             self.assertEqual(classquest.blocker_of(cat.quest(qid), mirra())[0], "", qid)
 
     def test_a_quester_holding_it_hunts_a_creature_the_objective_names(self):

@@ -114,8 +114,7 @@ def _start_harness():
 
     bridge.py cannot be imported here (see the module docstring), so this
     execs its own source for the pass registry, the store setup and both start
-    paths, with asyncio and every `_ensure_*_store` or `_ensure_*_index`
-    replaced by recorders.
+    paths, with asyncio and every `_ensure_*_store` replaced by recorders.
     """
     import dataclasses
     import types
@@ -179,7 +178,7 @@ def _start_harness():
         "_guild_run_last_formed_at": lambda: None,
         "_restore_bag_holds": lambda: None,
     }
-    for store in set(re.findall(r"_ensure_\w+_(?:store|index)", src)):
+    for store in set(re.findall(r"_ensure_\w+_store", src)):
         ns[store] = lambda store=store: ensured.append(store)
     exec(code, ns)  # noqa: S102 - bridge.py's own source
 

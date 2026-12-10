@@ -15,7 +15,6 @@ decree: v1
 id: stratholme-exit-yard
 proves:
   - {repo: quadseven/mod-overseer, issue: 645, criterion: "after a real run the worldserver log shows the stratholme exit line naming the door and the way out, the way out is recorded, and all five of the family are outside the yard"}
-  - {repo: quadseven/wow-overseer, issue: 3750, criterion: "A proving-world decree shows a party leaving the Stratholme exit yard by `DriveStratholmeYard`, with its verdict linked here."}
 fix: {repo: quadseven/mod-overseer, commit: "e72f892e7f9d90f5348eea691b8b27bc8071189f"}
 world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}

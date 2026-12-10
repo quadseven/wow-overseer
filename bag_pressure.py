@@ -2757,57 +2757,6 @@ GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
 _FLOOR_EPIC_QUALITY = 4
 
 
-def _recipe_taught_spell(row: dict) -> int:
-    """The spell this recipe teaches, or 0 when the row carries none."""
-    try:
-        return int(row.get("taught_spell") or row.get("spellid_2") or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _recipe_required_skill(row: dict) -> int:
-    """The trade skill this recipe needs, or 0 when it names none."""
-    try:
-        return int(row.get("required_skill") or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _recipe_known_by_holder(row: dict, holder_known_spells) -> bool:
-    """Is the recipe's taught spell already in its holder's known spells?"""
-    taught = _recipe_taught_spell(row)
-    known = {int(s) for s in (holder_known_spells or ()) if s is not None}
-    return taught > 0 and taught in known
-
-
-def _family_member_learns(req_skill: int, family_skills: dict) -> bool:
-    """Does any family member hold the skill at a rank above zero?"""
-    for skills in family_skills.values():
-        if isinstance(skills, dict):
-            if int(skills.get(req_skill, 0) or 0) > 0:
-                return True
-        elif skills and req_skill in skills:
-            return True
-    return False
-
-
-def _recipe_unlearnable_by_family(row: dict, family_skills: dict | None) -> bool:
-    """Does no member of the family have the skill this recipe needs (#3731)?
-
-    Fail closed: without observed family skills, or when the recipe names no
-    trade skill, this is not proof, so it returns False.
-    """
-    # The skills reader prepopulates member names before its query. A missing
-    # table or column returns {name: {}} for each member, which is not proof
-    # that the family cannot learn an unknown recipe.
-    if not family_skills or not any(family_skills.values()):
-        return False
-    req_skill = _recipe_required_skill(row)
-    if req_skill <= 0:
-        return False
-    return not _family_member_learns(req_skill, family_skills)
-
-
 def recipe_useless_for_family(
     row: dict,
     *,
@@ -2828,9 +2777,31 @@ def recipe_useless_for_family(
     """
     if _class_of(row) != RECIPE_CLASS:
         return False
-    if _recipe_known_by_holder(row, holder_known_spells):
+    try:
+        taught = int(row.get("taught_spell") or row.get("spellid_2") or 0)
+    except (TypeError, ValueError):
+        taught = 0
+    known = {int(s) for s in (holder_known_spells or ()) if s is not None}
+    if taught > 0 and taught in known:
         return True
-    return _recipe_unlearnable_by_family(row, family_skills)
+    # The skills reader prepopulates member names before its query. A missing
+    # table or column returns {name: {}} for each member, which is not proof
+    # that the family cannot learn an unknown recipe.
+    if not family_skills or not any(family_skills.values()):
+        return False
+    try:
+        req_skill = int(row.get("required_skill") or 0)
+    except (TypeError, ValueError):
+        req_skill = 0
+    if req_skill <= 0:
+        return False
+    for skills in family_skills.values():
+        if isinstance(skills, dict):
+            if int(skills.get(req_skill, 0) or 0) > 0:
+                return False
+        elif skills and req_skill in skills:
+            return False
+    return True
 
 
 def _floor_row_blocked(row: dict, keep_names=()) -> bool:

@@ -55,7 +55,7 @@ class IvarTheFoul(unittest.TestCase):
 
     def test_it_is_not_a_group_s_quest(self):
         cat = ivar_world()
-        self.assertFalse(classquest.elite_only(cat.quest(QUEST_ID)))
+        self.assertFalse(classquest._elite_only(cat.quest(QUEST_ID)))
         self.assertEqual(classquest.blocker_of(cat.quest(QUEST_ID), quester())[0], "")
 
     def test_a_quester_holding_it_hunts_the_creature_that_drops_the_item(self):

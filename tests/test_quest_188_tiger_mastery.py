@@ -26,11 +26,10 @@ entry and creature levels are invented: the lane could not read the world.
 import unittest
 
 import classquest
-import questledger
 import questers
 from test_questers import giver, mirra, quest, spawn
 import test_questtickets_world_rows as world_rows
-from test_questtickets_world_rows import qc, qt, quest_row, qw
+from test_questtickets_world_rows import qc, qt, quest_row
 
 TIGER_MASTERY = 188
 PREVIOUS = 187
@@ -119,10 +118,7 @@ class AQuesterCanFinishIt(unittest.TestCase):
         self.assertEqual(p.broken, ())
 
     def test_the_stored_reason_is_the_one_the_quester_pass_writes(self):
-        self.assertEqual(
-            questledger.format_reason(questledger.BrokenKind.REFUSED_TURN_IN_REWARD),
-            REASON,
-        )
+        self.assertEqual(qt.REWARD_REFUSAL_REASON, REASON)
 
 
 class TheTicketExplainsTheReason(unittest.TestCase):
@@ -145,7 +141,7 @@ class TheTicketExplainsTheReason(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids=ids): [
                     {"entry": PAW_OF_SINDALL, "name": "Paw of Sin'Dall"}
                 ],
-                qw.DROP_SQL.format(ids=ids): [
+                qc.DROP_SQL.format(ids=ids): [
                     {"item": PAW_OF_SINDALL, "entry": SINDALL}
                 ],
                 qc.REWARD_SQL.format(ids=ids): [],

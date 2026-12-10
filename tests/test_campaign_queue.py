@@ -326,23 +326,6 @@ def _q(qid, keyword, runs, status, position):
 
 
 class OnePassDecides(unittest.TestCase):
-    def test_live_molten_core_order_keeps_its_raid_job(self):
-        move = campaignqueue.step(
-            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
-            {"job": "raid:moltencore", "dungeon_runs_done": 1},
-        )
-        self.assertFalse(move.writes)
-
-    def test_finished_molten_core_order_releases_job_before_next_order(self):
-        move = campaignqueue.step(
-            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
-            {"job": "raid:moltencore", "dungeon_runs_done": 2},
-        )
-        self.assertEqual(1, move.finish)
-        self.assertTrue(move.quest)
-        self.assertEqual(0, move.start)
-        self.assertEqual("", move.keyword)
-
     def test_a_queued_head_is_started_with_a_fresh_count(self):
         move = campaignqueue.step(
             [_q(1, "ragefire", 50, "queued", 0)],
@@ -434,9 +417,7 @@ class FakeWorld:
             self.jobs.append((name, jobs.dungeon_job(keyword), source))
         return len(names), len(names)
 
-    def drive_raid(
-        self, keyword, family, names, source="", withheld=None, first_kill=False
-    ):
+    def drive_raid(self, keyword, family, names, source="", withheld=None):
         self.raid_orders = getattr(self, "raid_orders", []) + [(keyword, family)]
         for name in names:
             self.row(name).update(job=jobs.raid_job(keyword))
@@ -502,11 +483,6 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **ho
             "_drive_raid": world.drive_raid,
             "raidrun": raidrun,
             "_insert_job": world.insert_job,
-            "_jobs_of": lambda names: {
-                r["name"]: str(r["job"] or "")
-                for r in world.roster
-                if r["name"] in names
-            },
             "_reset_campaign_done": world.reset,
             "_aim_family_quest": world.clear_family_quest,
             "_PACE_QUESTING": {},
@@ -568,43 +544,6 @@ class BagHoldStuckRoster(unittest.TestCase):
         _queue_pass(world, stuck=stuck)
 
         self.assertEqual({"Grog": ("Grog",), "Zug": ("Zug",)}, stuck)
-
-
-class TheFinishedRaidReleasesItsQueuedSlice(unittest.TestCase):
-    """The bridge hands the finished Molten Core order's yielded slice back
-    to the profession loop, including when that order was the last row."""
-
-    def run_pass(self, queue, runs_done):
-        world = FakeWorld(queue)
-        for row in world.family("Zug"):
-            row["job"] = "raid:moltencore"
-        world.row("Zug")["dungeon_runs_done"] = runs_done
-        released = []
-        _queue_pass(world, extra={"_prof_loop_release_after_mc": released.append})
-        return world, released
-
-    def test_a_finished_last_row_releases_the_slice(self):
-        world, released = self.run_pass(
-            [_q(1, "moltencore", 2, "active", 0)], runs_done=2
-        )
-        self.assertEqual("done", world.queue[0]["status"])
-        self.assertEqual(["Zug"], released)
-
-    def test_a_finished_order_with_a_successor_releases_the_slice(self):
-        world, released = self.run_pass(
-            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
-            runs_done=2,
-        )
-        self.assertEqual(["done", "queued"], [r["status"] for r in world.queue])
-        self.assertEqual(["Zug"], released)
-
-    def test_a_live_order_keeps_its_slice(self):
-        world, released = self.run_pass(
-            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
-            runs_done=1,
-        )
-        self.assertEqual(["active", "queued"], [r["status"] for r in world.queue])
-        self.assertEqual([], released)
 
 
 class TheQueueAdvancesByItself(unittest.TestCase):

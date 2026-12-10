@@ -50,7 +50,7 @@ def at(level, **kw):
 class AnEliteOnlyQuestIsAGroupsQuest(unittest.TestCase):
     def test_the_world_rows_make_the_quest_met_only_at_an_elite(self):
         quest_row = ladim_world().quest(LADIM)
-        self.assertTrue(classquest.elite_only(quest_row))
+        self.assertTrue(classquest._elite_only(quest_row))
 
     def test_a_quester_near_the_quests_level_is_not_offered_it(self):
         cat = ladim_world()
@@ -65,7 +65,7 @@ class AnEliteOnlyQuestIsAGroupsQuest(unittest.TestCase):
 
     def test_the_same_quest_with_a_plain_dropper_is_offered_as_before(self):
         cat = ladim_world(rank=0)
-        self.assertFalse(classquest.elite_only(cat.quest(LADIM)))
+        self.assertFalse(classquest._elite_only(cat.quest(LADIM)))
         self.assertTrue(questers.open_to(cat, at(28), LADIM))
 
 
