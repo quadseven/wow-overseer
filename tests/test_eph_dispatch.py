@@ -1264,6 +1264,25 @@ class RelocateTest(Base):
             self.logs,
         )
 
+    def test_a_job_whose_claim_no_node_names_moves_to_a_node_that_admits_it(self):
+        """A node's claim changed (a rename): its queued Jobs still name the old
+        claim, which no configured node names any more. They move, not strand."""
+        self.add("bbbbb3-c1", "control", claim="client-data-gone", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb3-c1"])
+        self.assertEqual(self.claim("bbbbb3-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb3-c1: moved from ? to node-a (its node is not one the config allows)",
+            self.logs,
+        )
+
+    def test_a_job_on_a_never_node_is_still_not_moved(self):
+        self.cfg.never_nodes = ("node-b",)
+        self.add("bbbbb4-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb4-c1"))
+        self.assertEqual(self.claim("bbbbb4-c1"), "client-data-b")
+
     def test_the_running_world_is_never_moved(self):
         self.add(
             "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600

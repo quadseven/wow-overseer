@@ -1029,7 +1029,11 @@ class Dispatcher:
             ok, why, never = self._fits(
                 j, quota, used_extra, per_node, reserved, reserved_mem
             )
-            if not ok and not never and why.startswith(NODE_REFUSALS):
+            # A Job whose claim no configured node names (the node's claim
+            # changed, as after a rename) can never start where it is, but it
+            # can still move; a Job on a never-node stays put.
+            orphaned = never and self.claim_node.get(job_claim(j)) is None
+            if not ok and (orphaned or (not never and why.startswith(NODE_REFUSALS))):
                 moved = self._relocate(
                     j, why, quota, used_extra, per_node, reserved, reserved_mem
                 )

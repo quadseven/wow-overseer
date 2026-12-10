@@ -685,6 +685,11 @@ move to a node that admits them, as below. Use it for a node whose label,
 client-data claim or memory cannot hold a world, so its queue does not wait
 for the 24 hour age-out.
 
+When a node's entry moves to a new client-data claim, its queued Jobs still name
+the old claim, which no configured node names any more. Such a Job can never
+start where it is, so it moves the same way, to any node that admits it. A Job
+on a node listed in `never_nodes` stays where it is.
+
 A queued Job is bound to a node by its client-data claim, fixed at submit time,
 and a suspended Job's volumes cannot change. When the Job's own node refuses it
 for a node reason (at its world cap, short of disk, short of memory) and another
