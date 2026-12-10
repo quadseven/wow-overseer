@@ -161,6 +161,27 @@ is not.
    a box, write `criterion` narrower than the box (see "Proving less than the
    box" below).
 
+### A quest no live quester can take
+
+A quest ticket whose body has a `Proof queue: proving world` line was queued
+by infra's live-close step: its fix has merged, its open boxes are live, and
+every live quester is more than `questers.WORTH_BELOW` levels over the quest, so
+no live read can pass. Write its decree with one command instead of by hand:
+
+    python3 -m ephemeral questdecree --issue 3708 --quest 826 --title Zalazane \
+      --level 10 --who Grakk --giver "Master Gadrin" \
+      --fix <squash merge sha> --criterion "<the ticket's live box, as written>"
+
+It writes `data/decrees/quest-<id>-at-quest-level.yaml` in the shape of the
+shipped at-level quest decrees (the quester held at the quest's level with the
+quest in its log and two free bag slots, placed at the giver, given the quest as
+its aim, judged on a `completed` ledger row), lints it, never overwrites a file,
+and prints the `Proof: decree <id>` line for the ticket. The quester, the giver's
+exact creature name and the quest level come from a read of the world
+(`wowsql`); pick a quester of the quest's faction. Then open the decree pull
+request, replace the ticket's `Proof: read` line with the printed one, and
+delete the queue line.
+
 ### What a decree cannot show
 
 Stop early on these. A decree sets world server config and the seeded state in
@@ -297,7 +318,7 @@ SQL are checked against a snapshot of the game databases
     decree: v1
     id: <kebab-case>
     proves: [{repo: owner/name, issue: <n or TODO>, criterion: "<live-check box text>"}]
-    # Or, for `eph report`: proves: <issue number> and box: "<checkbox text or stable prefix>"
+    # Legacy format: proves: <issue number> and box: "<checkbox text or stable prefix>"
     fix: {repo: owner/name, commit: <sha or TODO>}
     world: {class: lean|full, image: follow-dev, bridge: "off"|"on", random_bots: 0, config: {}}
     runs: {control: 3, treatment: 3}
@@ -371,7 +392,9 @@ the default branch) with `--control auto`, one batch each. Each is tried as a dr
 run first; a decree whose dry run or submit fails is skipped with the reason
 printed (`skipped owner/name#N <id>: <reason>`) and the next due decree takes its
 slot. With `--dry-run` it only checks them and creates nothing.
-`eph report` posts the named decree's batch result, including each run's UTC
+`eph report` accepts a single issue proof in the configured decree repository,
+using either the proof list or the legacy issue number and box. It posts the
+named decree's batch result, including each run's UTC
 start time and judge reason lines. It ticks one uniquely matching checkbox only
 when every declared control run is `FAIL` and every declared treatment run is
 `PASS`; a missing or ambiguous match leaves the body unchanged. The command
@@ -652,6 +675,21 @@ naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
 
+A started Job whose pod the scheduler refuses for memory for longer than
+`unschedulable_grace_seconds` is suspended again, with the reason in its
+`eph/requeued` annotation. It is waiting, not lost: the rest of its batch stays
+queued, and it can start again from the next pass.
+
+A node's `max_worlds` of 0 drains it: nothing starts there, and its queued Jobs
+move to a node that admits them, as below. Use it for a node whose label,
+client-data claim or memory cannot hold a world, so its queue does not wait
+for the 24 hour age-out.
+
+When a node's entry moves to a new client-data claim, its queued Jobs still name
+the old claim, which no configured node names any more. Such a Job can never
+start where it is, so it moves the same way, to any node that admits it. A Job
+on a node listed in `never_nodes` stays where it is.
+
 A queued Job is bound to a node by its client-data claim, fixed at submit time,
 and a suspended Job's volumes cannot change. When the Job's own node refuses it
 for a node reason (at its world cap, short of disk, short of memory) and another
@@ -686,10 +724,21 @@ Role must grant exactly these verbs and no others:
 
 - `leases.coordination.k8s.io`: `get`, `create`, `update`
 - `jobs`: `get`, `list`, `create`, `patch`, `delete`
-- `configmaps`: `list`, `create`, `delete`
-- `pods`, `resourcequotas`: `list`
+- `configmaps`: `list`, `get`, `create`, `patch`, `delete` (`patch` and `get`
+  are for the free-memory map `eph-node-memory`, see below)
+- `pods`, `resourcequotas`: `list`, in the ephemeral namespace only
 - `nodes`, `nodes/proxy`: `get`, on the configured nodes only (the node's
-  allocatable memory, and through the proxy its disk stats and its pods)
+  allocatable memory, and through the proxy its kubelet stats summary, which
+  gives its disk and the working set of every pod on it)
+
+The dispatcher reads each configured node's free memory once per tick, under the
+lease, and publishes it to ConfigMap `eph-node-memory` (`free.json` holds `at`
+and `free`, bytes per node or null when the node could not be read). The memory
+gate uses the same figures. Free memory counts this namespace's unfinished pod
+requests on the node, and every other namespace's pods by the working set the
+summary reports, because the dispatcher does not list pods outside its namespace.
+`submit` picks a node from that map and keeps config order when the map is
+missing or more than 15 minutes old.
 
 Each dispatcher also takes a local owner lock (`~/.ephemeral/dispatch.lock`, or
 `EPH_LOCK`) recording the owner, pid and start time; the cluster Lease holder
@@ -758,8 +807,12 @@ lines. The box is ticked only when every
 declared pair meets the decree rule (control `FAIL`, treatment `PASS`) and one
 checkbox uniquely matches its exact text or prefix and every completed run has
 a UTC start time. Missing or ambiguous boxes are reported without a body edit.
+When the box ticks, the comment opens with a `## Ticket evidence` section that
+quotes the box and the verdict, so the shared ticket evidence workflow, which
+trusts the configured App, closes the ticket once no box is left. A batch that
+falls short posts the table alone and the ticket stays open.
 `--dry-run` prints the exact comment and makes no issue changes. This command
-never closes an issue.
+never closes an issue; the shared workflow does.
 
 The runner config names each class template in `template_images`. A dated tag
 (`host/path:lean-<stamp>`) is used as written. `host/path:newest` makes `submit` list the
@@ -819,8 +872,10 @@ dists or of a bridge-code fix's manual `--control-pin` (a bridge commit) are not
 `--control-history FILE` is a JSON list of past image sets, newest first, that the deploy
 side writes (never a file in this repository): each entry has `worldserver` and `dbimport`
 digests and the `pin` it was built from, plus `bridge` and `bridge_commit` for a bridge
-build. `submit` takes the newest entry whose pin lacks the fix (the same ancestor check as
-above; for a fix in this repository's bridge code, the entry's `bridge_commit`) and whose
+build, and `dungeon_clear_commit` (optional) for the mod-dungeon-clear commit the worldserver
+was built from. `submit` takes the newest entry whose commit lacks the fix (the same ancestor check as
+above; for a fix in this repository's bridge code, the entry's `bridge_commit`; for a fix in
+mod-dungeon-clear, its `dungeon_clear_commit`; otherwise its `pin`) and whose
 digests the registry still serves, fills `--control-worldserver`, `--control-dbimport` and
 `--control-pin` (and `--control-bridge` from the set's `bridge` when the decree turns the bridge on) from it, and records the choice as
 a fidelity delta. It refuses a `TODO` fix commit, an empty or unreadable history, and
@@ -828,6 +883,7 @@ explicit control image flags, including `--control-bridge`. Before creating any
 Jobs, [submit](../ephemeral/submit.py) asks [the control selector](../ephemeral/controlauto.py)
 to check the registry. It skips an entry whose worldserver or db-import digest
 does not resolve, and also checks the bridge digest when the fix is in bridge code.
+An entry whose commit field is missing or not a full sha is unchecked: it is neither picked nor taken as proof that the fix is absent. Until the history carries `dungeon_clear_commit`, `--control auto` refuses a mod-dungeon-clear fix with "could not be checked".
 Submit errors when no entry both lacks the fix and passes those checks. For a
 module fix with the bridge enabled, submit checks the selected entry's bridge
 separately and errors if that digest is missing or no longer resolves.
