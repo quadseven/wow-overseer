@@ -27,7 +27,6 @@ with stub_modules(pymysql=PYMYSQL):
     import guildrun
     from apiv2 import health, members
     from test_guild_rest_supply import member
-    from test_guild_rest_supply import member
 
 NOW = 1_800_000_000
 MINUTE = 60
@@ -308,6 +307,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
             }
         ]
+        dungeon_runs = [{"id": 6257, "started_age": 2000}]
         scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
         deaths = []
         for name in ("Clunk", "Brann"):
@@ -322,19 +322,24 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                         "age": 60 + i * 300,
                     }
                 )
-        cursor = _WipeCursor(reads=[run_reads, deaths])
+        cursor = _WipeCursor(reads=[run_reads, dungeon_runs, deaths])
         with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
-            changed = bridge._run_wipe_pass()
+            changed, ended = bridge._run_wipe_pass()
         self.assertEqual(changed, 1)
+        self.assertEqual(set(ended), {"Clunk", "Brann"})
         update_sql, args = cursor.writes[-1]
         self.assertIn("UPDATE overseer_guild_run SET state = 'ended'", update_sql)
         self.assertIn("outcome = 'abandoned'", update_sql)
-        self.assertEqual(args[1], 6257)
+        self.assertIn("deaths = %s", update_sql)
+        self.assertIn("seconds_inside = %s", update_sql)
+        self.assertEqual(args[3], 6257)
         self.assertEqual(
             args[0],
             "run wipe (run 6257): 2 members died 10 times in all; "
             "stepping the run down once"[:255],
         )
+        self.assertEqual(args[1], 10)
+        self.assertEqual(args[2], 2000)
 
     def test_deaths_in_another_map_do_not_step_the_run_down(self):
         bridge = bridge_module()
@@ -345,6 +350,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
             }
         ]
+        dungeon_runs = [{"id": 6257, "started_age": 2000}]
         deaths = []
         for name in ("Clunk", "Brann"):
             for i in range(5):
@@ -358,9 +364,9 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                         "age": 60 + i * 300,
                     }
                 )
-        cursor = _WipeCursor(reads=[run_reads, deaths])
+        cursor = _WipeCursor(reads=[run_reads, dungeon_runs, deaths])
         with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
-            changed = bridge._run_wipe_pass()
+            changed, ended = bridge._run_wipe_pass()
         self.assertEqual(changed, 0)
         self.assertFalse(
             any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
@@ -377,6 +383,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
             }
         ]
+        dungeon_runs = [{"id": 6258, "started_age": 2000}]
         deaths = []
         for name in ("Clunk", "Brann"):
             for i in range(5):
@@ -390,9 +397,9 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                         "age": 60 + i * 300,
                     }
                 )
-        cursor = _WipeCursor(reads=[run_reads, deaths])
+        cursor = _WipeCursor(reads=[run_reads, dungeon_runs, deaths])
         with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
-            changed = bridge._run_wipe_pass()
+            changed, ended = bridge._run_wipe_pass()
         self.assertEqual(changed, 0)
         self.assertFalse(
             any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
@@ -407,6 +414,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
             }
         ]
+        dungeon_runs = [{"id": 6257, "started_age": 2000}]
         scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
         deaths = []
         for name in ("Clunk", "Brann"):
@@ -421,13 +429,49 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                         "age": 60 + i * 300,
                     }
                 )
-        cursor = _WipeCursor(reads=[run_reads, deaths])
+        cursor = _WipeCursor(reads=[run_reads, dungeon_runs, deaths])
         with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
             with self.assertLogs("wow-overseer", level="INFO") as captured:
-                bridge._run_wipe_pass()
+                _, ended = bridge._run_wipe_pass()
+        self.assertEqual(set(ended), {"Clunk", "Brann"})
         output = "\n".join(captured.output)
         self.assertIn("run 6257 ended - abandoned", output)
         self.assertIn("run wipe (run 6257): 2 members died 10 times", output)
+
+    def test_deaths_before_run_started_are_not_counted(self):
+        """Deaths older than the overseer_dungeon_run started_at are scoped
+        out: they are open-world wipes, not this run's."""
+        bridge = bridge_module()
+        run_reads = [
+            {
+                "id": 6257,
+                "keyword": "scholomance",
+                "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            }
+        ]
+        # Run started 1000 seconds ago: deaths at 1260s ago predate it.
+        dungeon_runs = [{"id": 6257, "started_age": 1000}]
+        scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            for i in range(5):
+                deaths.append(
+                    {
+                        "name": name,
+                        "zone": 2057,
+                        "map": scholo_map,
+                        "level": 60,
+                        "killer": "Diseased Ghoul",
+                        "age": 60 + i * 300,
+                    }
+                )
+        cursor = _WipeCursor(reads=[run_reads, dungeon_runs, deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            changed, ended = bridge._run_wipe_pass()
+        self.assertEqual(changed, 0)
+        self.assertFalse(
+            any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
+        )
 
 
 # --- #3583: the measured Hinterlands run wipe ------------------------------

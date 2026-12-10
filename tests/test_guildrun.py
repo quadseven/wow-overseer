@@ -489,6 +489,24 @@ class OnlyAMemberWhoCanGoIsPicked(unittest.TestCase):
         self.assertFalse(guildrun.rests_members(short_abandon))
         self.assertTrue(guildrun.rests_members(timeout))
 
+    def test_short_run_wipe_with_deaths_rests_members(self):
+        """A short abandon that is a run wipe (deaths > 0) puts members on
+        cooldown; a short no-death abandon stays exempt."""
+        short_wipe = {
+            "outcome": "abandoned",
+            "seconds_inside": 299,
+            "bosses_done": 0,
+            "deaths": 4,
+        }
+        short_clean = {
+            "outcome": "abandoned",
+            "seconds_inside": 299,
+            "bosses_done": 0,
+            "deaths": 0,
+        }
+        self.assertTrue(guildrun.rests_members(short_wipe))
+        self.assertFalse(guildrun.rests_members(short_clean))
+
     def test_the_bridge_reads_online_and_the_corpse(self):
         sql = FACTS[FACTS.index("MEMBERS_SQL = (") :]
         sql = sql[: sql.index("\n)\n")]

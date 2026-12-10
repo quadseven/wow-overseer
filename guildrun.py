@@ -985,6 +985,7 @@ def rests_members(row: dict) -> bool:
         str(row.get("outcome") or "") == "abandoned"
         and int(row.get("bosses_done") or 0) == 0
         and int(row.get("seconds_inside") or 0) < SHORT_ABANDON_SECONDS
+        and int(row.get("deaths") or 0) == 0
     )
 
 

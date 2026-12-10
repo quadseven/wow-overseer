@@ -21776,6 +21776,57 @@ class Bridge(discord.Client):
                 raise
         return True
 
+    async def _run_wipe_escape(self, ended_members: list[str]) -> None:
+        """Route members of runs just ended by run-wipe out of the instance.
+
+        Eligible members (not held by another active run or party) are sent
+        through the death-loop escape. Members held by another active run or
+        party are left to that run's own escape.
+        """
+        if not ended_members:
+            return
+        eligible = [name for name in ended_members if name not in self._guild_run_names]
+        if not eligible:
+            return
+        members = await asyncio.to_thread(self._fetch_ended_members, eligible)
+        if not members:
+            return
+        death_facts = await asyncio.to_thread(_fetch_quester_death_facts, members)
+        cap = float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300"))
+        mono = time.monotonic()
+        for m in members:
+            if m.name in self._job_steps:
+                continue
+            self._quester_death_loop_step(m, death_facts, cap, mono)
+
+    def _fetch_ended_members(self, eligible: list[str]) -> list:
+        """Read current data for ended-run members so they can be escaped."""
+        members: list = []
+        with _connect() as conn, conn.cursor() as cur:
+            holes = ",".join(["%s"] * len(eligible))
+            try:
+                cur.execute(
+                    "SELECT name, level, zone, map FROM characters WHERE name IN (%s)" % holes,
+                    eligible,
+                )
+                rows = {str(r["name"]): r for r in cur.fetchall()}
+            except pymysql.err.MySQLError:
+                log.exception("run wipe escape: could not read member data")
+                return []
+        for name in eligible:
+            row = rows.get(name)
+            if row is None:
+                continue
+            members.append(guildjobs.Member(
+                name=name,
+                guild="",
+                role=guildjobs.UNASSIGNED,
+                level=int(row.get("level") or 0),
+                map_id=int(row.get("map") or 0),
+                zone_id=int(row.get("zone") or 0),
+            ))
+        return members
+
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
     ) -> None:
@@ -27892,9 +27943,11 @@ class Bridge(discord.Client):
             try:
                 await asyncio.to_thread(_follow_guild_runs)
                 try:
-                    await asyncio.to_thread(_run_wipe_pass)
-                except Exception:
+                    changed, ended_members = await asyncio.to_thread(_run_wipe_pass)
+                except pymysql.err.MySQLError:
                     log.exception("run wipe: pass failed; retrying next cycle")
+                    ended_members = []
+                await self._run_wipe_escape(ended_members)
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
@@ -36371,17 +36424,21 @@ def _follow_guild_runs() -> int:
 # an inside run as abandoned once its members cross the run-wipe threshold
 # inside the run's own map, logs the reason, and leaves the members to the
 # existing death-loop escape on the next guild jobs pass.
-def _run_wipe_pass() -> int:
+def _run_wipe_pass() -> tuple[int, list[str]]:
     """End inside runs whose members are wiping together inside the run's map.
 
-    Reads inside runs, maps members to runs, reads recent deaths, judges
-    loops with the slow rule, tags loops with their run, keeps only loops
-    in the run's instance map, and steps down runs with at least
-    deathloop.RUN_WIPE_MIN_MEMBERS looping members. Persists one idempotent
-    ended/abandoned transition per run, guarded by WHERE id = ? AND state =
-    'inside', with RunStepDown.reason() in why and in one log line.
+    Reads inside runs, maps members to runs, matches each to its active
+    overseer_dungeon_run row, reads recent deaths scoped to the instance
+    start time, judges loops with the slow rule, tags loops with their run,
+    keeps only loops in the run's instance map, and steps down runs with at
+    least deathloop.RUN_WIPE_MIN_MEMBERS looping members. Persists one
+    idempotent ended/abandoned transition per run, guarded by WHERE id = ?
+    AND state = 'inside', with RunStepDown.reason() in why and in one log
+    line, recording deaths and elapsed instance seconds. Returns the number
+    of runs ended and the names of their members.
     """
     changed = 0
+    ended_members: list[str] = []
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
@@ -36390,15 +36447,17 @@ def _run_wipe_pass() -> int:
             )
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] == 1146:
-                return 0
+                return 0, []
             raise
         runs = list(cur.fetchall())
         if not runs:
-            return 0
+            return 0, []
         run_of: dict = {}
         run_map: dict = {}
         levels: dict = {}
         all_names: list = []
+        run_started_age: dict = {}
+        run_member_names: dict = {}
         for row in runs:
             run_id = int(row["id"])
             keyword = str(row.get("keyword") or "")
@@ -36407,13 +36466,30 @@ def _run_wipe_pass() -> int:
             # open-world deaths end a run whose keyword is unknown.
             map_id = int(door.map_id) if door else -1
             run_map[run_id] = map_id
+            names: list[str] = []
             for m in guildrun._member_list(row.get("members") or ""):
                 name = str(m["name"])
+                names.append(name)
                 run_of[name] = run_id
                 levels[name] = int(m.get("level") or 0)
                 all_names.append(name)
+            run_member_names[run_id] = names
         if not all_names:
-            return 0
+            return 0, []
+        # Match inside guild runs to active overseer_dungeon_run rows so
+        # deaths can be scoped to the instance start time.
+        try:
+            cur.execute(
+                "SELECT id, TIMESTAMPDIFF(SECOND, started_at, NOW()) AS started_age "
+                "FROM overseer_dungeon_run WHERE state = 'inside'"
+            )
+            for dr in cur.fetchall():
+                run_started_age[int(dr["id"])] = int(dr["started_age"] or 0)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] == 1146:
+                pass
+            else:
+                raise
         holes = ",".join(["%s"] * len(all_names))
         cur.execute(
             "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
@@ -36423,6 +36499,18 @@ def _run_wipe_pass() -> int:
             (*all_names, deathloop.SLOW_READ_SECONDS),
         )
         death_rows = list(cur.fetchall())
+        # Scope deaths to the run's instance: only deaths after the matching
+        # overseer_dungeon_run started_at count toward a run wipe.
+        if run_started_age:
+            scoped = []
+            for row in death_rows:
+                name = str(row.get("name") or "")
+                run_id = run_of.get(name)
+                started_age = run_started_age.get(run_id)
+                if started_age is not None and int(row.get("age") or 0) >= started_age:
+                    continue
+                scoped.append(row)
+            death_rows = scoped
         loops = deathloop.loops(death_rows, levels, slow=True)
         tagged = deathloop.tag_runs(loops, run_of)
         in_map = {
@@ -36433,18 +36521,21 @@ def _run_wipe_pass() -> int:
         step_downs = deathloop.run_step_downs(in_map)
         for run_id, step_down in step_downs.items():
             reason = step_down.reason()
+            started_age = run_started_age.get(run_id, 0)
             cur.execute(
                 "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
-                "why = %s, ended_at = NOW() WHERE id = %s AND state = 'inside'",
-                (reason[:255], run_id),
+                "why = %s, ended_at = NOW(), deaths = %s, seconds_inside = %s "
+                "WHERE id = %s AND state = 'inside'",
+                (reason[:255], step_down.deaths, started_age, run_id),
             )
             if cur.rowcount:
                 changed += 1
+                ended_members.extend(run_member_names.get(run_id, []))
                 log.info(
-                    "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all",
-                    run_id, reason, len(step_down.members), step_down.deaths,
+                    "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all, %ds inside",
+                    run_id, reason, len(step_down.members), step_down.deaths, started_age,
                 )
-    return changed
+    return changed, sorted(set(ended_members))
 
 
 # THE SOCIAL LAYER (guildsocial, #568, #569). Bridge-owned state like
