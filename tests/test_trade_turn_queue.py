@@ -215,6 +215,21 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual("active", w.queue[1]["status"])
         self.assertEqual("raid:moltencore", w.zug()["job"])
 
+    def test_last_molten_core_order_releases_only_its_raid_job(self):
+        w = TurnWorld()
+        w.queue = [_q(1, "moltencore", 1, "active", 0)]
+        for row in w.family("Zug"):
+            row["job"] = "raid:ubrs"
+        w.zug().update(job="raid:moltencore", dungeon_runs_done=1)
+
+        w.run_pass()
+
+        self.assertEqual("done", w.queue[0]["status"])
+        self.assertEqual("quest", w.zug()["job"])
+        for row in w.family("Zug"):
+            if row["name"] != "Zug":
+                self.assertEqual("raid:ubrs", row["job"])
+
     def test_the_job_is_not_the_queues_for_the_turn_and_comes_back(self):
         w = started_world()
         w.run_pass()
