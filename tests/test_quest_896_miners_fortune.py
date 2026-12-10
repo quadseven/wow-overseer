@@ -84,7 +84,7 @@ class MinersFortuneFromItsWorldRows(unittest.TestCase):
         self.assertEqual(row.min_level, MIN_LEVEL)
 
     def test_it_is_not_a_group_s_quest(self):
-        self.assertFalse(classquest._elite_only(self.cat.quest(QID)))
+        self.assertFalse(classquest.elite_only(self.cat.quest(QID)))
 
     def test_a_quester_at_its_level_is_offered_it_and_takes_it(self):
         member = quester()
