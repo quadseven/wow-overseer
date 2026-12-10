@@ -547,33 +547,111 @@ def note_reason(note: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def _arrival_check(spots: Sequence[Spot] | None, target: str) -> str:
-    """'' when the Watcher's LIVE spot is on the target's map and instance within
-    follow range, else the reason it is not. The note the loop wrote says what the
-    director saw once; this says where the Watcher is now."""
-    if spots is None:
-        return "the Watcher's position could not be read"
-    watcher = next((s for s in spots if is_watcher(s.name)), None)
-    there = next(
-        (s for s in spots if s.name == target and not is_watcher(s.name)), None
-    )
-    if watcher is None:
-        return "the Watcher is not in the world"
-    if there is None:
-        return f"{target} is not in the world"
-    if watcher.place != there.place:
-        return f"the Watcher is not on {target}'s map and instance"
-    if watcher.distance(there) > FOLLOW_RANGE:
-        return f"the Watcher is not within {FOLLOW_RANGE:g} yards of {target}"
-    return ""
+# The module's confirmed per-camera watch state (wow-overseer#3809).
+#
+# THE WRITER IS NOT IN THIS REPO. `quadseven/mod-overseer` at the pinned
+# AC_OVERSEER_SHA must publish one row per camera to this table, and until it
+# does the site has no confirmed viewpoint and therefore never claims one. The
+# precise places the module must write from, at the pin
+# fe0ca8f3c9f6e30c144b81fb2aeb19ba3b01db5d:
+#
+#   - `src/mod_overseer.cpp`, the `D::ObserveVerb::Watch` branch (~72156): a
+#     row after the PLAYER_FARSIGHT read-back proves the view took, and a
+#     refusal reason on the branch that returns one.
+#   - `OverseerWatch::ReleaseView` (~9295) and
+#     `OverseerWatch::ReleaseAround` (~9334): clear or detach the row when a
+#     view is given back, a target leaves the map, or the Watcher logs out.
+#
+# The row is keyed by the camera (watcher) name. A queued `watch` line or the
+# Watcher's body standing nearby is not a confirmed viewpoint; only a row with
+# `attached` true is.
+WATCH_STATE_TABLE = "overseer_watch_state"
+WATCH_STATE_FIELDS = (
+    "watcher",
+    "target",
+    "target_guild",
+    "zone",
+    "subzone",
+    "map",
+    "instance",
+    "attached",
+    "attached_since",
+    "last_replace_reason",
+    "refusal_reason",
+)
 
 
-def spectate_state(row: Mapping | None, spots: Sequence[Spot] | None = None) -> dict:
+def _epoch_seconds(value):
+    """A row timestamp as epoch seconds, or None when it cannot be read."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    stamp = getattr(value, "timestamp", None)
+    if callable(stamp):
+        try:
+            return float(stamp())
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def watch_state(row: Mapping | None) -> dict | None:
+    """The module's confirmed watch row, projected to the site's contract.
+
+    Every named field is always present so a reader can tell a missing value
+    from a missing row. A missing row projects to None: no confirmed state.
+    """
+    if not row:
+        return None
+
+    def text(key: str) -> str:
+        return str(row.get(key) or "")
+
+    def number(*keys: str) -> int:
+        for key in keys:
+            value = row.get(key)
+            if value is None or value == "":
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    def flag(key: str) -> bool:
+        value = row.get(key)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "off")
+        return bool(value)
+
+    return {
+        "watcher": text("watcher") or WATCHER_NAME,
+        "target": text("target"),
+        "target_guild": text("target_guild"),
+        "zone": text("zone"),
+        "subzone": text("subzone"),
+        "map": number("map", "map_id"),
+        "instance": number("instance", "instance_id"),
+        "attached": flag("attached"),
+        "attached_since": _epoch_seconds(row.get("attached_since")),
+        "last_replace_reason": text("last_replace_reason"),
+        "refusal_reason": text("refusal_reason"),
+    }
+
+
+def spectate_state(row: Mapping | None, watch: Mapping | None = None) -> dict:
     """What the page draws its "now watching" state from.
 
-    `arrived` is true only when the note says follow AND `spots` (the live
-    snapshot) puts the Watcher on the target's map and instance within follow
-    range. Without `spots` it cannot be confirmed, so it is not true."""
+    `arrived` is true only when `watch` is the module's confirmed row and its
+    `attached` is true. The order's note and the Watcher's body standing near
+    the target are intent, not proof: a follow note without a confirmed row is
+    `unconfirmed`, never "arrived". A row from an inactive order is ignored so
+    a stale row cannot keep claiming a watch after the order lapses.
+    """
     if not mandate_active(row):
         return {
             "active": False,
@@ -587,6 +665,7 @@ def spectate_state(row: Mapping | None, spots: Sequence[Spot] | None = None) -> 
             "state": "",
             "arrived": False,
             "reason": "",
+            "watch": None,
         }
     spec = str(row.get("spec") or "")
     wait = max(0, math.ceil(SPECTATE_DWELL - _order_age(row)))
@@ -595,21 +674,27 @@ def spectate_state(row: Mapping | None, spots: Sequence[Spot] | None = None) -> 
     state = note_state(note, target)
     reason = note_reason(note)
     if state == "arrived":
-        missing = _arrival_check(spots, target)
-        if missing:
-            state, reason = "moving", missing
+        state, reason = "unconfirmed", "the camera's viewpoint is not confirmed"
+    confirmed = watch_state(watch)
+    if confirmed is not None:
+        target = confirmed["target"] or target
+        if confirmed["attached"] and confirmed["target"]:
+            state, reason = "arrived", ""
+        elif confirmed["refusal_reason"]:
+            state, reason = "refused", confirmed["refusal_reason"]
     return {
         "active": True,
         "run": order_run(spec),
         "character": order_character(spec),
         "spec": spec,
-        "target": str(row.get("target") or ""),
+        "target": target,
         "note": str(row.get("note") or ""),
         "expires_in": int(row.get("ttl") or 0),
         "switch_in": wait,
         "state": state,
         "arrived": state == "arrived",
         "reason": reason,
+        "watch": confirmed,
     }
 
 
@@ -1217,6 +1302,15 @@ READ_SQL = (
     "FROM overseer_watch WHERE id = 1"
 )
 NOTE_SQL = "UPDATE overseer_watch SET target = %s, note = %s WHERE id = 1 AND spec = %s"
+
+# The module's confirmed row, keyed by the camera. A missing table is not an
+# error to the site: it means the worldserver does not publish watch state yet,
+# so the site says no viewpoint is confirmed (see WATCH_STATE_TABLE above).
+WATCH_STATE_SQL = (
+    "SELECT watcher, target, target_guild, zone, subzone, map_id, instance_id, "
+    "attached, attached_since, last_replace_reason, refusal_reason "
+    "FROM " + WATCH_STATE_TABLE + " WHERE watcher = %s"
+)
 
 
 def mandate_active(row: Mapping | None) -> bool:

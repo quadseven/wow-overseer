@@ -483,6 +483,11 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **ho
             "_drive_raid": world.drive_raid,
             "raidrun": raidrun,
             "_insert_job": world.insert_job,
+            "_jobs_of": lambda names: {
+                r["name"]: str(r["job"] or "")
+                for r in world.roster
+                if r["name"] in names
+            },
             "_reset_campaign_done": world.reset,
             "_aim_family_quest": world.clear_family_quest,
             "_PACE_QUESTING": {},

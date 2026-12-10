@@ -8,6 +8,7 @@ the API.
 """
 
 import asyncio
+import dataclasses
 import pathlib
 import types
 import unittest
@@ -153,6 +154,52 @@ class WhatIsOffered(unittest.TestCase):
     def test_carry_on_is_always_offered_and_is_the_heuristic(self):
         self.assertIn(jm.CARRY_ON, jm.options(facts()))
         self.assertEqual(jm.CARRY_ON, jm.heuristic(facts())[0])
+
+    def test_a_stuck_leader_drops_its_owned_walk_even_when_jev_carries_on(self):
+        aim = "at:1:-7700.0,-2873.7,9.7"
+        f = facts(
+            where(travel=aim),
+            errand=aim,
+            claimant="towntrip",
+        )
+        self.assertEqual(sit.STUCK, f.where.lead_progress.verdict)
+        self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+        judgment = ask(f, FakeJev(picks={"movement": jm.CARRY_ON}, confidence=0.99))
+        self.assertEqual(jev.HEURISTIC, judgment.acted)
+        self.assertEqual(jm.DROP_ERRAND, judgment.carried_out)
+
+    def test_a_circling_leader_drops_its_owned_walk(self):
+        aim = "at:1:-7700.0,-2873.7,9.7"
+        w = where(travel=aim)
+        w = dataclasses.replace(
+            w,
+            lead_progress=dataclasses.replace(
+                w.lead_progress,
+                verdict=sit.CIRCLING,
+            ),
+        )
+        f = facts(w, errand=aim, claimant="towntrip")
+        self.assertEqual(sit.CIRCLING, f.where.lead_progress.verdict)
+        self.assertEqual(jm.DROP_ERRAND, jm.heuristic(f)[0])
+
+    def test_a_lost_leader_keeps_carrying_on_without_an_owned_errand_or_goal(self):
+        aim = "at:1:-7700.0,-2873.7,9.7"
+        lost = where(travel=aim)
+        self.assertEqual(sit.STUCK, lost.lead_progress.verdict)
+        self.assertEqual(jm.CARRY_ON, jm.heuristic(facts(lost))[0])
+        no_goal = facts(where(), errand=aim, claimant="towntrip")
+        self.assertIsNone(no_goal.where.goal)
+        self.assertEqual(jm.CARRY_ON, jm.heuristic(no_goal)[0])
+
+    def test_a_progressing_leader_keeps_its_owned_walk(self):
+        aim = "at:1:-6400.0,-2873.7,9.7"
+        f = facts(
+            where(moving=("Grug",), travel=aim),
+            errand=aim,
+            claimant="towntrip",
+        )
+        self.assertEqual(sit.MOVING, f.where.lead_progress.verdict)
+        self.assertEqual(jm.CARRY_ON, jm.heuristic(f)[0])
 
     def test_repeat_deaths_regroup_a_ready_family_at_its_shared_inn(self):
         f = facts(where(deaths=DYING))

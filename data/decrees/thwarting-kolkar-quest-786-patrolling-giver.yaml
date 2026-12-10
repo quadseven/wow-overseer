@@ -1,0 +1,70 @@
+# Quest 786 "Thwarting Kolkar Aggression" in Durotar: the only giver and
+# ender, Lar Prowltusk (creature 3140), has one spawn (guid 4699) on a
+# waypoint patrol (MovementType 2, path 46990, 24 points, up to about 114
+# yards from the spawn point). Five of the six broken ledger rows for quest 786
+# say "no giver of that quest in reach": a quester walks to the spawn point and
+# finds no giver within 20 yards while Lar is elsewhere on his path. PR #3433
+# (merged 2026-11-28) writes a take only with the giver in reach and walks
+# again to the living creature when a take is refused for a giver out of
+# reach; every no-giver row for this quest predates it, and no quester has
+# tried since. The quest is seeded incomplete because a quest aim only names a
+# quest already in the log (the guard refuses an aim for an unheld quest, which
+# made the earlier take decree INVALID). The hand-in walks back to the same
+# patrolling Lar, so the reach rewalk is exercised on the turn-in. Morwick, a
+# Horde quester, is held at the quest's level and starts at Lar's spawn point.
+# The control image lacks the rewalk. The quest's three
+# attack plans are goober gameobjects (3189, 3190, 3192), so a treatment that
+# holds the quest and still fails to finish it fails on the objects, not the
+# giver: the reach check tells the two apart.
+decree: v1
+id: thwarting-kolkar-quest-786-patrolling-giver
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3677, criterion: "A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "63820805f48ce36e9a27eb00e9f1a779dfe1e362"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Morwick
+    set: {alive: true, level: 8, quests: {786: incomplete}, at: {creature: "Lar Prowltusk"}}
+    ceiling: "level 8 to 8, quest 786 status, and a position at the giver's spawn point; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Morwick, quest: 786}
+  - at: 0s
+    roster: {who: Morwick, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-786-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Morwick AND quest = 786 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Morwick' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-786-handin-was-not-refused-for-reach
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 786 AND guid = @Morwick
+        AND reason LIKE '%no taker of that quest in reach%'
+    expect: {scalar: "= 0"}
+  - name: quest-786-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 786 AND guid = @Morwick AND state = 'completed'
+    expect: {scalar: ">= 1"}

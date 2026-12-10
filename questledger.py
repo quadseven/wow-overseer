@@ -36,6 +36,7 @@ PURE: no MySQL, no clock.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from enum import StrEnum
 
 import questlog
 import raidteams
@@ -50,32 +51,13 @@ FAILED_REASON = "the quest failed in the log"
 
 # THE STALL SENTENCE, ONCE (#3767). The quester pass stores this as a broken
 # row's reason when a held quest's objectives do not move for its clock, alone
-# or followed by a detail: "; <detail>" (STALLED_INSTANCE_CHEST, STALLED_GROUP_ONLY,
-# the blocked-route suffix) or ", <detail>" (STALLED_UNSOURCED,
-# STALLED_UNSOURCED_ITEM). questers writes it, questtickets and apiv2 read it
-# back; each used to keep its own copy of the words. Every form is a stall to
-# the ledger (is_stall). The ", " form alone also records a world-data finding,
-# that nothing supplies a required item (is_unsourced_stall), so the ticket
-# filer titles it "is broken" rather than "stalled" (#3494).
+# or followed by a detail after one of STALL_DETAIL_SEPARATORS: "; <detail>" for
+# a blocked objective route or a stall of a named shape, ", <detail>" for a
+# stall that also names missing world data. questers writes it, questtickets
+# and apiv2 read it back through BrokenKind below. Every form is a stall
+# (is_stall).
 STALLED = "its objectives did not move for 2 hours of play"
 STALL_DETAIL_SEPARATORS = (";", ",")
-UNSOURCED_STALL_PREFIX = STALLED + ", "
-
-
-def is_stall(reason) -> bool:
-    """True when `reason` is the stall sentence, bare or with a detail after
-    one of STALL_DETAIL_SEPARATORS."""
-    text = str(reason or "")
-    return text == STALLED or text.startswith(
-        tuple(STALLED + sep for sep in STALL_DETAIL_SEPARATORS)
-    )
-
-
-def is_unsourced_stall(reason) -> bool:
-    """True for a stall whose detail says no source supplies a required item
-    (questers.STALLED_UNSOURCED, STALLED_UNSOURCED_ITEM)."""
-    return str(reason or "").startswith(UNSOURCED_STALL_PREFIX)
-
 
 # An abandoned row's reason (#1745). A quester that drops a quest it found
 # broken keeps it in its broken memo, and its pass writes the row broken with
@@ -84,6 +66,319 @@ def is_unsourced_stall(reason) -> bool:
 ABANDONED_REASON = (
     "it left the quest log without a reward, and no quester recorded it broken"
 )
+
+
+# --- THE VERDICT PROTOCOL (#3767) ---------------------------------------------
+#
+# A broken row's reason is the ledger's verdict on the quest: English prose in
+# the `reason` column. Before this protocol each reader parsed it for itself,
+# with its own copy of the words: questtickets and apiv2 each matched prefixes
+# and whole sentences, and one punctuation drift split a verdict (the
+# comma-suffixed stalls, #3494). BrokenKind is the one taxonomy. Every reason
+# the quester pass writes classifies into a kind, format_reason writes a kind
+# back, and the predicates below answer the questions readers ask. The prose
+# stays the stored form, so every row written before the protocol, and every
+# row a module writes in its own words, still classifies.
+
+
+class BrokenKind(StrEnum):
+    """The verdict one broken-quest reason carries (#3767)."""
+
+    # A stall of one quester's clock, not a fact about the quest. The sentence
+    # takes a ";" or "," detail, and every form is a stall (is_stall).
+    STALLED = "stalled"
+    # The ", " form also names missing world data: nothing supplies a required
+    # item (is_unsourced_stall).
+    STALLED_UNSOURCED = "stalled-unsourced"
+    STALLED_UNSOURCED_ITEM = "stalled-unsourced-item"
+    STALLED_INSTANCE_CHEST = "stalled-instance-chest"
+    STALLED_GROUP_ONLY = "stalled-group-only"
+    STALLED_BLOCKED_ROUTE = "stalled-blocked-route"
+    # The log held it failed, bare, or with notes the world rows support.
+    FAILED = "failed"
+    FAILED_EXPLAINED = "failed-explained"
+    # The world rows say why no quester can work it.
+    NO_OBJECTIVES = "no-objectives"
+    SCRIPTED_EVENT = "scripted-event"
+    GIVER_MISSING = "giver-missing"
+    ENDER_MISSING = "ender-missing"
+    OBJECT_ENDER_MISSING = "object-ender-missing"
+    NO_TURN_IN_NAMED = "no-turn-in-named"
+    SOURCE_MISSING = "source-missing"
+    UNSOURCED_ITEM = "unsourced-item"
+    # A quest-specific diagnosis of what questers cannot do, and every reason
+    # this protocol does not recognize: its own prose is the detail.
+    UNSUPPORTED = "unsupported"
+    # The world's answer to a take or a hand-in, with its own words as detail.
+    REFUSED_TAKE = "refused-take"
+    REFUSED_TAKE_NO_GIVER = "refused-take-no-giver"
+    REFUSED_TAKE_IN_LOG = "refused-take-in-log"
+    REFUSED_TURN_IN = "refused-turn-in"
+    REFUSED_TURN_IN_REWARD = "refused-turn-in-reward"
+    CANNOT_TURN_IN = "cannot-turn-in"
+    CANNOT_TURN_IN_REWARD = "cannot-turn-in-reward"
+    ABANDONED = "abandoned"
+
+
+# The module's words for a hand-in it will not reward (mod-overseer's
+# QUEST_CORE_WILL_NOT_REWARD, retryable). questers keeps its own name for them.
+REWARD_REFUSAL = "the core will not reward it now"
+# The module's answers about the quest log's state at that moment, not about
+# the quest: a later read of the log settles them (questers.LOG_STATE_REFUSALS).
+ALREADY_IN_LOG = "already in the quest log"
+LOG_STATE_WORDS = ("already turned in", "not in the quest log", ALREADY_IN_LOG)
+
+_UNSOURCED_ITEM_PREFIX = "requires item "
+_UNSOURCED_ITEM = (
+    _UNSOURCED_ITEM_PREFIX
+    + "{detail}, which no creature drops, no chest holds and no quest hands "
+    "over; questers cannot buy items from vendors"
+)
+_UNSOURCED_STALL_DETAIL = (
+    "no huntable source supplies what it asks for, "
+    "and questers cannot buy items from vendors"
+)
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    """One kind's stored prose: `text`, with {detail} where the detail goes
+    inside it, and `glue` for a detail appended after it."""
+
+    text: str
+    glue: str = ""
+
+
+_STALLED_CHEST = (
+    STALLED + "; its required-item chests are only in instance maps outside questers' "
+    "routes"
+)
+_STALLED_GROUP = (
+    STALLED + "; an objective creature is elite or rare at every spawn, so it is a "
+    "group's quest and a lone quester cannot finish it"
+)
+_NO_OBJECTIVES = (
+    "the world rows define no required creature, item, or object objective "
+    "a quester can work"
+)
+_SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
+_SOURCE_MISSING = "an objective's creature or item is never found in the world"
+_REFUSED_TAKE = "the quest giver would not give it"
+_REFUSED_TURN_IN = "the turn-in NPC would not take it"
+_CANNOT_TURN_IN = "the world says no hand-in of it can go through"
+
+_VERDICTS = {
+    BrokenKind.STALLED: _Verdict(STALLED),
+    BrokenKind.STALLED_UNSOURCED: _Verdict(STALLED + ", " + _UNSOURCED_STALL_DETAIL),
+    BrokenKind.STALLED_UNSOURCED_ITEM: _Verdict(STALLED + ", " + _UNSOURCED_ITEM),
+    BrokenKind.STALLED_INSTANCE_CHEST: _Verdict(_STALLED_CHEST),
+    BrokenKind.STALLED_GROUP_ONLY: _Verdict(_STALLED_GROUP),
+    BrokenKind.STALLED_BLOCKED_ROUTE: _Verdict(
+        STALLED, "; objective route is blocked: "
+    ),
+    BrokenKind.FAILED: _Verdict(FAILED_REASON),
+    BrokenKind.FAILED_EXPLAINED: _Verdict(FAILED_REASON, "; "),
+    BrokenKind.NO_OBJECTIVES: _Verdict(_NO_OBJECTIVES),
+    BrokenKind.SCRIPTED_EVENT: _Verdict(_SCRIPTED_EVENT),
+    BrokenKind.GIVER_MISSING: _Verdict("the quest giver is not in the world"),
+    BrokenKind.ENDER_MISSING: _Verdict("the turn-in NPC is not in the world"),
+    BrokenKind.OBJECT_ENDER_MISSING: _Verdict("the turn-in object is not in the world"),
+    BrokenKind.NO_TURN_IN_NAMED: _Verdict(
+        "the quest names no creature or object to take it in"
+    ),
+    BrokenKind.SOURCE_MISSING: _Verdict(_SOURCE_MISSING),
+    BrokenKind.UNSOURCED_ITEM: _Verdict(_UNSOURCED_ITEM),
+    BrokenKind.UNSUPPORTED: _Verdict("{detail}"),
+    BrokenKind.REFUSED_TAKE: _Verdict(_REFUSED_TAKE, ": "),
+    BrokenKind.REFUSED_TAKE_NO_GIVER: _Verdict(
+        _REFUSED_TAKE + ": no giver of that quest in reach"
+    ),
+    BrokenKind.REFUSED_TAKE_IN_LOG: _Verdict(_REFUSED_TAKE + ": " + ALREADY_IN_LOG),
+    BrokenKind.REFUSED_TURN_IN: _Verdict(_REFUSED_TURN_IN, ": "),
+    BrokenKind.REFUSED_TURN_IN_REWARD: _Verdict(
+        _REFUSED_TURN_IN + ": " + REWARD_REFUSAL
+    ),
+    BrokenKind.CANNOT_TURN_IN: _Verdict(_CANNOT_TURN_IN, ": "),
+    BrokenKind.CANNOT_TURN_IN_REWARD: _Verdict(_CANNOT_TURN_IN + ": " + REWARD_REFUSAL),
+    BrokenKind.ABANDONED: _Verdict(ABANDONED_REASON),
+}
+
+
+def format_reason(kind, detail="") -> str:
+    """The stored prose of one verdict `kind`, with `detail` where the kind
+    takes one: a required item id, the world's words after a refusal, the
+    notes after a failure, a blocked route's wall, or an unsupported quest's
+    own diagnosis."""
+    kind = BrokenKind(kind)
+    verdict = _VERDICTS[kind]
+    if "{detail}" in verdict.text:
+        if detail in ("", None):
+            raise ValueError("%s needs a detail" % kind)
+        return verdict.text.replace("{detail}", str(detail))
+    if detail not in ("", None) and verdict.glue:
+        return verdict.text + verdict.glue + str(detail)
+    return verdict.text
+
+
+def add_detail(reason, kind, detail) -> str:
+    """`reason` with the detail of `kind` added after it: a stall that learns
+    its route is blocked keeps the stall it already said."""
+    return str(reason) + _VERDICTS[BrokenKind(kind)].glue + str(detail)
+
+
+_STALL_MARKERS = (
+    (BrokenKind.STALLED_UNSOURCED, ", " + _UNSOURCED_STALL_DETAIL),
+    (BrokenKind.STALLED_UNSOURCED_ITEM, ", " + _UNSOURCED_ITEM_PREFIX),
+    (BrokenKind.STALLED_INSTANCE_CHEST, "; its required-item chests"),
+    (BrokenKind.STALLED_GROUP_ONLY, "; an objective creature is elite or rare"),
+    (BrokenKind.STALLED_BLOCKED_ROUTE, "; objective route is blocked: "),
+)
+
+
+def _stall_kind(text):
+    """The stall kind of `text`, or None when it is not a stall at all."""
+    if not text.startswith(STALLED):
+        return None
+    rest = text.removeprefix(STALLED)
+    if not rest:
+        return BrokenKind.STALLED
+    for kind, marker in _STALL_MARKERS:
+        if marker in rest:
+            return kind
+    if rest.startswith(tuple(sep + " " for sep in STALL_DETAIL_SEPARATORS)):
+        return BrokenKind.STALLED
+    return None
+
+
+# The fixed reasons, whole: no detail follows them.
+_EXACT_KINDS = (
+    BrokenKind.NO_OBJECTIVES,
+    BrokenKind.SCRIPTED_EVENT,
+    BrokenKind.GIVER_MISSING,
+    BrokenKind.ENDER_MISSING,
+    BrokenKind.OBJECT_ENDER_MISSING,
+    BrokenKind.NO_TURN_IN_NAMED,
+    BrokenKind.SOURCE_MISSING,
+    BrokenKind.ABANDONED,
+)
+# Each refusal base and the named details readers tell apart.
+_REFUSALS = (
+    (
+        BrokenKind.REFUSED_TAKE,
+        (BrokenKind.REFUSED_TAKE_NO_GIVER, BrokenKind.REFUSED_TAKE_IN_LOG),
+    ),
+    (BrokenKind.REFUSED_TURN_IN, (BrokenKind.REFUSED_TURN_IN_REWARD,)),
+    (BrokenKind.CANNOT_TURN_IN, (BrokenKind.CANNOT_TURN_IN_REWARD,)),
+)
+
+
+def classify_reason(reason) -> BrokenKind:
+    """The kind of one stored reason. Stored prose is parsed here and nowhere
+    else, so a row written before this protocol, or by a module in its own
+    words, still classifies. Prose the taxonomy does not recognize is
+    UNSUPPORTED, which is also the kind of a quest-specific diagnosis."""
+    text = str(reason or "")
+    stall = _stall_kind(text)
+    if stall is not None:
+        return stall
+    if text == FAILED_REASON:
+        return BrokenKind.FAILED
+    if text.startswith(FAILED_REASON + "; "):
+        return BrokenKind.FAILED_EXPLAINED
+    for kind in _EXACT_KINDS:
+        if text == _VERDICTS[kind].text:
+            return kind
+    if text.startswith(_UNSOURCED_ITEM_PREFIX):
+        return BrokenKind.UNSOURCED_ITEM
+    for base, named in _REFUSALS:
+        head = _VERDICTS[base].text
+        if text != head and not text.startswith(head + ": "):
+            continue
+        for kind in named:
+            if text == _VERDICTS[kind].text:
+                return kind
+        return base
+    return BrokenKind.UNSUPPORTED
+
+
+STALL_KINDS = frozenset(
+    {
+        BrokenKind.STALLED,
+        BrokenKind.STALLED_UNSOURCED,
+        BrokenKind.STALLED_UNSOURCED_ITEM,
+        BrokenKind.STALLED_INSTANCE_CHEST,
+        BrokenKind.STALLED_GROUP_ONLY,
+        BrokenKind.STALLED_BLOCKED_ROUTE,
+    }
+)
+UNSOURCED_STALL_KINDS = frozenset(
+    {BrokenKind.STALLED_UNSOURCED, BrokenKind.STALLED_UNSOURCED_ITEM}
+)
+TAKE_REFUSAL_KINDS = frozenset(
+    {
+        BrokenKind.REFUSED_TAKE,
+        BrokenKind.REFUSED_TAKE_NO_GIVER,
+        BrokenKind.REFUSED_TAKE_IN_LOG,
+    }
+)
+FAILED_KINDS = frozenset({BrokenKind.FAILED, BrokenKind.FAILED_EXPLAINED})
+# One quester's attempt, not a fact about the quest: its clock or a refusal to
+# it.
+QUESTER_BOUND_KINDS = STALL_KINDS | frozenset(
+    {
+        BrokenKind.REFUSED_TAKE,
+        BrokenKind.REFUSED_TAKE_NO_GIVER,
+        BrokenKind.REFUSED_TAKE_IN_LOG,
+        BrokenKind.REFUSED_TURN_IN,
+        BrokenKind.REFUSED_TURN_IN_REWARD,
+    }
+)
+# What the quester pass retries instead of holding as a fact about the quest
+# (questers.ledger_state reads these as LEDGER_STALLED).
+RETRYABLE_KINDS = STALL_KINDS | TAKE_REFUSAL_KINDS | FAILED_KINDS
+
+
+def _kind(kind_or_reason) -> BrokenKind:
+    return (
+        kind_or_reason
+        if isinstance(kind_or_reason, BrokenKind)
+        else classify_reason(kind_or_reason)
+    )
+
+
+def is_stall(reason) -> bool:
+    """True when `reason` is a stall in any form: the bare sentence, or the
+    sentence followed by a ";" or "," detail."""
+    return _kind(reason) in STALL_KINDS
+
+
+def is_unsourced_stall(reason) -> bool:
+    """True for a stall whose detail names missing world data: nothing supplies
+    a required item (the ", " forms)."""
+    return _kind(reason) in UNSOURCED_STALL_KINDS
+
+
+def is_quester_bound(reason) -> bool:
+    """True when `reason` records one quester's attempt rather than a fact
+    about the quest: a stall of its clock or a refusal to it."""
+    return _kind(reason) in QUESTER_BOUND_KINDS
+
+
+def is_retryable_in_pass(reason) -> bool:
+    """True when the quester pass retries the hold instead of treating it as a
+    fact about the quest: a stall, a refused take, or a failed attempt."""
+    return _kind(reason) in RETRYABLE_KINDS
+
+
+def is_take_refusal(reason) -> bool:
+    """True when the world refused a take of the quest (its words follow)."""
+    return _kind(reason) in TAKE_REFUSAL_KINDS
+
+
+def is_failed(reason) -> bool:
+    """True when the log held the quest failed, bare or with world notes."""
+    return _kind(reason) in FAILED_KINDS
+
 
 # The questers of #922, by guild: Cave is the Alliance guild, Bonkers the
 # Horde one. #927 recruits each at level 1 in its race's starting zone.
