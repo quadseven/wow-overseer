@@ -611,17 +611,28 @@ def _said(new: tuple, old: tuple, wearer: Wearer) -> str:
     )
 
 
+def _by_group(rows, column: str, groups: dict) -> dict:
+    """group -> the rows whose `column` names it, each in `rows` order: one
+    walk over the rows, not one per group (#3992)."""
+    out: dict = {}
+    for row in rows:
+        group = groups.get(_int(row.get(column)))
+        if group is not None:
+            out.setdefault(group, []).append(row)
+    return out
+
+
 def _singles(wearer, worn, carried, book) -> list:
     out = []
+    worn_in = _by_group(worn, "equipment_slot", WORN_GROUP)
+    carried_in = _by_group(carried, "inventory_type", SINGLE)
     for group in sorted(set(SINGLE.values())):
-        on = [r for r in worn if WORN_GROUP.get(_int(r.get("equipment_slot"))) == group]
+        on = worn_in.get(group, [])
         old_row = on[0] if on else None
         key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
         old = value(old_row, wearer, key, book)
         best = None
-        for row in carried:
-            if SINGLE.get(_int(row.get("inventory_type"))) != group:
-                continue
+        for row in carried_in.get(group, ()):
             if refusal(row, wearer):
                 continue
             v = value(row, wearer, _KEY.get(_int(row.get("inventory_type")), ""), book)
@@ -792,10 +803,15 @@ def _hand_sets(wearer, pool: _HandPool, book) -> list:
     sets = []
     if not need_shield:
         sets += [((row, None), _main_value(row, wearer, book)) for row in pool.twos]
-    for m in pool.mains + [None]:
-        for o in pool.offs + [None]:
+    # Each hand's piece is valued once, not once per set it is in: the sets
+    # are every main beside every off-hand piece (#3992).
+    mains = [(m, _main_value(m, wearer, book)) for m in pool.mains] + [(None, None)]
+    offs = [(o, _off_value(o, wearer, book)) for o in pool.offs] + [(None, None)]
+    for m, m_value in mains:
+        for o, o_value in offs:
             if _set_allowed(m, o, pool, need_shield):
-                sets.append(((m, o), _set_value(m, o, wearer, book)))
+                parts = [v for v in (m_value, o_value) if v is not None]
+                sets.append(((m, o), _total(parts)))
     return sets
 
 
