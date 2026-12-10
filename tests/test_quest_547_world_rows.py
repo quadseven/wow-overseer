@@ -69,7 +69,7 @@ class HumbertsSwordFromItsWorldRows(unittest.TestCase):
         self.assertIn(QID, questers.in_reach(self.cat, member, HILLSBRAD))
 
     def test_it_is_not_a_group_s_quest(self):
-        self.assertFalse(classquest._elite_only(self.cat.quest(QID)))
+        self.assertFalse(classquest.elite_only(self.cat.quest(QID)))
         self.assertEqual(classquest.blocker_of(self.cat.quest(QID), mirra())[0], "")
 
     def test_a_quester_holding_it_hunts_a_creature_that_drops_the_sword(self):
