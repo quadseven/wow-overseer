@@ -21725,6 +21725,21 @@ class Bridge(discord.Client):
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
                     self._quester_unsold[m.name] = mono
+            if (sale is None and m.name in full and m.name not in self._job_steps
+                    and not questers.bank_cooling(m.name, sold)):
+                # The sale left it short of room, or had nothing to sell: the
+                # seat loop's plan over its whole bags and a walk to the
+                # nearest banker (#3995). Asked only here, so a sale that
+                # frees room is never read for and no stack it just sold is
+                # planned a deposit.
+                banked = await asyncio.to_thread(_quester_bank_plan, m, cap)
+                if banked is not None:
+                    sale = questers.bank_step(m, banked[0], banked[1], sold, cap,
+                                              tried)
+                if sale is not None and await self._retry_held("questers", sale):
+                    # A bank walk the retry gate holds does not take the
+                    # move's place, as a held sale does not (_quester_may_sell).
+                    sale = None
             if self._quester_start(m, plan, cat, cap, mono, hunt_verb and hunts_left > 0,
                                    sale):
                 hunts_left -= 1
@@ -37721,6 +37736,31 @@ def _seat_bag_relief(members, cap):
     except Exception:
         log.exception("seat bags: the plan failed; the pass carries on without it")
         return list(members), ()
+
+
+# A quester's own plan memo (#3995): the seats' memo is the guild job pass's,
+# and a quester is planned by its own pass on its own clock.
+_QUESTER_BAG_MEMO = seatbags.Memo()
+
+
+def _quester_bank_plan(member, cap):
+    """(the stacks the item plan banks, the nearest banker) for one quester
+    short of room, or None, blocking (#3995).
+
+    The seat loop's reads and plan (`_read_seat_bags`, seatbags.bank_plans),
+    so the quester's whole bags are judged as a seat's are. A failed read or
+    plan is logged and the pass carries on with the quester's move."""
+    try:
+        plans, lines = seatbags.bank_plans(
+            [member], _read_seat_bags, _fetch_banker_spots, cap,
+            time.monotonic(), _QUESTER_BAG_MEMO)
+    except Exception:
+        log.exception("questers: the bag plan for %s failed; the pass carries "
+                      "on without it", member.name)
+        return None
+    for line in lines:
+        log.info("questers: %s", line)
+    return plans.get(member.name)
 
 
 _BANKER_VAULTS_SQL = (
