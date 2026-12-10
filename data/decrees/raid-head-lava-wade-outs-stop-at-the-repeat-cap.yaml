@@ -1,0 +1,85 @@
+# A family head walking to the Molten Core door stops wading back into the same lava once its wade-outs
+# reach the repeat cap (mod-overseer issue 1834).
+#
+# Before the fix the travel drive resumed the door leg from the dry point the wade-out reached, straight
+# back across the lava, so the head waded in again within seconds and kept doing so: on the dev realm Zug
+# logged 79 wade-outs in the hour before 18:00 UTC on 2026-12-06 on the Molten Core walk, about 598 in two
+# hours near the door on 2026-12-05, and Grug 13 in 15 minutes on the Upper Blackrock Spire walk. The fix
+# (mod-overseer pull 1835) has DriveTravel refuse, at WADE_REPEAT_CAP, a leg whose straight line samples
+# lethal liquid: it replans once from the dry point, else holds the head on dry ground.
+#
+# The start and the walk are those of raid-head-walks-to-staging-point-no-magma: the Grug family at
+# Franclorn Forgewright, grouped, on the Molten Core raid job, whose ASSEMBLE claims the door aim that
+# DriveTravel walks. The magma the questers die in below Franclorn's platform lies on that descent.
+#
+# What is counted: the module's wade-out line, "overseer: '<name>' stands in lava at (...) and walks N
+# yards to dry ground at (...)", once per wade-out, for the head only.
+#
+# The criterion is narrower than the issue's box and matches no checkbox, so a pass posts evidence and
+# ticks nothing. The box reads "no roster character logs more than 3 lava wade-outs within 10 minutes",
+# over every roster character after a roll. Two differences:
+# - one head in one 10 minute walk, not every roster character over a live hour;
+# - at most 4 wade-outs, not 3. The fix counts a wade-out as a repeat when it begins within 60 seconds of
+#   the last (WadeRepeats), so the first wade-out has repeat 0 and the fourth has repeat 3. DriveTravel
+#   holds only once the stored repeat count reaches the cap of 3, which is after the fourth wade-out. A
+#   head in a loop therefore logs four wade-out lines under the fix before it is held, and a bound of 3
+#   would fail the treatment arm by design. The issue's box, read literally, is one wade-out tighter than
+#   the fix it was written for.
+# The window: the act clock runs 10 minutes, so a count over the whole run is a count within 10 minutes.
+#
+# Why the control fails: the control image resumes the leg after every wade-out, so a head that wades once
+# on the descent wades again until it is out of the loop, past 4 within the window on the live evidence
+# above. The treatment image holds it after the fourth. A run where the head never reaches lava is INVALID
+# by the end precondition, never a pass.
+#
+# Unverified until the first run: that the descent from Franclorn's spawn crosses the magma within 10
+# minutes in both arms (the end precondition makes a run that does not INVALID), and that the control
+# image carries the wade-out drive (wow-overseer#2886, mod-overseer#1638; its line is in the submodule pin).
+# Fix: mod-overseer pull 1835, named by its squash merge on main.
+decree: v1
+id: raid-head-lava-wade-outs-stop-at-the-repeat-cap
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1834, criterion: "a family head walking to the Molten Core door logs at most 4 lava wade-outs (the first and three repeats) in a 10 minute walk, then is held or replanned on dry ground instead of wading back in"}
+fix: {repo: quadseven/mod-overseer, commit: "58b8409f9ab278406d927296f97167b5db80eaf5"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 10m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, at: {creature: "Franclorn Forgewright"}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: family:grug, leader: Grug}
+act:
+  # A job row for a character who is not online is refused ("target not online"); the cast-online
+  # precondition holds the act until the roster has logged in.
+  - at: 0s
+    roster: {who: family:grug, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: head-starts-far-from-the-staging-point
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.creature k ON k.map = c.map
+      JOIN acore_world.creature_template t ON t.entry = k.id
+      WHERE c.name = 'Grug' AND t.name = 'Lothos Riftwaker'
+        AND SQRT(POW(c.position_x - k.position_x, 2) + POW(c.position_y - k.position_y, 2) + POW(c.position_z - k.position_z, 2)) > 50
+    expect: {scalar: "= 1"}
+  - name: the-raid-job-reached-the-head
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Grug' AND source = 'eph-judge' AND kind = 'job' AND command = 'raid:moltencore' AND created_at >= @t0 AND status IN ('applied', 'delivered', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: the-head-waded-out-of-lava
+    role: precondition
+    when: end
+    log: {pattern: "overseer: 'Grug' stands in lava at \\([^)]*\\) and walks [0-9]+ yards to dry ground", expect: {at_least: 1}}
+  - name: the-head-waded-out-at-most-four-times
+    role: check
+    log: {pattern: "overseer: 'Grug' stands in lava at \\([^)]*\\) and walks [0-9]+ yards to dry ground", expect: {at_most: 4}}
