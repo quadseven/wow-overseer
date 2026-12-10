@@ -164,6 +164,21 @@ class RosterActTest(unittest.TestCase):
                 d["act"][0]["roster"]["job"] = job
                 self.assertEqual(errors(d), [])
 
+    def test_a_job_longer_than_the_column_is_rejected(self):
+        def roster_findings(job):
+            d = doc()
+            d["act"][0]["roster"]["job"] = job
+            return [f for f in errors(d) if f.path == "decree.act[0].roster.job"]
+
+        self.assertEqual(lint._JOB_WIDTH, 32)
+        fits = "dungeon:" + "a" * (lint._JOB_WIDTH - len("dungeon:"))
+        self.assertEqual(len(fits), 32)
+        self.assertEqual(roster_findings(fits), [])
+        self.assertEqual(roster_findings("dungeon:blackrock-depths"), [])
+        over = roster_findings(fits + "a")
+        self.assertEqual(len(over), 1)
+        self.assertEqual(over[0].rule, "schema")
+
     def test_job_modes_match_the_bridge_vocabulary(self):
         import jobs
 

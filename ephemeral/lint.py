@@ -78,7 +78,11 @@ _JOB_MODES = frozenset(
 )  # fmt: skip
 # A job may name what to do after one of these prefixes instead of being a bare
 # mode: `dungeon:<keyword>`, `raid:<keyword>`, `farm:<item entry|skill>`. The
-# suffix shape is the one DoJob stores in the VARCHAR(20) job column.
+# suffix shape is the one DoJob stores in the job column, which is VARCHAR(32)
+# since 2026_09_12_00_overseer_job_width.sql in mod-overseer (it was 20 before
+# the dungeon keywords outgrew it). The regex sets the character shape only;
+# _job_ok caps the whole job at _JOB_WIDTH characters.
+_JOB_WIDTH = 32
 _JOB_PREFIX = re.compile(r"^(dungeon|raid|farm):[a-z0-9_-]+$")
 _ALIAS = re.compile(r"^[a-z][a-z0-9_]*$")
 _ACT_KINDS = ("roster", "command", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM)
@@ -400,7 +404,9 @@ def _bare_names(selectors):
 
 def _job_ok(job):
     """Whether `job` is a name the bridge will accept for a roster row."""
-    return isinstance(job, str) and (job in _JOB_MODES or bool(_JOB_PREFIX.match(job)))
+    if not isinstance(job, str) or len(job) > _JOB_WIDTH:
+        return False
+    return job in _JOB_MODES or bool(_JOB_PREFIX.match(job))
 
 
 def _cast(lint, doc):
