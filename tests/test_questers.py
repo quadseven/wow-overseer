@@ -95,6 +95,7 @@ def world(
     extra_loot=(),
     drop=(),
     extra_objects=(),
+    extra_chests=(),
     extra_focus=(),
 ):
     """Northshire (sorted under its area, 9), Goldshire in Elwynn (12), two
@@ -156,6 +157,7 @@ def world(
         starts,
         ends,
         object_rows=objects,
+        chest_rows=list(extra_chests),
         focus_rows=focus,
     )
 
@@ -3123,6 +3125,54 @@ class ASummonedObjectEnder(unittest.TestCase):
         plan = questers.plan(cat, member, questers.Clock(), 0.0)
 
         self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TURN_IN, 470))
+
+    def test_cave_mushrooms_chest_source_is_not_unsourced(self):
+        # Quest 947, Cave Mushrooms: requires 5x Scaber Stalk (5271) and
+        # 1x Death Cap (5270), both held by gameobject chests 11714 and
+        # 11713 in Darkshore. No creature drops them; the quester clicks
+        # the mushroom chests instead.
+        mushrooms = quest(947, 148, 17, min_level=12, title="Cave Mushrooms")
+        mushrooms.update(item1=5271, item_count1=5, item2=5270, item_count2=1)
+        cat = world(
+            extra_quests=[mushrooms],
+            extra_givers=[
+                giver(947, "start", 39064, 3583, 6427, 497, map_id=1, name="Barithras Moonshade"),
+                giver(947, "end", 39064, 3583, 6427, 497, map_id=1, name="Barithras Moonshade"),
+            ],
+            extra_objects=[
+                {"guid": 48672, "entry": 11714, "map_id": 1, "x": 6823, "y": -669, "name": "Scaber Stalk", "creature": False},
+                {"guid": 48682, "entry": 11713, "map_id": 1, "x": 6809, "y": -745, "name": "Death Cap", "creature": False},
+            ],
+            extra_chests=[
+                {"item": 5271, "entry": 11714},
+                {"item": 5270, "entry": 11713},
+            ],
+        )
+        q = cat.quest(947)
+        self.assertEqual(q.items, ((5271, 5), (5270, 1)))
+        self.assertTrue(questers._chested(q))
+        self.assertEqual(classquest.unsourced_items(q), ())
+
+        member = mirra(
+            level=17,
+            map_id=1,
+            zone_id=148,
+            quest_log={947: questers.STATUS_INCOMPLETE},
+            quest_progress={947: 0},
+            quest_item_objectives={947: {}},
+        )
+
+        # Not broken before the stall: chests are a valid source.
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+
+        # After 2 hours of play the quest still stalls only as STALLED, never
+        # as STALLED_UNSOURCED_ITEM: the chest source is valid, so the quest
+        # is not unsourced and not broken.
+        clock = questers.Clock()
+        for i in range(1, 13):
+            plan = questers.plan(cat, member, clock, 600.0 * i)
+        self.assertEqual(plan.broken, ())
 
     def test_an_incomplete_quest_whose_object_spawns_are_gone_is_still_broken(self):
         member = mirra(quest_log={40: 3})
