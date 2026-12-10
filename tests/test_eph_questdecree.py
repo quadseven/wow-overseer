@@ -1,5 +1,5 @@
 """`eph questdecree`: the at-level quest decree for a quest ticket no live
-quester can take (#3999, queued by infra#9880's live-close step)."""
+quester can take (queued by the live-close step)."""
 
 import contextlib
 import io
