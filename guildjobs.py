@@ -3320,13 +3320,11 @@ def riding_due_skill(level, money, skills):
 
 
 def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, master=""):
-    """(step or None, a note) for a roster family member with Riding and no
-    mount (#2642), planned only in the gap between runs after Riding is held.
+    """Plan in-place use of a carried mount for an idle roster member (#2642).
 
-    Keeps `FAMILY_RIDING_FLOAT` over the price in place of a guild member's
-    purchase order, bounds every walk to `familyclass.WALK_YARDS`, and holds a
-    follower's walk or any unread ground the same way the riding errand's
-    holds do."""
+    The purchase decision keeps `FAMILY_RIDING_FLOAT` over the price. A vendor
+    walk and its bag-clearing step both wait for a roster-valid route. A
+    follower without a planned step stays silent."""
     if m.role != FAMILY or not m.eligible:
         return None, ""
     if not m.online or not m.alive or m.in_combat:
@@ -3353,6 +3351,16 @@ def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, mas
     )
     if getattr(m, "follows", False) and (step is None or step.walk is not None):
         return None, ""
+    if step is not None and (step.action != mountbuy.ACTION or step.walk is not None):
+        # The module refuses every walk-to-vendor for a roster character ("aim
+        # it through travel_npc"), as it does walk-to-trainer, and a make-room
+        # step exists only for that walk. Planning either writes a row that
+        # errors on every cooldown and never buys; only the in-place use of a
+        # carried mount can work.
+        return None, (
+            "%s waits to buy a mount: the module walks no roster character to a "
+            "vendor" % m.name
+        )
     return step, note
 
 
@@ -6860,7 +6868,7 @@ def _loop_first(
     )
     if found is not None:
         return found
-    if loop is None and risk is not None and _in_loop_zone(m, risk):
+    if risk is not None and _in_loop_zone(m, risk):
         return death_risk_first(
             m,
             risk,
@@ -7470,21 +7478,47 @@ RESUME_MINUTES = 90
 # (#2014): a member whose hold never lifts is not walked at every pass for the
 # whole of RESUME_MINUTES; the loop's other rungs take it from there.
 RESUME_HELD_RETRIES = 3
+# The rows of one ask count once. The bridge writes one overseer row per
+# in-pass attempt of the onward walk (LOOP_HEARTH_WALK_RETRIES, 30 seconds
+# between attempts), so a held ask can stand in `recent` as three rows a
+# minute apart; read on the live realm on 2026-12-08, Krog's walk on after its
+# 13:33 hearth stood as three held rows written within 72 seconds, all three
+# counted, and the resume never asked again — the member stood walk-less at
+# its home (its zone is not outgrown, so no other rung walks it on) until its
+# own wandering took it back into the zone it had just escaped, where it died
+# 19 more times before the next hearth. Two asks stand at least one guild
+# jobs pass apart (900 seconds), so rows this close to the ask they retry are
+# that ask.
+RESUME_ASK_BURST_MINUTES = 5
 
 
 def _held_since_hearth(m, hearths, recent) -> int:
     """How many level walks of `m` the module refused as held by another verb
-    since its newest landed hearth (`hearths`, the applied hearth rows)."""
+    since its newest landed hearth (`hearths`, the applied hearth rows).
+
+    The rows of one ask count once (RESUME_ASK_BURST_MINUTES): the in-pass
+    attempts of a walk share the ask, so the retry bound stays a count of
+    asks, not of the rows one ask wrote."""
     landed = min(int(r.age_minutes) for r in hearths)
-    return sum(
-        1
-        for r in recent or ()
-        if r.name == m.name
-        and r.action == guildlevel.ACTION
-        and r.status == "error"
-        and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
-        and int(r.age_minutes) <= landed
+    ages = sorted(
+        (
+            int(r.age_minutes)
+            for r in recent or ()
+            if r.name == m.name
+            and r.action == guildlevel.ACTION
+            and r.status == "error"
+            and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
+            and int(r.age_minutes) <= landed
+        ),
+        reverse=True,
     )
+    asks = 0
+    ask_age = None
+    for age in ages:
+        if ask_age is None or ask_age - age > RESUME_ASK_BURST_MINUTES:
+            asks += 1
+            ask_age = age
+    return asks
 
 
 # A landed death-loop hearth can keep its verb hold for a short time. Retry its
@@ -7800,6 +7834,14 @@ def death_loop_first(
     if not _in_loop_zone(m, loop):
         if food is not None:
             return food[0], food[1], "", ""
+        # BAG ROOM BEFORE THE WALK ON. A seat with full bags loots nothing and
+        # takes no upgrade, so it walks on to die in the next zone too: 90% of
+        # the members dying 12 or more times a day on 2026-12-09 had no free
+        # slot, and no seat among them banked anything in that day, because
+        # this rung's walk on came first on every pass.
+        step = seat_loop_first(m, kept, recent, cap)
+        if step is not None:
+            return step, step.said, held, ""
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
         )
@@ -9939,29 +9981,89 @@ def class_boat_step(m, move, spot, recent, hunts=None, now=0.0):
         class_crossing_cooling,
         hunts,
         now,
+        hearth_cross=True,
+    )
+
+
+def _home_off_island(m):
+    """True when the member's hearthstone is bound off the island (another map,
+    or the mainland of the island's map), False when it is bound on the island,
+    None when the bind cannot be read."""
+    home_map = getattr(m, "home_map", None)
+    home_x = getattr(m, "home_x", None)
+    home_y = getattr(m, "home_y", None)
+    if home_map is None or int(home_map) < 0 or home_x is None or home_y is None:
+        return None
+    ground = weaponskill.ground_of(home_map, home_x, home_y)
+    return ground == weaponskill.MAINLAND
+
+
+def island_hearth_step(m, recent):
+    """The hearth home of an islander whose boat the module refused (#3957),
+    or None: online and alive, its hearthstone bound off the island
+    (_home_off_island) and not used inside the hearth cooldown."""
+    if not (m.online and m.alive):
+        return None
+    if not _home_off_island(m):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    said = (
+        "%s hearths home to map %d: the module sails no boat off the island for it"
+        % (m.name, int(m.home_map))
+    )
+    return guildcorps.Step(
+        m.name,
+        "hearth",
+        0,
+        said,
+        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
     )
 
 
 def island_boat_step(
-    m, move, spot, recent, action, cross_action, cooling, hunts=None, now=0.0
+    m,
+    move,
+    spot,
+    recent,
+    action,
+    cross_action,
+    cooling,
+    hunts=None,
+    now=0.0,
+    *,
+    hearth_cross=False,
 ):
     """class_boat_step for any caller: the ride row is sourced as `cross_action`
     and held by that caller's crossing clock `cooling`. The class quest and the
-    quester (#2194) share this one step and this one hold."""
+    quester (#2194) share this one step and this one hold.
+
+    A WALLED BOAT IS LEFT BY THE HEARTHSTONE (#3957). Read on 2026-12-09: nine
+    of 13 guild members on Teldrassil had their hearthstones bound off the
+    island, and each was held on the module's boat refusal for six hours and
+    asked the same boat again, for days. With `hearth_cross` (a caller whose
+    `recent` carries the hearth rows, so the hearth cooldown is read), a
+    walled member bound off the island hearths there instead
+    (island_hearth_step). One bound on the island is held, named."""
     if not across_the_water(m, spot):
         return None
     if not m.alive:
         return None, move.said, _held_note(m, 0)
     wall = class_walls(m.name, recent).get(ISLAND_MAP)
     if wall:
+        refused = (
+            "%s: across the water; no boat step available (the module refused it: %s)"
+            % (m.name, wall)
+        )
+        if hearth_cross:
+            hearth = island_hearth_step(m, recent)
+            if hearth is not None:
+                return hearth, hearth.said, refused
         if hunts:
             hunts.pause(m.name, move.quest, now)
-        return (
-            None,
-            "",
-            "%s: across the water; no boat step available (the module refused it: %s)"
-            % (m.name, wall),
-        )
+        if hearth_cross and _home_off_island(m) is False:
+            refused += "; its hearthstone is bound on the island too"
+        return None, "", refused
     if cooling(m.name, recent):
         if hunts:
             hunts.pause(m.name, move.quest, now)

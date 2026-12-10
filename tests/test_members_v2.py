@@ -351,6 +351,12 @@ class TheRosterAndStuckReads(unittest.TestCase):
         self.assertEqual(payload["checked_at"], NOW)
 
     def test_matching_stall_refusal_with_and_without_a_member_duration(self):
+        """A recorded refusal names a measured stall only (#3986).
+
+        Level 39's stall is measured (stalled_s set, member_stall_entry), so
+        the refusal names it with its duration. Level 42's is the family
+        stall (stalled_s null, stall_entry): the matching note does not
+        rewrite it, and the true family sentence stands."""
         name = "TestMember"
         elapsed = 8 * 86400
         since = NOW - elapsed
@@ -360,7 +366,12 @@ class TheRosterAndStuckReads(unittest.TestCase):
             "last_refusal": "no route is available",
         }
         for level, duration, blocker in (
-            (42, None, "No level gained: no route is available."),
+            (
+                42,
+                None,
+                "No quest, level or gear change for the family for 8 days. Nothing "
+                "the bridge recorded says why: TestMember has no errand and no hold.",
+            ),
             (39, elapsed, "No level gained for 8 days: no route is available."),
         ):
             with self.subTest(level=level):
@@ -389,6 +400,53 @@ class TheRosterAndStuckReads(unittest.TestCase):
                 self.assertEqual(code, 200)
                 (member,) = payload["members"]
                 self.assertEqual(member["blocker"], blocker)
+
+    def test_a_family_stall_keeps_its_sentence_when_a_note_carries_a_refusal(self):
+        """#3986's shape: the Tug family is stalled as a family (stalled_s
+        null) while the leader's newest refused command was an economy errand
+        ("vendor not in range"). The blocker names the family's quiet, never
+        the refusal."""
+        name = "Tug"
+        elapsed = 8 * 86400
+        since = NOW - elapsed
+        note = {
+            "kind": "stall",
+            "since": since,
+            "last_refusal": "vendor not in range",
+        }
+        ctx, _log = ctx_for(
+            [
+                (("FROM characters",), [{"name": name, "level": 60}]),
+                (("FROM overseer_snapshot",), [{"name": name, "health": 100}]),
+                (("FROM overseer_event",), [{"name": name, "at": since}]),
+                (("FROM overseer_level",), [{"name": name, "at": since}]),
+                (
+                    ("FROM overseer_bridge_memo",),
+                    [{"name": name, "value": json.dumps(note)}],
+                ),
+                (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+            ],
+            server(families={name: [name]}),
+        )
+        code, payload = members.roster({}, ctx)
+        self.assertEqual(code, 200)
+        (member,) = payload["members"]
+        self.assertEqual(member["stuck_kind"], "stall")
+        self.assertIsNone(member["stalled_s"])
+        self.assertTrue(
+            member["blocker"].startswith(
+                "No quest, level or gear change for the family for 8 days."
+            ),
+            member["blocker"],
+        )
+        self.assertNotIn("No level gained", member["blocker"])
+        self.assertNotIn("vendor not in range", member["blocker"])
+
+        code, payload = members.stuck({}, ctx)
+        self.assertEqual(code, 200)
+        (member,) = payload["members"]
+        self.assertEqual(member["kind"], "stall")
+        self.assertNotIn("No level gained", member["blocker"])
 
     def test_stuck_is_the_spec_shape_longest_first(self):
         ctx, _log = ctx_for(roster_rules(), server())
