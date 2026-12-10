@@ -12,6 +12,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -93,35 +94,23 @@ class WatchTest(unittest.TestCase):
 
 class SamplerTest(unittest.TestCase):
     def test_busy_app_work_is_counted_and_idle_waits_are_not(self):
-        ready, stop = threading.Event(), threading.Event()
+        sampler = passwatch.Sampler(root=str(ROOT / "tests"))
 
         def busy_planner():
-            ready.set()
-            while not stop.is_set():
-                sum(range(200))
+            sampler.add({1: sys._getframe()})
 
         def idle_waiter():
-            stop.wait()
+            # Model a suspended wait with real app work beneath it on the stack.
+            waiting = SimpleNamespace(
+                f_code=threading.Event.wait.__code__, f_back=sys._getframe()
+            )
+            sampler.add({2: waiting})
 
-        threads = [
-            threading.Thread(target=busy_planner, daemon=True),
-            threading.Thread(target=idle_waiter, daemon=True),
-        ]
-        for t in threads:
-            t.start()
-        ready.wait(2)
-        sampler = passwatch.Sampler(root=str(ROOT / "tests"))
-        try:
-            for _ in range(20):
-                sampler.add(sys._current_frames(), skip=(threading.get_ident(),))
-        finally:
-            stop.set()
-            for t in threads:
-                t.join(2)
-        line = sampler.report()
-        self.assertIn("busy_planner (test_passwatch.py)", line)
-        self.assertNotIn("idle_waiter", line)
-        self.assertTrue(line.startswith("20 samples; busy in: "), line)
+        busy_planner()
+        idle_waiter()
+        self.assertEqual(
+            sampler.report(), "2 samples; busy in: busy_planner (test_passwatch.py) 50%"
+        )
         self.assertEqual(sampler.report(), "0 samples; no app work seen")
 
     def test_off_switch(self):
