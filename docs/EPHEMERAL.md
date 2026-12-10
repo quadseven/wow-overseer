@@ -792,8 +792,12 @@ lines. The box is ticked only when every
 declared pair meets the decree rule (control `FAIL`, treatment `PASS`) and one
 checkbox uniquely matches its exact text or prefix and every completed run has
 a UTC start time. Missing or ambiguous boxes are reported without a body edit.
+When the box ticks, the comment opens with a `## Ticket evidence` section that
+quotes the box and the verdict, so the shared ticket evidence workflow, which
+trusts the configured App, closes the ticket once no box is left. A batch that
+falls short posts the table alone and the ticket stays open.
 `--dry-run` prints the exact comment and makes no issue changes. This command
-never closes an issue.
+never closes an issue; the shared workflow does.
 
 The runner config names each class template in `template_images`. A dated tag
 (`host/path:lean-<stamp>`) is used as written. `host/path:newest` makes `submit` list the
