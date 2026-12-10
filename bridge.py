@@ -6299,8 +6299,14 @@ def _apply_queue_move(
     if move.quest:
         current = _jobs_of(names)
         for name in names:
-            if jobs.is_raid_job(current.get(name, "")):
-                continue  # don't overwrite an active raid order with quest
+            held = current.get(name, "")
+            if jobs.is_raid_job(held) and (
+                not move.ends_job or held.strip().lower() != move.ends_job
+            ):
+                # Don't overwrite a live raid order with quest (#3743). The
+                # job of the order this very move finished is not live: it
+                # goes back so the profession loop has its turn (#3765).
+                continue
             try:
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
