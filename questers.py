@@ -1982,7 +1982,7 @@ def open_to(cat: Catalogue, member, quest_id, broken=frozenset()) -> bool:
         return False
     if facts.level > int(member.level) + levelroute.ABOVE:
         return False
-    if under_worth(member, facts) and not classquest._elite_only(quest):
+    if under_worth(member, facts) and not classquest.elite_only(quest):
         return False
     if quest.needs:
         if not any(all(p in member.quests_done for p in way) for way in quest.needs):
@@ -2045,7 +2045,7 @@ def _group_only(member, quest) -> bool:
     while 619 characters finished the quest before it, and four questers each
     abandoned it. A quester that outlevels the quest by the solo gap
     (classquest.outlevels_for_solo, #1094) takes it as before."""
-    return classquest._elite_only(quest) and not classquest.outlevels_for_solo(
+    return classquest.elite_only(quest) and not classquest.outlevels_for_solo(
         member, quest
     )
 
@@ -2633,7 +2633,7 @@ def _broken_reason(
         return questledger.format_reason(
             questledger.BrokenKind.STALLED_UNSOURCED_ITEM, vendor_item
         )
-    if not unsourced and classquest._elite_only(quest):
+    if not unsourced and classquest.elite_only(quest):
         return STALLED_GROUP_ONLY
     return STALLED_UNSOURCED if unsourced else STALLED
 
