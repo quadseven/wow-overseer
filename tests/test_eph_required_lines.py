@@ -1007,6 +1007,42 @@ FARM_PINS = {
     ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
         writers=(FARM_PICK,), ignores=(FARM_HOP, FARM_DWELL, FARM_NO_MATERIAL)
     ),
+    # The party poll's grant to a family leader with no aim (mod-overseer #1521):
+    # capped at none, so its sibling lines must not count as a grant.
+    ("farm-family-leader-holds-with-no-aim", "grug-was-never-granted-new-rpg"): Pin(
+        writers=(
+            module(
+                "WARN",
+                "overseer: '{}' leads but did not carry `new rpg` - granting it, "
+                "because a quest status nothing executes is a character standing "
+                "in a field",
+                "Grug",
+            ),
+        ),
+        ignores=(
+            module(
+                "INFO",
+                "overseer: '{}' leads a family waiting in town and has no errand "
+                "- taking `new rpg` off so it stays with the family instead of "
+                "travelling on a status of its own; a town errand hands it back",
+                "Grug",
+            ),
+            module(
+                "ERROR",
+                "overseer: '{}' still does not carry `new rpg` after being "
+                "granted it - the leader cannot be sent anywhere and the "
+                "followers travel by following, so nobody will move",
+                "Grug",
+            ),
+            module(
+                "WARN",
+                "overseer: '{}' leads but did not carry `new rpg` - granting it, "
+                "because a quest status nothing executes is a character standing "
+                "in a field",
+                "Zrog",
+            ),
+        ),
+    ),
 }
 ALL_PINS = PINS | BRIDGE_PINS | FARM_PINS
 
