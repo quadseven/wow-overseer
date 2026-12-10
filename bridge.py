@@ -8281,8 +8281,9 @@ def _fetch_vendor_wait_seconds(names: list) -> int:
     sql = (
         "SELECT MAX(TIMESTAMPDIFF(SECOND, first_seen, NOW())) AS seconds "
         "FROM overseer_now_step WHERE kind = 'no_vendor' "
-        "AND scope = 'character' AND last_seen > NOW() - INTERVAL 10 MINUTE "
-        "AND subject IN (%s)" % holes
+        "AND scope = 'character' AND last_seen > NOW() - INTERVAL %d SECOND "
+        "AND subject IN (%s)"
+        % (nowstatus.VENDOR_WAIT_CONTINUITY_SECONDS, holes)
     )
     with _connect() as conn, conn.cursor() as cur:
         rows = _situation_try(cur, "vendor wait", sql, tuple(names))
@@ -8389,15 +8390,15 @@ def _store_now_steps(steps, seen=None, mono=None) -> int:
     with _connect() as conn, conn.cursor() as cur:
         for step in steps:
             key = (step.subject, step.scope, step.kind, step.doing, step.waiting)
+            window = nowstatus.continuity_seconds(step.kind)
             hit = seen.get(key)
-            if hit and now - hit[1] <= nowstatus.SAME_STEP_SECONDS:
+            if hit and now - hit[1] <= window:
                 cur.execute(nowstatus.BUMP_SQL, (hit[0],))
                 seen[key] = (hit[0], now)
             else:
                 values = (step.subject[:24], step.scope, step.kind[:24],
                           step.doing[:200], step.waiting[:200])
-                cur.execute(nowstatus.FIND_SQL,
-                            (*values, int(nowstatus.SAME_STEP_SECONDS)))
+                cur.execute(nowstatus.FIND_SQL, (*values, int(window)))
                 found = cur.fetchone()
                 row_id = None
                 if found:
@@ -8410,7 +8411,8 @@ def _store_now_steps(steps, seen=None, mono=None) -> int:
                     seen[key] = (int(cur.lastrowid), now)
             wrote += 1
         cur.execute(nowstatus.PRUNE_SQL, (nowstatus.KEEP_HOURS,))
-    for key in [k for k, v in seen.items() if now - v[1] > nowstatus.SAME_STEP_SECONDS]:
+    for key in [k for k, v in seen.items()
+                if now - v[1] > nowstatus.MAX_CONTINUITY_SECONDS]:
         del seen[key]
     return wrote
 
