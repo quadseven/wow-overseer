@@ -1373,6 +1373,26 @@ def _may_vendor(decision) -> bool:
     )
 
 
+def clearance_candidates(forecast: Forecast, planned=(), pending=frozenset()) -> list:
+    """The forecast's give and vendor decisions still waiting to be taken.
+
+    `planned` are the withdrawals already chosen this pass and `pending` the
+    entries a stack is already out for, so what is left is what a taker with
+    room would still have to take. The vault pass's room note (#3634) counts
+    it to say when the pass was skipped for bag room, and
+    `plan_surplus_withdrawals` takes from the same list, so the note and the
+    plan can never disagree about what was waiting.
+    """
+    taken = {int(w.stack.guid) for w in planned}
+    return [
+        d
+        for d in forecast.decisions()
+        if (d.action == GIVE or _may_vendor(d))
+        and int(d.stack.entry) not in pending
+        and int(d.stack.guid) not in taken
+    ]
+
+
 def plan_surplus_withdrawals(
     forecast: Forecast,
     takers,
@@ -1401,7 +1421,6 @@ def plan_surplus_withdrawals(
     order = sorted(takers or (), key=lambda w: (w.rank, w.name))
     by_name = {w.name: w for w in order}
     room, used = room_after(order, planned, visit, keep_free)
-    taken = {int(w.stack.guid) for w in planned}
     out = []
 
     def take(decision, who, source, price=0):
@@ -1419,11 +1438,7 @@ def plan_surplus_withdrawals(
         )
         return True
 
-    candidates = [
-        d
-        for d in forecast.decisions()
-        if int(d.stack.entry) not in pending and int(d.stack.guid) not in taken
-    ]
+    candidates = clearance_candidates(forecast, planned=planned, pending=pending)
     gives = sorted(
         (d for d in candidates if d.action == GIVE and d.taker in by_name),
         key=lambda d: (-d.stack.count, d.stack.guid),

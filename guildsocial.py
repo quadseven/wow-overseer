@@ -1838,10 +1838,30 @@ def door_question(post: Post) -> dict:
     }
 
 
+def _skips_nonfailing_best_need(post: Post, option: DoorOption) -> bool:
+    """Whether `option` skips a best-need door that has not failed for its shape."""
+    if not post.options or post.options[0].recipe:
+        return False
+    best_need = post.options[0].need
+    if best_need is None:
+        return False
+    best_item = best_need.item
+    serving = [
+        candidate
+        for candidate in post.options
+        if candidate.need is not None and candidate.need.item == best_item
+    ]
+    return bool(
+        serving
+        and any(not candidate.record.failing for candidate in serving)
+        and option not in serving
+    )
+
+
 async def choose_door(client, post: Post, environ=None) -> tuple:
-    """(post, judgment or None): the post asking for the door Jev chose when
-    its answer reaches the floor, else the heuristic's. None when there is no
-    choice to make (fewer than two doors) or the kind is off."""
+    """(post, judgment or None): use Jev's door when its answer respects the
+    best-need rule, else the heuristic's. None when fewer than two doors are
+    offered or this kind is off."""
     if len(post.options) < 2:
         return post, None
     rule = guildrun.policy(KIND_ASK_DOOR, environ)
@@ -1887,6 +1907,8 @@ async def choose_door(client, post: Post, environ=None) -> tuple:
     option = next((o for o in post.options if o.door.keyword == judgment.chosen), None)
     if judgment.chosen == post.target or option is None:
         return post, judgment
+    if _skips_nonfailing_best_need(post, option):
+        return post, replace(judgment, acted=jev.HEURISTIC)
     return asking_for(post, option), judgment
 
 

@@ -452,7 +452,7 @@ class _Log:
     warning = exception = info
 
 
-def _queue_pass(world, holds=None, stuck=None, extra=None, **hooks):
+def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **hooks):
     """One queue pass against `world`; the lines it logged. `holds` maps a
     family key to the Jev interlude holding its job (#216); `hooks` are more
     of the bridge's optional hooks (`_family_lent_hold`, #784); `extra` adds
@@ -483,6 +483,11 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, **hooks):
             "_drive_raid": world.drive_raid,
             "raidrun": raidrun,
             "_insert_job": world.insert_job,
+            "_jobs_of": lambda names: {
+                r["name"]: str(r["job"] or "")
+                for r in world.roster
+                if r["name"] in names
+            },
             "_reset_campaign_done": world.reset,
             "_aim_family_quest": world.clear_family_quest,
             "_PACE_QUESTING": {},
@@ -510,7 +515,7 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, **hooks):
         _claims=claims.Claims(),
         _activity_holds=lambda key=None: holds.get(key, ""),
         _campaign_owns_travel=owns_travel,
-        _queue_holds=no_queue_hold,
+        _queue_holds=queue_hold or no_queue_hold,
         _leave_town_when_done=no_town,
         _plan_campaigns=no_plan,
         **hooks,
@@ -557,6 +562,24 @@ class TheQueueAdvancesByItself(unittest.TestCase):
 
     def zug(self):
         return self.world.row("Zug")
+
+    def test_a_held_head_retries_its_original_order_after_release(self):
+        world = FakeWorld([_q(3829, "lower-blackrock-spire", 3, "queued", 0)])
+        resting = True
+
+        async def queue_hold(key, rows, fam):
+            return key == "Zug" and resting
+
+        _queue_pass(world, queue_hold=queue_hold)
+        self.assertEqual(world.queue[0]["status"], "queued")
+        self.assertEqual(world.queue[0]["id"], 3829)
+        self.assertEqual(world.jobs, [])
+
+        resting = False
+        _queue_pass(world, queue_hold=queue_hold)
+        self.assertEqual(world.queue[0]["status"], "active")
+        self.assertEqual(world.queue[0]["id"], 3829)
+        self.assertEqual(world.row("Zug")["job"], "dungeon:lower-blackrock-spire")
 
     def test_the_whole_campaign(self):
         w = self.world
@@ -1162,6 +1185,7 @@ class TheDecreeQueueCard(unittest.TestCase):
             map_server._apply_order(order)
         self.assertEqual((campaignqueue.TURN_END_SQL, ("Zug",)), cursor.calls[-1])
         self.assertIn("finished = 1", campaignqueue.TURN_END_SQL)
+        self.assertIn("finished_at = UNIX_TIMESTAMP()", campaignqueue.TURN_END_SQL)
         self.assertNotIn("DELETE", campaignqueue.TURN_END_SQL)
 
     def test_a_clear_leaves_the_trade_turn_alone(self):
