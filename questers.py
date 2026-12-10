@@ -948,14 +948,14 @@ def catalogue(
     focus_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
-    GIVERS_SQL, SPAWNS_SQL and LOOT_SQL rows for these quests, STARTERS_SQL's,
+    GIVERS_SQL, SPAWNS_SQL and questworld.DROP_SQL rows for these quests, STARTERS_SQL's,
     ENDERS_SQL's, LINKS_SQL's and `classquest.CONDITIONS_SQL` rows for the
     quest-available conditions.
 
     Only the classic world: a quest is kept when its zone holds a quest whose
     giver is spawned on a classic continent, or is one of the starting lands.
 
-    `chest_rows` (classquest.CHEST_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
+    `chest_rows` (questworld.OBJECT_LOOT_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
     name the chests that hold a required item no creature drops and where they
     stand: each such quest carries a USE_OBJECT use (`chest_spots`).
     """

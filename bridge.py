@@ -208,6 +208,7 @@ import corpstickets
 import questers
 import questshare
 import quests
+import questworld
 import raidcraft
 import raidgear
 import raidlineup
@@ -42115,7 +42116,7 @@ def _class_book_reads(cur) -> tuple:
             quests=ids(r["id"] for r in quests)),
     ))
     items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-    loot = _class_rows(cur, "class quest loot", classquest.LOOT_SQL, "items", items)
+    loot = _class_rows(cur, "class quest loot", questworld.DROP_SQL, "ids", items)
     entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
                if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
     spells = {int(r[k]) for r in quests for k in ("reward", "display") if r.get(k)}
@@ -42166,8 +42167,8 @@ def _class_use_reads(cur, quests, items, objectives=()) -> tuple:
     used = items | provided | sources
     use_rows = _class_rows(cur, "class quest use items", classquest.USE_ITEMS_SQL,
                            "items", used)
-    chest_rows = _class_rows(cur, "class quest chests", classquest.CHEST_SQL,
-                             "items", items | sources | set(classquest.FOCUS_ITEMS))
+    chest_rows = _class_rows(cur, "class quest chests", questworld.OBJECT_LOOT_SQL,
+                             "ids", items | sources | set(classquest.FOCUS_ITEMS))
     foci = {focus for item, focus in classquest.FOCUS_ITEMS.items() if item in used}
     # A cast quest on the list needs its forge read too (classquest.MAINHAND_CASTS).
     foci |= {focus for qid, (_spell, focus) in classquest.MAINHAND_CASTS.items()
@@ -47784,7 +47785,7 @@ def _quester_catalogue():
             classquest.GAMEOBJECT_GIVERS_SQL.format(quests=qids),
         ))
         items = {int(r[f"item{i}"]) for r in quests for i in range(1, 7) if r.get(f"item{i}")}
-        loot = _class_rows(cur, "quester quest loot", classquest.LOOT_SQL, "items", items)
+        loot = _class_rows(cur, "quester quest loot", questworld.DROP_SQL, "ids", items)
         entries = {int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
                    if (r.get(f"npc{i}") or 0) > 0} | {int(r["entry"]) for r in loot}
         spawns = _class_rows(cur, "quester quest spawns", classquest.SPAWNS_SQL, "entries",
@@ -47798,7 +47799,7 @@ def _quester_catalogue():
                                 classquest.CONDITIONS_SQL.format(quests=qids))
         # An item no creature drops may sit in a chest: read the chests that
         # hold a required item and where they stand, so the questers open them.
-        chests = _class_rows(cur, "quester quest chests", classquest.CHEST_SQL, "items", items)
+        chests = _class_rows(cur, "quester quest chests", questworld.OBJECT_LOOT_SQL, "ids", items)
         objects = ({int(r["entry"]) for r in chests}
                    | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
                       if (r.get(f"npc{i}") or 0) < 0})
