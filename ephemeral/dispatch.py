@@ -372,6 +372,7 @@ class Dispatcher:
         self._stats = {}
         self._free_mem = {}
         self._holding = False
+        self._held, self._requeued = set(), set()
 
     def log(self, msg):
         self.out(msg)
@@ -431,6 +432,7 @@ class Dispatcher:
         if not self._holding:
             return
         self._holding = False
+        self._held, self._requeued = set(), set()
         try:
             cur = self.kube.get(
                 "leases.coordination.k8s.io", runids.LEASE_NAME, missing_ok=True
@@ -583,6 +585,7 @@ class Dispatcher:
     def tick(self):
         self._lease()
         self._stats = {}
+        self._requeued = set()
         self._free_mem = self._publish_free_memory()
         jobs = sorted(
             self.kube.list("jobs", selector=runids.JOB_LABEL_ARM),
@@ -833,7 +836,13 @@ class Dispatcher:
         reason goes on the Job (annotation `eph/requeued`) and in the log, and
         the next tick admits it again only where it fits. It is not an
         INVALID run: nothing ran.
+
+        The requeued Job stays in the returned list, suspended, so the batch
+        checks after this one still see it. Dropping it made a requeued first
+        run look lost, and `_early_stop` then removed the rest of its batch
+        as INVALID on the same pass. `_admit` skips it until the next tick.
         """
+        self._requeued = set()
         running = {j["metadata"]["name"]: j for j in jobs if is_running(j)}
         if not running:
             return jobs
@@ -874,7 +883,13 @@ class Dispatcher:
                 continue
             requeued.add(name)
             self.log(f"{rid}: {why}")
-        return [j for j in jobs if j["metadata"]["name"] not in requeued]
+        self._requeued = requeued
+        return [
+            {**j, "spec": {**j["spec"], "suspend": True}}
+            if j["metadata"]["name"] in requeued
+            else j
+            for j in jobs
+        ]
 
     def _record_invalid(self, j, rid, reason, verdicts, **extra):
         """Write the run's INVALID result ConfigMap; True once it exists."""
@@ -1009,7 +1024,7 @@ class Dispatcher:
             if j["spec"].get("suspend") is not True or finished(j):
                 continue
             name, rid = j["metadata"]["name"], runids.run_of_job(j)
-            if name in self._held:
+            if name in self._held or name in self._requeued:
                 continue
             ok, why, never = self._fits(
                 j, quota, used_extra, per_node, reserved, reserved_mem

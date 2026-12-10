@@ -1,0 +1,134 @@
+# A family's own dungeon-finder party opens a loot council row for each weapon and armour roll it wins
+# (mod-overseer issue 1516).
+#
+# Before the fix the steer (CouncilSteerRoll, asked by LootRollAction for every open roll) turned away
+# every roll in a dungeon-finder group as a core group ("the voter's group is a battleground, battlefield
+# or dungeon-finder group"), even when all five members were roster characters, so the playerbots' own
+# need and greed rule handed out the drop and no `overseer_loot_council` row was opened. The fix
+# (mod-overseer pull 1783) lets a finder group whose every member is on the roster through the gate.
+#
+# The start: the Grug family at the Stormwind inn, its homebind there, grouped under Grug, with four free
+# backpack slots each so a won roll has somewhere to land. The order is the family's Blackrock Depths job
+# with the dungeon finder as the way in, so the core forms a finder group of the five and teleports it
+# inside, and the family's run clears from there. The bridge is off: an open row lapses to the module's
+# own answer, and the row is the evidence whatever the answer.
+#
+# What is counted: `loot_won` events (written by the module for a roster character's win inside a
+# dungeon) won by need or greed, of uncommon or better, for a weapon or a piece of armour, since the act
+# clock started. Each must have a `roll` council row for the same item opened in Blackrock Depths since
+# then. An end precondition requires at least one such win, so a run whose family never won a gear roll is
+# INVALID, never a pass.
+#
+# Why the control fails: the control image turns every finder-group roll away at the gate, so the first
+# gear roll the family wins has no council row. The treatment opens one per roll.
+#
+# The criterion is narrower than the issue's box and matches no checkbox, so a pass posts evidence and
+# ticks nothing. The box reads "rows per `loot_won` event for weapons and armour in a family party, over a
+# full dungeon run, is close to one". Differences:
+# - the first hour of one Blackrock Depths finder run, not a full run, which takes hours;
+# - every such win must have a row, a tighter bound than "close to one" over the window it covers.
+#
+# The finder switch (Overseer.DungeonFinder.Default) is set on, because the module's default is the walk
+# and only a finder group exercises the gate the fix changes. It changes how the family enters, not how a
+# roll is steered.
+#
+# Unverified until the first run: that the finder takes the family into Blackrock Depths and that it wins
+# at least one uncommon weapon or armour roll inside the hour (the end preconditions make a run that does
+# not INVALID).
+# Fix: mod-overseer pull 1783, named by its squash merge on main.
+decree: v1
+id: family-finder-party-rolls-open-council-rows
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1516, criterion: "in the Grug family's own Blackrock Depths dungeon-finder party, every uncommon or better weapon and armour roll a member wins in the first hour has an overseer_loot_council roll row"}
+fix: {repo: quadseven/mod-overseer, commit: "206c63757b8f27ef0dc951aadd718897aa8ae98e"}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {Overseer.DungeonFinder.Default: 1}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: family:grug
+    set:
+      alive: true
+      health_pct: 100
+      free_backpack_slots: 4
+      at: {creature: "Innkeeper Allison"}
+      homebind: {creature: "Innkeeper Allison"}
+    ceiling: "position, a common homebind and four free backpack slots; nothing granted"
+arrange:
+  - group: {members: family:grug, leader: Grug}
+act:
+  # A job row for a character who is not online is refused ("target not online"); the cast-online
+  # precondition holds the act until the roster has logged in.
+  - at: 0s
+    roster: {who: family:grug, job: "dungeon:blackrock-depths"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: five-online-members-ready-outside
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot s JOIN characters c ON c.guid = s.guid
+      WHERE s.guid IN (@cast) AND c.online = 1 AND s.map_id = 0 AND s.health > 0 AND s.in_combat = 0
+    expect: {scalar: "= 5"}
+  - name: every-member-is-on-the-roster
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster
+      WHERE family = 'Grug' AND enabled = 1 AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 5"}
+  - name: the-cast-has-no-existing-brd-finder-group
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM group_member gm JOIN lfg_data l ON l.guid = gm.guid
+      WHERE gm.memberGuid IN (@cast) AND (l.dungeon & 16777215) IN (30, 276)
+    expect: {scalar: "= 0"}
+  - name: the-head-carries-a-hearthstone
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory b JOIN item_instance i ON b.item = i.guid
+      WHERE b.guid = @cast0 AND i.itemEntry = 6948
+        AND ((b.bag = 0 AND b.slot BETWEEN 23 AND 38) OR b.bag IN (
+          SELECT e.item FROM character_inventory e WHERE e.guid = @cast0 AND e.bag = 0 AND e.slot BETWEEN 19 AND 22
+        ))
+    expect: {scalar: ">= 1"}
+  - name: the-brd-order-read-back-for-all-five
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(DISTINCT target_name) FROM overseer_command WHERE kind = 'job'
+        AND command = 'dungeon:blackrock-depths' AND status IN ('applied', 'unchanged') AND created_at >= @t0
+        AND HEX(target_name) IN (SELECT HEX(name) FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 5"}
+  - name: all-five-joined-one-brd-finder-group
+    role: precondition
+    when: end
+    # Finder states 5 and 6 mean in a dungeon or finished. Rows 30 and 276
+    # are the BRD wings. The stored entry uses the high byte for its type.
+    sql: |
+      SELECT COUNT(DISTINCT gm.memberGuid) FROM group_member gm JOIN lfg_data l ON l.guid = gm.guid
+      WHERE gm.memberGuid IN (@cast) AND (l.dungeon & 16777215) IN (30, 276) AND l.state IN (5, 6)
+      GROUP BY gm.guid
+    expect: {scalar: "= 5"}
+  - name: a-member-won-a-gear-roll-inside
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_event e JOIN acore_world.item_template t ON t.entry = e.subject_id
+      WHERE e.kind = 'loot_won' AND e.character_guid IN (@cast) AND e.map = 230 AND e.first_seen >= @t0
+        AND e.via IN ('need', 'greed') AND e.subject_quality >= 2 AND t.class IN (2, 4)
+    expect: {scalar: ">= 1"}
+  - name: every-gear-roll-won-has-a-council-row
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_event e JOIN acore_world.item_template t ON t.entry = e.subject_id
+      LEFT JOIN overseer_loot_council c ON c.item_entry = e.subject_id AND c.kind = 'roll' AND c.map = 230
+        AND c.opened_at >= @t0
+      WHERE e.kind = 'loot_won' AND e.character_guid IN (@cast) AND e.map = 230 AND e.first_seen >= @t0
+        AND e.via IN ('need', 'greed') AND e.subject_quality >= 2 AND t.class IN (2, 4) AND c.id IS NULL
+    expect: {scalar: "= 0"}

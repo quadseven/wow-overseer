@@ -628,14 +628,14 @@ class TheFinishedOrderGivesItsJobBack(unittest.TestCase):
                 queue, {"job": "raid:moltencore", "dungeon_runs_done": 2}
             )
             self.assertTrue(move.quest)
-            self.assertEqual("raid:moltencore", move.ends_job)
+            self.assertEqual("raid:moltencore", move.released_raid_job)
 
     def test_a_dungeon_finish_names_no_raid_job(self):
         move = campaignqueue.step(
             [_q(1, "ragefire", 2, "active", 0)],
             {"job": "dungeon:ragefire", "dungeon_runs_done": 2},
         )
-        self.assertEqual("", move.ends_job)
+        self.assertIsNone(move.released_raid_job)
 
     def test_a_finished_last_row_returns_the_family_to_quest(self):
         world = self.zug_job([_q(1, "moltencore", 2, "active", 0)], runs_done=2)
@@ -683,7 +683,9 @@ class TheFinishedOrderGivesItsJobBack(unittest.TestCase):
         world = FakeWorld([])
         for row in world.family("Zug"):
             row["job"] = "raid:onyxia"
-        move = campaignqueue.Move(quest=True, ends_job="raid:moltencore", why="x")
+        move = campaignqueue.Move(
+            quest=True, released_raid_job="raid:moltencore", why="x"
+        )
         ns = _load(
             ["_apply_queue_move"],
             {

@@ -675,6 +675,16 @@ naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
 
+A started Job whose pod the scheduler refuses for memory for longer than
+`unschedulable_grace_seconds` is suspended again, with the reason in its
+`eph/requeued` annotation. It is waiting, not lost: the rest of its batch stays
+queued, and it can start again from the next pass.
+
+A node's `max_worlds` of 0 drains it: nothing starts there, and its queued Jobs
+move to a node that admits them, as below. Use it for a node whose label,
+client-data claim or memory cannot hold a world, so its queue does not wait
+for the 24 hour age-out.
+
 A queued Job is bound to a node by its client-data claim, fixed at submit time,
 and a suspended Job's volumes cannot change. When the Job's own node refuses it
 for a node reason (at its world cap, short of disk, short of memory) and another

@@ -81,8 +81,10 @@ def _node(name, spec, never):
     if name in never:
         raise ConfigError(f"node {name!r} is listed as never-use")
     mx = spec.get("max_worlds")
-    if not isinstance(mx, int) or isinstance(mx, bool) or mx < 1:
-        raise ConfigError(f"node {name!r} needs max_worlds of at least 1")
+    # 0 drains the node: it takes no new world, and the dispatcher moves its
+    # queued Jobs to a node that admits them ("node is at its cap of 0").
+    if not isinstance(mx, int) or isinstance(mx, bool) or mx < 0:
+        raise ConfigError(f"node {name!r} needs max_worlds of 0 or more")
     classes = tuple(spec.get("classes") or ("lean",))
     if not set(classes) <= {"lean", "full"}:
         raise ConfigError(f"node {name!r} classes must be lean and/or full")

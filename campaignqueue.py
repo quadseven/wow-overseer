@@ -262,10 +262,8 @@ class Move:
     reset     set dungeon_runs_done back to 0, because a new entry counts
               from nothing
     quest     return every member to job=quest (the queue ran out)
-    ends_job  the raid job the finished entry owns: a member on exactly that
-              job goes back to quest, because the order that held it is over
-              (#3765). Any other raid job is a live order and is left alone.
     why       the sentence the bridge logs
+    released_raid_job  the raid job this completion may replace with quest
     """
 
     finish: int = 0
@@ -277,7 +275,7 @@ class Move:
     quest: bool = False
     why: str = ""
     first_kill: bool = False
-    ends_job: str = ""
+    released_raid_job: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -778,7 +776,7 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
                     finish=int(head["id"]),
                     acquired_item=target if acquired else 0,
                     quest=True,
-                    ends_job=jobs.raid_job(keyword) or "",
+                    released_raid_job=jobs.raid_job(keyword),
                     why=("item %d is owned; " % target if acquired else "")
                     + "%s is done at %d of %d; the next order waits for a trade turn"
                     % (place, done, runs),
@@ -805,7 +803,9 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             finish=int(head["id"]),
             acquired_item=target if acquired else 0,
             quest=True,
-            ends_job=jobs.raid_job(keyword) or "",
+            released_raid_job=jobs.raid_job(keyword)
+            if keyword == raidrun.MOLTEN_CORE
+            else None,
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),

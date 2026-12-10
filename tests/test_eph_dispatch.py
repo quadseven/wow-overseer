@@ -827,6 +827,33 @@ class UnschedulableTest(Base):
         self.tick()
         self.assertTrue(self.suspended("ccc116-c1"))
 
+    def test_a_requeued_first_run_keeps_the_rest_of_its_batch(self):
+        """A requeued first control is waiting, not lost: its batch must survive.
+
+        Before the fix the requeue dropped the Job from the pass's list, so
+        the lost-first-run check removed every later run as INVALID on the
+        same pass (batches 2f2244 and 0fcd51 on 2026-12-10)."""
+        self.add("ccc117-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc117-c1", age=20 * 60)
+        for rid, arm in (("ccc117-t1", "treatment"), ("ccc117-c2", "control"),
+                         ("ccc117-t2", "treatment")):  # fmt: skip
+            self.add(rid, arm, age=40 * 60)
+        self.tick()
+        self.assertTrue(self.suspended("ccc117-c1"))
+        for rid in ("ccc117-t1", "ccc117-c2", "ccc117-t2"):
+            self.assertIn(("jobs", "wow-ephemeral", f"eph-{rid}"), self.c.objs)
+            self.assertIsNone(self.result_of(rid))
+        self.assertFalse(any("can never start" in line for line in self.logs))
+
+    def test_a_requeued_world_is_not_started_again_on_the_same_pass(self):
+        self.add("ccc118-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc118-c1", age=20 * 60)
+        started = self.tick()
+        self.assertNotIn("ccc118-c1", started)
+        self.assertTrue(self.suspended("ccc118-c1"))
+
 
 class LeaseTest(Base):
     def test_second_dispatcher_is_refused_while_the_lease_is_live(self):
@@ -1225,6 +1252,18 @@ class RelocateTest(Base):
             self.logs,
         )
 
+    def test_a_drained_node_moves_its_queued_job_to_a_node_that_admits_it(self):
+        """max_worlds 0 drains a node: nothing starts there, its queue moves."""
+        self.cfg.nodes["node-b"].max_worlds = 0
+        self.add("bbbbb2-c1", "control", claim="client-data-b", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb2-c1"])
+        self.assertEqual(self.claim("bbbbb2-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb2-c1: moved from node-b to node-a (node is at its cap of 0)",
+            self.logs,
+        )
+
     def test_the_running_world_is_never_moved(self):
         self.add(
             "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
@@ -1297,6 +1336,19 @@ class RelocateTest(Base):
         )
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**raw, "relocate_waiting": "yes"})
+
+    def test_max_worlds_zero_drains_and_a_negative_cap_is_refused(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 0}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).nodes["n"].max_worlds, 0)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "nodes": {"n": {"claim": "c", "max_worlds": -1}}})
 
     def test_a_move_stays_inside_the_declared_dispatcher_rules(self):
         self.add(
