@@ -3835,7 +3835,15 @@ def plan(
         ]
         if len(retry) != len(found):
             candidate, note, new_broken = next_move(
-                cat, member, broken, retry, tried, crossings, avoid, clock=clock, aim=aim
+                cat,
+                member,
+                broken,
+                retry,
+                tried,
+                crossings,
+                avoid,
+                clock=clock,
+                aim=aim,
             )
             if candidate is not None and candidate.quest == move.quest:
                 pending = _quester_boat(member, candidate, crossings, clock, now)
