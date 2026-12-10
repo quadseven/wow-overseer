@@ -16,6 +16,7 @@ only completion is the worldserver's own record.
 """
 
 import json
+import itertools
 import unittest
 
 import flasktrip
@@ -302,42 +303,40 @@ class TestGates(unittest.TestCase):
 class TestNoInventedSuccess(unittest.TestCase):
     """The sweep: CAST only when every gate verifiably held."""
 
+    def _assert_every_gate_held(self, one, variant, knows, skill, bags, labs):
+        self.assertTrue(knows, one.spell)
+        self.assertGreaterEqual(skill, one.floor, one.spell)
+        self.assertEqual(flasktrip._shortfall(one, bags), (), one.spell)
+        if variant.focus:
+            self.assertTrue(
+                any(lab.focus == variant.focus for lab in labs),
+                one.spell,
+            )
+
     def test_cast_only_with_every_gate_green(self):
         import dataclasses
 
-        skills = (0, 100, 300)
-        bag_sets = ("empty", "partial", "full")
         checked = 0
         for one in flasktrip.TRIPS:
             full = {entry: count for entry, count in one.reagents}
             partial = {entry: max(0, count - 1) for entry, count in full.items()}
-            for skill in skills:
-                for knows in (False, True):
-                    for label in bag_sets:
-                        bags = {"empty": {}, "partial": partial, "full": full}[label]
-                        facts = flasktrip.Alchemist(
-                            "X",
-                            skill=skill,
-                            known=frozenset({one.spell}) if knows else frozenset(),
-                            bags=dict(bags),
-                        )
-                        focused = dataclasses.replace(one, focus=663)
-                        for variant in (one, focused):
-                            for labs in ((), (flasktrip.Lab(663, "l", "w"),)):
-                                step = flasktrip.decide(variant, facts, labs=labs)
-                                checked += 1
-                                if step.kind != flasktrip.CAST:
-                                    continue
-                                # Every leg must verifiably have held.
-                                self.assertTrue(knows, one.spell)
-                                self.assertGreaterEqual(skill, one.floor, one.spell)
-                                missing = flasktrip._shortfall(one, bags)
-                                self.assertEqual(missing, (), one.spell)
-                                if variant.focus:
-                                    self.assertTrue(
-                                        any(lab.focus == variant.focus for lab in labs),
-                                        one.spell,
-                                    )
+            bag_sets = ({}, partial, full)
+            variants = (one, dataclasses.replace(one, focus=663))
+            lab_sets = ((), (flasktrip.Lab(663, "l", "w"),))
+            cases = itertools.product(
+                (0, 100, 300), (False, True), bag_sets, variants, lab_sets
+            )
+            for skill, knows, bags, variant, labs in cases:
+                facts = flasktrip.Alchemist(
+                    "X",
+                    skill=skill,
+                    known=frozenset({one.spell}) if knows else frozenset(),
+                    bags=dict(bags),
+                )
+                step = flasktrip.decide(variant, facts, labs=labs)
+                checked += 1
+                if step.kind == flasktrip.CAST:
+                    self._assert_every_gate_held(one, variant, knows, skill, bags, labs)
         self.assertGreater(checked, 100)
 
     def test_no_fact_set_ever_yields_an_unknown_word(self):

@@ -11,6 +11,7 @@ turn does not end the gap) against one family fixture, then sweep every
 payload the planner can emit to prove no raid-job member is ever named.
 """
 
+import itertools
 import unittest
 
 import craftpug
@@ -180,51 +181,55 @@ class TestPrecedence(unittest.TestCase):
 class TestNoRaidJobPayloads(unittest.TestCase):
     """The sweep: no payload ever names a member whose job is a raid job."""
 
+    def _assert_trip_is_clean(self, trip, table, raid_members):
+        for name in trip.names():
+            self.assertNotIn(name, raid_members, name)
+            self.assertFalse(
+                jobs.is_raid_job(table.get(name, "")),
+                "%s named with a raid job" % name,
+            )
+            if name != trip.leader:
+                # The leader may carry a gap job (the trip IS his gap work);
+                # every helper must be free.
+                self.assertEqual(
+                    table.get(name, ""), "", "%s named with a job word" % name
+                )
+
     def test_no_trip_names_a_raid_job_member(self):
         jobs_by_name = dict(ROSTER)
         raid_members = frozenset(
             name for name, job in jobs_by_name.items() if jobs.is_raid_job(job)
         )
         self.assertTrue(raid_members, "the fixture lost its frozen member")
+        states = (
+            None,
+            craftpug.TripState("Ugga", ("Mog", "Rok"), formed=NOW - 10),
+            craftpug.TripState("Zug", ("Lun",), formed=NOW - 9000),
+        )
+        cases = itertools.product(
+            (False, True),
+            (False, True),
+            (False, True),
+            ("", "train", "raid:moltencore"),
+            states,
+            (frozenset(), frozenset({"Mog"})),
+        )
         checked = 0
-        for order_live in (False, True):
-            for order_queued in (False, True):
-                for gap_live in (False, True):
-                    for leader_job in ("", "train", "raid:moltencore"):
-                        table = dict(jobs_by_name, Ugga=leader_job)
-                        for state in (
-                            None,
-                            craftpug.TripState("Ugga", ("Mog", "Rok"), formed=NOW - 10),
-                            craftpug.TripState("Zug", ("Lun",), formed=NOW - 9000),
-                        ):
-                            for taken in (frozenset(), frozenset({"Mog"})):
-                                got = craftpug.plan(
-                                    facts(
-                                        order_live=order_live,
-                                        order_queued=order_queued,
-                                        gap_live=gap_live,
-                                        jobs=table,
-                                    ),
-                                    state,
-                                    taken=taken,
-                                )
-                                checked += 1
-                                if got.trip is not None:
-                                    for name in got.trip.names():
-                                        self.assertNotIn(name, raid_members, name)
-                                        self.assertFalse(
-                                            jobs.is_raid_job(table.get(name, "")),
-                                            "%s named with a raid job" % name,
-                                        )
-                                        if name != got.trip.leader:
-                                            # The leader may carry a gap job
-                                            # (the trip IS his gap work);
-                                            # every helper must be free.
-                                            self.assertEqual(
-                                                table.get(name, ""),
-                                                "",
-                                                "%s named with a job word" % name,
-                                            )
+        for order_live, order_queued, gap_live, leader_job, state, taken in cases:
+            table = dict(jobs_by_name, Ugga=leader_job)
+            got = craftpug.plan(
+                facts(
+                    order_live=order_live,
+                    order_queued=order_queued,
+                    gap_live=gap_live,
+                    jobs=table,
+                ),
+                state,
+                taken=taken,
+            )
+            checked += 1
+            if got.trip is not None:
+                self._assert_trip_is_clean(got.trip, table, raid_members)
         self.assertGreater(checked, 100)
 
     def test_a_mid_trip_freeze_disbands(self):
