@@ -219,6 +219,7 @@ import spirerun
 import raidsupply
 import reagentplan
 import recipebook
+import recipemanual
 import raidteams
 import readtimeout
 import recruit
@@ -9548,6 +9549,115 @@ def _learn_aim_rows() -> list:
     ]
 
 
+def _values_by_name(cur, names: list, table: str, column: str) -> dict:
+    """One scalar per roster name from a character table, keyed by name.
+
+    `character_skills`, `character_spell` and `character_inventory` are keyed
+    by guid and `overseer_roster` by name, so the join is made here in Python,
+    not in SQL - the same choice _train_members makes. A missing table is a
+    clean "not observed" rather than a cycle-killing exception.
+    """
+    if not names:
+        return {}
+    holes = ", ".join(["%s"] * len(names))
+    try:
+        cur.execute(
+            "SELECT c.name AS name, s.%s AS value "  # noqa: S608 - table and column are fixed literals; every value is bound
+            "FROM %s s JOIN characters c ON c.guid = s.guid "  # noqa: S608 - table is a fixed literal
+            "WHERE c.name IN (%s)" % holes,
+            (column, table, *names),
+        )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}
+        raise
+    out: dict = {}
+    for row in cur.fetchall():
+        out.setdefault(row["name"], 0)
+        out[row["name"]] += int(row["value"] or 0)
+    return out
+
+
+def _recipe_manual_rows() -> list:
+    """The roster and the world, as recipemanual reads them.
+
+    ONE COHORT, scoped like _learn_aim_rows': a second family's rows are not
+    this process's to buy for, and the vendor a character can reach is
+    factional, so a mixed read would aim a character this realm does not drive
+    at a vendor it cannot use. The roster read is scoped to the cohort, and the
+    character tables are read whole and matched by name in Python.
+
+    Guarded for 1054/1146 like every overseer_* read: a realm whose db-import
+    image predates these columns has no manual errand to write, and the honest
+    answer is an empty family rather than an exception that costs the protect
+    cycle.
+    """
+    cohort = _cohort_of(bonds.head_of_family())
+    scope = " AND family = %s" if cohort else ""
+    scope_args = (cohort,) if cohort else ()
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT name, `lead`, travel_npc, learn_skill, unlearn_skill, "
+                "craft_spell, buy_recipe_item "
+                "FROM overseer_roster WHERE enabled = 1" + scope,
+                scope_args,
+            )
+            roster = list(cur.fetchall())
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return []
+            raise
+        if not roster:
+            return []
+        names = [row["name"] for row in roster]
+        holes = ", ".join(["%s"] * len(names))
+        money = _values_by_name(cur, names, "characters", "money")
+        race = _values_by_name(cur, names, "characters", "race")
+        # Cooking is skill 185 in character_skills; every other skill row is
+        # noise here and must not look like a Cooking value, so the filter rides
+        # in the query. `_values_by_name` cannot carry it, so this read is its
+        # own small query, matched by name in Python like the rest.
+        cooking = {}
+        try:
+            cur.execute(
+                "SELECT c.name AS name, k.value AS value "
+                "FROM character_skills k JOIN characters c ON c.guid = k.guid "
+                "WHERE k.skill = %s AND c.name IN (%s)" % holes,
+                (185, *names),
+            )
+            for row in cur.fetchall():
+                cooking[row["name"]] = int(row["value"] or 0)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                cooking = {}
+            else:
+                raise
+        spells_8607 = _values_by_name(cur, names, "character_spell", "spell")
+        items_6892 = _values_by_name(cur, names, "character_inventory", "item")
+
+    out = []
+    for row in roster:
+        name = row["name"]
+        out.append(
+            recipemanual.Row(
+                character=name,
+                cooking=int(cooking.get(name, 0) or 0),
+                race=int(race.get(name, 0) or 0),
+                money=int(money.get(name, 0) or 0),
+                spell_8607=int(spells_8607.get(name, 0) or 0),
+                item_6892=int(items_6892.get(name, 0) or 0),
+                buy_recipe_item=row["buy_recipe_item"] or "",
+                travel_npc=row["travel_npc"] or "",
+                learn_skill=int(row["learn_skill"] or 0),
+                unlearn_skill=int(row["unlearn_skill"] or 0),
+                craft_spell=int(row["craft_spell"] or 0),
+                leads=bool(int(row["lead"] or 0)),
+            )
+        )
+    return out
+
+
 def _derived_errand_traveller() -> str:
     """Who leads because a learn errand nothing else can see is outstanding.
 
@@ -9615,10 +9725,36 @@ def _run_learn_aim_plan(statements) -> int:
             landed += cur.rowcount
     return landed
 
-def _head_now() -> str:
-    """Who leads the family this cycle.
 
-    bonds.head_of_family() is the resting answer and the overwhelmingly common
+def _run_recipe_manual_plan(statements) -> int:
+    """Run recipemanual's writes, in order, on one cursor. Returns rows changed.
+
+    Same shape and same degrade as `_run_learn_aim_plan`: the statements are
+    built in the pure module, every value is bound there, and a zero is another
+    writer having taken `buy_recipe_item` between the read and the write - the
+    collision the compare-and-swap exists to lose gracefully.
+    """
+    landed = 0
+    with _connect() as conn, conn.cursor() as cur:
+        for sql, params in statements:
+            try:
+                cur.execute(sql, params)
+            except pymysql.err.MySQLError as exc:
+                if exc.args and exc.args[0] in (1054, 1146):
+                    log.warning(
+                        "overseer_roster is missing the profession errand "
+                        "columns - no recipe manual can be bought on this "
+                        "realm until the db-import image carrying "
+                        "mod-overseer's SQL has shipped (infra#2757)"
+                    )
+                    return landed
+                raise
+            landed += cur.rowcount
+    return landed
+
+
+def _head_now() -> str:
+    """bonds.head_of_family() is the resting answer and the overwhelmingly common
     one: Grug, the father, by seniority, forever. An errand borrows it, because
     the leader is the family's one traveller and an errand is somewhere to
     travel to. A standing `job = train` borrows it FIRST - see
@@ -15103,6 +15239,14 @@ class Bridge(discord.Client):
                 # the `professions` permission and the `lead` column that the
                 # two steps above have just written (infra#3686).
                 await self._reconcile_learn_aims()
+
+                # ...and the family's recipe manuals are bought in the same
+                # pass: a character who should own Recipe: Smoked Bear Meat but
+                # does not yet gets the purchase written to `buy_recipe_item`,
+                # and mod-overseer walks them to the vendor. A staging campaign
+                # that owns the traveller holds the pass back - a buy errand is
+                # a journey, and the campaign's walk comes first.
+                await self._reconcile_recipe_manuals()
 
                 await self._trades_for_every_family()
 
@@ -32132,6 +32276,40 @@ class Bridge(discord.Client):
                 "learn-aim reconcile failed; an errand may still be fencing a "
                 "character out of all travel until the next cycle"
             )
+
+    async def _reconcile_recipe_manuals(self) -> None:
+        """Buy the recipe manual a member does not own yet, once per cycle.
+
+        Runs after `_reconcile_learn_aims` on the protect cycle and holds back
+        while `self._town_slot.learn_waits` - a campaign that owns the traveller
+        (a staging run, or one held in town for bag room) has first call on the
+        leader's walk, and a buy errand is a journey. Reads the rows, builds
+        recipemanual's plan, runs its compare-and-swap statements and logs one
+        line.
+        """
+        try:
+            if self._town_slot.learn_waits:
+                log.info(
+                    "recipe-manual: the campaign owns the traveller, so the "
+                    "manual purchase waits"
+                )
+                return
+            rows = await asyncio.to_thread(_recipe_manual_rows)
+            if not rows:
+                return
+            plan = recipemanual.plan(rows)
+            if not plan.purchases:
+                return
+            landed = await asyncio.to_thread(
+                _run_recipe_manual_plan, recipemanual.statements(plan)
+            )
+            log.info("%s (%d row(s) changed)", recipemanual.report(plan), landed)
+        except Exception:
+            log.exception(
+                "recipe-manual reconcile failed; a manual purchase may stay "
+                "unwritten until the next cycle"
+            )
+
     async def _conjure(self, d: core.FanoutDirective, channel) -> None:
         """A conjured event: natural language aimed at a whole band.
 
