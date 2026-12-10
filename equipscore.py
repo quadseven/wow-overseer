@@ -361,9 +361,31 @@ def armor_counts(row: dict, wearer: Wearer, stats: dict) -> bool:
     )
 
 
+# WHAT A PIECE IS WORTH IS KEPT (#3992). `choose` judges every worn piece
+# again for each candidate, and `wanted_by` and the routing passes call it
+# per candidate and per member, so the same piece was valued thousands of
+# times a pass and gear scoring held the bridge's one core. The answer reads
+# only the row, the wearer, the hand and the item book, so it is kept by all
+# of the row's columns and values, the wearer, the hand and the book. The
+# book is held in the kept answer, so its id cannot be reused while kept.
+_VALUES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+_DRIVE_SCORES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+
+
+def _row_key(row: dict) -> tuple:
+    return (tuple(row), tuple(row.values()))
+
+
 def value(row: dict, wearer: Wearer, key: str = "", book=None) -> tuple:
     """(gear score, role score, armor tier) of one piece for this member, in hand `key`."""
-    if row is None or resistance_only(row, book):
+    if row is None:
+        return (0.0, 0.0, 0)
+    memo_key = (_row_key(row), wearer, key, id(book))
+    return _VALUES.get(memo_key, lambda: (book, _value(row, wearer, key, book)))[1]
+
+
+def _value(row: dict, wearer: Wearer, key: str, book) -> tuple:
+    if resistance_only(row, book):
         return (0.0, 0.0, 0)
     stats = stats_of(row, book)
     if "armor" in stats and not armor_counts(row, wearer, stats):
@@ -1149,8 +1171,15 @@ def _drive_property(row: dict, book=None) -> tuple:
 def drive_score(row: dict, role: str, book=None) -> tuple:
     """(score, floor): what the module's GearScore gives this piece for this
     role, and whether that number is only a floor. An unknown role scores
-    (0.0, True): no opinion the comparison may act on."""
-    if row is None or resistance_only(row, book):
+    (0.0, True): no opinion the comparison may act on. Kept like `value`."""
+    if row is None:
+        return 0.0, False
+    memo_key = (_row_key(row), role, id(book))
+    return _DRIVE_SCORES.get(memo_key, lambda: (book, _drive_score(row, role, book)))[1]
+
+
+def _drive_score(row: dict, role: str, book) -> tuple:
+    if resistance_only(row, book):
         return 0.0, False
     weights = statweights.stat_weights(role)
     if not weights:
