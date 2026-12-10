@@ -6299,8 +6299,9 @@ def _apply_queue_move(
     if move.quest:
         current = _jobs_of(names)
         for name in names:
-            if jobs.is_raid_job(current.get(name, "")):
-                continue  # don't overwrite an active raid order with quest
+            job = (current.get(name) or "").strip().lower()
+            if jobs.is_raid_job(job) and job != move.released_raid_job:
+                continue
             try:
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
@@ -28577,8 +28578,7 @@ class Bridge(discord.Client):
                 _apply_queue_move, move, fam["names"], key, self._claims
             )
             if (
-                move.finish
-                and rows[0].get("keyword") == raidrun.MOLTEN_CORE
+                move.released_raid_job
                 and not said.startswith("withheld:")
             ):
                 # The finished order no longer owns the job. A yielded
