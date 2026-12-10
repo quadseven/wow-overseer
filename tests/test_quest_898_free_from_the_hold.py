@@ -18,7 +18,7 @@ import unittest
 
 import classquest
 import questers
-import questtickets
+import questledger
 from test_questers_eligibility import HORDE, ORC, catalogue, member, row
 
 FREE_FROM_THE_HOLD = 898
@@ -92,7 +92,10 @@ class FreeFromTheHold(unittest.TestCase):
         )
 
     def test_the_quest_ticket_explains_the_reason(self):
-        self.assertEqual(questtickets.SCRIPTED_EVENT_REASON, questers.SCRIPTED_EVENT)
+        self.assertEqual(
+            questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT),
+            questers.SCRIPTED_EVENT,
+        )
 
 
 if __name__ == "__main__":
