@@ -1128,7 +1128,7 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
             zone_id=self.ZONE,
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
-        self.assertIn("nc -new rpg", base)
+        self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
 
     def test_aimed_follower_in_avoided_zone_does_not_get_new_rpg(self):
         base = goals.life_strategies(
@@ -1138,7 +1138,7 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
             zone_id=self.ZONE,
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
-        self.assertIn("nc -new rpg", base)
+        self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
 
     def test_travelling_leader_in_avoided_zone_does_not_get_new_rpg(self):
         base = goals.life_strategies(
@@ -1148,7 +1148,7 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
             zone_id=self.ZONE,
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
-        self.assertIn("nc -new rpg", base)
+        self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
 
     def test_in_town_member_in_avoided_zone_stays_without_new_rpg(self):
         """The in-town branch already takes `new rpg` off; in an avoided zone
@@ -1161,7 +1161,7 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
             zone_id=self.ZONE,
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
-        self.assertIn("nc -new rpg", base)
+        self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
 
     def test_member_not_in_avoided_zone_still_gets_new_rpg(self):
         """A member whose avoided zone is a different zone still gets `new rpg`
@@ -1199,4 +1199,19 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
         self.assertIn("nc +follow", base)
+        self.assertTrue(any("retreat" in c for c in base), base)
+
+    def test_avoided_zone_forces_out_of_zone_escape(self):
+        """#4062 criterion 2: with `nc +new rpg` withheld in an avoided zone,
+        the native grind selector cannot commit a same-zone destination. The
+        level walk (leaders) or retreat (all) already in base carries the
+        member out of the avoided zone instead - an out-of-zone destination."""
+        base = goals.life_strategies(
+            leads=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
+        self.assertTrue(any("grind" in c for c in base), base)
         self.assertTrue(any("retreat" in c for c in base), base)

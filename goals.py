@@ -764,6 +764,7 @@ def strategy_for(goal: Mapping) -> str:
 # `new rpg` travels, takes quests and visits vendors, and the two coexist:
 # Bork had both and was the only character in the family with a quest log.
 LIFE_STRATEGY = "nc +new rpg"
+NEGATE_LIFE_STRATEGY = "nc -new rpg"
 
 # Self-preservation in combat. This was `co +flee` until #1298, and from roll
 # 65 on that command did nothing: upstream #2825 ("Clean up fleeing v1")
@@ -967,12 +968,11 @@ def life_strategies(
     # Withhold it so the escape (hearth or level walk) can get the member out
     # before normal idle travel resumes (#4062).
     if zone_id and zone_id in avoided_zones:
-        try:
-            idx = base.index(LIFE_STRATEGY)
-            base[idx] = "nc -new rpg"
-        except ValueError:
-            # new rpg was never going to be granted; nothing to negate.
-            pass
+        take_off = NEGATE_LIFE_STRATEGY
+        if LIFE_STRATEGY in base:
+            base[base.index(LIFE_STRATEGY)] = take_off
+        elif take_off not in base:
+            base.insert(0, take_off)
     return base
 
 

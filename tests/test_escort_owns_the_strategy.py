@@ -289,11 +289,14 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
             if isinstance(n, ast.Call)
             and getattr(n.func, "attr", None) == "life_strategies"
         )
-        kwargs = {k.arg for k in call.keywords}
-        self.assertIn(
-            "avoided_zones",
-            kwargs,
-            "life_strategies has to be called with the avoided zones kwarg",
+        kw = next(k for k in call.keywords if k.arg == "avoided_zones")
+        self.assertTrue(
+            isinstance(kw.value, ast.Call)
+            and isinstance(kw.value.func, ast.Attribute)
+            and isinstance(kw.value.func.value, ast.Name)
+            and kw.value.func.value.id == "avoided"
+            and kw.value.func.attr == "get",
+            "avoided_zones= must be avoided.get(name, ...) per character",
         )
 
     def test_the_life_pass_passes_zone_id_through(self):
@@ -303,11 +306,14 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
             if isinstance(n, ast.Call)
             and getattr(n.func, "attr", None) == "life_strategies"
         )
-        kwargs = {k.arg for k in call.keywords}
-        self.assertIn(
-            "zone_id",
-            kwargs,
-            "life_strategies has to be called with the zone_id kwarg",
+        kw = next(k for k in call.keywords if k.arg == "zone_id")
+        self.assertTrue(
+            isinstance(kw.value, ast.Call)
+            and isinstance(kw.value.func, ast.Attribute)
+            and isinstance(kw.value.func.value, ast.Name)
+            and kw.value.func.value.id == "zones"
+            and kw.value.func.attr == "get",
+            "zone_id= must be zones.get(name, 0) per character",
         )
 
     def test_avoided_zones_is_decided_per_character(self):
