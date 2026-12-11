@@ -492,6 +492,18 @@ body is read.
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
 
+## `GET /api/v3/quests`
+
+- Query: `faction`, `zone`, `level_min`, `level_max`, `status`, `limit`, `cursor`
+- Answers: broken quests first, one bounded page with recorded reasons.
+- Example: `overseer get /api/v3/quests faction=X`
+
+## `GET /api/v3/quests/{id}`
+
+- Query: none
+- Answers: one quest with its recorded attempts.
+- Example: `overseer get /api/v3/quests/{id}`
+
 ## `GET /api/wall`
 
 - Query: none
