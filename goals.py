@@ -967,10 +967,13 @@ def life_strategies(
     # Withhold it so the escape (hearth or level walk) can get the member out
     # before normal idle travel resumes (#4062).
     if zone_id and zone_id in avoided_zones:
-        base = [c for c in base if c != LIFE_STRATEGY]
         take_off = "nc -new rpg"
-        if take_off not in base:
-            base.insert(0, take_off)
+        try:
+            idx = base.index(LIFE_STRATEGY)
+            base[idx] = take_off
+        except ValueError:
+            if take_off not in base:
+                base.insert(0, take_off)
     return base
 
 

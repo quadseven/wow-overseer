@@ -1842,7 +1842,7 @@ def _give_them_a_life(names: list) -> int:
     # (#4062).
     memos = _death_avoid_memos() or {}
     avoided = {
-        name: frozenset(memo[0].get("zones", []))
+        name: frozenset((memo[0] if isinstance(memo, tuple) else memo).get("zones", []))
         for name, memo in memos.items()
         if name in driven
     }
