@@ -839,7 +839,9 @@ class TheBridgeHandsEscalationTheListings(unittest.TestCase):
         start = source.index("    async def _material_routes(")
         end = source.index("\n    async def ", start + 1)
         body = " ".join(source[start:end].split())
-        self.assertIn("escalate_requests( pending, now, listed, kinds, skills, names))", body)
+        self.assertIn(
+            "escalate_requests( pending, now, listed, kinds, skills, names))", body
+        )
         self.assertLess(body.index("listed = await"), body.index("escalate_requests("))
 
 
@@ -862,15 +864,27 @@ class AnUnrelatedFamilyPassLeavesAnotherFamilyRouteInPlace(unittest.TestCase):
 
     def _gather_route(self):
         request = cr.MaterialRequest(
-            "OtherCrafter", 100, PEACEBLOOM, "Peacebloom", 4, 4,
-            event_id=7, occurrence=1,
+            "OtherCrafter",
+            100,
+            PEACEBLOOM,
+            "Peacebloom",
+            4,
+            4,
+            event_id=7,
+            occurrence=1,
         )
         return cr.Route(request, cr.ROUTE_GATHER, "OtherGatherer", base=0)
 
     def _buy_route(self):
         request = cr.MaterialRequest(
-            "OtherCrafter", 101, PEACEBLOOM, "Peacebloom", 4, 4,
-            event_id=8, occurrence=1,
+            "OtherCrafter",
+            101,
+            PEACEBLOOM,
+            "Peacebloom",
+            4,
+            4,
+            event_id=8,
+            occurrence=1,
         )
         return cr.Route(request, cr.ROUTE_BUY, "OtherCrafter", unanswered=False)
 
@@ -880,17 +894,30 @@ class AnUnrelatedFamilyPassLeavesAnotherFamilyRouteInPlace(unittest.TestCase):
         names = ["FirstFamilyHead", "FirstGatherer"]
         held = {("FirstGatherer", PEACEBLOOM): 0}
         cr.escalate_requests(
-            self.pending, cr.GATHER_SECONDS + 1, {PEACEBLOOM: 0},
-            self.kinds, self.skills, names,
+            self.pending,
+            cr.GATHER_SECONDS + 1,
+            {PEACEBLOOM: 0},
+            self.kinds,
+            self.skills,
+            names,
         )
         cr.take_requests(
-            self.pending, [], self.kinds, self.skills, held,
-            cr.GATHER_SECONDS + 1, None, {PEACEBLOOM: 0}, names,
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 1,
+            None,
+            {PEACEBLOOM: 0},
+            names,
         )
         self.assertEqual(
-            (self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
-             self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
-             self.pending["OtherCrafter:%d" % PEACEBLOOM].base),
+            (
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].base,
+            ),
             (cr.ROUTE_GATHER, "OtherGatherer", 0),
         )
 
@@ -900,16 +927,29 @@ class AnUnrelatedFamilyPassLeavesAnotherFamilyRouteInPlace(unittest.TestCase):
         names = ["FirstFamilyHead", "FirstGatherer"]
         held = {("FirstGatherer", PEACEBLOOM): 0}
         cr.escalate_requests(
-            self.pending, cr.GATHER_SECONDS + 1, {PEACEBLOOM: 0},
-            self.kinds, self.skills, names,
+            self.pending,
+            cr.GATHER_SECONDS + 1,
+            {PEACEBLOOM: 0},
+            self.kinds,
+            self.skills,
+            names,
         )
         cr.take_requests(
-            self.pending, [], self.kinds, self.skills, held,
-            cr.GATHER_SECONDS + 1, None, {PEACEBLOOM: 0}, names,
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 1,
+            None,
+            {PEACEBLOOM: 0},
+            names,
         )
         self.assertEqual(
-            (self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
-             self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
-             self.pending["OtherCrafter:%d" % PEACEBLOOM].unanswered),
+            (
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].unanswered,
+            ),
             (cr.ROUTE_BUY, "OtherCrafter", False),
         )
