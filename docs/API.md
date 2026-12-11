@@ -486,6 +486,36 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/member-activity/{id}`
+
+- Query: none
+- Answers: one roster member's bounded command and level activity, read only when the activity tab opens.
+- Example: `overseer get /api/v3/member-activity/{id}`
+
+## `GET /api/v3/member-bags/{id}`
+
+- Query: none
+- Answers: one roster member's bags, read only when the bags tab opens.
+- Example: `overseer get /api/v3/member-bags/{id}`
+
+## `GET /api/v3/member-bank/{id}`
+
+- Query: none
+- Answers: one roster member's bank, read only when the bank tab opens.
+- Example: `overseer get /api/v3/member-bank/{id}`
+
+## `GET /api/v3/member-gear/{id}`
+
+- Query: none
+- Answers: one roster member's gear profile, read only when the gear tab opens.
+- Example: `overseer get /api/v3/member-gear/{id}`
+
+## `GET /api/v3/member-quests/{id}`
+
+- Query: none
+- Answers: one roster member's quest log, read only when the quests tab opens.
+- Example: `overseer get /api/v3/member-quests/{id}`
+
 ## `GET /api/v3/members`
 
 - Query: none
