@@ -170,6 +170,32 @@ def _failed(guild: str, at: int) -> dict:
     )
 
 
+def _unknowns(bank: dict, rows: list) -> list:
+    unknowns = []
+    if bank["truncated"]:
+        unknowns.append("item_total")
+    if any(r["quality"] is None for r in rows):
+        unknowns.append("items.quality")
+    if any(r["category"] is None for r in rows):
+        unknowns.append("items.category")
+    if any(r["icon"] is None for r in rows):
+        unknowns.append("items.icon")
+    return unknowns
+
+
+def _tab_summary(tabs: list) -> list:
+    return [
+        {
+            "tab": t["tab"],
+            "name": t["name"],
+            "used_in_read": t["used"],
+            "total": t["total"],
+            **({"holds": t["holds"]} if "holds" in t else {}),
+        }
+        for t in tabs
+    ]
+
+
 def _answer(bank: dict, guild: str, wanted: str, limit: int, after: tuple, at: int):
     rows = [_row(tab, cell) for tab in bank["tabs"] for cell in tab.get("items") or []]
     if wanted:
@@ -181,32 +207,14 @@ def _answer(bank: dict, guild: str, wanted: str, limit: int, after: tuple, at: i
         rows = [r for r in rows if (r["tab"], r["slot"], r["entry"]) > after]
     page = rows[:limit]
     more = limit < len(rows)
-    unknowns = []
-    if bank["truncated"]:
-        unknowns.append("item_total")
-    if any(r["quality"] is None for r in page):
-        unknowns.append("items.quality")
-    if any(r["category"] is None for r in page):
-        unknowns.append("items.category")
-    if any(r["icon"] is None for r in page):
-        unknowns.append("items.icon")
     state = _envelope.PARTIAL if bank["truncated"] else _envelope.OK
     return _envelope.envelope(
         at,
         {"guildbank": _envelope.source(state, at)},
-        unknowns,
+        _unknowns(bank, page),
         {
             "guild": guild,
-            "tabs": [
-                {
-                    "tab": t["tab"],
-                    "name": t["name"],
-                    "used_in_read": t["used"],
-                    "total": t["total"],
-                    **({"holds": t["holds"]} if "holds" in t else {}),
-                }
-                for t in bank["tabs"]
-            ],
+            "tabs": _tab_summary(bank["tabs"]),
             "items": page,
             "item_total": None if bank["truncated"] else bank["item_total"],
             "items_in_read": bank["item_total"],
