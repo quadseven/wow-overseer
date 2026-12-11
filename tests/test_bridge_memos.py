@@ -8,6 +8,8 @@ import logging
 import time
 import unittest
 
+import pymysql
+
 import bag_pressure
 import classquest
 import guildjobs
@@ -174,6 +176,52 @@ class Wiring(unittest.TestCase):
         text = ast.get_source_segment(SOURCE, ensure)
         self.assertIn("owing.restore", text)
         self.assertIn("_restore_bag_holds", text)
+
+    def test_member_zones_fail_open_on_missing_column_1054(self):
+        """#4062: when characters lacks zone_id (1054), _member_zones returns
+        {} so every member keeps `new rpg` - fail-open, safe direction."""
+        tree = ast.parse(SOURCE)
+        node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_member_zones"
+        )
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, *a, **k):
+                raise pymysql.err.OperationalError(
+                    1054, "Unknown column 'zone_id' in 'field list'"
+                )
+
+            def fetchall(self):
+                return []
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _Cur()
+
+        ns = {
+            "_connect": lambda: _Conn(),
+            "pymysql": pymysql,
+            "log": logging.getLogger("member-zone-test"),
+        }
+        exec(  # noqa: S102 - bridge.py's own source, executed in a sealed namespace
+            compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"),
+            ns,
+        )
+        self.assertEqual({}, ns["_member_zones"](["Morwick", "Gorrk"]))
 
 
 class BagHoldMemoTests(unittest.TestCase):
