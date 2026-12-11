@@ -36,6 +36,15 @@ from . import _envelope
 log = logging.getLogger(__name__)
 
 
+_PARAMETERS = ("channel", "family", "guild", "limit", "hours", "cursor")
+# The row id width the site already accepts: ASCII digits, at most 18.
+# str.isdigit alone admits superscripts and other Unicode digits that
+# int() then refuses, and an unbounded spelling raises the integer
+# string conversion limit, so a bad bound escaped as a failed read
+# instead of the 400 it is (#4186).
+_MAX_DIGITS = 18
+
+
 def _one(query: dict, name: str) -> str | None:
     values = query.get(name)
     return None if not values else str(values[0])
@@ -45,7 +54,7 @@ def _bounded(query: dict, name: str, default: int, cap: int) -> int | None:
     raw = _one(query, name)
     if raw is None:
         return default
-    if not raw.isdigit():
+    if not raw.isascii() or not raw.isdigit() or len(raw) > _MAX_DIGITS:
         return None
     value = int(raw)
     return value if 1 <= value <= cap else None
@@ -91,7 +100,7 @@ def _before(raw: str, scope, hours: int) -> int | None:
         or held["hours"] != hours
         or not isinstance(held["before"], int)
         or isinstance(held["before"], bool)
-        or held["before"] < 1
+        or not 1 <= held["before"] < 10**_MAX_DIGITS
     ):
         return None
     return held["before"]
@@ -132,6 +141,10 @@ def _failed(now_at: int, scope, limit: int, hours: int) -> dict:
 
 def chat(query: dict, ctx) -> tuple[int, dict]:
     """GET /api/v3/chat?channel=party&family=X&guild=X&limit=N&hours=N&cursor=X - one bounded raw scan of a closed chat scope, newest first, with scanned and dropped counts."""
+    for name in _PARAMETERS:
+        values = query.get(name)
+        if isinstance(values, (list, tuple)) and len(values) > 1:
+            return 400, {"error": f"repeated {name}"}
     channel = (_one(query, "channel") or "").strip().lower()
     if channel not in seam.CHANNELS:
         return 400, {"error": "bad channel", "channels": list(seam.CHANNELS)}

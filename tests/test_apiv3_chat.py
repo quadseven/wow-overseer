@@ -6,6 +6,7 @@ names, newest recorded line id first, so a page filled with addon
 traffic can be told from a quiet window. Every line here is synthetic.
 """
 
+import base64
 import datetime
 import gzip
 import json
@@ -224,6 +225,68 @@ class TheChatPage(unittest.TestCase):
             {"cursor": "e30"},
         ):
             self.assertEqual(party(reader, **query)[0], 400, query)
+        self.assertEqual(reader.asked, [])
+
+    def test_bad_bounded_integers_are_400_never_a_raise(self):
+        # #4186: a superscript passes str.isdigit and then raises in
+        # int(), and a 5000 digit spelling raises the integer string
+        # conversion limit, so both escaped the route as a failed read.
+        reader = Reader([row(1)])
+        bad = (
+            "\u00b2",  # superscript two
+            "\u0662",  # Arabic-Indic two
+            "\uff11",  # fullwidth one
+            "9" * 5000,
+            "0" * 5000 + "1",
+            "1" * 19,
+            "",
+            "+1",
+            "-1",
+            " 1",
+            "1.0",
+        )
+        for name in ("limit", "hours"):
+            for value in bad:
+                code, _b = party(reader, **{name: value})
+                self.assertEqual(code, 400, (name, value[:20], len(value)))
+        self.assertEqual(reader.asked, [], "a refused bound reads nothing")
+        code, body = party(reader, limit="0003")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["data"]["page"]["limit"], 3)
+
+    def test_a_repeated_recognized_parameter_is_refused(self):
+        reader = Reader([row(1)])
+        base = {"channel": ["party"], "family": ["Grug"]}
+        repeated = [
+            {**base, "channel": ["party", "say"]},
+            {**base, "family": ["Grug", "Zug"]},
+            {"channel": ["guild"], "guild": ["Cave", "Bonkers"]},
+            {**base, "limit": ["1", "200"]},
+            {**base, "hours": ["1", "24"]},
+            {**base, "cursor": ["one", "two"]},
+        ]
+        for query in repeated:
+            code, _b = apiv3.handle("/api/v3/chat", query, context(reader))
+            self.assertEqual(code, 400, query)
+        self.assertEqual(reader.asked, [], "a repeated parameter reads nothing")
+        code, _b = apiv3.handle(
+            "/api/v3/chat", {**base, "unknown": ["a", "b"]}, context(reader)
+        )
+        self.assertEqual(code, 200, "an unknown parameter stays ignored")
+
+    def test_a_cursor_line_id_wider_than_a_row_id_is_refused(self):
+        reader = Reader([row(1)])
+        held = {
+            "v": 1,
+            "channel": "party",
+            "kind": "family",
+            "name": "Grug",
+            "hours": 24,
+            "before": 10**30,
+        }
+        raw = json.dumps(held).encode()
+        cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        self.assertEqual(party(reader, cursor=cursor)[0], 400)
         self.assertEqual(reader.asked, [])
 
     def test_unknown_or_missing_scope_is_refused_before_any_read(self):
