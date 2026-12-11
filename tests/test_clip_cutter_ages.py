@@ -36,45 +36,42 @@ class TestAgesOfReadsEachNamedPath(unittest.TestCase):
 
 class TestAgesOfRefusesAnUnnamedOrRepeatedPath(unittest.TestCase):
     def test_unnamed_path(self):
-        self.assertEqual(aged("c:3")[0], None)
+        self.assertIsNone(aged("c:3")[0])
         self.assertEqual(aged("c:3")[1][0], 400)
 
     def test_repeated_path(self):
-        self.assertEqual(aged("a:3,a:4")[0], None)
+        self.assertIsNone(aged("a:3,a:4")[0])
         self.assertEqual(aged("a:3,a:4")[1][0], 400)
 
     def test_no_colon_item(self):
-        self.assertEqual(aged("a3")[0], None)
+        self.assertIsNone(aged("a3")[0])
         self.assertEqual(aged("a3")[1][0], 400)
 
 
 class TestAgesOfRefusesAnAgeOutsideWholeSeconds0ToMax(unittest.TestCase):
     def test_negative_age(self):
-        self.assertEqual(aged("a:-1")[0], None)
+        self.assertIsNone(aged("a:-1")[0])
         self.assertEqual(aged("a:-1")[1][0], 400)
 
     def test_decimal_age(self):
-        self.assertEqual(aged("a:1.5")[0], None)
+        self.assertIsNone(aged("a:1.5")[0])
         self.assertEqual(aged("a:1.5")[1][0], 400)
 
     def test_empty_seconds(self):
-        self.assertEqual(aged("a:")[0], None)
+        self.assertIsNone(aged("a:")[0])
         self.assertEqual(aged("a:")[1][0], 400)
 
     def test_nondigit_seconds(self):
-        self.assertEqual(aged("a:x")[0], None)
+        self.assertIsNone(aged("a:x")[0])
         self.assertEqual(aged("a:x")[1][0], 400)
 
     def test_age_beyond_max(self):
-        self.assertEqual(
-            aged("a:%d" % (clipcutter.MAX_SEGMENT_AGE + 1))[0], None
-        )
-        self.assertEqual(
-            aged("a:%d" % (clipcutter.MAX_SEGMENT_AGE + 1))[1][0], 400
-        )
+        beyond = clipcutter.MAX_SEGMENT_AGE + 1
+        self.assertIsNone(aged("a:%d" % beyond)[0])
+        self.assertEqual(aged("a:%d" % beyond)[1][0], 400)
 
     def test_non_ascii_digit(self):
-        self.assertEqual(aged("a:\u0663")[0], None)
+        self.assertIsNone(aged("a:\u0663")[0])
         self.assertEqual(aged("a:\u0663")[1][0], 400)
 
     def test_exactly_max_is_accepted(self):
