@@ -67,14 +67,14 @@ _HEAD = (
 )
 _TAIL = (
     " AND created_at > NOW() - INTERVAL %s HOUR "
-    "GROUP BY sender_name, channel, text, created_at {before}"
+    "GROUP BY sender_name, channel, text, created_at "
+    "HAVING (%s IS NULL OR MAX(id) < %s) "
     "ORDER BY line_id DESC LIMIT %s"
 )
-# {scope} is either a run of placeholders (a family) or a guild subquery,
-# and {before} is empty or the grouped line id bound below. Every value is
-# still a bound parameter.
+# {scope} is either a run of placeholders (a family) or a guild subquery.
+# The HAVING bound is the grouped line id, bound twice and null for a first
+# scan, so the constant is one statement that always parses as MySQL.
 CHAT_SQL = _HEAD + "{scope}" + _TAIL
-_BEFORE = "HAVING MAX(id) < %s "
 _GUILD_SCOPE = (
     "sender_guid IN (SELECT gm.guid FROM guild_member gm "
     "JOIN guild g ON g.guildid = gm.guildid WHERE g.name = %s) "
@@ -133,6 +133,18 @@ def _whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _readable(row, scope: Scope) -> bool:
+    return (
+        isinstance(row, dict)
+        and _whole(row.get("line_id"))
+        and row["line_id"] >= 1
+        and isinstance(row.get("sender_name"), str)
+        and row.get("channel") == scope.channel
+        and (row.get("text") is None or isinstance(row["text"], str))
+        and row.get("created_at") is not None
+    )
+
+
 def _checked(rows, scope: Scope, scan_limit: int, before) -> list:
     """The grouped rows a scan can stand behind, newest first.
 
@@ -143,24 +155,36 @@ def _checked(rows, scope: Scope, scan_limit: int, before) -> list:
     """
     if not isinstance(rows, list) or len(rows) > scan_limit + 1:
         raise ValueError("chat scan answered past its cap")
-    ids = []
-    for row in rows:
-        if (
-            not isinstance(row, dict)
-            or not _whole(row.get("line_id"))
-            or row["line_id"] < 1
-            or not isinstance(row.get("sender_name"), str)
-            or row.get("channel") != scope.channel
-            or not (row.get("text") is None or isinstance(row["text"], str))
-            or row.get("created_at") is None
-        ):
-            raise ValueError("chat scan answered an unreadable row")
-        ids.append(row["line_id"])
+    if not all(_readable(row, scope) for row in rows):
+        raise ValueError("chat scan answered an unreadable row")
+    ids = [row["line_id"] for row in rows]
     if ids != sorted(set(ids), reverse=True) or (
         before is not None and ids and ids[0] >= before
     ):
         raise ValueError("chat scan answered rows out of order")
     return rows
+
+
+def _in_bounds(hours: int, scan_limit: int, before) -> None:
+    if not _whole(hours) or not 1 <= hours <= MAX_HOURS:
+        raise ValueError("chat scan hours out of bounds")
+    if not _whole(scan_limit) or not 1 <= scan_limit <= MAX_LIMIT:
+        raise ValueError("chat scan limit out of bounds")
+    if before is not None and (not _whole(before) or before < 1):
+        raise ValueError("chat scan line id out of bounds")
+
+
+def _rows(ctx, scope: Scope, hours: int, scan_limit: int, before) -> list:
+    held = (
+        "sender_name IN (" + holes(len(scope.values)) + ")"
+        if scope.kind == "family"
+        else _GUILD_SCOPE
+    )
+    return ctx.read.rows(
+        CHAT_SQL.format(scope=held),  # noqa: S608
+        (scope.channel, *scope.values, hours, before, before, scan_limit + 1),
+        what="overseer_chat",
+    )
 
 
 def scan(ctx, scope: Scope, hours: int, scan_limit: int, before=None) -> dict:
@@ -173,27 +197,8 @@ def scan(ctx, scope: Scope, hours: int, scan_limit: int, before=None) -> dict:
     rows dropped, that measured remainder, and the oldest raw line id
     scanned, addon or spoken, which is where a next scan starts.
     """
-    if not _whole(hours) or not 1 <= hours <= MAX_HOURS:
-        raise ValueError("chat scan hours out of bounds")
-    if not _whole(scan_limit) or not 1 <= scan_limit <= MAX_LIMIT:
-        raise ValueError("chat scan limit out of bounds")
-    if before is not None and (not _whole(before) or before < 1):
-        raise ValueError("chat scan line id out of bounds")
-    if not scope.values:
-        rows = []
-    else:
-        held = (
-            "sender_name IN (" + holes(len(scope.values)) + ")"
-            if scope.kind == "family"
-            else _GUILD_SCOPE
-        )
-        sql = CHAT_SQL.format(scope=held, before=_BEFORE if before else "")  # noqa: S608
-        bound = (before,) if before else ()
-        rows = ctx.read.rows(
-            sql,
-            (scope.channel, *scope.values, hours, *bound, scan_limit + 1),
-            what="overseer_chat",
-        )
+    _in_bounds(hours, scan_limit, before)
+    rows = _rows(ctx, scope, hours, scan_limit, before) if scope.values else []
     rows = _checked(rows, scope, scan_limit, before)
     scanned = rows[:scan_limit]
     spoken, dropped = relay.partition_addon(

@@ -121,7 +121,9 @@ class TheRoute(unittest.TestCase):
         self.assertEqual(body["hours"], chat.MAX_HOURS)
         # The shared scan fetches one raw row past the cap to measure
         # whether older rows remain; the page itself stays capped.
-        self.assertEqual(mem.asked[0][1][-2:], (chat.MAX_HOURS, chat.MAX_LIMIT + 1))
+        self.assertEqual(
+            mem.asked[0][1][-4:], (chat.MAX_HOURS, None, None, chat.MAX_LIMIT + 1)
+        )
 
     def test_bad_numbers_are_400(self):
         for k, v in (("limit", "abc"), ("limit", "0"), ("hours", "-1"), ("hours", "x")):
