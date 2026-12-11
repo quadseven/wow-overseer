@@ -229,5 +229,104 @@ class TheMemoKeysOnEveryInput(unittest.TestCase):
         self.assertEqual(armory.parse_enchantments(text)[0], 1043)
 
 
+def weapon(guid, inv, *, slot=None):
+    row = piece("Ana", guid, inv, slot=slot)
+    row.update(
+        item_class=2,
+        item_subclass=7,
+        delay=2600,
+        dmg_min1=40 + guid % 9,
+        dmg_max1=80 + guid % 11,
+        armor=0,
+    )
+    return row
+
+
+def big_bags():
+    """A wearer, its worn pieces, and bags the routing pass hands `choose`:
+    the member's own pieces plus every pooled piece of the family."""
+    members, gear = family()
+    wearer = equipscore.wearer_from_row(members[0])
+    worn = [r for r in gear if r["holder"] == "Ana" and r["equipment_slot"] is not None]
+    worn.append(weapon(9000, 13, slot=15))
+    carried = [r for r in gear if r["equipment_slot"] is None]
+    carried += [weapon(9100 + n, 13) for n in range(40)]
+    carried += [dict(piece("Ana", 9200 + n, 14), item_subclass=6) for n in range(20)]
+    return wearer, worn, carried
+
+
+class TheChooserWalksEachPieceOnce(unittest.TestCase):
+    def setUp(self):
+        clear_memos()
+
+    def test_each_hand_piece_is_valued_once_not_once_per_set(self):
+        wearer, worn, carried = big_bags()
+        hands = [r for r in carried + worn if r["inventory_type"] in (13, 14)]
+        with (
+            mock.patch.object(
+                equipscore, "_main_value", side_effect=equipscore._main_value
+            ) as main,
+            mock.patch.object(
+                equipscore, "_off_value", side_effect=equipscore._off_value
+            ) as off,
+        ):
+            equipscore.choose(wearer, worn, carried, BOOK)
+        # Before #3992 every main beside every off-hand piece valued both
+        # again: about 41 * 62 sets, 2600 calls each. Now each once, plus the
+        # worn set.
+        self.assertLessEqual(main.call_count + off.call_count, 2 * len(hands) + 2)
+
+    def test_a_single_slot_reads_its_rows_once(self):
+        wearer, worn, carried = big_bags()
+
+        class Counted(dict):
+            asked = 0
+
+            def get(self, *args):
+                Counted.asked += 1
+                return super().get(*args)
+
+        with mock.patch.object(equipscore, "SINGLE", Counted(equipscore.SINGLE)):
+            equipscore._singles(wearer, worn, carried, BOOK)
+        # One look per carried row, not one per row per slot group (12 groups).
+        self.assertLessEqual(Counted.asked, len(carried) + len(equipscore.SINGLE))
+
+    def test_the_choice_is_unchanged(self):
+        wearer, worn, carried = big_bags()
+        picks = equipscore.choose(wearer, worn, carried, BOOK)
+        self.assertTrue(picks)
+        pool = equipscore._hand_pool(wearer, worn[-1], None, carried)
+        shield = wearer.shield_tank and any(
+            equipscore._inv(r) == equipscore.SHIELD for r in pool.offs
+        )
+        # The sets as they were built before: each valued by _set_value.
+        old_sets = (
+            []
+            if shield
+            else [
+                ((r, None), equipscore._main_value(r, wearer, BOOK)) for r in pool.twos
+            ]
+        )
+        old_sets += [
+            ((m, o), equipscore._set_value(m, o, wearer, BOOK))
+            for m in pool.mains + [None]
+            for o in pool.offs + [None]
+            if equipscore._set_allowed(m, o, pool, shield)
+        ]
+        new_sets = equipscore._hand_sets(wearer, pool, BOOK)
+        self.assertGreater(len(new_sets), 40)
+        self.assertEqual(
+            [(id(m), id(o), v) for (m, o), v in old_sets],
+            [(id(m), id(o), v) for (m, o), v in new_sets],
+        )
+
+    def test_choose_over_big_bags_is_quick(self):
+        wearer, worn, carried = big_bags()
+        started = time.perf_counter()
+        for _ in range(20):
+            equipscore.choose(wearer, worn, carried, BOOK)
+        self.assertLess(time.perf_counter() - started, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

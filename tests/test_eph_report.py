@@ -177,6 +177,28 @@ class ReportTest(unittest.TestCase):
         self.assertIn("checkbox: ticked", comment)
         self.assertFalse(any('"state": "closed"' in (x[2] or "") for x in writes))
 
+    def test_a_met_standard_opens_with_the_shared_ticket_evidence_section(self):
+        self._run(body=f"## Acceptance\n- [ ] {BOX} today\n  Proof: decree {DECREE}\n")
+        comment = self._comment()
+        self.assertTrue(comment.startswith("## Ticket evidence\n\n"))
+        lines = comment.splitlines()
+        self.assertEqual(lines[2], f"- [x] {BOX} today")
+        self.assertTrue(
+            lines[3].startswith(f"  Evidence: decree `{DECREE}` (batch {BATCH}) met")
+        )
+        self.assertIn(f"<!-- eph-report:v1 {DECREE} ", comment)
+
+    def test_a_failed_verdict_posts_no_ticket_evidence_section(self):
+        for kwargs in (
+            {"treatment": ["PASS", "FAIL", "PASS"]},
+            {"box": "a different acceptance criterion"},
+        ):
+            with self.subTest(**kwargs):
+                self.fg.comments.clear()
+                self._run(**kwargs)
+                self.assertNotIn("Ticket evidence", self._comment())
+                self.assertTrue(self._comment().startswith("<!-- eph-report:v1 "))
+
     def test_single_list_proof_uses_its_criterion(self):
         rec = batch(box="unused legacy box")
         rec["proves"] = [{"repo": REPO, "issue": ISSUE, "criterion": BOX}]

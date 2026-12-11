@@ -2,13 +2,17 @@
 Lothos Riftwaker, which quest row each member gets there, and when the planner
 waits for it."""
 
+import ast
+import logging
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import attunestep  # noqa: E402
+import guildjobs  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 with open(os.path.join(ROOT, "bridge.py")) as f:
@@ -314,6 +318,369 @@ class TheBridgeCarriesItOut(unittest.TestCase):
 
     def test_the_hold_has_a_limit(self):
         self.assertIn("if now - since <= attunestep.HOLD_LIMIT_SECONDS:", BRIDGE)
+
+
+def _hold_spent_owner(clock):
+    """An object carrying bridge.py's own _attune_hold_spent, on a fake clock."""
+    node = next(
+        n
+        for n in ast.walk(ast.parse(BRIDGE))
+        if isinstance(n, ast.FunctionDef) and n.name == "_attune_hold_spent"
+    )
+    space = {
+        "attunestep": attunestep,
+        "time": types.SimpleNamespace(monotonic=lambda: clock[0]),
+        "log": logging.getLogger("test-attunestep"),
+    }
+    module = ast.Module(body=[node], type_ignores=[])
+    exec(compile(module, "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own method
+    owner = types.SimpleNamespace(_attune_said={}, _attune_since={})
+    owner.spent = types.MethodType(space["_attune_hold_spent"], owner)
+    return owner
+
+
+class TheHoldLimit(unittest.TestCase):
+    """The limit on holding the planner (#2424). Live on 2026-12-08 a family
+    waited past it for the profession loop's farm job; when the job ended the
+    step said 'Tug walks the family to Lothos Riftwaker' for 13 minutes, and
+    the spent hold kept that walk from ever being claimed."""
+
+    LIMIT = attunestep.HOLD_LIMIT_SECONDS
+
+    def setUp(self):
+        self.clock = [1000.0]
+        self.owner = _hold_spent_owner(self.clock)
+        family = [member(n) for n in FAMILY]
+        self.wait = attunestep.step(facts(family, job="farm:herbalism"))
+        self.go = attunestep.step(facts(family))
+        self.free = attunestep.step(facts(family, due=False))
+        self.assertEqual(
+            (self.wait.verdict, self.wait.hold_planner), (attunestep.WAIT, True)
+        )
+        self.assertEqual((self.go.verdict, self.go.hold_planner), (attunestep.GO, True))
+        self.assertFalse(self.free.hold_planner)
+
+    def spent(self, step, at):
+        self.clock[0] = 1000.0 + at
+        return self.owner.spent("Grug", "Grug's family", step)
+
+    def test_a_wait_for_another_job_is_given_back_past_the_limit(self):
+        self.assertFalse(self.spent(self.wait, 0))
+        self.assertFalse(self.spent(self.wait, self.LIMIT))
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+
+    def test_a_spent_wait_does_not_spend_the_walk(self):
+        self.spent(self.wait, 0)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+        self.assertFalse(self.spent(self.go, self.LIMIT + 120))
+        self.assertFalse(self.spent(self.go, 2 * self.LIMIT))
+
+    def test_the_walk_has_its_own_limit(self):
+        self.spent(self.wait, 0)
+        self.spent(self.go, 600)
+        self.assertFalse(self.spent(self.go, 600 + self.LIMIT))
+        self.assertTrue(self.spent(self.go, 660 + self.LIMIT))
+
+    def test_going_back_to_the_wait_does_not_restart_its_clock(self):
+        self.spent(self.wait, 0)
+        self.spent(self.go, 600)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+
+    def test_the_stretch_ends_when_the_step_stops_holding(self):
+        self.spent(self.wait, 0)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+        self.assertFalse(self.spent(self.free, self.LIMIT + 120))
+        self.assertFalse(self.spent(self.wait, self.LIMIT + 180))
+
+    def test_the_give_back_is_said_once_not_every_pass(self):
+        self.spent(self.wait, 0)
+        with self.assertLogs("test-attunestep", "WARNING") as said:
+            self.spent(self.wait, self.LIMIT + 60)
+            self.spent(self.wait, self.LIMIT + 180)
+            self.spent(self.wait, self.LIMIT + 300)
+        self.assertEqual(len(said.records), 1)
+
+
+# --- the raid seats outside the campaign families (#4091) ---------------------
+
+LOTHOS_SPAWN = 51234  # the spawn row's guid, which a guild walk names
+LOTHOS_SPOT = guildjobs.Spot(
+    kind="creature",
+    spawn=LOTHOS_SPAWN,
+    map_id=SPAWN[0],
+    x=SPAWN[1],
+    y=SPAWN[2],
+    name="Lothos Riftwaker",
+    near=int(attunestep.REACH_YARDS),
+)
+
+
+def seats_facts(members, **kw):
+    base = dict(
+        family="Cave", leader="", members=tuple(members), quests=QUESTS, spawn=SPAWN
+    )
+    base.update(kw)
+    return attunestep.Facts(**base)
+
+
+class TheRaidSeats(unittest.TestCase):
+    """attunestep.seat_moves: each raid seat outside the campaign families on
+    its own, never waiting for a guildmate."""
+
+    def test_a_level_60_seat_in_no_family_and_unattuned_gets_the_walk(self):
+        got = attunestep.seat_moves(seats_facts([member("Brug")]))
+        self.assertEqual(got.moves, {"Brug": "take quest:7848"})
+        self.assertIn("Brug goes to Lothos Riftwaker", got.line)
+
+    def test_a_seat_that_cannot_take_it_never_holds_back_one_that_can(self):
+        got = attunestep.seat_moves(
+            seats_facts([member("Brug"), member("Crag", level=36)])
+        )
+        self.assertEqual(got.moves, {"Brug": "take quest:7848"})
+        self.assertIn("not yet: Crag below level 55", got.line)
+
+    def test_each_seat_gets_the_row_its_own_race_may_take(self):
+        got = attunestep.seat_moves(
+            seats_facts([member("Brug"), member("Gorrok", race=ORC)])
+        )
+        self.assertEqual(
+            got.moves, {"Brug": "take quest:7848", "Gorrok": "take quest:7487"}
+        )
+
+    def test_a_fragment_carrier_hands_it_in_and_a_holder_needs_no_walk(self):
+        got = attunestep.seat_moves(
+            seats_facts(
+                [
+                    member("Brug", status=attunestep.STATUS_COMPLETE),
+                    member("Durg", status=attunestep.STATUS_INCOMPLETE),
+                    member("Diggo", rewarded=True),
+                ]
+            )
+        )
+        self.assertEqual(got.moves, {"Brug": "turnin quest:7848"})
+        self.assertIn("1 of 3 attuned", got.line)
+        self.assertIn("Durg holds it for Blackrock Depths", got.line)
+
+    def test_no_spawn_sends_nobody(self):
+        got = attunestep.seat_moves(seats_facts([member("Brug")], spawn=None))
+        self.assertEqual(got.moves, {})
+        self.assertIn("no spawn", got.line)
+
+    def test_position_is_not_judged_here(self):
+        # The guild job rung judges where the seat stands; an unread seat is
+        # still named as needing Lothos.
+        got = attunestep.seat_moves(seats_facts([member("Brug", map_id=None)]))
+        self.assertEqual(got.moves, {"Brug": "take quest:7848"})
+
+
+def raid_seat(name="Brug", **over):
+    base = dict(
+        name=name,
+        guild="Cave",
+        role=guildjobs.RAIDER,
+        level=60,
+        class_id=1,
+        race=HUMAN,
+        online=True,
+        map_id=0,
+        x=-8900.0,
+        y=560.0,
+        z=94.0,
+        money=5000,
+        eligible=False,
+        free_slots=30,
+        rewarded=frozenset(),
+        skills={guildjobs.FIRST_AID: (300, 300), guildjobs.COOKING: (300, 300)},
+    )
+    base.update(over)
+    return guildjobs.Member(**base)
+
+
+class TheGuildJobRung(unittest.TestCase):
+    """guildjobs walks a raid seat to Lothos and writes its kind='quest' row."""
+
+    def plan(self, members, **kw):
+        kw.setdefault("masters", {"Cave": "Grug"})
+        return guildjobs.plan(members, **kw)
+
+    def step(self, m, **kw):
+        steps = [s for s in self.plan([m], **kw).steps if s.holder == m.name]
+        return steps[0] if steps else None
+
+    def sent(self, **over):
+        return guildjobs.with_attunement(
+            [raid_seat(**over)], {"Brug": "take quest:7848"}, LOTHOS_SPOT
+        )[0]
+
+    def test_a_level_60_raid_seat_walks_to_lothos_then_takes_the_quest(self):
+        step = self.step(self.sent(), cap=20000.0)
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
+        self.assertEqual(step.key, 7848)
+        self.assertIn("walk-to-spawn creature:%d" % LOTHOS_SPAWN, step.walk.command)
+        self.assertIn("max:20000", step.walk.command)
+        self.assertEqual(step.walk.kind, "job")
+        self.assertEqual(
+            [(r.kind, r.command) for r in step.rows], [("quest", "take quest:7848")]
+        )
+
+    def test_a_seat_at_lothos_writes_the_row_without_a_walk(self):
+        step = self.step(self.sent(x=SPAWN[1] + 3.0, y=SPAWN[2]))
+        self.assertIsNone(step.walk)
+        self.assertEqual([r.command for r in step.rows], ["take quest:7848"])
+
+    def test_not_offline_dead_or_following(self):
+        for over in (
+            {"online": False},
+            {"follows": True},
+            {"alive": False},
+        ):
+            step = self.step(self.sent(**over))
+            self.assertNotEqual(
+                getattr(step, "action", ""), guildjobs.ATTUNE_ACTION, over
+            )
+
+    def test_a_seat_still_levelling_is_not_walked(self):
+        step = self.step(self.sent(level=57))
+        self.assertNotEqual(getattr(step, "action", ""), guildjobs.ATTUNE_ACTION)
+
+    def test_a_seat_sent_lately_waits_out_the_retry(self):
+        def sent_ago(minutes):
+            return guildjobs.Recent(
+                name="Brug",
+                action=guildjobs.ATTUNE_ACTION,
+                age_minutes=minutes,
+                status="failed",
+                command="take quest:7848",
+            )
+
+        step = self.step(
+            self.sent(), recent=(sent_ago(guildjobs.ATTUNE_RETRY_MINUTES - 1),)
+        )
+        self.assertNotEqual(getattr(step, "action", ""), guildjobs.ATTUNE_ACTION)
+        step = self.step(
+            self.sent(), recent=(sent_ago(guildjobs.ATTUNE_RETRY_MINUTES + 1),)
+        )
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
+
+    def test_a_seat_on_another_walk_is_not_taken_from_it(self):
+        plan = self.plan([self.sent()], busy={"Brug"})
+        self.assertFalse([s for s in plan.steps if s.holder == "Brug"])
+
+    def test_with_attunement_clears_a_seat_with_nothing_to_do(self):
+        (out,) = guildjobs.with_attunement([self.sent()], {}, LOTHOS_SPOT)
+        self.assertIsNone(out.attune)
+
+    def test_only_a_take_or_turnin_quest_row_is_put_on_a_seat(self):
+        for said in ("take quest:", "take quest:abc", "walk quest:7848", "7848"):
+            (out,) = guildjobs.with_attunement(
+                [raid_seat()], {"Brug": said}, LOTHOS_SPOT
+            )
+            self.assertIsNone(out.attune, said)
+        (out,) = guildjobs.with_attunement(
+            [raid_seat()], {"Brug": "turnin quest:7487"}, LOTHOS_SPOT
+        )
+        self.assertEqual(
+            (out.attune.quest, out.attune.command), (7487, "turnin quest:7487")
+        )
+
+
+def crossing(minutes, refusal="", dest=0):
+    return guildjobs.Recent(
+        name="Brug",
+        action=guildjobs.ATTUNE_CROSS_ACTION,
+        age_minutes=minutes,
+        status="failed" if refusal else "done",
+        command="cross-to-map map:0",
+        refusal=refusal,
+        dest=dest,
+    )
+
+
+class ASeatOnKalimdorCrossesFirst(unittest.TestCase):
+    """#4101: Lothos stands on the Eastern Kingdoms, and a seat at the level
+    cap has no level step to carry it across, so a seat on Kalimdor is given
+    its faction's crossing before the walk."""
+
+    def plan(self, members, **kw):
+        kw.setdefault("masters", {"Cave": "Grug"})
+        return guildjobs.plan(members, **kw)
+
+    def step(self, m, **kw):
+        steps = [s for s in self.plan([m], **kw).steps if s.holder == m.name]
+        return steps[0] if steps else None
+
+    def on_kalimdor(self, **over):
+        over.setdefault("map_id", 1)
+        over.setdefault("x", 1600.0)
+        over.setdefault("y", -4400.0)
+        return guildjobs.with_attunement(
+            [raid_seat(**over)], {"Brug": "take quest:7848"}, LOTHOS_SPOT
+        )[0]
+
+    def test_a_level_60_seat_on_kalimdor_is_given_the_crossing(self):
+        step = self.step(self.on_kalimdor())
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
+        self.assertIsNone(step.walk)
+        self.assertEqual(
+            [(r.kind, r.command) for r in step.rows],
+            [("job", "cross-to-map map:0")],
+        )
+        self.assertEqual(
+            step.rows[0].source,
+            guildjobs.source_for(guildjobs.ATTUNE_CROSS_ACTION, "Brug"),
+        )
+        self.assertIn("Eastern Kingdoms", step.said)
+
+    def test_the_crossing_shares_every_crossings_clock(self):
+        self.assertIn(guildjobs.ATTUNE_CROSS_ACTION, guildjobs.CROSS_ACTIONS)
+        step = self.step(self.on_kalimdor(), recent=(crossing(5),))
+        self.assertIsNone(step)
+        step = self.step(
+            self.on_kalimdor(),
+            recent=(crossing(guildjobs.classquest.CROSS_COOLDOWN_MINUTES + 1),),
+        )
+        self.assertEqual([r.command for r in step.rows], ["cross-to-map map:0"])
+
+    def test_a_crossing_the_module_refused_for_good_is_not_asked(self):
+        wall = sorted(guildjobs.classquest.CROSS_WALLS)[0]
+        refused = crossing(guildjobs.classquest.CROSS_COOLDOWN_MINUTES + 1, wall)
+        self.assertEqual(guildjobs.class_walls("Brug", (refused,)), {0: wall})
+        self.assertIsNone(self.step(self.on_kalimdor(), recent=(refused,)))
+
+    def test_not_still_levelling_offline_dead_or_following(self):
+        for over in (
+            {"level": 57},
+            {"online": False},
+            {"follows": True},
+            {"alive": False},
+        ):
+            step = self.step(self.on_kalimdor(**over))
+            self.assertFalse(
+                step is not None
+                and any(r.command.startswith("cross-to-map") for r in step.rows),
+                over,
+            )
+
+    def test_only_from_the_other_classic_continent(self):
+        for map_id in (530, 36, None):
+            (seat,) = guildjobs.with_attunement(
+                [raid_seat(map_id=map_id)], {"Brug": "take quest:7848"}, LOTHOS_SPOT
+            )
+            self.assertIsNone(guildjobs.attune_cross_step(seat, ()), map_id)
+
+    def test_a_seat_with_no_attunement_row_does_not_cross(self):
+        (seat,) = guildjobs.with_attunement([raid_seat(map_id=1)], {}, LOTHOS_SPOT)
+        self.assertIsNone(guildjobs.attune_cross_step(seat, ()))
+
+
+class TheGuildJobPassCarriesItOut(unittest.TestCase):
+    def test_the_guild_job_pass_reads_the_seats_before_the_plan(self):
+        start = BRIDGE.index("    async def _start_guild_job_pass(")
+        body = BRIDGE[start : BRIDGE.index("plan = await self._plan_guild_jobs", start)]
+        self.assertIn("_seat_attunement", body)
+
+    def test_the_seat_walk_names_the_spawn_guid(self):
+        self.assertIn("SELECT guid, map, position_x", attunestep.SEAT_SPAWN_SQL)
 
 
 if __name__ == "__main__":
