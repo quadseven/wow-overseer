@@ -100,10 +100,12 @@ def _imports(path: pathlib.Path) -> set[str]:
 
 
 def _entrypoint_closure() -> set[pathlib.Path]:
-    # apiv2 imports its endpoint modules by package scan at startup, so those
-    # are part of the runtime closure even though they are not direct imports.
+    # apiv2 and apiv3 import their endpoint modules by package scan at
+    # startup, so those are part of the runtime closure even though they are
+    # not direct imports.
     todo = [ROOT / "bridge.py", ROOT / "map_server.py"]
     todo.extend(sorted((ROOT / "apiv2").glob("*.py")))
+    todo.extend(sorted((ROOT / "apiv3").glob("*.py")))
     visited: set[pathlib.Path] = set()
     while todo:
         path = todo.pop()

@@ -179,10 +179,13 @@ class CliTests(unittest.TestCase):
 class CatalogTests(unittest.TestCase):
     def test_every_served_get_route_is_documented(self):
         import apiv2
+        import apiv3
         import map_server
 
         text = (HERE / "docs" / "API.md").read_text()
-        served = set(map_server.Handler.GET_ROUTES) | set(apiv2.ROUTES)
+        served = (
+            set(map_server.Handler.GET_ROUTES) | set(apiv2.ROUTES) | set(apiv3.ROUTES)
+        )
         missing = sorted(p for p in served if f"## `GET {p}`" not in text)
         self.assertEqual(missing, [], "run python3 tools/gen_api_doc.py")
 

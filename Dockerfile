@@ -75,10 +75,11 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      index.html /app/
 
 # The operations app (index.html above loads it): its modules and styles, and
-# the /api/v2 endpoints. Whole directories, so a new view or endpoint is a new
-# file and not a new line here.
+# the /api/v2 and /api/v3 endpoints. Whole directories, so a new view or
+# endpoint is a new file and not a new line here.
 COPY app /app/app
 COPY apiv2 /app/apiv2
+COPY apiv3 /app/apiv3
 
 # The scheduled metric collector is another runtime entry point.
 # AI-REVIEW 2026-11-01 [codex/in-process/release-sequence] METRIC-IMAGE-891
