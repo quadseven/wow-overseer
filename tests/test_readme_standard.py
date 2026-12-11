@@ -94,6 +94,11 @@ class ReadmeStandardTest(unittest.TestCase):
     def test_run_and_test_matches_ci(self):
         ci = CHECK_YML.read_text(encoding="utf-8")
         cmd = re.search(r'test-cmd: "([^"]+)"', ci).group(1)
+        # The README documents the local command, which runs the full suite:
+        # drop the hosted matrix selector the way check-locally.sh does (#3853).
+        cmd = re.sub(
+            r"\s+--shards\s+\d+\s+--shard\s+\$\{\{ matrix\.shard \}\}$", "", cmd
+        )
         body = self.sections.get("Run and test locally", "")
         for part in cmd.split(" && "):
             with self.subTest(part=part):
