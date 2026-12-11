@@ -44867,25 +44867,28 @@ def _banked_rows(names: list) -> list:
 
 
 def _bank_plan_leaves(names: list) -> tuple:
-    """(item guid -> why, unread) for the stacks the item plan sends elsewhere.
+    """(item guid -> why, unread, gift books) for the stacks the plan sends elsewhere.
 
     The bank pass and the item plan used to answer "does this stack belong in
     a bank" separately and disagree (306 recipe and book stacks, 29 gem stacks
     and about 70 gear stacks sat in banks on the keeper rule's word while the
     plan sold, gave or listed them). The plan is the one answer. Only the
     routes something carries out count (`itemplan_shadow.carried_out_routes`),
-    so with every executor off this returns ({}, False) and the keeper rule
-    stands as before. A read or plan that fails returns ({}, True): the bank
-    stores nothing new on the keeper rule's word. Blocking.
+    so with every executor off this returns ({}, False, {}) and the keeper
+    rule stands as before. A read or plan that fails returns ({}, True, {}):
+    the bank stores nothing new on the keeper rule's word. The gift books
+    are guid -> taker for the banked class books among the leaves the plan
+    gives to a named eligible member (#2418), the only leaves the bank
+    pass may clear room for. Blocking.
     """
     routes = itemplan_shadow.carried_out_routes()
     key = tuple(sorted(str(n) for n in names or ()))
     if not routes or not key:
-        return {}, False
+        return {}, False, {}
     now = time.monotonic()
     hit = _BANK_LEAVES_CACHE.get(key)
     if hit is not None and now - hit[0] < BANK_LEAVES_SECONDS and hit[1] == routes:
-        return hit[2], hit[3]
+        return hit[2], hit[3], hit[4]
     try:
         rows = _fetch_vendor_items(list(key))
         free_slots = _fetch_free_slots(list(key))
@@ -44905,6 +44908,7 @@ def _bank_plan_leaves(names: list) -> tuple:
             | {m[0] for m in (extras.guild_crafters or ())}
             | {m[0] for m in (extras.guild_class_members or ())}
         )
+        gift_books = {}
         leaves = itemplan_shadow.leaving(
             report.plan, list(zip(stacks, rows, strict=True)), routes, key,
             guild_names=guild_names)
@@ -44917,13 +44921,17 @@ def _bank_plan_leaves(names: list) -> tuple:
                 leaves.update(itemplan_shadow.sold_from_bank(banked, pairs))
             leaves.update(
                 itemplan_shadow.class9_from_bank(banked, pairs, routes))
+            gift_books = {
+                guid: taker for guid, taker in
+                itemplan_shadow.class_book_gifts_from_bank(
+                    banked, pairs, routes).items() if guid in leaves}
         unread = False
     except Exception:
         log.exception("bank: the item plan could not be read; nothing new is "
                       "stored on the keeper rule's word this pass")
-        leaves, unread = {}, True
-    _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread)
-    return leaves, unread
+        leaves, unread, gift_books = {}, True, {}
+    _BANK_LEAVES_CACHE[key] = (now, routes, leaves, unread, gift_books)
+    return leaves, unread, gift_books
 
 
 def _itemplan_bank_routes(names: list) -> "itemplan_route.Routed":
@@ -44995,7 +45003,7 @@ def _plan_bank(names: list) -> "bank.Plan":
     """
     rows = _fetch_bank_items(names)
     held = _fetch_trade_skills(names)
-    plan_leaves, plan_unread = _bank_plan_leaves(names)
+    plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)
     # A recipe the designated crafters route to somebody stays in the bags
     # for the hand-off, and comes back out of the bank for it (#248).
     storage = bank.storage_from(
@@ -45013,6 +45021,7 @@ def _plan_bank(names: list) -> "bank.Plan":
         dropped_second_sets=_bank_dropped_second_sets(names),
         # WHAT THE ITEM PLAN SELLS, GIVES OR LISTS IS NOT BANKED (#2604).
         plan_leaves=plan_leaves, plan_unread=plan_unread,
+        gift_books=gift_books,
     )
     # WHILE A CAMPAIGN WAITS, BAGS ARE KEPT AT RUN ROOM: a member short of
     # the resume floor puts its trade goods down, and nothing is fetched back
