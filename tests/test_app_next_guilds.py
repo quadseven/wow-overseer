@@ -7,6 +7,7 @@ tests. Fixtures are synthetic and follow apiv3/guilds.py.
 import json
 import pathlib
 import re
+import time
 import unittest
 
 from test_app_flagship import needs_node
@@ -283,10 +284,56 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertNotIn("of null", out)
         self.assertGreaterEqual(out.count("not measured"), 2)
 
+    def test_saved_and_failed_reads_are_labeled_with_their_age(self):
+        data = comparison()
+        # Two hours and a minute old, so the age word is 2h whatever the
+        # second the test runs in.
+        data["generated_at"] = int(time.time()) - 7260
+        fresh = render({}, {"/api/v3/guilds": ready(data)})["markup"]
+        self.assertNotIn("Saved copy", fresh)
+        self.assertNotIn("Stale", fresh)
+        saved_read = dict(ready(data), saved=True)
+        saved = render({}, {"/api/v3/guilds": saved_read})["markup"]
+        self.assertNotEqual(saved, fresh)
+        self.assertIn("Saved copy.", saved)
+        self.assertIn("Guilds data generated 2h ago.", saved)
+        failed_read = dict(saved_read, failures=2, error="down")
+        failed = render({}, {"/api/v3/guilds": failed_read})["markup"]
+        self.assertIn("Stale saved copy.", failed)
+        self.assertIn("Guilds data generated 2h ago.", failed)
+        self.assertIn("The latest read did not answer.", failed)
+        stale_read = dict(ready(data), failures=1, error="down")
+        stale = render({}, {"/api/v3/guilds": stale_read})["markup"]
+        self.assertIn("Stale data.", stale)
+
+    def test_guild_page_labels_each_read_and_an_unmeasured_age(self):
+        one = overview()
+        one["generated_at"] = None
+        reads = {
+            "/api/v3/guilds/alphaguild": dict(ready(one), saved=True),
+            "/api/v3/guild-raid/alphaguild": ready(raid()),
+        }
+        out = render({"guild": "alphaguild"}, reads)["markup"]
+        self.assertEqual(out.count("Saved copy."), 1)
+        self.assertIn("Guild overview data age", out)
+        self.assertIn("not measured", out)
+        self.assertNotIn("Raid data generated", out)
+        self.assertNotIn("Raid data age", out)
+        bad = comparison()
+        bad["generated_at"] = "not a time"
+        out = render(
+            {}, {"/api/v3/guilds": dict(ready(bad), failures=1, error="down")}
+        )["markup"]
+        self.assertIn("Guilds data age", out)
+        self.assertNotIn("data generated", out)
+
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextguilds.css").read_text()
         js = (HERE / "app/views/nextguilds.js").read_text()
-        self.assertIn("min-height: 44px", css)
+        link = re.search(r"\.ng-link \{([^}]*)\}", css)
+        self.assertIsNotNone(link)
+        self.assertIn("min-width: 44px", link.group(1))
+        self.assertIn("min-height: 44px", link.group(1))
         self.assertNotIn("—", js + css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
 
