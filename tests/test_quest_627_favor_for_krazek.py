@@ -26,6 +26,7 @@ from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 with stub_modules(pymysql=PYMYSQL):
     import classquest
     import questcatalogue as qc
+    import questworld as qw
     import questers
     import questtickets as qt
 
@@ -159,7 +160,7 @@ def ticket_info():
         qc.ITEM_NAMES_SQL.format(ids=str(ORE)): [
             {"entry": ORE, "name": "Lesser Bloodstone Ore"}
         ],
-        qc.OBJECT_LOOT_SQL.format(ids=str(ORE)): [{"item": ORE, "entry": NODE}],
+        qw.OBJECT_LOOT_SQL.format(ids=str(ORE)): [{"item": ORE, "entry": NODE}],
     }
 
     def read(sql):
