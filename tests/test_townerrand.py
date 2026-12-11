@@ -697,9 +697,9 @@ class TheAdapter(unittest.TestCase):
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
 
-    def test_an_unlanded_release_names_what_held_the_leader(self):
-        # #4106: the module kept the leader on a fetch for a straggler, and
-        # the release line said only that the walk did not land.
+    def unlanded_release_line(self):
+        """Drive the errand until its walk is released unlanded; the one
+        release line the pass logged."""
         said = []
 
         async def _town_errand_release(*a):
@@ -710,15 +710,33 @@ class TheAdapter(unittest.TestCase):
         self.ns["log"] = types.SimpleNamespace(
             info=lambda fmt, *a: said.append(fmt % a if a else fmt)
         )
-        self.ns["_walk_intent_signal"] = lambda leader: ("fetch", True)
         state = self.tick()
         while state.active:
             state = self.tick(60.0)
         self.assertTrue(state.unlanded)
         released = [line for line in said if te.DID_NOT_LAND in line]
         self.assertEqual(1, len(released), said)
-        self.assertIn("drove Grug on 'fetch'", released[0])
-        self.assertIn("goes back to its campaign", released[0])
+        return released[0]
+
+    def test_an_unlanded_release_names_what_held_the_leader(self):
+        # #4106: the module kept the leader on a fetch for a straggler, and
+        # the release line said only that the walk did not land.
+        self.ns["_walk_intent_signal"] = lambda leader: ("fetch", True)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module drove Grug on 'fetch' instead of the errand walk, so "
+            "the family goes back to its campaign",
+            line,
+        )
+
+    def test_an_unlanded_release_with_no_intent_reader_still_names_a_cause(self):
+        self.ns.pop("_walk_intent_signal", None)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module's intent book had no fresh walk for Grug, so the "
+            "family goes back to its campaign",
+            line,
+        )
 
     def test_an_aim_the_book_still_walks_is_never_handed_back(self):
         # A walk in the module's hand (`errand`) is the module's to finish or

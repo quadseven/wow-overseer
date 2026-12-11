@@ -11,14 +11,12 @@ later, and the family made no progress for 8.5 hours. The test names and
 numbers follow that cycle; the positions are invented.
 """
 
-import pathlib
 import unittest
 
 import townerrand as te
 
-BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
-    encoding="utf-8"
-)
+# The bridge's release line is driven through `_town_errand_once` in
+# tests/test_townerrand.py (TheAdapter.test_an_unlanded_release_*).
 AUCTIONEER = {
     "map_id": 0,
     "x": -8821.5,
@@ -137,9 +135,6 @@ class TheCauseIsNamed(unittest.TestCase):
         for kind, fresh in (("fetch", False), ("none", True), ("", True)):
             said = te.unlanded_cause("Tug", kind, fresh)
             self.assertIn("no fresh", said, (kind, fresh))
-
-    def test_the_bridge_says_it_on_an_unlanded_release(self):
-        self.assertTrue("townerrand.unlanded_cause(" in BRIDGE)
 
 
 if __name__ == "__main__":
