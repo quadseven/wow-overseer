@@ -293,8 +293,17 @@ def run_wait_until(
     has ended, and no run has opened since (`ran_since`). A member with no free
     bag slot at all (`no_room`) cannot loot, which is a real blocker, so it is
     never made to wait; being under the comfortable floor is not that.
+
+    A WALK THAT NEVER LANDED WAS THE TRY (#4106). `no_room` skips the wait
+    only after an errand that reached its counter. One released `unlanded`
+    made no room, and starting it again UNLANDED_RETRY_SECONDS later only
+    takes the traveller from the campaign and every other pass once more:
+    wow-dev 2026-12-11, Tug's family, two members at 0 free slots, cycled a
+    bag-room errand it could not land for 8.5 hours.
     """
-    if not run_queued or no_room or state.active or not state.ended:
+    if no_room and not state.unlanded:
+        return 0.0
+    if not run_queued or state.active or not state.ended:
         return 0.0
     if state.ran_since:
         return 0.0
@@ -1089,6 +1098,18 @@ def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) ->
     return bool(
         standing and standing == aim and intent_fresh and intent_kind != WALKING_KIND
     )
+
+
+def unlanded_cause(leader: str, intent_kind: str, intent_fresh: bool) -> str:
+    """What held the leader off the errand's walk, for the release line of a
+    walk that never landed (#4106), from the module's intent book
+    (`bridge._walk_intent_signal`)."""
+    kind = str(intent_kind or "")
+    if not intent_fresh or kind in ("", "none"):
+        return "the module's intent book had no fresh walk for %s" % leader
+    if kind == WALKING_KIND:
+        return "the module still drove %s on the errand walk" % leader
+    return "the module drove %s on '%s' instead of the errand walk" % (leader, kind)
 
 
 def end(state: State, now: float, why: str) -> tuple:
