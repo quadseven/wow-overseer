@@ -14,6 +14,7 @@ quest and records the scripted-event reason. The giver and ender spawns are
 fixture-only (`catalogue`), as for quest 665.
 """
 
+import types
 import unittest
 
 import classquest
@@ -92,7 +93,15 @@ class FreeFromTheHold(unittest.TestCase):
         )
 
     def test_the_quest_ticket_explains_the_reason(self):
-        self.assertEqual(questtickets.SCRIPTED_EVENT_REASON, questers.SCRIPTED_EVENT)
+        # The quest ticket reads the stored reason by its kind (#3916): a quest
+        # with no objective rows and the planner's scripted-event reason gets
+        # the scripted-event note.
+        info = types.SimpleNamespace(items=(), objectives=())
+        rows = [{"reason": questers.SCRIPTED_EVENT}]
+        self.assertEqual(
+            questtickets._no_objectives_note(info, rows),
+            questtickets.SCRIPTED_EVENT_NOTE,
+        )
 
 
 if __name__ == "__main__":
