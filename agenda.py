@@ -778,7 +778,7 @@ def span(seconds: int) -> str:
         if seconds >= size:
             count = seconds // size
             return "%d %s%s" % (count, unit, "" if count == 1 else "s")
-    return "%d seconds" % seconds
+    return "%d second%s" % (seconds, "" if seconds == 1 else "s")
 
 
 def stall_line(moved_at: datetime | None, now: datetime, credit: str = "") -> str:
