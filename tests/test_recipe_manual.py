@@ -9,11 +9,16 @@ success or refusal. This module decides who buys what and writes the column.
 
 Nothing here has been run against a live worldserver, and nothing in this file
 claims it has. The bridge pass is pinned by source text, the same way
-tests/test_learnaim.py pins `_reconcile_learn_aims`.
+tests/test_learnaim.py pins `_reconcile_learn_aims`, and the 1054/1146 guards
+are exercised against the errors themselves: 1054 is ER_BAD_FIELD_ERROR and
+1146 is ER_NO_SUCH_TABLE in the MySQL server error-code reference, so the
+expectation comes from the protocol, not from the code under test.
 """
 
+import ast
 import pathlib
 import sys
+import types
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -25,6 +30,139 @@ BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
 
 def row(character, **kw):
     return recipemanual.Row(character=character, **kw)
+
+
+# --- the bridge side, exec'd from bridge.py against fakes -------------------
+
+
+class _MySQLError(Exception):
+    """Stands in for pymysql.err.MySQLError: (code, message) args. Another
+    module in the same batch may have replaced pymysql in sys.modules, so
+    the exec'd bridge code gets this stand-in rather than whatever it
+    would import."""
+
+
+_PYMYSQL = types.SimpleNamespace(err=types.SimpleNamespace(MySQLError=_MySQLError))
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def warning(self, fmt, *args):
+        self.lines.append(fmt % args if args else fmt)
+
+    info = warning
+
+
+class _Cursor:
+    """Each execute consumes the next scripted outcome: an Exception raises
+    it, anything else becomes that read's answer. An empty script answers
+    every read with nothing."""
+
+    def __init__(self, script=()):
+        self.script = list(script)
+        self.rows: tuple = ()
+        self.rowcount = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, *a):
+        outcome = self.script.pop(0) if self.script else None
+        if isinstance(outcome, Exception):
+            raise outcome
+        self.rows = tuple(outcome or ())
+        self.rowcount = 1
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _Conn(_Cursor):
+    def __init__(self, cur):
+        self.cur = cur
+
+    def cursor(self):
+        return self.cur
+
+
+def _module_node(name):
+    """The module-level def or assignment `name`, lifted out of bridge.py."""
+    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+        if (
+            isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", None) == name
+        ):
+            return node
+    raise AssertionError("bridge.py has no module-level def or assign " + name)
+
+
+def _fact_ns(scripts=()):
+    """The manual helpers exec'd from bridge.py against scripted cursors.
+
+    `scripts` is consumed one list per connection: the first connection's
+    executes draw the first list's outcomes in order, the second connection
+    the second list, and so on. `_MANUAL_FACT_READS` is exec'd too, so the
+    whitelist the code enforces is the production one."""
+    queue = [list(script) for script in scripts]
+    ns = {
+        "pymysql": _PYMYSQL,
+        "log": _Log(),
+        "recipemanual": recipemanual,
+        "bonds": types.SimpleNamespace(head_of_family=lambda: "Head"),
+        "_cohort_of": lambda name: None,
+        "_connect": lambda: _Conn(_Cursor(script=queue.pop(0) if queue else ())),
+    }
+    exec(  # noqa: S102 - the subject under test is exactly this source
+        compile(
+            ast.Module(body=[_module_node("_MANUAL_FACT_READS")], type_ignores=[]),
+            str(BRIDGE),
+            "exec",
+        ),
+        ns,
+    )
+    exec(  # noqa: S102 - the subject under test is exactly this source
+        compile(
+            ast.Module(
+                body=[
+                    _module_node("_values_by_name"),
+                    _module_node("_manual_world"),
+                    _module_node("_manual_rows"),
+                    _module_node("_recipe_manual_rows"),
+                    _module_node("_run_recipe_manual_plan"),
+                ],
+                type_ignores=[],
+            ),
+            str(BRIDGE),
+            "exec",
+        ),
+        ns,
+    )
+    return ns
+
+
+# One roster row as the guarded read answers it, and the `characters` row and
+# Cooking row that make the world answer "Grug can buy".
+_ROSTER_ROWS = (
+    {
+        "name": "Grug",
+        "lead": 1,
+        "travel_npc": "",
+        "learn_skill": 0,
+        "unlearn_skill": 0,
+        "craft_spell": 0,
+        "buy_recipe_item": "",
+    },
+)
+_CHAR_ROWS = ({"guid": 7, "name": "Grug", "money": 500, "race": 1},)
+_SKILL_ROWS = ({"guid": 7, "value": 75},)
 
 
 class TheConstantsAgree(unittest.TestCase):
@@ -239,15 +377,14 @@ class TheBridgeReallyRunsIt(unittest.TestCase):
         self.assertIn("recipemanual.statements(plan)", self.source)
         self.assertIn("_run_recipe_manual_plan", self.source)
 
-    def test_the_reads_are_guarded_for_a_realm_without_them(self):
-        rows = self.source[self.source.index("def _recipe_manual_rows()") :]
-        rows = rows[: rows.index("def _derived_errand_traveller()")]
-        self.assertIn("(1054, 1146)", rows)
+    def test_the_reads_name_their_tables_in_source(self):
+        # The table is interpolated into the SQL (a fixed literal chosen by
+        # the caller, never a value), so the source names the pattern, not
+        # each table. The guards themselves are exercised against real
+        # errors, not against this text, in
+        # TheGuardsSurviveARealmWithoutThem below.
         helper = self.source[self.source.index("def _values_by_name(cur,") :]
         helper = helper[: helper.index("def _recipe_manual_rows()")]
-        self.assertIn("(1054, 1146)", helper)
-        # The table is interpolated into the SQL (a fixed literal chosen by the
-        # caller, never a value), so the source names the pattern, not each table.
         self.assertIn("FROM %s", helper)
         for table in (
             "characters",
@@ -257,12 +394,129 @@ class TheBridgeReallyRunsIt(unittest.TestCase):
         ):
             self.assertIn(table, self.source, table)
 
-    def test_the_writes_are_guarded_for_a_realm_without_them(self):
-        block = self.source[
-            self.source.index("def _run_recipe_manual_plan(statements)") :
+    def test_the_reconcile_names_the_narrow_faults_and_lets_bugs_rise(self):
+        """`except Exception` made a TypeError in the pass read as the
+        realm's missing schema. The narrow faults are named - 1054 and 1146,
+        the same degrade `_errand_traveller` makes - and everything else
+        rises to the protect cycle's handler, the rule
+        tests/test_collation_split.py pins for `_errand_traveller`."""
+        method = self.source[
+            self.source.index("async def _reconcile_recipe_manuals(self)") :
         ]
-        block = block[: block.index("def _head_now()")]
-        self.assertIn("(1054, 1146)", block)
+        method = method[: method.index("async def _conjure")]
+        self.assertIn("except pymysql.err.MySQLError as exc:", method)
+        self.assertIn("exc.args[0] in (1054, 1146)", method)
+        self.assertNotIn("except Exception", method)
+
+
+class TheGuardsSurviveARealmWithoutThem(unittest.TestCase):
+    """1054 is ER_BAD_FIELD_ERROR and 1146 is ER_NO_SUCH_TABLE in the MySQL
+    server error-code reference: what the server answers a read or write
+    with when the db-import image predates the errand schema (infra#2757).
+    The helpers are lifted out of bridge.py and run against scripted
+    cursors, so a guard that exists only in prose fails here, and one that
+    names the wrong codes fails too."""
+
+    def test_the_reads_degrade_to_not_observed_on_1054_and_1146(self):
+        for code in (1054, 1146):
+            with self.subTest(code=code):
+                error = _MySQLError(code, "x")
+                ns = _fact_ns()
+                self.assertEqual(
+                    ns["_values_by_name"](
+                        _Cursor(script=[error]),
+                        {7: "Grug"},
+                        "character_skills",
+                        "value",
+                        "skill",
+                        recipemanual.COOKING,
+                    ),
+                    {},
+                )
+                self.assertEqual(
+                    ns["_manual_world"](_Cursor(script=[error]), ["Grug"]),
+                    ({}, {}, {}),
+                )
+                # A realm whose overseer_roster has not shipped the errand
+                # columns: the roster read itself answers nothing.
+                ns = _fact_ns(scripts=[[_MySQLError(code, "x")]])
+                self.assertEqual(ns["_recipe_manual_rows"](), [])
+                # A realm whose roster is fine but whose `characters` read
+                # fails: no world, nothing decided, nobody guessed at.
+                ns = _fact_ns(scripts=[[_ROSTER_ROWS, _MySQLError(code, "x")]])
+                self.assertEqual(ns["_recipe_manual_rows"](), [])
+
+    def test_a_healthy_realm_answers_the_facts_the_gates_read(self):
+        ns = _fact_ns(scripts=[[_ROSTER_ROWS, _CHAR_ROWS, _SKILL_ROWS, (), ()]])
+        rows = ns["_recipe_manual_rows"]()
+        self.assertEqual([row_.character for row_ in rows], ["Grug"])
+        self.assertEqual(rows[0].cooking, 75)
+        self.assertEqual(rows[0].money, 500)
+        self.assertEqual(rows[0].race, 1)
+        self.assertEqual(rows[0].spell_8607, 0)
+        self.assertEqual(rows[0].item_6892, 0)
+        plan = recipemanual.plan(rows)
+        self.assertEqual(
+            ("6892:1465",), tuple(p.buy_recipe_item for p in plan.purchases)
+        )
+
+    def test_the_helper_interpolates_only_the_known_facts(self):
+        ns = _fact_ns()
+        for triple in (
+            ("information_schema.tables", "1", ""),
+            ("overseer_roster", "1", "family"),
+            ("character_skills", "value", ""),
+        ):
+            with self.subTest(triple=triple):
+                with self.assertRaises(ValueError):
+                    ns["_values_by_name"](_Cursor(), {7: "Grug"}, *triple, 1)
+        # A listed triple still answers, and the whitelist does not gate the
+        # degrade: the missing column is still "not observed".
+        self.assertEqual(
+            ns["_values_by_name"](
+                _Cursor(script=[({"guid": 7, "value": 75},)]),
+                {7: "Grug"},
+                "character_skills",
+                "value",
+                "skill",
+                recipemanual.COOKING,
+            ),
+            {"Grug": 75},
+        )
+        self.assertEqual(
+            ns["_values_by_name"](
+                _Cursor(script=[_MySQLError(1054, "x")]),
+                {7: "Grug"},
+                "character_spell",
+                "1",
+                "spell",
+                recipemanual.SPELL,
+            ),
+            {},
+        )
+
+    def test_the_writes_degrade_to_what_landed_on_1054_and_1146(self):
+        statements = recipemanual.statements(
+            recipemanual.plan(
+                [recipemanual.Row(character="Grug", cooking=75, race=1, money=500)]
+            )
+        )
+        for code in (1054, 1146):
+            with self.subTest(code=code):
+                ns = _fact_ns(scripts=[[_MySQLError(code, "x")]])
+                self.assertEqual(ns["_run_recipe_manual_plan"](statements), 0)
+
+    def test_the_writes_report_what_they_changed_and_rise_otherwise(self):
+        statements = recipemanual.statements(
+            recipemanual.plan(
+                [recipemanual.Row(character="Grug", cooking=75, race=1, money=500)]
+            )
+        )
+        ns = _fact_ns(scripts=[[None, None]])
+        self.assertEqual(ns["_run_recipe_manual_plan"](statements * 2), 2)
+        ns = _fact_ns(scripts=[[_MySQLError(1213, "deadlock")]])
+        with self.assertRaises(_MySQLError):
+            ns["_run_recipe_manual_plan"](statements)
 
 
 if __name__ == "__main__":

@@ -9971,6 +9971,19 @@ def _learn_aim_rows() -> list:
     ]
 
 
+# The only (table, column, where) triples this helper may be pointed at: the
+# character-table facts the manual plan reads. The strings are interpolated
+# into the SQL, so this set is the constraint that keeps them literals - a
+# caller that wants a new fact adds its triple here and nowhere else.
+_MANUAL_FACT_READS = frozenset(
+    {
+        ("character_skills", "value", "skill"),
+        ("character_spell", "1", "spell"),
+        ("character_inventory", "1", "item"),
+    }
+)
+
+
 def _values_by_name(cur, by_guid: dict, table: str, column: str, where: str, value) -> dict:
     """One scalar per roster name, summed over a character table's rows.
 
@@ -9988,7 +10001,16 @@ def _values_by_name(cur, by_guid: dict, table: str, column: str, where: str, val
     scalar - `column="1"` simply counts the rows, which is what a spellbook
     or an inventory slot answers: how many times the fact appears. A missing
     table is a clean "not observed" rather than a cycle-killing exception.
+    The triple itself must be one of `_MANUAL_FACT_READS`: the strings are
+    interpolated into the SQL, so the set is what keeps them caller literals
+    rather than an injection surface.
     """
+    if (table, column, where) not in _MANUAL_FACT_READS:
+        raise ValueError(
+            "_values_by_name is pointed at table=%r column=%r where=%r; "
+            "only the triples in _MANUAL_FACT_READS may be interpolated "
+            "into SQL" % (table, column, where)
+        )
     guids = [int(guid) for guid in (by_guid or {})]
     if not guids:
         return {}
@@ -33088,7 +33110,9 @@ class Bridge(discord.Client):
         (a staging run, or one held in town for bag room) has first call on the
         leader's walk, and a buy errand is a journey. Reads the rows, builds
         recipemanual's plan, runs its compare-and-swap statements and logs one
-        line.
+        line. A missing table or column is the realm that has not shipped the
+        errand schema, logged and left; any other fault rises to the protect
+        cycle's handler.
         """
         try:
             if self._town_slot.learn_waits:
@@ -33107,11 +33131,19 @@ class Bridge(discord.Client):
                 _run_recipe_manual_plan, recipemanual.statements(plan)
             )
             log.info("%s (%d row(s) changed)", recipemanual.report(plan), landed)
-        except Exception:
-            log.exception(
-                "recipe-manual reconcile failed; a manual purchase may stay "
-                "unwritten until the next cycle"
-            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                # The errand machinery is not deployed on this realm: the
+                # db-import image carrying mod-overseer's SQL has not shipped
+                # (infra#2757, the same degrade `_errand_traveller` makes). A
+                # missing fact is expected; a programming error is not, and
+                # rises to the protect cycle's handler as one.
+                log.warning(
+                    "recipe-manual: this realm is missing the tables or "
+                    "columns the manual plan reads, so no purchase waits"
+                )
+                return
+            raise
 
     async def _conjure(self, d: core.FanoutDirective, channel) -> None:
         """A conjured event: natural language aimed at a whole band.
