@@ -880,6 +880,103 @@ class WhatAMemberNeeds(unittest.TestCase):
         )
 
 
+ATTUNEMENT_ROW = {
+    "name": "Seeker",
+    "quest": 7848,
+    "title": "Attunement to the Core",
+    # Not Blackrock Depths' quest zone: the need must not hang on the world
+    # filing the quest under that dungeon.
+    "zone": 2717,
+}
+
+
+def seeker_needs(level=60, rows=(ATTUNEMENT_ROW,)):
+    quests = gs.quests_by_name(list(rows)).get("Seeker", ())
+    return gs.needs_for(mate("Seeker", level, MAGE), {}, DOORS, "Alliance", quests)
+
+
+def scholomance_need(name):
+    return gs.Need(name, "scholomance", "Robe", entry=2, gain=6.0, slot="chest")
+
+
+class ASeatHoldingTheAttunementAsksForBlackrockDepths(unittest.TestCase):
+    """#4101: a raid seat holding Attunement to the Core without its Core
+    Fragment is proposed for a Blackrock Depths run. At the level cap
+    guildrun.fitting_doors keeps only the doors nearest 60, so the quest never
+    made Blackrock Depths a need, and the seat never asked for it."""
+
+    def test_the_quest_read_takes_the_attunement_whatever_its_zone(self):
+        for quest in (7487, 7848):
+            self.assertIn(str(quest), gs.QUESTS_SQL)
+        self.assertEqual(gs.QUESTS_SQL.count("{zones}"), 1)
+        self.assertEqual(gs.QUESTS_SQL.count("{holes}"), 1)
+
+    def test_a_level_60_holder_needs_blackrock_depths_first(self):
+        found = seeker_needs()
+        self.assertEqual(
+            [(n.keyword, n.quest, n.attunement) for n in found],
+            [("blackrock-depths", 7848, True)],
+        )
+        self.assertEqual(gs.ask_reason(found[0]), "the quest Attunement to the Core")
+
+    def test_the_fragment_ranks_ahead_of_a_pre_raid_pick(self):
+        (fragment,) = seeker_needs()
+        pick = gs.Need("Seeker", "scholomance", "y", entry=2, gain=9.0, preraid=True)
+        self.assertEqual(
+            sorted([pick, fragment], key=lambda n: n.rank), [fragment, pick]
+        )
+
+    def test_no_quest_or_a_level_below_the_door_is_no_need(self):
+        self.assertEqual(seeker_needs(rows=()), [])
+        self.assertEqual(seeker_needs(level=50), [])
+
+    def test_the_holder_asks_for_blackrock_depths(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan([mate("Seeker", 60, MAGE)], needs=needs)
+        self.assertEqual([p.target for p in out.posts], ["blackrock-depths"])
+        self.assertIn("Attunement to the Core", out.posts[0].said)
+
+    def test_a_cleared_door_is_still_asked_for_the_fragment(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan(
+            [mate("Seeker", 60, MAGE)],
+            needs=needs,
+            cleared={("Cave", "blackrock-depths")},
+        )
+        self.assertEqual([p.target for p in out.posts], ["blackrock-depths"])
+
+    def test_a_holder_answers_the_guilds_blackrock_depths_ask_as_a_need(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan(
+            [mate("Seeker", 60, MAGE), mate("Delver", 60, ROGUE)],
+            asks=[ask(7, "Delver", target="blackrock-depths")],
+            needs=needs,
+        )
+        self.assertEqual(
+            [(r.ask_id, r.member, r.stance) for r in out.replies],
+            [(7, "Seeker", gs.NEED)],
+        )
+        self.assertEqual(out.posts, ())
+
+    def test_the_guilds_own_ask_and_the_repeat_bar_still_hold(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        seeker = mate("Seeker", 60, MAGE)
+        board = gs._board([seeker], {}, [], needs, DOORS, ENTRANCES, NOW)
+        asked = {("Cave", "blackrock-depths")}
+        self.assertEqual(
+            gs._fragment_first(board, "Seeker", seeker, "Cave", asked, []), []
+        )
+        lapsed = ask(
+            8,
+            "Seeker",
+            target="blackrock-depths",
+            state="expired",
+            created_at=NOW - datetime.timedelta(minutes=gs.ASK_COOLDOWN_MINUTES + 1),
+        )
+        out = plan([mate("Seeker", 60, MAGE)], asks=[lapsed], needs=needs)
+        self.assertEqual([p.target for p in out.posts], ["scholomance"])
+
+
 def ended(keyword, outcome, shape="class-tank/class-healer", band="20-24"):
     return {
         "keyword": keyword,

@@ -2140,13 +2140,21 @@ def _untaken_step(m, cap, recent):
 # (`take` or `turnin` of Attunement to the Core); this walks the seat to his
 # spawn and writes that one kind='quest' row there, the way _untaken_step takes
 # a quest at its giver. Only a seat done levelling (levelling_first), in the
-# world, alive, out of a fight, walking alone and on the Eastern Kingdoms where
-# he stands: getting across is the level step's crossing. A step another pass
-# holds the seat for (a run, an order, another walk) is refused as every guild
-# step is (_step_refusal). Once a step was written, the seat is not sent again
-# for ATTUNE_RETRY_MINUTES, whatever the module answered.
+# world, alive, out of a fight and walking alone. A step another pass holds the
+# seat for (a run, an order, another walk) is refused as every guild step is
+# (_step_refusal). Once a step was written, the seat is not sent again for
+# ATTUNE_RETRY_MINUTES, whatever the module answered.
+#
+# A SEAT ON THE OTHER CONTINENT CROSSES FIRST (#4101). Lothos stands on the
+# Eastern Kingdoms, and a seat at the level cap has no level step to carry it
+# across, so a seat on Kalimdor stood there for good. It gets one
+# `cross-to-map map:<id>` row (ATTUNE_CROSS_ACTION), no walk, as the weapon
+# step crosses (weapon_cross_step): held while its last crossing is young
+# (crossing_cooling) and never asked to a map the module refused it for good
+# (class_walls). Once it stands on Lothos's map, the next pass walks it to him.
 ATTUNE_ACTION = "attune"
 ATTUNE_RETRY_MINUTES = 60
+ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
 
 
 @dataclass(frozen=True)
@@ -2173,13 +2181,18 @@ def with_attunement(members, moves, spot) -> list:
     ]
 
 
-def _attune_may_go(m, recent) -> bool:
-    """A seat done levelling, in the world, free to walk alone, on Lothos's
-    map, and not sent lately."""
-    a = m.attune
-    if a is None or levelling_first(m):
+def _attune_free(m) -> bool:
+    """A seat with an attunement row, done levelling, in the world and free
+    to go alone."""
+    if m.attune is None or levelling_first(m):
         return False
-    if not m.online or not m.alive or m.in_combat or m.follows:
+    return m.online and m.alive and not m.in_combat and not m.follows
+
+
+def _attune_may_go(m, recent) -> bool:
+    """A free seat (_attune_free) on Lothos's map, not sent lately."""
+    a = m.attune
+    if not _attune_free(m):
         return False
     if m.map_id is None or int(m.map_id) != int(a.spot.map_id):
         return False
@@ -2205,10 +2218,43 @@ def _attune_walk(m, cap, far):
     )
 
 
-def attune_step(m, recent, cap, far=None):
-    """The walk to Lothos and the quest row there, or None."""
-    if not _attune_may_go(m, recent):
+def attune_cross_step(m, recent):
+    """The crossing of a free seat (_attune_free) standing on the other
+    classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
+    no walk. None while its last crossing is young, or once the module
+    refused it that map for good."""
+    if not _attune_free(m) or m.map_id is None:
         return None
+    here, there = int(m.map_id), int(m.attune.spot.map_id)
+    if here == there or here not in classquest.CONTINENTS:
+        return None
+    if there not in classquest.CONTINENTS or there in class_walls(m.name, recent):
+        return None
+    if crossing_cooling(m.name, recent):
+        return None
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        m.attune.quest,
+        "%s crosses to %s by its faction's boat or zeppelin for Attunement to the "
+        "Core at Lothos Riftwaker" % (m.name, classquest.CONTINENTS[there]),
+        rows=(
+            guildcorps.Row(
+                "job",
+                classquest.cross_command(there),
+                "",
+                source_for(ATTUNE_CROSS_ACTION, m.name),
+            ),
+        ),
+        goal=classquest.CONTINENTS[there],
+    )
+
+
+def attune_step(m, recent, cap, far=None):
+    """The walk to Lothos and the quest row there, the crossing to his
+    continent first (attune_cross_step), or None."""
+    if not _attune_may_go(m, recent):
+        return attune_cross_step(m, recent)
     go, walk = _attune_walk(m, cap, far)
     if not go:
         return None
@@ -9340,6 +9386,7 @@ CROSS_ACTIONS = frozenset(
         QUESTER_CROSS_ACTION,
         TRAIN_CROSS_ACTION,
         WEAPON_CROSS_ACTION,
+        ATTUNE_CROSS_ACTION,
         pvpgear.CROSS_ACTION,
     }
 )
