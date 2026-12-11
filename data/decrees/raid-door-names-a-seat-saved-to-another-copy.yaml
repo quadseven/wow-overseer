@@ -1,0 +1,121 @@
+# A raid seat saved to another Molten Core copy is named on the raid timeline and kept out of the ENTER
+# count while the eligible seats go in (mod-overseer issue 1458).
+#
+# Before the fix the raid runner read no saves: a seat bound to another copy of the raid was counted in
+# the ENTER wait, the core refused it at the door, and nothing named it. The fix (mod-overseer pull 1466)
+# reads each seat's Molten Core save on the door polls (RaidBoundInstanceId); a seat bound to any copy
+# other than the head's is mis-saved, and the ASSEMBLE to ENTER change writes an `enter` row ("the raid
+# enters its copy as is, with N of 10 encounters already credited; kept out of the count: <names>") and an
+# `enter_refused` row ("<name> is saved to another copy and cannot enter this one") on
+# overseer_dungeon_run_event (RaidTimelineEvents).
+#
+# The start: the Grug family at the Molten Core staging point, grouped under Grug, seated as the whole
+# Molten Core lineup. Og alone is bound (permanent) to an arranged Molten Core instance; the head and the
+# other three have no Molten Core save, so the raid's copy is a new one and Og's is another copy. A named
+# cast member is taken out of `family:grug`, so Og has its own cast entry, its own seat entry and its own
+# roster step. The quorum is lowered to four seats with no tank or healer floor so the four eligible
+# seats can pass the door in both images (the image without the quorum ignores the keys); the repair floor
+# is zero so no repair walk holds the order.
+#
+# Why the control fails: the control image reads no saves, so it writes neither row, at the ENTER change
+# or ever. The treatment writes both, naming Og. A run that never reaches ENTER is INVALID by the end
+# precondition, never a pass.
+#
+# The criterion is the issue's live box as written. Its first branch ("an ENTER or refusal row names the
+# mis-saved seats") is the one this decree arranges; the second (every seat counted) needs no mis-saved
+# seat and is not arranged here.
+#
+# Unverified until the first run: that the raid order passes FORM and ASSEMBLE to ENTER with five headless
+# seats inside 45 minutes (the end precondition makes a run that does not INVALID).
+# Fix: mod-overseer pull 1466, named by its squash merge on main.
+decree: v1
+id: raid-door-names-a-seat-saved-to-another-copy
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1458, criterion: "Live: an ENTER or refusal row names the mis-saved seats, or the raid enters with all seats counted."}
+fix: {repo: quadseven/mod-overseer, commit: "979846f5aa1269b4ff3d1ed5ca129d1fec66e95e"}
+world:
+  class: lean
+  image: follow-dev
+  bridge: "off"
+  random_bots: 0
+  config:
+    Overseer.Raid.QuorumSeats: 4
+    Overseer.Raid.QuorumTanks: 0
+    Overseer.Raid.QuorumHealers: 0
+    Overseer.Raid.RepairFloorPct: 0
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: Og
+    set: {alive: true, health_pct: 100, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position and a save to an arranged Molten Core copy"
+arrange:
+  - instance: {map: "Molten Core", as: mc, bind: Og}
+  - group: {members: [family:grug, Og], leader: Grug}
+  - raid_seats: {family: Grug, keyword: moltencore, seats: [{who: family:grug, role: dps}, {who: Og, role: dps}]}
+act:
+  # A job row for a character who is not online is refused ("target not online"); the cast-online
+  # precondition holds the act until the roster has logged in.
+  - at: 0s
+    roster: {who: family:grug, job: "raid:moltencore"}
+  - at: 0s
+    roster: {who: Og, job: "raid:moltencore"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: og-alone-is-saved-to-the-arranged-copy
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
+      WHERE ci.guid IN (@cast) AND i.map = 409 AND ci.guid = @Og AND ci.instance = @mc AND ci.permanent = 1
+    expect: {scalar: "= 1"}
+  - name: no-other-seat-has-a-molten-core-save
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
+      WHERE ci.guid IN (@cast) AND ci.guid <> @Og AND i.map = 409
+    expect: {scalar: "= 0"}
+  - name: five-seats-are-the-whole-lineup
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Grug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: "= 5"}
+  - name: the-raid-job-reached-the-head
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Grug' AND source = 'eph-judge' AND kind = 'job' AND command = 'raid:moltencore' AND created_at >= @t0 AND status IN ('applied', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: the-raid-reached-enter
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'phase' AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-refusal-row-names-og
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter_refused' AND created_at >= @t0
+        AND detail = 'Og is saved to another copy and cannot enter this one'
+    expect: {scalar: ">= 1"}
+  - name: the-enter-row-keeps-og-out-of-the-count
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter' AND created_at >= @t0
+        AND detail LIKE 'the raid enters its copy as is, with % of 10 encounters already credited; kept out of the count: Og'
+    expect: {scalar: ">= 1"}

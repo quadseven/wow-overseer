@@ -1696,7 +1696,13 @@ class Route:
     when it was routed, `closed` once the bags held what it needed. `seen` is
     the caller's clock at the event's latest last_seen (None: `since`), and
     `base` what a gatherer other than the requester already carried of the
-    reagent when it was routed, so only what it gathers since counts."""
+    reagent when it was routed, so only what it gathers since counts.
+
+    `unanswered` is set for a buy route whose reagent the house WAS read and
+    listed none of: the purchase cannot be filled, so `requested_stands` must
+    not mark the shortage `ROUTED` and silence the vote as a supplied route
+    does. False also means "not read" - an unread house is not a house with
+    nothing in it (#3643)."""
 
     request: MaterialRequest
     how: str
@@ -1706,6 +1712,7 @@ class Route:
     closed: bool = False
     seen: float | None = None
     base: int = 0
+    unanswered: bool = False
 
 
 def material_request(row) -> MaterialRequest | None:
@@ -1931,6 +1938,7 @@ def take_requests(
     now: float,
     zone_minimums=None,
     listed=None,
+    names=(),
 ) -> list:
     """Route every request not already acted on; return the new routes.
 
@@ -1946,6 +1954,10 @@ def take_requests(
     none of falls back to a family member who holds the gathering trade - the
     inverse of `escalate_requests` - so the rhythm can vote gathering instead
     of holding job=craft on a purchase with nothing to buy.
+
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     _refresh(pending, requests, now)
     routed = []
@@ -1973,47 +1985,80 @@ def take_requests(
             base=base,
         )
         routed.append(pending[key])
-    _fallback_buy_routes(pending, listed, kinds, skills, held, now)
+    _fallback_buy_routes(pending, listed, kinds, skills, held, now, names)
     return routed
 
 
-def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> None:
+def _gatherers(route: Route, kinds, skills) -> list:
+    """The family members who hold the trade that gathers the route's reagent,
+    the route's own gatherer first and then its requester. Empty when no trade
+    gathers the reagent (a kill drop, or a non-trade item) or nobody holds it."""
+    kind = (kinds or {}).get(int(route.request.entry))
+    if kind is None or not skills:
+        return []
+    item_class, subclass = int(kind[0]), int(kind[1])
+    trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
+    if not trade:
+        return []
+    requester = route.request.character
+    return sorted(
+        (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
+        key=lambda name: (name != route.who, name != requester, name.casefold()),
+    )
+
+
+def _fallback_buy_routes(
+    pending, listed, kinds, skills, held, now: float, names=()
+) -> None:
     """Move an open buy route the house cannot answer to a family gatherer, once.
 
     The inverse of `escalate_requests`: a buy route open past GATHER_SECONDS
     whose reagent the house lists none of is routed to gather for a member who
     holds the trade, so the family leaves job=craft to gather it rather than
-    casting nothing while a purchase has nothing to buy. Written in place.
+    casting nothing while a purchase has nothing to buy. The member is the
+    route's own gatherer when it still holds the trade, and its base is kept
+    then, so gathering already counted is not rebased. Every open buy route
+    also carries whether the house was read and listed none of its reagent,
+    recomputed on every pass, because that is the fact `requested_stands`
+    needs the moment the route is routed rather than once the window has
+    passed (#3643). Written in place.
+
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     for key, route in sorted(pending.items()):
-        if route.closed or route.how != ROUTE_BUY or now - route.since < GATHER_SECONDS:
+        if names and route.request.character not in names:
+            continue
+        if route.closed or route.how != ROUTE_BUY:
             continue
         entry = int(route.request.entry)
+        # `listed is None` is "not read", never "none listed": an unread house
+        # keeps its route supplied and keeps the purchase its window.
+        unanswered = listed is not None and int(listed.get(entry, 0)) <= 0
+        if route.unanswered != unanswered:
+            pending[key] = route = replace(route, unanswered=unanswered)
+        if now - route.since < GATHER_SECONDS:
+            continue
         if listed is not None and listed.get(entry, 0) > 0:
             continue  # the house lists it, keep buying
-        kind = kinds.get(entry)
-        if kind is None:
-            continue
-        item_class, subclass = int(kind[0]), int(kind[1])
-        trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
-        if not trade:
-            continue
-        holders = sorted(
-            (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
-            key=lambda name: (name != route.request.character, name.casefold()),
-        )
+        holders = _gatherers(route, kinds, skills)
         if not holders:
             continue
         who = holders[0]
+        if who == route.who:
+            base = route.base
+        elif who == route.request.character:
+            base = 0
+        else:
+            base = int(held.get((who, entry), 0))
         pending[key] = replace(
             route,
             how=ROUTE_GATHER,
             who=who,
             why="the house lists none of %s, so %s gathers it"
             % (route.request.label, who),
-            base=(
-                int(held.get((who, entry), 0)) if who != route.request.character else 0
-            ),
+            base=base,
         )
 
 
@@ -2043,20 +2088,44 @@ def settle_requests(pending, held: dict) -> list:
     return closed
 
 
-def escalate_requests(pending, now: float) -> list:
-    """Send every gather route open past GATHER_SECONDS to the house, once."""
+def escalate_requests(
+    pending, now: float, listed=None, kinds=None, skills=None, names=None
+) -> list:
+    """Send every gather route open past GATHER_SECONDS to the house, once.
+
+    When `names` is given, only routes owned by this family pass are touched:
+    `names` is the set of characters the pass read, and a route whose
+    requester is not among them belongs to another family's memo entry and is
+    left in place. An unrelated pass escalating a zero-stock gather route
+    owned elsewhere would rewrite another family's shared `_ClockMemo` and
+    rebaseline its gathered stock. When `names` is omitted, every open
+    overdue gather is bought, as it always was.
+
+    A route whose reagent the house lists none of (`listed` None, the house
+    not read, counts as none) stays a gather route while a family member can
+    gather it: buying would move the family to a purchase nothing can make,
+    and `take_requests` would route it straight back, rebasing what the
+    gatherer has collected. It is bought the pass the house lists it. The
+    route keeps its `who` and `base`, so the buy only changes how and why.
+    Without `kinds` and `skills` no family member is counted as a gatherer, so
+    every overdue gather is bought, as it always was.
+    """
     moved = []
     for key, route in sorted(pending.items()):
+        if names and route.request.character not in names:
+            continue
         if (
             route.closed
             or route.how != ROUTE_GATHER
             or now - route.since < GATHER_SECONDS
         ):
             continue
+        stocked = listed is not None and int(listed.get(route.request.entry, 0)) > 0
+        if not stocked and _gatherers(route, kinds, skills):
+            continue
         pending[key] = replace(
             route,
             how=ROUTE_BUY,
-            who=route.request.character,
             why="gathering had not answered it in %d hours, so it is bought"
             % (GATHER_SECONDS // 3600),
         )
@@ -2087,7 +2156,14 @@ def open_routes(pending, how: str = "") -> list:
 
 
 def requested_stands(stands, routes) -> tuple:
-    """Apply open material routes to the stand that can answer each one."""
+    """Apply open material routes to the stand that can answer each one.
+
+    A buy route marks its shortage `ROUTED` - the family crafts while the
+    purchase is supplied - EXCEPT one the house was read and listed none of.
+    That purchase cannot be filled, so the stand stays `SHORT` and the vote in
+    `rhythm` can choose gather instead of a family sitting on job=craft with
+    nothing to cast (#3643).
+    """
     routes = tuple(routes or ())
     asks = {r.who: r for r in routes if r.how == ROUTE_GATHER and not r.closed}
     buys = {
@@ -2116,7 +2192,7 @@ def requested_stands(stands, routes) -> tuple:
             )
         if item.verdict == SHORT:
             route = buys.get((item.name, item.thinnest_entry))
-            if route is not None:
+            if route is not None and not route.unanswered:
                 request = route.request
                 item = replace(
                     item,
@@ -2139,6 +2215,7 @@ def route_memo(route: Route, offset: float) -> dict:
         "closed": bool(route.closed),
         "seen": None if route.seen is None else float(route.seen) + offset,
         "base": int(route.base),
+        "unanswered": bool(route.unanswered),
     }
 
 
@@ -2153,6 +2230,7 @@ def route_from_memo(value, offset: float) -> Route:
         closed=bool(value["closed"]),
         seen=None if value.get("seen") is None else float(value["seen"]) - offset,
         base=int(value.get("base") or 0),
+        unanswered=bool(value.get("unanswered", False)),
     )
 
 

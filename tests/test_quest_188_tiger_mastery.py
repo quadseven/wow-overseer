@@ -30,7 +30,7 @@ import questledger
 import questers
 from test_questers import giver, mirra, quest, spawn
 import test_questtickets_world_rows as world_rows
-from test_questtickets_world_rows import qc, qt, quest_row
+from test_questtickets_world_rows import qc, qt, quest_row, qw
 
 TIGER_MASTERY = 188
 PREVIOUS = 187
@@ -145,7 +145,7 @@ class TheTicketExplainsTheReason(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids=ids): [
                     {"entry": PAW_OF_SINDALL, "name": "Paw of Sin'Dall"}
                 ],
-                qc.DROP_SQL.format(ids=ids): [
+                qw.DROP_SQL.format(ids=ids): [
                     {"item": PAW_OF_SINDALL, "entry": SINDALL}
                 ],
                 qc.REWARD_SQL.format(ids=ids): [],
