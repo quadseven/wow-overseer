@@ -2440,7 +2440,7 @@ def _fetch_council() -> dict:
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
         thought_rows = rd.rows(
-            "SELECT character_name, text, created_at "  # noqa: S608
+            "SELECT id, character_name, text, created_at "  # noqa: S608
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
@@ -2472,7 +2472,34 @@ def _fetch_council() -> dict:
         db_now = rd.db_now()
     return {"thought_rows": thought_rows, "goal_rows": goal_rows,
             "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+            "roster_rows": roster_rows, "now": db_now,
+            "thought_limit": _COUNCIL_LINES}
+
+
+def council_read() -> dict:
+    """Every family's sitting and consensus, with the source cap said.
+
+    The public seam a transcript read composes: the same fetch and the
+    same council judgement /api/council serves, without the Chronicle
+    cards or the prospects a sitting page never draws. The thought
+    read's rows, cap and whether it arrived at that cap ride along, so
+    a caller can name earlier lines unknown rather than absent.
+    """
+    rows = _fetch_council()
+    limit = rows.get("thought_limit") or _COUNCIL_LINES
+    at_limit = len(rows["thought_rows"]) >= limit
+    # No db_now: naive UTC, exactly as build_council stands in for it.
+    now = rows["now"] or datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "families": [
+            council.family_sitting(
+                fam, names, rows["thought_rows"], rows["goal_rows"],
+                rows["level_rows"], rows["quest_titles"],
+                rows["roster_rows"], now, thought_at_limit=at_limit)
+            for fam, names in council.families_of(rows["roster_rows"])],
+        "source_rows": len(rows["thought_rows"]),
+        "source_limit": limit,
+        "source_at_limit": at_limit}
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
