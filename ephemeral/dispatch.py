@@ -10,8 +10,10 @@ first. A tick unsuspends a Job only when ALL of these hold:
 - the node's world count is under its cap;
 - the namespace quota has room for the Job's pod count and resources, counting
   worlds this tick already started and worlds started before a pod exists;
-- the node would still have at least `min_free_percent` free disk after the
-  Job's disk and every recently started world's disk are counted. If the node's
+- the node would still have its free-disk floor after the Job's disk
+  (`disk_floor`: `min_free_percent` of capacity, or with `min_free_gib` the
+  smaller of that and the fixed size, never under `min_free_hard_percent`)
+  after the Job's disk and every recently started world's disk are counted. If the node's
   stats cannot be read, the answer is no.
 
 Smaller Jobs may skip a head that does not fit (backfill), but once the head
@@ -277,6 +279,15 @@ def _job_quota_usage(job, field):
 def _reserve_quota(used_extra, job):
     for field in used_extra:
         used_extra[field] += _job_quota_usage(job, field)
+
+
+def disk_floor(cfg, cap):
+    """The free bytes a node must keep after a world starts (infra#9971)."""
+    floor = cfg.min_free_percent * cap / 100
+    if cfg.min_free_gib:
+        floor = min(floor, cfg.min_free_gib * 1024**3)
+        floor = max(floor, cfg.min_free_hard_percent * cap / 100)
+    return floor
 
 
 def job_disk(job):
@@ -1124,10 +1135,12 @@ class Dispatcher:
             return False, "disk stats unreadable, refusing", False
         avail, cap = stats
         left = avail - reserved.get(node.name, 0) - job_disk(j)
-        if left * 100 < cfg.min_free_percent * cap:
+        floor = disk_floor(cfg, cap)
+        if left < floor:
             return (
                 False,
-                f"disk: node would drop under {cfg.min_free_percent}% free",
+                f"disk: node would drop under its floor of "
+                f"{floor / 1024**3:.0f} GiB ({100 * floor / cap:.0f}%) free",
                 False,
             )
         # Memory: the scheduler will not place a pod on a node whose free
