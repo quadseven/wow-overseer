@@ -228,6 +228,14 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertNotIn("/api/v2/", js)
         self.assertNotIn("operator", js.lower())
 
+    def test_a_refused_or_shapeless_read_calls_nothing_healthy(self):
+        for payload in ({"error": "no"}, {"generated_at": AT}):
+            out = render(payload=payload)["markup"]
+            self.assertIn("The preview did not answer", out)
+            self.assertIn("Nothing is called healthy", out)
+            self.assertIn('data-action="retry"', out)
+            self.assertNotIn('data-tone="ok"', out)
+
 
 if __name__ == "__main__":
     unittest.main()
