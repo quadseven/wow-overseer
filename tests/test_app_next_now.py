@@ -391,18 +391,55 @@ class TheStates(unittest.TestCase):
         self.assertNotIn("Oldest source", out)
 
     def test_a_family_denominator_comes_from_the_shell_or_is_left_out(self):
-        # The shell names two members; the roster row carries one of them.
-        self.assertIn("1 of 2 online", text(render(ready())["markup"]))
+        # The shell names two members; the roster row carries one of them, so
+        # the other member's presence was not measured. An exact family
+        # count would draw that absence as offline (apiv3/now.py sums online
+        # over the roster rows it holds, and a stuck or stalled verdict can
+        # outrank its not-fully-measured one).
+        out = text(render(ready())["markup"])
+        self.assertIn("1 of 1 measured member online (2 in family)", out)
+        self.assertNotIn("1 of 2 online", out)
+        # Every shell member measured: the family count is exact.
+        data = payload()
+        other = copy.deepcopy(data["data"]["families"][0]["members"][0])
+        other.update(name="Alphab", online=False)
+        data["data"]["families"][0]["members"].append(other)
+        self.assertIn("1 of 2 online", text(render(ready(data))["markup"]))
         data = payload()
         data["data"]["shell"] = None
         out = text(render(ready(data))["markup"])
-        self.assertIn("1 online", out)
-        self.assertNotIn("1 of 1 online", out)
+        self.assertIn("1 of 1 measured member online", out)
+        self.assertNotIn("in family", out)
         data["data"]["families"][0]["members"] = []
         data["data"]["families"][0]["online"] = 0
         out = text(render(ready(data))["markup"])
         self.assertIn("0 online", out)
         self.assertNotIn("0 of 0", out)
+
+    def test_no_approved_raid_is_a_fact_not_an_unmeasured_readiness(self):
+        # apiv3/now.py: a guild with no approved raid is source state
+        # "none", null readiness and no failure. Only a failed read is
+        # unmeasured, and the envelope says which.
+        data = payload()
+        data["sources"]["readiness"] = {
+            "state": "none",
+            "checked_at": NOW,
+            "guilds": {"Alphaguild": {"state": "none", "checked_at": NOW}},
+        }
+        data["data"]["guilds"][0]["readiness"] = None
+        out = text(render(ready(data))["markup"])
+        self.assertIn("No approved raid.", out)
+        self.assertNotIn("Raid readiness not measured", out)
+        self.assertNotIn("Some data is missing", out)
+        data["partial"] = True
+        data["sources"]["readiness"] = {
+            "state": "failed",
+            "checked_at": NOW,
+            "guilds": {"Alphaguild": {"state": "failed", "checked_at": NOW}},
+        }
+        out = text(render(ready(data))["markup"])
+        self.assertIn("Raid readiness not measured", out)
+        self.assertNotIn("No approved raid.", out)
 
     def test_a_verdict_without_a_label_is_unknown_never_ok(self):
         data = payload()
