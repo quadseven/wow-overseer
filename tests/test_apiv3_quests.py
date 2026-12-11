@@ -250,5 +250,65 @@ class HonestSources(unittest.TestCase):
             self.assertEqual(api.quest({"id": ["7"]}, ctx)[0], 404)
 
 
+class MovedBranches(unittest.TestCase):
+    """Characterization for the helper extraction: same public answers."""
+
+    def test_unreadable_duplicate_and_missing_totals_stay_named(self):
+        rows = [quest(1, "completed", 1), quest(1, "broken", 2), {"id": "x"}]
+
+        def source(_q, _c):
+            return 200, {"quests": rows, "totals": "unmeasured"}
+
+        code, out, _ctx = call(
+            source=source, reasons=[{"quest": 1, "reason": "recorded"}]
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual([r["status"] for r in out["data"]["quests"]], ["broken"])
+        self.assertIsNone(out["data"]["totals"])
+        self.assertEqual(out["sources"]["quests"]["state"], "partial")
+        self.assertEqual(out["unknowns"], ["quests.unreadable_rows", "totals"])
+
+    def test_a_non_200_list_read_is_a_failed_source(self):
+        code, out, _ctx = call(source=lambda _q, _c: (503, {}))
+        self.assertEqual(code, 200)
+        self.assertIsNone(out["data"]["quests"])
+        self.assertEqual(out["sources"]["quests"]["state"], "failed")
+
+    def _detail(self, answer):
+        ctx = SimpleNamespace(read=FakeRead())
+        with mock.patch.object(api.quests_read, "quest", answer):
+            return api.quest({"id": ["7"]}, ctx)
+
+    def test_detail_unknown_ticket_and_junk_attempts(self):
+        detail = {
+            "quest": quest(7, "odd", 1, ticket=42),
+            "attempts": ["junk", {"state": "taken", "reason": ""}],
+        }
+        code, out = self._detail(lambda _q, _c: (200, detail))
+        self.assertEqual(code, 200)
+        self.assertEqual(out["data"]["quest"]["ticket"], 42)
+        self.assertEqual(len(out["data"]["attempts"]), 1)
+        self.assertEqual(out["unknowns"], ["quests.state"])
+        self.assertEqual(out["sources"]["quests"]["state"], "partial")
+
+    def test_detail_broken_without_reason_and_failed_read(self):
+        detail = {
+            "quest": quest(7, "broken", 1),
+            "attempts": [{"state": "broken", "reason": "  "}],
+        }
+        _code, out = self._detail(lambda _q, _c: (200, detail))
+        self.assertIsNone(out["data"]["quest"]["reason"])
+        self.assertEqual(out["unknowns"], ["quests.reason"])
+
+        def down(_q, _c):
+            raise RuntimeError("down")
+
+        code, out = self._detail(down)
+        self.assertEqual(code, 200)
+        self.assertEqual(out["data"], {"quest": None, "attempts": None})
+        self.assertEqual(out["unknowns"], ["attempts", "quest"])
+        self.assertEqual(out["sources"]["quests"]["state"], "failed")
+
+
 if __name__ == "__main__":
     unittest.main()
