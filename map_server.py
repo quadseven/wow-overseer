@@ -29,6 +29,7 @@ import pymysql
 
 import achievements
 import apiv2
+import apiv3
 from apiv2 import members as v2_members
 from apiv2 import operator as v2_operator
 from apiv2 import presence as v2_presence
@@ -2529,6 +2530,16 @@ def _fetch_eye() -> dict:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
+
+
+def eye_reading() -> dict:
+    """The eye's rollup, for a read that composes it in process (apiv3).
+
+    The tiers and the strip /api/eye serves, without that route's watch
+    tiles: a composed page asks what the realm is, not whose picture moved.
+    Public, so no handler reads a private name off this module.
+    """
+    return eye.build_eye(**_fetch_eye())
 
 
 # --- what the guild still needs before it can raid (infra#3508) --------------
@@ -6146,7 +6157,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(CLIPS_PREFIX):
                 self._clip_file(unquote(path[len(CLIPS_PREFIX):]))
                 return
-            if path.startswith(apiv2.PREFIX):
+            if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
                     self._v2(path, parse_qs(urlsplit(self.path).query))
                 return
@@ -6292,9 +6303,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # the player seeked away or closed; nothing to report
 
     def _v2(self, path: str, query: dict) -> None:
-        """GET /api/v2/... - the reads the operations app adds (apiv2/)."""
-        _answer(self, lambda q, ctx: apiv2.handle(path, q, ctx), query,
-                "v2 read failed: " + path)
+        """GET /api/v2/... and /api/v3/... - the reads the operations app
+        adds (apiv2/, apiv3/), one package per prefix and one answer shape."""
+        package = apiv3 if path.startswith(apiv3.PREFIX) else apiv2
+        _answer(self, lambda q, ctx: package.handle(path, q, ctx), query,
+                ("v3" if package is apiv3 else "v2") + " read failed: " + path)
 
     def _jquery_file(self, _query: dict) -> None:
         # Wowhead's model viewer needs jQuery. Vendored (3.7.1, verified
@@ -6887,7 +6900,7 @@ class Handler(BaseHTTPRequestHandler):
         # Blanking this one would be the worst failure on the page: a
         # rollup that exists to say what is NOT real, rendering empty,
         # reads as a realm where nothing is real at all.
-        payload = eye.build_eye(**_fetch_eye())
+        payload = eye_reading()
         # The watch wall's own tiles, so the watched set and the live flag are
         # the page's, built with no snapshot rows (only names and URLs are used).
         wall = watchwall.build_heads(
