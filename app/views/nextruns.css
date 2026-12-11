@@ -1,0 +1,92 @@
+/* The Runs preview. Repo tokens only; long server words wrap in place so
+   no fixed width here can push a 375px phone sideways. */
+
+.nextruns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 1180px;
+  width: 100%;
+}
+.nextruns h3,
+.nextruns p,
+.nextruns li,
+.nextruns dd,
+.nextruns .state {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nextruns a { max-width: 100%; overflow-wrap: anywhere; }
+.nr-age, .nr-meta, .nr-note { color: var(--color-neutral-400); font-size: var(--fs-1); }
+.nr-note-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--warn-line);
+  color: var(--color-neutral-300);
+}
+.nr-grid {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.nr-card { gap: 10px; padding: 14px; min-width: 0; }
+.nr-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.nr-card-head h3 { flex: 1 1 auto; }
+.nr-link { color: var(--color-text); text-decoration-color: var(--color-accent); }
+.nr-verdict {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 3px 8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--color-divider);
+  color: var(--color-neutral-300);
+  font-size: var(--fs-1);
+  line-height: 1.3;
+  text-align: center;
+}
+.nr-verdict[data-tone="ok"] { color: var(--ok); }
+.nr-verdict[data-tone="warn"] { color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.nr-verdict[data-tone="bad"] { color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad-line); }
+.nr-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  min-width: 0;
+}
+.nr-facts dt { color: var(--color-neutral-500); font-size: var(--fs-1); }
+.nr-facts dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.nr-party {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.nr-party li { padding: 6px 0; box-shadow: inset 0 1px 0 var(--color-divider); min-width: 0; }
+.nr-party .nr-meta { display: block; }
+.nr-pages { display: flex; gap: 10px; flex-wrap: wrap; }
+
+@media (max-width: 559.98px) {
+  .nr-card-head { flex-direction: column; }
+  .nr-verdict { text-align: left; }
+}
+
+@media (any-pointer: coarse), (max-width: 559.98px) {
+  .nextruns a {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

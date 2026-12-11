@@ -141,6 +141,10 @@ export function resolve(route) {
     return { view: "economy", section: "economy", params: { tab } };
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
+  // A preview beside production, with no section or nav entry of its own.
+  if (top === "next" && p[1] === "runs" && p.length <= 3) {
+    return { view: "nextruns", section: "", params: p[2] ? { id: p[2] } : {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
   return { view: "notfound", section: "", params: {} };
 }
