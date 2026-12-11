@@ -291,8 +291,9 @@ def run_wait_until(
 
     The door waits only while a run is queued for the family, its last errand
     has ended, and no run has opened since (`ran_since`). A member with no free
-    bag slot at all (`no_room`) cannot loot, which is a real blocker, so it is
-    never made to wait; being under the comfortable floor is not that.
+    bag slot at all (`no_room`) cannot loot, which is a real blocker, so after
+    an errand that reached its counter it is not made to wait; being under the
+    comfortable floor is not that.
 
     A WALK THAT NEVER LANDED WAS THE TRY (#4106). `no_room` skips the wait
     only after an errand that reached its counter. One released `unlanded`
