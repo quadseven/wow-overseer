@@ -2152,49 +2152,67 @@ ATTUNE_RETRY_MINUTES = 60
 @dataclass(frozen=True)
 class Attune:
     command: str  # "take quest:7848" or "turnin quest:7848"
+    quest: int
     spot: Spot  # Lothos Riftwaker's spawn
 
-    @property
-    def quest(self) -> int:
-        return int(self.command.rsplit(":", 1)[1])
+
+def _attune_of(said, spot):
+    """The Attune for one `<verb> quest:<id>` row, None for any other text."""
+    verb, _, quest = str(said or "").partition(" quest:")
+    if verb not in (attunestep.TAKE, attunestep.TURN_IN) or not quest.isdigit():
+        return None
+    return Attune(str(said), int(quest), spot)
 
 
 def with_attunement(members, moves, spot) -> list:
     """The members, each named in `moves` (name -> quest row) given its
     Attune toward `spot`, every other one given none. No spot, nobody."""
-    out = []
-    for m in members:
-        said = (moves or {}).get(m.name) if spot is not None else None
-        out.append(replace(m, attune=Attune(said, spot) if said else None))
-    return out
+    moves = moves if spot is not None else {}
+    return [
+        replace(m, attune=_attune_of((moves or {}).get(m.name), spot)) for m in members
+    ]
 
 
-def attune_step(m, recent, cap, far=None):
-    """The walk to Lothos and the quest row there, or None."""
+def _attune_may_go(m, recent) -> bool:
+    """A seat done levelling, in the world, free to walk alone, on Lothos's
+    map, and not sent lately."""
     a = m.attune
     if a is None or levelling_first(m):
-        return None
+        return False
     if not m.online or not m.alive or m.in_combat or m.follows:
-        return None
+        return False
     if m.map_id is None or int(m.map_id) != int(a.spot.map_id):
-        return None
-    if any(
+        return False
+    return not any(
         r.name == m.name
         and r.action == ATTUNE_ACTION
         and int(r.age_minutes) < ATTUNE_RETRY_MINUTES
         for r in recent or ()
-    ):
+    )
+
+
+def _attune_walk(m, cap, far):
+    """(go, the walk row or None): no walk beside Lothos; no go when the far
+    walk slots are spent."""
+    spot = m.attune.spot
+    if _near(m, spot, attunestep.REACH_YARDS):
+        return True, None
+    if far is not None and _far_class_walk(m, spot, cap) and not far.take(m.name):
+        return False, None
+    command = spot.command + _cap_word(cap)
+    return True, guildcorps.Row(
+        "job", command, "", source_for(ATTUNE_ACTION + "-walk", m.name)
+    )
+
+
+def attune_step(m, recent, cap, far=None):
+    """The walk to Lothos and the quest row there, or None."""
+    if not _attune_may_go(m, recent):
         return None
-    walk = None
-    if not _near(m, a.spot, attunestep.REACH_YARDS):
-        if far is not None and _far_class_walk(m, a.spot, cap) and not far.take(m.name):
-            return None
-        walk = guildcorps.Row(
-            "job",
-            a.spot.command + _cap_word(cap),
-            "",
-            source_for(ATTUNE_ACTION + "-walk", m.name),
-        )
+    go, walk = _attune_walk(m, cap, far)
+    if not go:
+        return None
+    a = m.attune
     verb = "hands in" if a.command.startswith(attunestep.TURN_IN) else "takes"
     return guildcorps.Step(
         m.name,

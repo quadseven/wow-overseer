@@ -571,6 +571,19 @@ class TheGuildJobRung(unittest.TestCase):
         (out,) = guildjobs.with_attunement([self.sent()], {}, LOTHOS_SPOT)
         self.assertIsNone(out.attune)
 
+    def test_only_a_take_or_turnin_quest_row_is_put_on_a_seat(self):
+        for said in ("take quest:", "take quest:abc", "walk quest:7848", "7848"):
+            (out,) = guildjobs.with_attunement(
+                [raid_seat()], {"Brug": said}, LOTHOS_SPOT
+            )
+            self.assertIsNone(out.attune, said)
+        (out,) = guildjobs.with_attunement(
+            [raid_seat()], {"Brug": "turnin quest:7487"}, LOTHOS_SPOT
+        )
+        self.assertEqual(
+            (out.attune.quest, out.attune.command), (7487, "turnin quest:7487")
+        )
+
 
 class TheGuildJobPassCarriesItOut(unittest.TestCase):
     def test_the_guild_job_pass_reads_the_seats_before_the_plan(self):

@@ -107,11 +107,31 @@ class TheBridgeRead(unittest.TestCase):
         self.assertEqual(m.attune.command, "take quest:7848")
         self.assertEqual(m.attune.spot.spawn, LOTHOS_GUID)
         self.assertEqual(m.attune.spot.near, int(attunestep.REACH_YARDS))
+        # One line for the guild, which names the seat sent and the grep word
+        # the live read-back looks for.
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("attunement: Cave raid seats: 0 of 1"))
+        self.assertTrue(lines[0].startswith("attunement: Cave raid seats: "))
+        self.assertIn("%s goes to Lothos Riftwaker" % SEAT, lines[0])
         step = only_step(plan([m], cap=20000.0), SEAT)
         self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
         self.assertIn("walk-to-spawn creature:%d" % LOTHOS_GUID, step.walk.command)
+
+    def test_the_spawn_is_found_by_lothos_entry_and_walked_to_by_its_guid(self):
+        found = []
+        execute = FakeCursor.execute
+
+        def spy(cursor, sql, params=()):
+            found.append((sql, params))
+            execute(cursor, sql, params)
+
+        with mock.patch.object(FakeCursor, "execute", spy):
+            (m,), _ = bridge._seat_attunement([ready_seat()])
+        spawn = [(s, p) for s, p in found if "FROM acore_world.creature" in s]
+        self.assertEqual(len(spawn), 1)
+        self.assertIn("WHERE id = %s", spawn[0][0])
+        self.assertEqual(spawn[0][1], (14387,))  # Lothos Riftwaker's entry
+        self.assertNotEqual(LOTHOS_GUID, 14387)
+        self.assertEqual(m.attune.spot.spawn, LOTHOS_GUID)
 
     def test_the_line_is_said_once_until_it_changes(self):
         bridge._seat_attunement([ready_seat()])
