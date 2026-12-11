@@ -223,6 +223,59 @@ class Wiring(unittest.TestCase):
         )
         self.assertEqual({}, ns["_member_zones"](["Morwick", "Gorrk"]))
 
+    def test_member_zones_reads_mapped_zone_ids_from_characters(self):
+        """#4062: when characters has zone_id, _member_zones maps each member
+        to its zone from a documented sample row, the independent source for
+        the expected mapping (not the code under test's own output)."""
+        tree = ast.parse(SOURCE)
+        node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_member_zones"
+        )
+
+        sample = [
+            {"name": "Morwick", "zone_id": 28},
+            {"name": "Gorrk", "zone_id": 4},
+        ]
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, *a, **k):
+                return None
+
+            def fetchall(self):
+                return sample
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _Cur()
+
+        ns = {
+            "_connect": lambda: _Conn(),
+            "pymysql": pymysql,
+            "log": logging.getLogger("member-zone-test"),
+        }
+        exec(  # noqa: S102 - bridge.py's own source, executed in a sealed namespace
+            compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"),
+            ns,
+        )
+        self.assertEqual(
+            {"Morwick": 28, "Gorrk": 4},
+            ns["_member_zones"](["Morwick", "Gorrk"]),
+        )
+
 
 class BagHoldMemoTests(unittest.TestCase):
     def test_restore_brings_a_hold_back_and_it_still_releases(self):

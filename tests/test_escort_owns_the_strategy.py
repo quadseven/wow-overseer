@@ -320,16 +320,20 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
             and getattr(n.func, "attr", None) == "life_strategies"
         )
         avoided = next(k.value for k in call.keywords if k.arg == "avoided_zones")
-        self.assertIsInstance(
-            avoided,
-            (ast.Attribute, ast.Call),
-            "avoided_zones= must be a per-character lookup, not a literal",
+        self.assertTrue(
+            any(
+                isinstance(n, ast.Name) and n.id == "name"
+                for n in ast.walk(avoided)
+            ),
+            "avoided_zones= must look up the loop variable `name`, not a constant",
         )
         zone = next(k.value for k in call.keywords if k.arg == "zone_id")
-        self.assertIsInstance(
-            zone,
-            (ast.Attribute, ast.Call),
-            "zone_id= must be a per-character lookup, not a literal",
+        self.assertTrue(
+            any(
+                isinstance(n, ast.Name) and n.id == "name"
+                for n in ast.walk(zone)
+            ),
+            "zone_id= must look up the member's zone, not a constant",
         )
 
     def test_an_empty_errand_does_not_count(self):

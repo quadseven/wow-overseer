@@ -1838,7 +1838,11 @@ def _give_them_a_life(names: list) -> int:
     # The death-loop avoided zones are read from memos by _death_avoid_memos.
     # Read them here so the life loop can withhold `new rpg` from a member
     # standing inside its avoided zone (#4062).
-    memos = _death_avoid_memos() or {}
+    memos = _death_avoid_memos()
+    if memos is None:
+        # _death_avoid_memos logged the read failure; fail open so the life
+        # pass keeps granting `new rpg` instead of stalling every member.
+        memos = {}
     # _death_avoid_memos maps name -> (dict, expiry); the dict carries "zones".
     # Guard an empty tuple so a malformed memo cannot null-deref the lookup.
     avoided = {}
