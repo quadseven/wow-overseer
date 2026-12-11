@@ -1383,7 +1383,6 @@ RECIPES: dict = {
             "Smoked Bear Meat",
             75,
             119,
-            "1x Bear Meat (3173)",
             focus=4,
             note="taught by a manual, not a trainer: Recipe: Smoked Bear Meat "
             "(item 6892), 250 copper, from Drac Roughcut 1465 (Alliance) or "
