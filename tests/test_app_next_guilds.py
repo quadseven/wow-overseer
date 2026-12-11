@@ -330,7 +330,10 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextguilds.css").read_text()
         js = (HERE / "app/views/nextguilds.js").read_text()
-        self.assertIn("min-height: 44px", css)
+        link = re.search(r"\.ng-link \{([^}]*)\}", css)
+        self.assertIsNotNone(link)
+        self.assertIn("min-width: 44px", link.group(1))
+        self.assertIn("min-height: 44px", link.group(1))
         self.assertNotIn("—", js + css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
 

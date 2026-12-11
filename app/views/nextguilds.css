@@ -10,7 +10,7 @@
 .ng-row[data-state="passing"] { box-shadow: inset 3px 0 0 var(--ok); }
 .ng-row[data-state="short"] { box-shadow: inset 3px 0 0 var(--warn); }
 .ng-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.ng-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ng-link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
 .ng-meta, .ng-note { color: var(--color-neutral-400); }
 .ng-count { font-weight: 500; white-space: nowrap; }
 .ng-verdict { padding: 4px 8px; border-radius: var(--radius-md); color: var(--color-neutral-300); }
