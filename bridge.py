@@ -21746,6 +21746,11 @@ class Bridge(discord.Client):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose failed "
                          "attempt was dropped over a day ago", m.name, qid)
+            # A scripted-event verdict the world rows no longer hold (a follow
+            # escort, #3955) is taken again: no longer held broken.
+            for qid in questers.lifted_scripted_events(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,
