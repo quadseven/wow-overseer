@@ -9963,32 +9963,114 @@ def _learn_aim_rows() -> list:
     ]
 
 
-def _values_by_name(cur, names: list, table: str, column: str) -> dict:
-    """One scalar per roster name from a character table, keyed by name.
+def _values_by_name(cur, by_guid: dict, table: str, column: str, where: str, value) -> dict:
+    """One scalar per roster name, summed over a character table's rows.
 
     `character_skills`, `character_spell` and `character_inventory` are keyed
-    by guid and `overseer_roster` by name, so the join is made here in Python,
-    not in SQL - the same choice _train_members makes. A missing table is a
-    clean "not observed" rather than a cycle-killing exception.
+    by guid and `overseer_roster` by name, so the pairing is made here in
+    Python, not in SQL - the same choice `_learn_aim_rows` above makes, and
+    for the same reason: no comparison is left for MySQL to settle a
+    collation on. `by_guid` is the guid -> name map of the characters to read
+    for, from the caller's own read of `characters` (whose name column is
+    utf8mb4_bin, so the roster's bound names agree with it byte for byte and
+    that filter needs no explicit collation either). The table is then read
+    by those guids alone, `where` = `value` keeping only the rows that name
+    one fact (`where="skill", value=185` is the Cooking row and no other
+    skill's), and every matching row adds its `column` to its character's
+    scalar - `column="1"` simply counts the rows, which is what a spellbook
+    or an inventory slot answers: how many times the fact appears. A missing
+    table is a clean "not observed" rather than a cycle-killing exception.
     """
-    if not names:
+    guids = [int(guid) for guid in (by_guid or {})]
+    if not guids:
         return {}
-    holes = ", ".join(["%s"] * len(names))
+    marks = ("%s," * len(guids))[:-1]
+    sql = "SELECT guid, %s AS value FROM %s WHERE " % (column, table)  # noqa: S608 - table and column are fixed literals chosen by the caller; every value is bound
+    args: list = []
+    if where:
+        sql += "%s = %%s AND " % where
+        args.append(value)
+    sql += "guid IN (%s)" % marks
     try:
-        cur.execute(
-            "SELECT c.name AS name, s.%s AS value "  # noqa: S608 - table and column are fixed literals; every value is bound
-            "FROM %s s JOIN characters c ON c.guid = s.guid "  # noqa: S608 - table is a fixed literal
-            "WHERE c.name IN (%s)" % holes,
-            (column, table, *names),
-        )
+        cur.execute(sql, tuple(args) + tuple(guids))
     except pymysql.err.MySQLError as exc:
         if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "%s is unreadable; the fact it answers reads as not "
+                "observed for every character this cycle",
+                table,
+            )
             return {}
         raise
     out: dict = {}
     for row in cur.fetchall():
-        out.setdefault(row["name"], 0)
-        out[row["name"]] += int(row["value"] or 0)
+        name = by_guid[int(row["guid"])]
+        out[name] = out.get(name, 0) + int(row["value"] or 0)
+    return out
+
+
+def _manual_world(cur, names: list) -> tuple:
+    """(guid -> name, name -> money, name -> race) for the named characters.
+
+    ONE READ of `characters` pays for all three maps: the guid pairs the
+    world tables with the roster in Python, and the money and the race are
+    the plan's own columns on the same row. `characters`' name column is
+    utf8mb4_bin - tests/test_collation_split.py's table policy says every
+    comparison it takes part in is settled by that - so the roster's bound
+    names agree with it byte for byte and the filter needs no explicit
+    collation, and the pairing happens in Python, the same choice
+    `_learn_aim_rows` makes across the overseer split.
+
+    Guarded 1054/1146 like the overseer_* read above it: a realm whose
+    db-import image predates these columns has no manual errand to write,
+    and the honest answer is three empty maps - no world, nothing decided -
+    rather than an exception that costs the protect cycle.
+    """
+    try:
+        cur.execute(
+            "SELECT guid, name, money, race FROM characters "
+            "WHERE name IN (%s)" % (("%s," * len(names))[:-1],),
+            tuple(names),
+        )
+        chars = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}, {}, {}
+        raise
+    by_guid = {int(row["guid"]): str(row["name"]) for row in chars}
+    money = {str(row["name"]): int(row["money"] or 0) for row in chars}
+    race = {str(row["name"]): int(row["race"] or 0) for row in chars}
+    return by_guid, money, race
+
+
+def _manual_rows(roster, cooking: dict, race: dict, money: dict,
+                 spells_8607: dict, items_6892: dict) -> list:
+    """The roster rows with the world's facts attached, as recipemanual.Row.
+
+    Every fact a gate reads is defaulted to the conservative side - no
+    money, no Cooking, no faction, an errand column read as it lies - so a
+    character the world tables answered nothing about is held back rather
+    than guessed at.
+    """
+    out = []
+    for row in roster:
+        name = str(row["name"])
+        out.append(
+            recipemanual.Row(
+                character=name,
+                cooking=int(cooking.get(name, 0) or 0),
+                race=int(race.get(name, 0) or 0),
+                money=int(money.get(name, 0) or 0),
+                spell_8607=int(spells_8607.get(name, 0) or 0),
+                item_6892=int(items_6892.get(name, 0) or 0),
+                buy_recipe_item=row["buy_recipe_item"] or "",
+                travel_npc=row["travel_npc"] or "",
+                learn_skill=int(row["learn_skill"] or 0),
+                unlearn_skill=int(row["unlearn_skill"] or 0),
+                craft_spell=int(row["craft_spell"] or 0),
+                leads=bool(int(row["lead"] or 0)),
+            )
+        )
     return out
 
 
@@ -9998,11 +10080,14 @@ def _recipe_manual_rows() -> list:
     ONE COHORT, scoped like _learn_aim_rows': a second family's rows are not
     this process's to buy for, and the vendor a character can reach is
     factional, so a mixed read would aim a character this realm does not drive
-    at a vendor it cannot use. The roster read is scoped to the cohort, and the
-    character tables are read whole and matched by name in Python.
+    at a vendor it cannot use. The roster read is scoped to the cohort;
+    `_manual_world` reads the world's guid, money and race, `_values_by_name`
+    reads the three world facts off the guid-keyed tables, and every pairing
+    with the roster happens in Python.
 
-    Guarded for 1054/1146 like every overseer_* read: a realm whose db-import
-    image predates these columns has no manual errand to write, and the honest
+    Guarded for 1054/1146 like every overseer_* read - the roster read here,
+    the world reads in the two helpers - so a realm whose db-import image
+    predates these columns has no manual errand to write, and the honest
     answer is an empty family rather than an exception that costs the protect
     cycle.
     """
@@ -10024,52 +10109,26 @@ def _recipe_manual_rows() -> list:
             raise
         if not roster:
             return []
-        names = [row["name"] for row in roster]
-        holes = ", ".join(["%s"] * len(names))
-        money = _values_by_name(cur, names, "characters", "money")
-        race = _values_by_name(cur, names, "characters", "race")
-        # Cooking is skill 185 in character_skills; every other skill row is
-        # noise here and must not look like a Cooking value, so the filter rides
-        # in the query. `_values_by_name` cannot carry it, so this read is its
-        # own small query, matched by name in Python like the rest.
-        cooking = {}
-        try:
-            cur.execute(
-                "SELECT c.name AS name, k.value AS value "
-                "FROM character_skills k JOIN characters c ON c.guid = k.guid "
-                "WHERE k.skill = %s AND c.name IN (%s)" % holes,
-                (185, *names),
-            )
-            for row in cur.fetchall():
-                cooking[row["name"]] = int(row["value"] or 0)
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] in (1054, 1146):
-                cooking = {}
-            else:
-                raise
-        spells_8607 = _values_by_name(cur, names, "character_spell", "spell")
-        items_6892 = _values_by_name(cur, names, "character_inventory", "item")
-
-    out = []
-    for row in roster:
-        name = row["name"]
-        out.append(
-            recipemanual.Row(
-                character=name,
-                cooking=int(cooking.get(name, 0) or 0),
-                race=int(race.get(name, 0) or 0),
-                money=int(money.get(name, 0) or 0),
-                spell_8607=int(spells_8607.get(name, 0) or 0),
-                item_6892=int(items_6892.get(name, 0) or 0),
-                buy_recipe_item=row["buy_recipe_item"] or "",
-                travel_npc=row["travel_npc"] or "",
-                learn_skill=int(row["learn_skill"] or 0),
-                unlearn_skill=int(row["unlearn_skill"] or 0),
-                craft_spell=int(row["craft_spell"] or 0),
-                leads=bool(int(row["lead"] or 0)),
-            )
+        names = [str(row["name"]) for row in roster]
+        by_guid, money, race = _manual_world(cur, names)
+        if not by_guid:
+            # The roster names answer no character here, so there is no world
+            # to read and nothing to decide: no manual is bought for an empty
+            # family.
+            return []
+        cooking = _values_by_name(
+            cur, by_guid, "character_skills", "value", "skill",
+            recipemanual.COOKING,
         )
-    return out
+        spells_8607 = _values_by_name(
+            cur, by_guid, "character_spell", "1", "spell", recipemanual.SPELL
+        )
+        items_6892 = _values_by_name(
+            cur, by_guid, "character_inventory", "1", "item",
+            recipemanual.MANUAL_ITEM,
+        )
+
+    return _manual_rows(roster, cooking, race, money, spells_8607, items_6892)
 
 
 def _derived_errand_traveller() -> str:

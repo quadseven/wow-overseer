@@ -19,7 +19,8 @@ the rows, runs the statements and logs one line.
 
 WHY THESE GATES, EACH OF THEM. The manual opens the 8607 route only while
 Cooking is between the manual's own rank (40) and the top of that route (119);
-below 40 the trainer cannot sell it and above 119 another recipe is the point.
+below 40 the manual cannot yet be learned and above 119 another recipe is the
+point.
 A character that already knows spell 8607 or already carries item 6892 needs no
 manual, and one short of 250 copper cannot pay. The vendor is chosen by faction
 - Alliance buys from Drac Roughcut, Horde from Andrew Hilbert - and a character

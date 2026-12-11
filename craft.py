@@ -1384,10 +1384,10 @@ RECIPES: dict = {
             75,
             119,
             focus=4,
-            note="taught by a manual, not a trainer: Recipe: Smoked Bear Meat "
-            "(item 6892), 250 copper, from Drac Roughcut 1465 (Alliance) or "
-            "Andrew Hilbert 3556 (Horde); the purchase errand is written by "
-            "recipemanual.py",
+            note="1x Bear Meat (3173); taught by a manual, not a trainer: "
+            "Recipe: Smoked Bear Meat (item 6892), 250 copper, from "
+            "Drac Roughcut 1465 (Alliance) or Andrew Hilbert 3556 (Horde); "
+            "the purchase errand is written by recipemanual.py",
         ),
         Recipe(
             2545,
