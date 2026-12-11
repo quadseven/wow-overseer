@@ -27947,11 +27947,15 @@ class Bridge(discord.Client):
                 except pymysql.err.MySQLError:
                     log.exception("run wipe: pass failed; retrying next cycle")
                     ended_members = []
-                await self._run_wipe_escape(ended_members)
+                # Same-pass refresh: reserve active runs and social parties so
+                # the just-ended members are no longer held and become eligible
+                # for escape, while other active runs and social parties stay
+                # reserved.
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
                     | _class_party_names(self) | _death_party_names(self))
+                await self._run_wipe_escape(ended_members)
                 await asyncio.to_thread(_hearth_stranded_guild_members)
                 # Its own failure does not cost the cycle its runs.
                 try:
@@ -36427,8 +36431,10 @@ def _follow_guild_runs() -> int:
 def _run_wipe_pass() -> tuple[int, list[str]]:
     """End inside runs whose members are wiping together inside the run's map.
 
-    Reads inside runs, maps members to runs, matches each to its active
-    overseer_dungeon_run row, reads recent deaths scoped to the instance
+    Reads inside runs with their overseer_command row, maps members to runs,
+    takes each run's observed instance map and entry time from the command's
+    outcome JSON (falling back to the keyword's map and the run's created_at
+    when there is no command yet), reads recent deaths scoped to the instance
     start time, judges loops with the slow rule, tags loops with their run,
     keeps only loops in the run's instance map, and steps down runs with at
     least deathloop.RUN_WIPE_MIN_MEMBERS looping members. Persists one
@@ -36442,8 +36448,12 @@ def _run_wipe_pass() -> tuple[int, list[str]]:
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
-                "SELECT id, keyword, members FROM overseer_guild_run "
-                "WHERE state = 'inside'"
+                "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
+                "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
+                "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
+                "AS command_age FROM overseer_guild_run r "
+                "LEFT JOIN overseer_command c ON c.id = r.command_id "
+                "WHERE r.state = 'inside'"
             )
         except pymysql.err.MySQLError as exc:
             if exc.args and exc.args[0] == 1146:
@@ -36464,7 +36474,10 @@ def _run_wipe_pass() -> tuple[int, list[str]]:
             door = campaignplan.BY_KEYWORD.get(keyword)
             # -1, not 0: map 0 is Eastern Kingdoms, so a 0 sentinel would let
             # open-world deaths end a run whose keyword is unknown.
-            map_id = int(door.map_id) if door else -1
+            result = guildrun._result_of(row)
+            observed_map = int(result.get("map") or -1) if result else -1
+            map_id = observed_map if observed_map >= 0 else (
+                int(door.map_id) if door else -1)
             run_map[run_id] = map_id
             names: list[str] = []
             for m in guildrun._member_list(row.get("members") or ""):
@@ -36473,23 +36486,20 @@ def _run_wipe_pass() -> tuple[int, list[str]]:
                 run_of[name] = run_id
                 levels[name] = int(m.get("level") or 0)
                 all_names.append(name)
+            # Authoritative guild-run lifecycle evidence: the command's own
+            # updated_at (when the run was observed inside) keyed by the guild
+            # run's id, falling back to created_at when there is no command
+            # yet. created_at is set before the finder command is inserted, so
+            # a queued or outdoor death after creation is not an instance wipe.
+            command_age = row.get("command_age")
+            if command_age is not None:
+                started_age = int(command_age)
+            else:
+                started_age = int(row.get("created_age") or 0)
+            run_started_age[run_id] = started_age
             run_member_names[run_id] = names
         if not all_names:
             return 0, []
-        # Match inside guild runs to active overseer_dungeon_run rows so
-        # deaths can be scoped to the instance start time.
-        try:
-            cur.execute(
-                "SELECT id, TIMESTAMPDIFF(SECOND, started_at, NOW()) AS started_age "
-                "FROM overseer_dungeon_run WHERE state = 'inside'"
-            )
-            for dr in cur.fetchall():
-                run_started_age[int(dr["id"])] = int(dr["started_age"] or 0)
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] == 1146:
-                pass
-            else:
-                raise
         holes = ",".join(["%s"] * len(all_names))
         cur.execute(
             "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
@@ -36499,8 +36509,8 @@ def _run_wipe_pass() -> tuple[int, list[str]]:
             (*all_names, deathloop.SLOW_READ_SECONDS),
         )
         death_rows = list(cur.fetchall())
-        # Scope deaths to the run's instance: only deaths after the matching
-        # overseer_dungeon_run started_at count toward a run wipe.
+        # Scope deaths to the run's instance: only deaths after the run's own
+        # entry evidence count toward a run wipe, and only on the run's map.
         if run_started_age:
             scoped = []
             for row in death_rows:
