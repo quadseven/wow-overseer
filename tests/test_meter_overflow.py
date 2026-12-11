@@ -11,7 +11,6 @@ import meter
 
 
 class TestIntTakesDefaultForInfinity(unittest.TestCase):
-
     def test_an_infinite_count_takes_the_default(self):
         self.assertEqual(meter._int(float("inf"), -5), -5)
         self.assertEqual(meter._int(float("-inf"), -5), -5)
