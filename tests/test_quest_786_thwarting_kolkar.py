@@ -143,5 +143,23 @@ class AQuesterCanFinishThwartingKolkarAggression(unittest.TestCase):
         )
 
 
+class TheQuestGiverIsInReach(unittest.TestCase):
+    """The take for quest 786 walks to Lar Prowltusk's creature spawn and ends
+    within the module's 20-yard giver search radius, never at a gameobject.
+    """
+
+    def test_the_planned_take_walks_inside_the_giver_search_radius(self):
+        cat = kolkar_world()
+        member = holder({}, has_quest=False, x=-874.774, y=-4830.36)
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TAKE, 786))
+        step = questers.step_for(member, plan.move, 2000, cat.quest(786))
+        self.assertEqual(step.rows[0].command, "take quest:786")
+        self.assertEqual(
+            step.walk.command,
+            "walk-to-spawn creature:%d near:1 max:2000" % LAR_SPAWN,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
