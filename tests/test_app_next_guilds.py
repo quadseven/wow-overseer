@@ -257,6 +257,32 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("Some data is missing", out)
         self.assertIn("not measured", out)
 
+    def test_one_refused_read_keeps_the_other_section(self):
+        reads = {
+            "/api/v3/guilds/alphaguild": ready(overview()),
+            "/api/v3/guild-raid/alphaguild": ready({"error": "no"}),
+        }
+        out = render({"guild": "alphaguild"}, reads)["markup"]
+        self.assertIn("Alphaguild", out)
+        self.assertIn("Families", out)
+        self.assertIn("not measured", out)
+        self.assertNotIn("The preview did not answer", out)
+
+    def test_null_gates_and_blockers_are_not_empty_facts(self):
+        data = raid()
+        data["data"]["raid"]["gates"] = None
+        data["data"]["raid"]["blockers"] = None
+        data["data"]["raid"]["seats"] = None
+        reads = {
+            "/api/v3/guilds/alphaguild": ready(overview()),
+            "/api/v3/guild-raid/alphaguild": ready(data),
+        }
+        out = render({"guild": "alphaguild"}, reads)["markup"]
+        self.assertNotIn("No blockers in this read", out)
+        self.assertIn("Blockers", out)
+        self.assertNotIn("of null", out)
+        self.assertGreaterEqual(out.count("not measured"), 2)
+
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextguilds.css").read_text()
         js = (HERE / "app/views/nextguilds.js").read_text()

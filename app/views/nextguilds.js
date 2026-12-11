@@ -43,7 +43,7 @@ function guildCard(g, linked) {
   const head = linked && g.name
     ? html`<a class="ng-link" href="#/next/guilds/${encodeURIComponent(String(g.name).toLowerCase())}">${name}</a>`
     : name;
-  const levels = g.levels
+  const levels = g.levels && present(g.levels.min) && present(g.levels.max) && present(g.levels.median)
     ? "levels " + g.levels.min + " to " + g.levels.max + ", median " + g.levels.median
     : html`levels ${notMeasured()}`;
   return html`<article class="card ng-card">
@@ -72,13 +72,13 @@ function overviewBody(data) {
       ${families ? (families.length ? html`<ul class="ng-list">${families.map((f) => html`<li class="ng-row"><div class="ng-head"><strong>${f.key || "Family"}</strong>${verdict(f.verdict)}</div><p class="ng-meta">${num(f.online)} online${f.blocker ? html`; ${f.blocker}` : ""}.</p></li>`)}</ul>` : state("empty", "No families in this read", "The roster answered and named none.")) : html`<p class="ng-note">Families ${notMeasured()}.</p>`}
     </section>
     <section class="section">${sectionHead("02", "Classes and runs")}
-      ${classes ? html`<p class="ng-meta">${classes.map((c) => c.class + " " + c.members).join("; ") || "No classes in this read."}</p>` : html`<p class="ng-note">Classes ${notMeasured()}.</p>`}
+      ${classes ? html`<p class="ng-meta">${classes.filter((c) => c.class && present(c.members)).map((c) => c.class + " " + c.members).join("; ") || "No classes in this read."}</p>` : html`<p class="ng-note">Classes ${notMeasured()}.</p>`}
       ${data.runs ? html`${runsList("Live runs", rows(data.runs.live))}${runsList("Recent runs", rows(data.runs.recent))}` : html`<p class="ng-note">Runs ${notMeasured()}.</p>`}
     </section>`;
 }
 
 function gateRow(g) {
-  const count = g.state === "not_measured" || !present(g.have)
+  const count = g.state === "not_measured" || !present(g.have) || !present(g.want)
     ? notMeasured()
     : g.have + " of " + g.want + " " + (g.unit || "");
   return html`<li class="ng-row" data-state="${["passing", "short", "not_measured"].includes(g.state) ? g.state : "not_measured"}">
@@ -92,17 +92,18 @@ function raidBody(data) {
     return html`<section class="section">${sectionHead("03", "Raid")}<p class="ng-note">${data.readiness_state === "none" ? "No approved raid." : html`Raid readiness ${notMeasured()}.`}</p></section>`;
   }
   const r = data.raid;
-  const blockers = rows(r.blockers) || [];
+  const blockers = rows(r.blockers);
+  const gates = rows(r.gates);
   const attempts = r.attempts && r.attempts.measured
     ? html`${num(r.attempts.entered)} entered; Ragnaros ${r.attempts.killed ? "killed" : "not killed"}.`
     : html`Attempts ${notMeasured()}.`;
   return html`<section class="section">${sectionHead("03", "Raid")}
-    <div class="ng-head">${verdict(r.verdict)}<span class="ng-count">${present(r.placed) ? r.placed + " of " + r.seats + " seats placed" : notMeasured()}</span></div>
+    <div class="ng-head">${verdict(r.verdict)}<span class="ng-count">${present(r.placed) && present(r.seats) ? r.placed + " of " + r.seats + " seats placed" : notMeasured()}</span></div>
     <p class="ng-meta">Readiness ${r.total && present(r.total.percent) ? r.total.percent + "%" : notMeasured()}. ${r.total ? r.total.how || "" : ""} ${attempts}</p>
-    <ul class="ng-list">${(rows(r.gates) || []).map(gateRow)}</ul>
-    ${r.attunement ? html`<p class="ng-note">${r.attunement.basis} ${r.attunement.note}</p>` : ""}
+    ${gates ? html`<ul class="ng-list">${gates.map(gateRow)}</ul>` : html`<p class="ng-note">Milestones ${notMeasured()}.</p>`}
+    ${r.attunement ? html`<p class="ng-note">${r.attunement.basis} ${r.attunement.note}</p>` : html`<p class="ng-note">Attunement ${notMeasured()}.</p>`}
     <h3>Blockers, most seats first</h3>
-    ${blockers.length ? html`<ol class="ng-list">${blockers.map((b) => html`<li class="ng-row"><div class="ng-head"><strong>${b.text}</strong><span class="ng-count">${num(b.seats_short)} seats</span></div><p class="ng-meta">Milestone ${b.milestone || ""}${(rows(b.names) || []).length ? html`; ${b.names.join(", ")}` : ""}.</p></li>`)}</ol>` : html`<p class="ng-note">No blockers in this read.</p>`}
+    ${!blockers ? html`<p class="ng-note">Blockers ${notMeasured()}.</p>` : blockers.length ? html`<ol class="ng-list">${blockers.map((b) => html`<li class="ng-row"><div class="ng-head"><strong>${b.text}</strong><span class="ng-count">${num(b.seats_short)} seats</span></div><p class="ng-meta">Milestone ${b.milestone || ""}${(rows(b.names) || []).length ? html`; ${b.names.join(", ")}` : ""}.</p></li>`)}</ol>` : html`<p class="ng-note">No blockers in this read.</p>`}
   </section>`;
 }
 
@@ -141,14 +142,16 @@ export default {
     }
     const paths = readsFor(ctx);
     const reads = paths.map((p) => ctx.get(p));
-    const wait = pendingRead(reads[0], 2) || pendingRead(reads[1], 2);
-    if (wait) return html`<div class="nextguilds">${head}${wait}</div>`;
     const one = answer(reads[0]);
     const two = answer(reads[1]);
-    if (!one || !two) return html`<div class="nextguilds">${head}${refused()}</div>`;
+    const wait = !one && !two ? pendingRead(reads[0], 2) || pendingRead(reads[1], 2) : null;
+    if (wait) return html`<div class="nextguilds">${head}${wait}</div>`;
+    if (!one && !two) return html`<div class="nextguilds">${head}${refused()}</div>`;
     return html`<div class="nextguilds">${head}
       <p><a class="ng-link" href="#/next/guilds">All guilds</a></p>
-      ${partial(one)}${partial(two)}${overviewBody(one.data)}${raidBody(two.data)}
+      ${one ? partial(one) : ""}${two ? partial(two) : ""}
+      ${one ? overviewBody(one.data) : html`<p class="ng-note">Guild overview ${notMeasured()}.</p>`}
+      ${two ? raidBody(two.data) : html`<section class="section">${sectionHead("03", "Raid")}<p class="ng-note">Raid readiness ${notMeasured()}.</p></section>`}
     </div>`;
   },
 };
