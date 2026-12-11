@@ -740,9 +740,20 @@ def vendor_cannot_clear(
     member it has not read is absent and is never called unclearable on that
     alone), `visits_unchanged` name -> module vendor visits that reported
     nothing changed.
+
+    A member with sellable stacks is not released: a vendor visit may still
+    clear it, and the visit-count bound must not let it out at the floor while
+    recovery is possible. The bound applies only when nothing a vendor will buy
+    was read (`sellable[name] <= 0`), or when the member is unread and the
+    visits have run the bound.
     """
-    if name in (sellable or {}) and int(sellable[name]) <= 0:
+    offered = int((sellable or {}).get(name, 0) or 0)
+    if name in (sellable or {}) and offered <= 0:
         return "nothing a vendor will buy"
+    # A member the vendor could still relieve stays held; the visit count does
+    # not release it while something is sellable.
+    if offered > 0:
+        return ""
     seen = int((visits_unchanged or {}).get(name, 0))
     if seen >= limit:
         return "%d vendor visits changed nothing" % seen

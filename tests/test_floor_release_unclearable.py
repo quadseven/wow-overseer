@@ -86,6 +86,40 @@ class UnclearableMember(unittest.TestCase):
         free = {"Zrog": 0}
         self.assertEqual(free, ns["_floor_release"](["Zrog"], free))
 
+    def test_sellable_member_at_floor_is_not_released_on_visit_bound(self):
+        # A member with sellable stacks stays held however many visits report
+        # nothing changed: the vendor may still clear it.
+        ns, log = load([])
+        ns["_VENDOR_SELLABLE"]["Zrog"] = 3
+        free = {"Zrog": 0}
+        for _ in range(bag_pressure.VENDOR_VISIT_LIMIT):
+            self.assertEqual(free, ns["_floor_release"](["Zrog"], free))
+        self.assertEqual([], log.lines)
+
+    def test_nothing_to_sell_member_is_released_immediately(self):
+        # A member the vendor read as carrying nothing buyable is released
+        # at once, without waiting on the visit bound.
+        ns, log = load([])
+        ns["_VENDOR_SELLABLE"]["Zrog"] = 0
+        free = {"Zrog": 0}
+        self.assertEqual({}, ns["_floor_release"](["Zrog"], free))
+        self.assertIn("nothing a vendor will buy", log.lines[0])
+
+    def test_unread_member_released_only_after_visit_bound(self):
+        # An unread member (no sellable read) is released once the
+        # unchanged-visit bound is reached, not before. Each call to
+        # _note_vendor_visits reads one new visit.
+        visits = [
+            [{"name": "Zrog", "last_seen": i}]
+            for i in range(bag_pressure.VENDOR_VISIT_LIMIT)
+        ]
+        ns, log = load(visits)
+        free = {"Zrog": 0}
+        for _ in range(bag_pressure.VENDOR_VISIT_LIMIT - 1):
+            self.assertEqual(free, ns["_floor_release"](["Zrog"], free))
+        self.assertEqual({}, ns["_floor_release"](["Zrog"], free))
+        self.assertIn("vendor visits changed nothing", log.lines[-1])
+
 
 class NothingChangedVisits(unittest.TestCase):
     def visit(self, stamp):
@@ -109,7 +143,13 @@ class NothingChangedVisits(unittest.TestCase):
     def test_vendor_cannot_clear_pure(self):
         self.assertEqual("", bag_pressure.vendor_cannot_clear("A", {}, {}))
         self.assertTrue(bag_pressure.vendor_cannot_clear("A", {"A": 0}, {}))
-        self.assertTrue(bag_pressure.vendor_cannot_clear("A", {"A": 3}, {"A": 3}))
+        # Sellable items keep a member held even after the visit bound.
+        self.assertEqual(
+            "", bag_pressure.vendor_cannot_clear("A", {"A": 3}, {"A": 3})
+        )
+        self.assertEqual(
+            "", bag_pressure.vendor_cannot_clear("A", {"A": 3}, {"A": 200})
+        )
 
 
 if __name__ == "__main__":
