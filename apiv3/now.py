@@ -17,9 +17,9 @@ agenda, chronicle, series, wall, map, decree, council, wealth or recap.
 
 EVERY VERDICT IS THE SERVER'S. The realm's is its worst tier. Attention is
 ranked, deduped and capped here: a stalled family is one row that subsumes
-its leader's and followers' stuck records, a ghost needs a measured life, a
-stuck member nobody covers keeps its own row, and a run that is slow or
-unverified names itself. A guild's placed seats are never called ready:
+its members' stuck, ghost and corpse records, a ghost or a corpse needs a
+measured life, a stuck member nobody covers keeps its own row, and a slow
+or unverified run names itself. A guild's placed seats are never called ready:
 nothing in the readiness read counts a seat that passes every gate, so no
 such field is invented.
 
@@ -56,7 +56,7 @@ ATTENTION_SHOWN = 12
 
 _TIER_TONES = {"OFF": "bad", "PARTIAL": "warn", "ON": "ok"}
 _TIER_RANK = {"OFF": 0, "PARTIAL": 1, "ON": 2}
-_KIND_RANK = {"run": 0, "stalled_family": 1, "ghost": 2, "stuck": 3}
+_KIND_RANK = {"run": 0, "stalled_family": 1, "ghost": 2, "dead": 2, "stuck": 3}
 
 
 def _read(label: str, fetch):
@@ -277,15 +277,21 @@ def _guilds(roster: dict, names: list, readiness: dict, runs: list | None) -> li
     return out
 
 
-def _family_verdict(stalled: bool, rows: list) -> dict:
+def _family_verdict(stalled: bool, names: list, rows: list) -> dict:
     if stalled:
         return {"tone": "bad", "label": "Stalled"}
     if not rows:
         return {"tone": "unknown", "label": "Not measured"}
     if any(row.get("life") == "ghost" for row in rows):
         return {"tone": "warn", "label": "A member is a ghost"}
+    if any(row.get("life") == "dead" for row in rows):
+        return {"tone": "warn", "label": "A member is dead"}
     if any(row.get("stuck") for row in rows):
         return {"tone": "warn", "label": "A member is stuck"}
+    if len(rows) < len(names) or any(row.get("life") is None for row in rows):
+        # A member the roster does not hold (the leader included), or a life
+        # nothing measured: the rest moving is not the family moving.
+        return {"tone": "unknown", "label": "Not fully measured"}
     if not any(row.get("online") for row in rows):
         return {"tone": "unknown", "label": "Nobody online"}
     return {"tone": "ok", "label": "Moving"}
@@ -309,7 +315,7 @@ def _families(roster: dict) -> list:
                 "stalled": stall is not None,
                 "blocker": (stall or {}).get("blocker") or None,
                 "since": (stall or {}).get("since"),
-                "verdict": _family_verdict(stall is not None, rows),
+                "verdict": _family_verdict(stall is not None, names, rows),
             }
         )
     return out
@@ -348,7 +354,9 @@ def _roster_attention(roster: dict) -> list:
     for stall in roster.get("stalled_families") or ():
         leader = stall.get("leader") or ""
         covered.update(stall.get("members") or ())
+        covered.add(leader)
         key = _family_key(roster, leader)
+        covered.update((roster.get("families") or {}).get(key) or ())
         items.append(
             _item(
                 "stalled_family",
@@ -361,22 +369,27 @@ def _roster_attention(roster: dict) -> list:
                 {"type": "family", "id": key or leader},
             )
         )
-    # A ghost is a measured life and nothing else: a member the save says
-    # nothing about is unknown, never a ghost by absence.
-    ghosts = [row for row in rows if row.get("life") == "ghost"]
-    covered.update(row.get("name") for row in ghosts)
+    # A ghost or a corpse is a measured life and nothing else: a member the
+    # save says nothing about is unknown, never dead by absence. One inside
+    # a stalled family is that family's row already.
+    down = [
+        row
+        for row in rows
+        if row.get("life") in ("ghost", "dead") and row.get("name") not in covered
+    ]
+    covered.update(row.get("name") for row in down)
     items += [
         _item(
-            "ghost",
+            row["life"],
             2,
             row.get("name") or "",
-            "Released spirit",
+            "Released spirit" if row["life"] == "ghost" else "Dead",
             None,
             row.get("guild"),
             row.get("family"),
             {"type": "member", "id": row.get("name") or ""},
         )
-        for row in ghosts
+        for row in down
     ]
     items += [
         _item(
@@ -416,7 +429,9 @@ def _attention(
     roster: dict | None, runs: list | None
 ) -> tuple[list | None, int | None]:
     """(the ranked rows a page draws, how many there are), or (None, None)
-    when neither source that can name a problem answered."""
+    when neither source that can name a problem answered. The total is null
+    when one source failed: the rows that answered still draw, but their
+    count is no exact total for a realm half read."""
     if roster is None and runs is None:
         return None, None
     items = _roster_attention(roster) if roster is not None else []
@@ -431,7 +446,8 @@ def _attention(
             row["id"],
         )
     )
-    return deduped[:ATTENTION_SHOWN], len(deduped)
+    total = len(deduped) if roster is not None and runs is not None else None
+    return deduped[:ATTENTION_SHOWN], total
 
 
 def _unknowns(readings: dict, states: dict) -> list:
@@ -450,7 +466,8 @@ def _unknowns(readings: dict, states: dict) -> list:
     named += [
         "guilds.%s.readiness" % name
         for name, row in states.items()
-        if row["state"] != _envelope.OK
+        # `none` is no approved raid, a fact; only a failure is unmeasured.
+        if row["state"] == _envelope.FAILED
     ]
     return named
 
