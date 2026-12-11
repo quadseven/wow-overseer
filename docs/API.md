@@ -486,6 +486,24 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/guild-raid/{id}`
+
+- Query: none
+- Answers: one guild's raid milestones, ranked blockers and attempts.
+- Example: `overseer get /api/v3/guild-raid/{id}`
+
+## `GET /api/v3/guilds`
+
+- Query: none
+- Answers: the guild comparison in one read: summaries, raid milestones and server verdicts.
+- Example: `overseer get /api/v3/guilds`
+
+## `GET /api/v3/guilds/{id}`
+
+- Query: none
+- Answers: one guild in one read: its summary, families, classes and runs.
+- Example: `overseer get /api/v3/guilds/{id}`
+
 ## `GET /api/v3/now`
 
 - Query: none
