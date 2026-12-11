@@ -37974,7 +37974,11 @@ def _seat_attunement_plan(members, seats):
         facts = attunestep.facts_from_rows(
             guild, "", names, member_rows, [], rewarded_rows, log_rows,
             quest_rows, spawn_rows, [])
-        found = attunestep.seat_moves(facts)
+        # A seat still levelling to the cap is not walked to Lothos yet
+        # (guildjobs.levelling_first), so the line names it apart.
+        levelling = frozenset(
+            m.name for m in seats if m.guild == guild and guildjobs.levelling_first(m))
+        found = attunestep.seat_moves(facts, levelling)
         moves.update(found.moves)
         if found.line and _SEAT_ATTUNE_SAID.get(guild) != found.line:
             lines.append("attunement: %s raid seats: %s" % (guild, found.line))
