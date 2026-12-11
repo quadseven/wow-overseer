@@ -930,6 +930,14 @@ class ASeatHoldingTheAttunementAsksForBlackrockDepths(unittest.TestCase):
         self.assertEqual(seeker_needs(rows=()), [])
         self.assertEqual(seeker_needs(level=50), [])
 
+    def test_no_blackrock_depths_door_is_no_need(self):
+        doors = [d for d in DOORS if d.keyword != gs.ATTUNEMENT_DOOR]
+        self.assertEqual(len(doors), len(DOORS) - 1)
+        quests = gs.quests_by_name([ATTUNEMENT_ROW])["Seeker"]
+        seeker = mate("Seeker", 60, MAGE)
+        self.assertIsNone(gs.attunement_need(seeker, doors, "Alliance", quests))
+        self.assertEqual(gs.needs_for(seeker, {}, doors, "Alliance", quests), [])
+
     def test_the_holder_asks_for_blackrock_depths(self):
         needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
         out = plan([mate("Seeker", 60, MAGE)], needs=needs)

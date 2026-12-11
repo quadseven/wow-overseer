@@ -284,8 +284,9 @@ SKILLS_SQL = (
 # THE CORE FRAGMENT (#4101). A member holding Attunement to the Core (either
 # of the core's rows, preraid.ATTUNEMENT_QUESTS) at status 3, incomplete, has
 # not yet looted the Core Fragment, which drops only inside Blackrock Depths.
-# The quest is read whatever zone the world files it under, and needs_for
-# makes it a need at ATTUNEMENT_DOOR.
+# The quest is read whatever zone the world files it under. needs_for keeps
+# these rows out of its per-door quest needs, and attunement_need makes the
+# need at ATTUNEMENT_DOOR.
 ATTUNEMENT_QUESTS = tuple(int(q) for q in preraid.ATTUNEMENT_QUESTS)
 ATTUNEMENT_DOOR = "blackrock-depths"
 QUESTS_SQL = (
@@ -697,6 +698,7 @@ def needs_for(
     preraid = _preraid_ids(spec)
     doors = level_doors(member.level, all_doors, faction)
     zones = guildrun_zones()
+    dungeon_quests = [q for q in quests if int(q[0]) not in ATTUNEMENT_QUESTS]
     out = []
     for door in doors:
         best = None
@@ -719,9 +721,7 @@ def needs_for(
                     best = need
         if best is not None:
             out.append(best)
-        for quest, title, zone in quests:
-            if int(quest) in ATTUNEMENT_QUESTS:
-                continue
+        for quest, title, zone in dungeon_quests:
             if zones.get(door.keyword) == int(zone):
                 out.append(
                     Need(
@@ -746,9 +746,9 @@ def attunement_need(member, all_doors: list, faction: str, quests=()) -> Need | 
     Not limited to level_doors: at the level cap guildrun.fitting_doors keeps
     the MAX_DUNGEONS doors nearest the member's level, and Blackrock Depths is
     never among them for a member at 60, so a seat holding the quest was never
-    proposed the one dungeon that drops the fragment. The door still has to
-    fit the member's level on its own, as every ask's door does
-    (_may_ask_for)."""
+    proposed the one dungeon that drops the fragment. Here the door only has
+    to fit the member's level on its own (guildrun.fitting_doors); the bars on
+    an ask are held where the ask is chosen (_fragment_first, _may_ask_for)."""
     held = next((q for q in quests or () if int(q[0]) in ATTUNEMENT_QUESTS), None)
     if held is None:
         return None
