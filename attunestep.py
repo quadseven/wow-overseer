@@ -18,7 +18,9 @@ WHAT THIS DECIDES, per family, on the campaign queue's own cycle:
   * Nobody needs Lothos (every member not yet attuned holds the quest without
     a fragment): nothing to do here; Blackrock Depths is the planner's.
   * Not every member on the Eastern Kingdoms, where Lothos stands: wait.
-    Getting the family across is the campaign's crossing, not this module's.
+    Getting the family across is the campaign's crossing, not this module's:
+    the planner offers such a family Eastern Kingdoms doors alone, Blackrock
+    Mountain's first (campaignplan._toward_lothos, #4092).
   * The family's queue still has runs to make (campaignplan.due says nothing
     is due), or the family is on another job or mid-run: wait. An operator's
     order and a planned run always come first.
