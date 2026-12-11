@@ -289,6 +289,46 @@ class DiskTest(Base):
         self.tick()
         self.assertTrue(self.suspended("333333-c1"))
 
+    def test_a_fixed_floor_admits_a_large_node_under_the_percentage(self):
+        # 20% of a big disk reserves too much. A 10 GiB floor on
+        # this 100 GiB node admits a world that leaves 12.25 GiB free.
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a1a1a1-c1", "control")
+        self.free(node_a=0.15)
+        self.tick()
+        self.assertFalse(self.suspended("a1a1a1-c1"))
+
+    def test_a_fixed_floor_still_refuses_under_its_size(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a2a2a2-c1", "control")
+        self.free(node_a=0.10)  # 7.25 GiB would be left
+        self.tick()
+        self.assertTrue(self.suspended("a2a2a2-c1"))
+        self.assertTrue(any("floor of 10 GiB" in line for line in self.logs))
+
+    def test_the_hard_percentage_wins_over_a_small_fixed_floor(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 2, 12
+        self.add("a3a3a3-c1", "control")
+        self.free(node_a=0.13)  # 10.25 GiB left, under the 12 GiB hard floor
+        self.tick()
+        self.assertTrue(self.suspended("a3a3a3-c1"))
+
+    def test_the_floor_settings_are_validated(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 1}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).min_free_gib, 0)
+        self.assertEqual(runcfg.from_dict({**raw, "min_free_gib": 40}).min_free_gib, 40)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_gib": -1})
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_hard_percent": 30})
+
     def test_refuses_when_stats_cannot_be_read(self):
         del self.c.node_stats["node-a"]
         self.add("444444-c1", "control")
@@ -321,18 +361,24 @@ class DiskTest(Base):
 class MemoryTest(Base):
     """A node whose free memory cannot hold a world is not given one."""
 
-    def pod(self, memory, phase="Pending"):
-        return {
-            "spec": {"containers": [{"resources": {"requests": {"memory": memory}}}]},
-            "status": {"phase": phase},
-        }
+    def put_pod(self, node, memory, phase="Pending"):
+        """A pod of this namespace bound to `node`, requesting `memory`."""
+        self._pod_n = getattr(self, "_pod_n", 0) + 1
+        self.c.put("pods", "wow-ephemeral", f"pod-{self._pod_n}", {
+            "spec": {"nodeName": node, "containers": [
+                {"resources": {"requests": {"memory": memory}}}]},
+            "status": {"phase": phase}})  # fmt: skip
+
+    def published(self):
+        doc = self.c.objs[("configmaps", "wow-ephemeral", "eph-node-memory")]
+        return json.loads(doc["data"]["free.json"])
 
     def test_a_node_without_memory_for_the_world_refuses_it_and_says_why(self):
         self.free(node_a=0.9)
         job_need = dispatch.job_memory(job("aa0001-c1", "control"))
         self.assertGreater(job_need, 256 * 1024**2)  # the worldserver sidecar counts
         self.c.node_memory["node-a"] = "16Gi"
-        self.c.node_pods["node-a"] = [self.pod("14Gi", "Running")]
+        self.put_pod("node-a", "14Gi", "Running")
         self.add("aa0001-c1", "control")
         self.tick()
         self.assertTrue(self.suspended("aa0001-c1"))
@@ -343,7 +389,7 @@ class MemoryTest(Base):
     def test_a_node_with_room_starts_it(self):
         self.free(node_a=0.9)
         self.c.node_memory["node-a"] = "32Gi"
-        self.c.node_pods["node-a"] = [self.pod("4Gi", "Running")]
+        self.put_pod("node-a", "4Gi", "Running")
         self.add("aa0002-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0002-c1"))
@@ -351,7 +397,7 @@ class MemoryTest(Base):
     def test_finished_pods_do_not_count_against_the_node(self):
         self.free(node_a=0.9)
         self.c.node_memory["node-a"] = "16Gi"
-        self.c.node_pods["node-a"] = [self.pod("14Gi", "Succeeded")]
+        self.put_pod("node-a", "14Gi", "Succeeded")
         self.add("aa0003-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0003-c1"))
@@ -371,6 +417,95 @@ class MemoryTest(Base):
         self.add("aa0005-c1", "control")
         self.tick()
         self.assertFalse(self.suspended("aa0005-c1"))
+
+    def test_no_pod_list_leaves_the_namespace(self):
+        self.free(node_a=0.9)
+        self.c.node_memory.update({"node-a": "16Gi", "node-b": "16Gi"})
+        self.put_pod("node-a", "2Gi", "Running")
+        self.add("aa0006-c1", "control")
+        self.tick()
+        pod_calls = [argv for argv, _ in self.c.calls if "pods" in argv]
+        self.assertTrue(pod_calls)
+        for argv in pod_calls:
+            self.assertEqual(argv[argv.index("-n") + 1], "wow-ephemeral")
+            self.assertNotIn("--all-namespaces", argv)
+            self.assertNotIn("-A", argv)
+
+    def test_each_node_summary_is_read_once_per_tick(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory.update({"node-a": "16Gi", "node-b": "16Gi"})
+        self.add("aa0007-c1", "control")
+        self.tick()
+        reads = [
+            argv[-1] for argv, _ in self.c.calls if "stats/summary" in " ".join(argv)
+        ]
+        self.assertEqual(sorted(reads), [
+            "/api/v1/nodes/node-a/proxy/stats/summary",
+            "/api/v1/nodes/node-b/proxy/stats/summary"])  # fmt: skip
+
+    def test_a_tick_publishes_free_memory_for_every_configured_node(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory.update({"node-a": "32Gi", "node-b": "8Gi"})
+        self.put_pod("node-a", "4Gi", "Running")
+        self.tick()
+        free = self.published()["free"]
+        self.assertEqual(free, {"node-a": 28 * GIB, "node-b": 8 * GIB})
+        self.assertIn("at", self.published())
+
+    def test_the_next_tick_updates_the_published_map(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory.update({"node-a": "32Gi", "node-b": "8Gi"})
+        self.tick()
+        self.put_pod("node-a", "20Gi", "Running")
+        self.tick()
+        self.assertEqual(self.published()["free"]["node-a"], 12 * GIB)
+
+    def test_never_nodes_are_not_published(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory.update({"node-a": "32Gi", "node-b": "8Gi"})
+        self.cfg.never_nodes = ["node-b"]
+        self.tick()
+        self.assertEqual(set(self.published()["free"]), {"node-a"})
+
+    def test_an_unreadable_node_is_published_as_null(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory["node-a"] = "32Gi"  # node-b has no allocatable memory
+        self.tick()
+        self.assertEqual(self.published()["free"], {"node-a": 32 * GIB, "node-b": None})
+
+    def test_a_failed_publish_is_logged_and_the_tick_goes_on(self):
+        self.free(node_a=0.9, node_b=0.9)
+        self.c.node_memory.update({"node-a": "32Gi", "node-b": "8Gi"})
+        self.add("aa0008-c1", "control")
+        self.c.fail = {"eph-node-memory": 1}
+        self.tick()
+        self.assertTrue(
+            any("could not publish node memory" in line for line in self.logs)
+        )
+        self.assertFalse(self.suspended("aa0008-c1"))
+
+    def test_other_namespaces_pods_count_by_working_set(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "16Gi"
+        self.c.node_stats["node-a"]["pods"] = [{
+            "podRef": {"name": "other", "namespace": "not-ours"},
+            "containers": [{"name": "c", "memory": {"workingSetBytes": 14 * GIB}}]}]  # fmt: skip
+        self.add("aa0009-c1", "control")
+        self.tick()
+        self.assertTrue(self.suspended("aa0009-c1"))
+        self.assertTrue(
+            any("memory: node lacks room for the world" in line for line in self.logs)
+        )
+
+    def test_this_namespaces_pods_in_the_summary_are_not_counted_twice(self):
+        self.free(node_a=0.9)
+        self.c.node_memory["node-a"] = "16Gi"
+        self.c.node_stats["node-a"]["pods"] = [{
+            "podRef": {"name": "ours", "namespace": "wow-ephemeral"},
+            "containers": [{"name": "c", "memory": {"workingSetBytes": 14 * GIB}}]}]  # fmt: skip
+        self.add("aa0010-c1", "control")
+        self.tick()
+        self.assertFalse(self.suspended("aa0010-c1"))
 
 
 class QueueTest(Base):
@@ -731,6 +866,33 @@ class UnschedulableTest(Base):
         self.pod("ccc116-c1", age=5 * 60)
         self.tick()
         self.assertTrue(self.suspended("ccc116-c1"))
+
+    def test_a_requeued_first_run_keeps_the_rest_of_its_batch(self):
+        """A requeued first control is waiting, not lost: its batch must survive.
+
+        Before the fix the requeue dropped the Job from the pass's list, so
+        the lost-first-run check removed every later run as INVALID on the
+        same pass (batches 2f2244 and 0fcd51 on 2026-12-10)."""
+        self.add("ccc117-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc117-c1", age=20 * 60)
+        for rid, arm in (("ccc117-t1", "treatment"), ("ccc117-c2", "control"),
+                         ("ccc117-t2", "treatment")):  # fmt: skip
+            self.add(rid, arm, age=40 * 60)
+        self.tick()
+        self.assertTrue(self.suspended("ccc117-c1"))
+        for rid in ("ccc117-t1", "ccc117-c2", "ccc117-t2"):
+            self.assertIn(("jobs", "wow-ephemeral", f"eph-{rid}"), self.c.objs)
+            self.assertIsNone(self.result_of(rid))
+        self.assertFalse(any("can never start" in line for line in self.logs))
+
+    def test_a_requeued_world_is_not_started_again_on_the_same_pass(self):
+        self.add("ccc118-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc118-c1", age=20 * 60)
+        started = self.tick()
+        self.assertNotIn("ccc118-c1", started)
+        self.assertTrue(self.suspended("ccc118-c1"))
 
 
 class LeaseTest(Base):
@@ -1130,6 +1292,37 @@ class RelocateTest(Base):
             self.logs,
         )
 
+    def test_a_drained_node_moves_its_queued_job_to_a_node_that_admits_it(self):
+        """max_worlds 0 drains a node: nothing starts there, its queue moves."""
+        self.cfg.nodes["node-b"].max_worlds = 0
+        self.add("bbbbb2-c1", "control", claim="client-data-b", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb2-c1"])
+        self.assertEqual(self.claim("bbbbb2-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb2-c1: moved from node-b to node-a (node is at its cap of 0)",
+            self.logs,
+        )
+
+    def test_a_job_whose_claim_no_node_names_moves_to_a_node_that_admits_it(self):
+        """A node's claim changed (a rename): its queued Jobs still name the old
+        claim, which no configured node names any more. They move, not strand."""
+        self.add("bbbbb3-c1", "control", claim="client-data-gone", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb3-c1"])
+        self.assertEqual(self.claim("bbbbb3-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb3-c1: moved from ? to node-a (its node is not one the config allows)",
+            self.logs,
+        )
+
+    def test_a_job_on_a_never_node_is_still_not_moved(self):
+        self.cfg.never_nodes = ("node-b",)
+        self.add("bbbbb4-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb4-c1"))
+        self.assertEqual(self.claim("bbbbb4-c1"), "client-data-b")
+
     def test_the_running_world_is_never_moved(self):
         self.add(
             "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
@@ -1202,6 +1395,19 @@ class RelocateTest(Base):
         )
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**raw, "relocate_waiting": "yes"})
+
+    def test_max_worlds_zero_drains_and_a_negative_cap_is_refused(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 0}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).nodes["n"].max_worlds, 0)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "nodes": {"n": {"claim": "c", "max_worlds": -1}}})
 
     def test_a_move_stays_inside_the_declared_dispatcher_rules(self):
         self.add(

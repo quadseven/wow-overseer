@@ -213,7 +213,7 @@ class LongStrand(unittest.TestCase):
 
         here = pathlib.Path(__file__).resolve().parents[1]
         bridge = (here / "bridge.py").read_text(encoding="utf-8")
-        self.assertIn("strandhearth.stranded_seconds(", bridge)
+        self.assertIn("strandhearth.apart_seconds(", bridge)
         self.assertIn("member, positions.get(leader), yards, stranded)", bridge)
         self.assertIn("strandhearth.long_strand(", bridge)
 

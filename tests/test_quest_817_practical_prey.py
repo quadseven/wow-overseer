@@ -138,5 +138,54 @@ class AQuesterCanFinishPracticalPrey(unittest.TestCase):
         self.assertEqual(reason, questers.STALLED)
 
 
+class NoSeatPastTheWorthLineTakesItAgain(unittest.TestCase):
+    """The worth line on this quest's own numbers, the live gate the ticket's
+    current-attempt box turns on (#3707): the quest is level 8, so the take
+    closes at 13, and every quester seat read live on 2026-12-08 stands at
+    level 41 to 60 — no seat can take the quest again, so no current attempt
+    can be planned. The line gates the take only: a seat already holding the
+    quest still works it to hunt and hand-in."""
+
+    def test_the_take_holds_through_12_and_closes_at_13(self):
+        fresh = dict(quest_log={}, quest_progress={}, quest_item_objectives={})
+        cat = practical_prey_world()
+        # facts.level is max(QuestLevel, MinLevel) = 8; the line is 4 over it.
+        self.assertTrue(
+            questers.open_to(cat, holder(level=12, **fresh), PRACTICAL_PREY)
+        )
+        self.assertFalse(
+            questers.open_to(cat, holder(level=13, **fresh), PRACTICAL_PREY)
+        )
+
+    def test_no_seat_at_the_rosters_live_levels_is_offered_the_take(self):
+        # The live roster read 2026-12-08: levels 41 (lowest seat) to 60.
+        fresh = dict(quest_log={}, quest_progress={}, quest_item_objectives={})
+        cat = practical_prey_world()
+        self.assertFalse(
+            questers.open_to(cat, holder(level=41, **fresh), PRACTICAL_PREY)
+        )
+        self.assertFalse(
+            questers.open_to(cat, holder(level=60, **fresh), PRACTICAL_PREY)
+        )
+        move = questers.plan(cat, holder(level=41, **fresh), questers.Clock(), 0.0).move
+        self.assertFalse(
+            move is not None
+            and move.kind == classquest.TAKE
+            and move.quest == PRACTICAL_PREY
+        )
+
+    def test_a_seat_holding_it_past_the_line_still_hunts_and_hands_in(self):
+        cat = practical_prey_world()
+        hunting = holder(furs=1, level=41)
+        move = questers.plan(cat, hunting, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (move.kind, move.quest, move.spot.entry),
+            (classquest.HUNT, PRACTICAL_PREY, TIGER),
+        )
+        done = holder(furs=WANTED, status=questers.STATUS_COMPLETE, level=41)
+        move = questers.plan(cat, done, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, PRACTICAL_PREY))
+
+
 if __name__ == "__main__":
     unittest.main()

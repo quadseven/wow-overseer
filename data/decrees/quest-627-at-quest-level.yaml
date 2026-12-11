@@ -1,0 +1,48 @@
+# Quest 627 "Favor for Krazek": Kellan, held at the quest's level (37) with the
+# quest in its log, starts beside Krazek and works it to a hand-in. Written
+# by `python3 -m ephemeral questdecree` for #3470: no live quester is in
+# this quest's band, so only a proving world can show the live box.
+decree: v1
+id: quest-627-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3470, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "4e6558d8a5f998a74cf8d66e56874f3080ad8889"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Kellan
+    set: {alive: true, level: 37, quests: {627: incomplete}, at: {creature: "Krazek"}, free_backpack_slots: 2}
+    ceiling: "level 37 to 37, quest 627 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Kellan, quest: 627}
+  - at: 0s
+    roster: {who: Kellan, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-627-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Kellan AND quest = 627 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Kellan' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-627-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 627 AND guid = @Kellan AND state = 'completed'
+    expect: {scalar: ">= 1"}

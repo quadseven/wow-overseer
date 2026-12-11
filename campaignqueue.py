@@ -263,6 +263,7 @@ class Move:
               from nothing
     quest     return every member to job=quest (the queue ran out)
     why       the sentence the bridge logs
+    released_raid_job  the raid job this completion may replace with quest
     """
 
     finish: int = 0
@@ -274,6 +275,7 @@ class Move:
     quest: bool = False
     why: str = ""
     first_kill: bool = False
+    released_raid_job: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -767,6 +769,18 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
     if done >= runs or acquired:
         if len(rows) > 1:
             nxt = rows[1]
+            if keyword == raidrun.MOLTEN_CORE:
+                # Finish this order first. The next pass offers the persisted
+                # trade turn before the queued successor may take the job.
+                return Move(
+                    finish=int(head["id"]),
+                    acquired_item=target if acquired else 0,
+                    quest=True,
+                    released_raid_job=jobs.raid_job(keyword),
+                    why=("item %d is owned; " % target if acquired else "")
+                    + "%s is done at %d of %d; the next order waits for a trade turn"
+                    % (place, done, runs),
+                )
             return Move(
                 finish=int(head["id"]),
                 acquired_item=target if acquired else 0,
@@ -789,6 +803,9 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             finish=int(head["id"]),
             acquired_item=target if acquired else 0,
             quest=True,
+            released_raid_job=jobs.raid_job(keyword)
+            if keyword == raidrun.MOLTEN_CORE
+            else None,
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),
@@ -1060,6 +1077,7 @@ def views(queue_rows: list, roster_rows: list) -> dict:
 # the log says where the two disagree.
 
 GATE_ERRAND = "town-errand"
+GATE_CRAFT = "craft-window"
 GATE_GEAR = "gear"
 GATE_BAG_STUCK = "bag-hold-stuck"
 GATE_BAG_FULL = "bags-near-full"
@@ -1084,14 +1102,15 @@ class Withhold:
 
 @dataclass(frozen=True)
 class Facts:
-    """What the five gates read, as plain values.
+    """What the six gates read, as plain values.
 
     `gear` is name -> the gear-up reader's facts for that member, `mailed` is
     name -> pieces waiting in the post, `free_slots` is name -> free bag slots.
     `gear_since` and `town_since` are the monotonic times those holds began
     (None: not holding), `stall` the seconds the family's queue head has gone
     without a run, `hold` the previous bag hold reading, `armed` whether any
-    member already carries this dungeon's job.
+    member already carries this dungeon's job, `craft_window` whether the
+    family's crafter is inside its bounded craft window (#2369).
     """
 
     errand_active: bool = False
@@ -1103,6 +1122,7 @@ class Facts:
     armed: bool = False
     town_since: float | None = None
     stall: float = 0.0
+    craft_window: bool = False
 
 
 def _held(since: float | None, now: float, stall: float) -> float:
@@ -1113,6 +1133,16 @@ def _held(since: float | None, now: float, stall: float) -> float:
 def _errand_gate(facts: Facts):
     if facts.errand_active:
         return Withhold(GATE_ERRAND, "the family is on its town errand (#365)")
+    return None
+
+
+def _craft_gate(facts: Facts):
+    """A family whose crafter is inside its craft window waits (#2369)."""
+    if facts.craft_window:
+        return Withhold(
+            GATE_CRAFT,
+            "the family's crafter is in its craft window (#2369)",
+        )
     return None
 
 
@@ -1190,6 +1220,7 @@ def decide_admission(family, keyword: str, facts: Facts, now: float):
     free_slots = facts.free_slots or {}
     for gate in (
         _errand_gate(facts),
+        _craft_gate(facts),
         _gear_gate(facts, now),
         _bag_stuck_gate(facts, now, free_slots),
         _near_full_gate(free_slots),
