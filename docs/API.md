@@ -492,6 +492,18 @@ body is read.
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
 
+## `GET /api/v3/search`
+
+- Query: `q`, `limit`
+- Answers: the app's global search, bounded and enveloped.
+- Example: `overseer get /api/v3/search q=grug`
+
+## `GET /api/v3/shell`
+
+- Query: none
+- Answers: the realm's verdict, the family and guild lists, and the honest navigation counts.
+- Example: `overseer get /api/v3/shell`
+
 ## `GET /api/wall`
 
 - Query: none
