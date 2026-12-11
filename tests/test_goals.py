@@ -1111,3 +1111,91 @@ class TheChosenFieldIsActuallyWalkedTo(unittest.TestCase):
         sql = sql[: sql.index(")")]
         self.assertIn("zone_id", sql)
         self.assertIn("overseer_snapshot", sql)
+
+
+class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
+    """#4062: a member standing inside a death-loop avoided zone must not be
+    granted `nc +new rpg`, so the escape (hearth or level walk) can get it out
+    before normal idle travel resumes. zone_id=0 (unknown) fails open."""
+
+    ZONE = 51
+
+    def test_leader_in_avoided_zone_does_not_get_new_rpg(self):
+        base = goals.life_strategies(
+            leads=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn("nc -new rpg", base)
+
+    def test_aimed_follower_in_avoided_zone_does_not_get_new_rpg(self):
+        base = goals.life_strategies(
+            leads=False,
+            aimed=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn("nc -new rpg", base)
+
+    def test_travelling_leader_in_avoided_zone_does_not_get_new_rpg(self):
+        base = goals.life_strategies(
+            leads=True,
+            travelling=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn("nc -new rpg", base)
+
+    def test_in_town_member_in_avoided_zone_stays_without_new_rpg(self):
+        """The in-town branch already takes `new rpg` off; in an avoided zone
+        it must stay off and not be re-added by gathering."""
+        base = goals.life_strategies(
+            leads=False,
+            in_town=True,
+            gathering=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn("nc -new rpg", base)
+
+    def test_member_not_in_avoided_zone_still_gets_new_rpg(self):
+        """A member whose avoided zone is a different zone still gets `new rpg`
+        when the branch would normally grant it."""
+        base = goals.life_strategies(
+            leads=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=47,  # not in the avoided zone
+        )
+        self.assertIn(goals.LIFE_STRATEGY, base)
+
+    def test_no_avoided_zones_is_unaffected(self):
+        """With no avoided zones at all, `new rpg` is granted as before."""
+        base = goals.life_strategies(leads=True)
+        self.assertIn(goals.LIFE_STRATEGY, base)
+
+    def test_unknown_zone_id_fails_open(self):
+        """zone_id=0 (not yet known) must not withhold `new rpg` - we cannot
+        tell whether the member is in an avoided zone, so fail open."""
+        base = goals.life_strategies(
+            leads=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=0,
+        )
+        self.assertIn(goals.LIFE_STRATEGY, base)
+
+    def test_avoided_zone_does_not_block_other_strategies(self):
+        """Withholding `new rpg` must not strip follow, retreat, or gathering."""
+        base = goals.life_strategies(
+            leads=False,
+            aimed=True,
+            gathering=True,
+            avoided_zones=frozenset({self.ZONE}),
+            zone_id=self.ZONE,
+        )
+        self.assertNotIn(goals.LIFE_STRATEGY, base)
+        self.assertIn("nc +follow", base)
+        self.assertTrue(any("retreat" in c for c in base), base)

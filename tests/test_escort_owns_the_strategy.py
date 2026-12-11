@@ -276,6 +276,50 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
         }
         self.assertNotIn("_travelling_names", called_in_loop)
 
+    def test_the_life_pass_reads_avoided_zones(self):
+        """#4062: the life loop must read the avoided zones the guild jobs
+        pass wrote to memos, so it can withhold `new rpg` from a looper in
+        its avoided zone."""
+        self.assertIn("_death_avoid_memos", _function_code("_give_them_a_life"))
+
+    def test_the_life_pass_passes_avoided_zones_through(self):
+        code = _function_code("_give_them_a_life")
+        self.assertIn(
+            "avoided_zones",
+            code,
+            "life_strategies has to be called with the avoided zones",
+        )
+
+    def test_the_life_pass_passes_zone_id_through(self):
+        code = _function_code("_give_them_a_life")
+        self.assertIn(
+            "zone_id",
+            code,
+            "life_strategies has to be called with the member's zone id",
+        )
+
+    def test_avoided_zones_is_decided_per_character(self):
+        """The avoided zones must be looked up per character, not as a
+        family-wide constant, or one member's loop would penalize all five."""
+        call = next(
+            n
+            for n in ast.walk(_function("_give_them_a_life"))
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "attr", None) == "life_strategies"
+        )
+        avoided = next(k.value for k in call.keywords if k.arg == "avoided_zones")
+        self.assertIsInstance(
+            avoided,
+            (ast.Attribute, ast.Call),
+            "avoided_zones= must be a per-character lookup, not a literal",
+        )
+        zone = next(k.value for k in call.keywords if k.arg == "zone_id")
+        self.assertIsInstance(
+            zone,
+            (ast.Attribute, ast.Call),
+            "zone_id= must be a per-character lookup, not a literal",
+        )
+
     def test_an_empty_errand_does_not_count(self):
         """The column is empty far more often than it is set. Treating '' as
         an errand would withhold the task strategy from the whole family

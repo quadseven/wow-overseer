@@ -1625,6 +1625,23 @@ def _bot_held_names(names: list) -> list:
         return [r["name"] for r in cur.fetchall()]
 
 
+def _member_zones(names: list) -> dict:
+    """name -> zone_id for each member, from the characters table.
+
+    Read so _give_them_a_life can tell whether a member stands inside one of
+    its avoided zones and withhold `new rpg` until the escape gets it out.
+    """
+    if not names:
+        return {}
+    placeholders = ",".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, zone_id FROM characters WHERE name IN (%s)" % placeholders,
+            names,
+        )
+        return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
+
+
 def _aimed_names() -> set:
     """Who currently has somewhere to be, by name.
 
@@ -1799,6 +1816,16 @@ def _give_them_a_life(names: list) -> int:
     # `head`: a follower that borrows the head for a trade errand still needs
     # the strategy from this loop.
     leads = _roster_leads()
+    # The death-loop avoided zones are written to memos by _write_death_avoids
+    # each guild jobs pass. Read them here so the life loop can withhold
+    # `new rpg` from a member standing inside its avoided zone (#4062).
+    memos = _death_avoid_memos() or {}
+    avoided = {
+        name: frozenset(memo[0].get("zones", []))
+        for name, memo in memos.items()
+        if name in driven
+    }
+    zones = _member_zones(driven)
     for name in driven:
         # The leader always travels. A follower travels when it has somewhere
         # to be - see goals.life_strategies: an UNAIMED follower given the
@@ -1818,6 +1845,8 @@ def _give_them_a_life(names: list) -> int:
                 gathering=(name in gathering),
                 in_town=(name in in_town),
                 campaign=(name in campaigning),
+                avoided_zones=avoided.get(name, frozenset()),
+                zone_id=zones.get(name, 0),
             ),
             name in leads,
         ):
