@@ -492,6 +492,12 @@ body is read.
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
 
+## `GET /api/v3/server`
+
+- Query: none
+- Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
+- Example: `overseer get /api/v3/server`
+
 ## `GET /api/wall`
 
 - Query: none
