@@ -7663,11 +7663,11 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
 
 
 def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
-    """The first fitting hub of a capped member's side on its home's map and
-    ground, outside the loop's zone, not roamer-blocked and not one whose way
-    has killed it (deadly_hub_note), taxi node first; or None. Both paths build
-    the same walk row: this returns a Choice the existing tail below turns into
-    a `walk-to-spawn` row."""
+    """A capped member's side's fitting hubs, home's map and ground first then
+    any other fitting hub, outside the loop's zone, not roamer-blocked and not
+    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    Both paths build the same walk row: this returns a Choice the existing tail
+    below turns into a `walk-to-spawn` row."""
     team = guildlevel.side_of(m.race)
     home_map = getattr(m, "home_map", None)
     if home_map is None:
