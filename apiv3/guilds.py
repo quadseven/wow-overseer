@@ -70,6 +70,10 @@ def _gate(row: dict) -> dict:
         state = "not_measured"
     elif have >= want:
         state = "passing"
+    elif not row.get("seats_short") and row.get("unread"):
+        # Seats nobody read, and no measured failure: the gap may be
+        # only the unread seats, so it is not a measured shortfall.
+        state = "not_measured"
     else:
         state = "short"
     out = {
@@ -93,15 +97,31 @@ def _gates(payload: dict) -> list:
     return [_gate(row) for row in payload.get("milestones") or ()]
 
 
+def _blockers(payload: dict, gates: list) -> list:
+    """Ranked blockers on measured milestones only: the source can carry
+    a held-seat note on a milestone nobody read, and ranking that note
+    would draw an unread gate as a measured shortfall."""
+    measured = {g["key"] for g in gates if g["measured"]}
+    return sorted(
+        (
+            b
+            for b in payload.get("blockers") or ()
+            if b.get("seats_short") and b.get("milestone") in measured
+        ),
+        key=lambda b: (-b["seats_short"], b.get("milestone") or "", b.get("key") or ""),
+    )
+
+
 def _verdict(state: str, payload: dict | None) -> dict:
-    """The raid verdict: milestones, never a ready count. H is the attempt
-    and is left out, so a guild is not short a milestone for not having
-    killed Ragnaros yet."""
+    """The raid verdict: milestones, never a ready count. E is the
+    attunement shortcut and H the attempt, and both are left out, so a
+    guild is not short a milestone for a shortcut it does not need or
+    for not having killed Ragnaros yet."""
     if state == _envelope.FAILED or (payload is None and state != _envelope.NONE):
         return {"tone": "unknown", "label": "Raid readiness not measured"}
     if state == _envelope.NONE:
         return {"tone": "neutral", "label": "No approved raid"}
-    gates = [g for g in _gates(payload) if g["kind"] != "attempt"]
+    gates = [g for g in _gates(payload) if g["kind"] == "milestone"]
     short = [g for g in gates if g["state"] == "short"]
     if short:
         word = "milestone" if len(short) == 1 else "milestones"
@@ -117,10 +137,20 @@ def _summary_readiness(payload: dict | None) -> dict | None:
     got = now_read._readiness(payload)
     if got is None:
         return None
+    gates = _gates(payload)
     got["milestones"] = [
         {field: gate[field] for field in gate if field not in ("rule", "blockers")}
-        for gate in _gates(payload)
+        for gate in gates
     ]
+    ranked = _blockers(payload, gates)
+    got["top_blocker"] = (
+        {
+            field: ranked[0].get(field)
+            for field in ("key", "text", "seats_short", "milestone")
+        }
+        if ranked
+        else None
+    )
     return got
 
 
@@ -200,6 +230,8 @@ def _unknowns(got: dict, prefix: str) -> list:
             ]
             if now_read._placed(payload) is None:
                 named.append("guilds.%s.readiness.placed" % name)
+            if not (payload.get("attempts") or {}).get("measured"):
+                named.append("guilds.%s.readiness.attempts" % name)
     return named
 
 
@@ -265,10 +297,7 @@ def _attunement(gates: list) -> dict | None:
 
 def _raid(payload: dict) -> dict:
     gates = _gates(payload)
-    blockers = sorted(
-        (b for b in payload.get("blockers") or () if b.get("seats_short")),
-        key=lambda b: (-b["seats_short"], b.get("milestone") or "", b.get("key") or ""),
-    )
+    blockers = _blockers(payload, gates)
     return {
         "seats": payload.get("seats"),
         "placed": now_read._placed(payload),

@@ -73,6 +73,14 @@ def unmeasured_e(guild="Alphaguild"):
     return payload
 
 
+def passing_payload():
+    payload = readiness_payload(open_seats=0)
+    for row in payload["milestones"]:
+        row.update(have=row["want"], percent=100, unread=0, seats_short=0, blockers=[])
+    payload["blockers"] = []
+    return payload
+
+
 class Routes(unittest.TestCase):
     def test_the_three_routes_fit_the_single_id_router(self):
         for path in (
@@ -241,6 +249,54 @@ class Raid(unittest.TestCase):
         self.assertFalse(got["partial"])
         self.assertIsNone(got["data"]["raid"])
         self.assertEqual(got["data"]["readiness_state"], "none")
+
+    def test_an_unread_seat_with_no_measured_failure_is_not_short(self):
+        payload = passing_payload()
+        gate = next(r for r in payload["milestones"] if r["key"] == "C")
+        gate.update(have=39, unread=1, seats_short=0, percent=100)
+        got = raid(readiness={"Alphaguild": payload})
+        row = next(g for g in got["data"]["raid"]["gates"] if g["key"] == "C")
+        self.assertEqual(row["state"], "not_measured")
+        self.assertEqual(got["data"]["raid"]["verdict"]["tone"], "unknown")
+        self.assertIn("raid.gates.C", got["unknowns"])
+
+    def test_the_attunement_shortcut_alone_is_no_short_milestone(self):
+        payload = passing_payload()
+        gate = next(r for r in payload["milestones"] if r["key"] == "E")
+        gate.update(have=10, seats_short=30, percent=25)
+        data = raid(readiness={"Alphaguild": payload})["data"]["raid"]
+        self.assertEqual(data["verdict"]["tone"], "ok")
+        self.assertEqual(data["attunement"]["state"], "short")
+
+    def test_a_blocker_on_an_unmeasured_milestone_is_not_ranked(self):
+        payload = unmeasured_e()
+        payload["blockers"] = [
+            {
+                "key": "stale",
+                "text": "unread",
+                "seats_short": 99,
+                "names": [],
+                "milestone": "E",
+            },
+            {
+                "key": "level-60",
+                "text": "below",
+                "seats_short": 2,
+                "names": [],
+                "milestone": "C",
+            },
+        ]
+        data = raid(readiness={"Alphaguild": payload})["data"]["raid"]
+        self.assertEqual([b["key"] for b in data["blockers"]], ["level-60"])
+        got = comparison(readiness={"Alphaguild": payload})
+        top = got["data"]["guilds"][0]["readiness"]["top_blocker"]
+        self.assertEqual(top["key"], "level-60")
+
+    def test_unmeasured_attempts_are_named_unknown(self):
+        payload = readiness_payload()
+        payload["attempts"] = {"measured": False, "reason": "no table"}
+        got = comparison(readiness={"Alphaguild": payload})
+        self.assertIn("guilds.Alphaguild.readiness.attempts", got["unknowns"])
 
 
 class Measurement(unittest.TestCase):
