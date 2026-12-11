@@ -1380,6 +1380,15 @@ def _fetch_guild_gear() -> list[dict]:
     return rows
 
 
+def guild_gear_reading() -> dict:
+    """Every family guild's gear, for a read that composes it in process.
+
+    The same rows and rules /api/guildgear serves, behind one public name,
+    so no handler reads a private name off this module.
+    """
+    return guildgear.build(_fetch_guild_gear())
+
+
 # EVERY MEMBER OF EVERY FAMILY GUILD AND THE TRADES THEY HOLD (#2157), the same
 # guilds _GUILD_GEAR binds. The skill join is a LEFT JOIN restricted to the
 # profession ids, so a member with no trade comes back once with a NULL skill
@@ -7481,7 +7490,7 @@ class Handler(BaseHTTPRequestHandler):
         No parameters: it answers about the guilds the families are in and
         nothing else (guildgear.py has the rules)."""
         # A failed read answers 503 (_answer).
-        payload = guildgear.build(_fetch_guild_gear())
+        payload = guild_gear_reading()
         return 200, payload
 
     @_get_route("guild professions query failed")

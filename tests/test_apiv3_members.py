@@ -144,14 +144,15 @@ class FakeFamilies:
 def context(gear=None, families=None):
     rows = full_gear(["Alpha", "Alphab"]) if gear is None else gear
 
-    def fetch():
+    def reading():
+        # The server's public seam answers the built reading, not its rows.
         if isinstance(rows, BaseException):
             raise rows
-        return [dict(row) for row in rows]
+        return guildgear.build([dict(row) for row in rows])
 
     return Context(
         read=SimpleNamespace(),
-        server=SimpleNamespace(_fetch_guild_gear=fetch),
+        server=SimpleNamespace(guild_gear_reading=reading),
         families=families if families is not None else FakeFamilies(),
         shared=None,
     )

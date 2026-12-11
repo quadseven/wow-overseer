@@ -6,8 +6,8 @@ gear problems and shared family blockers there. This composes the reads
 that already exist, in process, and decides here:
 
   the roster     apiv2.members.roster, the shared build v2 already caches
-  gear           the map server's guild gear rows through guildgear.build,
-                 the same rows and rules /api/guildgear serves
+  gear           the map server's public guild gear reading, the same
+                 rows and rules /api/guildgear serves
   series         the cached apiv2 series read per family guild, for the
                  one recent-progress rate per member it already measures
   raid seats     raidteams.GROUPS, the approved lineup, matched the way
@@ -48,7 +48,6 @@ import logging
 import time
 from dataclasses import replace
 
-import guildgear
 import raidteams
 from apiv2 import _scope, presence
 from apiv2 import members as roster_read
@@ -340,9 +339,7 @@ def build_members(ctx, now_at: int) -> dict:
             if isinstance(row, dict) and row.get("name")
         ],
     }
-    gear_payload, gear_err = _read(
-        "gear", lambda: guildgear.build(ctx.server._fetch_guild_gear())
-    )
+    gear_payload, gear_err = _read("gear", ctx.server.guild_gear_reading)
     gear = _gear_by_name(gear_payload)
     rates, series_source = _series_reads(ctx, roster, now_at)
     seats = _seats(roster)
