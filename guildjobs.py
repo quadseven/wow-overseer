@@ -7597,16 +7597,17 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     outside the current loop and earlier avoided zones, or None.
 
     None without a world read, for a roster family member (levelroute walks
-    those), at the level cap, with the home unread, when the hub is reached
-    only by a crossing or an orb, when the member's home is already at the hub,
-    or when a level walk to that hub has killed it (deadly_hub_note). The row
-    is written as a level walk (guildlevel.ACTION), so the level cooldown and
-    the deadly-way read see it."""
+    those), with the home unread, when the hub is reached only by a crossing or
+    an orb, when the member's home is already at the hub, or when a level walk
+    to that hub has killed it (deadly_hub_note). A member at the level cap
+    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
+    The row is written as a level walk (guildlevel.ACTION), so the level
+    cooldown and the deadly-way read see it."""
     if world is None or loop is None:
         return None
     if cap is None:
         cap = guildcorps.NEAR
-    if m.name in world.roster or int(m.level) >= guildlevel.LEVEL_CAP:
+    if m.name in world.roster:
         return None
     home_map = getattr(m, "home_map", None)
     home_x = getattr(m, "home_x", None)
@@ -7633,7 +7634,12 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused or choice.orb is not None or choice.crosses:
-        return None
+        if int(m.level) >= guildlevel.LEVEL_CAP:
+            choice = _capped_hub_choice(
+                m, loop, world, bands, opens, home_zone, avoided_zones, recent
+            )
+        if choice is None or choice.refused or choice.orb is not None or choice.crosses:
+            return None
     master = choice.master
     if master is None or guildlevel.there(home_map, home_x, home_y, master):
         return None
@@ -7654,6 +7660,46 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         source_for(guildlevel.ACTION, m.name),
     )
     return row, choice.place or master.name
+
+
+def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
+    """A capped member's side's fitting hubs, home's map and ground first then
+    any other fitting hub, outside the loop's zone, not roamer-blocked and not
+    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    Both paths build the same walk row: this returns a Choice the existing tail
+    below turns into a `walk-to-spawn` row."""
+    team = guildlevel.side_of(m.race)
+    home_map = getattr(m, "home_map", None)
+    if home_map is None:
+        return None
+    ground = guildlevel.ground_of(team, home_map, home_zone)
+    nodes = getattr(m, "taxi_nodes", None) or ()
+    fitting = guildlevel._fitting(
+        team,
+        guildlevel.LEVEL_CAP,
+        home_map,
+        home_zone,
+        bands,
+        world.masters,
+        opens,
+        nodes,
+        easier=True,
+    )
+    home = [
+        f
+        for f in fitting
+        if f.master.map_id == int(home_map)
+        and guildlevel._ground(team, f.hub) == ground
+    ]
+    rest = [f for f in fitting if f not in home]
+    for fit in home + rest:
+        choice = fit.choice()
+        if choice.refused or choice.orb is not None or choice.crosses:
+            continue
+        if deadly_hub_note(m, choice.master, choice, recent):
+            continue
+        return choice
+    return None
 
 
 # THE WALK ON IS TRIED AGAIN ONCE THE HEARTH HAS LANDED (#1882, #2014). The walk
