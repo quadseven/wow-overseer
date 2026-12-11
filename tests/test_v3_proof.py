@@ -135,6 +135,26 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v3_proof.compare(bad)
 
+    def test_a_malformed_capture_is_always_a_value_error(self):
+        # compare promises one refusal type, so a caller catching ValueError
+        # hears about every malformed capture, not only some of them.
+        no_requests = capture("now", NOW, NOW_FACTS)
+        no_requests["old"]["requests"] = {}
+        no_data = capture(
+            "now", NOW, NOW_FACTS, new_requests=[{"path": "/api/v3/now", "body": {}}]
+        )
+        cases = (
+            ([], "a capture is a JSON object"),
+            (no_requests, r"capture\.old\.requests must be a list"),
+            (no_data, "the first new body must be a v3 envelope with data"),
+        )
+        for bad, message in cases:
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                v3_proof.compare(bad)
+
 
 class Screens(unittest.TestCase):
     """Each available v3 screen extracts its own verdicts and fits its cap."""
