@@ -238,12 +238,21 @@ def kill(member_name="Alpha", entry=644, at=NOW - 300, map_id=36):
 class FakeReader:
     """guildrun's run reads and the boss kill read, by statement shape."""
 
-    def __init__(self, active=(), recent=(), kills=(), fail=False, kills_gone=False):
+    def __init__(
+        self,
+        active=(),
+        recent=(),
+        kills=(),
+        fail=False,
+        kills_gone=False,
+        runs_gone=False,
+    ):
         self.active = list(active)
         self.recent = list(recent)
         self.kills = list(kills)
         self.fail = fail
         self.kills_gone = kills_gone
+        self.runs_gone = runs_gone
         self.asked = []
         self._unavailable = []
 
@@ -259,6 +268,11 @@ class FakeReader:
                 self._unavailable.append(what)
                 return []
             return [dict(r) for r in self.kills]
+        if self.runs_gone:
+            # The guarded reader on a realm whose schema predates the run
+            # table: an empty read, named in its unavailable list.
+            self._unavailable.append(what)
+            return []
         if "state IN" in sql:
             return [dict(r) for r in self.active]
         return [dict(r) for r in self.recent]
@@ -409,6 +423,28 @@ class TheRoute(unittest.TestCase):
         self.assertNotEqual(one["version"], moved["version"])
         self.assertEqual(len(one["version"]), 64)
 
+    def test_the_version_ignores_a_runs_seconds_inside_snapshot(self):
+        def at(seconds):
+            reader = FakeReader(
+                active=[
+                    run_row(
+                        1,
+                        bosses_done=1,
+                        seconds_inside=seconds,
+                        created_at=stamp(NOW - 600),
+                    )
+                ],
+                kills=[kill(at=NOW - 300)],
+            )
+            return build(context(reader))
+
+        one, two = at(500), at(560)
+        self.assertNotEqual(
+            one["data"]["runs"][0]["seconds_inside"],
+            two["data"]["runs"][0]["seconds_inside"],
+        )
+        self.assertEqual(one["version"], two["version"])
+
     def test_the_realm_verdict_is_the_worst_tier(self):
         ctx = context(eye=eye_payload(("ON", "PARTIAL", "ON", "OFF", "PARTIAL")))
         realm = build(ctx)["data"]["realm"]
@@ -464,6 +500,52 @@ class Attention(unittest.TestCase):
         self.assertEqual(len(got["data"]["attention"]), 12)
         sinces = [r["since"] for r in got["data"]["attention"]]
         self.assertEqual(sinces, sorted(sinces))
+
+    def test_a_dead_member_warns_its_family_and_gets_a_row(self):
+        members = roster_payload()["members"]
+        members[1].update(life="dead")
+        got = build(roster=roster_payload(members))
+        self.assertEqual(got["data"]["families"][0]["verdict"]["tone"], "warn")
+        rows = [r for r in got["data"]["attention"] if r["subject"] == "Alphab"]
+        self.assertEqual([r["kind"] for r in rows], ["dead"])
+
+    def test_a_family_missing_its_leader_is_not_moving(self):
+        members = roster_payload()["members"][1:]
+        got = build(roster=roster_payload(members))
+        family = got["data"]["families"][0]
+        self.assertEqual(family["leader"], "Alpha")
+        self.assertEqual(family["verdict"]["tone"], "unknown")
+
+    def test_a_family_with_an_unmeasured_life_is_not_moving(self):
+        members = roster_payload()["members"]
+        members[1].update(life=None, online=False)
+        got = build(roster=roster_payload(members))
+        self.assertEqual(got["data"]["families"][0]["verdict"]["tone"], "unknown")
+
+    def test_a_ghost_or_corpse_in_a_stalled_family_is_the_familys_row(self):
+        members = roster_payload()["members"]
+        members[1].update(life="ghost")
+        members[2].update(life="dead")
+        stall = {
+            "leader": "Alpha",
+            "members": FAMILIES["Alpha"],
+            "since": NOW - 7200,
+            "blocker": "No quest, level or gear change for the family.",
+        }
+        got = build(roster=roster_payload(members, stalls=[stall]))
+        self.assertEqual(got["data"]["attention_total"], 1)
+        self.assertEqual(got["data"]["attention"][0]["kind"], "stalled_family")
+
+    def test_a_total_one_failed_source_could_grow_is_null(self):
+        members = roster_payload()["members"]
+        members[5].update(stuck=True, blocker="held", since=NOW - 3600)
+        got = build(context(FakeReader(fail=True)), roster=roster_payload(members))
+        self.assertEqual(len(got["data"]["attention"]), 1)
+        self.assertIsNone(got["data"]["attention_total"])
+        reader = FakeReader(active=[run_row(1, bosses_done=0)])
+        got = build(context(reader), roster=OSError("synthetic roster failure"))
+        self.assertEqual(got["data"]["attention"][0]["kind"], "run")
+        self.assertIsNone(got["data"]["attention_total"])
 
 
 class Runs(unittest.TestCase):
@@ -522,6 +604,88 @@ class Runs(unittest.TestCase):
         got, _ = self.one(row=run_row(1, keyword="nowhere"), kills=[kill()])
         self.assertIsNone(got["data"]["runs"][0]["named_bosses"])
 
+    def test_more_named_kills_than_the_count_is_unverified_too(self):
+        got, _ = self.one(
+            row=run_row(1, bosses_done=1),
+            kills=[kill(entry=644), kill(entry=643, at=NOW - 200)],
+        )
+        run = got["data"]["runs"][0]
+        self.assertEqual(run["named_bosses"], 2)
+        self.assertTrue(run["unverified"])
+        self.assertEqual(run["verdict"]["tone"], "warn")
+
+    def test_a_kill_row_naming_no_creature_names_no_boss_and_no_time(self):
+        got, _ = self.one(
+            row=run_row(1, bosses_done=0, created_at=stamp(NOW - 600)),
+            kills=[kill(entry=0, at=NOW - 60)],
+        )
+        run = got["data"]["runs"][0]
+        self.assertEqual(run["named_bosses"], 0)
+        self.assertIsNone(run["last_boss_at"])
+        self.assertEqual(run["verdict"]["tone"], "unknown")
+
+    def test_a_cleared_run_is_green_only_when_its_kills_verify(self):
+        cases = {
+            # The count and the named kills agree.
+            "ok": ([kill(entry=644, at=NOW - 900), kill(entry=643, at=NOW - 700)], {}),
+            # A count no named kill accounts for.
+            "warn": ([], {}),
+            # No kill table to measure against at all.
+            "unknown": ([], {"kills_gone": True}),
+        }
+        for tone, (kills, reader_kw) in cases.items():
+            with self.subTest(tone=tone):
+                reader = FakeReader(
+                    recent=[run_row(2, state="ended")], kills=kills, **reader_kw
+                )
+                run = build(context(reader))["data"]["recent_runs"][0]
+                self.assertEqual(run["verdict"]["tone"], tone)
+
+    def test_a_cleared_run_with_no_count_and_no_kill_is_unverified(self):
+        # A cleared run's last boss is down whatever its count says (the v2
+        # run page's rule), so zero and zero do not verify each other.
+        reader = FakeReader(recent=[run_row(2, state="ended", bosses_done=0)])
+        run = build(context(reader))["data"]["recent_runs"][0]
+        self.assertTrue(run["unverified"])
+        self.assertEqual(run["verdict"]["tone"], "warn")
+
+    def test_no_named_boss_yet_ages_from_when_the_run_was_formed(self):
+        for age, tone in ((1500, "unknown"), (1501, "warn"), (2401, "bad")):
+            with self.subTest(age=age):
+                got, _ = self.one(
+                    row=run_row(1, bosses_done=0, created_at=stamp(NOW - age))
+                )
+                run = got["data"]["runs"][0]
+                self.assertEqual(run["verdict"]["tone"], tone)
+                if tone != "unknown":
+                    self.assertEqual(got["data"]["attention"][0]["kind"], "run")
+
+    def test_a_run_inside_past_the_lost_bound_needs_attention_unmeasured(self):
+        # guildrun ends a run still inside 300 minutes after it was formed;
+        # one still drawn past that bound is not merely unmeasured.
+        got, _ = self.one(
+            row=run_row(1, created_at=stamp(NOW - 301 * 60)), kills_gone=True
+        )
+        self.assertEqual(got["data"]["runs"][0]["verdict"]["tone"], "bad")
+        self.assertEqual(got["data"]["attention"][0]["kind"], "run")
+
+    def test_a_run_queued_past_the_lost_bound_needs_attention(self):
+        got, _ = self.one(row=run_row(1, state="queued", created_at=stamp(NOW - 600)))
+        self.assertEqual(got["data"]["runs"][0]["verdict"]["tone"], "neutral")
+        got, _ = self.one(
+            row=run_row(1, state="queued", created_at=stamp(NOW - 181 * 60))
+        )
+        self.assertEqual(got["data"]["runs"][0]["verdict"]["tone"], "bad")
+        self.assertEqual(got["data"]["attention"][0]["kind"], "run")
+
+    def test_a_run_table_this_realm_lacks_fails_the_runs_section(self):
+        got = build(context(FakeReader(runs_gone=True)))
+        self.assertTrue(got["partial"])
+        self.assertEqual(got["sources"]["runs"]["state"], "failed")
+        self.assertIsNone(got["data"]["runs"])
+        self.assertIsNone(got["data"]["recent_runs"])
+        self.assertIsNone(got["data"]["guilds"][0]["active_runs"])
+
 
 class Partial(unittest.TestCase):
     def test_one_failed_source_nulls_its_section_and_says_no_more(self):
@@ -549,6 +713,17 @@ class Partial(unittest.TestCase):
             got["sources"]["readiness"]["guilds"]["Betaguild"]["state"], "none"
         )
         self.assertFalse(got["partial"])
+        # No approved raid is a fact about the realm, not an unmeasured path.
+        self.assertNotIn("guilds.Betaguild.readiness", got["unknowns"])
+
+    def test_a_failed_readiness_and_an_unmeasured_run_are_unknowns(self):
+        reader = FakeReader(active=[run_row(1, created_at="")])
+        got = build(
+            context(reader), readiness={"Betaguild": OSError("synthetic detail")}
+        )
+        self.assertIn("guilds.Betaguild.readiness", got["unknowns"])
+        for field in ("named_bosses", "unverified", "started_at"):
+            self.assertIn("runs.1.%s" % field, got["unknowns"])
 
     def test_one_guilds_readiness_failure_keeps_the_other(self):
         got = build(readiness={"Betaguild": OSError("synthetic detail")})
