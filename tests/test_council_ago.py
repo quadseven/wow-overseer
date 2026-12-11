@@ -6,7 +6,6 @@ import council
 
 
 class TestAgoSingularForms(unittest.TestCase):
-
     def test_a_minute_and_a_half_reads_one_minute(self):
         self.assertEqual(council.ago(90), "1 minute ago")
         self.assertEqual(council.ago(119), "1 minute ago")
