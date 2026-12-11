@@ -1835,11 +1835,9 @@ def _give_them_a_life(names: list) -> int:
     # `head`: a follower that borrows the head for a trade errand still needs
     # the strategy from this loop.
     leads = _roster_leads()
-    # The death-loop avoided zones are read from memos by _death_avoid_memos.
-    # _write_death_avoids writes them during each guild jobs pass, so the memo
-    # is current on the life loop's cadence. Read them here so the life loop
-    # can withhold `new rpg` from a member standing inside its avoided zone
-    # (#4062).
+    # The death-loop avoided zones are read from memos by _death_avoid_memos,
+    # which _write_death_avoids writes. Read them here so the life loop can
+    # withhold `new rpg` from a member standing inside its avoided zone (#4062).
     memos = _death_avoid_memos() or {}
     # _death_avoid_memos maps name -> (dict, expiry); the dict carries "zones".
     # Guard an empty tuple so a malformed memo cannot null-deref the lookup.
