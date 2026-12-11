@@ -46,9 +46,12 @@ def _guard(reader, before: int) -> None:
         raise OSError("the run table is unavailable on this realm")
 
 
-def _answer(now_at: int, unknowns: list, data: dict) -> dict:
+def _answer(now_at: int, unknowns: list, data: dict, partial: bool = False) -> dict:
+    # Partial when the kill table could not be read: the runs answered,
+    # their named bosses did not, and ok would claim both.
+    state = _envelope.PARTIAL if partial else _envelope.OK
     return _envelope.envelope(
-        now_at, {"runs": _envelope.source(_envelope.OK, now_at)}, unknowns, data
+        now_at, {"runs": _envelope.source(state, now_at)}, unknowns, data
     )
 
 
@@ -69,6 +72,7 @@ def _live(ctx, now_at: int) -> dict:
     before = len(ctx.read.unavailable())
     views = guildrun.active_runs(ctx.read, ACTIVE_READ + 1)
     _guard(ctx.read, before)
+    kills_before = len(ctx.read.unavailable())
     runs = _attention_first(_runs.compact_all(ctx.read, views[:ACTIVE_READ], now_at))
     data = {
         "status": "live",
@@ -77,7 +81,12 @@ def _live(ctx, now_at: int) -> dict:
         "truncated": len(views) > ACTIVE_READ,
         "basis": "Groups queued or inside, worst verdict first.",
     }
-    return _answer(now_at, _runs.unknowns("runs", runs), data)
+    return _answer(
+        now_at,
+        _runs.unknowns("runs", runs),
+        data,
+        partial=len(ctx.read.unavailable()) > kills_before,
+    )
 
 
 def _recent(ctx, now_at: int, cursor: int | None, limit: int) -> dict:
@@ -85,6 +94,7 @@ def _recent(ctx, now_at: int, cursor: int | None, limit: int) -> dict:
     rows = guildrun.ended_before(ctx.read, cursor, limit + 1)
     _guard(ctx.read, before)
     page, more = rows[:limit], len(rows) > limit
+    kills_before = len(ctx.read.unavailable())
     runs = _runs.compact_all(ctx.read, [guildrun.run_view(row) for row in page], now_at)
     data = {
         "status": "recent",
@@ -93,7 +103,12 @@ def _recent(ctx, now_at: int, cursor: int | None, limit: int) -> dict:
         "truncated": False,
         "basis": "Ended runs, newest first, one page at a time.",
     }
-    return _answer(now_at, _runs.unknowns("runs", runs), data)
+    return _answer(
+        now_at,
+        _runs.unknowns("runs", runs),
+        data,
+        partial=len(ctx.read.unavailable()) > kills_before,
+    )
 
 
 def _records(ctx, now_at: int) -> dict:
@@ -137,6 +152,7 @@ def build_run(ctx, now_at: int, wanted: int) -> dict:
     if not rows:
         raise LookupError(wanted)
     view = guildrun.run_view(rows[0])
+    kills_before = len(ctx.read.unavailable())
     run, named = _runs.one(ctx.read, view, now_at)
     run["composition"] = view.get("composition") or ""
     run["composition_line"] = guildrun.composition_words(run["composition"])
@@ -146,7 +162,12 @@ def build_run(ctx, now_at: int, wanted: int) -> dict:
     unknowns = [name.replace("run.%d." % wanted, "run.", 1) for name in unknowns]
     if named is None:
         unknowns.append("run.named_kills")
-    return _answer(now_at, unknowns, {"run": run})
+    return _answer(
+        now_at,
+        unknowns,
+        {"run": run},
+        partial=len(ctx.read.unavailable()) > kills_before,
+    )
 
 
 def _one(query: dict, name: str) -> str | None:

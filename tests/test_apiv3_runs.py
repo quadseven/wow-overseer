@@ -78,11 +78,14 @@ def kill(member_name="Alpha", entry=644, at=NOW - 300, map_id=36):
 class FakeReader:
     """Run reads by statement shape, honoring the bounds they bind."""
 
-    def __init__(self, active=(), ended=(), kills=(), runs_gone=False):
+    def __init__(
+        self, active=(), ended=(), kills=(), runs_gone=False, kills_gone=False
+    ):
         self.active = list(active)
         self.ended = sorted(ended, key=lambda r: -r["id"])
         self.kills = list(kills)
         self.runs_gone = runs_gone
+        self.kills_gone = kills_gone
         self.asked = []
         self._unavailable = []
 
@@ -92,6 +95,9 @@ class FakeReader:
     def rows(self, sql, params=None, fallback="", what=""):
         self.asked.append((sql, params))
         if "boss_kill" in sql:
+            if self.kills_gone:
+                self._unavailable.append(what)
+                return []
             return [dict(r) for r in self.kills]
         if self.runs_gone:
             self._unavailable.append(what)
@@ -242,6 +248,30 @@ class Parameters(unittest.TestCase):
         )
         # One run read and one batched kill read for the page.
         self.assertEqual(len(reader.asked), 2)
+
+
+class Honesty(unittest.TestCase):
+    def test_an_ended_run_with_no_end_time_names_no_kills(self):
+        # Without an end, the window would run to now and absorb kills
+        # that fell after the run came back.
+        reader = FakeReader(
+            ended=[run_row(7, state="ended", ended_at=None)],
+            kills=[kill(entry=644, at=NOW - 60)],
+        )
+        got = runs_api.build_run(context(reader), NOW, 7)
+        run = got["data"]["run"]
+        self.assertIsNone(run["named_bosses"])
+        self.assertIsNone(run["named_kills"])
+        self.assertIn("run.ended_at", got["unknowns"])
+        self.assertIn("run.last_boss_at", got["unknowns"])
+
+    def test_a_missing_kill_table_is_partial_not_ok(self):
+        reader = FakeReader(active=[run_row(1)], kills_gone=True)
+        got = build(reader)
+        self.assertTrue(got["partial"])
+        self.assertEqual(got["sources"]["runs"]["state"], "partial")
+        self.assertIsNone(got["data"]["runs"][0]["named_bosses"])
+        self.assertIn("runs.1.last_boss_at", got["unknowns"])
 
 
 if __name__ == "__main__":

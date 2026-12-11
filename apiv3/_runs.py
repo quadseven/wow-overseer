@@ -92,14 +92,29 @@ def _window(view: dict, now_at: int) -> tuple[int | None, int]:
     return _at(view.get("created_at")), _at(view.get("ended_at")) or now_at
 
 
+def _window_known(view: dict, now_at: int) -> bool:
+    """A start, and for a run that came back an end at or after it.
+
+    An ended run with no end time has no window: running it to now would
+    absorb kills that fell after the run came back.
+    """
+    start = _window(view, now_at)[0]
+    if start is None:
+        return False
+    if view.get("run_state") in (guildrun.QUEUED, guildrun.INSIDE):
+        return True
+    ended = _at(view.get("ended_at"))
+    return ended is not None and ended >= start
+
+
 def _matchable(views: list, now_at: int) -> list:
-    """The runs a kill row could name a boss for: a party, a map, a start."""
+    """The runs a kill row could name a boss for: a party, a map, a window."""
     return [
         view
         for view in views
         if view.get("members")
         and _map_id(view) is not None
-        and _window(view, now_at)[0] is not None
+        and _window_known(view, now_at)
     ]
 
 
@@ -324,7 +339,12 @@ def unknowns(prefix: str, runs: list) -> list:
     """The run fields that are null because nothing measured them."""
     named = []
     for run in runs:
-        for field in ("bosses_total", "named_bosses", "unverified", "started_at"):
+        fields = ["bosses_total", "named_bosses", "unverified", "started_at"]
+        if run["named_bosses"] is None:
+            fields.append("last_boss_at")
+        if not run["live"]:
+            fields.append("ended_at")
+        for field in fields:
             if run[field] is None:
                 named.append("%s.%s.%s" % (prefix, run["id"], field))
     return named
