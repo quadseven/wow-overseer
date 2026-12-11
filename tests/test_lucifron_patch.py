@@ -1,12 +1,30 @@
 """Patch 0025 dispels Lucifron's Impending Doom first in Molten Core (#2107).
 
-Lucifron's Molten Core debuffs, per docs/MC-SPELL-FACTS.md, are Impending
-Doom (19702, Magic) and Lucifron's Curse (19703, Curse). The patch is the
-test copy of the realm patch ported to quadseven/infra. These tests pin the
-dispel branch's text and its order. The C++ trigger test needs the fork
-build, which CI does not have, so the apply check is opt-in: it runs only
-when PLAYERBOTS_SERIES_DIR names a directory holding the full realm
-mod-playerbots series and PLAYERBOTS_SRC names the pinned checkout.
+Lucifron's Molten Core debuffs, per docs/MC-SPELL-FACTS.md (Impending Doom,
+19702: Magic, a friendly dispel) and the data/mc-spells.json snapshot, are
+Impending Doom and Lucifron's Curse (19703). The pinned mod-playerbots
+(AC_MODULE_SHA in UPSTREAM-PINS.env) answers a magic dispel with the first
+party member carrying any magic debuff, so the dispel can land elsewhere
+while Impending Doom runs. Patch 0025 is this repo's test copy of the
+change; whether the realm port into the private infrastructure repo's patch
+tree has landed is tracked in docs/HISTORY.md.
+
+The hunk builds on the Gehennas patch (realm series 0054): its context
+lines - the MOLTEN_CORE_MAP and SPELL_GEHENNAS_CURSE constants and the
+three-argument PartyMemberToDispelPredicate of the Gehennas branch - are
+0054's output, and these tests prove the hunk refuses a tree without them.
+
+CI carries no fork source, so the hunk is proven two ways without one, in
+the same shape as the Majordomo patch tests: the pre-image of
+PartyMemberToDispel.cpp is rebuilt from the hunk's own context and removed
+lines, 0025 is applied with git apply, and the applied region must equal a
+hand-worked expected block written from docs/MC-SPELL-FACTS.md and issue
+#2107 - not read back out of the patch. The full-series check against the
+pinned fork stays opt-in (PLAYERBOTS_SERIES_DIR and PLAYERBOTS_SRC), and it
+no longer passes on an arbitrary directory: it names the pinned commit and
+the expected series shape (63 patches in ascending order, the Lucifron port
+landing as 0062, whose changed lines must match this copy), and fails
+loudly while any of that is missing.
 """
 
 import os
@@ -18,7 +36,55 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PATCH = ROOT / "patches/mod-playerbots/0025-lucifron-impending-doom-dispels-first.patch"
+SERIES_DIR = ROOT / "patches/mod-playerbots"
+PATCH = SERIES_DIR / "0025-lucifron-impending-doom-dispels-first.patch"
+TARGET = "src/Ai/Base/Value/PartyMemberToDispel.cpp"
+
+# The realm series shape the opt-in check pins: at the time of writing 62
+# patches, with the Lucifron port landing as 0062 - 63 in all. The series
+# has numbering gaps and repeated numbers, so the pin is the count, the
+# ascending order and the one Lucifron patch, not the number sequence.
+# Update this pin when the realm series grows.
+EXPECTED_SERIES_COUNT = 63
+REALM_LUCIFRON_NUMBER = "0062"
+
+# The applied hunk region, hand-worked from docs/MC-SPELL-FACTS.md and issue
+# #2107: on Molten Core a magic dispel asks for a member carrying aura 19702
+# before the generic choice, with the Gehennas curse branch (0054) keeping
+# its place. The first window is hunk one's post-image (the constants
+# block); the second is hunk two's (the Impending Doom branch above the
+# generic tail). One unchanged line between them - the Gehennas branch's own
+# `if (Unit* target = ...)` - is read by no hunk and stays outside both.
+EXPECTED_CONSTANTS_WINDOW = [
+    "",
+    "    constexpr uint32 MOLTEN_CORE_MAP = 409;",
+    "    constexpr uint32 SPELL_GEHENNAS_CURSE = 19716;",
+    "    constexpr uint32 SPELL_LUCIFRON_IMPENDING_DOOM = 19702;",
+    "    if (dispelType == DISPEL_CURSE && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)",
+    "    {",
+    "        PartyMemberToDispelPredicate gehennas(botAI, dispelType, SPELL_GEHENNAS_CURSE);",
+]
+
+EXPECTED_DOOM_WINDOW = [
+    "            return target;",
+    "    }",
+    "",
+    "    if (dispelType == DISPEL_MAGIC && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)",
+    "    {",
+    "        PartyMemberToDispelPredicate impendingDoom(botAI, dispelType, SPELL_LUCIFRON_IMPENDING_DOOM);",
+    "        if (Unit* target = FindPartyMember(impendingDoom))",
+    "            return target;",
+    "    }",
+    "",
+    "    PartyMemberToDispelPredicate predicate(botAI, dispelType);",
+    "    return FindPartyMember(predicate);",
+    "}",
+]
+
+# Every line the patch may add, in file order: the constant in hunk one,
+# then the branch in hunk two. Compared with assertEqual, so a renamed
+# constant, a reordered branch or an extra line all fail.
+EXPECTED_ADDED = EXPECTED_CONSTANTS_WINDOW[3:4] + EXPECTED_DOOM_WINDOW[3:10]
 
 
 def added_for(text, filename):
@@ -38,26 +104,73 @@ def added_lines(block):
     ]
 
 
+def removed_lines(block):
+    return [
+        line[1:]
+        for line in block.splitlines()
+        if line.startswith("-") and not line.startswith("---")
+    ]
+
+
+def context_lines(block):
+    return [line[1:] for line in block.splitlines() if line.startswith(" ")]
+
+
+def preimage_lines(block):
+    """The pre-image the hunk itself describes: filler up to the first
+    hunk, then each hunk's context and removed lines at its recorded
+    offset, filler between hunks. Only the hunk regions carry real
+    content; git apply reads no other line of this tree."""
+    out = []
+    for hunk in re.split(r"(?m)^(?=@@ )", block)[1:]:
+        head, *rest = hunk.splitlines()
+        start = int(re.match(r"@@ -(\d+)", head).group(1))
+        while len(out) < start - 1:
+            out.append("// filler")
+        for line in rest:
+            if line.startswith((" ", "-")):
+                out.append(line[1:])
+            elif line == "":
+                out.append("")
+    return out
+
+
+def git_apply(tree, patch, check=False):
+    cmd = ["git", "apply"] + (["--check"] if check else []) + [str(patch)]
+    return subprocess.run(cmd, cwd=tree, capture_output=True, text=True)
+
+
+def pinned_module_sha():
+    for line in (ROOT / "UPSTREAM-PINS.env").read_text(encoding="utf-8").splitlines():
+        if line.startswith("AC_MODULE_SHA="):
+            return line.split("=", 1)[1].strip()
+    raise AssertionError("UPSTREAM-PINS.env carries no AC_MODULE_SHA")
+
+
 class LucifronImpendingDoomPatchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.text = PATCH.read_text(encoding="utf-8") if PATCH.exists() else ""
+        cls.text = PATCH.read_text(encoding="utf-8")
+        cls.block = added_for(cls.text, "PartyMemberToDispel.cpp")
 
     def setUp(self):
         self.assertTrue(PATCH.is_file(), "Lucifron patch 0025 is missing")
 
     def test_patch_touches_only_the_party_member_to_dispel_value(self):
         files = re.findall(r"^diff --git a/(\S+) b/", self.text, re.M)
-        self.assertEqual(["src/Ai/Base/Value/PartyMemberToDispel.cpp"], files)
+        self.assertEqual([TARGET], files)
+
+    def test_patch_adds_exactly_the_expected_lines(self):
+        self.assertEqual(EXPECTED_ADDED, added_lines(self.block))
+        self.assertEqual([], removed_lines(self.block))
 
     def test_impending_doom_is_matched_by_its_spell_id_on_molten_core_magic_dispels(
         self,
     ):
-        block = added_for(self.text, "PartyMemberToDispel.cpp")
-        added = "\n".join(added_lines(block))
+        added = "\n".join(added_lines(self.block))
         self.assertIn("constexpr uint32 SPELL_LUCIFRON_IMPENDING_DOOM = 19702;", added)
         # MOLTEN_CORE_MAP is declared by the Gehennas hunk (context), so read the whole block.
-        self.assertIn("constexpr uint32 MOLTEN_CORE_MAP = 409;", block)
+        self.assertIn("constexpr uint32 MOLTEN_CORE_MAP = 409;", self.block)
         self.assertIn(
             "if (dispelType == DISPEL_MAGIC && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)",
             added,
@@ -67,54 +180,136 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
             added,
         )
 
-    def test_impending_doom_is_preferred_before_the_generic_magic_choice(self):
-        block = added_for(self.text, "PartyMemberToDispel.cpp")
-        added = "\n".join(added_lines(block))
-        self.assertIn("if (Unit* target = FindPartyMember(impendingDoom))", added)
-        self.assertIn("return target;", added)
-        # The generic predicate is a context line, so the order is read from the
-        # hunk's post-image: the Impending Doom block sits above it.
-        post = "\n".join(
-            line[1:]
-            for line in block.splitlines()
-            if line.startswith(("+", " ")) and not line.startswith(("+++", "---"))
-        )
-        self.assertLess(
-            post.index("impendingDoom(botAI"),
-            post.index("PartyMemberToDispelPredicate predicate(botAI, dispelType);"),
-        )
+    def test_gehennas_branch_keeps_its_place_and_the_patch_removes_nothing(self):
+        # The branch is context, never added or removed: an empty removal
+        # list plus the branch present in the context lines is what "left
+        # as it was" means for this hunk.
+        self.assertEqual([], removed_lines(self.block))
+        context = "\n".join(context_lines(self.block))
+        self.assertIn("DISPEL_CURSE", context)
+        self.assertIn("constexpr uint32 SPELL_GEHENNAS_CURSE = 19716;", context)
+        self.assertIn("PartyMemberToDispelPredicate gehennas(", context)
 
-    def test_gehennas_curse_branch_is_left_as_it_was(self):
-        block = added_for(self.text, "PartyMemberToDispel.cpp")
-        added = "\n".join(added_lines(block))
-        self.assertNotIn("SPELL_GEHENNAS_CURSE", added)
-        self.assertNotIn("DISPEL_CURSE", added)
+    def test_hunk_applies_to_0054s_output_and_yields_the_expected_region(self):
+        block = self.block
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+            path = tree / TARGET
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(preimage_lines(block)) + "\n", encoding="utf-8")
+            result = git_apply(tree, PATCH)
+            self.assertEqual(0, result.returncode, result.stderr)
+            applied = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(EXPECTED_CONSTANTS_WINDOW, applied[35:42])
+            self.assertEqual(EXPECTED_DOOM_WINDOW, applied[43:56])
+
+    def test_hunk_refuses_a_tree_without_the_gehennas_lines(self):
+        lines = preimage_lines(self.block)
+        # 0054's additions in the pre-image: the two constants and the whole
+        # curse branch (lines 37-45). Blank them at the same offsets so the
+        # hunk's context cannot match at any offset.
+        for index in range(36, 45):
+            lines[index] = "// the tree carries no Gehennas patch line here"
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+            path = tree / TARGET
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.assertNotEqual(0, git_apply(tree, PATCH, check=True).returncode)
+
+
+class LucifronSeriesAppliesTest(unittest.TestCase):
+    """Opt-in: needs a checkout of the pinned fork and the realm series."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.series = os.environ.get("PLAYERBOTS_SERIES_DIR")
+        cls.source = os.environ.get("PLAYERBOTS_SRC")
 
     def test_series_applies_to_the_pinned_source_when_available(self):
-        series = os.environ.get("PLAYERBOTS_SERIES_DIR")
-        source = os.environ.get("PLAYERBOTS_SRC")
-        if not series or not source:
+        if not self.series or not self.source:
             self.skipTest(
                 "set PLAYERBOTS_SERIES_DIR and PLAYERBOTS_SRC to run the apply check"
             )
+        pinned = subprocess.run(
+            ["git", "-C", self.source, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(
+            pinned_module_sha(),
+            pinned,
+            "PLAYERBOTS_SRC must be the pinned fork checkout "
+            + pinned_module_sha()
+            + " (UPSTREAM-PINS.env AC_MODULE_SHA), got "
+            + pinned,
+        )
+        patches = sorted(
+            name for name in os.listdir(self.series) if name.endswith(".patch")
+        )
+        self.assertEqual(
+            EXPECTED_SERIES_COUNT,
+            len(patches),
+            "the realm series is pinned at "
+            + str(EXPECTED_SERIES_COUNT)
+            + " patches (0001 through "
+            + REALM_LUCIFRON_NUMBER
+            + ", the Lucifron port included); a different count means the "
+            "series or the port moved - update the pin",
+        )
+        self.assertTrue(
+            all(re.match(r"\d{4}-", name) for name in patches),
+            "every realm patch name must start with its NNNN number",
+        )
+        numbers = [int(name[:4]) for name in patches]
+        self.assertTrue(
+            all(a <= b for a, b in zip(numbers, numbers[1:])),
+            "the realm series must be applied in ascending patch order",
+        )
+        lucifron = [
+            name for name in patches if name.startswith(REALM_LUCIFRON_NUMBER + "-")
+        ]
+        self.assertEqual(
+            1,
+            len(lucifron),
+            "the realm series carries no Lucifron port as "
+            + REALM_LUCIFRON_NUMBER
+            + "; the docs/HISTORY.md port is still pending",
+        )
+        realm_text = (pathlib.Path(self.series) / lucifron[0]).read_text(
+            encoding="utf-8"
+        )
+        realm_block = added_for(realm_text, "PartyMemberToDispel.cpp")
+        self.assertEqual([], removed_lines(realm_block))
+        self.assertEqual(
+            added_lines(
+                added_for(PATCH.read_text(encoding="utf-8"), "PartyMemberToDispel.cpp")
+            ),
+            added_lines(realm_block),
+            "the realm Lucifron patch and this test copy disagree; the applied "
+            "one wins, so make this copy match the realm patch",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             tree = pathlib.Path(tmp) / "fork"
-            shutil.copytree(source, tree)
-            for name in sorted(os.listdir(series)):
-                if not name.endswith(".patch"):
-                    continue
-                result = subprocess.run(
-                    [
-                        "git",
-                        "apply",
-                        "--whitespace=error",
-                        str(pathlib.Path(series) / name),
-                    ],
-                    cwd=tree,
-                    capture_output=True,
-                    text=True,
-                )
+            shutil.copytree(self.source, tree)
+            for name in patches:
+                result = git_apply(tree, pathlib.Path(self.series) / name)
                 self.assertEqual(0, result.returncode, name + ": " + result.stderr)
+            applied = (tree / TARGET).read_text(encoding="utf-8")
+            self.assertIn("SPELL_LUCIFRON_IMPENDING_DOOM = 19702", applied)
+            self.assertIn(
+                "PartyMemberToDispelPredicate predicate(botAI, dispelType);", applied
+            )
+            self.assertLess(
+                applied.index("SPELL_LUCIFRON_IMPENDING_DOOM = 19702"),
+                applied.index(
+                    "PartyMemberToDispelPredicate predicate(botAI, dispelType);"
+                ),
+                "the Impending Doom branch must sit above the generic magic choice",
+            )
 
 
 if __name__ == "__main__":
