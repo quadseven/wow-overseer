@@ -47,7 +47,7 @@ class Config:
     never_nodes: tuple = ()
     min_free_percent: int = 20
     # A percentage floor reserves too much on a large disk (20% of 639 GB is
-    # 128 GB, infra#9971). With min_free_gib set, the floor is the smaller of
+    # 128 GB). With min_free_gib set, the floor is the smaller of
     # the two, but never under min_free_hard_percent, which keeps a margin over
     # the kubelet's own eviction at 10% free. 0 keeps the percentage alone.
     min_free_gib: int = 0

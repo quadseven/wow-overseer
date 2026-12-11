@@ -290,7 +290,7 @@ class DiskTest(Base):
         self.assertTrue(self.suspended("333333-c1"))
 
     def test_a_fixed_floor_admits_a_large_node_under_the_percentage(self):
-        # infra#9971: 20% of a big disk reserves too much. A 10 GiB floor on
+        # 20% of a big disk reserves too much. A 10 GiB floor on
         # this 100 GiB node admits a world that leaves 12.25 GiB free.
         self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
         self.add("a1a1a1-c1", "control")

@@ -282,7 +282,7 @@ def _reserve_quota(used_extra, job):
 
 
 def disk_floor(cfg, cap):
-    """The free bytes a node must keep after a world starts (infra#9971)."""
+    """The free bytes a node must keep after a world starts."""
     floor = cfg.min_free_percent * cap / 100
     if cfg.min_free_gib:
         floor = min(floor, cfg.min_free_gib * 1024**3)
