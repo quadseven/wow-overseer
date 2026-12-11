@@ -776,6 +776,8 @@ class Member:
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
+    # The bridge read this family in individual mode between runs.
+    individual_class_walk: bool = False
 
     def skill(self, skill_id) -> tuple:
         value, cap = self.skills.get(int(skill_id), (0, 0))
