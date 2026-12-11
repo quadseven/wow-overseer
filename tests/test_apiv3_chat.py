@@ -71,7 +71,7 @@ class Reader:
         if self.error is not None:
             raise self.error
         held = [r for r in self.rows_held if r["channel"] == params[0]]
-        if "HAVING" in sql:
+        if params[-2] is not None:
             held = [r for r in held if r["line_id"] < params[-2]]
         held.sort(key=lambda r: r["line_id"], reverse=True)
         return [dict(r) for r in held[: params[-1]]]
@@ -131,7 +131,7 @@ class ThePublicScan(unittest.TestCase):
         seam.scan(ctx, scope, hours=24, scan_limit=3, before=3)
         sql, params = reader.asked[0]
         self.assertIn("GROUP BY sender_name, channel, text, created_at", sql)
-        self.assertIn("HAVING MAX(id) < %s", sql)
+        self.assertIn("HAVING (%s IS NULL OR MAX(id) < %s)", sql)
         self.assertEqual(params[-2:], (3, 4))
 
     def test_guild_scope_keeps_speaker_guid_and_listener_rules(self):
