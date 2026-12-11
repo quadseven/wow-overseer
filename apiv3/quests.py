@@ -231,28 +231,23 @@ def _failed(now_at: int, filters: dict, limit: int) -> dict:
     return _envelope.envelope(now_at, sources, ["quests", "totals"], data)
 
 
-def quests(query: dict, ctx) -> tuple[int, dict]:
-    """GET /api/v3/quests?faction=X&zone=X&level_min=X&level_max=X&status=X&limit=X&cursor=X - broken quests first, one bounded page with recorded reasons."""
-    filters, limit = _filters(query), _limit(query)
-    if filters is None:
-        return 400, {"error": "bad quest filters"}
-    if limit is None:
-        return 400, {"error": f"limit must be 1 to {MAX_LIMIT}"}
-    raw = _one(query, "cursor")
-    after = _after(raw, filters) if raw is not None else None
-    if raw is not None and after is None:
-        return 400, {"error": "bad cursor"}
-    now_at = int(time.time())
+def _read_list(filters: dict, ctx) -> dict | None:
+    """The v2 list payload, or None when that source did not answer."""
     asked = {k: [str(v)] for k, v in filters.items() if v is not None}
     try:
         code, payload = quests_read.quests(asked, ctx)
     except Exception:  # noqa: BLE001 - one source down is a partial answer
         log.exception("v3 quests: the quest read failed")
-        return 200, _failed(now_at, filters, limit)
+        return None
     rows = payload.get("quests") if isinstance(payload, dict) else None
     if code != 200 or not isinstance(rows, list):
         log.warning("v3 quests: the quest read answered %d", code)
-        return 200, _failed(now_at, filters, limit)
+        return None
+    return payload
+
+
+def _ordered_page(rows: list, after, limit: int) -> tuple[list, bool, int]:
+    """(page, has_more, unreadable): shaped, de-duplicated, triage order."""
     shaped = [_row(row) for row in rows]
     unreadable = sum(1 for row in shaped if row is None)
     held = {row["id"]: row for row in shaped if row is not None}
@@ -260,7 +255,11 @@ def quests(query: dict, ctx) -> tuple[int, dict]:
     ordered = sorted(held.values(), key=_place)
     if after is not None:
         ordered = [row for row in ordered if _place(row) > after]
-    page, more = ordered[:limit], len(ordered) > limit
+    return ordered[:limit], len(ordered) > limit, unreadable
+
+
+def _list_answer(now_at, filters, limit, after, payload, ctx) -> dict:
+    page, more, unreadable = _ordered_page(payload["quests"], after, limit)
     reason_state, unknowns = _reasons(ctx, page)
     if unreadable:
         unknowns.append("quests.unreadable_rows")
@@ -288,7 +287,65 @@ def quests(query: dict, ctx) -> tuple[int, dict]:
         "quests": _envelope.source(state, now_at),
         "reasons": _envelope.source(reason_state, now_at),
     }
-    return 200, _envelope.envelope(now_at, sources, unknowns, data)
+    return _envelope.envelope(now_at, sources, unknowns, data)
+
+
+def quests(query: dict, ctx) -> tuple[int, dict]:
+    """GET /api/v3/quests?faction=X&zone=X&level_min=X&level_max=X&status=X&limit=X&cursor=X - broken quests first, one bounded page with recorded reasons."""
+    filters, limit = _filters(query), _limit(query)
+    if filters is None:
+        return 400, {"error": "bad quest filters"}
+    if limit is None:
+        return 400, {"error": f"limit must be 1 to {MAX_LIMIT}"}
+    raw = _one(query, "cursor")
+    after = _after(raw, filters) if raw is not None else None
+    if raw is not None and after is None:
+        return 400, {"error": "bad cursor"}
+    now_at = int(time.time())
+    payload = _read_list(filters, ctx)
+    if payload is None:
+        return 200, _failed(now_at, filters, limit)
+    return 200, _list_answer(now_at, filters, limit, after, payload, ctx)
+
+
+def _read_detail(raw: str, ctx) -> tuple[int, object]:
+    try:
+        return quests_read.quest({"id": [raw]}, ctx)
+    except Exception:  # noqa: BLE001 - one source down is a partial answer
+        log.exception("v3 quests: the detail read failed")
+        return 0, None
+
+
+def _broken_reason(attempts: list) -> str | None:
+    return next(
+        (
+            str(a["reason"])
+            for a in attempts
+            if a.get("state") == "broken" and str(a.get("reason") or "").strip()
+        ),
+        None,
+    )
+
+
+def _detail(code: int, payload) -> tuple[dict, list] | None:
+    """(row, attempts) from a usable v2 detail payload, else None."""
+    row = _row(payload.get("quest")) if isinstance(payload, dict) else None
+    attempts = payload.get("attempts") if isinstance(payload, dict) else None
+    if code != 200 or row is None or not isinstance(attempts, list):
+        return None
+    if payload["quest"].get("ticket") is not None:
+        row["ticket"] = payload["quest"]["ticket"]
+    attempts = [a for a in attempts if isinstance(a, dict)]
+    if row["status"] == "broken":
+        row["reason"] = _broken_reason(attempts)
+    return row, attempts
+
+
+def _detail_unknowns(row: dict) -> list:
+    unknowns = ["quests.state"] if row["status"] is None else []
+    if row["status"] == "broken" and row["reason"] is None:
+        unknowns.append("quests.reason")
+    return unknowns
 
 
 def quest(query: dict, ctx) -> tuple[int, dict]:
@@ -297,34 +354,16 @@ def quest(query: dict, ctx) -> tuple[int, dict]:
     if not raw.isascii() or not raw.isdigit() or int(raw) < 1:
         return 400, {"error": "a quest id is a positive whole number"}
     now_at = int(time.time())
-    try:
-        code, payload = quests_read.quest({"id": [raw]}, ctx)
-    except Exception:  # noqa: BLE001 - one source down is a partial answer
-        log.exception("v3 quests: the detail read failed")
-        code, payload = 0, None
+    code, payload = _read_detail(raw, ctx)
     if code == 404:
         return 404, {"error": "no such quest"}
-    row = _row(payload.get("quest")) if isinstance(payload, dict) else None
-    attempts = payload.get("attempts") if isinstance(payload, dict) else None
-    if code != 200 or row is None or not isinstance(attempts, list):
+    held = _detail(code, payload)
+    if held is None:
         sources = {"quests": _envelope.source(_envelope.FAILED, now_at)}
         data = {"quest": None, "attempts": None}
         return 200, _envelope.envelope(now_at, sources, ["attempts", "quest"], data)
-    if payload["quest"].get("ticket") is not None:
-        row["ticket"] = payload["quest"]["ticket"]
-    attempts = [a for a in attempts if isinstance(a, dict)]
-    if row["status"] == "broken":
-        row["reason"] = next(
-            (
-                str(a["reason"])
-                for a in attempts
-                if a.get("state") == "broken" and str(a.get("reason") or "").strip()
-            ),
-            None,
-        )
-    unknowns = ["quests.state"] if row["status"] is None else []
-    if row["status"] == "broken" and row["reason"] is None:
-        unknowns.append("quests.reason")
+    row, attempts = held
+    unknowns = _detail_unknowns(row)
     sources = {
         "quests": _envelope.source(
             _envelope.PARTIAL if unknowns else _envelope.OK, now_at
