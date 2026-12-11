@@ -15,7 +15,6 @@ LF_BODY = (
 
 
 class StoryCRLFTest(unittest.TestCase):
-
     def test_a_body_with_windows_line_ends_has_its_story(self):
         self.assertEqual(
             playerstory.story(CRLF_BODY), "A tank no longer wipes the party."
