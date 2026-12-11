@@ -486,6 +486,18 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/members`
+
+- Query: none
+- Answers: the roster in one read: activity, server state, item level, recent XP, ranked top problem and approved seat.
+- Example: `overseer get /api/v3/members`
+
+## `GET /api/v3/members/{id}`
+
+- Query: none
+- Answers: one roster member's overview row and its shared blocker, with no detail tab payload.
+- Example: `overseer get /api/v3/members/{id}`
+
 ## `GET /api/v3/now`
 
 - Query: none
