@@ -13918,9 +13918,10 @@ class Bridge(discord.Client):
         _log_material_routes("forgotten", craft_rhythm.expire_requests(pending, now))
         _log_material_routes("answered", craft_rhythm.settle_requests(pending, held))
         _log_material_routes("moved", craft_rhythm.escalate_requests(
-            pending, now, listed, kinds, skills))
+            pending, now, listed, kinds, skills, names))
         _log_material_routes("routed", craft_rhythm.take_requests(
-            pending, requests, kinds, skills, held, now, zone_minimums, listed))
+            pending, requests, kinds, skills, held, now, zone_minimums, listed,
+            names))
         return craft_rhythm.open_routes(
             {key: route for key, route in pending.items()
              if route.request.character in names})
