@@ -486,6 +486,12 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/clips`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
+- Example: `overseer get /api/v3/clips limit=20`
+
 ## `GET /api/v3/now`
 
 - Query: none

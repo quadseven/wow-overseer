@@ -4831,6 +4831,39 @@ _CLIP_FACT_RUNS_SQL = (
     " ORDER BY started_at DESC LIMIT 500"
 )
 
+
+def clip_shelf(ctx) -> dict:
+    """The saved clip shelf /api/clips serves, as one public read.
+
+    Ready rows with a file, newest first, the missed moments, and the
+    loot facts a loot clip carries. The route and the v3 clips page
+    share this read, so the ledger rules are decided once and no
+    caller reaches into a private handler or copies a query.
+    """
+    rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
+                         what="the clip shelf")
+    lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
+                         what="the clip shelf")
+    ids = clipledger.loot_event_ids(rows)
+    facts = {}
+    if ids:
+        holes = ", ".join(["%s"] * len(ids))
+        fact_rows = ctx.read.rows(
+            _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+            tuple(ids),
+            what="the clip shelf items")
+        maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+        firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+        runs = (ctx.read.rows(
+            _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                holes=", ".join(["%s"] * len(maps))),
+            (*maps, min(firsts)),
+            what="the clip shelf runs") if maps and firsts else [])
+        facts = clipledger.loot_facts(
+            fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+            recap.zone_names(GEO.continents), runs)
+    return clipledger.shelf([*rows, *lost], facts)
+
 _LEDGER_DOWN = object()
 
 
@@ -8065,29 +8098,7 @@ class Handler(BaseHTTPRequestHandler):
         `entry`, `quality`, `icon` and where it dropped (`context`). A realm
         with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
-        rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
-                             what="the clip shelf")
-        lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
-                             what="the clip shelf")
-        ids = clipledger.loot_event_ids(rows)
-        facts = {}
-        if ids:
-            holes = ", ".join(["%s"] * len(ids))
-            fact_rows = ctx.read.rows(
-                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
-                tuple(ids),
-                what="the clip shelf items")
-            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
-            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
-            runs = (ctx.read.rows(
-                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(maps))),
-                (*maps, min(firsts)),
-                what="the clip shelf runs") if maps and firsts else [])
-            facts = clipledger.loot_facts(
-                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents), runs)
-        return 200, clipledger.shelf([*rows, *lost], facts)
+        return 200, clip_shelf(ctx)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
