@@ -14,7 +14,9 @@
 .nextnow h3,
 .nextnow p,
 .nextnow li,
-.nextnow dd {
+.nextnow dd,
+.nextnow .nn-partial,
+.nextnow .state {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -160,9 +162,10 @@
   .nn-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* Every link in this preview is a real touch target on a coarse pointer.
-   A fine pointer keeps the app's denser rows. */
-@media (pointer: coarse) {
+/* Every link in this preview is a real touch target where a finger can
+   reach it: any coarse pointer (a touch screen can sit behind a fine
+   primary one), or a phone width. A wide fine pointer keeps denser rows. */
+@media (any-pointer: coarse), (max-width: 559.98px) {
   .nextnow a {
     display: inline-flex;
     align-items: center;
