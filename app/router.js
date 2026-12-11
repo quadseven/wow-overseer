@@ -141,6 +141,10 @@ export function resolve(route) {
     return { view: "economy", section: "economy", params: { tab } };
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
+  if (top === "next" && p[1] === "members") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmembers", section: "", params: {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
   return { view: "notfound", section: "", params: {} };
 }

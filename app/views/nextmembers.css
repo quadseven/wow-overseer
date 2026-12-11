@@ -1,0 +1,20 @@
+/* The Members preview. Repo tokens only, phone first: one dense column,
+   controls that wrap inside a 375px phone, and 44px targets. */
+.nextmembers { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 1180px; width: 100%; }
+.nextmembers p, .nextmembers li, .nextmembers label { min-width: 0; overflow-wrap: anywhere; }
+.nm-controls { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+.nm-controls .input { width: 100%; min-height: 44px; box-sizing: border-box; }
+.nm-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.nm-row { min-width: 0; padding: 8px 12px 12px; border-radius: var(--radius-md); background: var(--color-surface); content-visibility: auto; contain-intrinsic-size: auto 132px; }
+.nm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.nm-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+.nm-meta, .nm-note, .nm-count, .nm-quiet { color: var(--color-neutral-400); }
+.nm-row p { margin: 2px 0; }
+.nm-tail { display: flex; gap: 8px 14px; flex-wrap: wrap; }
+.nm-verdict, .nm-problem { color: var(--color-neutral-300); }
+.nm-verdict[data-tone="ok"] { color: var(--ok); }
+.nm-verdict[data-tone="warn"], .nm-problem[data-tone="warn"] { color: var(--warn); }
+.nm-verdict[data-tone="bad"], .nm-problem[data-tone="bad"] { color: var(--bad); }
+.nm-notice, .nm-blockers { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.nm-blockers p { margin: 4px 0; }
+@media (min-width: 760px) { .nm-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); } }
