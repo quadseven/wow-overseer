@@ -2532,6 +2532,16 @@ def _fetch_eye() -> dict:
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
 
 
+def map_read() -> dict:
+    """Every fresh snapshot row as placed dots, as one public read.
+
+    The route and the v3 map share this read, so the snapshot window,
+    geometry, placement kinds and named unplaced members are decided
+    once and no caller reaches into a private handler or copies a query.
+    """
+    return build_payload(_fetch_rows(), GEO)
+
+
 def eye_reading() -> dict:
     """The eye's rollup, for a read that composes it in process (apiv3).
 
@@ -6435,7 +6445,7 @@ class Handler(BaseHTTPRequestHandler):
         A failed read is _answer's 503: the page shows its stale banner on
         failed polls, so a dead database reads as "stale", never a blank page.
         """
-        return 200, build_payload(_fetch_rows(), GEO)
+        return 200, map_read()
 
     @_get_route("family query failed")
     def _family(query: dict, ctx) -> tuple[int, dict]:
