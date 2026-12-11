@@ -42548,7 +42548,10 @@ def _family_class_state(facts) -> tuple:
     idle = familyclass.idle_names(roster, live, inside)
     jobs_by_family = {}
     for row in roster:
-        jobs_by_family.setdefault(row.get("family"), {})[row["name"]] = row.get("job")
+        name = str(row.get("name") or "")
+        if name:
+            family = str(row.get("family") or "")
+            jobs_by_family.setdefault(family, {})[name] = row.get("job")
     individual_walkers = {
         name
         for family, standing in jobs_by_family.items()

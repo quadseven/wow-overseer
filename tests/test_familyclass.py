@@ -122,6 +122,12 @@ class TheGapBetweenRunsIsKept(unittest.TestCase):
         step, _doing, _note = guildjobs.class_step(near, book(), [], CAP)
         self.assertIsNotNone(step)
 
+    def test_an_individual_follower_cannot_walk_to_a_quest_object(self):
+        follower = member(x=-4633.5 + 2000.0, follows=True, individual_class_walk=True)
+        spot = classquest.Spawn(guid=1, entry=1, map_id=0, x=-4633.5, y=-932.0)
+        move = classquest.Move(kind=classquest.TAKE, quest=1645, spot=spot)
+        self.assertIn("follows its leader", familyclass.holds(follower, move, []))
+
     def test_a_dead_family_member_is_planned_nothing(self):
         step, _doing, _note = guildjobs.class_step(member(alive=False), book(), [], CAP)
         self.assertIsNone(step)
@@ -284,11 +290,12 @@ class TheBridgeReadsTheFamilyAsMembersOfRoleFamily(unittest.TestCase):
         ):
             return [m.name for m in bridge._idle_family_members(facts)]
 
-    def _state(self, live, members=None, leader_job=""):
+    def _state(self, live, members=None, leader_job="", extra_roster=()):
         facts = {"family_members": members or self.facts()["family_members"]}
         roster = [
             {"name": "Dwarf", "family": "Boss"},
             {"name": "Boss", "family": "Boss", "job": leader_job},
+            *extra_roster,
         ]
         conn = mock.MagicMock()
         cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
@@ -301,6 +308,15 @@ class TheBridgeReadsTheFamilyAsMembersOfRoleFamily(unittest.TestCase):
 
     def test_a_family_between_runs_is_idle(self):
         self.assertEqual(self._idle([]), ["Dwarf"])
+
+    def test_an_unnamed_roster_row_does_not_block_a_valid_follower(self):
+        follower = member(follows=True)
+        with mock.patch.dict("os.environ", {"FAMILY_INDIVIDUAL": "Boss"}):
+            idle, holds = self._state(
+                [], [follower], extra_roster=({"family": "Boss", "job": "dungeon:brd"},)
+            )
+        self.assertEqual([m.name for m in idle if m.individual_class_walk], ["Dwarf"])
+        self.assertEqual(holds, {})
 
     def test_an_individual_follower_can_walk_to_its_quest_giver_between_runs(self):
         follower = member(x=-4633.5 + 2000.0, y=-932.0, follows=True)
