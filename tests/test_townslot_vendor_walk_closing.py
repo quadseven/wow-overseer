@@ -64,8 +64,9 @@ def gather_asks(slot, now):
 
 class AVendorWalkStillClosingKeepsTheColumn(unittest.TestCase):
     def test_gathering_does_not_take_a_closing_vendor_walk_past_its_lease(self):
-        slot = vendor_walk([(0.0, 2400.0), (300.0, 1700.0), (600.0, 900.0),
-                            (850.0, 300.0)])
+        slot = vendor_walk(
+            [(0.0, 2400.0), (300.0, 1700.0), (600.0, 900.0), (850.0, 300.0)]
+        )
         decision = gather_asks(slot, 892.0)
         self.assertEqual(townslot.SLOT_WAIT, decision.verdict, decision.reason)
         self.assertIsNone(decision.release)
@@ -75,8 +76,9 @@ class AVendorWalkStillClosingKeepsTheColumn(unittest.TestCase):
 
 class AStalledErrandStillYields(unittest.TestCase):
     def test_a_vendor_walk_that_gains_nothing_for_the_stall_window_is_taken(self):
-        slot = vendor_walk([(0.0, 2400.0), (300.0, 2400.0), (600.0, 2399.0),
-                            (850.0, 2400.0)])
+        slot = vendor_walk(
+            [(0.0, 2400.0), (300.0, 2400.0), (600.0, 2399.0), (850.0, 2400.0)]
+        )
         decision = gather_asks(slot, 892.0)
         self.assertEqual(townslot.SLOT_PREEMPT, decision.verdict, decision.reason)
         self.assertEqual("vendor", decision.release.aim)
