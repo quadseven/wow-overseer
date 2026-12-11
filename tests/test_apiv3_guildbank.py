@@ -189,6 +189,29 @@ class TheBank(unittest.TestCase):
         self.assertEqual(row["quality_name"], "unknown")
         self.assertIn("items.quality", out["unknowns"])
 
+    def test_every_missing_row_fact_is_named_and_the_tab_purpose_kept(self):
+        odd = item(0, 0, 100, "Odd", quality=99)
+        odd["displayid"] = 999
+        odd["item_class"] = None
+        _, out = get(Ctx(items=[odd]))
+        self.assertEqual(
+            out["unknowns"], ["items.category", "items.icon", "items.quality"]
+        )
+        row = out["data"]["items"][0]
+        self.assertIsNone(row["category"])
+        self.assertIsNone(row["icon"])
+        self.assertEqual(
+            out["data"]["tabs"][0],
+            {
+                "tab": 0,
+                "name": "Gear",
+                "used_in_read": 1,
+                "total": 98,
+                "holds": "crafting materials for the corps: cloth, leather, "
+                "ore, gems, lockboxes and recipes nobody can learn yet",
+            },
+        )
+
     def test_a_measured_empty_bank_is_empty_not_partial(self):
         status, out = get(Ctx(tabs=[], items=[]))
         self.assertEqual(status, 200)
