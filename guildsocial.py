@@ -281,11 +281,20 @@ SKILLS_SQL = (
 )
 # A dungeon quest in the log, not yet complete (status 3): QuestSortID is the
 # dungeon's own zone (campaignplan.Run.zone).
+# THE CORE FRAGMENT (#4101). A member holding Attunement to the Core (either
+# of the core's rows, preraid.ATTUNEMENT_QUESTS) at status 3, incomplete, has
+# not yet looted the Core Fragment, which drops only inside Blackrock Depths.
+# The quest is read whatever zone the world files it under. needs_for keeps
+# these rows out of its per-door quest needs, and attunement_need makes the
+# need at ATTUNEMENT_DOOR.
+ATTUNEMENT_QUESTS = tuple(int(q) for q in preraid.ATTUNEMENT_QUESTS)
+ATTUNEMENT_DOOR = "blackrock-depths"
 QUESTS_SQL = (
     "SELECT c.name, q.ID AS quest, q.LogTitle AS title, q.QuestSortID AS zone "
     "FROM character_queststatus s JOIN characters c ON c.guid = s.guid "
     "JOIN acore_world.quest_template q ON q.ID = s.quest "
-    "WHERE s.status = 3 AND c.name IN ({holes}) AND q.QuestSortID IN ({zones})"
+    "WHERE s.status = 3 AND c.name IN ({holes}) AND (q.QuestSortID IN ({zones}) "
+    "OR q.ID IN (%s))" % ", ".join(str(q) for q in ATTUNEMENT_QUESTS)
 )
 # The bosses of each door's map, and their loot (map_server's dungeon plan
 # reads, narrowed to green and better). The world does not change under a
@@ -452,11 +461,21 @@ class Need:
     # A rare gathering node at the door (memberloop.py): the member rides along
     # for it. It scores no gain; NEED_NODE is its worth.
     node: bool = False
+    # The Core Fragment for the member's Attunement to the Core (#4101).
+    attunement: bool = False
 
     @property
     def rank(self) -> tuple:
-        """Best first: a pre-raid pick, then a drop by its gain, then a quest."""
-        return (not self.preraid, self.quest != 0, -self.gain, self.keyword, self.item)
+        """Best first: the Core Fragment, a pre-raid pick, then a drop by its
+        gain, then a quest."""
+        return (
+            not self.attunement,
+            not self.preraid,
+            self.quest != 0,
+            -self.gain,
+            self.keyword,
+            self.item,
+        )
 
 
 @dataclass(frozen=True)
@@ -679,6 +698,7 @@ def needs_for(
     preraid = _preraid_ids(spec)
     doors = level_doors(member.level, all_doors, faction)
     zones = guildrun_zones()
+    dungeon_quests = [q for q in quests if int(q[0]) not in ATTUNEMENT_QUESTS]
     out = []
     for door in doors:
         best = None
@@ -701,7 +721,7 @@ def needs_for(
                     best = need
         if best is not None:
             out.append(best)
-        for quest, title, zone in quests:
+        for quest, title, zone in dungeon_quests:
             if zones.get(door.keyword) == int(zone):
                 out.append(
                     Need(
@@ -712,8 +732,36 @@ def needs_for(
                     )
                 )
                 break
+    fragment = attunement_need(member, all_doors, faction, quests)
+    if fragment is not None:
+        out.append(fragment)
     out.sort(key=lambda n: n.rank)
     return out
+
+
+def attunement_need(member, all_doors: list, faction: str, quests=()) -> Need | None:
+    """The Blackrock Depths need of a member holding Attunement to the Core
+    without its Core Fragment (#4101), or None.
+
+    Not limited to level_doors: at the level cap guildrun.fitting_doors keeps
+    the MAX_DUNGEONS doors nearest the member's level, and Blackrock Depths is
+    never among them for a member at 60, so a seat holding the quest was never
+    proposed the one dungeon that drops the fragment. Here the door only has
+    to fit the member's level on its own (guildrun.fitting_doors); the bars on
+    an ask are held where the ask is chosen (_fragment_first, _may_ask_for)."""
+    held = next((q for q in quests or () if int(q[0]) in ATTUNEMENT_QUESTS), None)
+    if held is None:
+        return None
+    door = next((d for d in all_doors if d.keyword == ATTUNEMENT_DOOR), None)
+    if door is None or not guildrun.fitting_doors([member.level], [door], faction):
+        return None
+    return Need(
+        member=member.name,
+        keyword=door.keyword,
+        item=str(held[1] or "Attunement to the Core"),
+        quest=int(held[0]),
+        attunement=True,
+    )
 
 
 def guildrun_zones() -> dict:
@@ -1652,9 +1700,37 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
         options = _needs_first(recipe_option, options)
     else:
         options = _recipe_first(recipe_option, options)
+    options = _fragment_first(board, name, mate, guild, asked, options)
     if not options:
         return None
     return (options[0].need.rank, name, mate, tuple(options), band, shape)
+
+
+def _fragment_first(board: _Board, name: str, mate: Mate, guild: str, asked, options):
+    """`options` with the Core Fragment's door put first (#4101).
+
+    A member holding Attunement to the Core without its fragment asks for
+    Blackrock Depths ahead of the tiers and the level order: a door the guild
+    already cleared, or one above a lower door still uncleared, is still the
+    only one that drops the fragment. Every bar on an ask still holds: the
+    guild's own ask out for the door, the member's recent ask for it, and the
+    door fitting its level (_may_ask_for)."""
+    need = next((n for n in board.needs.get(name, []) if n.attunement), None)
+    if need is None or (guild, need.keyword) in asked:
+        return options
+    door = board.doors.get(need.keyword)
+    if door is None or (name, door.keyword) in board.recent_doors:
+        return options
+    faction = board.factions.get(guild, "")
+    if not _may_ask_for(mate.member, door, faction, _free_guildmates(board, guild)):
+        return options
+    shape = ask_shape(board, mate, guild)
+    record = board.records.get(
+        (door.keyword, guildrun.band_of([mate.member.level]), shape),
+        guildrun.NO_SHAPE_RECORD,
+    )
+    first = DoorOption(need, door, record)
+    return [first] + [o for o in options if o.door.keyword != door.keyword]
 
 
 def _tiered_options(
