@@ -6,6 +6,7 @@ tests. Fixtures are synthetic and follow apiv3/members.py.
 
 import json
 import pathlib
+import re
 import unittest
 
 from test_app_flagship import needs_node
@@ -247,7 +248,15 @@ console.log(JSON.stringify([
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextmembers.css").read_text()
         js = (HERE / "app/views/nextmembers.js").read_text()
-        self.assertIn("min-height: 44px", css)
+        link = re.search(r"\.nm-link \{([^}]*)\}", css)
+        self.assertIsNotNone(link)
+        self.assertIn("min-width: 44px", link.group(1))
+        self.assertIn("min-height: 44px", link.group(1))
+        controls = re.search(r"\.nm-controls \.input \{([^}]*)\}", css)
+        self.assertIsNotNone(controls)
+        self.assertIn("font-size: var(--fs-3)", controls.group(1))
+        tokens = (HERE / "app/tokens.css").read_text()
+        self.assertRegex(tokens, r"--fs-3:\s*16px;")
         self.assertIn("min-width: 0", css)
         self.assertNotIn("—", js + css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
