@@ -486,6 +486,12 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/economy`
+
+- Query: none
+- Answers: every family guild's totals first: purse, bank, live auctions and trades.
+- Example: `overseer get /api/v3/economy`
+
 ## `GET /api/v3/guildbank`
 
 - Query: `guild`, `q`, `limit`, `cursor`
