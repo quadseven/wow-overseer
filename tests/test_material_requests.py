@@ -456,7 +456,7 @@ class TheBridgeRoutesTheRequests(unittest.TestCase):
         """The bridge supplies the live zone's node and skinning facts."""
         body = self._body("_material_routes")
         self.assertIn("_fetch_zone_gathering_minimums, leader", body)
-        self.assertIn("zone_minimums, listed))", body)
+        self.assertIn("zone_minimums, listed,\n            names)", body)
         self.assertIn("g.zoneId = %s", self.source)
         self.assertIn("c.zoneId = %s", self.source)
         self.assertIn(
@@ -839,9 +839,77 @@ class TheBridgeHandsEscalationTheListings(unittest.TestCase):
         start = source.index("    async def _material_routes(")
         end = source.index("\n    async def ", start + 1)
         body = " ".join(source[start:end].split())
-        self.assertIn("escalate_requests( pending, now, listed, kinds, skills))", body)
+        self.assertIn("escalate_requests( pending, now, listed, kinds, skills, names))", body)
         self.assertLess(body.index("listed = await"), body.index("escalate_requests("))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnUnrelatedFamilyPassLeavesAnotherFamilyRouteInPlace(unittest.TestCase):
+    """A pass scoped to one family does not touch another family's pending
+    material routes, whether they are gathering or buying."""
+
+    def setUp(self):
+        self.pending = {}
+        self.kinds = {PEACEBLOOM: HERB}
+        self.skills = {
+            "OtherCrafter": {"alchemy": 14},
+            "OtherGatherer": {"herbalism": 10},
+            "FirstGatherer": {"herbalism": 10},
+        }
+
+    def _gather_route(self):
+        request = cr.MaterialRequest(
+            "OtherCrafter", 100, PEACEBLOOM, "Peacebloom", 4, 4,
+            event_id=7, occurrence=1,
+        )
+        return cr.Route(request, cr.ROUTE_GATHER, "OtherGatherer", base=0)
+
+    def _buy_route(self):
+        request = cr.MaterialRequest(
+            "OtherCrafter", 101, PEACEBLOOM, "Peacebloom", 4, 4,
+            event_id=8, occurrence=1,
+        )
+        return cr.Route(request, cr.ROUTE_BUY, "OtherCrafter", unanswered=False)
+
+    def test_an_overdue_zero_stock_gather_route_stays_gather(self):
+        route = self._gather_route()
+        self.pending["OtherCrafter:%d" % PEACEBLOOM] = route
+        names = ["FirstFamilyHead", "FirstGatherer"]
+        held = {("FirstGatherer", PEACEBLOOM): 0}
+        cr.escalate_requests(
+            self.pending, cr.GATHER_SECONDS + 1, {PEACEBLOOM: 0},
+            self.kinds, self.skills, names,
+        )
+        cr.take_requests(
+            self.pending, [], self.kinds, self.skills, held,
+            cr.GATHER_SECONDS + 1, None, {PEACEBLOOM: 0}, names,
+        )
+        self.assertEqual(
+            (self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+             self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+             self.pending["OtherCrafter:%d" % PEACEBLOOM].base),
+            (cr.ROUTE_GATHER, "OtherGatherer", 0),
+        )
+
+    def test_an_overdue_buy_route_stays_buy_and_its_owner(self):
+        route = self._buy_route()
+        self.pending["OtherCrafter:%d" % PEACEBLOOM] = route
+        names = ["FirstFamilyHead", "FirstGatherer"]
+        held = {("FirstGatherer", PEACEBLOOM): 0}
+        cr.escalate_requests(
+            self.pending, cr.GATHER_SECONDS + 1, {PEACEBLOOM: 0},
+            self.kinds, self.skills, names,
+        )
+        cr.take_requests(
+            self.pending, [], self.kinds, self.skills, held,
+            cr.GATHER_SECONDS + 1, None, {PEACEBLOOM: 0}, names,
+        )
+        self.assertEqual(
+            (self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+             self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+             self.pending["OtherCrafter:%d" % PEACEBLOOM].unanswered),
+            (cr.ROUTE_BUY, "OtherCrafter", False),
+        )
