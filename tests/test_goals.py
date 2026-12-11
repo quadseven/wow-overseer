@@ -1116,7 +1116,8 @@ class TheChosenFieldIsActuallyWalkedTo(unittest.TestCase):
 class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
     """#4062: a member standing inside a death-loop avoided zone must not be
     granted `nc +new rpg`, so the escape (hearth or level walk) can get it out
-    before normal idle travel resumes. zone_id=0 (unknown) fails open."""
+    before normal idle travel resumes. zone_id=0 (unknown) fails open.
+    Source: #3664 diagnosis (avoided-zone contract for native new rpg)."""
 
     ZONE = 51
 

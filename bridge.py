@@ -1843,12 +1843,14 @@ def _give_them_a_life(names: list) -> int:
     memos = _death_avoid_memos() or {}
     # _death_avoid_memos maps name -> (dict, expiry); the dict carries "zones".
     # Guard an empty tuple so a malformed memo cannot null-deref the lookup.
-    avoided = {
-        name: frozenset((memo[0] if isinstance(memo, tuple) else memo).get("zones", []))
-        for name, memo in memos.items()
-        if name in driven
-        and isinstance((memo[0] if isinstance(memo, tuple) else memo), dict)
-    }
+    avoided = {}
+    for name, memo in memos.items():
+        if name not in driven:
+            continue
+        payload = memo[0] if isinstance(memo, tuple) and memo else memo
+        if not isinstance(payload, dict):
+            continue
+        avoided[name] = frozenset(payload.get("zones", []))
     zones = _member_zones(driven)
     for name in driven:
         # The leader always travels. A follower travels when it has somewhere
