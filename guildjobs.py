@@ -7478,12 +7478,21 @@ def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, r
     ground = guildlevel.ground_of(team, home_map, home_zone)
     nodes = getattr(m, "taxi_nodes", None) or ()
     fitting = guildlevel._fitting(
-        team, guildlevel.LEVEL_CAP, home_map, home_zone,
-        bands, world.masters, opens, nodes, easier=True,
+        team,
+        guildlevel.LEVEL_CAP,
+        home_map,
+        home_zone,
+        bands,
+        world.masters,
+        opens,
+        nodes,
+        easier=True,
     )
     home = [
-        f for f in fitting
-        if f.master.map_id == int(home_map) and guildlevel._ground(team, f.hub) == ground
+        f
+        for f in fitting
+        if f.master.map_id == int(home_map)
+        and guildlevel._ground(team, f.hub) == ground
     ]
     rest = [f for f in fitting if f not in home]
     for fit in home + rest:
