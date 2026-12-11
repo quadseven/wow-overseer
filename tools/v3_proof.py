@@ -162,7 +162,7 @@ _EXTRACTORS = {
 def _side(capture: dict, name: str) -> dict:
     side = capture.get(name)
     if not isinstance(side, dict) or not isinstance(side.get("requests"), list):
-        raise TypeError(f"capture.{name}.requests must be a list")
+        raise ValueError(f"capture.{name}.requests must be a list")
     for row in side["requests"]:
         if not isinstance(row, dict) or "body" not in row:
             raise ValueError(f"capture.{name} requests each need a body")
@@ -203,7 +203,7 @@ def _disagreements(old: dict, new: dict) -> list:
 def compare(capture: dict) -> dict:
     """The whole report for one capture. Raises ValueError by name."""
     if not isinstance(capture, dict):
-        raise TypeError("a capture is a JSON object")
+        raise ValueError("a capture is a JSON object")
     screen = capture.get("screen")
     if screen not in BUDGETS:
         raise ValueError("screen must be one of {}".format(", ".join(sorted(BUDGETS))))
@@ -215,7 +215,7 @@ def compare(capture: dict) -> dict:
         raise ValueError("capture.new.requests is empty")
     envelope = new["requests"][0]["body"]
     if not isinstance(envelope, dict) or not isinstance(envelope.get("data"), dict):
-        raise TypeError("the first new body must be a v3 envelope with data")
+        raise ValueError("the first new body must be a v3 envelope with data")
     measured = {"old": _measure(old), "new": _measure(new)}
     failures = [
         f"{key} {measured['new'][key]} over budget {cap}"
