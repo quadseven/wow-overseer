@@ -92,14 +92,29 @@ def _window(view: dict, now_at: int) -> tuple[int | None, int]:
     return _at(view.get("created_at")), _at(view.get("ended_at")) or now_at
 
 
+def _window_known(view: dict, now_at: int) -> bool:
+    """A start, and for a run that came back an end at or after it.
+
+    An ended run with no end time has no window: running it to now would
+    absorb kills that fell after the run came back.
+    """
+    start = _window(view, now_at)[0]
+    if start is None:
+        return False
+    if view.get("run_state") in (guildrun.QUEUED, guildrun.INSIDE):
+        return True
+    ended = _at(view.get("ended_at"))
+    return ended is not None and ended >= start
+
+
 def _matchable(views: list, now_at: int) -> list:
-    """The runs a kill row could name a boss for: a party, a map, a start."""
+    """The runs a kill row could name a boss for: a party, a map, a window."""
     return [
         view
         for view in views
         if view.get("members")
         and _map_id(view) is not None
-        and _window(view, now_at)[0] is not None
+        and _window_known(view, now_at)
     ]
 
 
@@ -136,13 +151,17 @@ def _kill_rows(reader, views: list, now_at: int) -> list | None:
     return rows
 
 
-def _named(view: dict, rows: list | None, now_at: int) -> tuple[int | None, int | None]:
-    """(bosses a kill row names, when the last one fell), or (None, None)."""
+def _matched(view: dict, rows: list | None, now_at: int) -> list | None:
+    """The named kills this run's rows hold, one per boss, or None.
+
+    None is not measured: no kill read, or a run no kill row could name a
+    boss for. A measured run with no named kill is an empty list.
+    """
     if rows is None or not _matchable([view], now_at):
-        return None, None
+        return None
     party = {m["name"] for m in view["members"]}
     start, end = _window(view, now_at)
-    mine = []
+    mine = {}
     for row in rows:
         when = _at(row.get("at"))
         entry = int(row.get("entry") or 0)
@@ -154,10 +173,23 @@ def _named(view: dict, rows: list | None, now_at: int) -> tuple[int | None, int 
             and int(row.get("map") or 0) == _map_id(view)
             and when is not None
             and start <= when <= end
+            and (entry not in mine or when > mine[entry]["at"])
         ):
-            mine.append((entry, when))
-    named = {entry for entry, _when in mine}
-    return len(named), max((when for _entry, when in mine), default=None)
+            mine[entry] = {
+                "entry": entry,
+                "name": str(row.get("name") or ""),
+                "by": str(row.get("member") or ""),
+                "at": when,
+            }
+    return sorted(mine.values(), key=lambda row: (row["at"], row["entry"]))
+
+
+def _named(view: dict, rows: list | None, now_at: int) -> tuple[int | None, int | None]:
+    """(bosses a kill row names, when the last one fell), or (None, None)."""
+    mine = _matched(view, rows, now_at)
+    if mine is None:
+        return None, None
+    return len(mine), max((row["at"] for row in mine), default=None)
 
 
 def _inside_verdict(named, last_boss_at, unverified, started, now_at: int) -> dict:
@@ -286,11 +318,33 @@ def fetch(reader, now_at: int) -> tuple[list, list]:
     )
 
 
+def compact_all(reader, views: list, now_at: int) -> list:
+    """Every view compact, with one batched kill read for the lot."""
+    rows = _kill_rows(reader, views, now_at)
+    return [compact(view, rows, now_at) for view in views]
+
+
+def one(reader, view: dict, now_at: int) -> tuple[dict, list | None]:
+    """(one run compact, its named kills or None), from one kill read.
+
+    The named kills are only what kill rows name. They are never a boss
+    list with the rest drawn alive: a count they do not account for stays
+    unverified on the run itself.
+    """
+    rows = _kill_rows(reader, [view], now_at)
+    return compact(view, rows, now_at), _matched(view, rows, now_at)
+
+
 def unknowns(prefix: str, runs: list) -> list:
     """The run fields that are null because nothing measured them."""
     named = []
     for run in runs:
-        for field in ("bosses_total", "named_bosses", "unverified", "started_at"):
+        fields = ["bosses_total", "named_bosses", "unverified", "started_at"]
+        if run["named_bosses"] is None:
+            fields.append("last_boss_at")
+        if not run["live"]:
+            fields.append("ended_at")
+        for field in fields:
             if run[field] is None:
                 named.append("%s.%s.%s" % (prefix, run["id"], field))
     return named

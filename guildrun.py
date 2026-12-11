@@ -3014,14 +3014,14 @@ def _place(keyword: str) -> str:
         return keyword
 
 
-def page(rows: list) -> dict:
-    """The Guild tab's payload from overseer_guild_run rows, newest first."""
-    active = [
-        run_view(r) for r in rows if str(r.get("state") or "") in (QUEUED, INSIDE)
-    ]
-    recent = [run_view(r) for r in rows if str(r.get("state") or "") == ENDED][:30]
-    table = rates(rows)
-    records = [
+def run_records(rows: list) -> list:
+    """Each (dungeon, band, composition) record in `rows`, as page draws it.
+
+    `rows` are overseer_guild_run rows newest first; rates counts the last
+    rolling entered runs of each shape among them, so a caller that reads a
+    bounded window says which window it read.
+    """
+    return [
         {
             "keyword": k,
             "place": _place(k),
@@ -3035,9 +3035,18 @@ def page(rows: list) -> dict:
             % (_place(k), band_words(b), composition_words(c), r.words()),
         }
         for (k, b, c), r in sorted(
-            table.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])
+            rates(rows).items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])
         )
     ]
+
+
+def page(rows: list) -> dict:
+    """The Guild tab's payload from overseer_guild_run rows, newest first."""
+    active = [
+        run_view(r) for r in rows if str(r.get("state") or "") in (QUEUED, INSIDE)
+    ]
+    recent = [run_view(r) for r in rows if str(r.get("state") or "") == ENDED][:30]
+    records = run_records(rows)
     head = "%s out, %d back" % (_n(len(active), "group"), len(recent))
     return {
         "head": head,
@@ -3095,12 +3104,12 @@ def _runs(reader, where: str, params: tuple, n: int) -> list:
     return _rows(reader, sql, params + (n,), "overseer_guild_run", thin)
 
 
-def active_runs(reader) -> list:
+def active_runs(reader, n: int = 200) -> list:
     """Active runs (queued or inside) shaped with run_view, newest first.
 
     Used by /api/live so it reads only in-flight runs instead of scanning
     hundreds of ended runs through recent() + page()."""
-    rows = _runs(reader, "state IN ('queued', 'inside')", (), 200)
+    rows = _runs(reader, "state IN ('queued', 'inside')", (), n)
     return [run_view(r) for r in rows]
 
 
@@ -3130,6 +3139,16 @@ def recent(reader, guild: str | None = None, n: int = 30) -> list:
     if guild is None:
         return _runs(reader, "1 = 1", (), n)
     return _runs(reader, "guild = %s", (guild,), n)
+
+
+def ended_before(reader, before: int | None, n: int) -> list:
+    """The newest `n` ended runs older than run id `before`, or the newest
+    `n` ended runs when `before` is None, as rows newest first. The id is
+    the cursor: runs only ever gain higher ids, so a page older than one id
+    never shifts under a reader while new runs end."""
+    if before is None:
+        return _runs(reader, "state = 'ended'", (), n)
+    return _runs(reader, "state = 'ended' AND id < %s", (before,), n)
 
 
 def by_ids(reader, ids) -> list:
