@@ -101,7 +101,7 @@ def plan(loops, levels, memos, now) -> Plan:
 
     `loops` name -> deathloop.Loop; `levels` name -> the member's level now,
     for every member this pass read (only those are touched, so another
-    cohort's rows are left alone); `memos` name -> (value, since) for this
+    cohort's rows are left alone);     `memos` name -> (value, since) for this
     KIND's unexpired rows."""
     loops = loops or {}
     memos = memos or {}

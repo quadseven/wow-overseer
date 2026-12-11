@@ -1069,13 +1069,15 @@ class TheReads(unittest.TestCase):
             log=_Log(),
             _connect=lambda: _Conn(cursor),
         )
-        _load(["_nearest_mailbox"], ns)
+        _load(["_nearest_mailbox", "_mailbox_in_hostile_town"], ns)
         return ns["_nearest_mailbox"]("Zug", skip)
 
     def test_without_a_skip_the_nearest_is_read_as_before(self):
-        cursor = _Cursor([dict(x=1.0)])
+        # The nearest few are read either way, so a box in a town of the
+        # other side can be passed over (#3829); without a race nothing is.
+        cursor = _Cursor([dict(x=1.0), dict(x=2.0)])
         self.assertEqual(dict(x=1.0), self.mailbox(cursor, None))
-        self.assertIn("LIMIT 1", cursor.calls[0][0])
+        self.assertIn("LIMIT 8", cursor.calls[0][0])
 
     def test_a_skip_reads_further_and_passes_over(self):
         cursor = _Cursor([dict(x=1.0), dict(x=2.0)])

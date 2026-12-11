@@ -1,0 +1,130 @@
+# A member at the bag floor standing thousands of yards from its leader on the same map gets its own
+# guarded vendor aim during the family's bag-room errand, and sells (wow-overseer issue 2117).
+#
+# Live, 2026-11-09: after a Blackrock Depths run Zork stood about 8,000 yards from Zug on the same map at
+# 2 free slots, and the family waited on it for about 145 of 156 idle minutes. The bag-room errand sells
+# only for members standing at the counter with the leader, and a member on another map already got its
+# own vendor aim, but bag_pressure._stranded_vendor_candidate counted only a different map, so a far
+# member on the same map got none. The fix (wow-overseer pull 2121) also counts a member on the leader's
+# map further than SAME_MAP_FAR_YARDS (600) from the leader, and the bridge logs
+# "town errand: <name> is cut off N yards from the leader on the same map with F free slots ...".
+#
+# Setup. The Grug family stands at Thurman Mullby in Stormwind, where the errand's capital hub is. Og is
+# named on its own (so the family selector no longer covers it) and stands at Beldin Steelgrill in Dun
+# Morogh, on map 0 about 3,500 yards from the leader and a short walk from the Kharanos vendors.
+# - Og's homebind is moved to Beldin Steelgrill. The family is bound at the Stormwind inn in the realm, and
+#   the errand hearths a far member whose stone lands at the hub (townerrand.to_hearth), which would bring
+#   Og to the leader and hide the case. A member whose stone lands elsewhere is the live case: Zork's did.
+# - Og carries no free general slot in the realm (a full backpack and four full bags), and every roster
+#   member holds only stacks the vendor pass keeps (issue 3731), which releases a member with nothing a
+#   vendor will buy from the bag-room hold. `free_backpack_slots` frees two backpack slots and two grey
+#   vendor-junk stacks refill them, so Og stays at 0 free with stacks a vendor buys, keeps the family's
+#   bag-room hold, and has something to sell. The start preconditions witness the bag state.
+# - Everyone is put on job `rest`, so no quest or gathering aim holds the travel column the vendor aim needs
+#   (`_write_trade_errand` retasks only an idle traveller). The campaign the errand waits for is the
+#   family's queued row in the realm copy; a start precondition makes a template without one INVALID.
+#
+# What is asserted: the bag-room errand started (end precondition, bridge line), the fixed line naming Og
+# as cut off on the same map (check), and a sell row for Og served within the 20 minute act window (check;
+# the errand starts after the window opens, so this is within 20 minutes of the errand starting).
+#
+# The criterion is narrower than the issue's box and matches no checkbox, so a pass posts evidence and
+# ticks nothing. The box also asks that the "at the bag floor" hold ends. That is left out: every
+# member starts at 0 free slots and two grey stacks lift Og to only 2, still under the floor of 3, so no
+# sale here can end the family's hold.
+#
+# Why the control fails: a bridge without the fix never names a same-map member as cut off (its line read
+# "cut off on another map"), so the line check fails; Og also writes no sale there unless it walks to a
+# counter on its own. The treatment bridge aims Og at a vendor.
+#
+# Unverified until the first run: that the bag-room errand starts in a proving world (the end precondition
+# makes a run where it does not INVALID); that the control history still holds a bridge image from before
+# 2026-11-09 that resolves (if not, the batch runs the treatment arm alone and can at best be
+# pass-uncontrolled); and that Og is not walked back toward the leader inside 600 yards before the first
+# errand pass reads it.
+# Fix: wow-overseer pull 2121, named by its squash merge on main.
+decree: v1
+id: same-map-far-member-gets-its-own-vendor-aim
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2117, criterion: "a member at the bag floor thousands of yards from its leader on the same map gets its own vendor aim during the bag-room errand and sells within 20 minutes (the end of the family's bag-floor hold is left out of this claim)"}
+fix: {repo: quadseven/wow-overseer, commit: "63ef2458d11c624f4a941a14483c34a88fc4262e"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 20m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, at: {creature: "Thurman Mullby"}}
+    ceiling: "nothing granted but position"
+  - who: Og
+    set:
+      alive: true
+      health_pct: 100
+      at: {creature: "Beldin Steelgrill"}
+      homebind: {creature: "Beldin Steelgrill"}
+      free_backpack_slots: 2
+      items:
+        - {name: "Tarnished Silver Necklace"}
+        - {name: "Chipped Boar Tusk"}
+    ceiling: "two grey vendor-junk stacks refilling the two backpack slots the world's copy frees; nothing else granted"
+act:
+  # A job row for a character who is not online is refused ("target not online"); the cast-online
+  # precondition holds the act until the roster has logged in. Og is named on its own, so the family
+  # step does not reach it and it gets its own step.
+  - at: 0s
+    roster: {who: family:grug, job: "rest"}
+  - at: 0s
+    roster: {who: Og, job: "rest"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: a-campaign-waits-on-the-family
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_queue WHERE family = 'Grug' AND status IN ('queued', 'active')
+    expect: {scalar: ">= 1"}
+  - name: og-backpack-is-full
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory WHERE guid = @Og AND bag = 0 AND slot BETWEEN 23 AND 38
+    expect: {scalar: "= 16"}
+  - name: og-worn-bags-hold-at-most-three-free-slots
+    role: precondition
+    when: start
+    sql: |
+      SELECT SUM(it.ContainerSlots - (SELECT COUNT(*) FROM character_inventory ci WHERE ci.guid = b.guid AND ci.bag = b.item))
+      FROM character_inventory b
+      JOIN item_instance ii ON ii.guid = b.item
+      JOIN acore_world.item_template it ON it.entry = ii.itemEntry
+      WHERE b.guid = @Og AND b.bag = 0 AND b.slot BETWEEN 19 AND 22
+    expect: {scalar: "<= 3"}
+  - name: og-starts-far-from-the-leader-on-the-same-map
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters o JOIN characters g ON g.map = o.map
+      WHERE o.name = 'Og' AND g.name = 'Grug'
+        AND SQRT(POW(o.position_x - g.position_x, 2) + POW(o.position_y - g.position_y, 2)) > 2000
+    expect: {scalar: "= 1"}
+  - name: the-rest-job-reached-og
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Og' AND source = 'eph-judge' AND kind = 'job' AND command = 'rest' AND created_at >= @t0 AND status IN ('applied', 'delivered', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: the-bag-room-errand-started
+    role: precondition
+    when: end
+    log: {pattern: "town errand: starts.* - campaign held at the dungeon door for bag room; the family goes to the mailbox at ", expect: {at_least: 1}}
+  - name: og-was-aimed-as-cut-off-on-the-same-map
+    role: check
+    log: {pattern: "town errand: Og is cut off [0-9]+ yards from the leader on the same map with ", expect: {at_least: 1}}
+  - name: og-sold-within-the-window
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Og' AND kind = 'sell' AND created_at >= @t0 AND status IN ('applied', 'delivered')
+    expect: {scalar: ">= 1"}

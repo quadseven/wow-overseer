@@ -273,7 +273,13 @@ def dungeon_question(facts, opts, where=None):
                 "members_whose_gear_is_below_it": list(o.below),
                 "expected_item_levels_gained_per_run": _unknown(o.expected),
                 "upgrades_per_member": [g.line for g in o.gains] or "unknown",
-                "raid_progress": o.progress or "none",
+                "raid_progress": o.progress
+                or (
+                    "it %s, who gives the family Attunement to the Core"
+                    % campaignplan.LOTHOS_SAID[o.lothos]
+                    if o.lothos
+                    else "none"
+                ),
                 "continent": o.continent or "unknown",
                 "needs_a_continent_crossing": o.crossing,
                 **(
