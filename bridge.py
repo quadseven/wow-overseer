@@ -25712,6 +25712,16 @@ class Bridge(discord.Client):
             if memory is not None:
                 memory[key] = townerrand.remember_released(
                     memory.get(key), failed, now)
+        if line and failed:
+            # A WALK THAT NEVER LANDED SAYS WHAT HELD THE LEADER (#4106), and
+            # the next errand waits for the queued run (run_wait_until).
+            # Looked up: the adapter tests load this method in isolation; with
+            # no reader the line still says the book gave no fresh walk.
+            signal = globals().get("_walk_intent_signal")
+            intent = (await asyncio.to_thread(signal, leader)
+                      if signal is not None else ("none", False))
+            line = "%s; %s, so the family goes back to its campaign" % (
+                line, townerrand.unlanded_cause(leader, *intent))
         if line:
             away = sorted(n for n in names if not townerrand.in_range(
                 hub, positions.get(n), townerrand.GATHER_YARDS))
