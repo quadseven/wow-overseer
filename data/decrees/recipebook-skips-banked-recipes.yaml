@@ -1,0 +1,114 @@
+# The recipebook pass queues a `use` row only for a recipe the character carries, never for one in its
+# personal bank, and a carried eligible recipe is still learned (wow-overseer issue 3888). Before the fix
+# `_RECIPE_HELD_SQL` read every class 9 item in character_inventory with no carried-location filter, so a
+# banked recipe got a `use guid:<n>` row that the module's learn verb refuses with "no carried item matches
+# that guid or entry" (its reach is worn gear, the backpack and equipped bags), again after each retry
+# window. The issue names Uzza's Recipe: Swiftness Potion (entry 2555) in bag 0 slot 40, a personal bank
+# slot. Uzza is a priest with Alchemy 69 against the recipe's 60, so the recipe passes every other test in
+# `recipebook.plan_learns` and only the carried filter keeps it out.
+# The carried half needs a carried, eligible, unknown recipe, and no roster family holds one in the realm
+# read of 2026-12-10 (every carried recipe was already known). So one Recipe: Swiftness Potion is granted
+# into the backpack slot the world's copy frees. The plan orders one holder's items by item guid, so the
+# banked copy (the template's own, lower guid) is queued before the granted one in the control; the module
+# runs one learn row per character at a time, and the banked row is refused at once, before the carried one.
+# Uzza alone is cast: the pass reads character_inventory for the whole family and needs no other member
+# online. She stands at Thork in the Crossroads, over a thousand yards from any banker, so the bank pass
+# (which takes a learnable recipe back out of a bank) cannot reach a counter early in the run; the end
+# precondition still requires the banked copy to be in the bank at the end, so a run where it left is INVALID.
+# Timing: the pass first runs 420 seconds after the bridge is ready, which can be before the act clock starts,
+# and a row inside the 60 minute retry window is not queued again. The windows below therefore open 30
+# minutes before @t0 (template rows are days older than the run). A row written while Uzza was offline
+# never reaches the learn executor, so the end precondition requires an executor answer for her (its JSON
+# result carries "outcome"), and a run whose only rows were refused as offline is INVALID.
+# Scope: one character's banked recipe over one 25 minute window, the analogue of the issue's realm read.
+# Fix: wow-overseer pull 3889 (squash commit below).
+decree: v1
+id: recipebook-skips-banked-recipes
+proves:
+  - repo: quadseven/wow-overseer
+    issue: 3888
+    criterion: "After roll, repeated use requests for the same banked items stop and a carried eligible recipe can still be learned normally."
+fix: {repo: quadseven/wow-overseer, commit: "84bd84437bed1364e9bd3262e4f0435fea59e419"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 25m
+cast:
+  - who: Uzza
+    set:
+      alive: true
+      free_backpack_slots: 1
+      items:
+        - {name: "Recipe: Swiftness Potion"}
+      at: {creature: "Thork"}
+    ceiling: "one Recipe: Swiftness Potion refilling the one backpack slot the world's copy frees; no level, gold, skill or spell"
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: uzza-has-the-alchemy-the-recipe-needs
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_skills WHERE guid = @Uzza AND skill = 171 AND value >= 60
+    expect: {scalar: "= 1"}
+  - name: a-swiftness-recipe-sits-in-uzzas-bank
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item
+      WHERE ci.guid = @Uzza AND ci.bag = 0 AND ci.slot BETWEEN 39 AND 66 AND ii.itemEntry = 2555
+    expect: {scalar: ">= 1"}
+  - name: a-swiftness-recipe-is-carried-in-the-backpack
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item
+      WHERE ci.guid = @Uzza AND ci.bag = 0 AND ci.slot BETWEEN 23 AND 38 AND ii.itemEntry = 2555
+    expect: {scalar: ">= 1"}
+  - name: no-saved-row-says-uzza-knows-the-recipe
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_spell WHERE guid = @Uzza AND spell = 2335
+    expect: {scalar: "= 0"}
+  - name: the-learn-executor-answered-a-row-for-uzza
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Uzza' AND kind = 'cast' AND source = 'recipebook'
+        AND created_at >= DATE_SUB(@t0, INTERVAL 30 MINUTE) AND result LIKE '%"outcome":%'
+    expect: {scalar: ">= 1"}
+  - name: the-banked-copy-is-still-in-the-bank
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_inventory ci JOIN item_instance ii ON ii.guid = ci.item
+      WHERE ci.guid = @Uzza AND ci.bag = 0 AND ci.slot BETWEEN 39 AND 66 AND ii.itemEntry = 2555
+    expect: {scalar: ">= 1"}
+  - name: no-use-row-names-a-banked-item
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command oc
+      JOIN character_inventory ci ON ci.guid = @Uzza AND oc.command = CONCAT('use guid:', ci.item)
+      WHERE oc.target_name = 'Uzza' AND oc.kind = 'cast' AND oc.source = 'recipebook'
+        AND oc.created_at >= DATE_SUB(@t0, INTERVAL 30 MINUTE) AND ci.bag = 0 AND ci.slot BETWEEN 39 AND 66
+    expect: {scalar: "= 0"}
+  - name: no-learn-row-is-refused-as-not-carried
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Uzza' AND kind = 'cast' AND source = 'recipebook'
+        AND created_at >= DATE_SUB(@t0, INTERVAL 30 MINUTE) AND detail = 'no carried item matches that guid or entry'
+    expect: {scalar: "= 0"}
+  - name: the-carried-recipe-was-learned
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Uzza' AND kind = 'cast' AND source = 'recipebook' AND status = 'applied'
+        AND created_at >= DATE_SUB(@t0, INTERVAL 30 MINUTE) AND result LIKE '%"entry":2555,%'
+    expect: {scalar: ">= 1"}

@@ -1,9 +1,8 @@
-"""The acore_world loot and chest reads of the quest catalogue (#3768).
+"""The shared acore_world quest loot and chest queries (#3768).
 
-questcatalogue.py used to keep its own copy of the creature drop and chest
-SQL, beside a second copy in classquest.py. The catalogue now reads both
-through load(read, scope): one place owns the query text, and a fix such as
-the creature_questitem branch (#1931) lands once.
+The quest catalogue reads both queries through load(read, scope).
+The bridge uses the same queries for class quests and questers and supplies
+the item scope for each read.
 
 load(read, scope) takes the item ids a quest asks for and returns LootFacts,
 the rows of the two reads as the driver returned them. An empty scope reads
