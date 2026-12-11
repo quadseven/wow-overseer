@@ -944,6 +944,8 @@ def _cooling(member: Member, action: str, recent) -> bool:
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     elif action == "sell" and sale_walk_passed(member.name, recent):
         minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
+    elif action == classreagents.ACTION and reagent_walk_passed(member.name, recent):
+        minutes = min(minutes, LEVEL_TRANSIENT_RETRY_MINUTES)
     return any(
         r.name == member.name
         and r.action == action
@@ -1032,6 +1034,20 @@ def sale_walk_passed(name, recent) -> bool:
     the corpse. The guild jobs walk wall (job_walk_backoff) still keeps a
     held member waiting until the hold has lapsed."""
     return _walk_passed(name, recent, "sell", PASSING_SALE_REASONS)
+
+
+def reagent_walk_passed(name, recent) -> bool:
+    """Whether this member's newest class reagent walk ended for a passing
+    vendor-walk reason (PASSING_SALE_REASONS) and nothing of it was served
+    (test_class_reagent_passing_refusal, #2622).
+
+    The trip then waits LEVEL_TRANSIENT_RETRY_MINUTES, not the hour: the live
+    rows read on 2026-12-03 had paladin and shaman walks refused while the
+    character was on a flight path, which says nothing about the vendor or
+    the road. A route through the other side's ground is not a passing
+    reason and keeps the full cooldown.
+    """
+    return _walk_passed(name, recent, classreagents.ACTION, PASSING_SALE_REASONS)
 
 
 def _walk_passed(name, recent, action, reasons) -> bool:
