@@ -12,6 +12,7 @@ from _stub_modules import PYMYSQL, stub_modules  # noqa: E402
 
 with stub_modules(pymysql=PYMYSQL):
     import questcatalogue as qc
+    import questworld as qw
     import questledger
     import questtickets as qt
     import questers
@@ -65,7 +66,7 @@ class WorldRows(unittest.TestCase):
                     {"entry": 1262, "name": "Finely Woven Cloak"},
                     {"entry": 1941, "name": "Cleverly Written Letter"},
                 ],
-                qc.DROP_SQL.format(ids="1262, 1941"): [],
+                qw.DROP_SQL.format(ids="1262, 1941"): [],
                 qc.REWARD_SQL.format(ids="1262, 1941"): [{"quest": 117, "item": 1262}],
                 qc.VENDOR_SQL.format(ids="1262, 1941"): [{"item": 1941, "entry": 277}],
             },
@@ -88,10 +89,10 @@ class WorldRows(unittest.TestCase):
                     {"entry": 2640, "name": "Miners' Gear"},
                     {"entry": 1941, "name": "Cleverly Written Letter"},
                 ],
-                qc.DROP_SQL.format(ids=ids): [],
+                qw.DROP_SQL.format(ids=ids): [],
                 qc.REWARD_SQL.format(ids=ids): [],
                 qc.VENDOR_SQL.format(ids=ids): [{"item": 1941, "entry": 277}],
-                qc.OBJECT_LOOT_SQL.format(ids=ids): [{"item": 2640, "entry": 2059}],
+                qw.OBJECT_LOOT_SQL.format(ids=ids): [{"item": 2640, "entry": 2059}],
             },
         )
         text = qt.body(116, catalogue[0], [], [], "")
@@ -107,7 +108,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="1262"): [
                     {"entry": 1262, "name": "Finely Woven Cloak"}
                 ],
-                qc.DROP_SQL.format(ids="1262"): [],
+                qw.DROP_SQL.format(ids="1262"): [],
                 qc.REWARD_SQL.format(ids="1262"): [],
                 qc.VENDOR_SQL.format(ids="1262"): [],
             },
@@ -137,10 +138,10 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids=ids): [
                     {"entry": item_id, "name": "Broken Tools"}
                 ],
-                qc.DROP_SQL.format(ids=ids): [],
+                qw.DROP_SQL.format(ids=ids): [],
                 qc.REWARD_SQL.format(ids=ids): [],
                 qc.VENDOR_SQL.format(ids=ids): [],
-                qc.OBJECT_LOOT_SQL.format(ids=ids): [],
+                qw.OBJECT_LOOT_SQL.format(ids=ids): [],
             },
         )[0]
         ledger = [
@@ -272,7 +273,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="1262"): [
                     {"entry": 1262, "name": "Finely Woven Cloak"}
                 ],
-                qc.DROP_SQL.format(ids="1262"): [{"item": 1262, "entry": 40}],
+                qw.DROP_SQL.format(ids="1262"): [{"item": 1262, "entry": 40}],
             },
         )[0]
         stall = {"quest": 116, "guid": 7, "reason": questers.STALLED}
@@ -300,7 +301,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="1353"): [
                     {"entry": 1353, "name": "Shaw's Report"}
                 ],
-                qc.DROP_SQL.format(ids="1353"): [],
+                qw.DROP_SQL.format(ids="1353"): [],
                 qc.REWARD_SQL.format(ids="1353"): [],
                 qc.VENDOR_SQL.format(ids="1353"): [],
             },
@@ -450,7 +451,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="3110"): [
                     {"entry": 3110, "name": "Tunnel Rat Ear"}
                 ],
-                qc.DROP_SQL.format(ids="3110"): [
+                qw.DROP_SQL.format(ids="3110"): [
                     {"item": 3110, "entry": entry}
                     for entry in (1172, 1173, 1174, 1175, 1176, 1177, 1202)
                 ],
@@ -509,10 +510,10 @@ class WorldRows(unittest.TestCase):
                     {"entry": 3407, "name": "Sapphire of Sky"},
                     {"entry": 3408, "name": "Rune of Nesting"},
                 ],
-                qc.DROP_SQL.format(ids="3405, 3406, 3407, 3408"): [],
+                qw.DROP_SQL.format(ids="3405, 3406, 3407, 3408"): [],
                 qc.REWARD_SQL.format(ids="3405, 3406, 3407, 3408"): [],
                 qc.VENDOR_SQL.format(ids="3405, 3406, 3407, 3408"): [],
-                qc.OBJECT_LOOT_SQL.format(ids="3405, 3406, 3407, 3408"): [
+                qw.OBJECT_LOOT_SQL.format(ids="3405, 3406, 3407, 3408"): [
                     {"item": 3405, "entry": 2740},
                     {"item": 3406, "entry": 2739},
                     {"item": 3407, "entry": 2741},
@@ -576,7 +577,7 @@ class WorldRows(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids="3622"): [
                     {"entry": 3622, "name": "Essence of Nightlash"}
                 ],
-                qc.DROP_SQL.format(ids="3622"): [{"item": 3622, "entry": 1983}],
+                qw.DROP_SQL.format(ids="3622"): [{"item": 3622, "entry": 1983}],
                 qc.REWARD_SQL.format(ids="3622"): [],
                 qc.VENDOR_SQL.format(ids="3622"): [],
             },

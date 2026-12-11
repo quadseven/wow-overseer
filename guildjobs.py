@@ -116,6 +116,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import attunestep
 import campaignplan
 import classask
 import classic
@@ -747,6 +748,11 @@ class Member:
     # not its own guid): it stands where its leader stands, so its standing
     # still says nothing of it (stood_still_step).
     follows: bool = False
+    # In a group at all, leading it or following (the snapshot's group leader
+    # is any guid but its own): a grouped member is not alone against a
+    # roaming elite (levelroute.lone_roamer's full group), so the unassigned
+    # seat's roamer walk-out and its hold pass it by (#3500).
+    grouped: bool = False
     # The guild vault spawn a banker stays beside (a Spot), set by bankerloop.
     vault: object = None
     # A raid seat's bag loop (#2609): what the item plan says to sell and to
@@ -768,6 +774,9 @@ class Member:
     # Untaken quests a quest item it carries names, takable by it
     # (questuntaken.Untaken, set by seatquests, #2648).
     untaken: tuple = ()
+    # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
+    # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
+    attune: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
@@ -2126,6 +2135,144 @@ def _untaken_step(m, cap, recent):
     return None
 
 
+# THE MOLTEN CORE ATTUNEMENT FOR A RAID SEAT OUTSIDE THE FAMILIES (#4091).
+# attunestep.seat_moves names the quest row a seat needs at Lothos Riftwaker
+# (`take` or `turnin` of Attunement to the Core); this walks the seat to his
+# spawn and writes that one kind='quest' row there, the way _untaken_step takes
+# a quest at its giver. Only a seat done levelling (levelling_first), in the
+# world, alive, out of a fight and walking alone. A step another pass holds the
+# seat for (a run, an order, another walk) is refused as every guild step is
+# (_step_refusal). Once a step was written, the seat is not sent again for
+# ATTUNE_RETRY_MINUTES, whatever the module answered.
+#
+# A SEAT ON THE OTHER CONTINENT CROSSES FIRST (#4101). Lothos stands on the
+# Eastern Kingdoms, and a seat at the level cap has no level step to carry it
+# across, so a seat on Kalimdor stood there for good. It gets one
+# `cross-to-map map:<id>` row (ATTUNE_CROSS_ACTION), no walk, as the weapon
+# step crosses (weapon_cross_step): held while its last crossing is young
+# (crossing_cooling) and never asked to a map the module refused it for good
+# (class_walls). Once it stands on Lothos's map, the next pass walks it to him.
+ATTUNE_ACTION = "attune"
+ATTUNE_RETRY_MINUTES = 60
+ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
+
+
+@dataclass(frozen=True)
+class Attune:
+    command: str  # "take quest:7848" or "turnin quest:7848"
+    quest: int
+    spot: Spot  # Lothos Riftwaker's spawn
+
+
+def _attune_of(said, spot):
+    """The Attune for one `<verb> quest:<id>` row, None for any other text."""
+    verb, _, quest = str(said or "").partition(" quest:")
+    if verb not in (attunestep.TAKE, attunestep.TURN_IN) or not quest.isdigit():
+        return None
+    return Attune(str(said), int(quest), spot)
+
+
+def with_attunement(members, moves, spot) -> list:
+    """The members, each named in `moves` (name -> quest row) given its
+    Attune toward `spot`, every other one given none. No spot, nobody."""
+    moves = moves if spot is not None else {}
+    return [
+        replace(m, attune=_attune_of((moves or {}).get(m.name), spot)) for m in members
+    ]
+
+
+def _attune_free(m) -> bool:
+    """A seat with an attunement row, done levelling, in the world and free
+    to go alone."""
+    if m.attune is None or levelling_first(m):
+        return False
+    return m.online and m.alive and not m.in_combat and not m.follows
+
+
+def _attune_may_go(m, recent) -> bool:
+    """A free seat (_attune_free) on Lothos's map, not sent lately."""
+    a = m.attune
+    if not _attune_free(m):
+        return False
+    if m.map_id is None or int(m.map_id) != int(a.spot.map_id):
+        return False
+    return not any(
+        r.name == m.name
+        and r.action == ATTUNE_ACTION
+        and int(r.age_minutes) < ATTUNE_RETRY_MINUTES
+        for r in recent or ()
+    )
+
+
+def _attune_walk(m, cap, far):
+    """(go, the walk row or None): no walk beside Lothos; no go when the far
+    walk slots are spent."""
+    spot = m.attune.spot
+    if _near(m, spot, attunestep.REACH_YARDS):
+        return True, None
+    if far is not None and _far_class_walk(m, spot, cap) and not far.take(m.name):
+        return False, None
+    command = spot.command + _cap_word(cap)
+    return True, guildcorps.Row(
+        "job", command, "", source_for(ATTUNE_ACTION + "-walk", m.name)
+    )
+
+
+def attune_cross_step(m, recent):
+    """The crossing of a free seat (_attune_free) standing on the other
+    classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
+    no walk. None while its last crossing is young, or once the module
+    refused it that map for good."""
+    if not _attune_free(m) or m.map_id is None:
+        return None
+    here, there = int(m.map_id), int(m.attune.spot.map_id)
+    if here == there or here not in classquest.CONTINENTS:
+        return None
+    if there not in classquest.CONTINENTS or there in class_walls(m.name, recent):
+        return None
+    if crossing_cooling(m.name, recent):
+        return None
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        m.attune.quest,
+        "%s crosses to %s by its faction's boat or zeppelin for Attunement to the "
+        "Core at Lothos Riftwaker" % (m.name, classquest.CONTINENTS[there]),
+        rows=(
+            guildcorps.Row(
+                "job",
+                classquest.cross_command(there),
+                "",
+                source_for(ATTUNE_CROSS_ACTION, m.name),
+            ),
+        ),
+        goal=classquest.CONTINENTS[there],
+    )
+
+
+def attune_step(m, recent, cap, far=None):
+    """The walk to Lothos and the quest row there, the crossing to his
+    continent first (attune_cross_step), or None."""
+    if not _attune_may_go(m, recent):
+        return attune_cross_step(m, recent)
+    go, walk = _attune_walk(m, cap, far)
+    if not go:
+        return None
+    a = m.attune
+    verb = "hands in" if a.command.startswith(attunestep.TURN_IN) else "takes"
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        a.quest,
+        "%s %s Attunement to the Core at Lothos Riftwaker" % (m.name, verb),
+        rows=(
+            guildcorps.Row("quest", a.command, "", source_for(ATTUNE_ACTION, m.name)),
+        ),
+        walk=walk,
+        goal=a.spot.name or "Lothos Riftwaker",
+    )
+
+
 # LISTING A SEAT'S SURPLUS AT A CITY AUCTIONEER (#2611). The item plan routes
 # some of a seat's stacks to the auction house; on a town stop the seat walks to
 # the nearest auctioneer its team can shop at and lists them, a few per visit,
@@ -3320,13 +3467,11 @@ def riding_due_skill(level, money, skills):
 
 
 def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, master=""):
-    """(step or None, a note) for a roster family member with Riding and no
-    mount (#2642), planned only in the gap between runs after Riding is held.
+    """Plan in-place use of a carried mount for an idle roster member (#2642).
 
-    Keeps `FAMILY_RIDING_FLOAT` over the price in place of a guild member's
-    purchase order, bounds every walk to `familyclass.WALK_YARDS`, and holds a
-    follower's walk or any unread ground the same way the riding errand's
-    holds do."""
+    The purchase decision keeps `FAMILY_RIDING_FLOAT` over the price. A vendor
+    walk and its bag-clearing step both wait for a roster-valid route. A
+    follower without a planned step stays silent."""
     if m.role != FAMILY or not m.eligible:
         return None, ""
     if not m.online or not m.alive or m.in_combat:
@@ -3353,6 +3498,16 @@ def family_mount_step(m, facts, recent, kept=None, book=None, crafters=None, mas
     )
     if getattr(m, "follows", False) and (step is None or step.walk is not None):
         return None, ""
+    if step is not None and (step.action != mountbuy.ACTION or step.walk is not None):
+        # The module refuses every walk-to-vendor for a roster character ("aim
+        # it through travel_npc"), as it does walk-to-trainer, and a make-room
+        # step exists only for that walk. Planning either writes a row that
+        # errors on every cooldown and never buys; only the in-place use of a
+        # carried mount can work.
+        return None, (
+            "%s waits to buy a mount: the module walks no roster character to a "
+            "vendor" % m.name
+        )
     return step, note
 
 
@@ -5477,6 +5632,8 @@ def _plan_ordered_member(member, inputs, state):
         return
     if member.role == UNASSIGNED and _plan_unassigned_escape(member, inputs, state):
         return
+    if member.role == UNASSIGNED and _plan_roamer_out(member, inputs, state):
+        return
     if member.role == UNASSIGNED and inputs.classes is not None:
         why = _plan_class_only_member(
             member,
@@ -5562,6 +5719,49 @@ def _plan_unassigned_escape(member, inputs, state) -> bool:
     if note:
         state.notes.append(note)
     state.lines[member.name] = doing
+    _commit_roster_step(member, step, inputs, state)
+    return True
+
+
+def _plan_roamer_out(member, inputs, state) -> bool:
+    """True when a solo seat outside the lineup was walked out of a zone whose
+    roaming elites reach its level, or held with no class step while that walk
+    waits (#3500).
+
+    The unassigned seat's only rung out of a kill zone was its death loop's
+    escape (#2152), and the loop needs MIN_DEATHS deaths in one hour
+    (deathloop.py): a devilsaur patrol kills a lone bot two or three times an
+    hour, so Drogg died twelve times over two days in Un'Goro and never
+    formed one. The zone read itself is the proof of danger — the same
+    guildlevel.roamer_why the level rung walks a roster member out by — and
+    the walk is the same level_step, whose choose never picks a roamer hub.
+    While the walk waits (its cooldown, a way that has killed the member, no
+    hub in reach, or it already stands at the flight master) the seat holds:
+    no class step goes out over it, the death loop's discipline without
+    waiting for five deaths in an hour. A member of a group keeps working
+    with it (the ticket's full group still may), and a member its death loop
+    already owns is left to that path."""
+    world = inputs.leveling
+    if world is None or _offer_for(inputs.loops, member.name) is not None:
+        return False
+    if not member.online or not member.alive or member.in_combat:
+        return False
+    if member.grouped or int(member.level or 0) >= guildlevel.LEVEL_CAP:
+        return False
+    if not guildlevel.roamer_why(member.level, member.zone_id, _roamers(world, member)):
+        return False
+    step, doing, note, quiet = _level_decision(member, world, inputs.recent, inputs.cap)
+    if step is None:
+        held = "%s plans no class step while it leaves the roaming elite: %s" % (
+            member.name,
+            note or quiet or doing or "its walk out waits",
+        )
+        state.lines[member.name] = held
+        state.notes.append(held)
+        return True
+    state.lines[member.name] = doing
+    if note:
+        state.notes.append(note)
     _commit_roster_step(member, step, inputs, state)
     return True
 
@@ -6860,7 +7060,7 @@ def _loop_first(
     )
     if found is not None:
         return found
-    if loop is None and risk is not None and _in_loop_zone(m, risk):
+    if risk is not None and _in_loop_zone(m, risk):
         return death_risk_first(
             m,
             risk,
@@ -7075,6 +7275,11 @@ def _member_step(
     )
     if found is not None:
         return found
+    # THE MOLTEN CORE ATTUNEMENT (#4091): after what keeps the seat playing,
+    # before its trades, PvP, post and ordinary job.
+    step = attune_step(m, recent, cap, far)
+    if step is not None:
+        return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
         m,
         levelling,
@@ -7470,21 +7675,47 @@ RESUME_MINUTES = 90
 # (#2014): a member whose hold never lifts is not walked at every pass for the
 # whole of RESUME_MINUTES; the loop's other rungs take it from there.
 RESUME_HELD_RETRIES = 3
+# The rows of one ask count once. The bridge writes one overseer row per
+# in-pass attempt of the onward walk (LOOP_HEARTH_WALK_RETRIES, 30 seconds
+# between attempts), so a held ask can stand in `recent` as three rows a
+# minute apart; read on the live realm on 2026-12-08, Krog's walk on after its
+# 13:33 hearth stood as three held rows written within 72 seconds, all three
+# counted, and the resume never asked again — the member stood walk-less at
+# its home (its zone is not outgrown, so no other rung walks it on) until its
+# own wandering took it back into the zone it had just escaped, where it died
+# 19 more times before the next hearth. Two asks stand at least one guild
+# jobs pass apart (900 seconds), so rows this close to the ask they retry are
+# that ask.
+RESUME_ASK_BURST_MINUTES = 5
 
 
 def _held_since_hearth(m, hearths, recent) -> int:
     """How many level walks of `m` the module refused as held by another verb
-    since its newest landed hearth (`hearths`, the applied hearth rows)."""
+    since its newest landed hearth (`hearths`, the applied hearth rows).
+
+    The rows of one ask count once (RESUME_ASK_BURST_MINUTES): the in-pass
+    attempts of a walk share the ask, so the retry bound stays a count of
+    asks, not of the rows one ask wrote."""
     landed = min(int(r.age_minutes) for r in hearths)
-    return sum(
-        1
-        for r in recent or ()
-        if r.name == m.name
-        and r.action == guildlevel.ACTION
-        and r.status == "error"
-        and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
-        and int(r.age_minutes) <= landed
+    ages = sorted(
+        (
+            int(r.age_minutes)
+            for r in recent or ()
+            if r.name == m.name
+            and r.action == guildlevel.ACTION
+            and r.status == "error"
+            and guildrun.HEARTH_HELD_WORDS in (r.refusal or r.reason or "")
+            and int(r.age_minutes) <= landed
+        ),
+        reverse=True,
     )
+    asks = 0
+    ask_age = None
+    for age in ages:
+        if ask_age is None or ask_age - age > RESUME_ASK_BURST_MINUTES:
+            asks += 1
+            ask_age = age
+    return asks
 
 
 # A landed death-loop hearth can keep its verb hold for a short time. Retry its
@@ -7800,6 +8031,14 @@ def death_loop_first(
     if not _in_loop_zone(m, loop):
         if food is not None:
             return food[0], food[1], "", ""
+        # BAG ROOM BEFORE THE WALK ON. A seat with full bags loots nothing and
+        # takes no upgrade, so it walks on to die in the next zone too: 90% of
+        # the members dying 12 or more times a day on 2026-12-09 had no free
+        # slot, and no seat among them banked anything in that day, because
+        # this rung's walk on came first on every pass.
+        step = seat_loop_first(m, kept, recent, cap)
+        if step is not None:
+            return step, step.said, held, ""
         step = death_loop_resume(
             m, loop, recent, leveling, cap, avoided_zones=avoided_zones
         )
@@ -9147,6 +9386,7 @@ CROSS_ACTIONS = frozenset(
         QUESTER_CROSS_ACTION,
         TRAIN_CROSS_ACTION,
         WEAPON_CROSS_ACTION,
+        ATTUNE_CROSS_ACTION,
         pvpgear.CROSS_ACTION,
     }
 )
@@ -9939,29 +10179,89 @@ def class_boat_step(m, move, spot, recent, hunts=None, now=0.0):
         class_crossing_cooling,
         hunts,
         now,
+        hearth_cross=True,
+    )
+
+
+def _home_off_island(m):
+    """True when the member's hearthstone is bound off the island (another map,
+    or the mainland of the island's map), False when it is bound on the island,
+    None when the bind cannot be read."""
+    home_map = getattr(m, "home_map", None)
+    home_x = getattr(m, "home_x", None)
+    home_y = getattr(m, "home_y", None)
+    if home_map is None or int(home_map) < 0 or home_x is None or home_y is None:
+        return None
+    ground = weaponskill.ground_of(home_map, home_x, home_y)
+    return ground == weaponskill.MAINLAND
+
+
+def island_hearth_step(m, recent):
+    """The hearth home of an islander whose boat the module refused (#3957),
+    or None: online and alive, its hearthstone bound off the island
+    (_home_off_island) and not used inside the hearth cooldown."""
+    if not (m.online and m.alive):
+        return None
+    if not _home_off_island(m):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    said = (
+        "%s hearths home to map %d: the module sails no boat off the island for it"
+        % (m.name, int(m.home_map))
+    )
+    return guildcorps.Step(
+        m.name,
+        "hearth",
+        0,
+        said,
+        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
     )
 
 
 def island_boat_step(
-    m, move, spot, recent, action, cross_action, cooling, hunts=None, now=0.0
+    m,
+    move,
+    spot,
+    recent,
+    action,
+    cross_action,
+    cooling,
+    hunts=None,
+    now=0.0,
+    *,
+    hearth_cross=False,
 ):
     """class_boat_step for any caller: the ride row is sourced as `cross_action`
     and held by that caller's crossing clock `cooling`. The class quest and the
-    quester (#2194) share this one step and this one hold."""
+    quester (#2194) share this one step and this one hold.
+
+    A WALLED BOAT IS LEFT BY THE HEARTHSTONE (#3957). Read on 2026-12-09: nine
+    of 13 guild members on Teldrassil had their hearthstones bound off the
+    island, and each was held on the module's boat refusal for six hours and
+    asked the same boat again, for days. With `hearth_cross` (a caller whose
+    `recent` carries the hearth rows, so the hearth cooldown is read), a
+    walled member bound off the island hearths there instead
+    (island_hearth_step). One bound on the island is held, named."""
     if not across_the_water(m, spot):
         return None
     if not m.alive:
         return None, move.said, _held_note(m, 0)
     wall = class_walls(m.name, recent).get(ISLAND_MAP)
     if wall:
+        refused = (
+            "%s: across the water; no boat step available (the module refused it: %s)"
+            % (m.name, wall)
+        )
+        if hearth_cross:
+            hearth = island_hearth_step(m, recent)
+            if hearth is not None:
+                return hearth, hearth.said, refused
         if hunts:
             hunts.pause(m.name, move.quest, now)
-        return (
-            None,
-            "",
-            "%s: across the water; no boat step available (the module refused it: %s)"
-            % (m.name, wall),
-        )
+        if hearth_cross and _home_off_island(m) is False:
+            refused += "; its hearthstone is bound on the island too"
+        return None, "", refused
     if cooling(m.name, recent):
         if hunts:
             hunts.pause(m.name, move.quest, now)

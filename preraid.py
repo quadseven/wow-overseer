@@ -184,6 +184,26 @@ def place_name(place: str) -> str:
 
 LEVEL_CAP = 60
 
+# preraidcatalog's states for the level 60 catalog (wow-overseer#3900). The
+# lines are what the page says in place of a plan that is not there.
+CATALOG_READY = "ready"
+CATALOG_BUILDING = "building"
+CATALOG_UNAVAILABLE = "unavailable"
+CATALOG_LINES = {
+    CATALOG_BUILDING: (
+        "The level 60 loot catalog is still being read on this realm, so the "
+        "pre-raid plan is not shown yet. The rest of this page is current."
+    ),
+    CATALOG_UNAVAILABLE: (
+        "The level 60 loot catalog could not be read just now, so the pre-raid "
+        "plan is not shown. The rest of this page is current, and the catalog "
+        "is read again on a later request."
+    ),
+    # A ready catalog with no items: the realm has no level 60 loot to plan.
+    CATALOG_READY: "The level 60 dungeons' loot tables could not be read on this realm.",
+}
+
+
 # A drop rarer than this per run is a world drop that happens to be possible
 # there, not a reason to go.
 MIN_CHANCE = 1.0
@@ -1426,6 +1446,8 @@ class Progress:
 
     rank   2 for the attunement, 1 for the key: which the planner puts first
     gains  whether a run advances it now (the objective can drop for us)
+    lothos whether a member must walk to Lothos Riftwaker first, to take the
+           attunement quest or to hand in a Core Fragment (#4092)
     """
 
     place: str
@@ -1433,6 +1455,7 @@ class Progress:
     needed: bool
     gains: bool
     line: str
+    lothos: bool = False
 
     @property
     def rank(self) -> int:
@@ -1478,6 +1501,9 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
         for n in unattuned
         if in_log.get(n, set()) & attune and not held.get(n, {}).get(CORE_FRAGMENT)
     ]
+    # Everyone else not attuned takes the quest or hands in a fragment, and
+    # both are at Lothos Riftwaker.
+    lothos = len(seeking) < len(unattuned)
     if seeking:
         line = (
             "Attunement to the Core: %s hold%s the quest and need%s a Core Fragment, "
@@ -1488,7 +1514,7 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
                 "s" if len(seeking) == 1 else "",
             )
         )
-        return Progress("blackrock-depths", ATTUNEMENT, True, True, line)
+        return Progress("blackrock-depths", ATTUNEMENT, True, True, line, lothos)
     carrying = [n for n in unattuned if held.get(n, {}).get(CORE_FRAGMENT)]
     if carrying:
         line = (
@@ -1498,14 +1524,14 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
                 "ies" if len(carrying) == 1 else "y",
             )
         )
-        return Progress("blackrock-depths", ATTUNEMENT, True, False, line)
+        return Progress("blackrock-depths", ATTUNEMENT, True, False, line, lothos)
     line = (
         "Attunement to the Core: %d of %d are not attuned and none holds the quest; "
         "each takes it from Lothos Riftwaker on Blackrock Mountain "
         "first, because the Core Fragment drops only for a holder"
         % (len(unattuned), len(names))
     )
-    return Progress("blackrock-depths", ATTUNEMENT, True, False, line)
+    return Progress("blackrock-depths", ATTUNEMENT, True, False, line, lothos)
 
 
 def _key(names, rewarded, held) -> Progress:
@@ -1701,12 +1727,17 @@ def family_view(
     rewarded_rows: list,
     log_rows: list,
     held_rows: list,
+    catalog: str = CATALOG_READY,
 ) -> dict:
     """build_view for one family off the Raid tab's reads.
 
     Which dungeons the family can go to is campaignplan's answer, the same
     refusals its planner and an operator's queue order are held to, so the
     page and the planner cannot disagree about where the next upgrade is.
+
+    `catalog` is preraidcatalog's state for `items`. Empty items under a
+    catalog that is still being read or failed say so in `line`: the plan is
+    not shown, and that is never the same as a finished plan.
     """
     wanted = set(names)
     rows = [r for r in member_rows or [] if r.get("name") in wanted]
@@ -1720,10 +1751,11 @@ def family_view(
             "weakest is %d." % (LEVEL_CAP, min(levels))
         )
     elif not items:
-        why_not = "The level 60 dungeons' loot tables could not be read on this realm."
+        why_not = CATALOG_LINES.get(catalog, CATALOG_LINES[CATALOG_UNAVAILABLE])
     if why_not:
         return {
             "line": why_not,
+            "catalog": catalog,
             "columns": list(COLUMNS),
             "members": [],
             "runs": [],
@@ -1743,7 +1775,9 @@ def family_view(
         [r for r in log_rows or [] if r.get("name") in wanted],
         [r for r in held_rows or [] if r.get("name") in wanted],
     )
-    return build_view(plans, open_places(reachable), refused, moved)
+    view = build_view(plans, open_places(reachable), refused, moved)
+    view["catalog"] = catalog
+    return view
 
 
 def _planner_facts(names, rows, family, items, held_rows):
