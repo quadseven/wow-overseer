@@ -594,7 +594,9 @@ class TheQuesterPass(unittest.TestCase):
             [(b.quest, b.reason) for b in recorded], [(3, questers.ENDER_MISSING)]
         )
 
-    def test_a_held_unique_reward_quest_the_plan_no_longer_reports_is_cleared_not_broken(self):
+    def test_a_held_unique_reward_quest_the_plan_no_longer_reports_is_cleared_not_broken(
+        self,
+    ):
         # A quest whose fixed unique reward is already owned is held by the
         # plan, not marked broken (#3547). A stale memo from an earlier
         # refusal must be cleared instead of re-emitted as a broken ledger row.
