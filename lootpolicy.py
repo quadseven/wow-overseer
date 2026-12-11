@@ -95,6 +95,10 @@ class Verdict:
     # guild's vault. Every other HOLD (an unread fact, a quest that names it)
     # moves nowhere.
     stays: bool = False
+    # A VENDOR verdict for common trade stock (a herb, a reagent, a potion):
+    # it may be sold, and it may also be deposited, so the item plan can bank
+    # a stack the sale pass keeps for a trade (#4167). Gray and junk never are.
+    bankable: bool = False
 
 
 def _int(value):
@@ -200,7 +204,7 @@ def decide(
         and not equipment
         and _int(row.get("item_class")) != _RECIPE_CLASS
     ):
-        return Verdict(VENDOR, "a common item no guild rule claims")
+        return Verdict(VENDOR, "a common item no guild rule claims", bankable=True)
     if equipment and (
         _int(row.get("required_level")) is None
         or _int(row.get("inventory_type")) is None
@@ -309,15 +313,20 @@ def allowed(verdict: Verdict, kind: str) -> bool:
     that is not about trash. The guild bank takes only what the policy files
     under BANK_OR_AUCTION (an upgrade goes to the guildmate it upgrades, a
     bound piece cannot be banked for the guild). The holder's own bank takes
-    that too, and a bound piece that stays with its holder. An unread fact, a
-    quest in the log that names the item, an upgrade for a guildmate and trash
-    are never deposited.
+    that too, and a bound piece that stays with its holder. Both banks also
+    take common trade stock (a VENDOR verdict marked `bankable`): the sale pass
+    keeps such a stack for a trade, and without the deposit it would stay in
+    the bags for good (#4167). An unread fact, a quest in the log that names
+    the item, an upgrade for a guildmate, gray and junk are never deposited.
     """
+    stock = verdict.route == VENDOR and verdict.bankable
     if kind == GUILD_DEPOSIT:
-        return verdict.route == BANK_OR_AUCTION
+        return verdict.route == BANK_OR_AUCTION or stock
     if kind == BANK_DEPOSIT:
-        return verdict.route == BANK_OR_AUCTION or (
-            verdict.route == HOLD and verdict.stays
+        return (
+            verdict.route == BANK_OR_AUCTION
+            or stock
+            or (verdict.route == HOLD and verdict.stays)
         )
     if kind == "disenchant":
         return verdict.route == DISENCHANT

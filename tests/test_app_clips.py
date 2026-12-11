@@ -98,6 +98,17 @@ class TheShelf(unittest.TestCase):
         self.assertIn("inv_sword_01.jpg", m)
         self.assertIn("Test Mines run 42", m)
 
+    def test_a_card_with_a_poster_shows_the_frame_and_one_without_does_not(self):
+        shown = dict(CLIPS[1], poster="/clips/clip-1-loot.jpg")
+        m = self.draw({"data": {"clips": [shown], "empty": "none"}, "loading": False})
+        self.assertIn('class="clip-poster"', m)
+        self.assertIn("/m/clips/clip-1-loot.jpg", m)
+        self.assertIn('data-clip="/clips/clip-1-loot.mp4"', m)
+        m = self.draw(
+            {"data": {"clips": [CLIPS[1]], "empty": "none"}, "loading": False}
+        )
+        self.assertNotIn("clip-poster", m)
+
     def test_a_loot_card_without_item_facts_is_the_plain_subject(self):
         m = self.draw(
             {"data": {"clips": [CLIPS[1]], "empty": "none"}, "loading": False}

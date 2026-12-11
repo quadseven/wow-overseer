@@ -4831,9 +4831,13 @@ def _ready_clip_path(name: str):
     root = os.path.realpath(CLIPS_DIR) if CLIPS_DIR else ""
     if not root or not os.path.isdir(root):
         return ""
+    # A poster is asked by its own name and judged by its video's row: the
+    # ledger holds the MP4, and only a ready clip's frame is ever served.
+    poster = name.endswith(".jpg")
+    asked = name[:-4] + ".mp4" if poster else name
     try:
         with realmread.Session(_connect) as rd:
-            rows = rd.rows(_CLIP_FILE_SQL, (name,), what="a clip file")
+            rows = rd.rows(_CLIP_FILE_SQL, (asked,), what="a clip file")
     except (pymysql.err.MySQLError, OSError):
         # What a ledger read raises: the driver's errors (the same class the
         # rest of this file catches) and a refused or dropped connection. A
@@ -4843,6 +4847,10 @@ def _ready_clip_path(name: str):
     stored = (rows[0].get("file_name") or "") if rows else ""
     if not stored or stored != os.path.basename(stored) or stored.startswith("."):
         return ""
+    if poster:
+        stored = clipcutter.poster_name(stored) or ""
+        if not stored:
+            return ""
     full = os.path.realpath(os.path.join(root, stored))
     return full if full.startswith(root + os.sep) and os.path.isfile(full) else ""
 
@@ -6282,7 +6290,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self.send_response(206 if span else 200)
-            clipserve.headers(size, span, send=self.send_header)
+            clipserve.headers(size, span, send=self.send_header,
+                              content_type=(clipserve.POSTER_TYPE
+                                            if found.endswith(".jpg")
+                                            else clipserve.CONTENT_TYPE))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             first, last = span if span else (0, size - 1)
@@ -8074,7 +8085,12 @@ class Handler(BaseHTTPRequestHandler):
             facts = clipledger.loot_facts(
                 fact_rows, ITEMS.icons, achievements.MAP_NAMES,
                 recap.zone_names(GEO.continents), runs)
-        return 200, clipledger.shelf([*rows, *lost], facts)
+        root = _clips_root()
+        posters = {r["file_name"] for r in rows if root and r.get("file_name")
+                   and clipcutter.poster_name(r["file_name"])
+                   and os.path.isfile(os.path.join(
+                       root, clipcutter.poster_name(r["file_name"])))}
+        return 200, clipledger.shelf([*rows, *lost], facts, posters)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""

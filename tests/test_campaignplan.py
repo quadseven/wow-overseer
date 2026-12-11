@@ -450,6 +450,89 @@ class WhichOne(unittest.TestCase):
         self.assertIsNone(campaignplan.heuristic([]))
 
 
+class ACappedFamilyOnKalimdorThatNeedsLothos(unittest.TestCase):
+    """Lothos Riftwaker stands on Blackrock Mountain, on the Eastern Kingdoms.
+    On the dev realm on 2026-12-11 Jug's and Zug's families needed him and
+    stood on Kalimdor, the attunement step waited for the campaign to cross,
+    and the planner kept choosing Dire Maul (#4092)."""
+
+    NAMES = [n for n, _l, _r in ALLIANCE]
+    # Dire Maul East is worth the most to the family, so a plan that reads
+    # the loot alone stays on Kalimdor.
+    UPGRADES = {
+        "dire-maul-east-east": (preraid.Gain("Grug", 4, 0.8, 40.0, "a helm"),),
+        "blackrock-depths": (preraid.Gain("Grug", 1, 0.2, 10.0, "a ring"),),
+        "scholomance": (preraid.Gain("Grug", 1, 0.2, 12.0, "a cloak"),),
+    }
+    # Somebody holds the Seal, so the Upper Spire key pulls nobody anywhere.
+    SEALED = [{"name": "Grug", "entry": preraid.SEAL_OF_ASCENSION, "count": 1}]
+
+    def setUp(self):
+        import crossing
+
+        crossing.note_module_crossing("boards")
+        self.addCleanup(crossing.note_module_crossing, "")
+
+    def plan(self, map_id=KALIMDOR, rewarded=(), log=(), items=()):
+        progress = preraid.progress(
+            self.NAMES, list(rewarded), list(log), self.SEALED + list(items)
+        )
+        opts = campaignplan.options(
+            facts(
+                ALLIANCE,
+                map_id,
+                level=campaignplan.LEVEL_CAP,
+                upgrades=self.UPGRADES,
+                progress=progress,
+            )
+        )
+        return opts, campaignplan.heuristic(opts)
+
+    def test_nobody_holding_the_quest_sends_the_family_to_blackrock_mountain(self):
+        _opts, pick = self.plan()
+        self.assertEqual(pick.keyword, "blackrock-depths")
+        self.assertEqual(pick.continent, "the Eastern Kingdoms")
+        self.assertIn("Lothos Riftwaker", campaignplan.heuristic_why(pick))
+
+    def test_only_eastern_kingdoms_doors_are_offered_so_jev_cannot_stay(self):
+        opts, _pick = self.plan()
+        self.assertTrue(opts)
+        self.assertEqual(
+            {o.continent for o in opts}, {"the Eastern Kingdoms"}, keywords(opts)
+        )
+        self.assertNotIn("dire-maul-east-east", keywords(opts))
+
+    def test_jev_is_told_why_each_door_over_there_is_offered(self):
+        opts, _pick = self.plan()
+        state, _questions = jev_choices.dungeon_question(self.facts_for(), opts)
+        said = {d["door"]: d["raid_progress"] for d in state["dungeons"]}
+        self.assertIn("Lothos Riftwaker", said["scholomance"])
+        self.assertIn("Lothos Riftwaker", said["blackrock-depths"])
+
+    def facts_for(self):
+        return facts(ALLIANCE, KALIMDOR, level=campaignplan.LEVEL_CAP)
+
+    def test_a_fragment_to_hand_in_crosses_too(self):
+        log = [{"name": n, "quest": 7848, "status": 1} for n in self.NAMES]
+        items = [
+            {"name": n, "entry": preraid.CORE_FRAGMENT, "count": 1} for n in self.NAMES
+        ]
+        _opts, pick = self.plan(log=log, items=items)
+        self.assertEqual(pick.continent, "the Eastern Kingdoms")
+
+    def test_an_attuned_family_keeps_the_current_choice(self):
+        done = [{"name": n, "quest": 7848} for n in self.NAMES]
+        _opts, pick = self.plan(rewarded=done)
+        self.assertEqual(pick.keyword, "dire-maul-east-east")
+        self.assertEqual(pick.lothos, 0)
+
+    def test_a_family_already_on_the_eastern_kingdoms_is_left_to_the_step(self):
+        """There the attunement step walks the family to Lothos itself."""
+        opts, _pick = self.plan(map_id=EASTERN_KINGDOMS)
+        self.assertIn("dire-maul-east-east", keywords(opts))
+        self.assertTrue(all(o.lothos == 0 for o in opts))
+
+
 class WhenToPlan(unittest.TestCase):
     def q(self, keyword="wailing", runs=12, status="active", source="web:overseer"):
         return {
