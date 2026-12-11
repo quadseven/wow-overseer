@@ -14,12 +14,21 @@ members in scope are listed, and the unplaced ride every scope. A
 failed source is a partial answer with null members, never an empty
 world, and an empty world that was measured keeps its clock null,
 because nothing was fresh.
+
+The payload is shared for five seconds, the window the existing map
+route keeps, across every scope: callers inside it make one build, not
+one each, and age_seconds cannot move the content version inside the
+window. No stale window, matching that route, and a failed build is
+never kept (readcache). The answer builder never mutates the payload
+it reads, so scopes can share it.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+
+from apiv2._context import shared_build
 
 from . import _envelope
 
@@ -32,6 +41,7 @@ PLACEMENTS = (
     "instance_entrance_clamped",
 )
 FACTIONS = ("alliance", "horde", "neutral")
+TTL_SECONDS = 5.0
 
 
 def _whole(value) -> bool:
@@ -51,7 +61,6 @@ def _member(row) -> dict | None:
         or not isinstance(row.get("combat"), bool)
         or not isinstance(row.get("bot"), bool)
         or not _whole(row.get("age_seconds"))
-        or row["age_seconds"] < 0
     ):
         return None
     fields = (
@@ -64,7 +73,11 @@ def _member(row) -> dict | None:
         "bot",
         "age_seconds",
     )
-    return {field: row[field] for field in fields}
+    held = {field: row[field] for field in fields}
+    # A row stamped slightly ahead of the database clock reads as a
+    # negative age; the row is readable, so the age clamps to zero.
+    held["age_seconds"] = max(0, held["age_seconds"])
+    return held
 
 
 def _dot(row, continents: dict) -> dict | None:
@@ -72,7 +85,8 @@ def _dot(row, continents: dict) -> dict | None:
     if member is None:
         return None
     if (
-        row.get("continent") not in continents
+        not isinstance(row.get("continent"), str)
+        or row["continent"] not in continents
         or row.get("placement") not in PLACEMENTS
         or not isinstance(row.get("instance"), bool)
         or any(
@@ -124,13 +138,12 @@ def _answer(now_at, continent, continents, payload) -> dict:
     if not isinstance(payload, dict):
         return _failed(now_at, continent)
     dots, lost = payload.get("dots"), payload.get("unplaced_members")
-    freshest = payload.get("freshest_seconds")
-    if (
-        not isinstance(dots, list)
-        or not isinstance(lost, list)
-        or not (freshest is None or (_whole(freshest) and freshest >= 0))
-    ):
+    if not isinstance(dots, list) or not isinstance(lost, list):
         return _failed(now_at, continent)
+    # The clock alone never fails the world: a future stamp clamps to
+    # zero, and a clock of any other shape is unmeasured, named below.
+    clock = payload.get("freshest_seconds")
+    freshest = max(0, clock) if _whole(clock) else None
     placed = [_dot(row, continents) for row in dots]
     unplaced = [_member(row) for row in lost]
     unreadable = sum(1 for row in [*placed, *unplaced] if row is None)
@@ -169,7 +182,11 @@ def _answer(now_at, continent, continents, payload) -> dict:
         unplaced_members=[row for row in unplaced if row is not None],
         freshest_seconds=freshest,
     )
-    state = _envelope.PARTIAL if unreadable else _envelope.OK
+    # Members with no measured clock are a partial answer, never an
+    # ok source with an unnamed cost; an empty world keeps its null
+    # clock and stays measured, because nothing was fresh.
+    unclocked = freshest is None and bool(dots or lost)
+    state = _envelope.PARTIAL if unreadable or unclocked else _envelope.OK
     sources = {"map": _envelope.source(state, now_at)}
     return _envelope.envelope(now_at, sources, unknowns, data)
 
@@ -179,14 +196,26 @@ def worldmap(query: dict, ctx) -> tuple[int, dict]:
     continents = ctx.server.GEO.continents
     values = query.get("continent")
     continent = None if values is None else str(values[0]) if values else ""
-    if continent is not None and continent not in continents:
+    # A repeated parameter is refused, never first wins: a good first
+    # value must not smuggle a bad second one past the check.
+    if (values and len(values) > 1) or (
+        continent is not None and continent not in continents
+    ):
         return 400, {
             "error": "bad continent",
             "continents": sorted(continents),
         }
     now_at = int(time.time())
     try:
-        payload = ctx.server.map_read()
+        # The read opens its own connection, so the shared build needs
+        # nothing from this request's reader.
+        payload = shared_build(
+            ctx,
+            "/api/v3/map:payload",
+            lambda shared_ctx: shared_ctx.server.map_read(),
+            ttl=TTL_SECONDS,
+            stale=0.0,
+        )
     except Exception:  # noqa: BLE001 - one source down is a partial answer
         log.exception("v3 map: the map read failed")
         return 200, _failed(now_at, continent)

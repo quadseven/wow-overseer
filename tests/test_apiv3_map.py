@@ -5,6 +5,7 @@ builder under it: synthetic snapshot rows in, the envelope a page would
 draw out. No snapshot or realm behavior is here.
 """
 
+import contextlib
 import json
 import logging
 import pathlib
@@ -19,6 +20,7 @@ sys.path.insert(0, str(HERE))
 with stub_modules(pymysql=PYMYSQL):
     import apiv3
     import map_server
+    import readcache
     from apiv2._context import Context
     from map_core import build_payload
     from transform import Geometry
@@ -151,6 +153,172 @@ class TheMapRead(unittest.TestCase):
         self.assertTrue(answer["partial"])
         self.assertIn("members.unreadable_members", answer["unknowns"])
         self.assertNotIn("Broken", [m["name"] for m in answer["data"]["members"]])
+
+    def test_a_wrong_typed_row_is_one_unreadable_member_never_a_raise(self):
+        # Whatever JSON shape one row carries, the rest of the world
+        # still answers: a list continent used to raise TypeError out
+        # of the builder and turn one bad row into the shared 503.
+        good = world()
+        wrong = ([], {}, None, 1.5)
+        fields = {
+            field: wrong
+            for field in (
+                "name",
+                "level",
+                "map_id",
+                "faction",
+                "zone",
+                "combat",
+                "bot",
+                "age_seconds",
+                "continent",
+                "placement",
+                "instance",
+            )
+        }
+        # A fraction is a number, so its wrong shapes are the rest.
+        fields["u"] = fields["v"] = ([], {}, None, "words", True, 1.5)
+        for field, shapes in fields.items():
+            for shape in shapes:
+                payload = world()
+                broken = dict(payload["dots"][0], name="Broken")
+                broken[field] = shape
+                payload["dots"] = [*payload["dots"], broken]
+                code, answer = get(payload=payload)
+                self.assertEqual(code, 200, (field, shape))
+                self.assertTrue(answer["partial"], (field, shape))
+                self.assertIn(
+                    "members.unreadable_members",
+                    answer["unknowns"],
+                    (field, shape),
+                )
+                self.assertEqual(
+                    len(answer["data"]["members"]),
+                    len(good["dots"]),
+                    (field, shape),
+                )
+        for row_shape in ([], None, "words", 7):
+            payload = world()
+            payload["dots"] = [*payload["dots"], row_shape]
+            payload["unplaced_members"] = [*payload["unplaced_members"], row_shape]
+            code, answer = get(payload=payload)
+            self.assertEqual(code, 200, row_shape)
+            self.assertTrue(answer["partial"], row_shape)
+            self.assertEqual(len(answer["data"]["members"]), len(good["dots"]))
+        payload = world()
+        broken = dict(payload["unplaced_members"][0], faction=["horde"])
+        payload["unplaced_members"] = [*payload["unplaced_members"], broken]
+        code, answer = get(payload=payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(answer["partial"])
+        self.assertEqual(len(answer["data"]["unplaced_members"]), 1)
+
+    def test_a_future_snapshot_clock_is_clamped_not_a_null_world(self):
+        # A row stamped slightly ahead of the database clock reads as
+        # a negative age. The dots are readable, so the clock clamps
+        # to zero and the world stays.
+        payload = world()
+        payload["dots"][0]["age_seconds"] = -2
+        payload["freshest_seconds"] = -2
+        code, answer = get(payload=payload)
+        self.assertEqual(code, 200)
+        self.assertFalse(answer["partial"])
+        self.assertEqual(len(answer["data"]["members"]), 4)
+        self.assertEqual(answer["data"]["freshest_seconds"], 0)
+        ages = {m["name"]: m["age_seconds"] for m in answer["data"]["members"]}
+        self.assertEqual(ages["Measured"], 0)
+
+    def test_a_null_or_wrong_clock_with_members_is_partial_not_ok(self):
+        for clock in (None, [], {}, "words", 1.5, True):
+            payload = world()
+            payload["freshest_seconds"] = clock
+            code, answer = get(payload=payload)
+            self.assertEqual(code, 200, clock)
+            self.assertTrue(answer["partial"], clock)
+            self.assertEqual(answer["sources"]["map"]["state"], "partial", clock)
+            self.assertIn("freshest_seconds", answer["unknowns"], clock)
+            self.assertIsNone(answer["data"]["freshest_seconds"], clock)
+            self.assertEqual(len(answer["data"]["members"]), 4, clock)
+
+    def test_a_repeated_continent_is_refused_never_first_wins(self):
+        for asked in (["0", "nowhere"], ["0", "1"], ["0", "0"]):
+            code, answer = get({"continent": asked}, world())
+            self.assertEqual(code, 400, asked)
+            self.assertIn("continent", answer["error"], asked)
+
+    def test_a_clamped_instance_entrance_names_both_facts(self):
+        # No committed entrance falls outside its region, so the
+        # geometry is synthetic: an entrance past the region edge
+        # surfaces clamped, and the kind says both things.
+        geo = Geometry(
+            continents={
+                "0": {
+                    "name": "Synthetic",
+                    "left": 100.0,
+                    "right": -100.0,
+                    "top": 100.0,
+                    "bottom": -100.0,
+                    "zones": [],
+                }
+            },
+            entrances={"34": {"map": 0, "x": 9999.0, "y": 9999.0}},
+        )
+        key, u, v, kind = geo.placement(34, 0.0, 0.0)
+        self.assertEqual((key, kind), ("0", "instance_entrance_clamped"))
+        self.assertEqual((u, v), (0.0, 0.0))
+
+    def test_callers_inside_the_window_share_one_map_build(self):
+        # The decision #4169 asked for: the payload is shared for the
+        # same five seconds the existing map route keeps, across
+        # scopes, so age_seconds cannot move the content version
+        # inside the window and N callers make one build, not N.
+        calls = []
+
+        def read():
+            calls.append(1)
+            return world()
+
+        shared = readcache.ReadCache(
+            5.0, open_reader=lambda: contextlib.nullcontext(None)
+        )
+        ctx = Context(
+            read=None,
+            server=SimpleNamespace(map_read=read, GEO=GEO),
+            shared=shared,
+        )
+        answers = [
+            apiv3.handle("/api/v3/map", query, ctx)
+            for query in ({}, {"continent": ["0"]}, {"continent": ["1"]}, {})
+        ]
+        print(f"map shared build: {len(answers)} requests, {len(calls)} build")
+        self.assertEqual([code for code, _a in answers], [200] * 4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(answers[0][1]["version"], answers[3][1]["version"])
+        self.assertEqual(answers[0][1]["data"], answers[3][1]["data"])
+
+    def test_a_failed_shared_build_is_never_kept(self):
+        calls = []
+
+        def read():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("private words")
+            return world()
+
+        shared = readcache.ReadCache(
+            5.0, open_reader=lambda: contextlib.nullcontext(None)
+        )
+        ctx = Context(
+            read=None,
+            server=SimpleNamespace(map_read=read, GEO=GEO),
+            shared=shared,
+        )
+        _code, failed = apiv3.handle("/api/v3/map", {}, ctx)
+        _code, healed = apiv3.handle("/api/v3/map", {}, ctx)
+        self.assertTrue(failed["partial"])
+        self.assertIsNone(failed["data"]["members"])
+        self.assertFalse(healed["partial"])
+        self.assertEqual(len(calls), 2)
 
     def test_the_existing_route_shares_the_public_read(self):
         self.assertTrue(callable(map_server.map_read))
