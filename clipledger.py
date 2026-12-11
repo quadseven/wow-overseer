@@ -649,8 +649,15 @@ def delete_expired(cur, root: str) -> int:
             if poster:
                 try:
                     os.unlink(os.path.join(root, poster))
-                except OSError:
-                    pass
+                except FileNotFoundError:
+                    pass  # a clip saved before posters, or one whose frame was never cut
+                except OSError as exc:
+                    log.warning(
+                        "expired clip %s: poster %s not removed: %s",
+                        r["id"],
+                        poster,
+                        exc.strerror or exc,
+                    )
         cur.execute(_TO_DELETED, (note, r["id"]))
         done += 1 if cur.rowcount else 0
     return done

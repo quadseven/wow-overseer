@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import clipcutter
 import clipledger
@@ -77,6 +78,50 @@ class WritePoster(unittest.TestCase):
             self.assertEqual(os.listdir(root), ["clip-1-loot.mp4"])
 
 
+class PosterFailures(unittest.TestCase):
+    """The failure branches, with the decoder stubbed so they run anywhere."""
+
+    def _video(self, root):
+        video = os.path.join(root, "clip-1-loot.mp4")
+        with open(video, "wb") as f:
+            f.write(b"video")
+        return video
+
+    def test_a_slow_decode_leaves_no_poster_and_no_part(self):
+        def slow(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+        with tempfile.TemporaryDirectory() as root:
+            video = self._video(root)
+            with (
+                mock.patch.object(
+                    clipcutter.shutil, "which", return_value="/bin/ffmpeg"
+                ),
+                mock.patch.object(
+                    clipcutter.subprocess, "run", side_effect=slow
+                ) as run,
+            ):
+                self.assertFalse(clipcutter.write_poster(video))
+            self.assertEqual(run.call_args.kwargs["timeout"], clipcutter.POSTER_SECONDS)
+            self.assertEqual(os.listdir(root), ["clip-1-loot.mp4"])
+
+    def test_a_folder_that_refuses_the_write_logs_one_warning(self):
+        with tempfile.TemporaryDirectory() as root:
+            video = self._video(root)
+            refused = PermissionError(13, "Permission denied")
+            with (
+                mock.patch.object(
+                    clipcutter.shutil, "which", return_value="/bin/ffmpeg"
+                ),
+                mock.patch.object(clipcutter.tempfile, "mkstemp", side_effect=refused),
+                self.assertLogs(clipcutter.log, "WARNING") as logs,
+            ):
+                self.assertFalse(clipcutter.write_poster(video))
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("clip-1-loot.jpg", logs.output[0])
+            self.assertEqual(os.listdir(root), ["clip-1-loot.mp4"])
+
+
 class ShelfPoster(unittest.TestCase):
     def test_the_shelf_names_a_poster_only_for_a_clip_that_has_one(self):
         got = clipledger.shelf([row()], posters={"clip-1-loot.mp4"})
@@ -109,6 +154,29 @@ class ExpiredPoster(unittest.TestCase):
             cur = _Cursor([{"id": 1, "file_name": "clip-1-loot.mp4"}])
             self.assertEqual(clipledger.delete_expired(cur, root), 1)
             self.assertEqual(os.listdir(root), [])
+
+    def test_a_clip_with_no_poster_expires_without_a_warning(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "clip-1-loot.mp4"), "wb") as f:
+                f.write(b"x")
+            cur = _Cursor([{"id": 1, "file_name": "clip-1-loot.mp4"}])
+            with self.assertNoLogs(clipledger.log, "WARNING"):
+                self.assertEqual(clipledger.delete_expired(cur, root), 1)
+            self.assertEqual(os.listdir(root), [])
+
+    def test_a_poster_that_cannot_be_removed_logs_a_warning(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "clip-1-loot.mp4"), "wb") as f:
+                f.write(b"x")
+            os.mkdir(
+                os.path.join(root, "clip-1-loot.jpg")
+            )  # unlink refuses a directory
+            cur = _Cursor([{"id": 1, "file_name": "clip-1-loot.mp4"}])
+            with self.assertLogs(clipledger.log, "WARNING") as logs:
+                self.assertEqual(clipledger.delete_expired(cur, root), 1)
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("poster clip-1-loot.jpg not removed", logs.output[0])
+            self.assertEqual(os.listdir(root), ["clip-1-loot.jpg"])
 
 
 if __name__ == "__main__":

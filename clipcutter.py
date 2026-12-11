@@ -154,7 +154,8 @@ def write_poster(video: str) -> bool:
     The frame a second in is asked first, so a clip that opens on a fade
     still shows the moment; a clip shorter than that gives its first frame.
     Best effort by design: no decoder, an unreadable body or a slow decode
-    leaves no poster and no part behind, never a failed upload. The decoder
+    leaves no poster and no part behind, never a failed upload; a folder
+    or decoder that refuses with an OS error also logs one warning. The decoder
     is named by path and every argument is a separate word, so nothing in a
     file name reaches a shell."""
     name = poster_name(os.path.basename(video))
@@ -193,7 +194,10 @@ def write_poster(video: str) -> bool:
             if got.returncode == 0 and os.path.getsize(tmp) > 0:
                 os.replace(tmp, target)
                 return True
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            return False
+        except OSError as exc:
+            log.warning("clip poster %s not written: %s", name, exc.strerror or exc)
             return False
         finally:
             _discard(tmp)
