@@ -2,8 +2,11 @@
 Lothos Riftwaker, which quest row each member gets there, and when the planner
 waits for it."""
 
+import ast
+import logging
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -314,6 +317,87 @@ class TheBridgeCarriesItOut(unittest.TestCase):
 
     def test_the_hold_has_a_limit(self):
         self.assertIn("if now - since <= attunestep.HOLD_LIMIT_SECONDS:", BRIDGE)
+
+
+def _hold_spent_owner(clock):
+    """An object carrying bridge.py's own _attune_hold_spent, on a fake clock."""
+    node = next(
+        n
+        for n in ast.walk(ast.parse(BRIDGE))
+        if isinstance(n, ast.FunctionDef) and n.name == "_attune_hold_spent"
+    )
+    space = {
+        "attunestep": attunestep,
+        "time": types.SimpleNamespace(monotonic=lambda: clock[0]),
+        "log": logging.getLogger("test-attunestep"),
+    }
+    module = ast.Module(body=[node], type_ignores=[])
+    exec(compile(module, "bridge.py", "exec"), space)  # noqa: S102 - bridge.py's own method
+    owner = types.SimpleNamespace(_attune_said={}, _attune_since={})
+    owner.spent = types.MethodType(space["_attune_hold_spent"], owner)
+    return owner
+
+
+class TheHoldLimit(unittest.TestCase):
+    """The limit on holding the planner (#2424). Live on 2026-12-08 a family
+    waited past it for the profession loop's farm job; when the job ended the
+    step said 'Tug walks the family to Lothos Riftwaker' for 13 minutes, and
+    the spent hold kept that walk from ever being claimed."""
+
+    LIMIT = attunestep.HOLD_LIMIT_SECONDS
+
+    def setUp(self):
+        self.clock = [1000.0]
+        self.owner = _hold_spent_owner(self.clock)
+        family = [member(n) for n in FAMILY]
+        self.wait = attunestep.step(facts(family, job="farm:herbalism"))
+        self.go = attunestep.step(facts(family))
+        self.free = attunestep.step(facts(family, due=False))
+        self.assertEqual(
+            (self.wait.verdict, self.wait.hold_planner), (attunestep.WAIT, True)
+        )
+        self.assertEqual((self.go.verdict, self.go.hold_planner), (attunestep.GO, True))
+        self.assertFalse(self.free.hold_planner)
+
+    def spent(self, step, at):
+        self.clock[0] = 1000.0 + at
+        return self.owner.spent("Grug", "Grug's family", step)
+
+    def test_a_wait_for_another_job_is_given_back_past_the_limit(self):
+        self.assertFalse(self.spent(self.wait, 0))
+        self.assertFalse(self.spent(self.wait, self.LIMIT))
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+
+    def test_a_spent_wait_does_not_spend_the_walk(self):
+        self.spent(self.wait, 0)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+        self.assertFalse(self.spent(self.go, self.LIMIT + 120))
+        self.assertFalse(self.spent(self.go, 2 * self.LIMIT))
+
+    def test_the_walk_has_its_own_limit(self):
+        self.spent(self.wait, 0)
+        self.spent(self.go, 600)
+        self.assertFalse(self.spent(self.go, 600 + self.LIMIT))
+        self.assertTrue(self.spent(self.go, 660 + self.LIMIT))
+
+    def test_going_back_to_the_wait_does_not_restart_its_clock(self):
+        self.spent(self.wait, 0)
+        self.spent(self.go, 600)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+
+    def test_the_stretch_ends_when_the_step_stops_holding(self):
+        self.spent(self.wait, 0)
+        self.assertTrue(self.spent(self.wait, self.LIMIT + 60))
+        self.assertFalse(self.spent(self.free, self.LIMIT + 120))
+        self.assertFalse(self.spent(self.wait, self.LIMIT + 180))
+
+    def test_the_give_back_is_said_once_not_every_pass(self):
+        self.spent(self.wait, 0)
+        with self.assertLogs("test-attunestep", "WARNING") as said:
+            self.spent(self.wait, self.LIMIT + 60)
+            self.spent(self.wait, self.LIMIT + 180)
+            self.spent(self.wait, self.LIMIT + 300)
+        self.assertEqual(len(said.records), 1)
 
 
 if __name__ == "__main__":
