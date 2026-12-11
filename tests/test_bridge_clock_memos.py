@@ -19,6 +19,7 @@ import unittest
 import bank
 import craft_rhythm
 import guildroute
+import guildrun
 import tradechoice
 import vendor_stall
 
@@ -396,6 +397,7 @@ class Wiring(unittest.TestCase):
             "_material_requests",
             "_tool_requests",
             "_bag_room_since",
+            "_attune_hold_since",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -410,10 +412,112 @@ class Wiring(unittest.TestCase):
                 "material_request",
                 "tool_request",
                 "bag_room",
+                "attune_hold",
             },
             set(kinds),
         )
         self.assertTrue(all(len(kind) <= 32 for kind in kinds))
+
+
+class ExpiringStore(Store):
+    """The store with its expiry: _memo_read drops a row past its `expires`."""
+
+    def __init__(self, clock):
+        super().__init__()
+        self.clock, self.expires = clock, {}
+
+    def upsert(self, kind, subject, value, since, expires):
+        super().upsert(kind, subject, value, since, expires)
+        self.expires[kind, subject] = expires
+
+    def read(self, kind):
+        now = self.clock.time()
+        return {
+            s: v
+            for (k, s), v in self.rows.items()
+            if k == kind and self.expires.get((k, s), now + 1) > now
+        }
+
+
+def _bag_room_module(clock, store):
+    """The bridge's real bag-room wait: its memo, its codec and _bag_room_short."""
+    memo = _memo_module(clock, store)
+    ns = dict(vars(memo))
+    ns["guildrun"] = guildrun
+    nodes = _bridge_nodes(
+        "BAG_WAIT_MEMO_SECONDS",
+        "BAG_WAIT_RENEW_SECONDS",
+        "_bag_wait_memo",
+        "_bag_wait_from_memo",
+        "_bag_wait_clock",
+        "_bag_room_short",
+    )
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "bridge.py", "exec"), ns)  # noqa: S102 - bridge.py's own source
+    return types.SimpleNamespace(**ns)
+
+
+class ALongShortageOutlivesTheMemo(unittest.TestCase):
+    """On 2026-12-11 a deploy held 42 Bonkers and 34 Cave seats "short of bag
+    room" for 20 minutes, though most had been short for hours: the memo row
+    was written once, when the shortage began, and expired 6 hours later, so a
+    seat short for longer came back from a restart with no clock (#2597)."""
+
+    FACTS = {"bag_room": {"Full": 0}, "rows": []}
+
+    def _bridge(self, clock, store):
+        module = _bag_room_module(clock, store)
+        owner = types.SimpleNamespace()
+        owner._bag_room_since = _clocks(module, "_bag_room_since")
+        owner._bag_room_since.restore()
+        return module, owner
+
+    def test_a_seat_short_for_seven_hours_is_free_after_a_restart(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        module, owner = self._bridge(clock, store)
+        for _minute in range(7 * 60):
+            module._bag_room_short(owner, self.FACTS)
+            clock.tick(60.0)
+        self.assertEqual(frozenset(), module._bag_room_short(owner, self.FACTS))
+        clock.restart(60.0)
+        module, owner = self._bridge(clock, store)
+        self.assertEqual(
+            frozenset(),
+            module._bag_room_short(owner, self.FACTS),
+            "a restart must not hold a seat that has waited out its bag-room wait",
+        )
+
+    def test_the_renewal_writes_once_an_hour_not_every_pass(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        module, owner = self._bridge(clock, store)
+        for _minute in range(3 * 60):
+            module._bag_room_short(owner, self.FACTS)
+            clock.tick(60.0)
+        writes = [w for w in store.writes if w[0] == "bag_room"]
+        self.assertLessEqual(len(writes), 4, writes)
+
+    def test_a_restored_row_is_renewed_on_the_first_pass(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        module, owner = self._bridge(clock, store)
+        module._bag_room_short(owner, self.FACTS)
+        clock.tick(5 * 3600)
+        clock.restart(60.0)
+        module, owner = self._bridge(clock, store)
+        module._bag_room_short(owner, self.FACTS)
+        clock.tick(2 * 3600)
+        clock.restart(60.0)
+        module, owner = self._bridge(clock, store)
+        self.assertEqual(frozenset(), module._bag_room_short(owner, self.FACTS))
+
+    def test_room_made_still_deletes_the_row(self):
+        clock = Clock()
+        store = ExpiringStore(clock)
+        module, owner = self._bridge(clock, store)
+        module._bag_room_short(owner, self.FACTS)
+        module._bag_room_short(owner, {"bag_room": {"Full": 10}, "rows": []})
+        self.assertEqual({}, store.read("bag_room"))
 
 
 class TheMailRunCapReadsTheSameDay(unittest.TestCase):
