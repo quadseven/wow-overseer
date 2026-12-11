@@ -492,6 +492,18 @@ body is read.
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
 
+## `GET /api/v3/runs`
+
+- Query: `status`, `cursor`, `limit`
+- Answers: one Runs tab: live groups attention first, a page of ended runs, or the records.
+- Example: `overseer get /api/v3/runs status=X`
+
+## `GET /api/v3/runs/{id}`
+
+- Query: none
+- Answers: one guild run with its verdict and named kills.
+- Example: `overseer get /api/v3/runs/{id}`
+
 ## `GET /api/wall`
 
 - Query: none
