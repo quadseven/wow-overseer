@@ -20,7 +20,12 @@ class TestIntTakesDefaultForInfinity(unittest.TestCase):
         result = meter.normalize(
             {
                 "members": [
-                    {"name": "Ugga", "damage": float("inf"), "dps": 5, "threat_pct": float("-inf")}
+                    {
+                        "name": "Ugga",
+                        "damage": float("inf"),
+                        "dps": 5,
+                        "threat_pct": float("-inf"),
+                    }
                 ],
                 "seconds": float("inf"),
             }
