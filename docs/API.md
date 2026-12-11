@@ -486,6 +486,12 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/now`
 
 - Query: none
