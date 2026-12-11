@@ -1,0 +1,21 @@
+/* The Guilds preview. Repo tokens only, phone first: one column that opens
+   into a comparison grid when there is room, nothing fixed wide enough to
+   push a 375px phone sideways, and every link a 44px target. */
+.nextguilds { display: flex; flex-direction: column; gap: 20px; min-width: 0; max-width: 1180px; width: 100%; }
+.nextguilds h3, .nextguilds p, .nextguilds li { min-width: 0; overflow-wrap: anywhere; }
+.ng-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.ng-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.ng-card { gap: 10px; padding: 14px; }
+.ng-row { min-width: 0; padding: 12px 14px; border-radius: var(--radius-md); background: var(--color-surface); box-shadow: inset 3px 0 0 var(--color-neutral-500); }
+.ng-row[data-state="passing"] { box-shadow: inset 3px 0 0 var(--ok); }
+.ng-row[data-state="short"] { box-shadow: inset 3px 0 0 var(--warn); }
+.ng-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ng-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ng-meta, .ng-note { color: var(--color-neutral-400); }
+.ng-count { font-weight: 500; white-space: nowrap; }
+.ng-verdict { padding: 4px 8px; border-radius: var(--radius-md); color: var(--color-neutral-300); }
+.ng-verdict[data-tone="ok"] { color: var(--ok); }
+.ng-verdict[data-tone="warn"] { color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.ng-verdict[data-tone="bad"] { color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad-line); }
+.ng-partial { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.ng-partial strong { color: var(--warn); font-weight: 500; }
