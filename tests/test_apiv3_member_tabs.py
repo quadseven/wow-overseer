@@ -173,6 +173,23 @@ class Tabs(unittest.TestCase):
         self.assertIsNone(activity["data"]["activity"]["level"])
         self.assertIn("activity.level", activity["unknowns"])
 
+    def test_bank_money_null_is_an_unknown_but_no_note_is_not(self):
+        # The current bank frame carries no purse, so money is null in
+        # every bank answer; its note is null only when the bank holds
+        # something and no empty-bank sentence is owed.
+        ctx = context(
+            member_inventory_payload=lambda name, where: {
+                **BANK,
+                "used": 1,
+                "free": 0,
+                "note": None,
+            }
+        )
+        code, got = call("/api/v3/member-bank/Alpha", ctx)
+        self.assertEqual(code, 200)
+        self.assertIsNone(got["data"]["bank"]["money"])
+        self.assertEqual(got["unknowns"], ["bank.money"])
+
     def test_opening_one_tab_reads_no_other_tab(self):
         calls = []
         ctx = context(
