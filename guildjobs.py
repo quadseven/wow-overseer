@@ -116,6 +116,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import attunestep
 import campaignplan
 import classask
 import classic
@@ -773,6 +774,9 @@ class Member:
     # Untaken quests a quest item it carries names, takable by it
     # (questuntaken.Untaken, set by seatquests, #2648).
     untaken: tuple = ()
+    # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
+    # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
+    attune: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
@@ -2129,6 +2133,153 @@ def _untaken_step(m, cap, recent):
             goal=(spot.name if spot is not None else m.name),
         )
     return None
+
+
+# THE MOLTEN CORE ATTUNEMENT FOR A RAID SEAT OUTSIDE THE FAMILIES (#4091).
+# attunestep.seat_moves names the quest row a seat needs at Lothos Riftwaker
+# (`take` or `turnin` of Attunement to the Core); this walks the seat to his
+# spawn and writes that one kind='quest' row there, the way _untaken_step takes
+# a quest at its giver. Only a seat done levelling (levelling_first), in the
+# world, alive, out of a fight and walking alone. A step another pass holds the
+# seat for (a run, an order, another walk) is refused as every guild step is
+# (_step_refusal). Once a step was written, the seat is not sent again for
+# ATTUNE_RETRY_MINUTES, whatever the module answered.
+#
+# A SEAT ON THE OTHER CONTINENT CROSSES FIRST (#4101). Lothos stands on the
+# Eastern Kingdoms, and a seat at the level cap has no level step to carry it
+# across, so a seat on Kalimdor stood there for good. It gets one
+# `cross-to-map map:<id>` row (ATTUNE_CROSS_ACTION), no walk, as the weapon
+# step crosses (weapon_cross_step): held while its last crossing is young
+# (crossing_cooling) and never asked to a map the module refused it for good
+# (class_walls). Once it stands on Lothos's map, the next pass walks it to him.
+ATTUNE_ACTION = "attune"
+ATTUNE_RETRY_MINUTES = 60
+ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
+
+
+@dataclass(frozen=True)
+class Attune:
+    command: str  # "take quest:7848" or "turnin quest:7848"
+    quest: int
+    spot: Spot  # Lothos Riftwaker's spawn
+
+
+def _attune_of(said, spot):
+    """The Attune for one `<verb> quest:<id>` row, None for any other text."""
+    verb, _, quest = str(said or "").partition(" quest:")
+    if verb not in (attunestep.TAKE, attunestep.TURN_IN) or not quest.isdigit():
+        return None
+    return Attune(str(said), int(quest), spot)
+
+
+def with_attunement(members, moves, spot) -> list:
+    """The members, each named in `moves` (name -> quest row) given its
+    Attune toward `spot`, every other one given none. No spot, nobody."""
+    moves = moves if spot is not None else {}
+    return [
+        replace(m, attune=_attune_of((moves or {}).get(m.name), spot)) for m in members
+    ]
+
+
+def _attune_free(m) -> bool:
+    """A seat with an attunement row, done levelling, in the world and free
+    to go alone."""
+    if m.attune is None or levelling_first(m):
+        return False
+    return m.online and m.alive and not m.in_combat and not m.follows
+
+
+def _attune_may_go(m, recent) -> bool:
+    """A free seat (_attune_free) on Lothos's map, not sent lately."""
+    a = m.attune
+    if not _attune_free(m):
+        return False
+    if m.map_id is None or int(m.map_id) != int(a.spot.map_id):
+        return False
+    return not any(
+        r.name == m.name
+        and r.action == ATTUNE_ACTION
+        and int(r.age_minutes) < ATTUNE_RETRY_MINUTES
+        for r in recent or ()
+    )
+
+
+def _attune_walk(m, cap, far):
+    """(go, the walk row or None): no walk beside Lothos; no go when the far
+    walk slots are spent."""
+    spot = m.attune.spot
+    if _near(m, spot, attunestep.REACH_YARDS):
+        return True, None
+    if far is not None and _far_class_walk(m, spot, cap) and not far.take(m.name):
+        return False, None
+    command = spot.command + _cap_word(cap)
+    return True, guildcorps.Row(
+        "job", command, "", source_for(ATTUNE_ACTION + "-walk", m.name)
+    )
+
+
+def attune_due(members) -> frozenset:
+    """The names of the seats with a walk to Lothos to make and done
+    levelling (_attune_free's level rule): the seats the guild run passes hold
+    out of a run that has not formed (guildrun.attune_holds, #4152)."""
+    return frozenset(
+        m.name for m in members or () if m.attune is not None and not levelling_first(m)
+    )
+
+
+def attune_cross_step(m, recent):
+    """The crossing of a free seat (_attune_free) standing on the other
+    classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
+    no walk. None while its last crossing is young, or once the module
+    refused it that map for good."""
+    if not _attune_free(m) or m.map_id is None:
+        return None
+    here, there = int(m.map_id), int(m.attune.spot.map_id)
+    if here == there or here not in classquest.CONTINENTS:
+        return None
+    if there not in classquest.CONTINENTS or there in class_walls(m.name, recent):
+        return None
+    if crossing_cooling(m.name, recent):
+        return None
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        m.attune.quest,
+        "%s crosses to %s by its faction's boat or zeppelin for Attunement to the "
+        "Core at Lothos Riftwaker" % (m.name, classquest.CONTINENTS[there]),
+        rows=(
+            guildcorps.Row(
+                "job",
+                classquest.cross_command(there),
+                "",
+                source_for(ATTUNE_CROSS_ACTION, m.name),
+            ),
+        ),
+        goal=classquest.CONTINENTS[there],
+    )
+
+
+def attune_step(m, recent, cap, far=None):
+    """The walk to Lothos and the quest row there, the crossing to his
+    continent first (attune_cross_step), or None."""
+    if not _attune_may_go(m, recent):
+        return attune_cross_step(m, recent)
+    go, walk = _attune_walk(m, cap, far)
+    if not go:
+        return None
+    a = m.attune
+    verb = "hands in" if a.command.startswith(attunestep.TURN_IN) else "takes"
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        a.quest,
+        "%s %s Attunement to the Core at Lothos Riftwaker" % (m.name, verb),
+        rows=(
+            guildcorps.Row("quest", a.command, "", source_for(ATTUNE_ACTION, m.name)),
+        ),
+        walk=walk,
+        goal=a.spot.name or "Lothos Riftwaker",
+    )
 
 
 # LISTING A SEAT'S SURPLUS AT A CITY AUCTIONEER (#2611). The item plan routes
@@ -7133,6 +7284,11 @@ def _member_step(
     )
     if found is not None:
         return found
+    # THE MOLTEN CORE ATTUNEMENT (#4091): after what keeps the seat playing,
+    # before its trades, PvP, post and ordinary job.
+    step = attune_step(m, recent, cap, far)
+    if step is not None:
+        return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
         m,
         levelling,
@@ -7450,16 +7606,17 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     outside the current loop and earlier avoided zones, or None.
 
     None without a world read, for a roster family member (levelroute walks
-    those), at the level cap, with the home unread, when the hub is reached
-    only by a crossing or an orb, when the member's home is already at the hub,
-    or when a level walk to that hub has killed it (deadly_hub_note). The row
-    is written as a level walk (guildlevel.ACTION), so the level cooldown and
-    the deadly-way read see it."""
+    those), with the home unread, when the hub is reached only by a crossing or
+    an orb, when the member's home is already at the hub, or when a level walk
+    to that hub has killed it (deadly_hub_note). A member at the level cap
+    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
+    The row is written as a level walk (guildlevel.ACTION), so the level
+    cooldown and the deadly-way read see it."""
     if world is None or loop is None:
         return None
     if cap is None:
         cap = guildcorps.NEAR
-    if m.name in world.roster or int(m.level) >= guildlevel.LEVEL_CAP:
+    if m.name in world.roster:
         return None
     home_map = getattr(m, "home_map", None)
     home_x = getattr(m, "home_x", None)
@@ -7486,7 +7643,12 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused or choice.orb is not None or choice.crosses:
-        return None
+        if int(m.level) >= guildlevel.LEVEL_CAP:
+            choice = _capped_hub_choice(
+                m, loop, world, bands, opens, home_zone, avoided_zones, recent
+            )
+        if choice is None or choice.refused or choice.orb is not None or choice.crosses:
+            return None
     master = choice.master
     if master is None or guildlevel.there(home_map, home_x, home_y, master):
         return None
@@ -7507,6 +7669,46 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         source_for(guildlevel.ACTION, m.name),
     )
     return row, choice.place or master.name
+
+
+def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
+    """A capped member's side's fitting hubs, home's map and ground first then
+    any other fitting hub, outside the loop's zone, not roamer-blocked and not
+    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    Both paths build the same walk row: this returns a Choice the existing tail
+    below turns into a `walk-to-spawn` row."""
+    team = guildlevel.side_of(m.race)
+    home_map = getattr(m, "home_map", None)
+    if home_map is None:
+        return None
+    ground = guildlevel.ground_of(team, home_map, home_zone)
+    nodes = getattr(m, "taxi_nodes", None) or ()
+    fitting = guildlevel._fitting(
+        team,
+        guildlevel.LEVEL_CAP,
+        home_map,
+        home_zone,
+        bands,
+        world.masters,
+        opens,
+        nodes,
+        easier=True,
+    )
+    home = [
+        f
+        for f in fitting
+        if f.master.map_id == int(home_map)
+        and guildlevel._ground(team, f.hub) == ground
+    ]
+    rest = [f for f in fitting if f not in home]
+    for fit in home + rest:
+        choice = fit.choice()
+        if choice.refused or choice.orb is not None or choice.crosses:
+            continue
+        if deadly_hub_note(m, choice.master, choice, recent):
+            continue
+        return choice
+    return None
 
 
 # THE WALK ON IS TRIED AGAIN ONCE THE HEARTH HAS LANDED (#1882, #2014). The walk
@@ -9239,6 +9441,7 @@ CROSS_ACTIONS = frozenset(
         QUESTER_CROSS_ACTION,
         TRAIN_CROSS_ACTION,
         WEAPON_CROSS_ACTION,
+        ATTUNE_CROSS_ACTION,
         pvpgear.CROSS_ACTION,
     }
 )
