@@ -23354,6 +23354,11 @@ class Bridge(discord.Client):
         members, quest_lines = await asyncio.to_thread(_seat_untaken_quests, members)
         for line in quest_lines:
             log.info("guild jobs: %s", line)
+        # A RAID SEAT OUTSIDE THE CAMPAIGN FAMILIES WALKS TO LOTHOS FOR THE
+        # MOLTEN CORE ATTUNEMENT (#4091).
+        members, attune_lines = await asyncio.to_thread(_seat_attunement, members)
+        for line in attune_lines:
+            log.info("%s", line)
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -37810,6 +37815,78 @@ def _seat_untaken_quests(members):
     except Exception:
         log.exception("seat quests: the plan failed; the pass carries on without it")
         return list(members), ()
+
+
+# What the seat attunement last said per guild, so a line is said on change.
+_SEAT_ATTUNE_SAID: dict = {}
+
+
+def _seat_attunement(members):
+    """(members with each raid seat's walk to Lothos, log lines), blocking.
+
+    THE RAID SEATS OUTSIDE THE CAMPAIGN FAMILIES (#4091). attunestep decides
+    per guild which quest row each approved seat needs at Lothos Riftwaker;
+    guildjobs.attune_step walks it there. Off with ATTUNEMENT_STEP like the
+    families' step. A failed read or plan is logged and the pass carries on
+    with no seat sent."""
+    if not attunestep.enabled():
+        return list(members), ()
+    seats = [m for m in members if seatbags.is_seat(m)]
+    if not seats:
+        return list(members), ()
+    try:
+        return _seat_attunement_plan(members, seats)
+    except (OSError, pymysql.err.MySQLError) as exc:
+        log.warning("attunement: the raid seats could not be read: %s", exc)
+    except Exception:
+        log.exception("attunement: the raid seat plan failed; no seat is sent")
+    return guildjobs.with_attunement(members, {}, None), ()
+
+
+def _seat_attunement_plan(members, seats):
+    """`_seat_attunement`'s read and decision, which may raise."""
+    rows = _read_seat_attunement([m.name for m in seats])
+    member_rows, rewarded_rows, log_rows, quest_rows, spawn_rows = rows
+    moves, lines = {}, []
+    for guild in sorted({m.guild for m in seats}):
+        names = [m.name for m in seats if m.guild == guild]
+        facts = attunestep.facts_from_rows(
+            guild, "", names, member_rows, [], rewarded_rows, log_rows,
+            quest_rows, spawn_rows, [])
+        found = attunestep.seat_moves(facts)
+        moves.update(found.moves)
+        if found.line and _SEAT_ATTUNE_SAID.get(guild) != found.line:
+            lines.append("attunement: %s raid seats: %s" % (guild, found.line))
+        _SEAT_ATTUNE_SAID[guild] = found.line
+    spot = None
+    if spawn_rows:
+        r = spawn_rows[0]
+        spot = guildjobs.Spot(
+            kind="creature", spawn=int(r["guid"]), map_id=int(r["map"]),
+            x=float(r["position_x"]), y=float(r["position_y"]),
+            name="Lothos Riftwaker", near=int(attunestep.REACH_YARDS))
+    return guildjobs.with_attunement(members, moves, spot), tuple(lines)
+
+
+def _read_seat_attunement(names):
+    """The rows attunestep.seat_moves reads for these seats, on one connection:
+    (characters, rewarded, quest log, quest rows, Lothos's spawn)."""
+    holes = ", ".join(["%s"] * len(names))
+    quests = attunestep.quest_list()
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(attunestep.MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608 - placeholders only
+        member_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.REWARDED_SQL.format(holes=holes, quests=quests),  # noqa: S608 - placeholders and ids only
+                    tuple(names))
+        rewarded_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.LOG_SQL.format(holes=holes, quests=quests),  # noqa: S608 - placeholders and ids only
+                    tuple(names))
+        log_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.QUEST_SQL.format(quests=quests))  # noqa: S608 - ids only
+        quest_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.SEAT_SPAWN_SQL, (attunestep.LOTHOS,))
+        spawn_rows = [dict(r) for r in cur.fetchall()]
+    return member_rows, rewarded_rows, log_rows, quest_rows, spawn_rows
 
 
 def _read_seat_quests(names):

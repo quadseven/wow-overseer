@@ -116,6 +116,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import attunestep
 import campaignplan
 import classask
 import classic
@@ -773,6 +774,9 @@ class Member:
     # Untaken quests a quest item it carries names, takable by it
     # (questuntaken.Untaken, set by seatquests, #2648).
     untaken: tuple = ()
+    # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
+    # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
+    attune: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
@@ -2129,6 +2133,80 @@ def _untaken_step(m, cap, recent):
             goal=(spot.name if spot is not None else m.name),
         )
     return None
+
+
+# THE MOLTEN CORE ATTUNEMENT FOR A RAID SEAT OUTSIDE THE FAMILIES (#4091).
+# attunestep.seat_moves names the quest row a seat needs at Lothos Riftwaker
+# (`take` or `turnin` of Attunement to the Core); this walks the seat to his
+# spawn and writes that one kind='quest' row there, the way _untaken_step takes
+# a quest at its giver. Only a seat done levelling (levelling_first), in the
+# world, alive, out of a fight, walking alone and on the Eastern Kingdoms where
+# he stands: getting across is the level step's crossing. A step another pass
+# holds the seat for (a run, an order, another walk) is refused as every guild
+# step is (_step_refusal). Once a step was written, the seat is not sent again
+# for ATTUNE_RETRY_MINUTES, whatever the module answered.
+ATTUNE_ACTION = "attune"
+ATTUNE_RETRY_MINUTES = 60
+
+
+@dataclass(frozen=True)
+class Attune:
+    command: str  # "take quest:7848" or "turnin quest:7848"
+    spot: Spot  # Lothos Riftwaker's spawn
+
+    @property
+    def quest(self) -> int:
+        return int(self.command.rsplit(":", 1)[1])
+
+
+def with_attunement(members, moves, spot) -> list:
+    """The members, each named in `moves` (name -> quest row) given its
+    Attune toward `spot`, every other one given none. No spot, nobody."""
+    out = []
+    for m in members:
+        said = (moves or {}).get(m.name) if spot is not None else None
+        out.append(replace(m, attune=Attune(said, spot) if said else None))
+    return out
+
+
+def attune_step(m, recent, cap, far=None):
+    """The walk to Lothos and the quest row there, or None."""
+    a = m.attune
+    if a is None or levelling_first(m):
+        return None
+    if not m.online or not m.alive or m.in_combat or m.follows:
+        return None
+    if m.map_id is None or int(m.map_id) != int(a.spot.map_id):
+        return None
+    if any(
+        r.name == m.name
+        and r.action == ATTUNE_ACTION
+        and int(r.age_minutes) < ATTUNE_RETRY_MINUTES
+        for r in recent or ()
+    ):
+        return None
+    walk = None
+    if not _near(m, a.spot, attunestep.REACH_YARDS):
+        if far is not None and _far_class_walk(m, a.spot, cap) and not far.take(m.name):
+            return None
+        walk = guildcorps.Row(
+            "job",
+            a.spot.command + _cap_word(cap),
+            "",
+            source_for(ATTUNE_ACTION + "-walk", m.name),
+        )
+    verb = "hands in" if a.command.startswith(attunestep.TURN_IN) else "takes"
+    return guildcorps.Step(
+        m.name,
+        ATTUNE_ACTION,
+        a.quest,
+        "%s %s Attunement to the Core at Lothos Riftwaker" % (m.name, verb),
+        rows=(
+            guildcorps.Row("quest", a.command, "", source_for(ATTUNE_ACTION, m.name)),
+        ),
+        walk=walk,
+        goal=a.spot.name or "Lothos Riftwaker",
+    )
 
 
 # LISTING A SEAT'S SURPLUS AT A CITY AUCTIONEER (#2611). The item plan routes
@@ -7133,6 +7211,11 @@ def _member_step(
     )
     if found is not None:
         return found
+    # THE MOLTEN CORE ATTUNEMENT (#4091): after what keeps the seat playing,
+    # before its trades, PvP, post and ordinary job.
+    step = attune_step(m, recent, cap, far)
+    if step is not None:
+        return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
         m,
         levelling,
