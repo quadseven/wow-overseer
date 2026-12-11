@@ -114,6 +114,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
+  * AREA_TRIGGER: an exploration quest with an area trigger and no other
+    workable objective is skipped at take time. A held one breaks after the
+    stall clock because the lone-quester planner cannot earn trigger credit;
   * REFUSED_TAKE / REFUSED_TURN_IN: the world refused the take or the hand-in
     FAILS_BEFORE_BROKEN times in a day, with its own words appended;
   * CANNOT_TURN_IN: the world refused the hand-in once and said no retry
@@ -324,6 +327,7 @@ OFF_HOME_MAP = (
 STALLED = questledger.STALLED
 NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
 SCRIPTED_EVENT = questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT)
+AREA_TRIGGER = questledger.format_reason(questledger.BrokenKind.AREA_TRIGGER)
 GIVER_MISSING = questledger.format_reason(questledger.BrokenKind.GIVER_MISSING)
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
 # for objective credit. Questers can hunt and use quest verbs, but cannot speak
@@ -881,6 +885,8 @@ class Facts:
     required_skill: int = 0
     required_skill_points: int = 0
     scripted_event: bool = False
+    # SpecialFlags 2 with an areatrigger_involvedrelation row.
+    exploration: bool = False
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
     scales: bool = False
@@ -1015,6 +1021,7 @@ def catalogue(
             required_skill=_int(r.get("required_skill")),
             required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r),
+            exploration=guildlevel.exploration_quest(r),
             scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
@@ -2517,7 +2524,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
     if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
-        notes.append(NO_OBJECTIVES)
+        notes.append(AREA_TRIGGER if facts.exploration else NO_OBJECTIVES)
     if not notes:
         return questledger.format_reason(questledger.BrokenKind.FAILED)
     return questledger.format_reason(
@@ -2621,7 +2628,9 @@ def _broken_reason(
         and classhunt.wanted(quest) == 0
         and not quest.objects
     ):
-        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
+        if facts.scripted_event:
+            return SCRIPTED_EVENT
+        return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2664,6 +2673,11 @@ def _reward_unearned(member, quest) -> bool:
     )
 
 
+def _trigger_only(quest, facts) -> bool:
+    """Whether the quest has a trigger and no counters or supported uses."""
+    return facts.exploration and classhunt.wanted(quest) == 0 and not quest.uses
+
+
 def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
     """A ledger reason for skipping a quest in reach, or "" to leave it unrecorded.
 
@@ -2673,6 +2687,8 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
     quest, facts = cat.quest(qid), cat.facts[qid]
     if facts.scripted_event:
         return SCRIPTED_EVENT
+    if _trigger_only(quest, facts):
+        return AREA_TRIGGER
     if int(qid) in (35, 109):
         return UNSUPPORTED_OBJECTIVE
     vendor = _vendor_item(quest, member.quest_item_objectives.get(qid, {}))
@@ -2788,7 +2804,8 @@ def next_zone(
     """(zone, its open quest ids) of the zone the quester goes to next, or
     (0, []) when no zone holds a quest in reach for it: the lowest band of
     its side among those zones, the most quests first on a tie. A quest counts
-    when it has no scripted event gate and the quester can go to its giver:
+    when it has no scripted-event or trigger-only gate and the quester can go
+    to its giver:
     a zone whose open quests an item or a gameobject starts, or whose givers
     are all gone or left, is passed over, not chosen and then found to have no
     way there, pass after pass. A giver on a continent in `unsailed` (the maps
@@ -2811,6 +2828,7 @@ def next_zone(
             qid
             for qid in in_reach(cat, member, zone, broken)
             if not cat.facts[qid].scripted_event
+            and not _trigger_only(cat.quest(qid), cat.facts[qid])
             and _giver_to_go_to(cat, member, qid, gone, unsailed)
         ]
         if not opens:
