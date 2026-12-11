@@ -283,19 +283,31 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
         self.assertIn("_death_avoid_memos", _function_code("_give_them_a_life"))
 
     def test_the_life_pass_passes_avoided_zones_through(self):
-        code = _function_code("_give_them_a_life")
+        call = next(
+            n
+            for n in ast.walk(_function("_give_them_a_life"))
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "attr", None) == "life_strategies"
+        )
+        kwargs = {k.arg for k in call.keywords}
         self.assertIn(
             "avoided_zones",
-            code,
-            "life_strategies has to be called with the avoided zones",
+            kwargs,
+            "life_strategies has to be called with the avoided zones kwarg",
         )
 
     def test_the_life_pass_passes_zone_id_through(self):
-        code = _function_code("_give_them_a_life")
+        call = next(
+            n
+            for n in ast.walk(_function("_give_them_a_life"))
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "attr", None) == "life_strategies"
+        )
+        kwargs = {k.arg for k in call.keywords}
         self.assertIn(
             "zone_id",
-            code,
-            "life_strategies has to be called with the member's zone id",
+            kwargs,
+            "life_strategies has to be called with the zone_id kwarg",
         )
 
     def test_avoided_zones_is_decided_per_character(self):
