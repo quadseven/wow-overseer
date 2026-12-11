@@ -6,6 +6,7 @@ tests. Fixtures are synthetic and follow apiv3/server.py.
 
 import json
 import pathlib
+import time
 import unittest
 
 from test_app_flagship import needs_node
@@ -219,10 +220,79 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("No tier is called healthy", out)
         self.assertIn("Upstream", out)
 
+    def test_saved_or_failed_copy_ages_against_the_render_clock(self):
+        payload = envelope()
+        # Two hours and a minute old, so the age word is 2h whatever the
+        # second the test runs in. The eye was checked 5s before that.
+        payload["generated_at"] = int(time.time()) - 7260
+        payload["data"]["eye"]["checked_at"] = payload["generated_at"] - 5
+        payload["data"]["verdict"]["tone"] = "ok"
+        payload["data"]["eye"]["tiers"][0]["state"] = "ON"
+        fresh = render(payload=payload)["markup"]
+        self.assertIn("Eye checked 5s ago", fresh)
+        self.assertIn('data-tone="ok"', fresh)
+        cases = [
+            ({"saved": True}, "Saved copy."),
+            ({"failures": 1, "error": "down"}, "Stale data."),
+            ({"saved": True, "failures": 2, "error": "down"}, "Stale saved copy."),
+        ]
+        for over, word in cases:
+            out = render(payload=payload, **over)["markup"]
+            self.assertIn(word, out)
+            self.assertIn("Server data generated 2h ago.", out)
+            self.assertIn("Eye checked 2h ago", out)
+            self.assertNotIn("checked 5s ago", out)
+            self.assertNotIn('data-tone="ok"', out)
+        failed = render(payload=payload, failures=1, error="down")["markup"]
+        self.assertIn("The latest read did not answer.", failed)
+        payload["generated_at"] = None
+        out = render(payload=payload, saved=True)["markup"]
+        self.assertIn("Server data age", out)
+        self.assertNotIn("data generated", out)
+
+    def test_a_malformed_section_is_open_like_a_null_section(self):
+        nulls = envelope()
+        nulls["data"]["whats_live"] = None
+        nulls["data"]["upstream"] = None
+        want = render(payload=nulls)["markup"]
+        # The abnormal tier plus both depth folds.
+        self.assertEqual(want.count(" open>"), 3)
+        for bad in ("oops", 42, []):
+            payload = envelope()
+            payload["data"]["whats_live"] = bad
+            payload["data"]["upstream"] = bad
+            out = render(payload=payload)["markup"]
+            self.assertEqual(out.count(" open>"), 3, bad)
+            self.assertIn("What is live", out)
+            self.assertIn("Upstream", out)
+            self.assertGreaterEqual(out.count("not measured"), 2)
+
+    def test_a_dropped_row_is_named_missing_never_silently_filtered(self):
+        payload = envelope()
+        payload["data"]["eye"]["tiers"] += [None, "oops"]
+        payload["data"]["eye"]["strip"] += [None]
+        payload["data"]["whats_live"]["prs"] += [None]
+        payload["data"]["upstream"]["rows"] += [42]
+        out = render(payload=payload)["markup"]
+        self.assertIn("Missing tier rows: 2", out)
+        self.assertIn("Missing strip rows: 1", out)
+        self.assertIn("Missing recent change rows: 1", out)
+        self.assertIn("Missing upstream rows: 1", out)
+        # Every row dropped is not an empty answer.
+        payload = envelope()
+        payload["data"]["whats_live"]["prs"] = [None]
+        payload["data"]["upstream"]["rows"] = [None]
+        out = render(payload=payload)["markup"]
+        self.assertIn("Missing recent change rows: 1", out)
+        self.assertIn("Missing upstream rows: 1", out)
+        self.assertNotIn("No recent changes in this read", out)
+        self.assertNotIn("No upstream rows in this read", out)
+
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextserver.css").read_text()
         js = (HERE / "app/views/nextserver.js").read_text()
         self.assertIn("min-height: 44px", css)
+        self.assertIn("min-width: 44px", css)
         self.assertIn("min-width: 0", css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
         self.assertNotIn("/api/v2/", js)

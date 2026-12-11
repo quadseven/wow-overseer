@@ -8,26 +8,36 @@
 // answers, so a failed refresh never blanks the screen.
 
 import { html, raw, isHttps, notMeasured, pageHead, pendingRead, readState, sectionHead, state } from "../ui.js";
-import { clock, since } from "../models/time.js";
+import { clock, since, toSeconds } from "../models/time.js";
 
 const READ = "/api/v3/server";
 const TONES = ["ok", "warn", "bad", "unknown", "neutral"];
 const STATES = { ON: "on", PARTIAL: "partial", OFF: "off", UNKNOWN: "not measured" };
 const present = (v) => v !== null && v !== undefined && v !== "";
-const rows = (v) => (Array.isArray(v) ? v.filter((r) => r && typeof r === "object") : null);
+const record = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const rows = (v) => (Array.isArray(v) ? v.filter(record) : null);
 const tone = (v) => (TONES.includes(v) ? v : "unknown");
 const num = (v) => (present(v) ? String(v) : notMeasured());
+
+// A null or non object row cannot be drawn, but it is named as missing,
+// never silently filtered: a dropped tier is not a healthy tier.
+const dropped = (v) => (Array.isArray(v) ? v.filter((r) => !record(r)).length : 0);
+function missingNote(label, v) {
+  const n = dropped(v);
+  return n ? html`<p class="ns-note">Missing ${label} rows: ${n}, ${notMeasured()}.</p>` : "";
+}
 
 function checked(at, now) {
   return present(at) ? "checked " + since(at, now) : html`checked ${notMeasured()}`;
 }
 
-function verdict(v) {
+function verdict(v, staleCopy) {
   const label = v && String(v.label || "").trim() ? v.label : "";
   const tiers = v && present(v.tiers_on) && present(v.tiers_total)
     ? v.tiers_on + " of " + v.tiers_total + " tiers on"
     : html`Tiers ${notMeasured()}`;
-  return html`<div class="ns-verdict" data-tone="${label ? tone(v.tone) : "unknown"}">
+  const shown = label ? tone(v.tone) : "unknown";
+  return html`<div class="ns-verdict" data-tone="${staleCopy && shown === "ok" ? "unknown" : shown}">
     <strong>${label || "Realm not measured"}</strong>
     <span>${tiers}${v && v.stale ? "; stale eye" : ""}</span>
   </div>`;
@@ -51,15 +61,17 @@ function tier(row, stale) {
   </details>`;
 }
 
-function eyeBody(eye, now) {
-  if (!eye || typeof eye !== "object") {
+function eyeBody(eye, now, staleCopy) {
+  if (!record(eye)) {
     return html`<p class="ns-note">Eye ${notMeasured()}. No tier is called healthy.</p>`;
   }
   const tiers = rows(eye.tiers);
   const strip = rows(eye.strip) || [];
   return html`<p class="ns-meta">Eye ${checked(eye.checked_at, now)}${eye.stale ? "; stale, so this is not a live verdict" : ""}.</p>
     ${strip.length ? html`<ul class="ns-strip">${strip.map((r) => html`<li><span>${r.label || ""}</span> <strong>${present(r.value) ? r.value : notMeasured()}</strong></li>`)}</ul>` : ""}
-    ${tiers ? (tiers.length ? html`<div class="ns-list">${tiers.map((r) => tier(r, eye.stale))}</div>` : html`<p class="ns-note">Tiers ${notMeasured()}.</p>`) : html`<p class="ns-note">Tiers ${notMeasured()}.</p>`}`;
+    ${missingNote("strip", eye.strip)}
+    ${tiers && tiers.length ? html`<div class="ns-list">${tiers.map((r) => tier(r, eye.stale || staleCopy))}</div>` : html`<p class="ns-note">Tiers ${notMeasured()}.</p>`}
+    ${missingNote("tier", eye.tiers)}`;
 }
 
 function pull(row, now) {
@@ -72,7 +84,7 @@ function pull(row, now) {
 }
 
 function liveBody(live, now) {
-  if (!live || typeof live !== "object") return html`<p class="ns-note">What is live ${notMeasured()}.</p>`;
+  if (!record(live)) return html`<p class="ns-note">What is live ${notMeasured()}.</p>`;
   const bridge = live.bridge || {};
   const realm = live.realm || {};
   const prs = rows(live.prs);
@@ -82,7 +94,8 @@ function liveBody(live, now) {
     <p>Worldserver ${present(realm.state) ? realm.state : notMeasured()}; roll ${present(realm.roll) ? realm.roll : notMeasured()}; module ${present(realm.module_short) ? realm.module_short : notMeasured()}; started ${present(realm.started_at) ? since(realm.started_at, now) : notMeasured()}.</p>
     ${missing.length ? html`<p class="ns-note">Not measured: ${missing.join(", ")}.</p>` : ""}
     <p class="ns-meta">Recent changes ${present(live.prs_state) ? live.prs_state : notMeasured()}; ${checked(live.prs_checked_at, now)}${present(live.window_hours) ? "; last " + live.window_hours + " hours" : ""}.</p>
-    ${prs ? (prs.length ? html`<ul class="ns-items">${prs.map((r) => pull(r, now))}</ul>` : html`<p class="ns-note">No recent changes in this read.</p>`) : html`<p class="ns-note">Recent changes ${notMeasured()}.</p>`}`;
+    ${prs ? (prs.length ? html`<ul class="ns-items">${prs.map((r) => pull(r, now))}</ul>` : dropped(live.prs) ? html`<p class="ns-note">Recent changes ${notMeasured()}.</p>` : html`<p class="ns-note">No recent changes in this read.</p>`) : html`<p class="ns-note">Recent changes ${notMeasured()}.</p>`}
+    ${missingNote("recent change", live.prs)}`;
 }
 
 function upstreamRow(row, now) {
@@ -94,27 +107,42 @@ function upstreamRow(row, now) {
 }
 
 function upstreamBody(board, now) {
-  if (!board || typeof board !== "object") return html`<p class="ns-note">Upstream ${notMeasured()}.</p>`;
+  if (!record(board)) return html`<p class="ns-note">Upstream ${notMeasured()}.</p>`;
   const list = rows(board.rows);
   return html`<p class="ns-meta">Board ${present(board.state) ? board.state : notMeasured()}; ${checked(board.checked_at, now)}${present(board.limited_until) ? "; limited until " + clock(board.limited_until) : ""}.</p>
-    ${list ? (list.length ? html`<ul class="ns-items">${list.map((r) => upstreamRow(r, now))}</ul>` : html`<p class="ns-note">No upstream rows in this read.</p>`) : html`<p class="ns-note">Upstream rows ${notMeasured()}.</p>`}`;
+    ${list ? (list.length ? html`<ul class="ns-items">${list.map((r) => upstreamRow(r, now))}</ul>` : dropped(board.rows) ? html`<p class="ns-note">Upstream rows ${notMeasured()}.</p>` : html`<p class="ns-note">No upstream rows in this read.</p>`) : html`<p class="ns-note">Upstream rows ${notMeasured()}.</p>`}
+    ${missingNote("upstream", board.rows)}`;
 }
 
 // A section the server expanded, or one that did not answer at all, is
-// open; a healthy section stays one tap away.
+// open; a healthy section stays one tap away. A malformed section (a
+// string, a number, an array) did not answer either, so it is open with
+// its not measured body, exactly like a null section.
 function fold(title, section, body) {
-  const open = !section || section.expanded;
+  const open = !record(section) || section.expanded;
   return html`<details class="ns-fold"${open ? raw(" open") : ""}>
     <summary>${title}</summary><div class="ns-foldbody">${body}</div></details>`;
 }
 
-function notices(read, payload) {
-  const out = [];
-  if (read.saved) {
-    out.push(html`<p class="ns-notice"><strong>Saved copy.</strong> This verdict is stale until the world answers again.</p>`);
-  } else if (read.error) {
-    out.push(html`<p class="ns-notice"><strong>Latest read failed.</strong> Showing the last verdict that answered.</p>`);
+// A saved copy, or a copy whose latest poll failed, says so with the
+// envelope age, in the same words as the other previews. Its ages read
+// against the render clock (see render), never frozen at generated_at,
+// and it carries no ok tone: an old on is not a live on. A missing clock
+// is not measured, never invented.
+function staleNotice(read, payload) {
+  const failed = Boolean(read.failures || read.error);
+  if (!read.saved && !failed) return "";
+  const age = toSeconds(payload.generated_at) > 0
+    ? "Server data generated " + since(payload.generated_at) + "."
+    : html`Server data age ${notMeasured()}.`;
+  if (failed) {
+    return html`<p class="ns-notice"><strong>${read.saved ? "Stale saved copy." : "Stale data."}</strong> ${age} The latest read did not answer.</p>`;
   }
+  return html`<p class="ns-notice"><strong>Saved copy.</strong> ${age} Reading the world for fresh data.</p>`;
+}
+
+function notices(read, payload) {
+  const out = [staleNotice(read, payload)];
   if (payload.partial) {
     const down = Object.entries(payload.sources || {})
       .filter(([, s]) => ["failed", "partial"].includes((s || {}).state))
@@ -144,11 +172,15 @@ export default {
     if (!payload) {
       return html`<div class="nextserver">${head}${state("error", "The preview did not answer", html`The latest read carried no verdict. Nothing is called healthy. <button type="button" class="btn btn-ghost" data-action="retry">Retry</button>`)}</div>`;
     }
-    const now = present(payload.generated_at) ? payload.generated_at : undefined;
+    const staleCopy = Boolean(read.saved || read.failures || read.error);
+    // A fresh answer ages against its own generated_at, so clock skew
+    // cannot invent an age; a saved or failed copy ages against the
+    // render clock, or it would say checked 5s ago forever.
+    const now = !staleCopy && present(payload.generated_at) ? payload.generated_at : undefined;
     const data = payload.data;
     return html`<div class="nextserver">${head}${notices(read, payload)}
-      ${verdict(data.verdict)}
-      <section class="section">${sectionHead("01", "Tiers, abnormal first")}${eyeBody(data.eye, now)}</section>
+      ${verdict(data.verdict, staleCopy)}
+      <section class="section">${sectionHead("01", "Tiers, abnormal first")}${eyeBody(data.eye, now, staleCopy)}</section>
       <section class="section">${sectionHead("02", "Depth")}
         ${fold("What is live", data.whats_live, liveBody(data.whats_live, now))}
         ${fold("Upstream", data.upstream, upstreamBody(data.upstream, now))}
