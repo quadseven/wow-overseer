@@ -1777,9 +1777,11 @@ class Rate:
         if self.bosses_done:
             seconds_per_boss = self.seconds_inside // self.bosses_done
             if seconds_per_boss < 60:
-                pace = "about %d seconds a boss" % seconds_per_boss
+                count = seconds_per_boss
+                pace = "about %d second%s a boss" % (count, "" if count == 1 else "s")
             else:
-                pace = "about %d minutes a boss" % round(seconds_per_boss / 60)
+                count = round(seconds_per_boss / 60)
+                pace = "about %d minute%s a boss" % (count, "" if count == 1 else "s")
             words += "; %s" % pace
         return words
 
