@@ -12,6 +12,23 @@ out loud. A window at its event row cap names older stories unknown,
 a council read at its cap names council reasons unknown, and a failed
 source is a partial answer with null stories, never an empty
 fortnight. The council board keeps its own read and is not folded in.
+
+Two decisions are recorded rather than silent. A source at its row cap
+is the window the read measured, not a failure: older stories are named
+unknown, the source stays ok and partial stays false, as the clips read
+answers its own cap. And the cursor places a story by its latest step,
+so an unseen story that gains a step between pages moves ahead of the
+cursor and is skipped for that paging session, never drawn twice; a
+fresh first page leads with it. Both are pinned by tests.
+
+The item fields this read stands behind are entry, name, quality,
+quality_name, ilvl, icon, wowhead and tooltip (the tooltip dict itself
+is the item builder's, carried whole), and the clip fields are url,
+kind and the optional view_note. Nothing else in a raw item or clip
+dict rides the answer, and a bad named field makes one unreadable
+story. Bad caller input is 400, never a raise: the limit is only a
+short ASCII digit string in range, and a repeated parameter is refused
+rather than silently keeping the first value.
 """
 
 from __future__ import annotations
@@ -35,11 +52,21 @@ def _one(query: dict, name: str) -> str | None:
     return None if not values else str(values[0])
 
 
+def _repeated(query: dict) -> bool:
+    return any(
+        isinstance(query.get(name), (list, tuple)) and len(query[name]) > 1
+        for name in ("limit", "cursor")
+    )
+
+
 def _limit(query: dict) -> int | None:
     raw = _one(query, "limit")
     if raw is None:
         return DEFAULT_LIMIT
-    if not raw.isdigit():
+    # str.isdigit admits a superscript two that int() then refuses, and
+    # int() refuses a very long digit string outright, so only a short
+    # ASCII digit string ever reaches int().
+    if not 1 <= len(raw) <= 4 or not all("0" <= char <= "9" for char in raw):
         return None
     value = int(raw)
     return value if 1 <= value <= MAX_LIMIT else None
@@ -49,35 +76,92 @@ def _whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+ITEM_FIELDS = (
+    "entry",
+    "name",
+    "quality",
+    "quality_name",
+    "ilvl",
+    "icon",
+    "wowhead",
+    "tooltip",
+)
+STORY_FIELDS = ("id", "id_kind", "item", "guild", "line", "at", "since")
+
+
+def _maybe(value, kind) -> bool:
+    """None, or the kind named: a whole number, a string or a dict."""
+    if value is None:
+        return True
+    return _whole(value) if kind is int else isinstance(value, kind)
+
+
+def _item(item) -> dict | None:
+    """The named item fields, or None when one is missing or bad."""
+    if not isinstance(item, dict) or not set(ITEM_FIELDS) <= set(item):
+        return None
+    if (
+        not _whole(item["entry"])
+        or item["entry"] <= 0
+        or not isinstance(item["name"], str)
+        or not item["name"]
+        or not _maybe(item["quality"], int)
+        or not isinstance(item["quality_name"], str)
+        or not _maybe(item["ilvl"], int)
+        or not _maybe(item["icon"], str)
+        or not isinstance(item["wowhead"], str)
+        or not item["wowhead"]
+        or not _maybe(item["tooltip"], dict)
+    ):
+        return None
+    try:
+        json.dumps(item["tooltip"])
+    except (TypeError, ValueError):
+        return None
+    return {field: item[field] for field in ITEM_FIELDS}
+
+
+def _clip(clip) -> dict | None:
+    """The named clip fields, or None when one is missing or bad."""
+    if not isinstance(clip, dict):
+        return None
+    if not all(
+        isinstance(clip.get(field), str) and clip[field] for field in ("url", "kind")
+    ) or ("view_note" in clip and not isinstance(clip["view_note"], str)):
+        return None
+    return {
+        field: clip[field] for field in ("url", "kind", "view_note") if field in clip
+    }
+
+
 def _story(row) -> dict | None:
     """One story in this read's shape, or None when the row is not a
-    story this read can stand behind."""
-    if not isinstance(row, dict):
+    story this read can stand behind. Every carried field must be
+    present before the output is assembled, so a row missing at or
+    since is one unreadable story, never a KeyError."""
+    if not isinstance(row, dict) or not set(STORY_FIELDS) <= set(row):
         return None
-    item = row.get("item")
+    item = _item(row["item"])
+    clip = _clip(row["clip"]) if "clip" in row else None
     if (
-        not isinstance(row.get("id"), str)
+        item is None
+        or ("clip" in row and clip is None)
+        or not isinstance(row["id"], str)
         or not row["id"]
-        or row.get("id_kind") not in ID_KINDS
-        or not isinstance(item, dict)
-        or not _whole(item.get("entry"))
-        or not isinstance(item.get("name"), str)
-        or not isinstance(row.get("guild"), str)
-        or not isinstance(row.get("line"), str)
+        or row["id_kind"] not in ID_KINDS
+        or not isinstance(row["guild"], str)
+        or not isinstance(row["line"], str)
         or not row["line"]
-        or any(
-            row.get(field) is not None and not isinstance(row.get(field), str)
-            for field in ("at", "since")
-        )
-        or ("clip" in row and not isinstance(row["clip"], dict))
+        or not all(_maybe(row[field], str) for field in ("at", "since"))
         or ("clip_note" in row and not isinstance(row["clip_note"], str))
     ):
         return None
-    out = {
-        field: row[field]
-        for field in ("id", "id_kind", "item", "guild", "line", "at", "since")
-    }
-    out.update({f: row[f] for f in ("clip", "clip_note") if f in row})
+    out = {field: row[field] for field in STORY_FIELDS}
+    out["item"] = item
+    if clip is not None:
+        out["clip"] = clip
+    if "clip_note" in row:
+        out["clip_note"] = row["clip_note"]
     return out
 
 
@@ -104,7 +188,8 @@ def _after(raw: str) -> tuple | None:
         return None
     after = held["after"]
     if (
-        held["v"] != 1
+        not _whole(held["v"])
+        or held["v"] != 1
         or not isinstance(after, list)
         or len(after) != 2
         or not all(isinstance(part, str) for part in after)
@@ -139,7 +224,7 @@ def _answer(now_at, limit, after, payload) -> dict:
         return _failed(now_at, limit)
     caps = ("source_rows", "source_row_limit")
     flags = ("source_at_limit", "council_at_limit")
-    if not all(_whole(payload.get(f)) for f in caps) or not all(
+    if not all(_whole(payload.get(f)) and payload[f] >= 0 for f in caps) or not all(
         isinstance(payload.get(f), bool) for f in flags
     ):
         return _failed(now_at, limit)
@@ -159,14 +244,15 @@ def _answer(now_at, limit, after, payload) -> dict:
         unknowns.append("stories.council_reasons")
     if unreadable:
         unknowns.append("stories.unreadable_stories")
+    words = {
+        field: payload.get(field) if isinstance(payload.get(field), str) else None
+        for field in ("empty", "basis")
+    }
+    unnamed = [field for field, value in words.items() if value is None]
+    unknowns.extend(unnamed)
     data = {
         "stories": page_stories,
-        "empty": payload.get("empty")
-        if isinstance(payload.get("empty"), str)
-        else None,
-        "basis": payload.get("basis")
-        if isinstance(payload.get("basis"), str)
-        else None,
+        **words,
         "page": _page(
             limit,
             returned=len(page_stories),
@@ -175,13 +261,15 @@ def _answer(now_at, limit, after, payload) -> dict:
             **{field: payload[field] for field in (*caps, *flags)},
         ),
     }
-    state = _envelope.PARTIAL if unreadable else _envelope.OK
+    state = _envelope.PARTIAL if unreadable or unnamed else _envelope.OK
     sources = {"loot": _envelope.source(state, now_at)}
     return _envelope.envelope(now_at, sources, unknowns, data)
 
 
 def loot(query: dict, ctx) -> tuple[int, dict]:
     """GET /api/v3/loot?limit=30&cursor=X - one bounded page of notable item stories, newest first, with recorded identity."""
+    if _repeated(query):
+        return 400, {"error": "limit and cursor may each appear once"}
     limit = _limit(query)
     if limit is None:
         return 400, {"error": f"limit must be 1 to {MAX_LIMIT}"}
