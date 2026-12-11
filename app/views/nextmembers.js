@@ -134,7 +134,7 @@ function blockers(data, shown) {
   const list = (rows(data.shared_blockers) || []).filter((b) =>
     (Array.isArray(b.members) ? b.members : []).some((name) => names.has(name)));
   if (!list.length) return "";
-  return html`<div class="nm-blockers">${list.map((b) => html`<p><strong>${b.family || b.leader || "Family"} family stalled.</strong> ${b.label || "Stalled"} (${(b.members || []).join(", ")})</p>`)}</div>`;
+  return html`<div class="nm-blockers">${list.map((b) => html`<p><strong>${b.family || b.leader || "A"} family stalled.</strong> ${b.label || "Stalled"} (${(b.members || []).join(", ")})</p>`)}</div>`;
 }
 
 function body(data, f) {
@@ -226,7 +226,10 @@ export default {
     const region = main.querySelector("[data-region=nextmembers]");
     if (!payload || !region) return;
     const redraw = (patch) => {
-      region.innerHTML = body(payload.data, knownGuild(payload.data, choices(setQuery(patch)))).s;
+      // The shell can hold or gate out a poll redraw, so the cache may
+      // hold a newer roster than the one these handlers were bound with.
+      const fresh = answer(ctx.get(READ)) || payload;
+      region.innerHTML = body(fresh.data, knownGuild(fresh.data, choices(setQuery(patch)))).s;
     };
     const search = main.querySelector("#nm-search");
     if (search) search.addEventListener("input", () => redraw({ q: search.value }));
