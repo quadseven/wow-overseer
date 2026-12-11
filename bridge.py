@@ -10685,6 +10685,15 @@ class Bridge(discord.Client):
         self._bag_room_since: dict = _ClockMemo(
             "bag_room", "bag-room wait", _bag_wait_memo, _bag_wait_from_memo,
             _bag_wait_clock, BAG_WAIT_MEMO_SECONDS)
+        # When each raid seat's hold for the Core attunement walk began
+        # (guildrun.attune_holds, #4152): kept in the memo store so a restart
+        # or a deploy does not hold every due seat out of the runs again.
+        self._attune_hold_since: dict = _ClockMemo(
+            "attune_hold", "attunement hold", _bag_wait_memo, _bag_wait_from_memo,
+            _bag_wait_clock, ATTUNE_HOLD_MEMO_SECONDS)
+        # The seats the last guild jobs pass named due at Lothos
+        # (guildjobs.attune_due), which the guild run passes hold (#4152).
+        self._attune_due: frozenset = frozenset()
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -10974,7 +10983,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_class_roads"):
+                     "_attune_hold_since", "_class_roads"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -23388,6 +23397,8 @@ class Bridge(discord.Client):
         members, attune_lines = await asyncio.to_thread(_seat_attunement, members)
         for line in attune_lines:
             log.info("%s", line)
+        # Those seats are held out of the next guild run while they go (#4152).
+        self._attune_due = guildjobs.attune_due(members)
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -28024,6 +28035,9 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
+        members = _skip_bag_room(members, skipped, _attune_held(self, facts),
+                                 guildrun.GOES_TO_LOTHOS)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -28128,6 +28142,11 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
+        # without it is held, within a bound, while the guild jobs pass walks it
+        # to Lothos Riftwaker. A run already queued or inside is not touched.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _attune_held(self, facts),
+                                           guildrun.GOES_TO_LOTHOS)
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
@@ -36816,26 +36835,52 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
     return short
 
 
-def _skip_bag_room(members: list, skipped: dict, short) -> list:
-    """The old picker's free members less those short of bag room, each one
-    left out counted in `skipped` under its reason (#1568)."""
+# The attunement hold's clock outlives a hold and the wait before the next one.
+ATTUNE_HOLD_MEMO_SECONDS = guildrun.ATTUNE_HOLD_EVERY_SECONDS + 3600
+
+
+def _attune_held(owner, facts: dict) -> frozenset:
+    """The raid seats held this pass for their walk to Lothos before a run
+    (guildrun.attune_holds, #4152): the seats the last guild jobs pass named
+    due, the hold's clock kept on the bridge so it is bounded across passes
+    and restarts. A seat under 60 is never held (guildrun.levelling_seats)."""
+    book = getattr(owner, "_attune_hold_since", None)
+    if book is None:
+        book = owner._attune_hold_since = {}
+    held, clock = guildrun.attune_holds(
+        getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
+        exempt=guildrun.levelling_seats(facts.get("rows")))
+    for name in [n for n in book if n not in clock]:
+        del book[name]
+    for name, start in clock.items():
+        if name not in book or book[name] != start:
+            book[name] = start
+    return held
+
+
+def _skip_bag_room(members: list, skipped: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> list:
+    """The old picker's free members less those short of bag room (or held
+    for `why`), each one left out counted in `skipped` under it (#1568)."""
     kept = [m for m in members if m.name not in short]
     if len(kept) < len(members):
-        skipped[guildrun.SHORT_OF_BAG_ROOM] = len(members) - len(kept)
+        skipped[why] = len(members) - len(kept)
     return kept
 
 
-def _hold_bag_room(held: dict, lent, needs: dict, short) -> tuple:
-    """(held, lent, needs) with every member short of bag room held for it: no
-    ask of its own, no seat lent, and its yes taken back. Held, it is not
-    spoken for (_guild_social_names), so the guild jobs pass is free to send it
-    to a vendor. A member held for anything else keeps that reason, except a
-    guild job, which may be that very sale: the census then says why."""
+def _hold_bag_room(held: dict, lent, needs: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> tuple:
+    """(held, lent, needs) with every member short of bag room (or held for
+    `why`) held for it: no ask of its own, no seat lent, and its yes taken
+    back. Held, it is not spoken for (_guild_social_names), so the guild jobs
+    pass is free to send it to a vendor (or to Lothos). A member held for
+    anything else keeps that reason, except a guild job, which may be that
+    very errand: the census then says why."""
     short = set(short or ())
     held = dict(held)
     for name in short:
         if held.get(name) in (None, _ON_A_GUILD_JOB):
-            held[name] = guildrun.SHORT_OF_BAG_ROOM
+            held[name] = why
     return (held, set(lent or ()) - short,
             {n: v for n, v in needs.items() if n not in short})
 

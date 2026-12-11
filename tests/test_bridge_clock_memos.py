@@ -396,6 +396,7 @@ class Wiring(unittest.TestCase):
             "_material_requests",
             "_tool_requests",
             "_bag_room_since",
+            "_attune_hold_since",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -410,6 +411,7 @@ class Wiring(unittest.TestCase):
                 "material_request",
                 "tool_request",
                 "bag_room",
+                "attune_hold",
             },
             set(kinds),
         )

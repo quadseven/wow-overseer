@@ -2218,6 +2218,15 @@ def _attune_walk(m, cap, far):
     )
 
 
+def attune_due(members) -> frozenset:
+    """The names of the seats with a walk to Lothos to make and done
+    levelling (_attune_free's level rule): the seats the guild run passes hold
+    out of a run that has not formed (guildrun.attune_holds, #4152)."""
+    return frozenset(
+        m.name for m in members or () if m.attune is not None and not levelling_first(m)
+    )
+
+
 def attune_cross_step(m, recent):
     """The crossing of a free seat (_attune_free) standing on the other
     classic continent from Lothos, or None: one `cross-to-map map:<id>` row,
