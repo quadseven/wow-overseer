@@ -5,6 +5,7 @@
 // keeps the server's wording: a rewarded quest shortcut, not an entry gate.
 
 import { html, notMeasured, pageHead, pendingRead, readState, sectionHead, state } from "../ui.js";
+import { since, toSeconds } from "../models/time.js";
 
 const TONES = ["ok", "warn", "bad", "unknown", "neutral"];
 const rows = (v) => (Array.isArray(v) ? v : null);
@@ -23,6 +24,22 @@ function partial(payload) {
     .filter(([, s]) => ["failed", "partial"].includes((s || {}).state))
     .map(([name]) => name);
   return html`<p class="ng-partial"><strong>Some data is missing.</strong> ${down.length ? "Did not fully answer: " + down.join(", ") + "." : ""}</p>`;
+}
+
+// A saved copy, or a copy whose latest poll failed, says so with the
+// envelope age, like the Now preview. The guild page holds two reads, so
+// each is labeled on its own: a fresh raid never borrows the overview's
+// stale mark, and a missing clock is not measured, never invented.
+function staleNotice(label, read, payload) {
+  const failed = Boolean(read && (read.failures || read.error));
+  if (!read || (!read.saved && !failed)) return "";
+  const age = toSeconds(payload.generated_at) > 0
+    ? label + " data generated " + since(payload.generated_at) + "."
+    : html`${label} data age ${notMeasured()}.`;
+  if (failed) {
+    return html`<p class="ng-partial"><strong>${read.saved ? "Stale saved copy." : "Stale data."}</strong> ${age} The latest read did not answer.</p>`;
+  }
+  return html`<p class="ng-partial"><strong>Saved copy.</strong> ${age} Reading the world for fresh data.</p>`;
 }
 
 function readinessLine(g) {
@@ -136,7 +153,7 @@ export default {
       const payload = answer(read);
       if (!payload) return html`<div class="nextguilds">${head}${refused()}</div>`;
       const guilds = rows(payload.data.guilds);
-      return html`<div class="nextguilds">${head}${partial(payload)}
+      return html`<div class="nextguilds">${head}${staleNotice("Guilds", read, payload)}${partial(payload)}
         ${guilds ? (guilds.length ? html`<div class="ng-grid">${guilds.map((g) => guildCard(g, true))}</div>` : state("empty", "No guilds in this read", "The roster answered and named none.")) : html`<p class="ng-note">Guilds ${notMeasured()}.</p>`}
       </div>`;
     }
@@ -149,6 +166,7 @@ export default {
     if (!one && !two) return html`<div class="nextguilds">${head}${refused()}</div>`;
     return html`<div class="nextguilds">${head}
       <p><a class="ng-link" href="#/next/guilds">All guilds</a></p>
+      ${one ? staleNotice("Guild overview", reads[0], one) : ""}${two ? staleNotice("Raid", reads[1], two) : ""}
       ${one ? partial(one) : ""}${two ? partial(two) : ""}
       ${one ? overviewBody(one.data) : html`<p class="ng-note">Guild overview ${notMeasured()}.</p>`}
       ${two ? raidBody(two.data) : html`<section class="section">${sectionHead("03", "Raid")}<p class="ng-note">Raid readiness ${notMeasured()}.</p></section>`}
