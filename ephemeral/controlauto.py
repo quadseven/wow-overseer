@@ -5,8 +5,11 @@ caller hands in the history, a fix-presence function and a digest check, so a
 fake history and a fake registry pin every branch.
 
 A history entry is a dict: {"worldserver": ref, "dbimport": ref, "pin": sha,
-"bridge": ref (optional), "bridge_commit": sha (optional)}. Entries are listed
-newest first. The list is runner config, never a literal in this repository.
+"bridge": ref (optional), "bridge_commit": sha (optional),
+"dungeon_clear_commit": sha (optional)}. Entries are listed newest first. The
+list is runner config, never a literal in this repository. An entry without the
+commit a fix is judged by is unchecked, never absent: it cannot prove the fix
+missing.
 """
 
 import re
@@ -30,13 +33,26 @@ class NoControlError(AutoError):
     """Every image set in the history already holds the fix: no control can exist."""
 
 
-def pick_control(history, presence, resolves, bridge_fix=False):
+_FIX_COMMIT_KEYS = {
+    "quadseven/wow-overseer": "bridge_commit",
+    "quadseven/mod-dungeon-clear": "dungeon_clear_commit",
+}
+
+
+def commit_key(fix_repo):
+    """The history field that holds the commit a fix in fix_repo is judged by."""
+    return _FIX_COMMIT_KEYS.get(fix_repo, "pin")
+
+
+def pick_control(history, presence, resolves, bridge_fix=False, commit_key=None):
     """The newest image set whose pin lacks the fix and whose digests resolve.
 
     presence(sha) -> "present" | "absent" | "unchecked".
     resolves(ref) -> True when the registry still has the digest.
     bridge_fix: the fix is in the bridge code, so the set is judged by its
     bridge_commit and the bridge image must resolve too.
+    commit_key: the entry field the fix is judged by (see commit_key); the
+    default is bridge_commit for a bridge fix and pin otherwise.
     Returns the entry. Raises AutoError when none qualifies, and NoControlError
     when every set with a readable commit was verified to hold the fix: the fix
     predates the whole history, so no control image can ever be found.
@@ -44,9 +60,10 @@ def pick_control(history, presence, resolves, bridge_fix=False):
     if not history:
         raise AutoError("the control history is empty")
     refs = ("worldserver", "dbimport") + (("bridge",) if bridge_fix else ())
+    key = commit_key or ("bridge_commit" if bridge_fix else "pin")
     lacking = unresolved = present = unchecked = 0
     for entry in history:
-        commit = entry.get("bridge_commit" if bridge_fix else "pin")
+        commit = entry.get(key)
         if not _SHA.match(str(commit or "")):
             unchecked += 1
             continue
