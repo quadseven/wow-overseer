@@ -26891,12 +26891,17 @@ class Bridge(discord.Client):
         )
 
     async def _town_stop_demand(self, cohort=None) -> dict:
-        """name -> craft_spell of the town stop's smelts with ore in the bags."""
+        """name -> craft_spell of the town stop's smelts with reagents in the bags.
+
+        `feeds`, not GATHERED (#2415): Smelt Bronze eats bars off a cast, so
+        counting gathered ore alone fetched nothing for it and nobody was
+        ever walked to a forge for the Bronze rung.
+        """
         standing = await asyncio.to_thread(_town_stop_errands, _cohort_key(cohort))
         wanted = sorted(
             (name, reagent.entry)
             for name, spell in standing.items()
-            for reagent in craft_rhythm.GATHERED.get(spell, ())
+            for reagent in craft_rhythm.feeds(spell)
         )
         counts = await asyncio.to_thread(_fetch_item_counts, wanted) if wanted else {}
         held_by: dict = {}

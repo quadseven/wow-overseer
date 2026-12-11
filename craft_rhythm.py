@@ -350,6 +350,10 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     # the family at the same time. The Copper BAR this produces is not here and
     # must not be: it comes off a cast, not a walk.
     2657: (Reagent(2770, "Copper Ore", 1),),
+    # Smelt Tin (#2415), the Bronze rung's supply cast: Tin Ore is gathered
+    # the same way, and the Tin BAR it produces is not here for the same
+    # reason the Copper Bar is not.
+    3304: (Reagent(2771, "Tin Ore", 1),),
     fireplan.SMELT_SPELL: (
         Reagent(fireplan.DARK_IRON_ORE, "Dark Iron Ore", fireplan.ORE_PER_BAR),
     ),
@@ -582,6 +586,51 @@ def casts_in_hand(craft_spell: int, held: dict) -> int | None:
     )
 
 
+# WHAT A SMELT EATS THAT NO GATHERING TRIP RETURNS (#2415). Smelt Bronze
+# (2659) eats 1x Copper Bar (2840) and 1x Tin Bar (3576), both off a cast,
+# so GATHERED cannot judge it: `casts_in_hand` answered None, the errand
+# choice read that as ore for 0 casts, and the Bronze rung was never cast
+# at all. Not GATHERED, for BAG_FEED's reason: a bar comes off a cast, not
+# a walk, so a miner short of one must not send the family gathering for it.
+SMELT_FED: dict[int, tuple[Reagent, ...]] = {
+    2659: (Reagent(2840, "Copper Bar", 1), Reagent(3576, "Tin Bar", 1)),
+}
+# The supply cast for each bar Smelt Bronze eats, Tin first (#2415): the bar
+# entry, then the smelt that makes it. Smelt Copper (2657) is the rung below
+# Bronze and auto-learned; Smelt Tin (3304) is craft.RUNG_SUPPLY's.
+_BRONZE_SUPPLY = ((3576, 3304), (2840, 2657))
+
+
+def _smelt_casts(spell: int, held: dict) -> int:
+    """Casts of a smelt the bags allow: its bars, else its gathered ore."""
+    fed = SMELT_FED.get(int(spell or 0))
+    if fed:
+        return min(int(held.get(r.entry, 0) or 0) // r.per_cast for r in fed)
+    return casts_in_hand(spell, held) or 0
+
+
+def _bronze_supply(name: str, smelt: int, held: dict):
+    """(spell, why) for the bar Smelt Bronze is missing, or (0, '').
+
+    A bar is supplied only while none is in hand and its ore is: one Tin Bar
+    in the bags is a Bronze cast waiting, not a reason to smelt Tin down to
+    the last ore, and a miner with neither bar nor ore keeps its craft
+    errand the way a miner with no Copper Ore always has. Any other smelt
+    has no supply cast.
+    """
+    if smelt != 2659:
+        return 0, ""
+    for bar, supply in _BRONZE_SUPPLY:
+        label = next(r.label for r in SMELT_FED[2659] if r.entry == bar)
+        ore = casts_in_hand(supply, held) or 0
+        if int(held.get(bar, 0) or 0) < 1 and ore >= 1:
+            return supply, (
+                "%s smelts (spell %d, ore for %d cast(s)) first: Smelt Bronze "
+                "(2659) eats a %s and none is in hand" % (name, supply, ore, label)
+            )
+    return 0, ""
+
+
 def town_stop_crafts(standing: dict, held_by: dict) -> dict:
     """name -> craft_spell of the smelts worth a forge walk on a town stop.
 
@@ -593,7 +642,7 @@ def town_stop_crafts(standing: dict, held_by: dict) -> dict:
     for name, spell in standing.items():
         if craft.focus_for(spell) not in craft.FOCUS_AIMS:
             continue
-        if casts_in_hand(spell, held_by.get(name, {})):
+        if _smelt_casts(spell, held_by.get(name, {})):
             out[name] = spell
     return out
 
@@ -1023,9 +1072,27 @@ def _crew_entries(spend) -> set:
 
 def feeds(craft_spell: int) -> tuple:
     """The reagents a stand on this recipe counts: GATHERED, then BAG_FEED,
-    then an Enchanting rung's or rod's DISENCHANT_FED (#2411)."""
+    an Enchanting rung's or rod's DISENCHANT_FED (#2411), then a smelt's
+    bars (#2415)."""
     spell = int(craft_spell or 0)
-    return GATHERED.get(spell) or BAG_FEED.get(spell) or DISENCHANT_FED.get(spell, ())
+    return (
+        GATHERED.get(spell)
+        or BAG_FEED.get(spell)
+        or DISENCHANT_FED.get(spell)
+        or SMELT_FED.get(spell, ())
+    )
+
+
+def _smelt_entries(spell) -> set:
+    """Every entry the smelt choice reads: its ore, and for Smelt Bronze
+    both bars and the ore behind each supply cast (#2415)."""
+    spell = int(spell or 0)
+    out = {r.entry for r in GATHERED.get(spell, ())}
+    out.update(r.entry for r in SMELT_FED.get(spell, ()))
+    if spell == 2659:
+        for _bar, supply in _BRONZE_SUPPLY:
+            out.update(r.entry for r in GATHERED.get(supply, ()))
+    return out
 
 
 def reagents_to_count(
@@ -1062,9 +1129,8 @@ def reagents_to_count(
         wanted.add(bolt.entry)
         wanted.update(r.entry for r in GATHERED.get(weave, ()))
     wanted.update(_crew_entries(spend))
-    for spell in (spend, craft.smelt_errand(name, skills, primaries)):
-        for reagent in GATHERED.get(int(spell or 0), ()):
-            wanted.add(reagent.entry)
+    wanted.update(r.entry for r in GATHERED.get(int(spend or 0), ()))
+    wanted |= _smelt_entries(craft.smelt_errand(name, skills, primaries))
     trades = professions.assigned(name) if primaries is None else primaries
     if bags_wanted > 0 and "tailoring" in trades:
         wanted.update((BOLT_OF_LINEN, LINEN_CLOTH))
@@ -1192,6 +1258,25 @@ def _unheld_why(name: str, spell: int) -> str:
     )
 
 
+def _smelt_choice(name, skills, held, primaries, known, dark_iron_enabled, spend):
+    """(smelt, supplying, refusal): the smelt this character may cast, with
+    Smelt Bronze's supply cast first (#2415), or the Errand that refuses it
+    - a trainer recipe not held, or Dark Iron while it is disabled."""
+    smelt = craft.smelt_errand(name, skills, primaries)
+    if smelt and not craft.holds(smelt, known):
+        return 0, "", Errand(name=name, spell=spend, why=_unheld_why(name, smelt))
+    if smelt == fireplan.SMELT_SPELL and not dark_iron_enabled:
+        return (
+            0,
+            "",
+            Errand(name=name, spell=spend, why="Dark Iron smelting is disabled"),
+        )
+    supply, supplying = _bronze_supply(name, smelt, held)
+    if supply and not craft.holds(supply, known):
+        return 0, "", Errand(name=name, spell=spend, why=_unheld_why(name, supply))
+    return supply or smelt, supplying, None
+
+
 def _spend_or_smelt(
     name: str,
     skills: dict,
@@ -1262,11 +1347,11 @@ def _spend_or_smelt(
         if not craft.holds(spell, known):
             spend, weaving = 0, _unheld_why(name, spell)
             break
-    smelt = craft.smelt_errand(name, skills, primaries)
-    if smelt and not craft.holds(smelt, known):
-        return Errand(name=name, spell=spend, why=_unheld_why(name, smelt))
-    if smelt == fireplan.SMELT_SPELL and not dark_iron_enabled:
-        return Errand(name=name, spell=spend, why="Dark Iron smelting is disabled")
+    smelt, supplying, refusal = _smelt_choice(
+        name, skills, held, primaries, known, dark_iron_enabled, spend
+    )
+    if refusal is not None:
+        return refusal
 
     if not smelt:
         return Errand(
@@ -1279,12 +1364,12 @@ def _spend_or_smelt(
             % (name, spend),
         )
 
-    ore = casts_in_hand(smelt, held) or 0
+    ore = _smelt_casts(smelt, held)
     if ore < 1:
         return Errand(
             name=name,
             spell=spend,
-            why="%s could smelt with spell %d but holds ore for %d cast(s), so "
+            why="%s could smelt with spell %d but holds reagents for %d cast(s), so "
             "its craft errand (spell %d) stands and the gathering trip that "
             "restocks one restocks the other" % (name, smelt, ore, spend),
         )
@@ -1295,26 +1380,29 @@ def _spend_or_smelt(
             name=name,
             spell=smelt,
             smelting=True,
-            why="%s smelts (spell %d, ore for %d cast(s)) because no gathering "
-            "trip produces what its craft errand (spell %d) consumes - a "
-            "smelted bar or an own-crafted intermediate - so casting is the "
-            "only thing that can move it" % (name, smelt, ore, spend),
+            why=supplying
+            or "%s smelts (spell %d, reagents for %d cast(s)) because no "
+            "gathering trip produces what its craft errand (spell %d) "
+            "consumes - a smelted bar or an own-crafted intermediate - so "
+            "casting is the only thing that can move it"
+            % (name, smelt, ore, spend),
         )
     if casts < 1:
         return Errand(
             name=name,
             spell=smelt,
             smelting=True,
-            why="%s smelts (spell %d, ore for %d cast(s)) because its craft "
-            "errand (spell %d) has reagents for %d cast(s) - the ore is "
-            "here and the craft's own material is not"
+            why=supplying
+            or "%s smelts (spell %d, reagents for %d cast(s)) because its "
+            "craft errand (spell %d) has reagents for %d cast(s) - the "
+            "smelt's material is here and the craft's own is not"
             % (name, smelt, ore, spend, casts),
         )
     return Errand(
         name=name,
         spell=spend,
         why="%s spends rather than smelts: its craft errand (spell %d) has "
-        "reagents for %d cast(s) in hand, and the %d cast(s) of ore keep "
+        "reagents for %d cast(s) in hand, and the %d smelt cast(s) keep "
         "until it runs out" % (name, spend, casts, ore),
     )
 
@@ -1345,13 +1433,14 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
             thinnest_entry=bag[0].entry,
         )
 
-    fed = DISENCHANT_FED.get(spell)
+    fed = DISENCHANT_FED.get(spell) or SMELT_FED.get(spell)
     if fed:
         # AN ENCHANTER IS SAT DOWN, NEVER SENT OUT (#2411). Its errand is an
         # Enchanting rung or rod only while a cast of dust is in hand
         # (`_enchant_first`), and no gathering trip returns with dust, so a
         # short enchanter argues for nothing; a stocked one sits the family
-        # down to craft like any stocked crafter.
+        # down to craft like any stocked crafter. A bar-fed smelt (#2415)
+        # reads the same way: no gathering trip returns with a bar either.
         thin = min(fed, key=lambda r: int(held.get(r.entry, 0)) // r.per_cast)
         casts = int(held.get(thin.entry, 0)) // thin.per_cast
         stocked = casts >= STOCK_CASTS
@@ -1361,7 +1450,7 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
             verdict=STOCKED if stocked else UNJUDGED,
             casts=casts,
             thinnest=thin.label,
-            why="%s holds %d %s, enough for %d casts of Enchanting spell %d - "
+            why="%s holds %d %s, enough for %d casts of spell %d - "
             "%s"
             % (
                 name,
@@ -1371,7 +1460,7 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
                 spell,
                 "enough to sit down for"
                 if stocked
-                else "disenchanting, not a gathering trip, fills it, so this "
+                else "a cast, not a gathering trip, fills it, so this "
                 "argues for neither",
             ),
             thinnest_entry=thin.entry,

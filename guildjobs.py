@@ -1559,7 +1559,9 @@ def _rungs_ahead(skill: int, value: int) -> tuple:
     is never asked, so nobody is sent back for one it has outgrown.
 
     An Enchanting rung brings the Runed Rod recipe of its tier (#2411):
-    craft_rhythm makes the rod before the rung, so it is bought first.
+    craft_rhythm makes the rod before the rung, so it is bought first. A rung
+    with a supply cast brings that too (#2415): Smelt Tin is no rung, and a
+    miner holding only Smelt Bronze still needs the bar it eats.
     """
     out = []
     for recipe in craft.RECIPES.get(skill, ()):
@@ -1570,6 +1572,9 @@ def _rungs_ahead(skill: int, value: int) -> tuple:
             for made in craft.ROD_RECIPES.get(skill, ()):
                 if made.spell_id == rod and made not in out:
                     out.append(made)
+            for supply in craft.RUNG_SUPPLY.get(recipe.spell_id, ()):
+                if supply not in out:
+                    out.append(supply)
             out.append(recipe)
     for bag in craft.BAG_RECIPES.get(skill, ())[:1]:
         if value >= bag.min_skill:
