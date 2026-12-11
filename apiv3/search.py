@@ -64,7 +64,7 @@ def _validated(query: dict) -> tuple[tuple[str, int] | None, dict | None]:
     if "limit" not in query:
         return (q, search_read.CAP), None
     asked = _one(query, "limit") or ""
-    if not asked.isascii() or not asked.isdigit():
+    if len(asked) > 10 or not asked.isascii() or not asked.isdigit():
         return None, {"error": "limit is a whole number"}
     limit = int(asked)
     if not 1 <= limit <= search_read.CAP:

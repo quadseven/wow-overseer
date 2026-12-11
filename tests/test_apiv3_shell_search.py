@@ -266,6 +266,7 @@ class TheSearch(unittest.TestCase):
             {"q": ["ab"], "limit": ["two"]},
             {"q": ["ab"], "limit": [" 2"]},
             {"q": ["ab"], "limit": ["+2"]},
+            {"q": ["ab"], "limit": ["9" * 5000]},
         )
         for query in bad:
             with self.subTest(query=query):
