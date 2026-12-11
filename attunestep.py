@@ -32,6 +32,11 @@ WHAT THIS DECIDES, per family, on the campaign queue's own cycle:
     `turnin quest:<id>` (quadseven/mod-overseer#678). A row is not written
     again for ROW_RETRY_SECONDS, whatever it answered.
 
+THE OTHER RAID SEATS (#4091). The campaign families are 20 of the 80 raid
+seats. The other seats are guild members, walked one by one by the guild job
+pass: `seat_moves` names each one's quest row, and guildjobs.attune_step walks
+it to Lothos with a spawn walk and writes that row.
+
 WHICH QUEST ROW. The core carries two, 7848 and 7487, one per faction. The row
 whose quest_template.AllowableRaces admits the member's race is that member's;
 nothing here names a faction.
@@ -381,6 +386,59 @@ def step(facts: Facts, idle_jobs=("", "quest")) -> Step:
         _not_now(facts, members, needing, idle_jobs) or _go(facts, members, ready),
         blocked,
     )
+
+
+# --- the raid seats outside the campaign families (#4091) ---------------------
+#
+# The step above runs per campaign family, the 20 roster members the campaign
+# queue drives. The other raid seats of Cave and Bonkers are guild members the
+# guild job pass drives one by one (guildjobs.py), with no family leader, no
+# queue and no town slot of their own. For them this decides only which quest
+# row each seat needs at Lothos, under the same per-member rules: a seat below
+# MinLevel or of a race no row admits is named and never holds back another,
+# an attuned seat and one holding the quest without its fragment need no walk.
+# Where the seat stands, whether it is levelling, on another walk, in a run or
+# under an operator's order is the guild job rung's to judge
+# (guildjobs.attune_step), as every other walk of a guild member is.
+
+# The spawn row with its guid: a guild walk names a spawn, not a creature entry.
+SEAT_SPAWN_SQL = (
+    "SELECT guid, map, position_x, position_y, position_z FROM acore_world.creature "
+    "WHERE id = %s ORDER BY guid LIMIT 1"
+)
+
+
+@dataclass(frozen=True)
+class Seats:
+    moves: dict  # name -> the quest row to write at Lothos
+    line: str
+
+
+def seat_moves(facts: Facts) -> Seats:
+    """Each seat that can go to Lothos now, and the line naming the rest."""
+    members = tuple(facts.members)
+    if not members:
+        return Seats({}, "")
+    if facts.spawn is None:
+        return Seats({}, "Lothos Riftwaker has no spawn in the world database")
+    ready, blocked = _partition(members, facts.quests)
+    moves = {m.name: command(need(m), row.quest_id) for m, row in ready}
+    attuned = [m for m in members if m.rewarded]
+    holding = [m for m in members if not m.rewarded and not need(m)]
+    parts = ["%d of %d attuned" % (len(attuned), len(members))]
+    if ready:
+        going = [m for m, _ in ready]
+        parts.append(
+            "%s go%s to Lothos Riftwaker"
+            % (_names(going), "es" if len(going) == 1 else "")
+        )
+    if holding:
+        parts.append(
+            "%s hold%s it for Blackrock Depths" % (_names(holding), _s(holding))
+        )
+    if blocked:
+        parts.append("not yet: %s" % _blocked_note(blocked))
+    return Seats(moves, "; ".join(parts))
 
 
 # --- reading the rows ---------------------------------------------------------
