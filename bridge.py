@@ -1841,10 +1841,13 @@ def _give_them_a_life(names: list) -> int:
     # can withhold `new rpg` from a member standing inside its avoided zone
     # (#4062).
     memos = _death_avoid_memos() or {}
+    # _death_avoid_memos maps name -> (dict, expiry); the dict carries "zones".
+    # Guard an empty tuple so a malformed memo cannot null-deref the lookup.
     avoided = {
         name: frozenset((memo[0] if isinstance(memo, tuple) else memo).get("zones", []))
         for name, memo in memos.items()
         if name in driven
+        and isinstance((memo[0] if isinstance(memo, tuple) else memo), dict)
     }
     zones = _member_zones(driven)
     for name in driven:
