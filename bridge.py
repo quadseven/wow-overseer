@@ -17502,6 +17502,12 @@ class Bridge(discord.Client):
         names = await asyncio.to_thread(_present_members, names, leader)
         if not names:
             return
+        # A ROUTED GIFT THAT LANDED IS NAMED ABOVE THE VENDOR GATES (#2411):
+        # disenchanting needs no counter, and a family whose bags are quiet
+        # is exactly the one a sweep below the town-run gate would never
+        # reach. Looked up: the economy tests load this pass in isolation.
+        await asyncio.to_thread(
+            globals().get("_write_arrived_disenchants", lambda names: 0), names)
         slot = self._cohort_town_slot(cohort)
 
         # SETTLING THE LAST ERRAND COMES BEFORE DECIDING ON A NEW ONE, AND
@@ -39764,6 +39770,25 @@ _DISENCHANT_ROUTED_SQL = (
     "AND (status IN ('pending', 'claimed') "
     "OR created_at > NOW() - INTERVAL %s HOUR)"
 )
+# A routed gift is looked for this long after its give row: long enough for a
+# transfer the module's named-disenchant window would never have survived,
+# bounded so the sweep never reads the command table's whole history.
+DISENCHANT_GIFT_DAYS = 7
+# `%%s` for the bound values, `%s` for the name run: only the COUNT of
+# placeholders is interpolated, every value still reaches MySQL bound.
+_DISENCHANT_GIFTS_SQL = (
+    "SELECT target_arg AS enchanter, command FROM overseer_command "
+    "WHERE kind = 'give' AND source = %%s AND status <> 'error' "
+    "AND created_at > NOW() - INTERVAL %%s DAY AND target_arg IN (%s) "
+    "ORDER BY id"
+)
+_DISENCHANT_CARRIED_SQL = (
+    "SELECT c.name AS holder, ci.item AS item_guid "
+    "FROM character_inventory ci JOIN characters c ON c.guid = ci.guid "
+    "WHERE c.name IN (%s) AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+)
 
 
 def _disenchant_facts(item_guid: int):
@@ -39828,16 +39853,13 @@ def _disenchant_instead(holder: str, item_guid: int):
                     (holder, command, kind, "", DISENCHANT_ROUTE_SOURCE),
                 )
                 row_id = cur.lastrowid or 0
-            if kind == bag_pressure.GIVE_TO_ENCHANTER and row_id:
-                # The enchanter's half, written now: the module holds a named
-                # disenchant standing ("not owned") until the give lands, and
-                # DoGive moves the same item_instance guid.
-                cur.execute(
-                    "INSERT INTO overseer_command "
-                    "(target_name, command, kind, target_arg, source) "
-                    "VALUES (%s, %s, 'disenchant', '', %s)",
-                    (enchanter, command + " count:1", DISENCHANT_ROUTE_SOURCE),
-                )
+            # The enchanter's half is NOT written now (#2411). A named
+            # disenchant written with the give starts the module's window
+            # while the item is still in transit, and a slow transfer (or
+            # full recipient bags) spends it: the row ended with the item
+            # never having reached the enchanter. `_write_arrived_disenchants`
+            # writes it on a later pass, once the enchanter carries the same
+            # item_instance guid DoGive moves.
         log.info("economy: %s %s %s instead of selling it (enchanter %s)",
                  holder, "disenchants" if kind == bag_pressure.DISENCHANT
                  else "gives", command, enchanter)
@@ -39846,6 +39868,81 @@ def _disenchant_instead(holder: str, item_guid: int):
         log.exception("disenchant route: cannot route %s's item %d, so it is "
                       "sold as before", holder, int(item_guid))
         return None
+
+
+def _write_arrived_disenchant(enchanter: str, item_guid: int) -> int:
+    """One named disenchant for a routed gift the enchanter now carries.
+
+    Rejudged at arrival, not trusted from the give: a standing or recent
+    route row is already the answer, the keep marks and the loot policy ask
+    again (so a piece that has become somebody's gear upgrade, or a quest
+    item, is never broken down), and the core's own gate asks whether this
+    enchanter's Enchanting still reaches the item. 1 when a row was written.
+    """
+    command = "guid:%d count:1" % int(item_guid)
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_DISENCHANT_ROUTED_SQL, (
+            DISENCHANT_ROUTE_SOURCE, enchanter, command,
+            DISENCHANT_ROUTE_HOURS))
+        if int((cur.fetchone() or {}).get("n") or 0):
+            return 0
+    if _KEEP.blocks(enchanter, command) or _epic_blocks(
+            enchanter, command, "disenchant"):
+        return 0
+    route = bag_pressure.disenchant_route(
+        enchanter, _disenchant_facts(item_guid),
+        {enchanter: _family_enchanters(enchanter).get(enchanter, 0)})
+    if route != (bag_pressure.DISENCHANT, enchanter):
+        return 0
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO overseer_command "
+            "(target_name, command, kind, target_arg, source) "
+            "VALUES (%s, %s, 'disenchant', '', %s)",
+            (enchanter, command, DISENCHANT_ROUTE_SOURCE),
+        )
+    log.info("economy: %s carries the routed %s, so the named disenchant "
+             "is written now", enchanter, command)
+    return 1
+
+
+def _write_arrived_disenchants(names) -> int:
+    """Name the disenchant for each routed gift that has landed (#2411).
+
+    The give row is the only record a piece was routed here, and the bags
+    are the ground truth for whether it arrived: a delivered status can
+    still mean nothing moved, and a gift refused for full bags simply never
+    appears in the enchanter's bags, so no named row is spent on it. Off
+    with the route itself. A database fault is logged and writes nothing;
+    the next pass asks again.
+    """
+    names = [str(name) for name in names if name]
+    if not DISENCHANT_ROUTE or not names:
+        return 0
+    marks = ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_DISENCHANT_GIFTS_SQL % marks,  # noqa: S608 - placeholders from a COUNT, values still bound
+                        [DISENCHANT_ROUTE_SOURCE, DISENCHANT_GIFT_DAYS, *names])
+            gifts = [(str(r["enchanter"]), str(r["command"]))
+                     for r in cur.fetchall()]
+            if not gifts:
+                return 0
+            cur.execute(_DISENCHANT_CARRIED_SQL % marks, names)  # noqa: S608 - placeholders from a COUNT, values still bound
+            carried = {int(r["item_guid"]): str(r["holder"])
+                       for r in cur.fetchall()}
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("disenchant route: cannot read the routed gifts, so "
+                      "no arrived disenchant is written this pass")
+        return 0
+    wrote = 0
+    for enchanter, item_guid in bag_pressure.disenchant_arrivals(gifts, carried):
+        try:
+            wrote += _write_arrived_disenchant(enchanter, item_guid)
+        except (pymysql.err.MySQLError, OSError):
+            log.exception("disenchant route: cannot name %s's arrived item %d",
+                          enchanter, item_guid)
+    return wrote
 
 
 ITEMPLAN_DISENCHANT_SOURCE = "itemplan-disenchant"
