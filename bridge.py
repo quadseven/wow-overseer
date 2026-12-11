@@ -3919,26 +3919,41 @@ class _ClockMemo(dict):
     time minus monotonic time now; `clock(value)` is the monotonic start the
     log line and the memo row's `since` report. A falsy value is deleted
     rather than stored (an empty borrow clock is no clock at all).
+
+    With `renew_seconds`, an unchanged value is written again once that long
+    has passed since its last write (and on its first assignment after a
+    restore), so a clock that stays the same for longer than `keep_seconds`
+    keeps its row instead of expiring while it still holds.
     """
 
     _MISSING = object()
 
     def __init__(self, kind: str, label: str, encode, decode, clock,
-                 keep_seconds: float):
+                 keep_seconds: float, renew_seconds: float | None = None):
         super().__init__()
         self.kind, self.label = kind, label
         self._encode, self._decode, self._clock = encode, decode, clock
         self.keep_seconds = keep_seconds
+        self.renew_seconds = renew_seconds
+        self._written: dict = {}
+
+    def _renew_due(self, subject) -> bool:
+        if self.renew_seconds is None:
+            return False
+        last = self._written.get(subject)
+        return last is None or time.time() - last >= self.renew_seconds
 
     def __setitem__(self, subject, value) -> None:
         unchanged = subject in self and dict.__getitem__(self, subject) == value
         super().__setitem__(subject, value)
-        if unchanged:
+        if unchanged and not (value and self._renew_due(subject)):
             return
         if not value:
+            self._written.pop(subject, None)
             _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
             return
         wall = time.time()
+        self._written[subject] = wall
         offset = wall - time.monotonic()
         _MEMO_WRITER.submit(
             _memo_job, _memo_upsert, self.kind, subject,
@@ -3947,6 +3962,7 @@ class _ClockMemo(dict):
 
     def __delitem__(self, subject) -> None:
         super().__delitem__(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
 
     def pop(self, subject, default=_MISSING):
@@ -3955,6 +3971,7 @@ class _ClockMemo(dict):
                 raise KeyError(subject)
             return default
         value = super().pop(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
         return value
 
@@ -10692,7 +10709,8 @@ class Bridge(discord.Client):
         # the wait over (#2597).
         self._bag_room_since: dict = _ClockMemo(
             "bag_room", "bag-room wait", _bag_wait_memo, _bag_wait_from_memo,
-            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS)
+            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS,
+            renew_seconds=BAG_WAIT_RENEW_SECONDS)
         # When each raid seat's hold for the Core attunement walk began
         # (guildrun.attune_holds, #4152): kept in the memo store so a restart
         # or a deploy does not hold every due seat out of the runs again.
@@ -36813,6 +36831,11 @@ _ON_A_GUILD_JOB = "on a guild job"
 # hold every full-bagged member again for BAG_ROOM_WAIT_SECONDS (#2597). The
 # value is the monotonic start; the memo stores wall time.
 BAG_WAIT_MEMO_SECONDS = 6 * 3600
+# A seat can stay short for longer than the memo is kept: the row was written
+# once, when the shortage began, and expired 6 hours later, so on 2026-12-11 a
+# deploy held 42 Bonkers and 34 Cave seats again for the whole wait. The row is
+# written again once an hour while the seat stays short (_ClockMemo renew).
+BAG_WAIT_RENEW_SECONDS = 3600
 
 
 def _bag_wait_memo(start, offset) -> float:
@@ -36839,12 +36862,13 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
         facts.get("bag_room") or {}, dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
     # Updated in place: the book is a _ClockMemo that a restart does not start
-    # over (#2597), which stores only the entries that change.
+    # over (#2597), which stores an entry when it changes and renews an
+    # unchanged one hourly (BAG_WAIT_RENEW_SECONDS), so a long shortage keeps
+    # its row.
     for name in [n for n in book if n not in clock]:
         del book[name]
     for name, start in clock.items():
-        if name not in book or book[name] != start:
-            book[name] = start
+        book[name] = start
     return short
 
 
