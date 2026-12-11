@@ -235,6 +235,8 @@ class Wiring(unittest.TestCase):
         )
 
         sample = [
+            # #4062: Morwick's zone 28, Gorrk's zone 4, from the ticket's
+            # 2026-12-10 outcome probe (idle-signature overseer_death rows).
             {"name": "Morwick", "zone_id": 28},
             {"name": "Gorrk", "zone_id": 4},
         ]

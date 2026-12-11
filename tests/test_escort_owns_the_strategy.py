@@ -327,18 +327,12 @@ class TheSupervisorAsksTheQuestionAndPassesTheAnswer(unittest.TestCase):
         )
         avoided = next(k.value for k in call.keywords if k.arg == "avoided_zones")
         self.assertTrue(
-            any(
-                isinstance(n, ast.Name) and n.id == "name"
-                for n in ast.walk(avoided)
-            ),
+            any(isinstance(n, ast.Name) and n.id == "name" for n in ast.walk(avoided)),
             "avoided_zones= must look up the loop variable `name`, not a constant",
         )
         zone = next(k.value for k in call.keywords if k.arg == "zone_id")
         self.assertTrue(
-            any(
-                isinstance(n, ast.Name) and n.id == "name"
-                for n in ast.walk(zone)
-            ),
+            any(isinstance(n, ast.Name) and n.id == "name" for n in ast.walk(zone)),
             "zone_id= must look up the member's zone, not a constant",
         )
 

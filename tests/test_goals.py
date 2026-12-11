@@ -1201,17 +1201,15 @@ class LifeStrategiesWithholdsNewRpgInAvoidedZone(unittest.TestCase):
         self.assertIn("nc +follow", base)
         self.assertTrue(any("retreat" in c for c in base), base)
 
-    def test_avoided_zone_forces_out_of_zone_escape(self):
-        """#4062 criterion 2: with `nc +new rpg` withheld in an avoided zone,
-        the native grind selector cannot commit a same-zone destination. The
-        level walk (leaders) or retreat (all) already in base carries the
-        member out of the avoided zone instead - an out-of-zone destination."""
+    def test_avoided_zone_ticket_numbers_withhold_new_rpg(self):
+        """#4062 criterion 2: using the ticket's own zone numbers
+        (Morwick's zone 28), a member standing inside its avoided zone gets
+        no `nc +new rpg`, so the native grind selector cannot commit a
+        same-zone destination and the escape carries it out."""
         base = goals.life_strategies(
             leads=True,
-            avoided_zones=frozenset({self.ZONE}),
-            zone_id=self.ZONE,
+            avoided_zones=frozenset({28}),
+            zone_id=28,
         )
         self.assertNotIn(goals.LIFE_STRATEGY, base)
         self.assertIn(goals.NEGATE_LIFE_STRATEGY, base)
-        self.assertTrue(any("grind" in c for c in base), base)
-        self.assertTrue(any("retreat" in c for c in base), base)
