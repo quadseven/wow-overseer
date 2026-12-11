@@ -492,6 +492,12 @@ body is read.
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
 
+## `GET /api/v3/loot`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of notable item stories, newest first, with recorded identity.
+- Example: `overseer get /api/v3/loot limit=20`
+
 ## `GET /api/v3/now`
 
 - Query: none
