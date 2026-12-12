@@ -1,4 +1,5 @@
-// The Now preview: one /api/v3/now read, drawn from that payload alone.
+// The Now preview: this view's data is one /api/v3/now read, drawn from
+// that payload alone. The shell around it keeps its own reads.
 //
 // The server ranks attention and decides every verdict. This view does not
 // repair or reinterpret its answer: a null section or number says not
@@ -20,7 +21,7 @@ import {
   state,
   value,
 } from "../ui.js";
-import { since } from "../models/time.js";
+import { since, toSeconds } from "../models/time.js";
 
 const READ = "/api/v3/now";
 const TONES = ["ok", "warn", "bad", "unknown", "neutral"];
@@ -73,10 +74,15 @@ function link(href, label, cls) {
 // so the ordinary route is still used then.
 function routeNames(data) {
   const shell = data.shell;
-  if (!shell) return { guilds: null, families: null };
+  if (!shell) return { guilds: null, families: null, familySizes: new Map() };
+  const families = rows(shell.families) || [];
   return {
     guilds: new Set((rows(shell.guilds) || []).map((row) => row.name)),
-    families: new Set((rows(shell.families) || []).map((row) => row.key)),
+    families: new Set(families.map((row) => row.key)),
+    // The shell names a whole family. A roster row can carry only the
+    // members it measured, so its length is never a family size.
+    familySizes: new Map(families.map((row) =>
+      [row.key, (rows(row.names) || []).length])),
   };
 }
 
@@ -88,9 +94,14 @@ const familyHref = (key, links) =>
     ? "#/now/family/" + encodeURIComponent(String(key).toLowerCase()) : "";
 const runHref = (id) => (present(id) ? "#/runs/" + encodeURIComponent(String(id)) : "");
 
+const verdictLabel = (v) =>
+  v && String(v.label || "").trim() ? v.label : "";
+
 function verdict(v, fallback) {
   const row = v || {};
-  return html`<span class="nn-verdict" data-tone="${tone(row.tone)}">${row.label || fallback || "Not measured"}</span>`;
+  const label = verdictLabel(row);
+  // No label is not measured, whatever tone rode along with it.
+  return html`<span class="nn-verdict" data-tone="${label ? tone(row.tone) : "unknown"}">${label || fallback || "Not measured"}</span>`;
 }
 
 function failedSources(payload) {
@@ -115,15 +126,44 @@ function failedSources(payload) {
   return failed;
 }
 
+// The oldest clock among the sources whose data is on screen, like the
+// shell's data age (api.health). The envelope can be fresh while a source
+// it composed, the roster or one guild's readiness, is hours old, so
+// generated_at alone would hide that. A failed source shows no data and
+// its attempt time is not an age. Readiness keeps one clock per guild;
+// its top-level clock is this build's, not the data's.
+function oldestSource(payload) {
+  const clocks = [];
+  let unclocked = false;
+  const add = (label, source) => {
+    if (!source || !["ok", "partial"].includes(source.state)) return;
+    const at = toSeconds(source.checked_at);
+    if (at === null || at <= 0) unclocked = true;
+    else clocks.push({ label, at });
+  };
+  const sources = payload.sources || {};
+  Object.keys(sources).forEach((name) => {
+    const source = sources[name] || {};
+    const guilds = name === "readiness" ? Object.keys(source.guilds || {}) : [];
+    if (guilds.length) guilds.forEach((guild) => add("raid readiness for " + guild, source.guilds[guild]));
+    else add(labelFrom(SOURCE_LABELS, name) || name, source);
+  });
+  return unclocked ? null : clocks.sort((a, b) => a.at - b.at)[0] || null;
+}
+
 function dataAge(payload, read) {
   const age = present(payload.generated_at)
     ? "Data generated " + since(payload.generated_at) + "."
     : html`Data age ${notMeasured()}.`;
+  const oldest = oldestSource(payload);
+  const source = oldest
+    ? " Oldest source (" + oldest.label + ") checked " + since(oldest.at) + "."
+    : html` Source age ${notMeasured()}.`;
   if (read.failures) {
-    return html`${read.saved ? "Stale saved copy." : "Stale data."} ${age} The latest read did not answer.`;
+    return html`${read.saved ? "Stale saved copy." : "Stale data."} ${age}${source} The latest read did not answer.`;
   }
-  if (read.saved) return html`Saved copy. ${age} Reading the world for fresh data.`;
-  return age;
+  if (read.saved) return html`Saved copy. ${age}${source} Reading the world for fresh data.`;
+  return html`${age}${source}`;
 }
 
 function lead(payload, read) {
@@ -134,9 +174,10 @@ function lead(payload, read) {
         ? html`Did not answer: ${failed.join(", ")}.`
         : "The read did not name the failed source."} Sections without data say not measured.</div>`
     : "";
-  return html`<div class="card nn-lead" data-tone="${tone(realm && realm.verdict && realm.verdict.tone)}">
+  const realmLabel = verdictLabel(realm && realm.verdict);
+  return html`<div class="card nn-lead" data-tone="${realmLabel ? tone(realm.verdict.tone) : "unknown"}">
     <div class="nn-lead-main">
-      <p class="nn-lead-verdict">${(realm && realm.verdict && realm.verdict.label) || "Realm verdict not measured"}</p>
+      <p class="nn-lead-verdict">${realmLabel || "Realm verdict not measured"}</p>
       <p class="nn-age">${dataAge(payload, read)}</p>
     </div>
     <a class="btn btn-secondary nn-server" href="#/now/server">Server details</a>
@@ -171,10 +212,13 @@ function attentionSection(data, payload, links) {
     return true;
   });
   const total = data.attention_total;
-  const aside = present(total) ? plural(total, "problem") : "Total not measured";
   const sources = payload.sources || {};
   const incomplete = ["roster", "runs"].some((name) =>
-    ["failed", "partial"].includes((sources[name] || {}).state));
+    (sources[name] || {}).state !== "ok");
+  // A source that can name problems did not answer, so a numeric total is
+  // only the part that answered, never an exact count (the server may
+  // also send null then; both read the same here).
+  const aside = present(total) && !incomplete ? plural(total, "problem") : "Total not measured";
   const body = !items.length
     ? state("empty", incomplete ? "No problems in the data that answered" : "Nothing needs attention",
         incomplete ? "A source that can name problems did not answer, so this is not an all clear." : "The latest read names no problems.")
@@ -191,7 +235,7 @@ function attentionSection(data, payload, links) {
         </div>
       </article>`)}</div>
       ${present(total) && total > items.length
-        ? html`<p class="nn-note">Showing ${items.length} of ${plural(total, "problem")}, in the server's order.</p>`
+        ? html`<p class="nn-note">Showing ${items.length} of ${incomplete ? "at least " : ""}${plural(total, "problem")}, in the server's order.</p>`
         : ""}`;
   return html`<section class="section" data-section="attention">${sectionHead("01", "Needs attention", aside)}${body}</section>`;
 }
@@ -334,6 +378,12 @@ function familySection(data, links) {
     ? state("empty", "No families in this read", "The roster answered and named no families.")
     : html`<div class="nn-grid">${families.map((family) => {
         const members = rows(family.members) || [];
+        const size = links.familySizes.get(family.key);
+        const online = !present(family.online)
+          ? html`Online count ${notMeasured()}`
+          : size && family.online <= size
+            ? family.online + " of " + size + " online"
+            : family.online + " online";
         return html`<article class="card nn-card">
           <div class="nn-card-head">
             <h3>${link(familyHref(family.key, links), (family.key || "Unnamed") + " family")}</h3>
@@ -341,7 +391,7 @@ function familySection(data, links) {
           </div>
           <p class="nn-meta">${joined([
             family.guild ? link(guildHref(family.guild, links), family.guild) : "",
-            present(family.online) ? family.online + " of " + members.length + " online" : html`Online count ${notMeasured()}`,
+            online,
             html`Levels ${levels(family.levels)}`,
             present(family.since) ? "Since " + since(family.since) : "",
           ])}</p>
@@ -361,7 +411,7 @@ export default {
   title: () => "Now preview",
   render(ctx) {
     const read = ctx.get(READ);
-    const head = pageHead("Now preview", "One read, with the server's verdicts.");
+    const head = pageHead("Now preview", "This view's data in one read, with the server's verdicts.");
     const wait = pendingRead(read, 3);
     if (wait) return html`<div class="nextnow">${head}${wait}</div>`;
     const payload = read.data;

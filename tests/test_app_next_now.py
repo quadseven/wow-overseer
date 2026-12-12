@@ -1,4 +1,6 @@
-"""The Now preview at #/next/now: one /api/v3/now read, drawn as sent.
+"""The Now preview at #/next/now: the view's data in one /api/v3/now read.
+
+The shell keeps its own reads; nothing here claims the whole page is one.
 
 The router and view are public seams run under node, like the other app
 tests. Fixtures are synthetic and follow apiv3/now.py: the server decides
@@ -243,6 +245,8 @@ class TheHealthyPage(unittest.TestCase):
         self.assertIn("2 named bosses down of 7", out)
         self.assertNotIn("<video", out)
         self.assertNotIn("data-stream", out)
+        # The shell keeps its own reads; the claim covers this view only.
+        self.assertIn("This view&#39;s data in one read", out)
 
 
 def text(markup):
@@ -332,6 +336,95 @@ class TheStates(unittest.TestCase):
         self.assertIn("Showing 2 of 20 problems", text(markup))
         self.assertIn("Start time not measured", text(markup))
 
+    def test_a_partial_attention_total_is_never_exact(self):
+        for total in (0, None):
+            data = payload()
+            data["partial"] = True
+            data["sources"]["runs"] = {"state": "failed", "checked_at": NOW}
+            data["data"]["attention"] = []
+            data["data"]["attention_total"] = total
+            out = text(render(ready(data))["markup"])
+            self.assertIn("Total not measured", out)
+            self.assertNotIn("0 problems", out)
+        data = payload()
+        data["partial"] = True
+        data["sources"]["roster"] = {"state": "partial", "checked_at": NOW}
+        data["data"]["attention_total"] = 20
+        out = text(render(ready(data))["markup"])
+        self.assertIn("Total not measured", out)
+        self.assertIn("Showing 1 of at least 20 problems", out)
+        self.assertNotIn("Showing 1 of 20 problems", out)
+        data = payload()
+        del data["sources"]["runs"]
+        data["data"]["attention"] = []
+        data["data"]["attention_total"] = 0
+        out = text(render(ready(data))["markup"])
+        self.assertIn("Total not measured", out)
+        self.assertNotIn("Nothing needs attention", out)
+
+    def test_the_oldest_answered_source_names_its_age(self):
+        data = payload()
+        data["sources"]["roster"]["checked_at"] = NOW - 7200
+        out = text(render(ready(data))["markup"])
+        self.assertRegex(
+            out, r"Data generated \d+s ago\. Oldest source \(roster\) checked 2h ago\."
+        )
+        data = payload()
+        data["sources"]["readiness"] = {
+            "state": "ok",
+            "checked_at": NOW,
+            "guilds": {"Alphaguild": {"state": "ok", "checked_at": NOW - 10800}},
+        }
+        out = text(render(ready(data))["markup"])
+        self.assertIn(
+            "Oldest source (raid readiness for Alphaguild) checked 3h ago.", out
+        )
+        data = payload()
+        data["partial"] = True
+        data["sources"]["roster"] = {"state": "failed", "checked_at": NOW - 7200}
+        out = text(render(ready(data))["markup"])
+        self.assertNotIn("Oldest source (roster)", out)
+        data = payload()
+        del data["sources"]["roster"]["checked_at"]
+        out = text(render(ready(data))["markup"])
+        self.assertIn("Source age not measured.", out)
+        self.assertNotIn("Oldest source", out)
+
+    def test_a_family_denominator_comes_from_the_shell_or_is_left_out(self):
+        # The shell names two members; the roster row carries one of them.
+        self.assertIn("1 of 2 online", text(render(ready())["markup"]))
+        data = payload()
+        data["data"]["shell"] = None
+        out = text(render(ready(data))["markup"])
+        self.assertIn("1 online", out)
+        self.assertNotIn("1 of 1 online", out)
+        data["data"]["families"][0]["members"] = []
+        data["data"]["families"][0]["online"] = 0
+        out = text(render(ready(data))["markup"])
+        self.assertIn("0 online", out)
+        self.assertNotIn("0 of 0", out)
+
+    def test_a_verdict_without_a_label_is_unknown_never_ok(self):
+        data = payload()
+        data["data"]["realm"]["verdict"] = {"tone": "ok", "label": ""}
+        data["data"]["families"][0]["verdict"] = {"tone": "ok", "label": None}
+        data["data"]["runs"][0]["verdict"] = {"tone": "ok"}
+        data["data"]["recent_runs"][0]["verdict"] = {"tone": "ok", "label": "  "}
+        out = render(ready(data))["markup"]
+        self.assertNotIn('data-tone="ok"', out)
+        self.assertIn("Realm verdict not measured", text(out))
+        self.assertIn("Not measured", text(out))
+
+    def test_a_server_class_name_cannot_write_css(self):
+        data = payload()
+        data["data"]["families"][0]["members"][0]["class"] = "x);background:red;--a:("
+        out = render(ready(data))["markup"]
+        for style in re.findall(r'style="([^"]*)"', out):
+            self.assertRegex(
+                style,
+                r"^color:var\(--(cls-[a-z0-9-]+, var\(--color-text\)|color-text)\)$",
+            )
+
     def test_unverified_contradictory_and_unmeasured_boss_counts(self):
         data = payload()
         data["data"]["runs"] = [
@@ -411,12 +504,39 @@ class TheStates(unittest.TestCase):
                 self.assertEqual(out.count('data-section="%s"' % section), 1, section)
 
 
+@needs_node
+class ThePreviewIsNotTheLandingPage(unittest.TestCase):
+    def test_the_preview_is_neither_saved_nor_restored(self):
+        script = """
+const mem = new Map();
+globalThis.window = { localStorage: {
+  getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+  setItem: (k, v) => mem.set(k, String(v)),
+} };
+M.saveLastPage("#/now");
+M.saveLastPage("#/next/now");
+M.saveLastPage("#/next");
+M.saveLastPage("#/operator");
+const saved = M.lastPage();
+mem.set("overseer.last", "#/next/now");
+console.log(JSON.stringify([saved, M.lastPage()]));
+"""
+        self.assertEqual(node_module("store.js", script), ["#/now", ""])
+
+
 class TheStylesheet(unittest.TestCase):
     CSS = (HERE / "app" / "views" / "nextnow.css").read_text(encoding="utf-8")
     JS = (HERE / "app" / "views" / "nextnow.js").read_text(encoding="utf-8")
 
     def test_repo_tokens_coarse_targets_and_wrapping_only(self):
-        self.assertIn("@media (pointer: coarse)", self.CSS)
+        # A touch screen behind a fine primary pointer, and a phone width
+        # with no coarse pointer reported, still get real touch targets.
+        self.assertIn("@media (any-pointer: coarse), (max-width: 559.98px)", self.CSS)
+        self.assertNotIn("@media (pointer: coarse)", self.CSS)
+        self.assertRegex(
+            self.CSS,
+            r"(?s)\.nextnow \.nn-partial,[^}]*\.nextnow \.state \{[^}]*overflow-wrap: anywhere",
+        )
         self.assertIn("min-width: 44px", self.CSS)
         self.assertIn("min-height: 44px", self.CSS)
         self.assertIn("content-visibility: auto", self.CSS)
