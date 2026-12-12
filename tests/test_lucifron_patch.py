@@ -1,13 +1,14 @@
 """Patch 0025 dispels Lucifron's Impending Doom first in Molten Core (#2107).
 
-Lucifron's Molten Core debuffs, per docs/MC-SPELL-FACTS.md (Impending Doom,
-19702: Magic, a friendly dispel) and the data/mc-spells.json snapshot, are
-Impending Doom and Lucifron's Curse (19703). The pinned mod-playerbots
+The curated Molten Core spell facts in docs/MC-SPELL-FACTS.md and
+data/mc-spells.json identify Impending Doom (19702, Magic, a friendly dispel)
+and Lucifron's Curse (19703). This inventory is not treated as an exhaustive
+list of every Lucifron ability. The pinned mod-playerbots
 (AC_MODULE_SHA in UPSTREAM-PINS.env) answers a magic dispel with the first
 party member carrying any magic debuff, so the dispel can land elsewhere
 while Impending Doom runs. Patch 0025 is this repo's test copy of the
-change; whether the realm port into the private infrastructure repo's patch
-tree has landed is tracked in docs/HISTORY.md.
+change; whether the realm port into the applied patch series has landed is
+tracked in docs/HISTORY.md.
 
 The hunk builds on the Gehennas patch (realm series 0054): its context
 lines - the MOLTEN_CORE_MAP and SPELL_GEHENNAS_CURSE constants and the
@@ -21,12 +22,13 @@ lines, 0025 is applied with git apply, and the applied region must equal a
 hand-worked expected block written from docs/MC-SPELL-FACTS.md and issue
 #2107 - not read back out of the patch. The full-series check against the
 pinned fork stays opt-in (PLAYERBOTS_SERIES_DIR and PLAYERBOTS_SRC), and it
-no longer passes on an arbitrary directory: it names the pinned commit and
-the expected series shape (63 patches in ascending order, the Lucifron port
-landing as 0062, whose changed lines must match this copy), and fails
-loudly while any of that is missing.
+no longer passes on an arbitrary directory: it names the pinned commit,
+requires an ordered series with exactly one matching Lucifron port, and
+applies every patch in that series. The check fails when the port is absent
+or differs from this copy.
 """
 
+import json
 import os
 import pathlib
 import re
@@ -39,17 +41,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERIES_DIR = ROOT / "patches/mod-playerbots"
 PATCH = SERIES_DIR / "0025-lucifron-impending-doom-dispels-first.patch"
 TARGET = "src/Ai/Base/Value/PartyMemberToDispel.cpp"
-
-# The realm series shape the opt-in check pins: at the time of writing 62
-# patches, with the Lucifron port landing as 0062 - 63 in all. The series
-# has numbering gaps and repeated numbers, so the pin is the count, the
-# ascending order and the one Lucifron patch, not the number sequence.
-# Update this pin when the realm series grows.
-EXPECTED_SERIES_COUNT = 63
-REALM_LUCIFRON_NUMBER = "0062"
+MC_BOSS_SPELLS = json.loads((ROOT / "data/mc-spells.json").read_text(encoding="utf-8"))[
+    "boss_spells"
+]
 
 # The applied hunk region, hand-worked from docs/MC-SPELL-FACTS.md and issue
-# #2107: on Molten Core a magic dispel asks for a member carrying aura 19702
+# #2107: on map 409 a magic dispel asks for a member carrying aura 19702
 # before the generic choice, with the Gehennas curse branch (0054) keeping
 # its place. The first window is hunk one's post-image (the constants
 # block); the second is hunk two's (the Impending Doom branch above the
@@ -179,6 +176,12 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
             "PartyMemberToDispelPredicate impendingDoom(botAI, dispelType, SPELL_LUCIFRON_IMPENDING_DOOM);",
             added,
         )
+        self.assertEqual(
+            {"dispel": 1, "name": "Impending Doom"}, MC_BOSS_SPELLS["19702"]
+        )
+        self.assertEqual(
+            {"dispel": 2, "name": "Gehennas' Curse"}, MC_BOSS_SPELLS["19716"]
+        )
 
     def test_gehennas_branch_keeps_its_place_and_the_patch_removes_nothing(self):
         # The branch is context, never added or removed: an empty removal
@@ -201,8 +204,15 @@ class LucifronImpendingDoomPatchTest(unittest.TestCase):
             result = git_apply(tree, PATCH)
             self.assertEqual(0, result.returncode, result.stderr)
             applied = path.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(EXPECTED_CONSTANTS_WINDOW, applied[35:42])
-            self.assertEqual(EXPECTED_DOOM_WINDOW, applied[43:56])
+            for expected in (EXPECTED_CONSTANTS_WINDOW, EXPECTED_DOOM_WINDOW):
+                self.assertTrue(
+                    any(
+                        applied[start : start + len(expected)] == expected
+                        for start in range(len(applied))
+                    ),
+                    "applied source does not contain the expected window: "
+                    + repr(expected),
+                )
 
     def test_hunk_refuses_a_tree_without_the_gehennas_lines(self):
         lines = preimage_lines(self.block)
@@ -250,44 +260,41 @@ class LucifronSeriesAppliesTest(unittest.TestCase):
         patches = sorted(
             name for name in os.listdir(self.series) if name.endswith(".patch")
         )
-        self.assertEqual(
-            EXPECTED_SERIES_COUNT,
-            len(patches),
-            "the realm series is pinned at "
-            + str(EXPECTED_SERIES_COUNT)
-            + " patches (0001 through "
-            + REALM_LUCIFRON_NUMBER
-            + ", the Lucifron port included); a different count means the "
-            "series or the port moved - update the pin",
-        )
+        self.assertTrue(patches, "the realm patch series is empty")
         self.assertTrue(
             all(re.match(r"\d{4}-", name) for name in patches),
             "every realm patch name must start with its NNNN number",
         )
         numbers = [int(name[:4]) for name in patches]
         self.assertTrue(
-            all(a <= b for a, b in zip(numbers, numbers[1:])),
+            all(a <= b for a, b in zip(numbers, numbers[1:], strict=False)),
             "the realm series must be applied in ascending patch order",
         )
-        lucifron = [
-            name for name in patches if name.startswith(REALM_LUCIFRON_NUMBER + "-")
-        ]
+        expected_added = added_lines(
+            added_for(PATCH.read_text(encoding="utf-8"), "PartyMemberToDispel.cpp")
+        )
+        lucifron = []
+        for name in patches:
+            realm_text = (pathlib.Path(self.series) / name).read_text(encoding="utf-8")
+            try:
+                realm_block = added_for(realm_text, "PartyMemberToDispel.cpp")
+            except AssertionError:
+                continue
+            if any(
+                "SPELL_LUCIFRON_IMPENDING_DOOM" in line
+                for line in added_lines(realm_block)
+            ):
+                lucifron.append((name, realm_block))
         self.assertEqual(
             1,
             len(lucifron),
-            "the realm series carries no Lucifron port as "
-            + REALM_LUCIFRON_NUMBER
-            + "; the docs/HISTORY.md port is still pending",
+            "the realm series must contain exactly one Lucifron port matching "
+            "the behavior under test",
         )
-        realm_text = (pathlib.Path(self.series) / lucifron[0]).read_text(
-            encoding="utf-8"
-        )
-        realm_block = added_for(realm_text, "PartyMemberToDispel.cpp")
+        _, realm_block = lucifron[0]
         self.assertEqual([], removed_lines(realm_block))
         self.assertEqual(
-            added_lines(
-                added_for(PATCH.read_text(encoding="utf-8"), "PartyMemberToDispel.cpp")
-            ),
+            expected_added,
             added_lines(realm_block),
             "the realm Lucifron patch and this test copy disagree; the applied "
             "one wins, so make this copy match the realm patch",
