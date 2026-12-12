@@ -64,7 +64,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py preraidcatalog.py fireplan.py recipehunt.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py gearroutingexec.py gearroutingread.py gearroomwait.py \
      situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
