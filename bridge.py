@@ -221,6 +221,7 @@ import spirerun
 import raidsupply
 import reagentplan
 import recipebook
+import recipemanual
 import raidteams
 import readtimeout
 import recruit
@@ -3344,10 +3345,10 @@ def _note_bag_floor(names, free_slots: dict, rows: list, sellable: dict) -> None
             said.discard(name)
 
 
-_VISITS_SQL = ("SELECT subject_name AS name, last_seen FROM "
+_VISITS_SQL = ("SELECT subject_name AS name, MAX(last_seen) AS last_seen FROM "
                "acore_characters.overseer_event WHERE kind = 'town_trip' "
                "AND subject_id = 0 AND LEFT(detail, 7) = 'vendor:' "
-               "AND subject_name IN (%s)")
+               "AND subject_name IN (%s) GROUP BY subject_name")
 
 
 def _note_vendor_visits(names) -> None:
@@ -3356,6 +3357,10 @@ def _note_vendor_visits(names) -> None:
     The module writes a 'town_trip' event per visit; proof 0 is nothing
     changed. A visit is counted once per new last_seen. A member whose bags
     a vendor changed (more free slots than the last visit) starts over.
+
+    ONLY THE LATEST ROW IS A VISIT (#3731). The table keeps one row per trip,
+    and compared row by row each stored row counted: right after a restart
+    Grog's 198 rows read as "199 vendor visits changed nothing".
     """
     names = list(names)
     if not names:
@@ -3367,8 +3372,12 @@ def _note_vendor_visits(names) -> None:
     except Exception:
         log.exception("bag floor: could not read the vendor visits")
         return
+    latest = {}
     for row in rows:
         name, seen = row["name"], row["last_seen"]
+        if name not in latest or seen > latest[name]:
+            latest[name] = seen
+    for name, seen in latest.items():
         if _VISIT_SEEN.get(name) != seen:
             _VISIT_SEEN[name] = seen
             _VISITS_UNCHANGED[name] = _VISITS_UNCHANGED.get(name, 0) + 1
@@ -3911,26 +3920,41 @@ class _ClockMemo(dict):
     time minus monotonic time now; `clock(value)` is the monotonic start the
     log line and the memo row's `since` report. A falsy value is deleted
     rather than stored (an empty borrow clock is no clock at all).
+
+    With `renew_seconds`, an unchanged value is written again once that long
+    has passed since its last write (and on its first assignment after a
+    restore), so a clock that stays the same for longer than `keep_seconds`
+    keeps its row instead of expiring while it still holds.
     """
 
     _MISSING = object()
 
     def __init__(self, kind: str, label: str, encode, decode, clock,
-                 keep_seconds: float):
+                 keep_seconds: float, renew_seconds: float | None = None):
         super().__init__()
         self.kind, self.label = kind, label
         self._encode, self._decode, self._clock = encode, decode, clock
         self.keep_seconds = keep_seconds
+        self.renew_seconds = renew_seconds
+        self._written: dict = {}
+
+    def _renew_due(self, subject) -> bool:
+        if self.renew_seconds is None:
+            return False
+        last = self._written.get(subject)
+        return last is None or time.time() - last >= self.renew_seconds
 
     def __setitem__(self, subject, value) -> None:
         unchanged = subject in self and dict.__getitem__(self, subject) == value
         super().__setitem__(subject, value)
-        if unchanged:
+        if unchanged and not (value and self._renew_due(subject)):
             return
         if not value:
+            self._written.pop(subject, None)
             _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
             return
         wall = time.time()
+        self._written[subject] = wall
         offset = wall - time.monotonic()
         _MEMO_WRITER.submit(
             _memo_job, _memo_upsert, self.kind, subject,
@@ -3939,6 +3963,7 @@ class _ClockMemo(dict):
 
     def __delitem__(self, subject) -> None:
         super().__delitem__(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
 
     def pop(self, subject, default=_MISSING):
@@ -3947,6 +3972,7 @@ class _ClockMemo(dict):
                 raise KeyError(subject)
             return default
         value = super().pop(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
         return value
 
@@ -9970,6 +9996,196 @@ def _learn_aim_rows() -> list:
     ]
 
 
+# The only (table, column, where) triples this helper may be pointed at: the
+# character-table facts the manual plan reads. The strings are interpolated
+# into the SQL, so this set is the constraint that keeps them literals - a
+# caller that wants a new fact adds its triple here and nowhere else.
+_MANUAL_FACT_READS = frozenset(
+    {
+        ("character_skills", "value", "skill"),
+        ("character_spell", "1", "spell"),
+        ("character_inventory", "1", "item"),
+    }
+)
+
+
+def _values_by_name(cur, by_guid: dict, table: str, column: str, where: str, value) -> dict:
+    """One scalar per roster name, summed over a character table's rows.
+
+    `character_skills`, `character_spell` and `character_inventory` are keyed
+    by guid and `overseer_roster` by name, so the pairing is made here in
+    Python, not in SQL - the same choice `_learn_aim_rows` above makes, and
+    for the same reason: no comparison is left for MySQL to settle a
+    collation on. `by_guid` is the guid -> name map of the characters to read
+    for, from the caller's own read of `characters` (whose name column is
+    utf8mb4_bin, so the roster's bound names agree with it byte for byte and
+    that filter needs no explicit collation either). The table is then read
+    by those guids alone, `where` = `value` keeping only the rows that name
+    one fact (`where="skill", value=185` is the Cooking row and no other
+    skill's), and every matching row adds its `column` to its character's
+    scalar - `column="1"` simply counts the rows, which is what a spellbook
+    or an inventory slot answers: how many times the fact appears. A missing
+    table is a clean "not observed" rather than a cycle-killing exception.
+    The triple itself must be one of `_MANUAL_FACT_READS`: the strings are
+    interpolated into the SQL, so the set is what keeps them caller literals
+    rather than an injection surface.
+    """
+    if (table, column, where) not in _MANUAL_FACT_READS:
+        raise ValueError(
+            "_values_by_name is pointed at table=%r column=%r where=%r; "
+            "only the triples in _MANUAL_FACT_READS may be interpolated "
+            "into SQL" % (table, column, where)
+        )
+    guids = [int(guid) for guid in (by_guid or {})]
+    if not guids:
+        return {}
+    marks = ("%s," * len(guids))[:-1]
+    sql = "SELECT guid, %s AS value FROM %s WHERE " % (column, table)  # noqa: S608 - table and column are fixed literals chosen by the caller; every value is bound
+    args: list = []
+    if where:
+        sql += "%s = %%s AND " % where
+        args.append(value)
+    sql += "guid IN (%s)" % marks
+    try:
+        cur.execute(sql, tuple(args) + tuple(guids))
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            log.warning(
+                "%s is unreadable; the fact it answers reads as not "
+                "observed for every character this cycle",
+                table,
+            )
+            return {}
+        raise
+    out: dict = {}
+    for row in cur.fetchall():
+        name = by_guid[int(row["guid"])]
+        out[name] = out.get(name, 0) + int(row["value"] or 0)
+    return out
+
+
+def _manual_world(cur, names: list) -> tuple:
+    """(guid -> name, name -> money, name -> race) for the named characters.
+
+    ONE READ of `characters` pays for all three maps: the guid pairs the
+    world tables with the roster in Python, and the money and the race are
+    the plan's own columns on the same row. `characters`' name column is
+    utf8mb4_bin - tests/test_collation_split.py's table policy says every
+    comparison it takes part in is settled by that - so the roster's bound
+    names agree with it byte for byte and the filter needs no explicit
+    collation, and the pairing happens in Python, the same choice
+    `_learn_aim_rows` makes across the overseer split.
+
+    Guarded 1054/1146 like the overseer_* read above it: a realm whose
+    db-import image predates these columns has no manual errand to write,
+    and the honest answer is three empty maps - no world, nothing decided -
+    rather than an exception that costs the protect cycle.
+    """
+    try:
+        cur.execute(
+            "SELECT guid, name, money, race FROM characters "
+            "WHERE name IN (%s)" % (("%s," * len(names))[:-1],),
+            tuple(names),
+        )
+        chars = list(cur.fetchall())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return {}, {}, {}
+        raise
+    by_guid = {int(row["guid"]): str(row["name"]) for row in chars}
+    money = {str(row["name"]): int(row["money"] or 0) for row in chars}
+    race = {str(row["name"]): int(row["race"] or 0) for row in chars}
+    return by_guid, money, race
+
+
+def _manual_rows(roster, cooking: dict, race: dict, money: dict,
+                 spells_8607: dict, items_6892: dict) -> list:
+    """The roster rows with the world's facts attached, as recipemanual.Row.
+
+    Every fact a gate reads is defaulted to the conservative side - no
+    money, no Cooking, no faction, an errand column read as it lies - so a
+    character the world tables answered nothing about is held back rather
+    than guessed at.
+    """
+    out = []
+    for row in roster:
+        name = str(row["name"])
+        out.append(
+            recipemanual.Row(
+                character=name,
+                cooking=int(cooking.get(name, 0) or 0),
+                race=int(race.get(name, 0) or 0),
+                money=int(money.get(name, 0) or 0),
+                spell_8607=int(spells_8607.get(name, 0) or 0),
+                item_6892=int(items_6892.get(name, 0) or 0),
+                buy_recipe_item=row["buy_recipe_item"] or "",
+                travel_npc=row["travel_npc"] or "",
+                learn_skill=int(row["learn_skill"] or 0),
+                unlearn_skill=int(row["unlearn_skill"] or 0),
+                craft_spell=int(row["craft_spell"] or 0),
+                leads=bool(int(row["lead"] or 0)),
+            )
+        )
+    return out
+
+
+def _recipe_manual_rows() -> list:
+    """The roster and the world, as recipemanual reads them.
+
+    ONE COHORT, scoped like _learn_aim_rows': a second family's rows are not
+    this process's to buy for, and the vendor a character can reach is
+    factional, so a mixed read would aim a character this realm does not drive
+    at a vendor it cannot use. The roster read is scoped to the cohort;
+    `_manual_world` reads the world's guid, money and race, `_values_by_name`
+    reads the three world facts off the guid-keyed tables, and every pairing
+    with the roster happens in Python.
+
+    Guarded for 1054/1146 like every overseer_* read - the roster read here,
+    the world reads in the two helpers - so a realm whose db-import image
+    predates these columns has no manual errand to write, and the honest
+    answer is an empty family rather than an exception that costs the protect
+    cycle.
+    """
+    cohort = _cohort_of(bonds.head_of_family())
+    scope = " AND family = %s" if cohort else ""
+    scope_args = (cohort,) if cohort else ()
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT name, `lead`, travel_npc, learn_skill, unlearn_skill, "
+                "craft_spell, buy_recipe_item "
+                "FROM overseer_roster WHERE enabled = 1" + scope,
+                scope_args,
+            )
+            roster = list(cur.fetchall())
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return []
+            raise
+        if not roster:
+            return []
+        names = [str(row["name"]) for row in roster]
+        by_guid, money, race = _manual_world(cur, names)
+        if not by_guid:
+            # The roster names answer no character here, so there is no world
+            # to read and nothing to decide: no manual is bought for an empty
+            # family.
+            return []
+        cooking = _values_by_name(
+            cur, by_guid, "character_skills", "value", "skill",
+            recipemanual.COOKING,
+        )
+        spells_8607 = _values_by_name(
+            cur, by_guid, "character_spell", "1", "spell", recipemanual.SPELL
+        )
+        items_6892 = _values_by_name(
+            cur, by_guid, "character_inventory", "1", "item",
+            recipemanual.MANUAL_ITEM,
+        )
+
+    return _manual_rows(roster, cooking, race, money, spells_8607, items_6892)
+
+
 def _derived_errand_traveller() -> str:
     """Who leads because a learn errand nothing else can see is outstanding.
 
@@ -10037,10 +10253,36 @@ def _run_learn_aim_plan(statements) -> int:
             landed += cur.rowcount
     return landed
 
-def _head_now() -> str:
-    """Who leads the family this cycle.
 
-    bonds.head_of_family() is the resting answer and the overwhelmingly common
+def _run_recipe_manual_plan(statements) -> int:
+    """Run recipemanual's writes, in order, on one cursor. Returns rows changed.
+
+    Same shape and same degrade as `_run_learn_aim_plan`: the statements are
+    built in the pure module, every value is bound there, and a zero is another
+    writer having taken `buy_recipe_item` between the read and the write - the
+    collision the compare-and-swap exists to lose gracefully.
+    """
+    landed = 0
+    with _connect() as conn, conn.cursor() as cur:
+        for sql, params in statements:
+            try:
+                cur.execute(sql, params)
+            except pymysql.err.MySQLError as exc:
+                if exc.args and exc.args[0] in (1054, 1146):
+                    log.warning(
+                        "overseer_roster is missing the profession errand "
+                        "columns - no recipe manual can be bought on this "
+                        "realm until the db-import image carrying "
+                        "mod-overseer's SQL has shipped (infra#2757)"
+                    )
+                    return landed
+                raise
+            landed += cur.rowcount
+    return landed
+
+
+def _head_now() -> str:
+    """bonds.head_of_family() is the resting answer and the overwhelmingly common
     one: Grug, the father, by seniority, forever. An errand borrows it, because
     the leader is the family's one traveller and an errand is somewhere to
     travel to. A standing `job = train` borrows it FIRST - see
@@ -10684,7 +10926,17 @@ class Bridge(discord.Client):
         # the wait over (#2597).
         self._bag_room_since: dict = _ClockMemo(
             "bag_room", "bag-room wait", _bag_wait_memo, _bag_wait_from_memo,
-            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS)
+            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS,
+            renew_seconds=BAG_WAIT_RENEW_SECONDS)
+        # When each raid seat's hold for the Core attunement walk began
+        # (guildrun.attune_holds, #4152): kept in the memo store so a restart
+        # or a deploy does not hold every due seat out of the runs again.
+        self._attune_hold_since: dict = _ClockMemo(
+            "attune_hold", "attunement hold", _bag_wait_memo, _bag_wait_from_memo,
+            _bag_wait_clock, ATTUNE_HOLD_MEMO_SECONDS)
+        # The seats the last guild jobs pass named due at Lothos
+        # (guildjobs.attune_due), which the guild run passes hold (#4152).
+        self._attune_due: frozenset = frozenset()
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -10974,7 +11226,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_class_roads"):
+                     "_attune_hold_since", "_class_roads"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -12791,7 +13043,8 @@ class Bridge(discord.Client):
                                cohort: str | None = None,
                                distance: float | None = None,
                                priority_after: float | None = None,
-                               traveller: str | None = None) -> bool:
+                               traveller: str | None = None,
+                               closing_yards: float | None = None) -> bool:
         """Ask for the family's one traveller, and act on the answer (infra#3703).
 
         THE ONE DOOR EVERY TOWN ERRAND NOW GOES THROUGH. Seven passes write
@@ -12950,6 +13203,7 @@ class Bridge(discord.Client):
                     "way of %s first", claimant, aim, refusal, waypoint)
                 aim = waypoint
                 distance = None
+                closing_yards = None
             else:
                 # A CLEAN ASK REFILLS THE DETOUR BUDGET (#2540): the line
                 # to this aim clears from where the leader now stands, so
@@ -12962,7 +13216,17 @@ class Bridge(discord.Client):
         # errand holds off the module's fetch or takes the leader from it,
         # and cannot land while the family is apart. An errand the column
         # already carries is left to finish. Looked up like the holds above.
+        # AN ERRAND ALREADY UNDER WAY IS NOT A NEW ERRAND (#4208). The column
+        # is cleared mid walk (the module ends it, another pass preempts it),
+        # and the town errand's re-aim of its own hub then read as new and was
+        # refused, while the errand pick (#2122) kept the module off the
+        # fetch: the leader walked neither, the errand ran out unlanded and
+        # counted as the run attempt's one try (#4106).
         fetch_first = globals().get("_strand_fetch_first")
+        underway = globals().get("_town_errand_underway")
+        if (underway is not None and claimant == TOWN_ERRAND_CLAIMANT
+                and underway(leader)):
+            fetch_first = None
         if fetch_first and not traveller and column != aim:
             stranded = fetch_first(getattr(self, "_strand_watch", None), leader)
             said = (leader, "fetch first")
@@ -12989,6 +13253,7 @@ class Bridge(discord.Client):
             urgent=urgent, distance=distance,
             priority_after=priority_after,
             trainer_route=trainer_route,
+            closing_yards=closing_yards,
         )
         lapsed = getattr(slot, "take_lapse", lambda _now: "")(now)
         if lapsed:
@@ -15578,6 +15843,14 @@ class Bridge(discord.Client):
                 # two steps above have just written (infra#3686).
                 await self._reconcile_learn_aims()
 
+                # ...and the family's recipe manuals are bought in the same
+                # pass: a character who should own Recipe: Smoked Bear Meat but
+                # does not yet gets the purchase written to `buy_recipe_item`,
+                # and mod-overseer walks them to the vendor. A staging campaign
+                # that owns the traveller holds the pass back - a buy errand is
+                # a journey, and the campaign's walk comes first.
+                await self._reconcile_recipe_manuals()
+
                 await self._trades_for_every_family()
 
                 # Which tree each of them puts talent points in. Without this
@@ -18073,11 +18346,14 @@ class Bridge(discord.Client):
         # A VENDOR IN THE SAME TOWN MAKES IT A SHORT STOP (townslot.
         # STOP_CLAIMANTS), the one ask a staging campaign lets through. A
         # far vendor passes no distance and stays an ordinary trip.
+        # THE SAME YARDS SAY WHETHER A FAR WALK IS STILL CLOSING (#4185), so
+        # gathering, which yields to this trip, cannot take it past its lease.
+        vendor_yards = await asyncio.to_thread(_nearest_vendor_yards, leader)
         aimed = await self._claim_town_slot(
             "economy", leader, "vendor", urgent=True,
             cohort=getattr(cohort, "key", None),
-            distance=townslot.stop_yards("economy", await asyncio.to_thread(
-                _nearest_vendor_yards, leader)),
+            distance=townslot.stop_yards("economy", vendor_yards),
+            closing_yards=vendor_yards,
             # A town errand can renew its reservation at every step while a
             # bounded follower is left behind. Give a sustained vendor ask a
             # turn after one reservation, ahead of the general one-hour bound.
@@ -21729,6 +22005,11 @@ class Bridge(discord.Client):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose failed "
                          "attempt was dropped over a day ago", m.name, qid)
+            # A scripted-event verdict the world rows no longer hold (a follow
+            # escort, #3955) is taken again: no longer held broken.
+            for qid in questers.lifted_scripted_events(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,
@@ -23388,6 +23669,8 @@ class Bridge(discord.Client):
         members, attune_lines = await asyncio.to_thread(_seat_attunement, members)
         for line in attune_lines:
             log.info("%s", line)
+        # Those seats are held out of the next guild run while they go (#4152).
+        self._attune_due = guildjobs.attune_due(members)
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -25654,6 +25937,11 @@ class Bridge(discord.Client):
             if slot.reserve(TOWN_ERRAND_CLAIMANT, now,
                             "the family's town errand") is False:
                 log.info("town slot: %s", slot.refused)
+        # THE ERRAND THIS PASS RUNS, AS STORED (#3731). The trade turn releases
+        # an errand without this lock, and one pass can take minutes, so a
+        # release can land while the pass awaits. The pass then must not
+        # write its stale errand back over the release.
+        stored = _TOWN_ERRANDS.get(key)
         await self._town_errand_release_trainer(state, leader, in_run, label)
         positions = await self._settled_positions(names)
         hub = state.hub
@@ -25726,6 +26014,16 @@ class Bridge(discord.Client):
                     aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
                 state = townerrand.aimed(state)
+        if _TOWN_ERRANDS.get(key) is not stored:
+            # RELEASED WHILE THIS PASS RAN (#3731). Written back, the released
+            # errand kept the family's one travel column with nobody at the
+            # hub, and the economy's vendor aim waited on it. This pass's own
+            # aim and reservation are handed back as well.
+            log.info("town errand: released while its pass ran%s; the pass "
+                     "leaves the release standing", label)
+            _TOWN_ERRAND_MARKS.pop(key, None)
+            await self._town_errand_release(names, leader, slot, label)
+            return
         new, line = townerrand.advance(
             state, now, in_run=in_run, leader_at_hub=leader_at_hub,
             gathered=gathered, step_done=step_done,
@@ -28024,6 +28322,9 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
+        members = _skip_bag_room(members, skipped, _attune_held(self, facts),
+                                 guildrun.GOES_TO_LOTHOS)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -28128,6 +28429,11 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
+        # without it is held, within a bound, while the guild jobs pass walks it
+        # to Lothos Riftwaker. A run already queued or inside is not touched.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _attune_held(self, facts),
+                                           guildrun.GOES_TO_LOTHOS)
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
@@ -32876,6 +33182,51 @@ class Bridge(discord.Client):
                 "learn-aim reconcile failed; an errand may still be fencing a "
                 "character out of all travel until the next cycle"
             )
+
+    async def _reconcile_recipe_manuals(self) -> None:
+        """Buy the recipe manual a member does not own yet, once per cycle.
+
+        Runs after `_reconcile_learn_aims` on the protect cycle and holds back
+        while `self._town_slot.learn_waits` - a campaign that owns the traveller
+        (a staging run, or one held in town for bag room) has first call on the
+        leader's walk, and a buy errand is a journey. Reads the rows, builds
+        recipemanual's plan, runs its compare-and-swap statements and logs one
+        line. A missing table or column is the realm that has not shipped the
+        errand schema, logged and left; any other fault rises to the protect
+        cycle's handler.
+        """
+        try:
+            if self._town_slot.learn_waits:
+                log.info(
+                    "recipe-manual: the campaign owns the traveller, so the "
+                    "manual purchase waits"
+                )
+                return
+            rows = await asyncio.to_thread(_recipe_manual_rows)
+            if not rows:
+                return
+            plan = recipemanual.plan(rows)
+            if not plan.purchases:
+                return
+            landed = await asyncio.to_thread(
+                _run_recipe_manual_plan, recipemanual.statements(plan)
+            )
+            log.info("%s (%d row(s) changed)", recipemanual.report(plan), landed)
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                # The errand machinery is not deployed on this realm: the
+                # db-import image carrying mod-overseer's SQL has not shipped
+                # (infra#2757, the same degrade `_errand_traveller` makes). A
+                # missing fact is expected; a programming error is not, and
+                # rises to the protect cycle's handler as one.
+                log.warning(
+                    "recipe-manual: this realm is missing the tables or "
+                    "columns the manual plan reads (%s), so no purchase waits",
+                    exc,
+                )
+                return
+            raise
+
     async def _conjure(self, d: core.FanoutDirective, channel) -> None:
         """A conjured event: natural language aimed at a whole band.
 
@@ -36781,6 +37132,11 @@ _ON_A_GUILD_JOB = "on a guild job"
 # hold every full-bagged member again for BAG_ROOM_WAIT_SECONDS (#2597). The
 # value is the monotonic start; the memo stores wall time.
 BAG_WAIT_MEMO_SECONDS = 6 * 3600
+# A seat can stay short for longer than the memo is kept: the row was written
+# once, when the shortage began, and expired 6 hours later, so on 2026-12-11 a
+# deploy held 42 Bonkers and 34 Cave seats again for the whole wait. The row is
+# written again once an hour while the seat stays short (_ClockMemo renew).
+BAG_WAIT_RENEW_SECONDS = 3600
 
 
 def _bag_wait_memo(start, offset) -> float:
@@ -36807,35 +37163,62 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
         facts.get("bag_room") or {}, dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
     # Updated in place: the book is a _ClockMemo that a restart does not start
-    # over (#2597), which stores only the entries that change.
+    # over (#2597), which stores an entry when it changes and renews an
+    # unchanged one hourly (BAG_WAIT_RENEW_SECONDS), so a long shortage keeps
+    # its row.
+    for name in [n for n in book if n not in clock]:
+        del book[name]
+    for name, start in clock.items():
+        book[name] = start
+    return short
+
+
+# The attunement hold's clock outlives a hold and the wait before the next one.
+ATTUNE_HOLD_MEMO_SECONDS = guildrun.ATTUNE_HOLD_EVERY_SECONDS + 3600
+
+
+def _attune_held(owner, facts: dict) -> frozenset:
+    """The raid seats held this pass for their walk to Lothos before a run
+    (guildrun.attune_holds, #4152): the seats the last guild jobs pass named
+    due, the hold's clock kept on the bridge so it is bounded across passes
+    and restarts. A seat under 60 is never held (guildrun.levelling_seats)."""
+    book = getattr(owner, "_attune_hold_since", None)
+    if book is None:
+        book = owner._attune_hold_since = {}
+    held, clock = guildrun.attune_holds(
+        getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
+        exempt=guildrun.levelling_seats(facts.get("rows")))
     for name in [n for n in book if n not in clock]:
         del book[name]
     for name, start in clock.items():
         if name not in book or book[name] != start:
             book[name] = start
-    return short
+    return held
 
 
-def _skip_bag_room(members: list, skipped: dict, short) -> list:
-    """The old picker's free members less those short of bag room, each one
-    left out counted in `skipped` under its reason (#1568)."""
+def _skip_bag_room(members: list, skipped: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> list:
+    """The old picker's free members less those short of bag room (or held
+    for `why`), each one left out counted in `skipped` under it (#1568)."""
     kept = [m for m in members if m.name not in short]
     if len(kept) < len(members):
-        skipped[guildrun.SHORT_OF_BAG_ROOM] = len(members) - len(kept)
+        skipped[why] = len(members) - len(kept)
     return kept
 
 
-def _hold_bag_room(held: dict, lent, needs: dict, short) -> tuple:
-    """(held, lent, needs) with every member short of bag room held for it: no
-    ask of its own, no seat lent, and its yes taken back. Held, it is not
-    spoken for (_guild_social_names), so the guild jobs pass is free to send it
-    to a vendor. A member held for anything else keeps that reason, except a
-    guild job, which may be that very sale: the census then says why."""
+def _hold_bag_room(held: dict, lent, needs: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> tuple:
+    """(held, lent, needs) with every member short of bag room (or held for
+    `why`) held for it: no ask of its own, no seat lent, and its yes taken
+    back. Held, it is not spoken for (_guild_social_names), so the guild jobs
+    pass is free to send it to a vendor (or to Lothos). A member held for
+    anything else keeps that reason, except a guild job, which may be that
+    very errand: the census then says why."""
     short = set(short or ())
     held = dict(held)
     for name in short:
         if held.get(name) in (None, _ON_A_GUILD_JOB):
-            held[name] = guildrun.SHORT_OF_BAG_ROOM
+            held[name] = why
     return (held, set(lent or ()) - short,
             {n: v for n, v in needs.items() if n not in short})
 
@@ -38450,13 +38833,20 @@ async def _queue_vendor_sales(
                 continue
             _SALE_WRITE_SPOT[holder] = standing
         insert = guard(_insert_sell, holder_town)
+        # THE LINE COUNTS ROWS WRITTEN, NOT ROWS PLANNED (#4202). The writer
+        # refuses a planned row it may not write (the loot policy, the keep
+        # list, the counter re-read), and "queued 15/15" over a total of 0
+        # read as a gate on the aim when every row was refused at the write.
+        wrote = 0
         for candidate in plan.write:
             if await asyncio.to_thread(insert, candidate):
-                inserted += 1
+                wrote += 1
+        inserted += wrote
         log.info(
-            "economy: holder=%s queued %d/%d vendor sale(s), held back %s",
-            holder, len(plan.write), len(holder_candidates),
-            item_plan.reasons(plan.skipped),
+            "economy: holder=%s queued %d/%d vendor sale(s), held back %s, "
+            "refused at the write %d",
+            holder, wrote, len(holder_candidates),
+            item_plan.reasons(plan.skipped), len(plan.write) - wrote,
         )
         # THE ROUTE'S SALES FOR THIS HOLDER (#1977) go out after the loop,
         # through the same insert and the same counter gate.
@@ -39519,7 +39909,7 @@ _EPIC_FACTS_SQL = (
     "it.DisenchantID AS disenchant_id, "
     "it.RequiredDisenchantSkill AS disenchant_skill, "
     "it.SellPrice AS sell_price, "
-    "it.bonding AS bonding, c.class AS holder_class, "
+    "it.bonding AS bonding, c.class AS holder_class, c.level AS holder_level, "
     # A quest in the holder's log names the item: never sold, destroyed or
     # disenchanted, whatever its class (lootpolicy.decide).
     + bag_pressure.LOG_QUEST_NEEDED_SQL + " AS quest_needed "
@@ -39658,6 +40048,8 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
             except (pymysql.err.MySQLError, OSError):
                 log.exception("loot policy: cannot read the guild enchanters "
                               "for %s, so nothing is called trash", holder)
+                # Unread, not "none": a bound piece is not sold on it (#4204).
+                return None
         return enchanters
 
     return lootpolicy.decide(
@@ -46113,6 +46505,18 @@ def _bag_errand_started(leader: str):
                 and state.why == townerrand.BAG_PRESSURE_WHY):
             return state.started
     return None
+
+
+def _town_errand_underway(leader: str) -> bool:
+    """Whether the town errand of the family `leader` leads is past its first
+    aim: written once on this walk (`go_aimed`), or gathering or at its steps.
+    The door leaves such an errand to finish while a member is stranded
+    (#4208); only a new errand waits for the fetch (#3183)."""
+    for key, state in _TOWN_ERRANDS.items():
+        if leader in key and state.active and (
+                state.go_aimed or state.phase != townerrand.GO):
+            return True
+    return False
 
 
 def _errand_pick_standing_for(leader: str) -> bool:

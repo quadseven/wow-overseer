@@ -461,6 +461,30 @@ class TheRaidSeats(unittest.TestCase):
         self.assertIn("1 of 3 attuned", got.line)
         self.assertIn("Durg holds it for Blackrock Depths", got.line)
 
+    def test_a_seat_levelling_from_55_is_said_to_go(self):
+        # #4211: a level 57 seat may take the quest, and the guild job rung
+        # walks it as it walks a 60, so the line counts it among those that go.
+        got = attunestep.seat_moves(
+            seats_facts([member("Brug"), member("Crag", level=57)])
+        )
+        self.assertIn("Brug, Crag go to Lothos Riftwaker", got.line)
+        self.assertNotIn("first", got.line)
+        self.assertEqual(
+            got.moves, {"Brug": "take quest:7848", "Crag": "take quest:7848"}
+        )
+
+    def test_with_every_ready_seat_levelling_all_are_said_to_go(self):
+        # #4211 turns this case around: two seats at 57 and 56 both go, and the
+        # "level to 60 first" clause is gone (bridge half in test_attune_from_55).
+        got = attunestep.seat_moves(
+            seats_facts([member("Crag", level=57), member("Dug", level=56)])
+        )
+        self.assertIn("Crag, Dug go to Lothos Riftwaker", got.line)
+        self.assertNotIn("first", got.line)
+        self.assertEqual(
+            got.moves, {"Crag": "take quest:7848", "Dug": "take quest:7848"}
+        )
+
     def test_no_spawn_sends_nobody(self):
         got = attunestep.seat_moves(seats_facts([member("Brug")], spawn=None))
         self.assertEqual(got.moves, {})
@@ -539,9 +563,10 @@ class TheGuildJobRung(unittest.TestCase):
                 getattr(step, "action", ""), guildjobs.ATTUNE_ACTION, over
             )
 
-    def test_a_seat_still_levelling_is_not_walked(self):
+    def test_a_seat_still_levelling_is_walked_once_the_quest_admits_it(self):
+        # #4211: the quest's MinLevel is 55, so a 57 still levelling goes.
         step = self.step(self.sent(level=57))
-        self.assertNotEqual(getattr(step, "action", ""), guildjobs.ATTUNE_ACTION)
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
 
     def test_a_seat_sent_lately_waits_out_the_retry(self):
         def sent_ago(minutes):
@@ -647,9 +672,8 @@ class ASeatOnKalimdorCrossesFirst(unittest.TestCase):
         self.assertEqual(guildjobs.class_walls("Brug", (refused,)), {0: wall})
         self.assertIsNone(self.step(self.on_kalimdor(), recent=(refused,)))
 
-    def test_not_still_levelling_offline_dead_or_following(self):
+    def test_not_offline_dead_or_following(self):
         for over in (
-            {"level": 57},
             {"online": False},
             {"follows": True},
             {"alive": False},

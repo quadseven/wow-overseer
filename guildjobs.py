@@ -2139,8 +2139,8 @@ def _untaken_step(m, cap, recent):
 # attunestep.seat_moves names the quest row a seat needs at Lothos Riftwaker
 # (`take` or `turnin` of Attunement to the Core); this walks the seat to his
 # spawn and writes that one kind='quest' row there, the way _untaken_step takes
-# a quest at its giver. Only a seat done levelling (levelling_first), in the
-# world, alive, out of a fight and walking alone. A step another pass holds the
+# a quest at its giver. Only a seat in the world, alive, out of a fight and
+# walking alone. A step another pass holds the
 # seat for (a run, an order, another walk) is refused as every guild step is
 # (_step_refusal). Once a step was written, the seat is not sent again for
 # ATTUNE_RETRY_MINUTES, whatever the module answered.
@@ -2152,6 +2152,16 @@ def _untaken_step(m, cap, recent):
 # step crosses (weapon_cross_step): held while its last crossing is young
 # (crossing_cooling) and never asked to a map the module refused it for good
 # (class_walls). Once it stands on Lothos's map, the next pass walks it to him.
+#
+# A SEAT STILL LEVELLING GOES FROM THE QUEST'S OWN MINIMUM (#4211). The quest
+# takes a level 55 character and Blackrock Depths, where the fragment drops,
+# suits 55 to 60, so a seat levelling first (levelling_first) is walked too:
+# attunestep.seat_moves gives no row to a seat below the quest's MinLevel, and
+# that seat never holds back one who can (#2106). The walk costs the seat one
+# trip to take the quest and one to hand it in, each retried no sooner than
+# ATTUNE_RETRY_MINUTES. The hold before a guild run (attune_due) stays at seats
+# done levelling: a levelling seat levels in groups of five, and holding it out
+# of a forming run costs that run, while its walk fits between runs unheld.
 ATTUNE_ACTION = "attune"
 ATTUNE_RETRY_MINUTES = 60
 ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
@@ -2182,9 +2192,9 @@ def with_attunement(members, moves, spot) -> list:
 
 
 def _attune_free(m) -> bool:
-    """A seat with an attunement row, done levelling, in the world and free
-    to go alone."""
-    if m.attune is None or levelling_first(m):
+    """A seat with an attunement row, in the world and free to go alone. A
+    seat still levelling goes too: its row means the quest admits it (#4211)."""
+    if m.attune is None:
         return False
     return m.online and m.alive and not m.in_combat and not m.follows
 
@@ -2215,6 +2225,16 @@ def _attune_walk(m, cap, far):
     command = spot.command + _cap_word(cap)
     return True, guildcorps.Row(
         "job", command, "", source_for(ATTUNE_ACTION + "-walk", m.name)
+    )
+
+
+def attune_due(members) -> frozenset:
+    """The names of the seats with a walk to Lothos to make and done
+    levelling (levelling_first): the seats the guild run passes hold out of a
+    run that has not formed (guildrun.attune_holds, #4152). A seat still
+    levelling walks to Lothos too (#4211) but is never held for it."""
+    return frozenset(
+        m.name for m in members or () if m.attune is not None and not levelling_first(m)
     )
 
 
@@ -7194,7 +7214,9 @@ def _member_step(
     zone or in town after the hearth (death_loop_first).
 
     A SEAT BELOW THE CAP LEVELS FIRST (levelling_first): of the rungs between
-    the class quest and the level walk, only those that block play stay."""
+    the class quest and the level walk, only those that block play stay, and
+    the walk to Lothos for the Core attunement once the quest admits the seat
+    (attune_step, #4211)."""
     levelling = levelling_first(m)
     found = _loop_first(
         m,
@@ -7597,16 +7619,17 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     outside the current loop and earlier avoided zones, or None.
 
     None without a world read, for a roster family member (levelroute walks
-    those), at the level cap, with the home unread, when the hub is reached
-    only by a crossing or an orb, when the member's home is already at the hub,
-    or when a level walk to that hub has killed it (deadly_hub_note). The row
-    is written as a level walk (guildlevel.ACTION), so the level cooldown and
-    the deadly-way read see it."""
+    those), with the home unread, when the hub is reached only by a crossing or
+    an orb, when the member's home is already at the hub, or when a level walk
+    to that hub has killed it (deadly_hub_note). A member at the level cap
+    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
+    The row is written as a level walk (guildlevel.ACTION), so the level
+    cooldown and the deadly-way read see it."""
     if world is None or loop is None:
         return None
     if cap is None:
         cap = guildcorps.NEAR
-    if m.name in world.roster or int(m.level) >= guildlevel.LEVEL_CAP:
+    if m.name in world.roster:
         return None
     home_map = getattr(m, "home_map", None)
     home_x = getattr(m, "home_x", None)
@@ -7633,7 +7656,12 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         easier=_undergeared_for_escape(m, loop),
     )
     if choice.refused or choice.orb is not None or choice.crosses:
-        return None
+        if int(m.level) >= guildlevel.LEVEL_CAP:
+            choice = _capped_hub_choice(
+                m, loop, world, bands, opens, home_zone, avoided_zones, recent
+            )
+        if choice is None or choice.refused or choice.orb is not None or choice.crosses:
+            return None
     master = choice.master
     if master is None or guildlevel.there(home_map, home_x, home_y, master):
         return None
@@ -7654,6 +7682,46 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
         source_for(guildlevel.ACTION, m.name),
     )
     return row, choice.place or master.name
+
+
+def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
+    """A capped member's side's fitting hubs, home's map and ground first then
+    any other fitting hub, outside the loop's zone, not roamer-blocked and not
+    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    Both paths build the same walk row: this returns a Choice the existing tail
+    below turns into a `walk-to-spawn` row."""
+    team = guildlevel.side_of(m.race)
+    home_map = getattr(m, "home_map", None)
+    if home_map is None:
+        return None
+    ground = guildlevel.ground_of(team, home_map, home_zone)
+    nodes = getattr(m, "taxi_nodes", None) or ()
+    fitting = guildlevel._fitting(
+        team,
+        guildlevel.LEVEL_CAP,
+        home_map,
+        home_zone,
+        bands,
+        world.masters,
+        opens,
+        nodes,
+        easier=True,
+    )
+    home = [
+        f
+        for f in fitting
+        if f.master.map_id == int(home_map)
+        and guildlevel._ground(team, f.hub) == ground
+    ]
+    rest = [f for f in fitting if f not in home]
+    for fit in home + rest:
+        choice = fit.choice()
+        if choice.refused or choice.orb is not None or choice.crosses:
+            continue
+        if deadly_hub_note(m, choice.master, choice, recent):
+            continue
+        return choice
+    return None
 
 
 # THE WALK ON IS TRIED AGAIN ONCE THE HEARTH HAS LANDED (#1882, #2014). The walk

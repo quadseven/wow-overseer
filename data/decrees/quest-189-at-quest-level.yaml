@@ -1,0 +1,48 @@
+# Quest 189 "Bloodscalp Ears": Bromli, held at the quest's level (35) with the
+# quest in its log, starts beside Kebok and works it to a hand-in. Written
+# by `python3 -m ephemeral questdecree` for #2098: no live quester is in
+# this quest's band, so only a proving world can show the live box.
+decree: v1
+id: quest-189-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2098, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "338191fa6b361f7490d65b19cd60e74421d00ef4"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Bromli
+    set: {alive: true, level: 35, quests: {189: incomplete}, at: {creature: "Kebok"}, free_backpack_slots: 2}
+    ceiling: "level 35 to 35, quest 189 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Bromli, quest: 189}
+  - at: 0s
+    roster: {who: Bromli, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-189-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Bromli AND quest = 189 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Bromli' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-189-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 189 AND guid = @Bromli AND state = 'completed'
+    expect: {scalar: ">= 1"}
