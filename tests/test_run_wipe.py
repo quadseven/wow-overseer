@@ -648,14 +648,18 @@ class RunWipeEscapeDatabaseErrors(unittest.TestCase):
         cursor = _ErrorCursor()
         return bridge, cursor, _fake_connect_wipe(cursor)
 
-    def test_missing_member_table_is_the_only_database_error_swallowed(self):
+    def test_missing_member_table_warns_that_escape_was_skipped(self):
         bridge, _cursor, connect = self._bridge_with_error(1146)
         with mock.patch.object(bridge, "_connect", connect):
-            with self.assertLogs("wow-overseer", level="ERROR"):
+            with self.assertLogs("wow-overseer", level="WARNING") as captured:
                 result = bridge.Bridge._fetch_ended_members(
                     types.SimpleNamespace(), ["Clunk"]
                 )
         self.assertEqual(result, [])
+        self.assertIn(
+            "just-ended members were not escaped this pass",
+            captured.output[0],
+        )
 
     def test_other_database_errors_propagate_from_member_read(self):
         bridge, _cursor, connect = self._bridge_with_error(1205)

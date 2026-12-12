@@ -21893,7 +21893,10 @@ class Bridge(discord.Client):
                 rows = {str(r["name"]): r for r in cur.fetchall()}
             except pymysql.err.MySQLError as exc:
                 if exc.args and exc.args[0] == 1146:
-                    log.exception("run wipe escape: could not read member data")
+                    log.warning(
+                        "run wipe escape: characters table is missing; just-ended "
+                        "members were not escaped this pass"
+                    )
                     return []
                 raise
         for name in eligible:
