@@ -10,9 +10,11 @@ they are still counted, but the cause is the run's and the reader names it:
 
 import pathlib
 import sys
+import types
 import unittest
+from unittest import mock
 
-from _stub_modules import PYMYSQL, stub_modules
+from _stub_modules import PYMYSQL, fresh_import, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
     HERE = pathlib.Path(__file__).resolve().parents[1]
@@ -24,6 +26,17 @@ with stub_modules(pymysql=PYMYSQL):
     import guildrun
     from apiv2 import health, members
     from test_guild_rest_supply import member
+
+_discord = types.ModuleType("discord")
+
+
+class _DiscordClient:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+_discord.Client = _DiscordClient
+bridge = fresh_import("bridge", discord=_discord, pymysql=PYMYSQL)
 
 NOW = 1_800_000_000
 MINUTE = 60
@@ -331,6 +344,218 @@ class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
         )
         self.assertTrue(guildjobs.home_in_loop_zone(m, self.tagged()))
         self.assertIsNone(guildjobs.death_loop_hearth(m, self.tagged(), ()))
+
+
+# --- #3124: the run-wipe pass ends a wiping run once -----------------------
+
+NOW = 1_800_000_000
+RUN = 6257
+MAP = 289
+ZONE = 2057
+
+
+def wipe_death(name, age_minutes=10, map_id=MAP, level=60):
+    return {
+        "name": name,
+        "zone": ZONE,
+        "map": map_id,
+        "level": level,
+        "killer": "Diseased Ghoul",
+        "age": int(age_minutes * 60),
+    }
+
+
+def run_row(run_id, keyword, members, state="inside", started=None):
+    if started is None:
+        started = NOW - 3600
+    return {
+        "id": run_id,
+        "keyword": keyword,
+        "members": members,
+        "state": state,
+        "started": started,
+    }
+
+
+class _WipeCursor:
+    """A cursor that replays canned runs and deaths and applies the abandon
+    update in memory, so the pass can be run and repeated without a database."""
+
+    def __init__(self, runs, deaths, now=NOW):
+        self.runs = [dict(r) for r in runs]
+        self.deaths = list(deaths)
+        self.now = now
+        self.calls = []
+        self.updates = []
+        self.rows = []
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, params))
+        lower = sql.lower()
+        self.rows = []
+        if lower.startswith("update"):
+            run_id = params[1] if len(params) > 1 else None
+            reason = params[0] if len(params) > 0 else ""
+            for r in self.runs:
+                if int(r.get("id")) == int(run_id):
+                    r["state"] = "ended"
+                    r["outcome"] = "abandoned"
+                    r["why"] = reason
+            self.updates.append((int(run_id), reason))
+            return
+        if "overseer_death" in lower:
+            self.rows = list(self.deaths)
+            return
+        if "now()" in lower:
+            self.rows = [{"now": self.now}]
+            return
+        if "overseer_guild_run" in lower:
+            self.rows = [r for r in self.runs if str(r.get("state")) == "inside"]
+            return
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+class TheRunWipePass(unittest.TestCase):
+    def two_members_deaths(self):
+        return (
+            [wipe_death("Clunk", 10 + i) for i in range(5)]
+            + [wipe_death("Brann", 10 + i) for i in range(5)]
+        )
+
+    def test_two_looping_members_of_one_run_end_it_once(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            self.two_members_deaths(),
+        )
+        with mock.patch.object(bridge.log, "info") as info:
+            ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 1)
+        self.assertEqual(len(cur.updates), 1)
+        run_id, reason = cur.updates[0]
+        self.assertEqual(run_id, RUN)
+        self.assertTrue(
+            reason.startswith("run wipe (run 6257): 2 members died")
+        )
+        self.assertTrue(info.call_args_list)
+        self.assertEqual(info.call_args_list[0].args[1], RUN)
+        self.assertIn("ended - abandoned", info.call_args_list[0].args[0])
+        # Post-transition: the run no longer reads as inside, so its members
+        # leave the stuck list on the next read.
+        self.assertEqual(cur.runs[0]["state"], "ended")
+        self.assertEqual(cur.runs[0]["outcome"], "abandoned")
+        self.assertTrue(
+            cur.runs[0]["why"].startswith("run wipe (run 6257): 2 members died")
+        )
+
+    def test_repeating_the_pass_writes_nothing(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            self.two_members_deaths(),
+        )
+        bridge._run_wipe_pass(cur)
+        bridge._run_wipe_pass(cur)
+        self.assertEqual(len(cur.updates), 1)
+        self.assertEqual(cur.runs[0]["state"], "ended")
+
+    def test_one_looping_member_ends_nothing(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [wipe_death("Clunk", 10 + i) for i in range(5)],
+        )
+        ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_a_cleared_run_is_untouched(self):
+        # Only Clunk still loops; Brann has no deaths in the window.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [wipe_death("Clunk", 10 + i) for i in range(5)],
+        )
+        ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_deaths_in_another_map_are_excluded(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [wipe_death("Clunk", 10 + i, map_id=1) for i in range(5)]
+            + [wipe_death("Brann", 10 + i, map_id=1) for i in range(5)],
+        )
+        ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_a_death_before_run_entry_is_excluded(self):
+        # The run entered an hour ago; these deaths are two hours old.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [wipe_death("Clunk", 120) for i in range(5)]
+            + [wipe_death("Brann", 120) for i in range(5)],
+        )
+        ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_two_runs_are_judged_apart(self):
+        cur = _WipeCursor(
+            [
+                run_row(RUN, "scholomance", "Clunk:dps:warrior:60"),
+                run_row(RUN + 1, "scholomance", "Brann:tank:warrior:60"),
+            ],
+            [wipe_death("Clunk", 10 + i) for i in range(5)]
+            + [wipe_death("Brann", 10 + i) for i in range(5)],
+        )
+        ended = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+        self.assertEqual(cur.runs[1]["state"], "inside")
 
 
 if __name__ == "__main__":
