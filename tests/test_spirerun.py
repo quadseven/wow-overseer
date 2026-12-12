@@ -143,6 +143,18 @@ class TheOrder(unittest.TestCase):
         rows = [row(5, raidrun.UPPER_SPIRE, "active", 0, spirerun.SOURCE)]
         self.assertIsNone(spirerun.order_slot(rows, None, NOW))
 
+    def test_a_done_entry_does_not_block_a_new_order(self):
+        rows = [row(5, raidrun.UPPER_SPIRE, "done", 0, spirerun.SOURCE)]
+        slot = spirerun.order_slot(rows, None, NOW)
+        self.assertIsNotNone(slot)
+        self.assertEqual(slot.position, 1)
+
+    def test_a_cancelled_entry_does_not_block_a_new_order(self):
+        rows = [row(5, raidrun.UPPER_SPIRE, "cancelled", 0, spirerun.SOURCE)]
+        slot = spirerun.order_slot(rows, None, NOW)
+        self.assertIsNotNone(slot)
+        self.assertEqual(slot.position, 1)
+
     def test_a_clear_waits_a_week_and_a_failed_night_a_day(self):
         cleared = spirerun.Last(finished_at=NOW - 86400, cleared=True)
         failed = spirerun.Last(finished_at=NOW - 86400 + 60, cleared=False)
@@ -310,6 +322,10 @@ class TheEnd(unittest.TestCase):
     def test_a_queued_entry_is_not_ended(self):
         waiting = row(9, raidrun.UPPER_SPIRE, "queued", 0, spirerun.SOURCE)
         self.assertIsNone(spirerun.ending([waiting], True, 99999))
+
+    def test_a_done_entry_is_not_ended(self):
+        done = row(9, raidrun.UPPER_SPIRE, "done", 0, spirerun.SOURCE)
+        self.assertIsNone(spirerun.ending([done], True, 99999))
 
 
 class TheVocabulary(unittest.TestCase):

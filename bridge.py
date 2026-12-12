@@ -6164,12 +6164,17 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
     costs one small read until then.
     """
     names = list(fam["names"])
-    entry = next((r for r in rows if str(r.get("keyword")) == spirerun.KEYWORD), None)
-    if entry is not None:
+    active_entry = next(
+        (r for r in rows
+         if str(r.get("keyword")) == spirerun.KEYWORD
+         and str(r.get("status")) in (campaignqueue.QUEUED, campaignqueue.ACTIVE)),
+        None,
+    )
+    if active_entry is not None:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(spirerun.STANDING_SQL, (entry["id"],))
+            cur.execute(spirerun.STANDING_SQL, (active_entry["id"],))
             standing = cur.fetchone() or {}
-        if entry.get("status") == campaignqueue.QUEUED:
+        if active_entry.get("status") == campaignqueue.QUEUED:
             return _spire_withdraw(family, names, rows, standing)
         move = spirerun.ending(rows, bool(standing.get("cleared")),
                                float(standing.get("age") or 0),
@@ -6179,6 +6184,11 @@ def _spire_family(family: str, fam: dict, rows: list) -> bool:
         log.info("spire: %s: %s", campaignqueue._family(family),
                  _apply_queue_move(move, names, family))
         return True
+    # No QUEUED or ACTIVE spire entry. A DONE or CANCELLED one means the run is over.
+    done_entry = next((r for r in rows if str(r.get("keyword")) == spirerun.KEYWORD), None)
+    if done_entry is not None:
+        _spire_say(family, "the last Upper Spire run is %s; a new order may be written"
+                   % done_entry.get("status"))
     short = spirerun.family_short(_queue_level_rows(fam), names)
     if short:
         _spire_say(family, short)
@@ -22755,6 +22765,62 @@ class Bridge(discord.Client):
                 raise
         return True
 
+    async def _run_wipe_escape(self, ended_members: list[str]) -> None:
+        """Route members of runs just ended by run-wipe out of the instance.
+
+        Eligible members (not held by another active run or party) are sent
+        through the death-loop escape. Members held by another active run or
+        party are left to that run's own escape.
+        """
+        if not ended_members:
+            return
+        eligible = [name for name in ended_members if name not in self._guild_run_names]
+        if not eligible:
+            return
+        members = await asyncio.to_thread(self._fetch_ended_members, eligible)
+        if not members:
+            return
+        death_facts = await asyncio.to_thread(_fetch_quester_death_facts, members)
+        cap = float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300"))
+        mono = time.monotonic()
+        for m in members:
+            if m.name in self._job_steps:
+                continue
+            self._quester_death_loop_step(m, death_facts, cap, mono)
+
+    def _fetch_ended_members(self, eligible: list[str]) -> list:
+        """Read current data for ended-run members so they can be escaped."""
+        members: list = []
+        with _connect() as conn, conn.cursor() as cur:
+            holes = ",".join(["%s"] * len(eligible))
+            try:
+                cur.execute(
+                    "SELECT name, level, zone, map FROM characters WHERE name IN (%s)" % holes,
+                    eligible,
+                )
+                rows = {str(r["name"]): r for r in cur.fetchall()}
+            except pymysql.err.MySQLError as exc:
+                if exc.args and exc.args[0] == 1146:
+                    log.warning(
+                        "run wipe escape: characters table is missing; just-ended "
+                        "members were not escaped this pass"
+                    )
+                    return []
+                raise
+        for name in eligible:
+            row = rows.get(name)
+            if row is None:
+                continue
+            members.append(guildjobs.Member(
+                name=name,
+                guild="",
+                role=guildjobs.UNASSIGNED,
+                level=int(row.get("level") or 0),
+                map_id=int(row.get("map") or 0),
+                zone_id=int(row.get("zone") or 0),
+            ))
+        return members
+
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float
     ) -> None:
@@ -28914,10 +28980,16 @@ class Bridge(discord.Client):
         while not self.is_closed():
             try:
                 await asyncio.to_thread(_follow_guild_runs)
+                changed, ended_members = await asyncio.to_thread(_run_wipe_pass)
+                # Same-pass refresh: reserve active runs and social parties so
+                # the just-ended members are no longer held and become eligible
+                # for escape, while other active runs and social parties stay
+                # reserved.
                 active = await asyncio.to_thread(_active_guild_run_names)
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
                     | _class_party_names(self) | _death_party_names(self))
+                await self._run_wipe_escape(ended_members)
                 await asyncio.to_thread(_hearth_stranded_guild_members)
                 # Its own failure does not cost the cycle its runs.
                 try:
@@ -28937,7 +29009,7 @@ class Bridge(discord.Client):
                     log.info("guild runs: GUILD_RUNS is off; runs in flight are still "
                              "followed, nothing new is formed")
                     said_off = True
-            except Exception:
+            except pymysql.err.MySQLError:
                 log.exception("guild runs: pass failed; retrying next cycle")
             await asyncio.sleep(cycle)
 
@@ -37464,6 +37536,160 @@ def _follow_guild_runs() -> int:
         except pymysql.err.MySQLError:
             log.exception("set swap: the run end could not restore its swaps")
     return changed
+
+
+# A RUN THAT KEEPS WIPING LEAVES ITS MEMBERS STUCK (#3124). While the run
+# stays open, its members are neither routed out nor stepped down, so one
+# wiping run keeps refilling the stuck list read after read. This pass ends
+# an inside run as abandoned once its members cross the run-wipe threshold
+# inside the run's own map, logs the reason, and leaves the members to the
+# existing death-loop escape on the next guild jobs pass.
+def _run_wipe_read_runs(cur) -> list[dict]:
+    """Read inside guild runs, tolerating only the absent-table migration."""
+    try:
+        cur.execute(
+            "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
+            "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
+            "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
+            "AS command_age FROM overseer_guild_run r "
+            "LEFT JOIN overseer_command c ON c.id = r.command_id "
+            "WHERE r.state = 'inside'"
+        )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return []
+        raise
+    return list(cur.fetchall())
+
+
+def _run_wipe_context(runs: list[dict]) -> dict:
+    """Index each member and each run's observed instance and entry age."""
+    run_of: dict = {}
+    run_map: dict = {}
+    levels: dict = {}
+    all_names: list[str] = []
+    run_started_age: dict = {}
+    run_member_names: dict = {}
+    for row in runs:
+        run_id = int(row["id"])
+        keyword = str(row.get("keyword") or "")
+        door = campaignplan.BY_KEYWORD.get(keyword)
+        result = guildrun._result_of(row)
+        observed_map = int(result.get("map") or -1) if result else -1
+        run_map[run_id] = (
+            observed_map if observed_map >= 0 else (int(door.map_id) if door else -1)
+        )
+        names: list[str] = []
+        for member in guildrun._member_list(row.get("members") or ""):
+            name = str(member["name"])
+            names.append(name)
+            run_of[name] = run_id
+            levels[name] = int(member.get("level") or 0)
+            all_names.append(name)
+        # The command's updated_at is the entry evidence. Without a command,
+        # created_at is the conservative fallback for this run id.
+        command_age = row.get("command_age")
+        started_age = (
+            int(command_age)
+            if command_age is not None
+            else int(row.get("created_age") or 0)
+        )
+        run_started_age[run_id] = started_age
+        run_member_names[run_id] = names
+    return {
+        "run_of": run_of,
+        "run_map": run_map,
+        "levels": levels,
+        "all_names": all_names,
+        "run_started_age": run_started_age,
+        "run_member_names": run_member_names,
+    }
+
+
+def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
+    """Read the slow-window death facts for the current inside members."""
+    holes = ",".join(["%s"] * len(names))
+    cur.execute(
+        "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
+        "WHERE character_name IN ({holes}) "
+        "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
+        (*names, deathloop.SLOW_READ_SECONDS),
+    )
+    return list(cur.fetchall())
+
+
+def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
+    """Keep only deaths after each member's own run entry evidence."""
+    run_started_age = context["run_started_age"]
+    if not run_started_age:
+        return death_rows
+    scoped = []
+    for row in death_rows:
+        run_id = context["run_of"].get(str(row.get("name") or ""))
+        started_age = run_started_age.get(run_id)
+        # Both ages count seconds backward from NOW. A greater death age is
+        # older, so it predates this run's entry and cannot be wipe evidence.
+        if started_age is not None and int(row.get("age") or 0) >= started_age:
+            continue
+        scoped.append(row)
+    return scoped
+
+
+def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
+    """Find looping members whose tagged run and instance map both match."""
+    loops = deathloop.loops(
+        _run_wipe_scoped_deaths(death_rows, context), context["levels"], slow=True
+    )
+    tagged = deathloop.tag_runs(loops, context["run_of"])
+    in_map = {
+        name: loop
+        for name, loop in (tagged or {}).items()
+        if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
+    }
+    return deathloop.run_step_downs(in_map)
+
+
+def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
+    """Write one guarded end transition per run and return eligible members."""
+    changed = 0
+    ended_members: list[str] = []
+    for run_id, step_down in step_downs.items():
+        reason = step_down.reason()
+        started_age = context["run_started_age"].get(run_id, 0)
+        cur.execute(
+            "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
+            "why = %s, ended_at = NOW(), deaths = %s, seconds_inside = %s "
+            "WHERE id = %s AND state = 'inside'",
+            (reason[:255], step_down.deaths, started_age, run_id),
+        )
+        if cur.rowcount:
+            changed += 1
+            ended_members.extend(context["run_member_names"].get(run_id, []))
+            log.info(
+                "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all, %ds inside",
+                run_id,
+                reason,
+                len(step_down.members),
+                step_down.deaths,
+                started_age,
+            )
+    return changed, sorted(set(ended_members))
+
+
+def _run_wipe_pass() -> tuple[int, list[str]]:
+    """Orchestrate run reads, entry-scoped death evidence, and guarded ends."""
+    with _connect() as conn, conn.cursor() as cur:
+        runs = _run_wipe_read_runs(cur)
+        if not runs:
+            return 0, []
+        context = _run_wipe_context(runs)
+        names = context["all_names"]
+        if not names:
+            return 0, []
+        death_rows = _run_wipe_read_deaths(cur, names)
+        step_downs = _run_wipe_step_downs(death_rows, context)
+        return _run_wipe_persist(cur, step_downs, context)
 
 
 # THE SOCIAL LAYER (guildsocial, #568, #569). Bridge-owned state like

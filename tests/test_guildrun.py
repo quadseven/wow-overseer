@@ -478,7 +478,7 @@ class OnlyAMemberWhoCanGoIsPicked(unittest.TestCase):
     def test_short_zero_boss_abandon_does_not_rest_but_timeout_does(self):
         short_abandon = {
             "outcome": "abandoned",
-            "seconds_inside": 299,
+            "seconds_inside": guildrun.SHORT_ABANDON_SECONDS - 1,
             "bosses_done": 0,
         }
         timeout = {
@@ -487,7 +487,27 @@ class OnlyAMemberWhoCanGoIsPicked(unittest.TestCase):
             "bosses_done": 0,
         }
         self.assertFalse(guildrun.rests_members(short_abandon))
+        at_limit = dict(short_abandon, seconds_inside=guildrun.SHORT_ABANDON_SECONDS)
+        self.assertTrue(guildrun.rests_members(at_limit))
         self.assertTrue(guildrun.rests_members(timeout))
+
+    def test_short_run_wipe_with_deaths_rests_members(self):
+        """A short abandon that is a run wipe (deaths > 0) puts members on
+        cooldown; a short no-death abandon stays exempt."""
+        short_wipe = {
+            "outcome": "abandoned",
+            "seconds_inside": guildrun.SHORT_ABANDON_SECONDS - 1,
+            "bosses_done": 0,
+            "deaths": 4,
+        }
+        short_clean = {
+            "outcome": "abandoned",
+            "seconds_inside": guildrun.SHORT_ABANDON_SECONDS - 1,
+            "bosses_done": 0,
+            "deaths": 0,
+        }
+        self.assertTrue(guildrun.rests_members(short_wipe))
+        self.assertFalse(guildrun.rests_members(short_clean))
 
     def test_the_bridge_reads_online_and_the_corpse(self):
         sql = FACTS[FACTS.index("MEMBERS_SQL = (") :]
@@ -495,6 +515,18 @@ class OnlyAMemberWhoCanGoIsPicked(unittest.TestCase):
         self.assertNotIn("c.online", sql)
         self.assertIn("(s.updated_at > NOW() - INTERVAL 60 SECOND) AS online", sql)
         self.assertIn("FROM corpse k WHERE k.guid = s.guid) AS has_corpse", sql)
+
+    def test_guild_run_loop_retries_only_database_errors(self):
+        loop = BRIDGE[BRIDGE.index("async def _guild_run_loop") :]
+        loop = loop[: loop.index("\n    async def ")]
+        self.assertIn(
+            'except pymysql.err.MySQLError:\n                log.exception("guild runs: pass failed; retrying next cycle")',
+            loop,
+        )
+        self.assertNotIn(
+            'except Exception:\n                log.exception("guild runs: pass failed; retrying next cycle")',
+            loop,
+        )
 
     def test_the_pass_settles_then_swaps_then_passes_the_bench(self):
         once = BRIDGE[BRIDGE.index("async def _guild_run_once") :]
