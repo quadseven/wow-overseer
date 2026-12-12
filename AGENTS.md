@@ -353,7 +353,7 @@ Merging deploys nothing. A push to `main` publishes `ghcr.io/quadseven/wow-overs
 
 ## How work moves here
 
-This section is synced from `quadseven/infra-public` above the marker. This repo's own notes:
+This section is this repo's own notes; the shared block above the marker is what the sync replaces.
 
 **Claims.** Put `claim:<name>` on a ticket before starting, and create the label if this repo lacks it. Check first and skip a ticket already held.
 
