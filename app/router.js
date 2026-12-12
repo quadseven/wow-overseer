@@ -143,6 +143,7 @@ export function resolve(route) {
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
   // A preview beside production, with no section or nav entry of its own.
   if (top === "next" && p[1] === "now" && p.length === 2) return { view: "nextnow", section: "", params: {} };
+  if (top === "next" && p[1] === "quests" && p.length <= 3) return { view: "nextquests", section: "", params: p[2] ? { id: p[2] } : {} };
   if (top === "next" && p[1] === "guilds" && p.length <= 3) {
     const g = (p[2] || "").toLowerCase();
     if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
