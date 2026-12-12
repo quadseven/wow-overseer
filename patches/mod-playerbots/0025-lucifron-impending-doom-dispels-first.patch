@@ -1,0 +1,62 @@
+Subject: [PATCH] Molten Core: a magic dispel takes Lucifron's Impending Doom first
+
+WHY THIS PATCH EXISTS
+
+Lucifron's Molten Core debuff Impending Doom (19702, Magic, friendly dispel
+per docs/MC-SPELL-FACTS.md) is dispelled only when the generic magic-dispel
+choice happens to pick its target. PartyMemberToDispel::Calculate
+(src/Ai/Base/Value/PartyMemberToDispel.cpp, pinned at 40884e9) returns the
+first party member with any magic aura, so a bot can spend its dispel on a
+different debuff while Impending Doom runs.
+
+WHAT IT DOES
+
+On map 409 (Molten Core), a magic dispel first looks for a party member that
+carries Impending Doom, matched by its spell id the way the Gehennas patch
+(0054) matches its curse. The hunk's context lines are 0054's output: the
+MOLTEN_CORE_MAP and SPELL_GEHENNAS_CURSE constants and the Gehennas branch's
+three-argument PartyMemberToDispelPredicate construction. Only when no such
+member exists does the generic choice run. The Gehennas curse branch is
+unchanged, and the hunk removes nothing.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+A dispel-priority rule for Impending Doom in the fork's Molten Core strategy
+or in the generic dispel value, or removal of this encounter from the realm.
+
+APPLIES TO
+
+mod-playerbots at 40884e9c135c1daf27ffd894a6047502a5701130 (AC_MODULE_SHA in
+UPSTREAM-PINS.env), src/Ai/Base/Value/PartyMemberToDispel.cpp,
+PartyMemberToDispel::Calculate. The hunk needs the Gehennas patch (0054)
+before it: its context lines are 0054's output, and the tests in
+tests/test_lucifron_patch.py refuse a tree without those lines. The series
+apply check runs the whole realm series in order - this change's realm port
+included - not just the patches through 0054.
+
+diff --git a/src/Ai/Base/Value/PartyMemberToDispel.cpp b/src/Ai/Base/Value/PartyMemberToDispel.cpp
+index 45e9fd5e..b1f3906a 100644
+--- a/src/Ai/Base/Value/PartyMemberToDispel.cpp
++++ b/src/Ai/Base/Value/PartyMemberToDispel.cpp
+@@ -36,6 +36,7 @@ Unit* PartyMemberToDispel::Calculate()
+ 
+     constexpr uint32 MOLTEN_CORE_MAP = 409;
+     constexpr uint32 SPELL_GEHENNAS_CURSE = 19716;
++    constexpr uint32 SPELL_LUCIFRON_IMPENDING_DOOM = 19702;
+     if (dispelType == DISPEL_CURSE && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)
+     {
+         PartyMemberToDispelPredicate gehennas(botAI, dispelType, SPELL_GEHENNAS_CURSE);
+@@ -43,6 +44,13 @@ Unit* PartyMemberToDispel::Calculate()
+             return target;
+     }
+ 
++    if (dispelType == DISPEL_MAGIC && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)
++    {
++        PartyMemberToDispelPredicate impendingDoom(botAI, dispelType, SPELL_LUCIFRON_IMPENDING_DOOM);
++        if (Unit* target = FindPartyMember(impendingDoom))
++            return target;
++    }
++
+     PartyMemberToDispelPredicate predicate(botAI, dispelType);
+     return FindPartyMember(predicate);
+ }
