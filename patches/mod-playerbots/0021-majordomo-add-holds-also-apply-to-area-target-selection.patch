@@ -174,8 +174,8 @@ diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
 +    if (TargetValueExclusionType::Aoe == type && (reflecting || shielded))
 +    {
 +        static std::mutex areaHoldMutex;
-+        static uint32 lastCasterAreaLogMs = 0;
-+        static uint32 lastMeleeAreaLogMs = 0;
++        static uint32 lastCasterAreaLogMs = getMSTime() - 3000;
++        static uint32 lastMeleeAreaLogMs = getMSTime() - 3000;
 +        uint32 const areaNowMs = getMSTime();
 +        std::lock_guard<std::mutex> guard(areaHoldMutex);
 +        if (reflecting && getMSTimeDiff(lastCasterAreaLogMs, areaNowMs) >= 3000)

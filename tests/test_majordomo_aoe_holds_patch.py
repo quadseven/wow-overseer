@@ -57,6 +57,24 @@ SERIES = (
     PATCH.name,
 )
 
+# The area-target hold log line text is pinned to the decree
+# (data/decrees/majordomo-reflect-hold.yaml, check "area-target-hold-was-logged")
+# and to issue 1659: it names each hold and is gated to the Aoe path. These are
+# the expected strings, sourced from the decree/issue, not read back from the
+# patch under test so the test cannot fold the patch's own wrong text and pass.
+AREA_HOLD_CASTER = "[MC] majordomo: area-target hold, caster magic reflection on"
+AREA_HOLD_MELEE = "[MC] majordomo: area-target hold, melee damage shield on"
+
+# The rate-limit window is the issue's three-second window (issue 1659), in ms.
+AREA_HOLD_WINDOW_MS = 3000
+
+# The recording booleans and the per-hold mutex are the patch's design: one line
+# per hold per three seconds, separate stamps so neither hold starves the other.
+# Named here as expected shapes rather than read back from the patch's bytes.
+SHIELDED_DECL = "Unit* shielded = nullptr;"
+SHIELDED_ASSIGN = "shielded = unit;"
+AREA_MUTEX_GUARD = "std::lock_guard<std::mutex> guard(areaHoldMutex);"
+
 
 def added_lines(text):
     return [
@@ -139,20 +157,22 @@ class MajordomoAoeHoldsPatchTest(unittest.TestCase):
         # shielded only by the melee Damage Shield branch, so neither line
         # can fire for a guard that excluded nothing. The Aoe test is what
         # keeps the direct damage-target path from writing either line.
-        self.assertIn("Unit* shielded = nullptr;", self.folded)
-        self.assertIn("shielded = unit;", self.folded)
+        self.assertIn(SHIELDED_DECL, self.folded)
+        self.assertIn(SHIELDED_ASSIGN, self.folded)
         self.assertIn(
             "if (TargetValueExclusionType::Aoe == type && (reflecting || shielded)) {",
             self.folded,
         )
         self.assertIn(
-            'LOG_INFO("playerbots", "[MC] majordomo: area-target hold, caster '
-            'magic reflection on {}", reflecting->GetName());',
+            'LOG_INFO("playerbots", "{} {{}}", reflecting->GetName());'.format(
+                AREA_HOLD_CASTER
+            ),
             self.folded,
         )
         self.assertIn(
-            'LOG_INFO("playerbots", "[MC] majordomo: area-target hold, melee '
-            'damage shield on {}", shielded->GetName());',
+            'LOG_INFO("playerbots", "{} {{}}", shielded->GetName());'.format(
+                AREA_HOLD_MELEE
+            ),
             self.folded,
         )
         self.assertEqual(2, self.added.count("LOG_INFO("))
@@ -161,12 +181,18 @@ class MajordomoAoeHoldsPatchTest(unittest.TestCase):
         # Separate stamps, so a caster line cannot starve the melee line
         # (or the reverse) when both holds recur inside one window.
         self.assertIn(
-            "getMSTimeDiff(lastCasterAreaLogMs, areaNowMs) >= 3000", self.folded
+            "getMSTimeDiff(lastCasterAreaLogMs, areaNowMs) >= {}".format(
+                AREA_HOLD_WINDOW_MS
+            ),
+            self.folded,
         )
         self.assertIn(
-            "getMSTimeDiff(lastMeleeAreaLogMs, areaNowMs) >= 3000", self.folded
+            "getMSTimeDiff(lastMeleeAreaLogMs, areaNowMs) >= {}".format(
+                AREA_HOLD_WINDOW_MS
+            ),
+            self.folded,
         )
-        self.assertIn("std::lock_guard<std::mutex> guard(areaHoldMutex);", self.folded)
+        self.assertIn(AREA_MUTEX_GUARD, self.folded)
 
     def test_decree_requires_the_area_target_signal(self):
         decree = (ROOT / "data/decrees/majordomo-reflect-hold.yaml").read_text(
