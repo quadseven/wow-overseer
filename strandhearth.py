@@ -30,8 +30,16 @@ WATCHED_STATES = (WALKING_BACK, HELD_TOO_FAR)
 # "following" with nothing driving it, then the hold starts again. The watch
 # forgot the member each time the word changed, so no clock ever ran out and the
 # stone was never used. A "following" member this far out is watched too.
+#
+# FROM MIN_YARDS, NOT FROM THE FOOT LIMIT (#3731). The floor was the module's
+# CATCH_UP_FOOT_LIMIT_YARDS (1500), on the reading that its catch-up walks a
+# nearer member back. Read live on 2026-12-12, it did not: Ot, Utta and Trog
+# read "following" at 341, 772 and 1050 yards and stood still, the watch
+# dropped them every pass ("watching 1"), and the family sat at the bag floor
+# with no vendor in their reach. The not-closing clock is what tells a member
+# that is catching up from one that is stuck, at any distance.
 FOLLOWING = "following"
-FOLLOWING_FAR_YARDS = 1500.0  # the module's CATCH_UP_FOOT_LIMIT_YARDS
+FOLLOWING_FAR_YARDS = 300.0  # equal to MIN_YARDS
 # No 5-yard improvement for this long is "not closing".
 STRAND_SECONDS = 600.0
 IMPROVE_YARDS = 5.0
