@@ -31,6 +31,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import bag_pressure  # noqa: E402
 import itemplan_vendor as vendor  # noqa: E402
 
+# The nearest vendor's (entry, dx, dy, dz), inside the module's 5 yard sell
+# reach (#4222), so "at a counter" here is what each fake town says.
+IN_REACH = (1275, 2.3, 1.1, 0.1)
+
 
 def import_bridge():
     discord = types.ModuleType("discord")
@@ -189,6 +193,7 @@ class TheSalePass(unittest.TestCase):
         )
         with (
             mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", side_effect=insert),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
@@ -269,6 +274,7 @@ class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
         )
         with (
             mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", side_effect=insert),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
@@ -321,6 +327,7 @@ class TheHolderLineCountsRowsWritten(unittest.TestCase):
                 "_fetch_town",
                 side_effect=lambda name: types.SimpleNamespace(vendor=True),
             ),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", return_value=0),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
