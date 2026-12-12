@@ -486,6 +486,12 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/chat`
+
+- Query: `channel`, `family`, `guild`, `limit`, `hours`, `cursor`
+- Answers: one bounded raw scan of a closed chat scope, newest first, with scanned and dropped counts.
+- Example: `overseer get /api/v3/chat channel=X`
+
 ## `GET /api/v3/clips`
 
 - Query: `limit`, `cursor`
