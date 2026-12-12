@@ -466,6 +466,7 @@ def vendor_holders_to_queue(
     leader_at_counter: bool,
     holder_at_counter,
     leader_walking: bool,
+    leader_leaving: bool = False,
 ) -> tuple:
     """Which candidate holders may receive sell rows this pass.
 
@@ -488,6 +489,16 @@ def vendor_holders_to_queue(
     on wow-dev 2026-09-24: the Horde leader held a trainer walk the economy may
     not take, and 57 sell rows written from where it stood all answered
     `vendor not in range`, until the item memory refused those items outright.
+
+    AND WALKING TO ONE IS NOT ENOUGH EITHER (#4222). The world refuses a sale
+    out of reach at once and holds nothing (mod-overseer#230), so a row
+    written on the way is a refusal: Jug's nine on wow-dev 2026-12-12 came
+    back `vendor not in range` at 66.7 yards. `leader_walking` no longer
+    queues anything; the next pass writes the rows once the leader stands at
+    the counter. A leader read at a counter while another pass's errand holds
+    its column (`leader_leaving`) is walking off it: Grug's six, read 7.3
+    yards from the counter, were refused at 17 yards on the way to an
+    auctioneer.
     """
     holders = sorted(
         {
@@ -499,9 +510,24 @@ def vendor_holders_to_queue(
     return tuple(
         name
         for name in holders
-        if (name == leader and (leader_at_counter or leader_walking))
-        or holder_at_counter(name)
+        if (
+            name == leader
+            and (leader_at_counter or holder_at_counter(name))
+            and not leader_leaving
+        )
+        or (name != leader and holder_at_counter(name))
     )
+
+
+def leader_leaving(column: str, aimed: bool) -> bool:
+    """Is the leader's travel column walking it away from where it stands?
+
+    True when the column carries an aim this vendor pass did not take and
+    that is not the vendor keyword (#4222). An empty column, or `vendor`
+    from any writer, keeps the leader at the counter.
+    """
+    column = str(column or "").strip()
+    return bool(column) and column != "vendor" and not aimed
 
 
 def town_run_needed(

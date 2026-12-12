@@ -234,6 +234,7 @@ def _queue(vendor_at, queue_holders):
             ),
             "bag_pressure": types.SimpleNamespace(
                 vendor_holders_to_queue=lambda *a, **k: set(queue_holders),
+                leader_leaving=lambda *a: False,
                 counter_holders=lambda holders, *a: holders,
             ),
         },
