@@ -22225,6 +22225,13 @@ class Bridge(discord.Client):
             old = ledger.get(key)
             old_reason = ledger_reasons.get(key)
             found = next((b for b in plan.broken if b.quest == qid), None)
+            if found is None and not questers.ledger_says_broken(old):
+                # The current plan no longer reports this held quest broken
+                # (for example its unique reward is already owned) and the
+                # ledger does not already record it broken: clear the stale
+                # memo instead of re-emitting a fresh broken ledger row.
+                held.pop(qid, None)
+                continue
             if (
                 not _quester_ledger_row_needs_write(
                     key, old, old_reason, reason, ledger_reasons, found
