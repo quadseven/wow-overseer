@@ -36582,8 +36582,19 @@ def _run_wipe_read_runs(cur) -> list[dict]:
     return list(cur.fetchall())
 
 
+def _run_wipe_int(value) -> int | None:
+    """Parse an integer evidence field without turning missing data into zero."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    return None
+
+
 def _run_wipe_context(runs: list[dict]) -> dict:
-    """Index each member and each run's observed instance and entry age."""
+    """Index only runs with a confirmed inside observation and entry age."""
     run_of: dict = {}
     run_map: dict = {}
     levels: dict = {}
@@ -36591,14 +36602,32 @@ def _run_wipe_context(runs: list[dict]) -> dict:
     run_started_age: dict = {}
     run_member_names: dict = {}
     for row in runs:
-        run_id = int(row["id"])
         keyword = str(row.get("keyword") or "")
         door = campaignplan.BY_KEYWORD.get(keyword)
         result = guildrun._result_of(row)
-        observed_map = int(result.get("map") or -1) if result else -1
-        run_map[run_id] = (
-            observed_map if observed_map >= 0 else (int(door.map_id) if door else -1)
-        )
+        expected_map = _run_wipe_int(door.map_id) if door else None
+        observed_map = _run_wipe_int(result.get("map"))
+        seconds_inside = _run_wipe_int(result.get("seconds_inside"))
+        command_age = _run_wipe_int(row.get("command_age"))
+        if (
+            result.get("phase") != "inside"
+            or expected_map is None
+            or expected_map <= 0
+            or observed_map != expected_map
+            or seconds_inside is None
+            or seconds_inside <= 0
+            or command_age is None
+            or command_age < 0
+        ):
+            continue
+
+        run_id = _run_wipe_int(row.get("id"))
+        if run_id is None or run_id <= 0:
+            continue
+        run_map[run_id] = observed_map
+        # The command age measures from its observation. Add the positive
+        # inside duration to recover the run's entry age at the DB's NOW.
+        run_started_age[run_id] = command_age + seconds_inside
         names: list[str] = []
         for member in guildrun._member_list(row.get("members") or ""):
             name = str(member["name"])
@@ -36606,15 +36635,6 @@ def _run_wipe_context(runs: list[dict]) -> dict:
             run_of[name] = run_id
             levels[name] = int(member.get("level") or 0)
             all_names.append(name)
-        # The command's updated_at is the entry evidence. Without a command,
-        # created_at is the conservative fallback for this run id.
-        command_age = row.get("command_age")
-        started_age = (
-            int(command_age)
-            if command_age is not None
-            else int(row.get("created_age") or 0)
-        )
-        run_started_age[run_id] = started_age
         run_member_names[run_id] = names
     return {
         "run_of": run_of,
@@ -36640,17 +36660,24 @@ def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
 
 
 def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
-    """Keep only deaths after each member's own run entry evidence."""
-    run_started_age = context["run_started_age"]
-    if not run_started_age:
-        return death_rows
+    """Keep only valid same-map deaths after each member's run entry."""
     scoped = []
     for row in death_rows:
         run_id = context["run_of"].get(str(row.get("name") or ""))
-        started_age = run_started_age.get(run_id)
-        # Both ages count seconds backward from NOW. A greater death age is
-        # older, so it predates this run's entry and cannot be wipe evidence.
-        if started_age is not None and int(row.get("age") or 0) >= started_age:
+        started_age = context["run_started_age"].get(run_id)
+        expected_map = context["run_map"].get(run_id)
+        death_age = _run_wipe_int(row.get("age"))
+        death_map = _run_wipe_int(row.get("map"))
+        # Reject absent/malformed timing, competing maps, and deaths at or
+        # before entry before `deathloop.loops` chooses a zone for the member.
+        if (
+            started_age is None
+            or expected_map is None
+            or death_age is None
+            or death_age < 0
+            or death_map != expected_map
+            or death_age >= started_age
+        ):
             continue
         scoped.append(row)
     return scoped

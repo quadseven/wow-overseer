@@ -8,6 +8,7 @@ they are still counted, but the cause is the run's and the reader names it:
 "run wipe (run N)", its own kind, its own line in the digest.
 """
 
+import json
 import pathlib
 import sys
 import types
@@ -33,6 +34,10 @@ NOW = 1_800_000_000
 MINUTE = 60
 ZONE, MAP = 2057, 289
 RUN = 6257
+
+
+def _inside_result(map_id=MAP, seconds_inside=1, phase="inside"):
+    return json.dumps({"phase": phase, "map": map_id, "seconds_inside": seconds_inside})
 
 
 def death(age_minutes, name="Clunk", level=60, killer="Diseased Ghoul"):
@@ -309,6 +314,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
             {
                 "id": 6257,
                 "keyword": "scholomance",
+                "result": _inside_result(),
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
                 "command_age": 2000,
                 "created_age": 5000,
@@ -338,13 +344,50 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
         self.assertIn("outcome = 'abandoned'", update_sql)
         self.assertIn("deaths = %s", update_sql)
         self.assertIn("seconds_inside = %s", update_sql)
+        self.assertIn("WHERE id = %s AND state = 'inside'", update_sql)
         self.assertEqual(args[3], 6257)
         expected_reason = deathloop.RunStepDown(
             6257, ("Brann", "Clunk"), ZONE, 10
         ).reason()
         self.assertEqual(args[0], expected_reason[:255])
         self.assertEqual(args[1], 10)
-        self.assertEqual(args[2], 2000)
+        self.assertEqual(args[2], 2001)
+
+    def test_a_concurrent_end_is_not_reported_twice(self):
+        bridge = bridge_module()
+        run = {
+            "id": 6257,
+            "keyword": "scholomance",
+            "result": _inside_result(),
+            "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            "command_age": 2000,
+            "created_age": 5000,
+        }
+        deaths = [
+            {
+                "name": name,
+                "zone": 2057,
+                "map": 289,
+                "level": 60,
+                "killer": "Diseased Ghoul",
+                "age": 60 + i * 300,
+            }
+            for name in ("Clunk", "Brann")
+            for i in range(5)
+        ]
+
+        class _AlreadyEndedCursor(_WipeCursor):
+            def execute(self, sql, args=()):
+                super().execute(sql, args)
+                if sql.lstrip().upper().startswith("UPDATE"):
+                    self.rowcount = 0
+
+        cursor = _AlreadyEndedCursor(reads=[[run], deaths])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            changed, ended = bridge._run_wipe_pass()
+        update_sql = cursor.writes[-1][0]
+        self.assertIn("WHERE id = %s AND state = 'inside'", update_sql)
+        self.assertEqual((changed, ended), (0, []))
 
     def test_deaths_in_another_map_do_not_step_the_run_down(self):
         bridge = bridge_module()
@@ -352,6 +395,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
             {
                 "id": 6257,
                 "keyword": "scholomance",
+                "result": _inside_result(),
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
                 "command_age": 2000,
                 "created_age": 5000,
@@ -418,6 +462,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
             {
                 "id": 6257,
                 "keyword": "scholomance",
+                "result": _inside_result(),
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
                 "command_age": 2000,
                 "created_age": 5000,
@@ -454,13 +499,14 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
             {
                 "id": 6257,
                 "keyword": "scholomance",
+                "result": _inside_result(),
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
                 "command_age": 1000,
                 "created_age": 5000,
             }
         ]
-        # The command was observed 1000 seconds ago; every death is older
-        # than that entry and must be excluded.
+        # The command observation plus its one inside second gives an entry
+        # age of 1001; every death is older and must be excluded.
         scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
         deaths = []
         for name in ("Clunk", "Brann"):
@@ -476,30 +522,35 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                     }
                 )
         cursor = _WipeCursor(reads=[run_reads, deaths])
-        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+        with (
+            mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)),
+            mock.patch.object(
+                bridge.deathloop, "loops", wraps=bridge.deathloop.loops
+            ) as select_loops,
+        ):
             changed, ended = bridge._run_wipe_pass()
         self.assertEqual(changed, 0)
         self.assertFalse(
             any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
         )
+        self.assertEqual(select_loops.call_args.args[0], [])
 
 
 class RunWipePassDistinctIds(unittest.TestCase):
-    """A guild run whose id has no matching overseer_dungeon_run row is still
-    ended from the guild run's own created_at, never by equating ids."""
+    """A run needs its own confirmed inside observation, not a matching
+    overseer_dungeon_run id or an unverified created_at fallback."""
 
     def test_guild_run_without_a_dungeon_row_uses_its_own_started_age(self):
-        """Live guild run 7984 has command 2064839, map 289, seconds_inside
-        4215 and a command update 4221 seconds after creation, but no matching
-        dungeon row. The command's observed map and updated_at start and scope
-        the run, never the dungeon run id."""
+        """Run 7984 has a confirmed inside observation on map 289, 4215 seconds
+        inside, and command age 4221, but no matching dungeon row. The observed
+        timing scopes the run; the two unrelated row ids are never equated."""
         bridge = bridge_module()
         run_reads = [
             {
                 "id": 7984,
                 "keyword": "scholomance",
                 "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
-                "result": '{"map": 289, "seconds_inside": 4215}',
+                "result": _inside_result(289, 4215),
                 "command_age": 4221,
                 "created_age": 8442,
             }
@@ -531,9 +582,179 @@ class RunWipePassDistinctIds(unittest.TestCase):
         self.assertIn("outcome = 'abandoned'", update_sql)
         self.assertIn("seconds_inside = %s", update_sql)
         self.assertEqual(args[3], 7984)
-        # Elapsed instance time comes from the command's updated_at (4221s),
-        # not created_at (8442s).
-        self.assertEqual(args[2], 4221)
+        # Entry age is the command observation age plus its measured time
+        # already spent inside, not the run's created_at.
+        self.assertEqual(args[2], 4221 + 4215)
+
+
+class RunWipeEvidenceValidation(unittest.TestCase):
+    def _candidate_deaths(self):
+        return [
+            {
+                "name": name,
+                "zone": 2057,
+                "map": 289,
+                "level": 60,
+                "killer": "Diseased Ghoul",
+                "age": 60 + i * 300,
+            }
+            for name in ("Clunk", "Brann")
+            for i in range(5)
+        ]
+
+    def test_invalid_or_unconfirmed_evidence_is_rejected_before_loop_selection(self):
+        valid = {
+            "id": 6257,
+            "keyword": "scholomance",
+            "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            "result": _inside_result(289, 300),
+            "command_age": 1000,
+            "created_age": 5000,
+        }
+        cases = {
+            "missing result": {**valid, "result": None},
+            "malformed result": {**valid, "result": "not-json"},
+            "missing phase": {
+                **valid,
+                "result": json.dumps({"map": 289, "seconds_inside": 300}),
+            },
+            "not inside": {**valid, "result": _inside_result(289, 300, "outside")},
+            "missing timing": {
+                **valid,
+                "result": json.dumps({"phase": "inside", "map": 289}),
+            },
+            "malformed timing": {
+                **valid,
+                "result": json.dumps(
+                    {"phase": "inside", "map": 289, "seconds_inside": "bad"}
+                ),
+            },
+            "zero inside duration": {**valid, "result": _inside_result(289, 0)},
+            "negative inside duration": {
+                **valid,
+                "result": _inside_result(289, -1),
+            },
+            "missing command age": {**valid, "command_age": None},
+            "malformed command age": {**valid, "command_age": "bad"},
+            "negative command age": {**valid, "command_age": -1},
+            "unknown keyword": {**valid, "keyword": "not-a-known-door"},
+            "missing observed map": {
+                **valid,
+                "result": json.dumps({"phase": "inside", "seconds_inside": 300}),
+            },
+            "malformed observed map": {
+                **valid,
+                "result": json.dumps(
+                    {"phase": "inside", "map": "bad", "seconds_inside": 300}
+                ),
+            },
+            "mismatched observed map": {**valid, "result": _inside_result(0, 300)},
+        }
+        for label, run in cases.items():
+            with self.subTest(evidence=label):
+                bridge = bridge_module()
+                cursor = _WipeCursor(reads=[[run], self._candidate_deaths()])
+                with (
+                    mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)),
+                    mock.patch.object(
+                        bridge.deathloop, "loops", wraps=bridge.deathloop.loops
+                    ) as select_loops,
+                ):
+                    changed, ended = bridge._run_wipe_pass()
+                self.assertEqual((changed, ended), (0, []))
+                select_loops.assert_not_called()
+
+    def test_missing_or_malformed_death_timing_and_map_are_filtered_first(self):
+        run = {
+            "id": 6257,
+            "keyword": "scholomance",
+            "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            "result": _inside_result(289, 300),
+            "command_age": 1000,
+            "created_age": 5000,
+        }
+        cases = {
+            "missing age": ("age", None),
+            "malformed age": ("age", "bad"),
+            "missing map": ("map", None),
+            "malformed map": ("map", "bad"),
+        }
+        for label, (bad_field, bad_value) in cases.items():
+            with self.subTest(evidence=label):
+                bridge = bridge_module()
+                deaths = self._candidate_deaths()
+                for name in ("Clunk", "Brann"):
+                    row = next(
+                        item
+                        for item in deaths
+                        if item["name"] == name and item["age"] == 1260
+                    )
+                    row[bad_field] = bad_value
+                cursor = _WipeCursor(reads=[[run], deaths])
+                with (
+                    mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)),
+                    mock.patch.object(
+                        bridge.deathloop, "loops", wraps=bridge.deathloop.loops
+                    ) as select_loops,
+                ):
+                    changed, ended = bridge._run_wipe_pass()
+                self.assertEqual((changed, ended), (0, []))
+                selected_deaths = select_loops.call_args.args[0]
+                self.assertEqual(len(selected_deaths), 8)
+                if bad_field == "age":
+                    self.assertTrue(
+                        all(isinstance(row["age"], int) for row in selected_deaths)
+                    )
+                else:
+                    self.assertTrue(all(row["map"] == 289 for row in selected_deaths))
+
+    def test_competing_map_deaths_are_removed_before_loop_selection(self):
+        bridge = bridge_module()
+        run = {
+            "id": 6257,
+            "keyword": "scholomance",
+            "members": "Clunk:tank:warrior:60,Brann:healer:priest:60",
+            "result": _inside_result(289, 300),
+            "command_age": 1000,
+            "created_age": 5000,
+        }
+        deaths = []
+        for name in ("Clunk", "Brann"):
+            deaths.extend(
+                {
+                    "name": name,
+                    "zone": 2057,
+                    "map": 289,
+                    "level": 60,
+                    "killer": "Diseased Ghoul",
+                    "age": 60 + i * 300,
+                }
+                for i in range(5)
+            )
+            deaths.extend(
+                {
+                    "name": name,
+                    "zone": 1,
+                    "map": 0,
+                    "level": 60,
+                    "killer": "Great Goretusk",
+                    "age": 10 + i * 300,
+                }
+                for i in range(6)
+            )
+        cursor = _WipeCursor(reads=[[run], deaths])
+        with (
+            mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)),
+            mock.patch.object(
+                bridge.deathloop, "loops", wraps=bridge.deathloop.loops
+            ) as select_loops,
+        ):
+            changed, ended = bridge._run_wipe_pass()
+        self.assertEqual(changed, 1)
+        self.assertEqual(set(ended), {"Clunk", "Brann"})
+        selected_deaths = select_loops.call_args.args[0]
+        self.assertEqual(len(selected_deaths), 10)
+        self.assertTrue(all(row["map"] == 289 for row in selected_deaths))
 
 
 class RunWipeLiveWitnesses(unittest.TestCase):
@@ -550,7 +771,7 @@ class RunWipeLiveWitnesses(unittest.TestCase):
                 "id": run_id,
                 "keyword": keyword,
                 "members": members,
-                "result": '{"map": %d}' % result_map,
+                "result": _inside_result(result_map),
                 "command_age": command_age,
                 "created_age": created_age,
             }
