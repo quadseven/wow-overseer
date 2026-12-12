@@ -97,7 +97,8 @@ export function statusColor(kind) { return (STATUS[kind] || STATUS.offline)[2]; 
 // ---- members -------------------------------------------------------------
 
 export function classVar(cls) {
-  const k = String(cls || "").toLowerCase().replace(/\s+/g, "-");
+  // A server word goes inside a style value, so only a token name survives.
+  const k = String(cls || "").toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
   return k ? "var(--cls-" + k + ", var(--color-text))" : "var(--color-text)";
 }
 

@@ -1,0 +1,18 @@
+/* The Server preview. Repo tokens only, phone first: one column that
+   wraps inside a 375px phone, and 44px targets. */
+.nextserver { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 880px; width: 100%; }
+.nextserver p, .nextserver li, .nextserver summary { min-width: 0; overflow-wrap: anywhere; }
+.ns-verdict { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; padding: 12px; border-radius: var(--radius-md); background: var(--color-surface); }
+.ns-verdict[data-tone="ok"] strong, .ns-state[data-tone="ok"] { color: var(--ok); }
+.ns-verdict[data-tone="warn"] strong, .ns-state[data-tone="warn"] { color: var(--warn); }
+.ns-verdict[data-tone="bad"] strong, .ns-state[data-tone="bad"] { color: var(--bad); }
+.ns-list, .ns-items, .ns-strip { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.ns-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+.ns-row, .ns-fold, .ns-item { min-width: 0; padding: 4px 12px; border-radius: var(--radius-md); background: var(--color-surface); }
+.ns-row summary, .ns-fold summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-height: 44px; cursor: pointer; }
+.ns-name { font-weight: 600; text-transform: capitalize; }
+.ns-link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
+.ns-meta, .ns-note { color: var(--color-neutral-400); }
+.ns-row p, .ns-item p { margin: 4px 0 8px; }
+.ns-fold { margin-bottom: 8px; }
+.ns-notice { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
