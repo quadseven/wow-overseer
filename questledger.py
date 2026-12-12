@@ -37,6 +37,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from enum import StrEnum
+
 import questlog
 import raidteams
 
