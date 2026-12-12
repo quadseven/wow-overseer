@@ -389,16 +389,6 @@ STALLED_INSTANCE_CHEST = questledger.format_reason(
 STALLED_GROUP_ONLY = questledger.format_reason(
     questledger.BrokenKind.STALLED_GROUP_ONLY
 )
-# A required item no creature drops, no chest holds, no take hands over and no
-# other quest's reward hands over: the quester cannot buy it from a vendor, so
-# the quest cannot be finished (#3149, #3469).
-UNSOURCED_ITEM = (
-    "requires item %d, which no creature drops, no chest holds and no quest "
-    "hands over; questers cannot buy items from vendors"
-)
-# A held quest keeps the stall prefix so the ledger treats it as a retryable
-# attempt, and names the missing item's source rows so the reason is specific.
-STALLED_UNSOURCED_ITEM = STALLED + ", " + UNSOURCED_ITEM
 REFUSED_TAKE = questledger.format_reason(questledger.BrokenKind.REFUSED_TAKE)
 REFUSED_TURN_IN = questledger.format_reason(questledger.BrokenKind.REFUSED_TURN_IN)
 # The module refused the hand-in and marked it never retryable (#19 in
