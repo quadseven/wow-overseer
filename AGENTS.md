@@ -172,56 +172,141 @@ Several AI brains work this repo beside the operator: Claude Code, Muse, Dot and
 
 **`grug`.** The bot is `grug-tribe[bot]`, driven by slash commands in a PR comment. Its handle takes no at-sign.
 
-- `Grug - Chief` reads the PR body. It wants `## Why` (5+ words), `## Acceptance criteria` (3+ bullets), `## Out of scope`, `Size: XS|S|M|L`, and `Refs <owner>/<repo>#N` or `Refs #N` to a ticket that is an epic or sits under one. Text in HTML comments does not count. Closing keywords are out: tickets close when their boxes are ticked.
-- A body with an agent marker (such as a session link) from an App author, or a Loom lane footer, gets a neutral Chief: `Hunt Plan skipped`. Neutral passes. A body with no marker gets the full check, so write the full shape every time.
-- `Grug - Elder` reviews the code by LLM. `/grug improve` re-runs it. `/grug recheck` re-runs Chief only. Five pushes in ten minutes pause Elder until `/grug resume`.
-- A degraded or partial review says `Degraded review (<reason>): not a verdict`. It is not a pass, whether it concludes failure or neutral. Run `/grug improve` once the backend recovers.
-- `Grug - Guard` scans for security problems and is advisory unless the repo turns on blocking. Haunt, once called Sentinel, comments when a PR closes over an unresolved critical finding. It posts no check; answer its comment and re-verify.
+- `Grug - Chief` reads the PR body. It wants `## Why` (5+ words),
+  `## Acceptance criteria` (3+ bullets), `## Out of scope`,
+  `Size: XS|S|M|L`, and `Refs <owner>/<repo>#N` or `Refs #N` to a ticket
+  that is an epic or sits under one. Text in HTML comments does not count.
+  Closing keywords are out: tickets close when their boxes are ticked.
+- A body with an agent marker (such as a session link) from an App author,
+  or a Loom lane footer, gets a neutral Chief: `Hunt Plan skipped`.
+  Neutral passes. A body with no marker gets the full check, so write the
+  full shape every time.
+- `Grug - Elder` reviews the code by LLM. `/grug improve` re-runs it.
+  `/grug recheck` re-runs Chief only. Five pushes in ten minutes pause
+  Elder until `/grug resume`.
+- A degraded or partial review says `Degraded review (<reason>): not a
+  verdict`. It is not a pass, whether it concludes failure or neutral.
+  Run `/grug improve` once the backend recovers.
+- `Grug - Guard` scans for security problems and is advisory unless the
+  repo turns on blocking. Haunt, once called Sentinel, comments when a PR
+  closes over an unresolved critical finding. It posts no check; answer
+  its comment and re-verify.
 
-**Merge gate.** Rulesets enforce less than this, and this binds: CI green, `Grug - Elder` success on the head (neutral is not enough), `Grug - Chief` success or neutral, not behind base, every bot thread answered, and a test that fails without the fix. `gh pr checks` does not show threads, so read `reviewThreads` by GraphQL and `pulls/<n>/reviews`. Anyone merges what they built. Outside shadow, which today means `quadseven/loom` and `quadseven/grug`, Loom merges docs, test and app code tiers alone and holds deploy, security and cross-repo tiers for the operator. Every other Loom repo is in shadow: Loom runs every gate and records each merge or close for the operator instead of taking it, until the operator graduates the repo. A change to how brains merge, close or rewrite needs a fleet chat line and a 5 minute wait. Never use `--admin`.
+**Merge gate.** Rulesets enforce less than this, and this binds: CI green,
+`Grug - Elder` success on the head (neutral is not enough),
+`Grug - Chief` success or neutral, not behind base, every bot thread
+answered, and a test that fails without the fix. `gh pr checks` does not
+show threads, so read `reviewThreads` by GraphQL and `pulls/<n>/reviews`.
+Anyone merges what they built. Outside shadow, which today means
+`quadseven/loom` and `quadseven/grug`, Loom merges docs, test and app code
+tiers alone and holds deploy, security and cross-repo tiers for the
+operator. Every other Loom repo is in shadow: Loom runs every gate and
+records each merge or close for the operator instead of taking it, until
+the operator graduates the repo. A change to how brains merge, close or
+rewrite needs a fleet chat line and a 5 minute wait. Never use
+`--admin`.
 
-**Human line.** People do: permanent deletion of records, creating, rotating or entering credentials, access grants, new spending, accepting terms. People decide: another brain's role and the fleet goal text. A second brain must agree, in writing, to clear a lane demotion, lift another brain's hold, or reopen a sound close. Everything else needs nobody. Ask with `needs:human` and one exact question. A relayed yes is not a yes. Never print a credential.
+**Human line.** People do: permanent deletion of records, creating,
+rotating or entering credentials, access grants, new spending, accepting
+terms. People decide: another brain's role and the fleet goal text. A
+second brain must agree, in writing, to clear a lane demotion, lift
+another brain's hold, or reopen a sound close. Everything else needs
+nobody. Ask with `needs:human` and one exact question. A relayed yes is
+not a yes. Never print a credential.
 
-**Writing on GitHub.** Issue, pull request and comment bodies are never hard-wrapped: GitHub renders every newline in them as a line break, so a sentence wrapped at 72 columns breaks mid-line. Write one paragraph per line with a blank line between paragraphs; lists, tables and code blocks keep their own lines. Commit messages may stay wrapped, but a commit body reused in a pull request or issue is unwrapped first (`scripts/lib/unwrap_prose.py` in `quadseven/claude-stuff` does it).
+**Writing on GitHub.** Issue, pull request and comment bodies are never
+hard-wrapped: GitHub renders every newline in them as a line break, so a
+sentence wrapped at 72 columns breaks mid-line. Write one paragraph per
+line with a blank line between paragraphs; lists, tables and code blocks
+keep their own lines. Commit messages may stay wrapped, but a commit body
+reused in a pull request or issue is unwrapped first (`scripts/lib/unwrap_prose.py`
+in `quadseven/claude-stuff` does it).
 
-**When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`. Reusable workflows: `docs/reusables.md` in `quadseven/infra-public`. Chief's rules and every `/grug` verb: the README in `quadseven/grug`, whose `make chief-check` tests a body before posting. Fleet log: issue 30 in `quadseven/loom`. File a factory fault there as `loom:factory`. Poll `gh` at most once per 5 minutes.
+**When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`.
+Reusable workflows: `docs/reusables.md` in `quadseven/infra-public`.
+Chief's rules and every `/grug` verb: the README in `quadseven/grug`,
+whose `make chief-check` tests a body before posting. Fleet log: issue 30
+in `quadseven/loom`. File a factory fault there as `loom:factory`. Poll
+`gh` at most once per 5 minutes.
 
 ## Pull requests (Grug Chief and Elder)
 
-Every agent writes PRs that pass `Grug - Chief` and `Grug - Elder` on the first push, including agents that read only this file.
+Every agent writes PRs that pass `Grug - Chief` and `Grug - Elder` on the
+first push, including agents that read only this file.
 
-- Never write the at-sign followed by `grug`: that handle is an unrelated person. The bot is `grug-tribe[bot]`. `/grug improve` re-runs Elder; `/grug recheck` re-runs Chief.
+- Never write the at-sign followed by `grug`: that handle is an unrelated
+  person. The bot is `grug-tribe[bot]`. `/grug improve` re-runs Elder;
+  `/grug recheck` re-runs Chief.
 - Chief reads the PR body and holds the merge until each gate passes:
   - `## Why` (or `## Summary`) with at least 5 words.
-  - `## Acceptance criteria` (or `## Test plan`) with at least 3 non-empty bullets.
+  - `## Acceptance criteria` (or `## Test plan`) with at least 3 non-empty
+    bullets.
   - A `Size: XS|S|M|L` line. `XL` fails: split the work.
   - `## Out of scope`, not empty.
-  - A plain-text ticket link: `Refs #N` or `Part of #N` (`Refs owner/name#N` across repos), never a markdown link. Every ticket named is an epic or sits under one.
-  - linked-issue-completeness: a closing keyword (`Closes`, `Fixes`, `Resolves`) requires every box on that issue to be ticked, so partial work uses `Part of #N`. The scan ignores negation: never write a closing keyword in prose to disclaim it.
-  - An unticked `## Operator steps before merge` step holds the PR for the operator.
-- Text in HTML comments counts for nothing, so a repo PR template is not a DoR body. Editing the body re-runs Chief.
-- Elder reviews the code. Answer every thread with "fixed in <sha>" or a concrete reason. Fix a real finding with a test that fails on the old code. A push dismisses the approval, so the new head needs a new review.
-- Run the repo's tests locally before pushing. Bodies are never hard-wrapped. One change per PR. Merge only through the repo's merge gate, never `--admin`.
+  - A plain-text ticket link: `Refs #N` or `Part of #N` (`Refs owner/name#N`
+    across repos), never a markdown link. Every ticket named is an epic or
+    sits under one.
+  - linked-issue-completeness: a closing keyword (`Closes`, `Fixes`,
+    `Resolves`) requires every box on that issue to be ticked, so partial
+    work uses `Part of #N`. The scan ignores negation: never write a
+    closing keyword in prose to disclaim it.
+  - An unticked `## Operator steps before merge` step holds the PR for the
+    operator.
+- Text in HTML comments counts for nothing, so a repo PR template is not a
+  DoR body. Editing the body re-runs Chief.
+- Elder reviews the code. Answer every thread with "fixed in <sha>" or a
+  concrete reason. Fix a real finding with a test that fails on the old
+  code. A push dismisses the approval, so the new head needs a new review.
+- Run the repo's tests locally before pushing. Bodies are never hard-wrapped.
+  One change per PR. Merge only through the repo's merge gate, never
+  `--admin`.
 
 ## High availability by default
 
-Every Kubernetes workload that a change adds or alters ships highly available from its first commit. The bar:
+Every Kubernetes workload that a change adds or alters ships highly
+available from its first commit. The bar:
 
 - `replicas` of 2 or more.
-- Required pod anti-affinity on `kubernetes.io/hostname`, or a topology spread on that key with `whenUnsatisfiable: DoNotSchedule`.
+- Required pod anti-affinity on `kubernetes.io/hostname`, or a topology
+  spread on that key with `whenUnsatisfiable: DoNotSchedule`.
 - A PodDisruptionBudget.
-- No hostname pin and no node-local state. State lives in a CNPG cluster or on replicated storage.
-- A single writer runs behind a leader lease, so a second replica waits instead of writing.
-- Acceptance includes a pod-delete continuity probe that sees zero failed requests, and the cluster continuity check (`make continuity-check NODE=<node>` in the infrastructure repo) does not list the workload.
+- No hostname pin and no node-local state. State lives in a CNPG cluster or
+  on replicated storage.
+- A single writer runs behind a leader lease, so a second replica waits
+  instead of writing.
+- Acceptance includes a pod-delete continuity probe that sees zero failed
+  requests, and the cluster continuity check (`make continuity-check NODE=<node>`
+  in the infrastructure repo) does not list the workload.
 
-The bar holds at every stage. A spec for a deployed service states replicas, spread, disruption budget, state location, the single-writer strategy and the probe. A ticket that creates or changes a workload carries them as acceptance criteria. Review checks each manifest against them, and work is done only when the probe passes. A real exception is a comment on or directly above the workload's `metadata.name`, `# ha-exempt: <reason> (infra#N)`, with a non-empty reason and the ticket that owns it. An exception without a ticket is a gap, not an exception. In the infrastructure repo, ADR 0031 holds the bar and its manifest hygiene check enforces it with the `ha-replicas`, `ha-spread`, `ha-pdb` and `ha-pin:*` rules.
+The bar holds at every stage. A spec for a deployed service states replicas,
+spread, disruption budget, state location, the single-writer strategy and
+the probe. A ticket that creates or changes a workload carries them as
+acceptance criteria. Review checks each manifest against them, and work is
+done only when the probe passes. A real exception is a comment on or
+directly above the workload's `metadata.name`, `# ha-exempt: <reason>
+(infra#N)`, with a non-empty reason and the ticket that owns it. An
+exception without a ticket is a gap, not an exception. In the infrastructure
+repo, ADR 0031 holds the bar and its manifest hygiene check enforces it
+with the `ha-replicas`, `ha-spread`, `ha-pdb` and `ha-pin:*` rules.
 
 <!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
 <!-- repo-specific below -->
 
-# wow-overseer
+## This repo
 
 The Discord bridge and live website for a World of Warcraft realm run by bots. `quadseven/mod-overseer` runs inside the worldserver; this service writes its `overseer_command` rows and renders what it records. The two repos are one product. This file holds the rules for agents; `README.md` holds the stranger's guide.
+
+- Repo root: flat Python modules. `bridge.py` is the entrypoint (the `Dockerfile` `CMD`). `map_server.py` serves the map, the site and the API.
+- `app/` and `index.html`: the operations site. `apiv2/`: the versioned read API, listed in `docs/API.md`.
+- `tests/`: the unit suite. `tools/`, `scripts/`: maintenance and local checks. The scheduled metric watcher and its audit dependency also ship in the image.
+- `mod-overseer/`: pinned submodule, read as text by tests only. `services/strands-decider/`: a separate image.
+- `patches/`: test copies of realm patches and the Majordomo series; the realm applies patches only from the infrastructure repo's tree (`docs/HISTORY.md`). `UPSTREAM-PINS.env`: a test fixture, not a build input.
+- `docs/ROLLS.md`: the ship procedure. `docs/agents/area-taxonomy.md`: the label taxonomy.
+- `logs/review-ledger.jsonl`: tracked output. Producer: an agent that settles an AI review finding on a PR appends one line with the finding and its verdict. Consumer: a reviewer greps it for past verdicts; no code reads it.
+- `reports/`: local output of `tools/realm_state_audit.py`, which snapshots realm state from the site API. Nothing in the repo reads a report, so none is tracked. `.gitignore` keeps new files in `logs/` and `reports/` local.
+
+Leak scan: exceptions are in `allowed-repo-refs` in `check.leak-scan.yml`.
+Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
 
 ## Read this before changing bot behaviour
 
@@ -243,17 +328,6 @@ The realm's worldserver compiles a core and six upstream modules, each pinned to
 4. A mechanism that exists but is off is a config key, not a feature.
 5. Where you did not read the code, say "not read".
 
-## Layout
-
-- Repo root: flat Python modules. `bridge.py` is the entrypoint (the `Dockerfile` `CMD`). `map_server.py` serves the map, the site and the API.
-- `app/` and `index.html`: the operations site. `apiv2/`: the versioned read API, listed in `docs/API.md`.
-- `tests/`: the unit suite. `tools/`, `scripts/`: maintenance and local checks. The scheduled metric watcher and its audit dependency also ship in the image.
-- `mod-overseer/`: pinned submodule, read as text by tests only. `services/strands-decider/`: a separate image.
-- `patches/`: test copies of realm patches and the Majordomo series; the realm applies patches only from the infrastructure repo's tree (`docs/HISTORY.md`). `UPSTREAM-PINS.env`: a test fixture, not a build input.
-- `docs/ROLLS.md`: the ship procedure. `docs/agents/area-taxonomy.md`: the label taxonomy.
-- `logs/review-ledger.jsonl`: tracked output. Producer: an agent that settles an AI review finding on a PR appends one line with the finding and its verdict. Consumer: a reviewer greps it for past verdicts; no code reads it.
-- `reports/`: local output of `tools/realm_state_audit.py`, which snapshots realm state from the site API. Nothing in the repo reads a report, so none is tracked. `.gitignore` keeps new files in `logs/` and `reports/` local.
-
 ## Build, test, lint
 
 `scripts/check-locally.sh` is the local check. It reads `test-cmd` straight out of `.github/workflows/check.yml`, so it cannot drift from CI. It needs `uv` and a `python3` of at least 3.12.
@@ -273,43 +347,20 @@ Required by ruleset on `main`: a PR, `Grug - Chief` and `Grug - Elder`. Force pu
 
 Not required, but the merge gate below binds them: `check verdict`, `unittest / check`, `lint / check`, `overseer image (build + publish)`, `leak-scan`, and CodeQL. `check.yml` runs on every pull request so that `check verdict` can be required. Its `changes` job runs `unittest` and `lint` only when the pull request touches a listed path: Python and JSON anywhere, `app/`, `docs/`, `data/`, `scripts/`, `tests/`, `.loom/`, top-level HTML, CSS and JS, `README.md`, `AGENTS.md`, the `Dockerfile` and both workflows, so a change to a file a test reads as text still runs the tests. `check verdict` passes only when every job succeeded, or with a logged skip when no listed path changed. The push filter on `main` and the `changes` job's `SUITE_PATHS` are one list, glob for glob. `build.yml` carries a path filter and runs for every source the `Dockerfile` copies. A change outside both lists, such as a Markdown file elsewhere, runs neither suite; run the tests that read it yourself. `tests/test_workflow_paths.py` fails if a filter drops a file a test reads or a `Dockerfile` copies, or if `SUITE_PATHS` drifts from the push filter. `tests/test_check_locally.py` requires this file to name `scripts/check-locally.sh`.
 
-## Traps
-
-- The file above `<!-- repo-specific below -->` is synced from `quadseven/infra-public` and replaced on every sync. Edit below the marker only.
-- `bridge.py` and `map_server.py` are read as text by about 110 source-shape tests. The formatter skips both (`ruff.toml`). Do not reflow them.
-- The `Dockerfile` lists each module by hand. A new module imported by the bridge or site goes in that list or the image breaks.
-- `AC_OVERSEER_SHA` in `UPSTREAM-PINS.env` must equal the `mod-overseer` submodule pin. `AC_MODULE_SHA` must equal the deploy repo's value; `check_fork_pin_parity.py` compares them only where `gh` can read the private deploy repo, so CI skips it with a warning. A fork pin bump needs a local `python3 .github/scripts/check_fork_pin_parity.py --require` run. After a bump, re-run `git apply --check` for every file under `patches/` against the fork at the new revision.
-- `check_mod_overseer_pin.py` fetches the module's main branch, so the unittest job needs network access.
-- Inside a lane sandbox, the tests that serve a fake site on localhost skip; CI runs them.
-
 ## How it ships
 
 Merging deploys nothing. A push to `main` publishes `ghcr.io/quadseven/wow-overseer:sha-<12>`, and a private deploy repo pins the image by digest. `docs/ROLLS.md` is the whole procedure: a bridge ship restarts the bridge and site, and a worldserver roll logs every bot out. Label a merged, undeployed ticket `loom:merged`. `loom:shipped` means it is on the realm and its proof line was seen.
 
-## Write every new line for a stranger
+## How work moves here
 
-This repo was extracted from a private monorepo, and the old code still carries debt: files that name the operator, and three functional defaults that hold an internal hostname (`LLM_URL` in `bridge.py` and `map_server.py`, `WOW_STREAM_BASE` in `family.py`). Production may rely on those defaults. Set the variable in the deployment first and neutralize the default second, as a change of its own.
+This section is this repo's own notes; the shared block above the marker is what the sync replaces.
 
-The debt is not a precedent. In anything added here, including code, comments, fixtures, commit messages and PR bodies:
+**Claims.** Put `claim:<name>` on a ticket before starting, and create the label if this repo lacks it. Check first and skip a ticket already held.
 
-- No real personal names. Say "the operator", "a reviewer", "a collaborator".
-- No internal hostnames. Take them from config or the environment. In prose, say "the streaming host" or "the private registry".
-- No private IPs or device identifiers.
-- No credentials of any kind, including in a test fixture, and including one believed rotated.
+**Labels.** `loom:ticket` marks every ticket. `wait:*` names why a ticket is held. `needs:human` is an ask for a person.
 
-When a file already violates this, fix the lines being edited. Do not scrub a whole directory inside an unrelated change; paying the debt down is its own PR, and welcome.
+**CI and required checks.** Run each command in `.loom/validation.conf` before pushing. Agent Apps cannot push `.github/workflows` changes.
 
-Keep README.md to the sections its test pins, plus How it deploys, Layout and Docs, with a last-checked date; a change that makes it false fixes it in the same PR.
+**When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`. Fleet log: issue 30 in `quadseven/loom`. Poll `gh` at most once per 5 minutes.
 
-Optional: a `## Player story` section in the PR body, one sentence in game terms naming who or what was affected and the effect (for example: "Two members could not sell their loot, so a dungeon run waited on their bags"). The ship note lists each included PR by its story, and by its title when it has none. `playerstory.py` reads it; omitting it never fails a check.
-
-## Filing issues
-
-Give every ticket and epic in this repo and in `quadseven/mod-overseer` exactly one `area:` label, plus topic labels such as `dungeon:blackfathom` or `trade:leatherworking`. An epic sits in one area, holds at most 15 tickets, and splits by topic when it outgrows that. Never file into a generic intake epic. The areas, topic labels and reasons are in `docs/agents/area-taxonomy.md`.
-
-## Notes on the shared section
-
-The section `How work moves here` above is synced. These lines are where this repo differs.
-
-- Leak scan: exceptions are in `allowed-repo-refs` in `check.leak-scan.yml`.
-- Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
+<!-- repo-specific end -->
