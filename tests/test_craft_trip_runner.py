@@ -48,10 +48,17 @@ ARRIVED = guildroute.WalkAnswer(guildroute.ARRIVED, "arrived")
 
 
 def queue_rows(status="queued", keyword="moltencore"):
-    return [{
-        "id": 1, "family": KEY, "keyword": keyword, "status": status,
-        "runs_wanted": 1, "position": 1, "goal_item": 0,
-    }]
+    return [
+        {
+            "id": 1,
+            "family": KEY,
+            "keyword": keyword,
+            "status": status,
+            "runs_wanted": 1,
+            "position": 1,
+            "goal_item": 0,
+        }
+    ]
 
 
 def fam():
@@ -77,8 +84,16 @@ class _Bridge:
     CRAFT_TRIP_WATCH_SECONDS = 60.0
     CRAFT_TRIP_CAST_RETRY_MINUTES = 20
 
-    def __init__(self, rows=None, jobs=None, trades=None, known=(),
-                 bags=None, recent_cast=False, spawn=SPAWN):
+    def __init__(
+        self,
+        rows=None,
+        jobs=None,
+        trades=None,
+        known=(),
+        bags=None,
+        recent_cast=False,
+        spawn=SPAWN,
+    ):
         self.rows = []
         self.queue = [FORMED, ENDED]
         self.commands = {}
@@ -144,8 +159,10 @@ def patch_reads(this):
         return this.queue_reads[0]
 
     def stock(pairs):
-        return {(name, entry): (this.bags_read.get(entry, 0), 0, 0)
-                for name, entry in (pairs or [])}
+        return {
+            (name, entry): (this.bags_read.get(entry, 0), 0, 0)
+            for name, entry in (pairs or [])
+        }
 
     async def nap(seconds):
         this.slept.append(seconds)
@@ -159,10 +176,10 @@ def patch_reads(this):
         _fetch_queue_rows=rows_read,
         _jobs_of=lambda names: {n: this.jobs_read.get(n, "") for n in names},
         _fetch_trade_skills=lambda names: {
-            n: this.skills_read.get(n, {}) for n in names},
+            n: this.skills_read.get(n, {}) for n in names
+        },
         _fetch_cast_history=lambda names, spells: [
-            {"name": n, "spell": s}
-            for n in names for s in sorted(this.known_read)
+            {"name": n, "spell": s} for n in names for s in sorted(this.known_read)
         ],
         _fetch_trip_learn_proofs=lambda name, items: [],
         _fetch_reagent_stock=stock,
@@ -230,16 +247,18 @@ def drive_trip(this):
 
 def seat(this, leader="Ugga", helpers=("Ogg", "Zog"), kind="buy", trip=None):
     this._CRAFT_TRIPS[KEY] = {
-        "state": craftpug.TripState(leader=leader, helpers=tuple(helpers),
-                                    formed=int(time.monotonic())),
+        "state": craftpug.TripState(
+            leader=leader, helpers=tuple(helpers), formed=int(time.monotonic())
+        ),
         "trip": trip or flasktrip.FIRE_PROTECTION_POTION,
-        "kind": kind, "aim": "", "task": None,
+        "kind": kind,
+        "aim": "",
+        "task": None,
     }
 
 
 class TheTripSeatsInsideTheGap(unittest.TestCase):
-    def test_a_gap_family_with_a_master_crafter_and_free_mates_seats_one_trip(
-            self):
+    def test_a_gap_family_with_a_master_crafter_and_free_mates_seats_one_trip(self):
         this = _Bridge()
         drive_pass(this)
         record = this._CRAFT_TRIPS.get(KEY)
@@ -292,8 +311,9 @@ class TheTripSeatsInsideTheGap(unittest.TestCase):
         this = _Bridge(rows=[queue_rows(status="active")])
         logs = drive_pass(this)
         self.assertEqual(this._CRAFT_TRIPS, {})
-        self.assertTrue(any("no trip forms while an order stands" in line
-                            for line in logs.lines))
+        self.assertTrue(
+            any("no trip forms while an order stands" in line for line in logs.lines)
+        )
 
 
 class TheOrderAlwaysWins(unittest.TestCase):
@@ -304,8 +324,7 @@ class TheOrderAlwaysWins(unittest.TestCase):
         logs = drive_pass(this)
         self.assertEqual(this._CRAFT_TRIPS, {})
         self.assertEqual(this.rows, [])
-        self.assertTrue(any("a raid order stands" in line
-                            for line in logs.lines))
+        self.assertTrue(any("a raid order stands" in line for line in logs.lines))
 
     def test_a_member_frozen_onto_a_raid_job_ends_the_trip(self):
         this = _Bridge()
@@ -314,8 +333,9 @@ class TheOrderAlwaysWins(unittest.TestCase):
         logs = drive_pass(this)
         self.assertEqual(this._CRAFT_TRIPS, {})
         self.assertEqual(this.rows, [])
-        self.assertTrue(any("Ugga" in line and "raid job" in line
-                            for line in logs.lines))
+        self.assertTrue(
+            any("Ugga" in line and "raid job" in line for line in logs.lines)
+        )
 
     def test_a_family_that_left_the_roster_ends_its_trip(self):
         this = _Bridge()
@@ -328,8 +348,7 @@ class TheOrderAlwaysWins(unittest.TestCase):
 
 class TheTripWalksFormsWithoutJobs(unittest.TestCase):
     def test_a_seated_trip_is_walked_formed_and_disbanded(self):
-        this = _Bridge(
-            rows=[queue_rows(), queue_rows(), queue_rows(status="active")])
+        this = _Bridge(rows=[queue_rows(), queue_rows(), queue_rows(status="active")])
         seat(this)
         logs = drive_trip(this)
         self.assertEqual(
@@ -341,8 +360,9 @@ class TheTripWalksFormsWithoutJobs(unittest.TestCase):
                 ("Ugga", "guild", "party-disband", "classask"),
             ],
         )
-        self.assertTrue(any("formed: Ugga leads, Ogg, Zog along" in line
-                            for line in logs.lines))
+        self.assertTrue(
+            any("formed: Ugga leads, Ogg, Zog along" in line for line in logs.lines)
+        )
         self.assertFalse(any(row[0] == "Grug" for row in this.rows))
 
     def test_the_meet_walk_names_the_spawn_and_the_cap(self):
@@ -374,12 +394,10 @@ class TheTripWalksFormsWithoutJobs(unittest.TestCase):
         self.assertEqual(this._CRAFT_TRIPS, {})
         # One meeting walk row, and no invite row: the meet never completed.
         self.assertEqual([row[:2] for row in this.rows], [("Ogg", "job")])
-        self.assertTrue(any("the meeting failed" in line
-                            for line in logs.lines))
+        self.assertTrue(any("the meeting failed" in line for line in logs.lines))
 
     def test_a_solo_trip_holds_the_watch_without_a_party(self):
-        this = _Bridge(
-            rows=[queue_rows(), queue_rows(), queue_rows(status="active")])
+        this = _Bridge(rows=[queue_rows(), queue_rows(), queue_rows(status="active")])
         seat(this, helpers=())
         logs = drive_trip(this)
         self.assertEqual(this.rows, [])
@@ -387,17 +405,24 @@ class TheTripWalksFormsWithoutJobs(unittest.TestCase):
 
     def test_a_stale_trip_is_not_acted_on(self):
         this = _Bridge()
+        # Formed past the trip cap, in the machine's own seconds: stale
+        # whichever way the runner's monotonic clock reads (a fresh runner's
+        # uptime can sit under the cap, and a formed=0 seat would then hold).
         this._CRAFT_TRIPS[KEY] = {
-            "state": craftpug.TripState(leader="Ugga", helpers=("Ogg",),
-                                        formed=0),
-            "trip": flasktrip.FIRE_PROTECTION_POTION, "kind": "buy",
-            "aim": "", "task": None,
+            "state": craftpug.TripState(
+                leader="Ugga",
+                helpers=("Ogg",),
+                formed=int(time.monotonic()) - craftpug.PARTY_SECONDS - 1,
+            ),
+            "trip": flasktrip.FIRE_PROTECTION_POTION,
+            "kind": "buy",
+            "aim": "",
+            "task": None,
         }
         logs = drive_trip(this)
         self.assertEqual(this._CRAFT_TRIPS, {})
         self.assertEqual(this.rows, [])
-        self.assertTrue(any("no longer holds the trip" in line
-                            for line in logs.lines))
+        self.assertTrue(any("no longer holds the trip" in line for line in logs.lines))
 
 
 class TheCastIsTheTripsOneOwnWrite(unittest.TestCase):
@@ -414,15 +439,12 @@ class TheCastIsTheTripsOneOwnWrite(unittest.TestCase):
         record = this._CRAFT_TRIPS[KEY]
         self.assertEqual(record["kind"], "cast")
         self.assertEqual(record["trip"].spell, 17574)
-        self.assertEqual(
-            this.rows, [("Ugga", "cast", "17574", "flasktrip")])
-        self.assertEqual(len([line for line in logs.lines
-                              if "cast row" in line]), 1)
+        self.assertEqual(this.rows, [("Ugga", "cast", "17574", "flasktrip")])
+        self.assertEqual(len([line for line in logs.lines if "cast row" in line]), 1)
         # The row now stands in the read the guard reads back.
         this.recent_cast = True
         drive_pass(this)
-        self.assertEqual(
-            this.rows, [("Ugga", "cast", "17574", "flasktrip")])
+        self.assertEqual(this.rows, [("Ugga", "cast", "17574", "flasktrip")])
 
     def test_an_unanswered_cast_is_never_written_twice(self):
         this = self.trip_ready_to_cast()
@@ -436,8 +458,7 @@ class TheCastIsTheTripsOneOwnWrite(unittest.TestCase):
         first = drive_pass(this)
         this.recent_cast = True
         second = drive_pass(this)
-        named = [line for line in first.lines + second.lines
-                 if "17574" in line]
+        named = [line for line in first.lines + second.lines if "17574" in line]
         self.assertEqual(len(named), 1)
         self.assertIn("cast row", named[0])
         self.assertNotIn("crafted", named[0])
