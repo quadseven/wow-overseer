@@ -37,6 +37,7 @@ import flightlearn
 import modsource
 import raidprep
 import raidrun
+import townerrand
 from ephemeral import judge, lint, podpaths, submit
 from ephemeral.miniyaml import loads
 
@@ -193,6 +194,43 @@ RAID_PREP_CYCLE = (
 RAID_WALK = (
     "overseer: raid run for family '{}' is walking '{}' to the {} door from map {}"
 )
+
+
+# DriveWadeOutOfLava's line, once per wade-out (mod-overseer issue 1834). The
+# pattern names the head, so a follower's wade-out, the repeat line written
+# beside it and the line for lava with no dry ground in reach are not counted.
+LAVA_DECREE = "raid-head-lava-wade-outs-stop-at-the-repeat-cap"
+LAVA_WADE = (
+    "overseer: '{}' stands in lava at ({:.1f}, {:.1f}, {:.1f}) and walks "
+    "{:.0f} yards to dry ground at ({:.1f}, {:.1f}, {:.1f}) (wow-overseer#2886)"
+)
+LAVA_WADE_PIN = Pin(
+    writers=(
+        module(
+            "WARN", LAVA_WADE, "Grug", "-7620.3", "-1075.2", "160.1", "16",
+            "-7605.0", "-1080.4", "166.8",
+        ),
+    ),
+    ignores=(
+        module(
+            "WARN", LAVA_WADE, "Bork", "-7620.3", "-1075.2", "160.1", "16",
+            "-7605.0", "-1080.4", "166.8",
+        ),
+        module(
+            "WARN",
+            "overseer: '{}' is in lava again {} s after its last wade-out "
+            "(repeat {}): the dry ground it walks to has {:.0f} yards of dry "
+            "ground measured round it (#1638)",
+            "Grug", 11, 3, "12",
+        ),
+        module(
+            "WARN",
+            "overseer: '{}' stands in lava at ({:.1f}, {:.1f}, {:.1f}) and no dry "
+            "ground was measured within {:.0f} yards (wow-overseer#2886)",
+            "Grug", "-7620.3", "-1075.2", "160.1", "60",
+        ),
+    ),
+)  # fmt: skip
 
 
 def flight_report(**errand):
@@ -366,7 +404,9 @@ PINS = {
             ),
             module(
                 "INFO",
-                "overseer: '{}' is inside raid map {} - the dungeon brain is "
+                # "raid run map" since mod-overseer 6ed78a5 (#1310), which
+                # holds the brain on a raid door's dungeon-type map too.
+                "overseer: '{}' is inside raid run map {} - the dungeon brain is "
                 "held off until the family's raid run is in CLEAR; the raid "
                 "holds where it stands",
                 "Ugga",
@@ -520,17 +560,20 @@ PINS = {
         writers=(
             module(
                 "WARN",
-                "overseer: '{}' is sent to '{}', {} yards off, and no flight "
-                "carried it. The road it was planned along crosses {} unbroken "
+                # Reworded in mod-overseer c4aea40 (#1216): it names which walk
+                # was judged (ErrandRoadWalkWord) and the road it would walk.
+                "overseer: '{}' is sent to '{}', {} yards off ({}), and no "
+                "flight carried it. The road it would walk crosses {} unbroken "
                 "yards of ground holding creatures ten or more levels above its "
                 "party's youngest member (worst {}), so it is not walked - {} "
-                "(#836)",
+                "(#836, #1209)",
                 "Grug",
                 "Innkeeper Allison",
                 1840,
+                "a walk to a spawn",
                 620,
                 52,
-                "it waits for its hearthstone",
+                "wait for hearth",
             ),
             module(
                 "WARN",
@@ -867,6 +910,8 @@ PINS = {
             ),
         ),
     ),
+    (LAVA_DECREE, "the-head-waded-out-of-lava"): LAVA_WADE_PIN,
+    (LAVA_DECREE, "the-head-waded-out-at-most-four-times"): LAVA_WADE_PIN,
 }
 
 
@@ -895,6 +940,16 @@ NO_JOBS_WRITTEN = bridge_info(
 OTHER_SEAT_REFUSED = bridge_info(
     QUEUE_LINE, "Grug's family", WITHHELD_ORDER.replace("Ugga", "Grog")
 )
+# The bag-room errand and a far member's own vendor aim (wow-overseer#2117).
+FAR_DECREE = "same-map-far-member-gets-its-own-vendor-aim"
+ERRAND_STARTS = (
+    "town errand: starts%s - %s; the family goes to the mailbox at %s by %s%s"
+)
+CUT_OFF = (
+    "town errand: %s is cut off %s with %s free slots (fewer than %d); its "
+    "guarded self-contained vendor aim was set"
+)
+SAME_MAP_FAR = "3579 yards from the leader on the same map"
 BRIDGE_PINS = {
     (ORDER_DECREE, "bridge-consumed-the-fixture-order"): Pin(
         writers=(REFUSED_ORDER, ACCEPTED_ORDER),
@@ -903,7 +958,28 @@ BRIDGE_PINS = {
     (ORDER_DECREE, "refusal-names-the-under-level-approved-member"): Pin(
         writers=(REFUSED_ORDER,), ignores=(ACCEPTED_ORDER, OTHER_SEAT_REFUSED)
     ),
-}
+    (FAR_DECREE, "the-bag-room-errand-started"): Pin(
+        writers=(
+            bridge_info(
+                ERRAND_STARTS, "", townerrand.BAG_PRESSURE_WHY,
+                "at:0:-8829.6,598.2,96.1", "Stormwind", "",
+            ),
+        ),
+        ignores=(
+            bridge_info(
+                ERRAND_STARTS, "", "bought gear waits in the mailbox for Og",
+                "at:0:-8829.6,598.2,96.1", "Stormwind", "",
+            ),
+        ),
+    ),
+    (FAR_DECREE, "og-was-aimed-as-cut-off-on-the-same-map"): Pin(
+        writers=(bridge_info(CUT_OFF, "Og", SAME_MAP_FAR, 0, 4),),
+        ignores=(
+            bridge_info(CUT_OFF, "Og", "on another map", 0, 4),
+            bridge_info(CUT_OFF, "Grog", SAME_MAP_FAR, 0, 4),
+        ),
+    ),
+}  # fmt: skip
 FARM_LINE = "farm: %s %s: %s"
 FARM_DWELL = bridge_info(
     FARM_LINE,
@@ -930,6 +1006,42 @@ FARM_PINS = {
     ): Pin(writers=(FARM_DWELL,), ignores=(FARM_HOP, FARM_NO_MATERIAL)),
     ("farm-job-gathers-a-named-herb-and-ends", "the-bridge-logged-a-pick"): Pin(
         writers=(FARM_PICK,), ignores=(FARM_HOP, FARM_DWELL, FARM_NO_MATERIAL)
+    ),
+    # The party poll's grant to a family leader with no aim (mod-overseer #1521):
+    # capped at none, so its sibling lines must not count as a grant.
+    ("farm-family-leader-holds-with-no-aim", "grug-was-never-granted-new-rpg"): Pin(
+        writers=(
+            module(
+                "WARN",
+                "overseer: '{}' leads but did not carry `new rpg` - granting it, "
+                "because a quest status nothing executes is a character standing "
+                "in a field",
+                "Grug",
+            ),
+        ),
+        ignores=(
+            module(
+                "INFO",
+                "overseer: '{}' leads a family waiting in town and has no errand "
+                "- taking `new rpg` off so it stays with the family instead of "
+                "travelling on a status of its own; a town errand hands it back",
+                "Grug",
+            ),
+            module(
+                "ERROR",
+                "overseer: '{}' still does not carry `new rpg` after being "
+                "granted it - the leader cannot be sent anywhere and the "
+                "followers travel by following, so nobody will move",
+                "Grug",
+            ),
+            module(
+                "WARN",
+                "overseer: '{}' leads but did not carry `new rpg` - granting it, "
+                "because a quest status nothing executes is a character standing "
+                "in a field",
+                "Zrog",
+            ),
+        ),
     ),
 }
 ALL_PINS = PINS | BRIDGE_PINS | FARM_PINS

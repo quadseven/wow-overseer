@@ -619,6 +619,32 @@ def _release_reason(row) -> str:
     return reason
 
 
+# THE PHASES IN WHICH MOD-OVERSEER LETS A SEAT LEAVE ITS RAID FOR A FINDER RUN
+# (OverseerDecisions::RaidRunOwnsTheParty, #3801): idle, forming and restaging.
+# From ASSEMBLE on the raid run owns its party, and the module refuses every
+# finder-run that names one of its members with "is already in a group".
+RAID_LEAVABLE_PHASES = frozenset({"", "IDLE", "FORM", "RESTAGE"})
+
+
+def leavable_raid_heads(rows) -> frozenset:
+    """The raid heads (overseer_raid_seat.family) whose seats the module lets
+    leave the raid for a finder run: every order of that family is in a phase
+    the module does not own (RAID_LEAVABLE_PHASES).
+
+    A released seat counts as free only when its group leader is one of these
+    (why_not's `raid_heads`). A stale order released by age alone (#3749) can
+    still sit in ASSEMBLE, and then the module refuses the member; picking it
+    only wrote a refused finder-run row, 271 of them in a day (#3801)."""
+    owned = set()
+    heads = set()
+    for (family, _keyword), order in _group_seat_orders(rows).items():
+        heads.add(family)
+        phase = str(order["row"].get("latest_phase") or "").upper()
+        if phase not in RAID_LEAVABLE_PHASES:
+            owned.add(family)
+    return frozenset(heads - owned)
+
+
 def live_raid_seats(rows) -> tuple[frozenset, tuple[dict, ...]]:
     """Return held names and stale raid orders, without changing seat rows.
 
@@ -812,6 +838,52 @@ def bag_room_holds(
         if free < 0 or free >= floor:
             continue
         start = (since or {}).get(name, now)
+        clock[name] = start
+        if now - start < wait:
+            held.add(name)
+    return frozenset(held), clock
+
+
+# THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152). The guild jobs pass walks a
+# level 60 raid seat without Attunement to the Core to Lothos Riftwaker
+# (guildjobs.attune_step, #4102), but a seat picked for a run is spoken for, so
+# on 2026-12-11 no seat of 70 reached him in 6.5 hours. A seat the guild jobs
+# pass names as due (guildjobs.attune_due) is held out of a run that has not
+# formed, its ask or yes taken back, for ATTUNE_HOLD_SECONDS, while the guild
+# jobs pass sends it. The hold is bounded: once that time is spent the seat is
+# free to runs again, and it is held again no sooner than ATTUNE_HOLD_EVERY_SECONDS
+# after the hold began, so a seat that cannot reach Lothos does not keep its
+# guild out of its dungeons. A run already queued or inside is never touched,
+# and a seat still levelling is never held (#2106).
+GOES_TO_LOTHOS = "goes to Lothos for the Core attunement"
+ATTUNE_HOLD_SECONDS = 60 * 60
+ATTUNE_HOLD_EVERY_SECONDS = 4 * 3600
+
+
+def attune_holds(
+    due,
+    since: dict,
+    now: float,
+    wait: float = ATTUNE_HOLD_SECONDS,
+    every: float = ATTUNE_HOLD_EVERY_SECONDS,
+    exempt=frozenset(),
+) -> tuple:
+    """(names held for the attunement walk now, the clock to keep).
+
+    `due` is the names with a walk to Lothos to make; `since` is the clock this
+    returned last time (name -> when its hold began). A due name is held for
+    `wait` seconds from the start of its hold; a new hold starts once `every`
+    seconds have passed since the last began. A name no longer due (it took or
+    handed in the quest) is forgotten, and a name in `exempt` (levelling_seats)
+    is neither held nor clocked."""
+    clock = {}
+    held = set()
+    for name in due or ():
+        if name in exempt:
+            continue
+        start = (since or {}).get(name)
+        if start is None or now - start >= every:
+            start = now
         clock[name] = start
         if now - start < wait:
             held.add(name)
@@ -1705,9 +1777,11 @@ class Rate:
         if self.bosses_done:
             seconds_per_boss = self.seconds_inside // self.bosses_done
             if seconds_per_boss < 60:
-                pace = "about %d seconds a boss" % seconds_per_boss
+                count = seconds_per_boss
+                pace = "about %d second%s a boss" % (count, "" if count == 1 else "s")
             else:
-                pace = "about %d minutes a boss" % round(seconds_per_boss / 60)
+                count = round(seconds_per_boss / 60)
+                pace = "about %d minute%s a boss" % (count, "" if count == 1 else "s")
             words += "; %s" % pace
         return words
 

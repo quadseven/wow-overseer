@@ -20,7 +20,12 @@ with stub_modules(pymysql=PYMYSQL):
     from fidelity import derive, fixture, verify
     from test_fidelity_replay import (
         FULL_CLEAR,
+        GOAL_TALLIES,
+        GoalSource,
+        goal_fixture,
+        LOOT_CLAIMS,
         NOT_A_FULL_CLEAR,
+        loot_fixture,
         run_row,
         scenario,
     )
@@ -31,6 +36,13 @@ class Derive(unittest.TestCase):
         claims = derive.claims(fixture.parse(NOT_A_FULL_CLEAR))
         self.assertEqual(
             claims, {"runs": [{"run": 41, "credited": 18, "of": 19, "clear": False}]}
+        )
+
+    def test_a_run_with_a_zero_credited_tally_is_a_valid_no_clear(self):
+        doc = scenario([run_row(40, "cleared", 0, 19)], [])
+        self.assertEqual(
+            derive.claims(fixture.parse(doc)),
+            {"runs": [{"run": 40, "credited": 0, "of": 19, "clear": False}]},
         )
 
     def test_every_encounter_credited_on_a_cleared_run_is_a_clear(self):
@@ -45,10 +57,19 @@ class Derive(unittest.TestCase):
         self.assertFalse(claims["runs"][0]["clear"])
 
     def test_a_run_with_no_tally_cannot_be_derived(self):
-        doc = scenario([run_row(44, "cleared", 0, 19)], [])
+        doc = scenario([run_row(44, "cleared", 0, 0)], [])
         with self.assertRaises(derive.NoCreditedRecord) as caught:
             derive.claims(fixture.parse(doc))
         self.assertIn("run 44", str(caught.exception))
+
+    def test_a_run_without_a_tally_does_not_hide_a_credited_run(self):
+        doc = scenario(
+            [run_row(44, "stalled", 0, 0), run_row(45, "cleared", 19, 19)], []
+        )
+        self.assertEqual(
+            derive.claims(fixture.parse(doc)),
+            {"runs": [{"run": 45, "credited": 19, "of": 19, "clear": True}]},
+        )
 
     def test_the_deriver_imports_nothing_from_the_overseer(self):
         tree = ast.parse((HERE / "fidelity" / "derive.py").read_text())
@@ -82,9 +103,55 @@ class Verify(unittest.TestCase):
         self.assertTrue(verify.problems(fixture.parse(doc)))
 
     def test_a_capture_with_no_tally_is_refused_not_crashed(self):
-        doc = scenario([run_row(44, "cleared", 0, 19)], [])
+        doc = scenario([run_row(44, "cleared", 0, 0)], [])
         problems = verify.problems(fixture.parse(doc))
         self.assertIn("run 44", problems[0])
+
+
+class RunLootDerive(unittest.TestCase):
+    def test_loot_claims_come_from_the_captured_gear_rows_alone(self):
+        self.assertEqual(
+            derive.claims(fixture.parse(loot_fixture())), {"items": LOOT_CLAIMS}
+        )
+
+    def test_a_loot_claim_edited_after_capture_is_refused(self):
+        doc = loot_fixture()
+        doc["expect"]["items"][0]["member"] = "Bravo"
+        self.assertTrue(verify.problems(fixture.parse(doc)))
+
+    def test_a_run_capture_with_no_gear_rows_cannot_be_derived(self):
+        doc = loot_fixture()
+        for read in doc["reads"]:
+            if (
+                "overseer_event" in read["sql"]
+                or "overseer_loot_council" in read["sql"]
+            ):
+                read["rows"] = []
+        with self.assertRaises(derive.NoCreditedRecord):
+            derive.claims(fixture.parse(doc))
+        self.assertTrue(verify.problems(fixture.parse(doc)))
+
+
+class GoalDerive(unittest.TestCase):
+    def test_tallies_come_from_the_captured_run_rows_alone(self):
+        self.assertEqual(
+            derive.claims(fixture.parse(goal_fixture())), {"runs": GOAL_TALLIES}
+        )
+
+    def test_a_tally_edited_after_capture_is_refused(self):
+        doc = goal_fixture()
+        doc["expect"]["runs"]["entered"] = 4
+        problems = verify.problems(fixture.parse(doc))
+        self.assertTrue(problems)
+        self.assertIn("runs.entered", " ".join(problems))
+
+    def test_an_empty_window_tallies_zero_and_no_run_read_is_refused(self):
+        doc = goal_fixture(GoalSource(rows=[]))
+        self.assertEqual(doc["expect"]["runs"]["formed"], 0)
+        self.assertIsNone(doc["expect"]["runs"]["clears_per_attempt"])
+        doc["reads"] = [r for r in doc["reads"] if "overseer_guild_run" not in r["sql"]]
+        with self.assertRaises(derive.NoCreditedRecord):
+            derive.claims(fixture.parse(doc))
 
 
 if __name__ == "__main__":

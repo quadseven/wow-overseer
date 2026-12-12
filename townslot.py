@@ -421,6 +421,15 @@ CAMPAIGN_STOP_EVERY_SECONDS = 1800.0
 # auction and trainer passes keep their turns.
 AWAY_CLAIMANTS = frozenset({"gather", "flight", "level", "attunement"})
 
+# THE PASSES THAT YIELD THE COLUMN TO A BAG-ROOM TRIP (#170, #4185). A
+# gathering walk hands the column to the vendor and bank trips while a member
+# is at the bag floor, so taking it off a vendor walk that is still closing
+# on its counter only hands it to a pass that defers to that walk: on the dev
+# realm the vendor walk lost the column at 892s and no family sold anything.
+# Against these a bag-room holder that gained ground inside STALL_SECONDS
+# keeps the column past its lease; one that stopped closing still yields.
+YIELDS_TO_BAG_ROOM = frozenset({"gather"})
+
 
 def is_town_stop(claimant: str, distance: float | None) -> bool:
     """Whether this ask is a short town stop rather than an ordinary trip."""
@@ -726,7 +735,7 @@ class Cohort:
     names: tuple = ()
 
 
-def other_cohorts(rows, own_names) -> tuple:
+def other_cohorts(rows, own_names, questers=()) -> tuple:
     """Every roster family this bridge does not already drive, with a leader.
 
     `rows` carry name, family and lead, one per enabled roster row. A family
@@ -736,14 +745,23 @@ def other_cohorts(rows, own_names) -> tuple:
     head's name); failing both, the family is left out, because without a
     traveller a vendor errand has nobody to walk and every aim would be
     stranded.
+
+    A QUESTER IS IN NO FAMILY (#3839). `questers` are the questers' names
+    (raidteams.quester_names); their rows are skipped. Live, a quester is a
+    random bot with no roster row, driven only by the questers' pass. A
+    proving world logs a quester cast in through a roster row of its own
+    (ephemeral/sqlgen.py roster_login), and read as a family it got town
+    errands, guild jobs and a campaign queue, which held every questers' step
+    ("held: the member is on a town errand") so no quest decree could pass.
     """
     own = {str(name) for name in own_names}
+    skip = {str(name) for name in questers}
     grouped: dict = {}
     leads: dict = {}
     for row in rows:
         key = str(row.get("family") or "").strip()
         name = str(row.get("name") or "").strip()
-        if not key or not name:
+        if not key or not name or name in skip:
             continue
         grouped.setdefault(key, set()).add(name)
         try:
@@ -1624,6 +1642,9 @@ class Slot:
         self._yielded: set = set()
         # {(claimant, aim): (best distance, when)} for walks with a distance.
         self._progress: dict = {}
+        # {(claimant, aim): (best yards, when)} from `closing_yards` (#4185),
+        # which says a walk is closing and never arms a give-up.
+        self._closing: dict = {}
         # {(claimant, aim): when given up} for walks that could not land.
         self._spent: dict = {}
         # {(claimant, aim): give-ups in a row}, which grow the refusal.
@@ -2109,6 +2130,7 @@ class Slot:
         priority_after: float | None = None,
         distance: float | None = None,
         trainer_route: bool = False,
+        closing_yards: float | None = None,
     ) -> Decision:
         """Decide, and register the wait if the answer is no.
 
@@ -2118,6 +2140,10 @@ class Slot:
         `distance` is how many yards the leader stands from a ground aim, for
         a pass that can say. It is what lets an owner give up a walk the world
         cannot finish (#227); a pass that passes None is never given up on.
+
+        `closing_yards` is how far the leader stands from the counter a far
+        walk heads for (#4185). It only says whether the walk is closing, for
+        `_closing_holds`; it never gives the walk up.
         """
         self.holder = _reconcile(self.holder, leader=leader, column=column, now=now)
         # A pass may refine a generic errand into this precise aim. The give-up
@@ -2212,11 +2238,49 @@ class Slot:
             releasable=releasable,
             stop=stop,
         )
+        if decision.verdict == SLOT_PREEMPT and self._closing_holds(claimant, now):
+            decision = Decision(
+                verdict=SLOT_WAIT,
+                reason="%s waits: %s's %r on %s is past its lease but still "
+                "closing on its counter, and %s yields the column to that trip "
+                "anyway (#4185)"
+                % (
+                    claimant,
+                    self.holder.claimant,
+                    self.holder.aim,
+                    character,
+                    claimant,
+                ),
+                claimant=claimant,
+                aim=aim,
+                character=character,
+            )
+        if decision.granted and closing_yards is not None:
+            self._note_closing(decision, float(closing_yards), now)
         if decision.verdict == SLOT_WAIT and decision.aim:
             self._note_wait(claimant, now)
         if decision.verdict == SLOT_HOLD and distance is not None:
             return self._measure(decision, float(distance), now)
         return decision
+
+    def _note_closing(self, decision: Decision, yards: float, now: float) -> None:
+        """Keep the nearest reading of a granted walk and when it was (#4185)."""
+        key = (decision.claimant, decision.aim)
+        best = self._closing.get(key)
+        if decision.writes or best is None or yards <= best[0] - PROGRESS_YARDS:
+            self._closing[key] = (yards, now)
+
+    def _closing_holds(self, claimant: str, now: float) -> bool:
+        """Whether the holder's bag-room walk still keeps the column from
+        `claimant`: it yields to that trip, and the walk gained ground inside
+        STALL_SECONDS (#4185)."""
+        holder = self.holder
+        if claimant not in YIELDS_TO_BAG_ROOM or holder is None:
+            return False
+        if holder_rank(holder) != 0:
+            return False
+        best = self._closing.get((holder.claimant, holder.aim))
+        return best is not None and now - best[1] < STALL_SECONDS
 
     def _earned(self, claimant: str, priority_after: float | None, now: float) -> bool:
         """Whether `claimant` has waited its `priority_after` bound (#1452)."""

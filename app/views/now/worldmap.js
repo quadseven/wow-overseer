@@ -27,6 +27,7 @@ const MEMBER_LABEL_STROKE = 3;
 const ZONE_LABEL_STROKE = 2.4;
 
 const views = new Map(); // map key -> viewBox, kept across redraws
+const clickGuards = new WeakMap(); // map element -> its current gesture's click guard
 
 function mix(hex, toward, t) {
   const a = parseInt(hex.slice(1), 16), b = parseInt(toward.slice(1), 16);
@@ -185,6 +186,14 @@ function clusterSvg(c, i, px) {
   return `<g class="wm-cluster" data-cluster="${i}" role="button" aria-label="${c.names.length} characters here: ${esc(c.names.join(", "))}"><circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(22))}" fill="transparent"></circle>${badge}</g>`;
 }
 
+function observerSvg(observer, px) {
+  const { name, x, y } = observer;
+  const label = esc(name + " (observer)");
+  const r = px(5);
+  const points = [[x, y-r], [x+r, y], [x, y+r], [x-r, y]].map((p) => p.map(f1).join(",")).join(" ");
+  return `<a class="wm-observer" href="#/m/${encodeURIComponent(name)}" aria-label="${label}"><title>${label}</title><polygon points="${points}" fill="#9fd0e0" stroke="#1a1208" stroke-width="${f1(px(1.5))}"></polygon></a>`;
+}
+
 function svgMarkup(o, vb, ppu, grouped) {
   const C = o.shape, id = o.key.replace(/[^a-z0-9]/gi, "");
   const px = (v) => v / ppu;
@@ -212,6 +221,7 @@ function svgMarkup(o, vb, ppu, grouped) {
   const zoneGroup = useFilters ? `<g filter="url(#wmt${id})">${zonePaths}</g>` : `<g>${zonePaths}</g>`;
   return `<svg class="wm-svg" viewBox="${vb.map(f1).join(" ")}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="${esc(C.name + " map with " + o.dots.length + " characters marked")}">`
     + defs + coast + zoneGroup + labelSvg(zones, shown, dots, px)
+    + (o.observers || []).map((observer) => observerSvg(observer, px)).join("")
     + dots.map((d) => dotSvg(d, px, !o.compact)).join("")
     + clusters.map((c, i) => clusterSvg(c, i, px)).join("") + `</svg>`;
 }
@@ -225,7 +235,8 @@ function chrome(o) {
 
 function mapSignature(o, vb, ppu) {
   const dots = (o.dots || []).map((d) => [d.name, f1(d.x), f1(d.y), d.color, d.ghost ? 1 : 0, d.fallback ? 1 : 0]);
-  return JSON.stringify([o.key, o.shape && o.shape.name, !!o.compact, vb.map(f1), f1(ppu), o.summary || "", dots]);
+  const observers = (o.observers || []).map((d) => [d.name, f1(d.x), f1(d.y)]);
+  return JSON.stringify([o.key, o.shape && o.shape.name, !!o.compact, vb.map(f1), f1(ppu), o.summary || "", dots, observers]);
 }
 
 function pixelsPerUnit(vb, width, height) {
@@ -238,7 +249,7 @@ export function setView(key, shape, vb) {
   views.set(key, clamp(vb, W * n(shape.aspect)));
 }
 
-// Draw (or redraw) the map into `boxEl`. `o`: {key, shape, dots, compact,
+// Draw (or redraw) the map into `boxEl`. `o`: {key, shape, dots, observers?, compact,
 // focus: viewBox | null, summary, whoIn(zoneName) -> text}.
 export function draw(boxEl, o) {
   const H = W * n(o.shape.aspect);
@@ -426,9 +437,19 @@ function bindPanZoom(boxEl, getVb, setVb) {
   };
   boxEl.onpointerup = end;
   boxEl.onpointercancel = end;
-  boxEl.addEventListener("click", (e) => {
-    if (dragged) { e.preventDefault(); e.stopPropagation(); dragged = false; }
-  }, true);
+  const preventDragClick = (e) => {
+    if (!dragged) return;
+    dragged = false;
+    // A touch pinch may leave no synthetic click. The next explicit zoom
+    // button is its own action and must still work.
+    if (e.target.closest("[data-zoom]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const previous = clickGuards.get(boxEl);
+  if (previous) boxEl.removeEventListener("click", previous, true);
+  boxEl.addEventListener("click", preventDragClick, true);
+  clickGuards.set(boxEl, preventDragClick);
 }
 
 // Group dots that sit within `limitPx` screen px of another dot in the

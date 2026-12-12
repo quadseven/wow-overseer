@@ -880,6 +880,111 @@ class WhatAMemberNeeds(unittest.TestCase):
         )
 
 
+ATTUNEMENT_ROW = {
+    "name": "Seeker",
+    "quest": 7848,
+    "title": "Attunement to the Core",
+    # Not Blackrock Depths' quest zone: the need must not hang on the world
+    # filing the quest under that dungeon.
+    "zone": 2717,
+}
+
+
+def seeker_needs(level=60, rows=(ATTUNEMENT_ROW,)):
+    quests = gs.quests_by_name(list(rows)).get("Seeker", ())
+    return gs.needs_for(mate("Seeker", level, MAGE), {}, DOORS, "Alliance", quests)
+
+
+def scholomance_need(name):
+    return gs.Need(name, "scholomance", "Robe", entry=2, gain=6.0, slot="chest")
+
+
+class ASeatHoldingTheAttunementAsksForBlackrockDepths(unittest.TestCase):
+    """#4101: a raid seat holding Attunement to the Core without its Core
+    Fragment is proposed for a Blackrock Depths run. At the level cap
+    guildrun.fitting_doors keeps only the doors nearest 60, so the quest never
+    made Blackrock Depths a need, and the seat never asked for it."""
+
+    def test_the_quest_read_takes_the_attunement_whatever_its_zone(self):
+        for quest in (7487, 7848):
+            self.assertIn(str(quest), gs.QUESTS_SQL)
+        self.assertEqual(gs.QUESTS_SQL.count("{zones}"), 1)
+        self.assertEqual(gs.QUESTS_SQL.count("{holes}"), 1)
+
+    def test_a_level_60_holder_needs_blackrock_depths_first(self):
+        found = seeker_needs()
+        self.assertEqual(
+            [(n.keyword, n.quest, n.attunement) for n in found],
+            [("blackrock-depths", 7848, True)],
+        )
+        self.assertEqual(gs.ask_reason(found[0]), "the quest Attunement to the Core")
+
+    def test_the_fragment_ranks_ahead_of_a_pre_raid_pick(self):
+        (fragment,) = seeker_needs()
+        pick = gs.Need("Seeker", "scholomance", "y", entry=2, gain=9.0, preraid=True)
+        self.assertEqual(
+            sorted([pick, fragment], key=lambda n: n.rank), [fragment, pick]
+        )
+
+    def test_no_quest_or_a_level_below_the_door_is_no_need(self):
+        self.assertEqual(seeker_needs(rows=()), [])
+        self.assertEqual(seeker_needs(level=50), [])
+
+    def test_no_blackrock_depths_door_is_no_need(self):
+        doors = [d for d in DOORS if d.keyword != gs.ATTUNEMENT_DOOR]
+        self.assertEqual(len(doors), len(DOORS) - 1)
+        quests = gs.quests_by_name([ATTUNEMENT_ROW])["Seeker"]
+        seeker = mate("Seeker", 60, MAGE)
+        self.assertIsNone(gs.attunement_need(seeker, doors, "Alliance", quests))
+        self.assertEqual(gs.needs_for(seeker, {}, doors, "Alliance", quests), [])
+
+    def test_the_holder_asks_for_blackrock_depths(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan([mate("Seeker", 60, MAGE)], needs=needs)
+        self.assertEqual([p.target for p in out.posts], ["blackrock-depths"])
+        self.assertIn("Attunement to the Core", out.posts[0].said)
+
+    def test_a_cleared_door_is_still_asked_for_the_fragment(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan(
+            [mate("Seeker", 60, MAGE)],
+            needs=needs,
+            cleared={("Cave", "blackrock-depths")},
+        )
+        self.assertEqual([p.target for p in out.posts], ["blackrock-depths"])
+
+    def test_a_holder_answers_the_guilds_blackrock_depths_ask_as_a_need(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        out = plan(
+            [mate("Seeker", 60, MAGE), mate("Delver", 60, ROGUE)],
+            asks=[ask(7, "Delver", target="blackrock-depths")],
+            needs=needs,
+        )
+        self.assertEqual(
+            [(r.ask_id, r.member, r.stance) for r in out.replies],
+            [(7, "Seeker", gs.NEED)],
+        )
+        self.assertEqual(out.posts, ())
+
+    def test_the_guilds_own_ask_and_the_repeat_bar_still_hold(self):
+        needs = {"Seeker": seeker_needs() + [scholomance_need("Seeker")]}
+        seeker = mate("Seeker", 60, MAGE)
+        board = gs._board([seeker], {}, [], needs, DOORS, ENTRANCES, NOW)
+        asked = {("Cave", "blackrock-depths")}
+        self.assertEqual(
+            gs._fragment_first(board, "Seeker", seeker, "Cave", asked, []), []
+        )
+        lapsed = ask(
+            8,
+            "Seeker",
+            target="blackrock-depths",
+            state="expired",
+            created_at=NOW - datetime.timedelta(minutes=gs.ASK_COOLDOWN_MINUTES + 1),
+        )
+        out = plan([mate("Seeker", 60, MAGE)], asks=[lapsed], needs=needs)
+        self.assertEqual([p.target for p in out.posts], ["scholomance"])
+
+
 def ended(keyword, outcome, shape="class-tank/class-healer", band="20-24"):
     return {
         "keyword": keyword,
@@ -1173,6 +1278,47 @@ def two_door_post():
     return out.posts[0]
 
 
+def nonfailing_best_need_post():
+    """A synthetic weapon need where the preferred door has little history."""
+    doors = {door.keyword: door for door in DOORS}
+    options = (
+        gs.DoorOption(
+            gs.Need(
+                member="Asker",
+                keyword="deadmines",
+                item="Practice Axe",
+                slot="weapon",
+            ),
+            doors["deadmines"],
+            guildrun.ShapeRecord(went_in=1, cleared=0, deaths=2),
+        ),
+        gs.DoorOption(
+            gs.Need(
+                member="Asker",
+                keyword="wailing",
+                item="Practice Shoulders",
+                slot="shoulders",
+            ),
+            doors["wailing"],
+            guildrun.ShapeRecord(went_in=4, cleared=4, deaths=6),
+        ),
+    )
+    post = gs.Post(
+        guild="Test Guild",
+        asker="Asker",
+        kind=gs.KIND_DUNGEON,
+        target="",
+        target_label="",
+        roles_needed="tank,healer",
+        reason="",
+        said="",
+        options=options,
+        band="20-24",
+        shape="class-tank/class-healer",
+    )
+    return gs.asking_for(post, options[0])
+
+
 class JevChoosesTheDoor(unittest.TestCase):
     """#584: one Jev question per new ask with more than one door, at
     guildrun's floor; below it the best need's door stands."""
@@ -1184,15 +1330,24 @@ class JevChoosesTheDoor(unittest.TestCase):
         client = jev.Client("k", transport=fake)
         return asyncio.run(gs.choose_door(client, post or self.post(), environ={}))
 
-    def test_a_confident_answer_changes_the_door_and_the_line(self):
+    def test_a_confident_answer_may_skip_a_failing_best_need_door(self):
+        post = self.post()
+        best, *others = post.options
+        best = replace(
+            best,
+            record=guildrun.ShapeRecord(turned_away=5, streak=5),
+        )
+        self.assertTrue(best.record.failing)
+        post = replace(post, options=(best, *others))
         fake = FakeJev(picks={"door": "wailing"}, confidence=0.9)
-        post, judgment = self.choose(fake)
+        post, judgment = self.choose(fake, post)
         self.assertEqual(len(fake.requests), 1)
         criteria = fake.requests[0]["questions"]["door"]["criteria"]
         self.assertEqual(set(criteria), {"deadmines", "wailing"})
         self.assertIn("turned 2 groups away", criteria["wailing"])
         self.assertIn("class-tank/class-healer", criteria["deadmines"])
         self.assertEqual(post.target, "wailing")
+        self.assertNotEqual(post.target, best.door.keyword)
         self.assertIn("Robe", post.said)
         self.assertEqual(post.reason, "Robe for my chest slot")
         self.assertEqual((judgment.kind, judgment.acted), (gs.KIND_ASK_DOOR, jev.JEV))
@@ -1202,6 +1357,18 @@ class JevChoosesTheDoor(unittest.TestCase):
         self.assertEqual(post.target, "deadmines")
         self.assertEqual(judgment.acted, jev.HEURISTIC)
         self.assertEqual(judgment.jev, "wailing")
+
+    def test_a_confident_choice_cannot_skip_a_nonfailing_best_need(self):
+        # A synthetic low-history best-need door must remain preferred.
+        post, judgment = self.choose(
+            FakeJev(picks={"door": "wailing"}, confidence=0.9),
+            nonfailing_best_need_post(),
+        )
+        self.assertFalse(post.options[0].record.failing)
+        self.assertEqual(judgment.jev, "wailing")
+        self.assertEqual(judgment.acted, jev.HEURISTIC)
+        self.assertEqual(post.target, "deadmines")
+        self.assertIn("Practice Axe", post.said)
 
     def test_an_answer_naming_a_door_not_offered_keeps_the_heuristics(self):
         # jev.parse admits only offered options; a client that returned one

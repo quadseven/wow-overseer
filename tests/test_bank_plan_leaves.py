@@ -390,7 +390,7 @@ class TheBridgeReadsThePlanForTheBank(unittest.TestCase):
                 self.bridge, "_fetch_vendor_items", side_effect=AssertionError("read")
             ),
         ):
-            self.assertEqual(({}, False), self.bridge._bank_plan_leaves(["Ana"]))
+            self.assertEqual(({}, False, {}), self.bridge._bank_plan_leaves(["Ana"]))
 
     def test_a_plan_that_cannot_be_read_is_unread(self):
         with (
@@ -399,7 +399,7 @@ class TheBridgeReadsThePlanForTheBank(unittest.TestCase):
                 self.bridge, "_fetch_vendor_items", side_effect=OSError("down")
             ),
         ):
-            self.assertEqual(({}, True), self.bridge._bank_plan_leaves(["Ana"]))
+            self.assertEqual(({}, True, {}), self.bridge._bank_plan_leaves(["Ana"]))
 
     def test_the_plan_names_the_stack_it_sells(self):
         rows_, gear, worn, free = fixture()
@@ -413,7 +413,7 @@ class TheBridgeReadsThePlanForTheBank(unittest.TestCase):
             mock.patch.object(b, "_fetch_family_equipped", return_value=worn),
             mock.patch.object(b, "_itemplan_reads", return_value=extras()),
         ):
-            leaves, unread = b._bank_plan_leaves(["Ana"])
+            leaves, unread, _gifts = b._bank_plan_leaves(["Ana"])
         self.assertFalse(unread)
         # The spare green (stack 4) is banked by the guild loot policy, not sold.
         self.assertEqual([1], sorted(leaves))
@@ -423,7 +423,9 @@ class TheBridgeReadsThePlanForTheBank(unittest.TestCase):
             encoding="utf-8"
         )
         body = src[src.index("def _plan_bank(") : src.index("def _bank_forecast(")]
-        self.assertIn("plan_leaves, plan_unread = _bank_plan_leaves(names)", body)
+        self.assertIn(
+            "plan_leaves, plan_unread, gift_books = _bank_plan_leaves(names)", body
+        )
         self.assertIn("plan_leaves=plan_leaves, plan_unread=plan_unread", body)
 
 

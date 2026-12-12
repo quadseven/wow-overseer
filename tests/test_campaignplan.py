@@ -450,6 +450,89 @@ class WhichOne(unittest.TestCase):
         self.assertIsNone(campaignplan.heuristic([]))
 
 
+class ACappedFamilyOnKalimdorThatNeedsLothos(unittest.TestCase):
+    """Lothos Riftwaker stands on Blackrock Mountain, on the Eastern Kingdoms.
+    On the dev realm on 2026-12-11 Jug's and Zug's families needed him and
+    stood on Kalimdor, the attunement step waited for the campaign to cross,
+    and the planner kept choosing Dire Maul (#4092)."""
+
+    NAMES = [n for n, _l, _r in ALLIANCE]
+    # Dire Maul East is worth the most to the family, so a plan that reads
+    # the loot alone stays on Kalimdor.
+    UPGRADES = {
+        "dire-maul-east-east": (preraid.Gain("Grug", 4, 0.8, 40.0, "a helm"),),
+        "blackrock-depths": (preraid.Gain("Grug", 1, 0.2, 10.0, "a ring"),),
+        "scholomance": (preraid.Gain("Grug", 1, 0.2, 12.0, "a cloak"),),
+    }
+    # Somebody holds the Seal, so the Upper Spire key pulls nobody anywhere.
+    SEALED = [{"name": "Grug", "entry": preraid.SEAL_OF_ASCENSION, "count": 1}]
+
+    def setUp(self):
+        import crossing
+
+        crossing.note_module_crossing("boards")
+        self.addCleanup(crossing.note_module_crossing, "")
+
+    def plan(self, map_id=KALIMDOR, rewarded=(), log=(), items=()):
+        progress = preraid.progress(
+            self.NAMES, list(rewarded), list(log), self.SEALED + list(items)
+        )
+        opts = campaignplan.options(
+            facts(
+                ALLIANCE,
+                map_id,
+                level=campaignplan.LEVEL_CAP,
+                upgrades=self.UPGRADES,
+                progress=progress,
+            )
+        )
+        return opts, campaignplan.heuristic(opts)
+
+    def test_nobody_holding_the_quest_sends_the_family_to_blackrock_mountain(self):
+        _opts, pick = self.plan()
+        self.assertEqual(pick.keyword, "blackrock-depths")
+        self.assertEqual(pick.continent, "the Eastern Kingdoms")
+        self.assertIn("Lothos Riftwaker", campaignplan.heuristic_why(pick))
+
+    def test_only_eastern_kingdoms_doors_are_offered_so_jev_cannot_stay(self):
+        opts, _pick = self.plan()
+        self.assertTrue(opts)
+        self.assertEqual(
+            {o.continent for o in opts}, {"the Eastern Kingdoms"}, keywords(opts)
+        )
+        self.assertNotIn("dire-maul-east-east", keywords(opts))
+
+    def test_jev_is_told_why_each_door_over_there_is_offered(self):
+        opts, _pick = self.plan()
+        state, _questions = jev_choices.dungeon_question(self.facts_for(), opts)
+        said = {d["door"]: d["raid_progress"] for d in state["dungeons"]}
+        self.assertIn("Lothos Riftwaker", said["scholomance"])
+        self.assertIn("Lothos Riftwaker", said["blackrock-depths"])
+
+    def facts_for(self):
+        return facts(ALLIANCE, KALIMDOR, level=campaignplan.LEVEL_CAP)
+
+    def test_a_fragment_to_hand_in_crosses_too(self):
+        log = [{"name": n, "quest": 7848, "status": 1} for n in self.NAMES]
+        items = [
+            {"name": n, "entry": preraid.CORE_FRAGMENT, "count": 1} for n in self.NAMES
+        ]
+        _opts, pick = self.plan(log=log, items=items)
+        self.assertEqual(pick.continent, "the Eastern Kingdoms")
+
+    def test_an_attuned_family_keeps_the_current_choice(self):
+        done = [{"name": n, "quest": 7848} for n in self.NAMES]
+        _opts, pick = self.plan(rewarded=done)
+        self.assertEqual(pick.keyword, "dire-maul-east-east")
+        self.assertEqual(pick.lothos, 0)
+
+    def test_a_family_already_on_the_eastern_kingdoms_is_left_to_the_step(self):
+        """There the attunement step walks the family to Lothos itself."""
+        opts, _pick = self.plan(map_id=EASTERN_KINGDOMS)
+        self.assertIn("dire-maul-east-east", keywords(opts))
+        self.assertTrue(all(o.lothos == 0 for o in opts))
+
+
 class WhenToPlan(unittest.TestCase):
     def q(self, keyword="wailing", runs=12, status="active", source="web:overseer"):
         return {
@@ -1148,3 +1231,346 @@ class ADoorAcrossTheSeaQueuedAndNeverStarted(unittest.TestCase):
         args = campaignplan.unstarted_args("fam", ["a", "b"])
         self.assertEqual(("a", "b", "fam"), args[:2] + args[2:3])
         self.assertEqual(4, len(args))
+
+
+class IdleQuestAtLevelCap(unittest.TestCase):
+    """#3829: a level-60 family on job=quest with no quest target switches to
+    productive level-60 work: dungeon campaign, else gathering."""
+
+    EMPTY_INTENT = {"current_kind": "quest", "current_target": ""}
+    ACTIVE_INTENT = {"current_kind": "quest", "current_target": "creature:3369"}
+
+    def _cap_rows(self, map_id=EASTERN_KINGDOMS):
+        return rows(HORDE, map_id, campaignplan.LEVEL_CAP)
+
+    def _cap_options(self, map_id=EASTERN_KINGDOMS):
+        return campaignplan.options(
+            facts(HORDE, map_id=map_id, level=campaignplan.LEVEL_CAP)
+        )
+
+    def test_capped_family_with_empty_quest_drive_gets_dungeon_campaign(self):
+        opts = self._cap_options()
+        self.assertTrue(opts)
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=opts,
+            gather_job="farm:herbalism",
+            gather_why="herbalism is furthest behind (best 14)",
+        )
+        self.assertEqual(sw.kind, "dungeon")
+        self.assertTrue(sw.job.startswith("dungeon:"))
+        self.assertIn(sw.keyword, campaignplan.CAP_DOORS)
+        self.assertGreater(sw.runs, 0)
+        self.assertIn("no quest target", sw.why)
+
+    def test_capped_family_falls_back_to_gathering_when_no_dungeon_ready(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=[],
+            gather_job="farm:herbalism",
+            gather_why="herbalism is furthest behind (best 14)",
+        )
+        self.assertEqual(sw.kind, "gather")
+        self.assertEqual(sw.job, "farm:herbalism")
+        self.assertIn("farm:herbalism", sw.why)
+
+    def test_family_with_quest_target_keeps_quest(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.ACTIVE_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_held_order_uses_gathering_without_replacing_its_dungeon(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+            held_order=True,
+        )
+        self.assertEqual(sw.kind, "gather")
+        self.assertEqual(sw.job, "farm:herbalism")
+        self.assertIn("held dungeon order", sw.why)
+
+    def test_available_quest_stays_quest_during_a_held_order(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            self._cap_rows(),
+            self.ACTIVE_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+            held_order=True,
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_held_lbrs_and_scholomance_orders_keep_their_retry(self):
+        import jobs
+        import profloop
+
+        saved_cases = []
+        for key, leader, keyword in (
+            ("Zug", "Zug", "lower-blackrock-spire"),
+            ("Grug", "Grug", "lower-blackrock-spire"),
+            ("Jug", "Jork", "scholomance"),
+            ("Tug", "Tug", "scholomance"),
+        ):
+            with self.subTest(family=key):
+                head = {"id": 3829, "keyword": keyword, "status": "queued"}
+                pending = {key: [head]}
+                writes = []
+                log_lines = []
+                case = {
+                    "leader": leader,
+                    "writes": writes,
+                    "log_lines": log_lines,
+                    "resting": True,
+                    "regrouping": False,
+                }
+                ns = _load(
+                    ["_idle_quest_pass", "_idle_quest_for"],
+                    {
+                        "asyncio": asyncio,
+                        "campaignplan": campaignplan,
+                        "campaignqueue": campaignqueue,
+                        "jobs": jobs,
+                        "profloop": profloop,
+                        "log": types.SimpleNamespace(
+                            info=lambda msg, *args, case=case: case["log_lines"].append(
+                                msg % args
+                            ),
+                            exception=lambda msg, *args: self.fail(msg % args),
+                        ),
+                        "_fetch_family_intents": lambda case=case: {
+                            case["leader"]: self.EMPTY_INTENT
+                        },
+                        "_queue_level_rows": lambda fam: self._cap_rows(),
+                        "_planner_facts": lambda key, fam, levels: facts(
+                            HORDE,
+                            map_id=EASTERN_KINGDOMS,
+                            level=campaignplan.LEVEL_CAP,
+                            unformed=(2, 60),
+                        ),
+                        "_fetch_trade_skills": lambda names, case=case: {
+                            case["leader"]: {"herbalism": 14}
+                        },
+                        "_insert_job": lambda name, job, source, case=case: case[
+                            "writes"
+                        ].append((name, job, source)),
+                        "_append_planned": lambda *args: self.fail(
+                            "held order must not be replaced"
+                        ),
+                        "_regroup_wait": lambda *args, case=case: (
+                            object() if case["regrouping"] else None
+                        ),
+                    },
+                )
+                fam = {
+                    "names": [leader, leader + "mate"],
+                    "leader": {"name": leader, "job": "quest"},
+                }
+                me = types.SimpleNamespace()
+                me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+
+                async def order_hold(_key, _head, case=case):
+                    return ({"id": 24, "left_s": 900}, case["resting"])
+
+                me._order_hold = order_hold
+                saved_cases.append((leader, case, ns, order_hold))
+                self.assertFalse(
+                    asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
+                )
+                self.assertEqual(pending, {key: [head]})
+                self.assertEqual(
+                    [
+                        (leader, "farm:herbalism", campaignplan.IDLE_QUEST_SOURCE),
+                        (
+                            leader + "mate",
+                            "farm:herbalism",
+                            campaignplan.IDLE_QUEST_SOURCE,
+                        ),
+                    ],
+                    writes,
+                )
+                self.assertEqual(len(log_lines), 1)
+                self.assertIn("held dungeon order", log_lines[0])
+
+                # The timer can expire while the party still needs to regroup.
+                case["resting"] = False
+                case["regrouping"] = True
+                writes.clear()
+                self.assertFalse(
+                    asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
+                )
+                self.assertEqual(len(writes), 2)
+                self.assertEqual(pending[key][0], head)
+
+                # Once regrouped, the normal queue step sees the original head.
+                case["regrouping"] = False
+                writes.clear()
+                self.assertFalse(
+                    asyncio.run(ns["_idle_quest_pass"](me, pending, {key: fam}))
+                )
+                self.assertEqual(writes, [])
+                self.assertEqual(pending[key][0], head)
+
+        # Callbacks kept past the loop must still use their own family's state.
+        for leader, case, ns, order_hold in saved_cases:
+            with self.subTest(saved_leader=leader):
+                self.assertEqual(list(ns["_fetch_family_intents"]()), [leader])
+                self.assertEqual(list(ns["_fetch_trade_skills"]([])), [leader])
+                self.assertFalse(asyncio.run(order_hold(None, None))[1])
+                case["resting"] = True
+                self.assertTrue(asyncio.run(order_hold(None, None))[1])
+                self.assertIsNone(ns["_regroup_wait"]())
+                case["regrouping"] = True
+                self.assertIsNotNone(ns["_regroup_wait"]())
+                ns["_insert_job"](leader, "farm:herbalism", "test")
+                self.assertEqual(case["writes"], [(leader, "farm:herbalism", "test")])
+                ns["log"].info("case %s", leader)
+                self.assertEqual(case["log_lines"][-1], f"case {leader}")
+
+    def test_levelling_family_keeps_quest(self):
+        sw = campaignplan.idle_quest_switch(
+            "quest",
+            rows(HORDE, EASTERN_KINGDOMS, 55),
+            self.EMPTY_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_non_quest_job_is_left_alone(self):
+        sw = campaignplan.idle_quest_switch(
+            "craft",
+            self._cap_rows(),
+            self.EMPTY_INTENT,
+            dungeon_options=self._cap_options(),
+            gather_job="farm:herbalism",
+        )
+        self.assertEqual(sw.job, "")
+
+    def test_bridge_idle_quest_pass_switches_and_logs_one_line(self):
+        import jobs
+        import profloop
+
+        logged = []
+        fake_log = types.SimpleNamespace(
+            info=lambda msg, *a: logged.append(msg % a if a else msg),
+            exception=lambda msg, *a: logged.append("EXC: " + (msg % a if a else msg)),
+        )
+        written_jobs = []
+        queued_entries = []
+        fam = {
+            "names": ["Jork", "Jub"],
+            "leader": {"name": "Jork", "job": "quest"},
+        }
+        ns = _load(
+            ["_idle_quest_pass", "_idle_quest_for"],
+            {
+                "asyncio": asyncio,
+                "campaignplan": campaignplan,
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "profloop": profloop,
+                "log": fake_log,
+                "_fetch_family_intents": lambda: {
+                    "Jork": {"current_kind": "quest", "current_target": ""}
+                },
+                "_queue_level_rows": lambda f: self._cap_rows(),
+                "_planner_facts": lambda key, f, lr: facts(
+                    HORDE,
+                    map_id=EASTERN_KINGDOMS,
+                    level=campaignplan.LEVEL_CAP,
+                    unformed=(2, 60),
+                ),
+                "_fetch_trade_skills": lambda names: {"Jork": {"herbalism": 14}},
+                "_append_planned": lambda key, rows_, finish, opt, source: (
+                    queued_entries.append((key, opt.keyword, source)) or 1
+                ),
+                "_insert_job": lambda name, mode, source: written_jobs.append(
+                    (name, mode, source)
+                ),
+            },
+        )
+        me = types.SimpleNamespace()
+        me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+        wrote = asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam}))
+        self.assertFalse(wrote)
+        self.assertEqual(queued_entries, [])
+        # wow-overseer#3829 What: dungeon campaign, else gathering; with empty
+        # dungeon options (unformed) and herbalism on the family, expect farm:herbalism.
+        self.assertEqual(
+            written_jobs,
+            [
+                ("Jork", "farm:herbalism", campaignplan.IDLE_QUEST_SOURCE),
+                ("Jub", "farm:herbalism", campaignplan.IDLE_QUEST_SOURCE),
+            ],
+        )
+        self.assertEqual(len(logged), 1)
+        self.assertIn("farm:herbalism", logged[0])
+
+    def test_no_queue_uses_farmable_craft_shortage_without_a_gather_trade(self):
+        import profloop
+        import reagentplan
+
+        short = reagentplan.Short(
+            reagentplan.Reagent(4338, "Mageweave Cloth", 8),
+            reagentplan.Stock(),
+            reagentplan.GATHER,
+            "Jork",
+            "short",
+        )
+        plans = {"Jork": reagentplan.Plan("Jork", 12053, True, 0, (short,))}
+        writes = []
+        ns = _load(
+            ["_idle_quest_pass", "_idle_quest_for"],
+            {
+                "asyncio": asyncio,
+                "campaignplan": campaignplan,
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "profloop": profloop,
+                "log": types.SimpleNamespace(
+                    info=lambda *args: None,
+                    exception=lambda msg, *args: self.fail(msg % args),
+                ),
+                "_fetch_family_intents": lambda: {"Jork": self.EMPTY_INTENT},
+                "_queue_level_rows": lambda fam: self._cap_rows(),
+                "_planner_facts": lambda key, fam, levels: facts(
+                    HORDE,
+                    map_id=EASTERN_KINGDOMS,
+                    level=campaignplan.LEVEL_CAP,
+                    unformed=(2, 60),
+                ),
+                "_fetch_trade_skills": lambda names: {},
+                "_fetch_standing_crafts": lambda names: {},
+                "_RHYTHM_SPELLS": {"Jork": 12053},
+                "_plan_craft_reagents": lambda names, spells, skills: plans,
+                "_insert_job": lambda name, job, source: writes.append(
+                    (name, job, source)
+                ),
+                "_append_planned": lambda *args: self.fail(
+                    "unformed rest must not queue a dungeon"
+                ),
+            },
+        )
+        fam = {"names": ["Jork", "Jrog"], "leader": {"name": "Jork", "job": "quest"}}
+        me = types.SimpleNamespace()
+        me._idle_quest_for = types.MethodType(ns["_idle_quest_for"], me)
+        self.assertFalse(asyncio.run(ns["_idle_quest_pass"](me, {}, {"Jug": fam})))
+        self.assertEqual(
+            [
+                ("Jork", "farm:4338", campaignplan.IDLE_QUEST_SOURCE),
+                ("Jrog", "farm:4338", campaignplan.IDLE_QUEST_SOURCE),
+            ],
+            writes,
+        )

@@ -264,6 +264,7 @@ class Facts:
     queue_owns: bool = False
     # A campaign run is queued or active for this family, whoever holds the job.
     run_queued: bool = False
+    trade_turn: bool = False
     gather_job: str = "quest"
     gather_why: str = ""
     # name -> kill-drop job that crafter's own plan needs (#2502); read only
@@ -688,6 +689,10 @@ def decide(state: State, facts: Facts) -> Step:
             replace(state, queued_since=0.0, yielded=False),
             line="waits: a dungeon run is under way",
         )
+    if facts.trade_turn:
+        # The recovered turn owns its whole bounded window. The loop may
+        # still gather, craft and train, then a fresh queued slice starts.
+        state = replace(state, queued_since=0.0, yielded=False)
     if not facts.run_queued:
         if state.queued_since or state.yielded:
             state = replace(state, queued_since=0.0, yielded=False)
@@ -695,7 +700,7 @@ def decide(state: State, facts: Facts) -> Step:
         return Step(state)  # said once; the dungeon job stands
     if facts.queue_owns:
         return Step(state, line="waits: the campaign queue owns the job")
-    if facts.run_queued:
+    if facts.run_queued and not facts.trade_turn:
         started = state.queued_since or facts.now
         held = facts.now - started
         if held >= QUEUED_SLICE_SECONDS:

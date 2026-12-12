@@ -122,7 +122,11 @@ _ALTER_RE = re.compile(r"ALTER TABLE\s+`?(\w+)`?")
 # as its ADD COLUMN, so the line is the honest bound.
 _ADD_RE = re.compile(r"ADD COLUMN\s+`(\w+)`([^\n,\"]*)")
 _DEFAULT_RE = re.compile(r"\bDEFAULT\s+('(?:[^']|'')*'|[^\s,]+)", re.I)
-_CREATE_RE = re.compile(r"CREATE TABLE\s+`overseer_roster`\s*\((.*?)\n\)", re.S)
+# IF NOT EXISTS since mod-overseer 4f947ed (#1343): every base migration is
+# safe for dbimport to re-apply.
+_CREATE_RE = re.compile(
+    r"CREATE TABLE\s+(?:IF NOT EXISTS\s+)?`overseer_roster`\s*\((.*?)\n\)", re.S
+)
 _CREATE_COL_RE = re.compile(r"^\s*`(\w+)`\s", re.M)
 
 

@@ -788,6 +788,54 @@ class EachGuildRunsItsOwnDoorsInGear(unittest.TestCase):
             guildrun.GROUPED,
         )
 
+    def test_only_a_raid_the_module_lets_go_frees_its_released_seats(self):
+        """#3801: mod-overseer lets a seat leave its raid for a finder run only
+        while the run is idle, forming or restaging (RaidRunOwnsTheParty). A
+        stale order released by age can still be in ASSEMBLE, where the module
+        refuses every pick with "is already in a group" (271 in a day)."""
+
+        def seat(family, phase, name=None):
+            return {
+                "family": family,
+                "keyword": "moltencore",
+                "name": name or family + "Seat",
+                "seat_age_seconds": 3 * 60 * 60,
+                "latest_phase": phase,
+                "phase_age_seconds": 3 * 60 * 60,
+            }
+
+        rows = [
+            seat("Idle", None),
+            seat("Forming", "FORM"),
+            seat("Restaging", "RESTAGE"),
+            seat("Zug", "ASSEMBLE"),
+            seat("Grug", "ENTER"),
+        ]
+        self.assertEqual(
+            guildrun.leavable_raid_heads(rows),
+            frozenset({"Idle", "Forming", "Restaging"}),
+        )
+
+    def test_a_family_with_any_order_the_module_owns_is_not_leavable(self):
+        rows = [
+            {"family": "Zug", "keyword": "ubrs", "name": "A", "latest_phase": "FORM"},
+            {
+                "family": "Zug",
+                "keyword": "moltencore",
+                "name": "B",
+                "latest_phase": "ASSEMBLE",
+            },
+        ]
+        self.assertEqual(guildrun.leavable_raid_heads(rows), frozenset())
+
+    def test_the_bridge_reads_raid_heads_from_the_leavable_ones(self):
+        """#3801: raid_heads, the leaders a released seat may be grouped under
+        and still be picked, are only the heads whose raid lets it leave."""
+        fetch = BRIDGE[BRIDGE.index("def _fetch_guild_run_facts(") :]
+        fetch = fetch[: fetch.index("\ndef ")]
+        self.assertIn("guildrun.leavable_raid_heads(seat_rows)", fetch)
+        self.assertNotIn("SELECT DISTINCT family FROM overseer_raid_seat", fetch)
+
     def test_no_item_level_gate_below_sixty(self):
         """#532: the item-level gate held 117 of 132 members out of the
         dungeons that gear them. Low item level alone never holds a member."""

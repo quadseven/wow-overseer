@@ -1,10 +1,13 @@
-# Quest 64 "The Forgotten Heirloom" in Westfall: Durga takes the quest,
-# opens the wardrobe chest (gameobject 290) for item 841, and hands it in.
-# PR #2683 made questers open the chest holding the quest item; the remaining
-# live box needs a quester to take and finish the quest and show a completed
-# row in overseer_quest_ledger.
+# Quest 64 "The Forgotten Heirloom" in Westfall: Durga, held at the quest's
+# level beside Farmer Furlbrow, opens the wardrobe chest (gameobject 290) for
+# item 841 and hands it in. PR #2683 made questers open the chest holding the
+# quest item. The first decree (forgotten-heirloom-quest-64-completable) cast
+# Durga at level 50 in Elwynn with 19 other quests held, Hogger in Elwynn
+# among them, and failed on both arms without isolating quest 64. This one
+# sets level 12, so every level 42 to 52 quest in Durga's log is out of the
+# hunt, and starts at the farm, so the wardrobe is the nearest objective.
 decree: v1
-id: forgotten-heirloom-quest-64-completable
+id: forgotten-heirloom-quest-64-at-quest-level
 proves:
   - {repo: quadseven/wow-overseer, issue: 1762, criterion: "A quester can finish this quest, or the ticket says why no one can"}
 fix: {repo: quadseven/wow-overseer, commit: "d9e347ce008eead0d121c4fda824846d56054713"}
@@ -13,8 +16,8 @@ runs: {control: 3, treatment: 3}
 duration: 45m
 cast:
   - who: Durga
-    set: {alive: true, quests: {64: incomplete}, free_backpack_slots: 1}
-    ceiling: "quest 64 status and one free backpack slot for the heirloom item; no levels, items, gold, or gear"
+    set: {alive: true, level: 12, quests: {64: incomplete}, at: {creature: "Farmer Furlbrow"}, free_backpack_slots: 1}
+    ceiling: "level 12 to 12, quest 64 status, position at the quest giver, and one free backpack slot for the heirloom item; no items, gold, or gear"
 act:
   - at: 0s
     quest_aim: {who: Durga, quest: 64}
