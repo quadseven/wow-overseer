@@ -300,6 +300,11 @@ class TheTouchTargets(unittest.TestCase):
         self.assertIn("a.member", m.group(1))
         self.assertIn(".chip", m.group(1))
         self.assertIn("min-height: 44px", m.group(2))
+        self.assertIn("min-width: 44px", m.group(2))
+        self.assertNotIn("justify-content: center", m.group(2))
+        start = self.CSS.index("@media (pointer: coarse) {")
+        block = self.CSS[start : self.CSS.index("\n}", start)]
+        self.assertRegex(block, r"(?m)^\s*\.chip\s*\{[^}]*justify-content:\s*center")
 
     def test_sortable_headers_are_44px_on_a_touch_screen(self):
         start = self.CSS.index("@media (pointer: coarse) {")
@@ -352,6 +357,19 @@ class TheTouchTargets(unittest.TestCase):
             '<p class="eco-note"><a href="https://github.com/org/repo/issues/2">Ticket #2</a></p>'
         )
         res = self._run_touch_audit("economy", markup)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_short_shared_controls_are_44px_wide_on_touch(self):
+        markup = (
+            '<button class="chip" type="button">All</button>'
+            '<a class="member" href="#/m/Zul">Zul</a>'
+            '<button class="item" type="button"><span class="nm">Ore</span></button>'
+            '<ul class="seat-chips"><li>'
+            '<a class="seat-chip" href="#/m/Zul"><span class="seat-pill"><span>Zul</span></span></a>'
+            "</li></ul>"
+        )
+        res = self._run_touch_audit("shared", markup)
+        self.assertEqual(res["total"], 4)
         self.assertEqual(res["offenders"], [], res["offenders"])
 
     def test_map_pins_and_links_are_44px_on_touch(self):
