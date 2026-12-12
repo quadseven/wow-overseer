@@ -16,7 +16,16 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import unittest
 import classquest
 import questers
-from tests.test_questers import ORC, WARRIOR, giver, quest, started, ended
+from tests.test_questers import (
+    ORC,
+    WARRIOR,
+    giver,
+    mirra,
+    quest,
+    started,
+    ended,
+    world,
+)
 
 
 DUROTAR = 14
@@ -159,6 +168,21 @@ class TheQuestGiverIsInReach(unittest.TestCase):
         self.assertEqual(
             step.walk.command,
             "walk-to-spawn creature:%d near:1 max:2000" % LAR_SPAWN,
+        )
+
+
+class CreatureHuntWalkBehavior(unittest.TestCase):
+    """Keep the unchanged creature-hunt walk contract explicit."""
+
+    def test_hunt_walk_names_a_creature_spawn(self):
+        cat = world()
+        member = mirra(x=-400.0, quest_log={1: 3}, quests_done=frozenset({2, 3}))
+        move = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(move.kind, classquest.HUNT)
+        step = questers.step_for(member, move, 2000, cat.quest(1))
+        self.assertEqual(
+            step.walk.command,
+            "walk-to-spawn creature:%d near:12 max:2000" % move.spot.guid,
         )
 
 
