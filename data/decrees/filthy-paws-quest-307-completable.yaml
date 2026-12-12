@@ -1,21 +1,33 @@
-# Quest 307 "Filthy Paws" in Loch Modan: Durga takes the quest, opens
-# Miners' League Crates (gameobject loot) for Miners' Gear (item 2640) x4,
-# and hands it in. The live box asks for a completed row in
-# overseer_quest_ledger for quest 307. PR #2838 made the catalogue count
-# gameobject loot as an item source; this decree proves a quester can now
-# finish the quest.
+# Quest 307 "Filthy Paws" in Loch Modan (QuestLevel 15, MinLevel 9) asks for four Miners' Gear
+# (item 2640). No creature drops the item; it drops at 100 percent, quest-required, from gameobject
+# loot 1677, the loot of gameobject 271, Miners' League Crates, with 10 spawns (wow-overseer issue
+# 2735). Durga, a quester the ticket names, starts at the quest's level with the quest in its log
+# and bag room for the gear.
+# Fix: the first decree pinned 774fe1c, which changed only questcatalogue.py and questtickets.py so
+# a ticket counts gameobject loot as an item source; it does not change the quester's path, and both
+# proving arms failed the same way (batch a34778). The behaviour under proof is the quester chest
+# pass from PR 2683 (questers.chest_spots, merged 2026-11-15): before it the questers read creature
+# spawns only and stalled on an item only a chest holds. fix.commit names that squash merge, as the
+# quest 77, 151 and 808 chest decrees do, so the control arm is a bridge from before the chest pass.
+# Checks: the quester's own `use-gameobject 271` row (source guildjobs:quester:Durga) is the reason
+# the arms differ, and the ledger's completed row is the ticket's box. The take is seeded, not
+# exercised.
+# Scope: no position is seeded. The ticket names no giver, and the crate's ten spawns cannot resolve
+# a gameobject anchor to exactly one spawn, so an anchor here would be invented or invalid. The
+# quest is the cast's aim, and the walk to Loch Modan from wherever the template leaves Durga is
+# shown only by a run; the window matches the other no-position chest decree for this quester.
 decree: v1
 id: filthy-paws-quest-307-completable
 proves:
-  - {repo: quadseven/wow-overseer, issue: 2735, criterion: "A quester can finish this quest, or the ticket says why no one can"}
-fix: {repo: quadseven/wow-overseer, commit: "774fe1c0785823dda5509dd2c5788eb2eb84d92c"}
+  - {repo: quadseven/wow-overseer, issue: 2735, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "d9e347ce008eead0d121c4fda824846d56054713"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
-duration: 45m
+duration: 90m
 cast:
   - who: Durga
-    set: {alive: true, quests: {307: incomplete}}
-    ceiling: "quest 307 status only; no levels, items, gold, or gear"
+    set: {alive: true, level: 15, quests: {307: incomplete}, free_backpack_slots: 2}
+    ceiling: "level 15 to 15, quest 307 status, and 2 free backpack slots for quest items; no items, gold, gear, or position"
 act:
   - at: 0s
     quest_aim: {who: Durga, quest: 307}
@@ -33,6 +45,20 @@ observe:
       SELECT COUNT(*) FROM character_queststatus
       WHERE guid = @Durga AND quest = 307 AND status = 3
     expect: {scalar: "= 1"}
+  - name: quest-307-was-never-rewarded
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Durga AND quest = 307
+    expect: {scalar: "= 0"}
+  - name: no-completed-ledger-row-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 307 AND guid = @Durga AND state = 'completed'
+    expect: {scalar: "= 0"}
   - name: quest-job-reaches-the-character
     role: precondition
     when: end
@@ -40,6 +66,14 @@ observe:
       SELECT COUNT(*) FROM overseer_command
       WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
         AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-quester-opened-a-miners-league-crate
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND kind = 'quest' AND command = 'use-gameobject 271'
+        AND source = 'guildjobs:quester:Durga' AND status IN ('applied', 'delivered') AND created_at >= @t0
     expect: {scalar: ">= 1"}
   - name: quest-307-was-completed-in-ledger
     role: check
