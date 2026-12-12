@@ -84,15 +84,20 @@ class TheVocabularyMatchesPython(unittest.TestCase):
 
     def test_every_python_mode_is_known_to_the_module(self):
         cpp = _cpp_modes()
-        missing = set(jobs.MODES) - cpp
+        missing = (jobs.MODES.keys() | jobs.INTERNAL_MODES) - cpp
         self.assertFalse(missing, f"jobs.py names modes the module rejects: {missing}")
 
     def test_the_module_names_nothing_python_does_not(self):
         cpp = _cpp_modes()
-        extra = cpp - set(jobs.MODES)
+        extra = cpp - (jobs.MODES.keys() | jobs.INTERNAL_MODES)
         self.assertFalse(
             extra, f"the module accepts modes jobs.py never named: {extra}"
         )
+
+    def test_internal_modes_cannot_be_requested_in_chat(self):
+        for mode in jobs.INTERNAL_MODES:
+            with self.subTest(mode=mode):
+                self.assertIsNone(jobs.resolve(mode))
 
 
 class TheGateStandsDownEverythingButQuest(unittest.TestCase):
