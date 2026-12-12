@@ -249,8 +249,14 @@ function levels(row) {
   return row.min + " to " + row.max + ", median " + row.median;
 }
 
-function readiness(row) {
-  if (!row) return html`<p class="nn-note">Raid readiness ${notMeasured()}.</p>`;
+function readiness(row, sourceState) {
+  if (!row) {
+    // Source state "none" is a fact about the realm, a guild with no
+    // approved raid, not a read that failed to measure one.
+    return sourceState === "none"
+      ? html`<p class="nn-note">No approved raid.</p>`
+      : html`<p class="nn-note">Raid readiness ${notMeasured()}.</p>`;
+  }
   const placed = present(row.placed) && present(row.seats)
     ? row.placed + " of " + row.seats + " seats placed"
     : html`Placed seats ${notMeasured()}`;
@@ -263,11 +269,12 @@ function readiness(row) {
   </div>`;
 }
 
-function guildSection(data, links) {
+function guildSection(data, payload, links) {
   const guilds = rows(data.guilds);
   if (!guilds) {
     return html`<section class="section" data-section="guilds">${sectionHead("02", "Guilds")}${unmeasured("Guilds")}</section>`;
   }
+  const states = (((payload.sources || {}).readiness || {}).guilds) || {};
   const body = !guilds.length
     ? state("empty", "No guilds in this read", "The roster answered and named no guilds.")
     : html`<div class="nn-grid">${guilds.map((guild) => html`<article class="card nn-card">
@@ -284,7 +291,7 @@ function guildSection(data, links) {
         ${(rows(guild.families) || []).length
           ? html`<p class="nn-meta">Families: ${joined(guild.families.map((key) => link(familyHref(key, links), key)))}</p>`
           : ""}
-        ${readiness(guild.readiness)}
+        ${readiness(guild.readiness, (labelFrom(states, guild.name) || {}).state)}
       </article>`)}</div>`;
   return html`<section class="section" data-section="guilds">${sectionHead("02", "Guilds")}${body}</section>`;
 }
@@ -379,11 +386,17 @@ function familySection(data, links) {
     : html`<div class="nn-grid">${families.map((family) => {
         const members = rows(family.members) || [];
         const size = links.familySizes.get(family.key);
+        // The server sums online over the roster rows it holds. That is an
+        // exact family count only when it holds every member the shell
+        // names; a member it does not hold was not measured, not offline.
         const online = !present(family.online)
           ? html`Online count ${notMeasured()}`
-          : size && family.online <= size
+          : size && members.length === size && family.online <= size
             ? family.online + " of " + size + " online"
-            : family.online + " online";
+            : members.length && family.online <= members.length
+              ? family.online + " of " + plural(members.length, "measured member") +
+                " online" + (size && size !== members.length ? " (" + size + " in family)" : "")
+              : family.online + " online";
         return html`<article class="card nn-card">
           <div class="nn-card-head">
             <h3>${link(familyHref(family.key, links), (family.key || "Unnamed") + " family")}</h3>
@@ -424,7 +437,7 @@ export default {
     const links = routeNames(data);
     return html`<div class="nextnow">${head}${lead(payload, read)}
       ${attentionSection(data, payload, links)}
-      ${guildSection(data, links)}
+      ${guildSection(data, payload, links)}
       ${runsSection(data, false, links)}
       ${familySection(data, links)}
       ${runsSection(data, true, links)}
