@@ -231,6 +231,31 @@ class TheBank(unittest.TestCase):
         self.assertEqual(out["data"]["items_in_read"], v2bank.MAX_ITEMS)
         self.assertEqual(len(out["data"]["items"]), 1)
 
+    def test_measured_full_bank_payload(self):
+        tabs = [
+            {"tab_id": t, "tab_name": "Tab %d" % t, "tab_icon": "x"}
+            for t in range(v2bank.MAX_TABS)
+        ]
+        rows = [
+            item(i // 98, i % 98, 1000 + i, "Item number %d" % i, count=5)
+            for i in range(v2bank.MAX_ITEMS)
+        ]
+        ctx = Ctx(tabs=tabs, items=rows)
+        v2_status, v2_out = v2bank.page({"guild": ["cave"]}, ctx)
+        status, out = get(ctx)
+        self.assertEqual((v2_status, status), (200, 200))
+        self.assertFalse(out["data"]["truncated"])
+        self.assertEqual(out["data"]["item_total"], v2bank.MAX_ITEMS)
+        self.assertEqual(len(out["data"]["items"]), 50)
+        v2_raw = json.dumps(v2_out, separators=(",", ":")).encode()
+        v3_raw = json.dumps(out, separators=(",", ":")).encode()
+        print(
+            f"guildbank full-bank fixture ({v2bank.MAX_ITEMS} items, "
+            f"{v2bank.MAX_TABS} tabs): v2 {len(v2_raw)} json bytes, "
+            f"v3 page of 50 {len(v3_raw)} json bytes"
+        )
+        self.assertLess(len(v3_raw), len(v2_raw))
+
     def test_a_failed_source_is_null_with_no_exception_words(self):
         ctx = Ctx()
 
