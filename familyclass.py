@@ -24,9 +24,9 @@ by more than about WALK_MINUTES, and so a family is never walked off mid-run:
   the pace      one class WALK per member per WALK_GAP_MINUTES. A step with no
                 walk (the tome already in the bags) is held only by the usual
                 class cooldown.
-  a follower    a member grouped under its leader cannot walk (the module
-                refuses a follower's walk, followhold.py), so it is planned
-                only a step it can make where it stands.
+  a follower    a member grouped under its leader is planned only a step it
+                can make where it stands, except for a quest-giver creature
+                walk in individual mode.
 
   busy          a member on a town errand (its bag-room walk, its slot, its aim) is
                 planned nothing (`errand_free`): the claims table does not carry
@@ -179,7 +179,9 @@ def _walk_hold(m, spot, recent) -> str:
     yards = _yards(m, spot)
     if yards <= REACH_YARDS:
         return ""
-    if getattr(m, "follows", False):
+    if getattr(m, "follows", False) and not (
+        getattr(m, "individual_class_walk", False) and getattr(spot, "creature", False)
+    ):
         return (
             "%s follows its leader and cannot walk to its giver; a follower makes "
             "only the class step in reach" % m.name

@@ -43120,9 +43120,22 @@ def _family_class_state(facts) -> tuple:
     holds = familyclass.not_idle_holds(
         roster, live, inside, errand, members=members, roster_read=bool(roster))
     idle = familyclass.idle_names(roster, live, inside)
+    jobs_by_family = {}
+    for row in roster:
+        jobs_by_family.setdefault(row.get("family"), {})[row["name"]] = row.get("job")
+    individual_walkers = {
+        name
+        for family, standing in jobs_by_family.items()
+        if individual.active(standing, family)
+        for name in standing
+    }
+    candidates = [
+        dataclasses.replace(m, individual_class_walk=m.name in individual_walkers)
+        for m in members if m.name in idle
+    ]
     # A member on a town errand is busy though the claims table does not say so
     # (#2338): its bag-room walks and aims are the errand's.
-    return familyclass.errand_free([m for m in members if m.name in idle], errand), holds
+    return familyclass.errand_free(candidates, errand), holds
 
 
 def _family_danger(members, book, recent) -> dict:

@@ -284,11 +284,11 @@ class TheBridgeReadsTheFamilyAsMembersOfRoleFamily(unittest.TestCase):
         ):
             return [m.name for m in bridge._idle_family_members(facts)]
 
-    def _state(self, live, members=None):
+    def _state(self, live, members=None, leader_job=""):
         facts = {"family_members": members or self.facts()["family_members"]}
         roster = [
             {"name": "Dwarf", "family": "Boss"},
-            {"name": "Boss", "family": "Boss"},
+            {"name": "Boss", "family": "Boss", "job": leader_job},
         ]
         conn = mock.MagicMock()
         cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
@@ -301,6 +301,34 @@ class TheBridgeReadsTheFamilyAsMembersOfRoleFamily(unittest.TestCase):
 
     def test_a_family_between_runs_is_idle(self):
         self.assertEqual(self._idle([]), ["Dwarf"])
+
+    def test_an_individual_follower_can_walk_to_its_quest_giver_between_runs(self):
+        follower = member(x=-4633.5 + 2000.0, y=-932.0, follows=True)
+        for setting, job, may_walk in (
+            ("Boss", "", True),
+            ("", "", False),
+            ("Boss", "dungeon:blackrock-depths", False),
+        ):
+            with self.subTest(setting=setting, job=job):
+                with mock.patch.dict("os.environ", {"FAMILY_INDIVIDUAL": setting}):
+                    idle, holds = self._state([], [follower], leader_job=job)
+                plan = guildjobs.plan(
+                    [],
+                    classes=book(),
+                    family_members=idle,
+                    family_holds=holds,
+                    family_danger={"Dwarf": 59},
+                    now=1000.0,
+                )
+                self.assertEqual(len(plan.steps), int(may_walk))
+                if may_walk:
+                    (step,) = plan.steps
+                    self.assertTrue(
+                        step.walk.command.startswith("walk-to-spawn creature:")
+                    )
+                    self.assertEqual(
+                        [row.command for row in step.rows], ["take quest:1645"]
+                    )
 
     def test_a_live_run_of_its_leader_holds_it(self):
         self.assertEqual(self._idle(["Boss"]), [])
