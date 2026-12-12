@@ -454,18 +454,47 @@ def _learnable_class9(decision, stack) -> bool:
     )
 
 
-def class9_from_bank(plan_, stack_rows, routes) -> dict:
-    """item guid -> why, for banked class-9 stacks the plan routes or learns now."""
+def _banked_class9(plan_, stack_rows):
+    """(decision, stack, row) for placed first-choice banked class-9 stacks."""
     by_key = {stack.key: (stack, row) for stack, row in stack_rows}
-    out: dict = {}
     for decision in plan_.decisions:
         if decision.stuck or decision.reason.startswith(itemplan.NO_ROOM):
             continue
         if not itemplan_vendor.chosen_first(decision):
             continue
         stack, row = by_key.get(decision.key, (None, None))
-        if stack is None or stack.item_class != itemplan.C_RECIPE:
+        if stack is not None and stack.item_class == itemplan.C_RECIPE:
+            yield decision, stack, row
+
+
+def class_book_gifts_from_bank(plan_, stack_rows, routes) -> dict:
+    """item guid -> taker, for banked class books the plan gives away (#2418).
+
+    The subset of `class9_from_bank` whose first choice is a GIVE to a
+    named eligible member, and only while something carries GIVE out.
+    A book the holder learns, a trade recipe and a sale never qualify,
+    so the bank pass clears room for a confirmed gift and nothing else.
+    """
+    if itemplan.GIVE not in routes:
+        return {}
+    out: dict = {}
+    for decision, _stack, row in _banked_class9(plan_, stack_rows):
+        if (
+            decision.route != itemplan.GIVE
+            or not decision.target
+            or not decision.reason.startswith("class book for ")
+        ):
             continue
+        guid = _int((row or {}).get("item_guid"))
+        if guid > 0:
+            out[guid] = decision.target
+    return out
+
+
+def class9_from_bank(plan_, stack_rows, routes) -> dict:
+    """item guid -> why, for banked class-9 stacks the plan routes or learns now."""
+    out: dict = {}
+    for decision, stack, row in _banked_class9(plan_, stack_rows):
         learn_now = (
             decision.route == itemplan.BANK_PERSONAL
             and decision.reason.endswith("; stays banked")

@@ -629,6 +629,11 @@ class Storage:
     # fetched out into the bags (`_plan_withdrawals`), never put back, and only
     # while the holder keeps `itemplan.BAG_FLOOR` free slots after it.
     plan_leaves: dict = field(default_factory=dict)
+    # item guid -> taker, for the banked class books among `plan_leaves` the
+    # item plan gives to a named eligible member (#2418). Only these may ask
+    # the bank pass to put safe stock down ahead of the fetch; a sale leaf
+    # never does, and the withdrawal floor itself does not move.
+    gift_books: dict = field(default_factory=dict)
     # True when the plan was to be consulted and could not be read. The keeper
     # rule then stores nothing new (`_stored`), because a deposit the plan
     # would have sold is a deposit nobody asked for.
@@ -736,6 +741,7 @@ def storage_from(
     dropped_second_sets=frozenset(),
     plan_leaves=None,
     plan_unread=False,
+    gift_books=None,
 ):
     """The Storage this family is today, from what the bridge already reads.
 
@@ -774,6 +780,7 @@ def storage_from(
         dropped_second_sets=frozenset(dropped_second_sets or ()),
         plan_leaves=dict(plan_leaves or {}),
         plan_unread=bool(plan_unread),
+        gift_books=dict(gift_books or {}),
     )
 
 
@@ -1000,16 +1007,13 @@ def _deposit_candidates(member, family, totals, storage):
 ROOM_CLASSES = frozenset({ITEM_CLASS_TRADE_GOODS, ITEM_CLASS_GEM})
 
 
-def _room_candidates(member, chosen, storage, room_floor):
-    """(holding, why, keeper) for a member under `room_floor` free slots.
+def _room_stacks(member, chosen, storage, need, keep_craft=False):
+    """Carried trade goods and gems that may be put down for room.
 
-    Biggest stacks first (`member.carried` is already in that order), and no
-    more than the slots the member is short of: deposits from the ordinary
-    candidates count, because each of those hands a slot back too. Personal
-    bank only (`keeper` False): the holder keeps its own stock, and the
-    withdrawal floor in `plan` brings it back once the bags have room again.
+    Biggest stacks first (`member.carried` is already in that order), at
+    most `need`. Routed stacks, bags and quest items never qualify;
+    `keep_craft` also leaves what the holder's craft errand is short of.
     """
-    need = room_floor - member.bag_free - len(chosen)
     if need <= 0:
         return []
     routed = storage.routed if storage else {}
@@ -1019,20 +1023,35 @@ def _room_candidates(member, chosen, storage, room_floor):
             break
         if holding.guid in chosen or holding.guid in routed:
             continue
+        if keep_craft and _craft_wanted(holding, storage):
+            continue
         if holding.container_slots > 0 or holding.start_quest > 0:
             continue
         if holding.item.quest_item or holding.item.item_class not in ROOM_CLASSES:
             continue
-        out.append(
-            (
-                holding,
-                "%s is not used inside a dungeon, and %s has %d free slot(s) "
-                "of the %d a run needs"
-                % (holding.item.name, member.name, member.bag_free, room_floor),
-                False,
-            )
-        )
+        out.append(holding)
     return out
+
+
+def _room_candidates(member, chosen, storage, room_floor):
+    """(holding, why, keeper) for a member under `room_floor` free slots.
+
+    No more than the slots the member is short of: deposits from the ordinary
+    candidates count, because each of those hands a slot back too. Personal
+    bank only (`keeper` False): the holder keeps its own stock, and the
+    withdrawal floor in `plan` brings it back once the bags have room again.
+    """
+    need = room_floor - member.bag_free - len(chosen)
+    return [
+        (
+            holding,
+            "%s is not used inside a dungeon, and %s has %d free slot(s) "
+            "of the %d a run needs"
+            % (holding.item.name, member.name, member.bag_free, room_floor),
+            False,
+        )
+        for holding in _room_stacks(member, chosen, storage, need)
+    ]
 
 
 def _deposit(member, holding, why, to=PERSONAL, tab=0):
@@ -1161,6 +1180,59 @@ def _plan_deposits(
     return deposits, sent, guild_room
 
 
+def _gift_book(member, family, totals, storage):
+    """The first banked class book the item plan gives away, or None."""
+    if storage is None:
+        return None
+    for holding in member.banked:
+        if (
+            holding.guid in storage.gift_books
+            and holding.guid in storage.plan_leaves
+            and holding.container_slots <= 0
+            and _wanted_back(holding, member, family, totals, storage)
+        ):
+            return holding
+    return None
+
+
+def _plan_gift_clearance(
+    member, family, totals, candidates, storage, deposits, space, visit_limit, room_gain
+):
+    """Safe personal deposits that make one class-book gift fetchable (#2418).
+
+    `space` is the withdrawal room the deposits already planned on this
+    trip prove, and nothing else: a guild deposit is a different trip and
+    the item plan's routed deposits may not survive the visit cap, so
+    neither is counted. Trade goods and gems the plan does not route and
+    the holder's craft errand does not need go down, only as many as the
+    floor needs, and only while the visit and the bank's own reserve
+    allow. When they do not, the book stays banked: the guard in
+    `_plan_withdrawals` is the same one a sale leaf meets.
+    """
+    book = _gift_book(member, family, totals, storage)
+    if book is None or space > itemplan.BAG_FLOOR:
+        return []
+    bank_room = member.bank_free + max(0, room_gain) - len(deposits) - BANK_FREE_RESERVE
+    need = min(itemplan.BAG_FLOOR + 1 - space, visit_limit - len(deposits), bank_room)
+    chosen = {holding.guid for holding, _why, _keeper in candidates}
+    chosen |= set(storage.plan_leaves)
+    return [
+        _deposit(
+            member,
+            holding,
+            "%s is put down so %s can fetch %s for %s without taking the "
+            "bags under the withdrawal floor"
+            % (
+                holding.item.name,
+                member.name,
+                book.item.name,
+                storage.gift_books[book.guid],
+            ),
+        )
+        for holding in _room_stacks(member, chosen, storage, need, keep_craft=True)
+    ]
+
+
 def _wanted_back(holding, member, family, totals, storage):
     """Why a banked stack belongs in the bags again, or ''.
 
@@ -1194,10 +1266,22 @@ def _wanted_back(holding, member, family, totals, storage):
     return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
 
 
-def _plan_withdrawals(member, family, totals, storage, space, budget, notes):
+def _plan_withdrawals(
+    member, family, totals, storage, space, budget, notes, proved_space=None
+):
     """The withdrawals for one member, within `space` slots and `budget` moves."""
     withdrawals = []
-    for holding in member.banked:
+    gift_fetched = False
+    if proved_space is None:
+        proved_space = space
+    # A class-book gift goes first (#2418): the room cleared for it is not
+    # a sale's to take, and it is judged on the room this trip's own
+    # deposits prove, never on deposits another pass only planned.
+    book = _gift_book(member, family, totals, storage)
+    banked = member.banked
+    if book is not None:
+        banked = (book,) + tuple(h for h in banked if h.guid != book.guid)
+    for holding in banked:
         if len(withdrawals) >= budget:
             break
         if holding.container_slots > 0:
@@ -1206,18 +1290,33 @@ def _plan_withdrawals(member, family, totals, storage, space, budget, notes):
         if not why:
             continue
         for_sale = storage is not None and holding.guid in storage.plan_leaves
-        if for_sale and space <= itemplan.BAG_FLOOR:
+        gift = book is not None and holding.guid == book.guid
+        available = proved_space if gift else space
+        if for_sale and available <= itemplan.BAG_FLOOR:
             notes.append(
-                "%s keeps %d free slots, so %s stays banked until it is sold"
-                % (member.name, itemplan.BAG_FLOOR, holding.item.name)
+                "%s keeps %d free slots, so %s stays banked%s"
+                % (
+                    member.name,
+                    itemplan.BAG_FLOOR,
+                    holding.item.name,
+                    ": no safe clearance made room for the gift"
+                    if gift
+                    else " until it is sold",
+                )
             )
             continue
-        if space <= 0:
+        if gift_fetched and proved_space <= itemplan.BAG_FLOOR:
+            # The clearance bought the floor, not a refill: stock the bags
+            # want back waits for a visit with room above it.
+            continue
+        if available <= 0:
             notes.append(
                 "%s has no room to take %s back out" % (member.name, holding.item.name)
             )
             continue
+        gift_fetched = gift_fetched or gift
         space -= 1
+        proved_space -= 1
         withdrawals.append(
             Move(
                 character=member.name,
@@ -1379,6 +1478,12 @@ def plan(
     for that member this pass (`itemplan_route.personal_room`). A crafter's
     fetch of its own reagent counts them as room, because they are sent ahead
     of it (`itemplan_route.merge`); nobody else's withdrawal does (#2502).
+
+    A banked class book the plan gives to a named member (`Storage.gift_books`)
+    may clear its own room (#2418): safe trade goods and gems are deposited
+    ahead of it until the withdrawal floor is met, within the visit and the
+    bank's reserve. No safe clearance, no fetch, and a sale leaf is never
+    cleared for.
     """
     members = tuple(members)
     totals = reagent_totals(members)
@@ -1394,6 +1499,7 @@ def plan(
             storage,
             room_floor,
         )
+        gained = (room_gain or {}).get(member.name, 0)
         deposits, sent, guild_room = _plan_deposits(
             member,
             candidates,
@@ -1401,8 +1507,21 @@ def plan(
             guild_room,
             visit_limit,
             notes,
-            (room_gain or {}).get(member.name, 0),
+            gained,
         )
+        proved = member.bag_free + len(deposits) - max(0, room_floor)
+        deposits += _plan_gift_clearance(
+            member,
+            family,
+            totals,
+            candidates,
+            storage,
+            deposits,
+            proved,
+            visit_limit,
+            gained,
+        )
+        proved = member.bag_free + len(deposits) - max(0, room_floor)
         # Every deposit hands a bag slot back, so the room to receive a
         # withdrawal is larger than it was measured. A guild deposit does not
         # count: it is written on a different trip, to a different place.
@@ -1411,18 +1530,20 @@ def plan(
             family,
             totals,
             storage,
-            member.bag_free
-            + len(deposits)
-            + _planned_room(member, storage, planned_deposits)
-            - max(0, room_floor),
+            proved + _planned_room(member, storage, planned_deposits),
             visit_limit - len(deposits),
             notes,
+            proved,
+        )
+        # A fetched gift keeps its floor against relocations too (#2418).
+        gift_fetched = storage is not None and any(
+            m.guid in storage.gift_books for m in withdrawals
         )
         withdrawals += _plan_relocations(
             member,
             storage,
             guild_room,
-            member.bag_free + len(deposits) - len(withdrawals) - max(0, room_floor),
+            proved - len(withdrawals) - (itemplan.BAG_FLOOR if gift_fetched else 0),
             visit_limit - len(deposits) - len(withdrawals),
             notes,
         )
