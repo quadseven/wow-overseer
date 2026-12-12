@@ -207,7 +207,7 @@ PORTAL_CAVEATS = {
 # issue it cites is settled. The reason is also spoken in the council's
 # reasoning line, so it carries no issue number; the citation lives here.
 #
-# Stratholme: quadseven/mod-overseer#582.
+# Stratholme: the route's ticket is tracked privately.
 # Said to the party (council._passed_over), so it speaks as a guildmate would:
 # the locked-exit concern, never the mechanics of how members play (#3669).
 _STRATHOLME_WITHHELD = (
