@@ -25,6 +25,7 @@ import decree  # noqa: E402
 import jobs  # noqa: E402
 import map_server  # noqa: E402
 import orderrecord  # noqa: E402
+import passwatch  # noqa: E402
 import profloop  # noqa: E402
 import raidrun  # noqa: E402
 
@@ -497,6 +498,7 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **ho
             # mod-overseer#671, and the pass says nothing about it.
             "_fetch_module_crossing": lambda: "",
             "crossing": crossing,
+            "passwatch": passwatch,
             "_mark_queue": world.mark,
             "_drive_dungeon": world.drive,
             "_drive_raid": world.drive_raid,
