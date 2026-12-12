@@ -724,11 +724,13 @@ TOOL_ITEMS: dict = {
 # trainer-taught smelt would be loud and wrong rather than quiet and wrong.
 #
 # 2659 SMELT BRONZE IS IN `RECIPES` (#2415), bought from a Mining trainer by
-# the learn errand `TRAINER_RECIPES` feeds. It consumes Copper Bar and Tin Bar,
-# and Smelt Tin (3304) is no rung yet.
+# the learn errand `TRAINER_RECIPES` feeds. It consumes Copper Bar and Tin Bar.
+# Smelt Tin (3304) is no rung: its 65-74 band overlaps Bronze's 65-114, and
+# `RECIPES` holds one recipe per skill point, so it sits in `RUNG_SUPPLY`
+# below and `craft_rhythm` casts it first while no Tin Bar is in hand.
 #
 # THE REST ARE DEFERRED. 3569 Smelt Steel consumes two smelted bars (Iron and
-# Coal). 3304 Tin, 2658 Silver, 3307 Iron, 3308 Gold, 10097 Mithril, 10098
+# Coal). 2658 Silver, 3307 Iron, 3308 Gold, 10097 Mithril, 10098
 # Truesilver and 16153 Thorium are `AcquireMethod = 0`; their brackets are
 # measured in the table above.
 #
@@ -1680,9 +1682,9 @@ RECIPES: dict = {
     # a leveling guide's totals.
     #
     # SMELT BRONZE FOLLOWS IT (#2415), trainer-taught at 65. Smelt Tin
-    # (3304, trainer floor 65, grey 75) is no rung yet, so no smelt here
-    # produces the Tin Bar it consumes; above 114 `recipe_for` answers None
-    # until Smelt Dark Iron.
+    # (3304, trainer floor 65, grey 75) is its `RUNG_SUPPLY` cast, not a
+    # rung here, so this table keeps one recipe per skill point; above 114
+    # `recipe_for` answers None until Smelt Dark Iron.
     SKILL_IDS["mining"]: (
         Recipe(
             2657,
@@ -2739,13 +2741,40 @@ BAG_RECIPES: dict = {
 }
 
 
+# THE SUPPLY CAST A RUNG EATS (#2415), kept apart from RECIPES the way
+# ROD_RECIPES and BAG_RECIPES are: rung spell -> the recipes cast first while
+# its own reagent is missing. Smelt Tin (3304) overlaps Smelt Bronze (2659)
+# at Mining 65-74 (trainer floor 65, grey 75; the MINING AND SMELTING table
+# above), and a miner who gathered past 74 still needs its Tin Bar, so the
+# supply cast follows the Bronze rung rather than claiming a bracket of its
+# own. Past its grey it grants no point; it is cast for the rung it feeds,
+# the same reading craft_rhythm.BOLT_FED holds for a bolt. `min_skill` is
+# the trainer rank and `max_skill` the Bronze rung's top.
+RUNG_SUPPLY: dict = {
+    2659: (
+        Recipe(
+            3304,
+            "Smelt Tin",
+            min_skill=65,
+            max_skill=114,
+            focus=3,
+            note="1x Tin Ore (2771) -> 1x Tin Bar (3576); "
+            "RequiresSpellFocus = 3 (Forge), no tool, trainer-taught "
+            "(AcquireMethod 0, grey 75); the Tin Bar Smelt Bronze eats",
+        ),
+    ),
+}
+
+
 def known_recipes():
-    """Every recipe this module can name: the ladder, then the family's bags."""
+    """Every recipe this module can name: ladder, bags, rods and supply."""
     for recipes in RECIPES.values():
         yield from recipes
     for recipes in BAG_RECIPES.values():
         yield from recipes
     for recipes in ROD_RECIPES.values():
+        yield from recipes
+    for recipes in RUNG_SUPPLY.values():
         yield from recipes
 
 
@@ -2927,7 +2956,9 @@ QUEST_TAUGHT = frozenset({14891})
 # ordinary trainer of its trade in each capital (trainer ids 58-60, 61-63,
 # 65-67, 72-74, 81-83 and 84-92), so the nearest trainer of the trade sells
 # it. Smelt Bronze (trainer ids 78-80) and Bronze Framework (84-92) are
-# read from the pinned core's base trainer_spell.sql, 2026-12-04.
+# read from the pinned core's base trainer_spell.sql, 2026-12-04; Smelt Tin
+# is the same file's row at those Mining trainers (78-80, rank 65, 50
+# copper), read 2026-12-10.
 # mod-overseer's TrainOnArrival buys a trade's recipes at this price once
 # a learn errand brings the member to that trainer (mod-overseer#862);
 # guildjobs.recipes_due reads this table to write that errand only when the
@@ -2944,6 +2975,7 @@ TRAINER_RECIPES: dict[int, tuple[int, int]] = {
     18629: (260, 20000),  # Runecloth Bandage
     18630: (290, 20000),  # Heavy Runecloth Bandage
     # MINING
+    3304: (65, 50),  # Smelt Tin, the Bronze rung's supply cast
     2659: (65, 200),  # Smelt Bronze
     # BLACKSMITHING
     3320: (25, 100),  # Rough Grinding Stone
