@@ -15,11 +15,13 @@
 # - Og's homebind is moved to Beldin Steelgrill. The family is bound at the Stormwind inn in the realm, and
 #   the errand hearths a far member whose stone lands at the hub (townerrand.to_hearth), which would bring
 #   Og to the leader and hide the case. A member whose stone lands elsewhere is the live case: Zork's did.
-# - Og carries no free general slot in the realm (a full backpack and four full bags), and every roster
-#   member holds only stacks the vendor pass keeps (issue 3731), which releases a member with nothing a
-#   vendor will buy from the bag-room hold. `free_backpack_slots` frees two backpack slots and two grey
-#   vendor-junk stacks refill them, so Og stays at 0 free with stacks a vendor buys, keeps the family's
-#   bag-room hold, and has something to sell. The start preconditions witness the bag state.
+# - Og's bag state in the realm copy drifts with play, and assuming it full made the first batch INVALID
+#   (issue 4200: 12 backpack items, so the two grants left 14, and the worn bags had room too). Every
+#   roster member holds only stacks the vendor pass keeps (issue 3731), which releases a member with
+#   nothing a vendor will buy from the bag-room hold, so `free_backpack_slots` frees two backpack slots
+#   for two named grey vendor-junk stacks and `free_slots: 0` then fills every general slot still empty
+#   (backpack and worn general bags) with grey vendor junk in the throwaway copy. Og starts at 0 free
+#   with stacks a vendor buys whatever the copy held. The start preconditions witness the bag state.
 # - Everyone is put on job `rest`, so no quest or gathering aim holds the travel column the vendor aim needs
 #   (`_write_trade_errand` retasks only an idle traveller). The campaign the errand waits for is the
 #   family's queued row in the realm copy; a start precondition makes a template without one INVALID.
@@ -29,9 +31,10 @@
 # the errand starts after the window opens, so this is within 20 minutes of the errand starting).
 #
 # The criterion is narrower than the issue's box and matches no checkbox, so a pass posts evidence and
-# ticks nothing. The box also asks that the "at the bag floor" hold ends. That is left out: every
-# member starts at 0 free slots and two grey stacks lift Og to only 2, still under the floor of 3, so no
-# sale here can end the family's hold.
+# ticks nothing. The box also asks that the "at the bag floor" hold ends. That is left out: the filler
+# stacks are sellable, so how far one sale lifts Og depends on how much room the copy happened to have,
+# and the other members' state is the copy's too, so the family's hold ending is not a state this decree
+# forces.
 #
 # Why the control fails: a bridge without the fix never names a same-map member as cut off (its line read
 # "cut off on another map"), so the line check fails; Og also writes no sale there unless it walks to a
@@ -65,7 +68,8 @@ cast:
       items:
         - {name: "Tarnished Silver Necklace"}
         - {name: "Chipped Boar Tusk"}
-    ceiling: "two grey vendor-junk stacks refilling the two backpack slots the world's copy frees; nothing else granted"
+      free_slots: 0
+    ceiling: "two named grey vendor-junk stacks, then grey vendor-junk filler in every general slot the throwaway copy still has empty; nothing else granted"
 act:
   # A job row for a character who is not online is refused ("target not online"); the cast-online
   # precondition holds the act until the roster has logged in. Og is named on its own, so the family
@@ -91,16 +95,16 @@ observe:
     sql: |
       SELECT COUNT(*) FROM character_inventory WHERE guid = @Og AND bag = 0 AND slot BETWEEN 23 AND 38
     expect: {scalar: "= 16"}
-  - name: og-worn-bags-hold-at-most-three-free-slots
+  - name: og-worn-general-bags-are-full
     role: precondition
     when: start
     sql: |
-      SELECT SUM(it.ContainerSlots - (SELECT COUNT(*) FROM character_inventory ci WHERE ci.guid = b.guid AND ci.bag = b.item))
+      SELECT COALESCE(SUM(it.ContainerSlots - (SELECT COUNT(*) FROM character_inventory ci WHERE ci.guid = b.guid AND ci.bag = b.item)), 0)
       FROM character_inventory b
       JOIN item_instance ii ON ii.guid = b.item
       JOIN acore_world.item_template it ON it.entry = ii.itemEntry
-      WHERE b.guid = @Og AND b.bag = 0 AND b.slot BETWEEN 19 AND 22
-    expect: {scalar: "<= 3"}
+      WHERE b.guid = @Og AND b.bag = 0 AND b.slot BETWEEN 19 AND 22 AND it.class = 1 AND it.subclass = 0
+    expect: {scalar: "= 0"}
   - name: og-starts-far-from-the-leader-on-the-same-map
     role: precondition
     when: start

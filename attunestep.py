@@ -414,8 +414,14 @@ class Seats:
     line: str
 
 
-def seat_moves(facts: Facts) -> Seats:
-    """Each seat that can go to Lothos now, and the line naming the rest."""
+def seat_moves(facts: Facts, levelling=frozenset()) -> Seats:
+    """Each seat that can go to Lothos now, and the line naming the rest.
+
+    `levelling` names the seats still levelling to the cap first
+    (guildjobs.levelling_first): the guild job rung never walks them to
+    Lothos (guildjobs.attune_due leaves them out), so the line names them
+    apart and never counts them among the seats that go. Their quest row is
+    kept in `moves`, so nothing a pass decides changes."""
     members = tuple(facts.members)
     if not members:
         return Seats({}, "")
@@ -426,11 +432,16 @@ def seat_moves(facts: Facts) -> Seats:
     attuned = [m for m in members if m.rewarded]
     holding = [m for m in members if not m.rewarded and not need(m)]
     parts = ["%d of %d attuned" % (len(attuned), len(members))]
-    if ready:
-        going = [m for m, _ in ready]
+    going = [m for m, _ in ready if m.name not in levelling]
+    later = [m for m, _ in ready if m.name in levelling]
+    if going:
         parts.append(
             "%s go%s to Lothos Riftwaker"
             % (_names(going), "es" if len(going) == 1 else "")
+        )
+    if later:
+        parts.append(
+            "%s level%s to %d first" % (_names(later), _s(later), raidready.LEVEL_CAP)
         )
     if holding:
         parts.append(
