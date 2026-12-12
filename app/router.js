@@ -148,6 +148,10 @@ export function resolve(route) {
     if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
     return { view: "nextguilds", section: "", params: g ? { guild: g } : {} };
   }
+  if (top === "next" && p[1] === "members") {
+    if (p.length > 2) return { view: "notfound", section: "", params: {} };
+    return { view: "nextmembers", section: "", params: {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
   return { view: "notfound", section: "", params: {} };
 }
