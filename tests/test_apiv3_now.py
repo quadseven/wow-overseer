@@ -874,7 +874,7 @@ class ThePayload(unittest.TestCase):
         # Every roster member sits in a drawn family, as on the realm:
         # the old fixture drew ten family members beside 172 roster rows.
         families = {}
-        for guild, prefix in (("Alphaguild", "Alpha"), ("Betaguild", "Beta")):
+        for prefix in ("Alpha", "Beta"):
             names = [_name(prefix, i) for i in range(86)]
             for start in range(0, len(names), 5):
                 group = names[start : start + 5]
