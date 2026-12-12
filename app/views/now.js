@@ -4,8 +4,9 @@
 // at the foot each guild's dungeon ladder. Read-only: the live tiles watch
 // broadcasts that are already running and start nothing.
 
-import { html, raw, ago, duration, plural, notMeasured, state, skeletons, STATUS, readState } from "../ui.js";
+import { html, raw, ago, duration, plural, notMeasured, pageHead, state, skeletons, STATUS, readState } from "../ui.js";
 import * as D from "./now/data.js";
+import { buildSummary } from "./now/summary.js";
 import { fromClock } from "../models/time.js";
 import { roster as rosterModel } from "../models/roster.js";
 import { guildRuns } from "../models/guildruns.js";
@@ -57,26 +58,8 @@ function ghostChip(gh) {
   return chip("ghost", gh ? plural(gh.length, "ghost") : "Ghosts not measured", "#/members?ghost=1", gh ? gh.length : null);
 }
 
-// One sentence under the chips: ghost names and longest stuck (plus stalled
-// leader explanation when relevant), without repeating any problem count.
-function needsNote(need) {
-  const parts = [];
-  const gh = need.ghosts;
-  if (gh && gh.length) parts.push("ghosts: " + gh.map((g) => g.name).join(", "));
-  const st = need.stuck;
-  if (st && st.list.length) {
-    const longest = st.longest === null ? "longest stuck not measured" : "longest stuck " + duration(st.longest);
-    const stalls = st.stalls ? " (" + (st.stalls === 1 ? "1 leads a stalled family" : st.stalls + " lead stalled families") + ")" : "";
-    parts.push(longest + stalls);
-  }
-  if (!parts.length) return "";
-  const joined = parts.join("; ");
-  const sentence = joined.charAt(0).toUpperCase() + joined.slice(1) + ".";
-  return html`<p class="needs-note muted">${sentence}</p>`;
-}
-
-// What needs the operator, read once per draw: the chips under the page head
-// are the only Attention surface on Now.
+// What needs the operator, read once per draw: shared by the summary and
+// the status chips under the page head.
 function needs(ctx) {
   return {
     stuck: D.stuck(ctx.get("/api/v2/stuck")),
@@ -84,9 +67,7 @@ function needs(ctx) {
   };
 }
 
-function chips(ctx, agendas, need) {
-  const gr = guildRuns(ctx.get("/api/guildruns"));
-  const runs = gr.insideNow();
+function chips(ctx, agendas, need, gr, runs) {
   const runsHref = "#/guilds/" + firstGuild() + "/runs";
   const fresh = gr.newSince(fromClock(ctx.previousVisit));
   const list = [
@@ -97,7 +78,7 @@ function chips(ctx, agendas, need) {
       : chip("inside", "Runs inside not measured", runsHref, null),
   ];
   if (fresh) list.push(chip("new", plural(fresh, "run") + " new since your last visit", runsHref, fresh));
-  return html`<div class="nchips" role="group" aria-label="What needs you">${list}</div>${needsNote(need)}`;
+  return html`<div class="nchips" role="group" aria-label="What needs you">${list}</div>`;
 }
 
 // ---- the realm, one line in the page head ------------------------------------------
@@ -388,10 +369,13 @@ export default {
   render(ctx) {
     const agendas = D.familyKeys().map((f) => ctx.get(D.agendaPath(f)));
     const need = needs(ctx);
-    const head = html`<header class="page-head now-head"><h1>Now</h1>${realmLine(ctx)}</header>
-${chips(ctx, agendas, need)}`;
-    const fams = familiesSection(ctx, agendas);
     const runsRead = ctx.get("/api/guildruns");
+    const gr = guildRuns(runsRead);
+    const runs = gr.insideNow();
+    const summary = buildSummary({ eye: ctx.get("/api/eye"), agendas, need, runs });
+    const head = html`${pageHead("Now", summary, realmLine(ctx), "now-head")}
+${chips(ctx, agendas, need, gr, runs)}`;
+    const fams = familiesSection(ctx, agendas);
     const liveRead = ctx.get(LIVE_READ);
     const spRead = ctx.get(WATCH_READ);
     const opRead = ctx.get(WATCH_OPERATOR);
