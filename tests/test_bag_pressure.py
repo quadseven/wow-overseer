@@ -385,13 +385,67 @@ class TheLeaderSellsOnlyAtACounterItStaysAt(unittest.TestCase):
         self.assertEqual(("Grug",), self.queue(at_counter=True))
         self.assertEqual(("Grug",), self.queue(at_counter=True, walking=True))
 
-    def test_leaving_is_a_vendor_ask_another_errand_refused(self):
-        self.assertTrue(leader_leaving(bag_pressure.VENDOR_ERRAND_AIM, aimed=False))
-        self.assertFalse(leader_leaving(bag_pressure.VENDOR_ERRAND_AIM, aimed=True))
-        self.assertFalse(leader_leaving(bag_pressure.VENDOR_ERRAND_HOLD, aimed=False))
-        self.assertFalse(
-            leader_leaving(bag_pressure.VENDOR_ERRAND_RELEASE, aimed=False)
+    def test_leaving_is_another_errand_on_the_column_this_pass_did_not_take(self):
+        # Grug at 03:53:36: the auction pass held 'auctioneer' and the vendor
+        # ask was refused, so it was walking off the counter.
+        self.assertTrue(leader_leaving("auctioneer", aimed=False))
+        self.assertFalse(leader_leaving("auctioneer", aimed=True))
+        self.assertFalse(leader_leaving("vendor", aimed=False))
+
+    def test_a_refused_ask_on_an_empty_column_is_not_leaving(self):
+        """Elder review on ac24260c: the town slot also refuses an ask for a
+        reason that leaves the leader standing (a starved pass owed the free
+        column, a dead or instanced leader). No errand on the column is no
+        walk, so a leader standing in sell reach keeps its rows."""
+        self.assertFalse(leader_leaving("", aimed=False))
+        self.assertFalse(leader_leaving(None, aimed=False))
+
+
+# Grug at 03:53:42 on wow-dev 2026-12-12: 7.3 yards from Kyra Boucher, per-axis
+# 4.3/5.9/0.1, inside TOWN_COUNTER_YARDS but outside the core's 5 yard reach.
+GRUG_AT_7_3 = (4.3, 5.9, 0.1)
+# Bork in the same pass: 2.5 yards, inside reach.
+BORK_AT_2_5 = (2.3, 1.1, 0.1)
+
+
+class TheSellReachIsTheModulesOwn(unittest.TestCase):
+    """#4222: DoSell refuses unless GetNPCIfCanInteractWith passes, which is
+    INTERACTION_DISTANCE, 5 yards; the town box is 8."""
+
+    def test_the_reach_is_interaction_distance_not_the_town_box(self):
+        self.assertEqual(5.0, bag_pressure.SELL_REACH_YARDS)
+
+    def test_a_seller_standing_7_3_yards_off_is_not_in_reach(self):
+        self.assertFalse(bag_pressure.in_sell_reach(GRUG_AT_7_3))
+
+    def test_a_seller_inside_5_yards_is_in_reach(self):
+        self.assertTrue(bag_pressure.in_sell_reach(BORK_AT_2_5))
+        self.assertTrue(bag_pressure.in_sell_reach((3.0, 4.0, 0.0)))
+
+    def test_an_unread_position_is_not_in_reach(self):
+        self.assertFalse(bag_pressure.in_sell_reach(None))
+        self.assertFalse(bag_pressure.in_sell_reach((None, 1.0, 0.0)))
+
+    def test_a_standing_leader_7_3_yards_off_is_aimed_to_close_the_gap(self):
+        """The bounded same-vendor retry: the town box reads 'at a counter'
+        and the old step held an aim nobody wrote, so the leader stood at 7.3
+        yards for good. Out of reach it is AIM: the vendor keyword walks it to
+        the nearest vendor and the module closes the last yards
+        (CounterArrival::CloseTheGap) before the next pass writes rows."""
+        at = bag_pressure.at_sell_counter(True, GRUG_AT_7_3)
+        self.assertFalse(at)
+        self.assertEqual(
+            bag_pressure.VENDOR_ERRAND_AIM,
+            bag_pressure.vendor_errand_step(at, 0, pressure=True),
         )
+        inside = bag_pressure.at_sell_counter(True, BORK_AT_2_5)
+        self.assertEqual(
+            bag_pressure.VENDOR_ERRAND_HOLD,
+            bag_pressure.vendor_errand_step(inside, 0, pressure=True),
+        )
+
+    def test_no_counter_in_the_town_box_is_never_at_a_sell_counter(self):
+        self.assertFalse(bag_pressure.at_sell_counter(False, BORK_AT_2_5))
 
 
 class BindingIsAFactAboutTheCopy(unittest.TestCase):
