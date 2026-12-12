@@ -3877,3 +3877,30 @@ def disenchant_route(holder: str, facts, enchanters: dict):
         key=lambda name: (-int(enchanters[name]), name),
     )
     return (GIVE_TO_ENCHANTER, able[0]) if able else None
+
+
+def disenchant_arrivals(gifts, carried_by: dict) -> tuple:
+    """(enchanter, item guid) for each routed gift that has actually landed.
+
+    `gifts` is (enchanter, command) pairs from this route's give rows, whose
+    command is exactly `guid:N`; `carried_by` maps an item guid to the member
+    carrying it now. A gift still in transit, refused for full bags, or moved
+    on to somebody else is not an arrival, so no named disenchant is written
+    for it and none can time out waiting for an item that is not there
+    (#2411). Repeat rows name an item once, in gift order.
+    """
+    out = []
+    seen = set()
+    for enchanter, command in gifts:
+        text = str(command or "")
+        if not enchanter or not text.startswith("guid:"):
+            continue
+        digits = text[len("guid:") :]
+        if not digits.isdigit():
+            continue
+        guid = int(digits)
+        if guid <= 0 or guid in seen or carried_by.get(guid) != enchanter:
+            continue
+        seen.add(guid)
+        out.append((str(enchanter), guid))
+    return tuple(out)

@@ -13,6 +13,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import bag_pressure  # noqa: E402
+import lootpolicy  # noqa: E402
 
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
@@ -168,6 +169,82 @@ class TheEnchantersAreTheGuildsToo(unittest.TestCase):
         self.assertEqual(
             (bag_pressure.GIVE_TO_ENCHANTER, "Oz"),
             bag_pressure.disenchant_route("Zarnok", facts(), {"Oz": 13, "Groovy": 0}),
+        )
+
+
+class TheNamedDisenchantWaitsForTheGift(unittest.TestCase):
+    """A named row written with the give can time out in transit (#2411).
+
+    The diagnosis read a named disenchant that ended because the item never
+    reached the enchanter inside the module's window, while the transfer
+    itself took longer. The give is therefore the only row written up front;
+    the disenchant is written by a later pass, and only for an item the
+    enchanter is actually carrying then.
+    """
+
+    GIFTS = (("Oz", "guid:41"),)
+
+    def test_a_delayed_gift_is_not_an_arrival_yet(self):
+        self.assertEqual(
+            (), bag_pressure.disenchant_arrivals(self.GIFTS, {41: "Zarnok"})
+        )
+
+    def test_the_same_gift_arrives_once_the_enchanter_carries_it(self):
+        self.assertEqual(
+            (("Oz", 41),),
+            bag_pressure.disenchant_arrivals(self.GIFTS, {41: "Oz"}),
+        )
+
+    def test_a_gift_that_never_lands_writes_no_disenchant(self):
+        # Full recipient bags, a refusal, or the piece moving on: in every
+        # case the enchanter does not carry it, so nothing is named.
+        for carried in ({}, {41: "Zarnok"}, {42: "Oz"}):
+            with self.subTest(carried=carried):
+                self.assertEqual(
+                    (), bag_pressure.disenchant_arrivals(self.GIFTS, carried)
+                )
+
+    def test_repeat_and_malformed_gift_rows_name_an_item_once(self):
+        gifts = (
+            ("Oz", "guid:41"),
+            ("Oz", "guid:41"),
+            ("Oz", "guid:41 count:1"),
+            ("Oz", "send item:42 subject:x"),
+            ("", "guid:43"),
+        )
+        self.assertEqual(
+            (("Oz", 41),),
+            bag_pressure.disenchant_arrivals(gifts, {41: "Oz", 42: "Oz", 43: "Oz"}),
+        )
+
+    def test_the_give_is_written_without_its_disenchant(self):
+        body = function_text("_disenchant_instead")
+        self.assertIn("_insert_give_once(", body)
+        self.assertNotIn('command + " count:1"', body)
+
+    def test_arrival_is_rejudged_before_anything_is_broken_down(self):
+        body = function_text("_write_arrived_disenchant")
+        insert = body.index("INSERT INTO overseer_command")
+        for gate in (
+            "_DISENCHANT_ROUTED_SQL",
+            "_KEEP.blocks(",
+            "_epic_blocks(",
+            "bag_pressure.disenchant_route(",
+        ):
+            with self.subTest(gate=gate):
+                self.assertLess(body.index(gate), insert)
+        self.assertIn('"disenchant")', body)
+
+    def test_a_genuine_gear_upgrade_is_never_disenchanted(self):
+        upgrade = lootpolicy.Verdict(lootpolicy.UPGRADE, "an upgrade")
+        self.assertFalse(lootpolicy.allowed(upgrade, "disenchant"))
+
+    def test_the_sweep_runs_above_the_vendor_gates(self):
+        start = BRIDGE.index("    async def _vendor_once(")
+        body = BRIDGE[start : BRIDGE.index("\n    async def ", start + 1)]
+        self.assertLess(
+            body.index("_write_arrived_disenchants"),
+            body.index("family_town_run_needed"),
         )
 
 
