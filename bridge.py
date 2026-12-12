@@ -1645,7 +1645,7 @@ def _member_zones(names: list) -> dict:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT name, zone_id FROM characters WHERE name IN (%s)"
-                % placeholders,
+                % placeholders,  # noqa: S608 - placeholder count from len(names), values still bound
                 names,
             )
             return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
