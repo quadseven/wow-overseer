@@ -6126,12 +6126,12 @@ def _inventory_frame(name: str, names, where: str) -> dict:
     return vclient.build_inventory(rows, CLIENT_ICONS, where)
 
 
-def member_inventory_payload(wanted: str, where: str) -> dict:
+def member_inventory_payload(wanted: str, where: str) -> dict | None:
     """The client bags or bank frame for one scoped member, for a read
-    that composes it in process. A name outside the closed set raises."""
+    that composes it in process, or None outside the closed set."""
     scope = _member_client_scope(wanted)
     if scope is None or where not in (vclient.BAGS, vclient.BANK):
-        raise OSError("not a scoped member inventory")
+        return None
     name, key, names = scope
     payload = _inventory_frame(name, names, where)
     payload.setdefault("name", name)

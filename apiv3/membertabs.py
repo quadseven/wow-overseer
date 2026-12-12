@@ -69,8 +69,10 @@ def _unknowns(tab: str, payload) -> list:
         return ["quests.member"]
     if tab == "activity" and payload.get("level") is None:
         return ["activity.level"]
-    if tab == "bags" and payload.get("money") is None:
-        return ["bags.money"]
+    if tab in ("bags", "bank") and payload.get("money") is None:
+        # A bank note is null when no empty-bank sentence is owed, so
+        # only the null purse is an unknown here.
+        return [f"{tab}.money"]
     return []
 
 
