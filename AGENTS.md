@@ -381,6 +381,8 @@ Merging deploys nothing. A push to `main` publishes `ghcr.io/quadseven/wow-overs
 
 This section is this repo's own notes; the shared block above the marker is what the sync replaces.
 
+Work moves through this repo as tickets and pull requests. A ticket is claimed with `claim:<name>`, worked on, then opened as a PR. The PR must pass `Grug - Chief` (PR body shape), `Grug - Elder` (code review), CI checks, and leak-scan before merging. Merges go through the repo's merge gate; `--admin` is never used. Approved PRs are merged by the author or the merge gate script.
+
 **Claims.** Put `claim:<name>` on a ticket before starting, and create the label if this repo lacks it. Check first and skip a ticket already held.
 
 **Labels.** `loom:ticket` marks every ticket. `wait:*` names why a ticket is held. `needs:human` is an ask for a person.
