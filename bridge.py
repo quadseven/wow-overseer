@@ -4778,17 +4778,23 @@ def _admission_facts(names, mode: str) -> campaignqueue.Facts:
     # name the same gate `_drive_dungeon` stops at. Looked up, as the gear
     # helpers are, because the campaign tests load this without it.
     window = globals().get("_craft_window_open_for")
+    free_slots = _fetch_free_slots(names)
+    # The members no vendor trip can free (#3731), so the stuck gate drops
+    # them as `_drive_dungeon` does. Looked up like the craft window.
+    cannot = globals().get("_vendor_cannot_relieve")
     return campaignqueue.Facts(
         errand_active=_town_errand_active(names),
         gear=gear,
         mailed=_mail_gear_holders(names),
         gear_since=_GEAR_HOLD_SINCE.get(key),
-        free_slots=_fetch_free_slots(names),
+        free_slots=free_slots,
         hold=_BAG_HOLD.get(key),
         armed=any(job == mode for job in _jobs_of(names).values()),
         town_since=_TOWN_FIRST_SINCE.get(key),
         stall=_queue_stall_floor(names),
         craft_window=bool(window is not None and window(names)),
+        cannot_relieve=(frozenset(cannot(names, free_slots))
+                        if cannot is not None else frozenset()),
     )
 
 
