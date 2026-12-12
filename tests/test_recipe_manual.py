@@ -394,18 +394,14 @@ class TheBridgeReallyRunsIt(unittest.TestCase):
         ):
             self.assertIn(table, self.source, table)
 
-    def test_the_reconcile_names_the_narrow_faults_and_lets_bugs_rise(self):
+    def test_the_reconcile_catches_by_class_not_by_everything(self):
         """`except Exception` made a TypeError in the pass read as the
-        realm's missing schema. The narrow faults are named - 1054 and 1146,
-        the same degrade `_errand_traveller` makes - and everything else
-        rises to the protect cycle's handler, the rule
-        tests/test_collation_split.py pins for `_errand_traveller`."""
+        realm's missing schema. Which codes degrade and which rise is
+        exercised in TheReconcileDegradesOnlyTheMissingSchema below."""
         method = self.source[
             self.source.index("async def _reconcile_recipe_manuals(self)") :
         ]
         method = method[: method.index("async def _conjure")]
-        self.assertIn("except pymysql.err.MySQLError as exc:", method)
-        self.assertIn("exc.args[0] in (1054, 1146)", method)
         self.assertNotIn("except Exception", method)
 
 
@@ -447,18 +443,27 @@ class TheGuardsSurviveARealmWithoutThem(unittest.TestCase):
                 self.assertEqual(ns["_recipe_manual_rows"](), [])
 
     def test_a_healthy_realm_answers_the_facts_the_gates_read(self):
-        ns = _fact_ns(scripts=[[_ROSTER_ROWS, _CHAR_ROWS, _SKILL_ROWS, (), ()]])
-        rows = ns["_recipe_manual_rows"]()
-        self.assertEqual([row_.character for row_ in rows], ["Grug"])
-        self.assertEqual(rows[0].cooking, 75)
-        self.assertEqual(rows[0].money, 500)
-        self.assertEqual(rows[0].race, 1)
-        self.assertEqual(rows[0].spell_8607, 0)
-        self.assertEqual(rows[0].item_6892, 0)
-        plan = recipemanual.plan(rows)
-        self.assertEqual(
-            ("6892:1465",), tuple(p.buy_recipe_item for p in plan.purchases)
-        )
+        """The rows are judged by what the plan does with them, and the
+        boundaries come from the ticket, not from the fixture: the manual
+        costs 250 copper, is learned at Cooking 40, and Drac Roughcut (1465)
+        sells it to the Alliance while Andrew Hilbert (3556) sells it to the
+        Horde. A read that dropped or misrouted money, Cooking or race moves
+        one of these answers."""
+
+        def bought(money=500, cooking=75, race=1):
+            chars = ({"guid": 7, "name": "Grug", "money": money, "race": race},)
+            skills = ({"guid": 7, "value": cooking},)
+            ns = _fact_ns(scripts=[[_ROSTER_ROWS, chars, skills, (), ()]])
+            rows = ns["_recipe_manual_rows"]()
+            plan = recipemanual.plan(rows)
+            return tuple((p.character, p.buy_recipe_item) for p in plan.purchases)
+
+        self.assertEqual(bought(), (("Grug", "6892:1465"),))
+        self.assertEqual(bought(race=2), (("Grug", "6892:3556"),))
+        self.assertEqual(bought(money=250), (("Grug", "6892:1465"),))
+        self.assertEqual(bought(money=249), ())
+        self.assertEqual(bought(cooking=40), (("Grug", "6892:1465"),))
+        self.assertEqual(bought(cooking=39), ())
 
     def test_the_helper_interpolates_only_the_known_facts(self):
         ns = _fact_ns()
@@ -517,6 +522,75 @@ class TheGuardsSurviveARealmWithoutThem(unittest.TestCase):
         ns = _fact_ns(scripts=[[_MySQLError(1213, "deadlock")]])
         with self.assertRaises(_MySQLError):
             ns["_run_recipe_manual_plan"](statements)
+
+
+def _reconcile_ns(rows_fault):
+    """`Bridge._reconcile_recipe_manuals` exec'd from bridge.py, with the row
+    read replaced by one that raises `rows_fault`."""
+    import asyncio
+
+    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
+    bridge_cls = next(
+        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Bridge"
+    )
+    method = next(
+        n
+        for n in bridge_cls.body
+        if getattr(n, "name", "") == "_reconcile_recipe_manuals"
+    )
+
+    def _rows():
+        raise rows_fault
+
+    ns = {
+        "asyncio": asyncio,
+        "pymysql": _PYMYSQL,
+        "log": _Log(),
+        "recipemanual": recipemanual,
+        "_recipe_manual_rows": _rows,
+        "_run_recipe_manual_plan": lambda statements: 0,
+    }
+    exec(  # noqa: S102 - the subject under test is exactly this source
+        compile(ast.Module(body=[method], type_ignores=[]), str(BRIDGE), "exec"),
+        ns,
+    )
+    return ns
+
+
+class TheReconcileDegradesOnlyTheMissingSchema(unittest.TestCase):
+    """1054 (ER_BAD_FIELD_ERROR) and 1146 (ER_NO_SUCH_TABLE) are the realm
+    that has not shipped the errand schema: logged, named and left. 1213
+    (ER_LOCK_DEADLOCK) is a real fault of a realm that has the schema, and
+    a TypeError is a bug: both rise to the protect cycle's handler."""
+
+    def run_pass(self, fault):
+        import asyncio
+
+        ns = _reconcile_ns(fault)
+        me = types.SimpleNamespace(_town_slot=types.SimpleNamespace(learn_waits=None))
+        result = asyncio.run(ns["_reconcile_recipe_manuals"](me))
+        return result, ns["log"].lines
+
+    def test_1054_and_1146_are_logged_with_the_error_and_left(self):
+        for code, text in (
+            (1054, "Unknown column 'buy_recipe_item' in 'field list'"),
+            (1146, "Table 'overseer_roster' doesn't exist"),
+        ):
+            with self.subTest(code=code):
+                result, lines = self.run_pass(_MySQLError(code, text))
+                self.assertIsNone(result)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn("recipe-manual", lines[0])
+                self.assertIn(text, lines[0])
+
+    def test_a_deadlock_rises(self):
+        with self.assertRaises(_MySQLError) as caught:
+            self.run_pass(_MySQLError(1213, "Deadlock found"))
+        self.assertEqual(caught.exception.args[0], 1213)
+
+    def test_a_bug_rises(self):
+        with self.assertRaises(TypeError):
+            self.run_pass(TypeError("bad"))
 
 
 if __name__ == "__main__":

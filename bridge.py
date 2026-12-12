@@ -33196,7 +33196,8 @@ class Bridge(discord.Client):
                 # rises to the protect cycle's handler as one.
                 log.warning(
                     "recipe-manual: this realm is missing the tables or "
-                    "columns the manual plan reads, so no purchase waits"
+                    "columns the manual plan reads (%s), so no purchase waits",
+                    exc,
                 )
                 return
             raise
