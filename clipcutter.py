@@ -15,7 +15,9 @@ import logging
 import hmac
 import os
 import re
+import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -79,6 +81,9 @@ _DROP = (
     + " WHERE id = %s AND state IN ('pending', 'cutting')"
 )
 DROP_STATES = ("no_view", "failed")
+# One frame, bounded: a clip the decoder cannot read in this long gets no
+# poster, and the upload that carried it still lands.
+POSTER_SECONDS = 30
 
 
 def check_token(sent, expected: str):
@@ -130,6 +135,73 @@ def file_name(row_id: int, kind: str) -> str | None:
     if not isinstance(kind, str) or not _KIND.fullmatch(kind):
         return None
     return "clip-%d-%s.mp4" % (row_id, kind)
+
+
+def poster_name(name) -> str | None:
+    """The poster beside a saved clip, or None for a name that is not one
+    plain MP4 file name. The stem is the row's own, so a poster can never
+    name another clip or leave the clip folder."""
+    if not isinstance(name, str) or name != os.path.basename(name):
+        return None
+    if name.startswith(".") or not name.endswith(".mp4") or len(name) <= 4:
+        return None
+    return name[:-4] + ".jpg"
+
+
+def write_poster(video: str) -> bool:
+    """Cut one JPEG frame beside `video`, True when it landed.
+
+    The frame a second in is asked first, so a clip that opens on a fade
+    still shows the moment; a clip shorter than that gives its first frame.
+    Best effort by design: no decoder, an unreadable body or a slow decode
+    leaves no poster and no part behind, never a failed upload; a folder
+    or decoder that refuses with an OS error also logs one warning. The decoder
+    is named by path and every argument is a separate word, so nothing in a
+    file name reaches a shell."""
+    name = poster_name(os.path.basename(video))
+    decoder = shutil.which("ffmpeg")
+    if name is None or decoder is None:
+        return False
+    root = os.path.dirname(video) or "."
+    target = os.path.join(root, name)
+    for seek in ("1", "0"):
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=PART_PREFIX, suffix=PART_SUFFIX, dir=root)
+            os.close(fd)
+            got = subprocess.run(
+                [
+                    decoder,
+                    "-v",
+                    "error",
+                    "-ss",
+                    seek,
+                    "-i",
+                    video,
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "4",
+                    "-f",
+                    "image2",
+                    "-y",
+                    tmp,
+                ],
+                capture_output=True,
+                timeout=POSTER_SECONDS,
+                check=False,
+            )
+            if got.returncode == 0 and os.path.getsize(tmp) > 0:
+                os.replace(tmp, target)
+                return True
+        except subprocess.TimeoutExpired:
+            return False
+        except OSError as exc:
+            log.warning("clip poster %s not written: %s", name, exc.strerror or exc)
+            return False
+        finally:
+            _discard(tmp)
+    return False
 
 
 def clean_note(raw) -> str:
@@ -487,6 +559,7 @@ def _store(connect, raw_id, rfile, length, root, note, clock, bound, stream_path
             if not landed:
                 _discard(target)
                 return _moved(_lookup(cur, row["id"]) or row)
+            write_poster(target)
             return 200, _public(_lookup(cur, row["id"]), *_COLUMNS.split(", "))
     finally:
         _discard(tmp)

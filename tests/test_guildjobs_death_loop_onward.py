@@ -148,7 +148,7 @@ class TheHearthAlone(unittest.TestCase):
         )
         self.assertEqual([r.kind for r in step.rows], ["hearth"])
 
-    def test_a_member_at_the_cap_keeps_the_hearth_alone(self):
+    def test_a_capped_member_hearths_then_walks_on_outside_the_loop(self):
         m = bound_in_elwynn(level=guildlevel.LEVEL_CAP)
         step = guildjobs.death_loop_hearth(
             m,
@@ -157,7 +157,12 @@ class TheHearthAlone(unittest.TestCase):
             leveling(),
             guildroute.FAR_WALK_YARDS,
         )
-        self.assertEqual([r.kind for r in step.rows], ["hearth"])
+        self.assertEqual([r.kind for r in step.rows], ["hearth", "job"])
+        hearth, walk = step.rows
+        self.assertEqual((hearth.kind, hearth.command), ("hearth", "use"))
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:"), walk)
+        spawn = int(walk.command.split()[1].split(":")[1])
+        self.assertNotIn(spawn, HILLSBRAD_HUBS)
 
 
 if __name__ == "__main__":

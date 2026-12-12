@@ -487,11 +487,31 @@ class WriterGateTest(unittest.TestCase):
         self.assertFalse(wrote)
         self.assertEqual(self.inserts(), [])
 
-    def test_the_sale_pass_never_vendors_a_soulbound_rare(self):
-        self.facts[FLEETFOOT_GUID] = boe_rare(instance_flags=1)
+    def test_a_soulbound_rare_for_a_guildmate_goes_to_an_enchanter_first(self):
+        # Soulbound to a priest who cannot wear mail, it can never reach the
+        # guildmate who wants it: a family enchanter breaks it down (#4204).
+        self.facts[FLEETFOOT_GUID] = boe_rare(instance_flags=1, disenchant_skill=200)
         self.wanted[FLEETFOOT_GUID] = ("Zrog",)
-        wrote = self.bridge._insert_sell(self.candidate("Ugga", FLEETFOOT_GUID, 3))
+        with (
+            mock.patch.object(
+                self.bridge, "_family_enchanters", return_value={"Og": 300}
+            ),
+            mock.patch.object(
+                self.bridge, "_disenchant_instead", return_value=0
+            ) as route,
+        ):
+            wrote = self.bridge._insert_sell(self.candidate("Ugga", FLEETFOOT_GUID, 3))
         self.assertFalse(wrote)
+        route.assert_called_once_with("Ugga", FLEETFOOT_GUID)
+        self.assertEqual(self.inserts(), [])
+
+    def test_a_soulbound_rare_nobody_can_break_down_is_sold(self):
+        # Held, it filled its holder's bags for good (#4204).
+        self.facts[FLEETFOOT_GUID] = boe_rare(instance_flags=1, disenchant_skill=200)
+        self.wanted[FLEETFOOT_GUID] = ("Zrog",)
+        with mock.patch.object(self.bridge, "_family_enchanters", return_value={}):
+            wrote = self.bridge._insert_sell(self.candidate("Ugga", FLEETFOOT_GUID, 3))
+        self.assertTrue(wrote)
 
     def test_a_failed_upgrade_read_keeps_the_rare(self):
         self.facts[FLEETFOOT_GUID] = boe_rare()
