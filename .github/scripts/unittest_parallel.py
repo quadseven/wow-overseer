@@ -21,6 +21,12 @@ line fails: something ended the worker before the runner spoke (an
 `os._exit`, a patched `sys.exit`), and counting it as passed would shrink
 the total silently. Local `python3 -m unittest discover -s tests` still
 works.
+
+CI can also split the discovered modules into deterministic, disjoint shards
+with `--shards N --shard I` (1-based). The hosted unittest job runs three
+shards in parallel and the aggregate job result feeds the one required
+verdict. With no selector this runs the full suite, as local and lane checks
+do.
 """
 
 from __future__ import annotations
@@ -50,6 +56,21 @@ def discovered_modules(tests_dir: Path) -> list[tuple[str, int]]:
     sized = [(p.stem, p.stat().st_size) for p in paths]
     sized.sort(key=lambda m: (-m[1], m[0]))
     return sized
+
+
+def shard_modules(
+    modules: list[tuple[str, int]], shard: int, shards: int
+) -> list[tuple[str, int]]:
+    """Every `shard`-th module of the size-ordered list, 1-based.
+
+    The partition is deterministic and disjoint, and taking one module at a
+    time spreads the largest modules across shards instead of stacking them
+    all in one."""
+    if shards < 1:
+        raise ValueError("shards must be at least 1")
+    if not 1 <= shard <= shards:
+        raise ValueError(f"shard must be between 1 and {shards}")
+    return [module for i, module in enumerate(modules) if i % shards == shard - 1]
 
 
 def batched(modules: list[tuple[str, int]], workers: int) -> list[list[str]]:
@@ -115,17 +136,55 @@ def worker_count(modules: int, env=None, cpus=None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tests-dir", type=Path, default=Path("tests"))
+    parser.add_argument(
+        "--shards",
+        type=int,
+        default=1,
+        help="split the discovered modules into this many deterministic shards "
+        "(default 1: the full suite)",
+    )
+    parser.add_argument(
+        "--shard",
+        type=int,
+        default=1,
+        help="which 1-based shard to run (default 1)",
+    )
     args = parser.parse_args()
+    if args.shards < 1:
+        parser.error("--shards must be at least 1")
+    if not 1 <= args.shard <= args.shards:
+        parser.error(f"--shard must be between 1 and {args.shards}")
     tests_dir = args.tests_dir.resolve()
 
-    modules = discovered_modules(tests_dir)
+    discovered = discovered_modules(tests_dir)
+    modules = discovered
+    if args.shards > 1:
+        modules = shard_modules(discovered, args.shard, args.shards)
+        if not modules:
+            parser.error(
+                f"shard {args.shard}/{args.shards} has no modules; refusing "
+                "an empty shard"
+            )
     workers = worker_count(len(modules))
     batches = batched(modules, workers)
-    print(
-        f"Parallel unittest: {len(modules)} modules in {len(batches)} batches"
-        f" on {workers} workers",
-        flush=True,
-    )
+    if args.shards > 1:
+        print(
+            f"Parallel unittest: shard {args.shard}/{args.shards}:"
+            f" {len(modules)} of {len(discovered)} modules in {len(batches)}"
+            f" batches on {workers} workers",
+            flush=True,
+        )
+        print(
+            f"Shard {args.shard}/{args.shards} modules:"
+            f" {' '.join(name for name, _ in modules)}",
+            flush=True,
+        )
+    else:
+        print(
+            f"Parallel unittest: {len(modules)} modules in {len(batches)} batches"
+            f" on {workers} workers",
+            flush=True,
+        )
     total = 0
     failed: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
