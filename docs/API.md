@@ -510,11 +510,29 @@ body is read.
 - Answers: every family guild's totals first: purse, bank, live auctions and trades.
 - Example: `overseer get /api/v3/economy`
 
+## `GET /api/v3/guild-raid/{id}`
+
+- Query: none
+- Answers: one guild's raid milestones, ranked blockers and attempts.
+- Example: `overseer get /api/v3/guild-raid/{id}`
+
 ## `GET /api/v3/guildbank`
 
 - Query: `guild`, `q`, `limit`, `cursor`
 - Answers: a family guild's bank as searchable text rows, capped and cursor paged.
 - Example: `overseer get /api/v3/guildbank guild=cave`
+
+## `GET /api/v3/guilds`
+
+- Query: none
+- Answers: the guild comparison in one read: summaries, raid milestones and server verdicts.
+- Example: `overseer get /api/v3/guilds`
+
+## `GET /api/v3/guilds/{id}`
+
+- Query: none
+- Answers: one guild in one read: its summary, families, classes and runs.
+- Example: `overseer get /api/v3/guilds/{id}`
 
 ## `GET /api/v3/loot`
 
