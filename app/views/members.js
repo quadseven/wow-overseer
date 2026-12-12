@@ -12,6 +12,7 @@ import { liveQuery, setQuery, gearRows, stateLabel, memberLink, sectionTabs, hea
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
+import { redrawWithFocus } from "../focus.js";
 
 // One series read per family guild, as the realm reports them.
 const series = () => guildSlugs().map((g) => "/api/v2/series?guild=" + g);
@@ -286,17 +287,21 @@ export default {
       } else if (c.hasAttribute("data-sort")) {
         const f = filters(q);
         const n = flipSort({ key: f.sort, dir: f.dir }, c.getAttribute("data-sort"), FIRST[c.getAttribute("data-sort")]);
-        redraw(setQuery({ sort: n.key, dir: n.dir }));
-        if (sel) sel.value = n.key;
-        const again = region.querySelector('[data-sort="' + n.key + '"]');
-        if (again) again.focus({ preventScroll: true });
+        redrawWithFocus(region, () => {
+          redraw(setQuery({ sort: n.key, dir: n.dir }));
+          if (sel) sel.value = n.key;
+        });
       } else if (c.hasAttribute("data-clear-lvl")) {
-        setQuery({ lvl: "" });
-        c.parentElement.remove();
-        redraw(liveQuery());
+        redrawWithFocus(wrap, () => {
+          setQuery({ lvl: "" });
+          c.parentElement.remove();
+          redraw(liveQuery());
+        }, { target: () => main.querySelector("#ro-filter") || wrap.querySelector("[data-chip]") || wrap });
       } else {
-        if (input) input.value = "";
-        redraw(setQuery({ stuck: "", ghost: "", family: "", gear: "", guild: "", q: "", lvl: "" }));
+        redrawWithFocus(wrap, () => {
+          if (input) input.value = "";
+          redraw(setQuery({ stuck: "", ghost: "", family: "", gear: "", guild: "", q: "", lvl: "" }));
+        }, { target: () => main.querySelector("#ro-filter") || wrap.querySelector("[data-chip]") || wrap });
       }
     });
   },

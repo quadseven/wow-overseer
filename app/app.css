@@ -3,7 +3,7 @@
    switches at 760px (phone: header + bottom tab bar; wider: sidebar). */
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable; scroll-padding-top: 56px; }
 html, body { margin: 0; background: var(--color-bg); color: var(--color-text); }
 body {
   font-family: var(--font-body); font-size: var(--fs-2); line-height: 1.5;
@@ -201,6 +201,10 @@ main.main {
 .tab .dot-accent { background: var(--color-accent-300); }
 
 @media (max-width: 759.98px) {
+  html {
+    scroll-padding-top: calc(var(--header-h) + env(safe-area-inset-top) + 56px);
+    scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px);
+  }
   .sidebar { display: none; }
   .topbar { display: flex; }
   .tabbar { display: grid; }

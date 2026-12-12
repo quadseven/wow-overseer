@@ -3,6 +3,7 @@ import { load, peek } from "../api.js";
 import { CHANGE_LIMIT, changeTime, changesPath, markSeen, observedMarker, pageKey, since, unreadChanges } from "../models/gearchanges.js";
 import { toSeconds, since as timeSince } from "../models/time.js";
 import { liveQuery, setQuery } from "./_members.js";
+import { redrawWithFocus } from "../focus.js";
 
 const SEP = " \u00b7 ";
 
@@ -204,8 +205,10 @@ export default {
       const q = setQuery(patch);
       const key = pageKey();
       const read = ctx.get(changesPath(key));
-      region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
-      bind();
+      redrawWithFocus(region, () => {
+        region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
+        bind();
+      });
     });
   },
 };

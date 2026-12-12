@@ -13,6 +13,7 @@
 import { html } from "../ui.js";
 import { load, post } from "../api.js";
 import { makePlayer } from "./now/whep.js";
+import { jumpToTarget } from "../focus.js";
 
 export const CSS = "views/spectate.css";
 export const READ = "/api/spectate";
@@ -272,8 +273,7 @@ export function bind(main) {
   main.querySelectorAll("[data-scroll-live]").forEach((b) => {
     b.addEventListener("click", () => {
       const target = typeof document.getElementById === "function" ? document.getElementById("live-now") : null;
-      const still = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: still ? "auto" : "smooth" });
+      if (target) jumpToTarget(target, { smooth: true });
     });
   });
   const slot = main.querySelector("[data-spectate-slot]");

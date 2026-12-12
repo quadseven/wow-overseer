@@ -30,6 +30,7 @@ WHEP_STUB = (
 FILES = {
     "views/_spectate.js": None,
     "views/now/whep.js": WHEP_STUB,
+    "focus.js": None,
     "ui.js": None,
     "api.js": API_STUB,
 }
