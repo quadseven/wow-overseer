@@ -25,13 +25,21 @@ export function savedTheme() {
 
 export function saveTheme(theme) { write(KEYS.theme, theme); }
 
+// The operator view and the next-app preview are never the page a reload
+// lands on. The same test guards the read, so a preview saved before this
+// rule existed is not restored either.
+function remembered(hash) {
+  return !!hash && hash.startsWith("#/") && !hash.startsWith("#/operator") &&
+    hash !== "#/next" && !hash.startsWith("#/next/");
+}
+
 export function lastPage() {
   const h = read(KEYS.last) || "";
-  return h.startsWith("#/") ? h : "";
+  return remembered(h) ? h : "";
 }
 
 export function saveLastPage(hash) {
-  if (hash && hash.startsWith("#/") && !hash.startsWith("#/operator")) write(KEYS.last, hash);
+  if (remembered(hash)) write(KEYS.last, hash);
 }
 
 // The visit before this one, read once at boot so "new since your last
