@@ -96,9 +96,25 @@ class FollowingFar(unittest.TestCase):
         sh.observe(watch, "Zug", states, 0.0)
         self.assertEqual(sh.observe(watch, "Zug", states, sh.STRAND_SECONDS), ["Oz"])
 
-    def test_a_near_following_member_is_never_stranded(self):
+    def test_a_still_following_member_inside_the_foot_limit_is_stranded(self):
+        """wow-overseer#3731, read live 2026-12-12 03:28 to 03:55 UTC: the module
+        read Ot, Utta and Trog "following" at 341, 772 and 1050 yards, and
+        none of them moved. Under the 1500 yard floor the watch dropped them
+        every pass ("watching 1"), so none was ever stranded, hearthed or
+        fetched, and the family sat at the bag floor with no vendor in reach.
+        """
         watch = {}
-        states = sh.parse_members_state("Oz|following|900")
+        states = sh.parse_members_state(
+            "Ot|following|341\nUtta|following|772\nTrog|following|1050"
+        )
+        sh.observe(watch, "Tug", states, 0.0)
+        self.assertEqual(
+            sh.observe(watch, "Tug", states, sh.STRAND_SECONDS), ["Ot", "Trog", "Utta"]
+        )
+
+    def test_a_following_member_inside_min_yards_is_never_stranded(self):
+        watch = {}
+        states = sh.parse_members_state("Oz|following|%d" % (sh.MIN_YARDS - 1))
         sh.observe(watch, "Zug", states, 0.0)
         self.assertEqual(sh.observe(watch, "Zug", states, 9999.0), [])
         self.assertEqual(watch, {})
