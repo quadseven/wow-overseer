@@ -239,8 +239,48 @@ def _wearable_verdict(
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
     if quality == COMMON:
         return Verdict(VENDOR, "a common piece nobody would wear over their own")
+    if is_bound(row) and not _holder_grows_into(row):
+        # A BOUND PIECE IS ONLY EVER ITS HOLDER'S (#4204): "a guild member
+        # could use it later" cannot come true for anybody else, and holding
+        # it for them filled the family's bags for good.
+        return _bound_disposal(
+            row, "only its holder could ever use it, and it would not", enchanters
+        )
     return _shelve(
         row, "a guild member could use it later", True, auction_value, enchanters
+    )
+
+
+def _holder_grows_into(row: dict) -> bool:
+    """Could the holder wear this piece at a level it has not reached yet?
+    An unread holder level is answered yes: the piece is kept."""
+    holder_level = _int(row.get("holder_level"))
+    if holder_level is None:
+        return True
+    level = _int(row.get("required_level"))
+    if level is None or level <= holder_level:
+        return False
+    holder_class = _int(row.get("holder_class")) or 0
+    return holder_class > 0 and _wearable(row, frozenset({holder_class}))
+
+
+def _bound_disposal(row: dict, why: str, enchanters) -> Verdict:
+    """A bound piece its holder will never use (#4204): a family enchanter who
+    can breaks it down, and when none can it is sold. An unread enchanter list
+    or skill disenchants rather than sells, and an epic is never sold."""
+    if _can_disenchant(row):
+        skills = enchanters() if enchanters is not None else None
+        if skills is None or _int(row.get("disenchant_skill")) is None:
+            return Verdict(DISENCHANT, why + "; it is bound, so it is disenchanted")
+        breaker = _breakable_by(row, skills)
+        if breaker:
+            return Verdict(
+                DISENCHANT, why + "; it is bound, so %s disenchants it" % breaker
+            )
+    if (_int(row.get("quality")) or 0) >= EPIC:
+        return Verdict(HOLD, why + "; it is bound and an epic is never sold")
+    return Verdict(
+        VENDOR, why + "; it is bound and no family enchanter can break it down"
     )
 
 
@@ -275,8 +315,8 @@ def _shelve(
     row: dict, why: str, usable: bool = False, auction_value=None, enchanters=None
 ) -> Verdict:
     """Bank or auction an item that can leave the bags. A bound piece nobody
-    can use is disenchanted; a bound piece somebody could use stays with its
-    holder; what is bound and cannot be broken down is held. An unbound piece
+    can use is disenchanted, or sold when no family enchanter can break it down
+    (#4204); a bound piece its holder could use stays with its holder. An unbound piece
     that is truly trash (worth little, upgrades nobody, an enchanter can break
     it down) is disenchanted too."""
     if not is_bound(row):
@@ -293,9 +333,7 @@ def _shelve(
         return Verdict(
             HOLD, why + "; it is bound and stays with its holder", stays=True
         )
-    if _can_disenchant(row):
-        return Verdict(DISENCHANT, why + "; it is bound, so it is disenchanted")
-    return Verdict(HOLD, why + "; it is bound and cannot be disenchanted")
+    return _bound_disposal(row, why, enchanters)
 
 
 BANK_DEPOSIT = "bank deposit"
