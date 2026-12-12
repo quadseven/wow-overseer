@@ -270,7 +270,7 @@ MAINHAND_CASTS = {12842: (53343, 1552)}
 # focus 1552; the gameobjects are read from gameobject_template (type 8). The
 # take does not hand the sword over (it is the quest's ItemDrop4, not its
 # StartItem): it is looted from a Battle-worn Sword chest (gameobject 190584)
-# on Acherus, so these items are read in the chest read (CHEST_SQL) too.
+# on Acherus, so these items are read in the questworld chest read too.
 #
 # THE WARLOCK'S BINDINGS (2026-10-10). Each The Binding hands its item over on
 # the take and asks for one Summoned Voidwalker (5676), Succubus (5677) or
@@ -307,6 +307,8 @@ FOCUS_ITEMS = {
     # type 223 whose own row names quest 9504 (Data4). Read without it, the bag
     # had no use and 9504 read SOURCE for every draenei shaman.
     23749: 223,
+    # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
+    4702: 3,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
@@ -747,12 +749,15 @@ QUESTS_SQL = (
 # The creatures that start and end each quest, with every spawn of them, and
 # the creature's FactionGroup and EnemyGroup bits (factiontemplate_dbc, 0 when
 # the template is not there): a giver of the other side, or one hostile to the
-# member's side, offers it nothing (questers.hostile_givers, #1998).
+# member's side, offers it nothing (questers.hostile_givers, #1998). Each
+# spawn's spawntimesecs is read too: a take refused at a giver that waits to
+# respawn is held for the wait, not asked every pass through it
+# (questers.take_held, #3906).
 GIVERS_SQL = (
     "SELECT s.quest AS quest, 'start' AS role, c.guid AS guid, c.id AS entry, "
     "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name, "
     "c.position_z AS z, COALESCE(ft.FactionGroup, 0) AS faction_group, "
-    "COALESCE(ft.EnemyGroup, 0) AS enemy_group "
+    "COALESCE(ft.EnemyGroup, 0) AS enemy_group, c.spawntimesecs AS respawn "
     "FROM acore_world.creature_queststarter s "
     "JOIN acore_world.creature c ON c.id = s.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -760,7 +765,8 @@ GIVERS_SQL = (
     "WHERE s.quest IN ({quests}) "
     "UNION ALL "
     "SELECT e.quest, 'end', c.guid, c.id, c.map, c.position_x, c.position_y, ct.name, "
-    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0) "
+    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0), "
+    "c.spawntimesecs "
     "FROM acore_world.creature_questender e "
     "JOIN acore_world.creature c ON c.id = e.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -804,22 +810,6 @@ CONDITIONS_SQL = (
 TRAINED_SQL = (
     "SELECT DISTINCT SpellId AS spell FROM acore_world.trainer_spell "
     "WHERE SpellId IN ({spells})"
-)
-
-# Which creatures drop a required item.
-LOOT_SQL = (
-    "SELECT l.Item AS item, ct.entry AS entry FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Item IN ({items}) UNION ALL "
-    "SELECT r.Item AS item, ct.entry AS entry "
-    "FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Reference <> 0 AND r.Item IN ({items}) UNION ALL "
-    "SELECT qi.ItemId AS item, ct.entry AS entry "
-    "FROM acore_world.creature_questitem qi "
-    "JOIN acore_world.creature_template ct ON ct.entry = qi.CreatureEntry "
-    "WHERE qi.ItemId IN ({items})"
 )
 
 # The items whose on-use spell is bound to named creatures, in either of the
@@ -888,15 +878,6 @@ SUMMONERS_SQL = (
 HELD_SQL = (
     "SELECT l.Entry AS container, l.Item AS item "
     "FROM acore_world.item_loot_template l WHERE l.Entry IN ({items})"
-)
-
-# The chests (gameobject type 3) whose loot holds a required item, or an item a
-# use needs that the take does not hand over (a source item, a FOCUS_ITEMS item).
-CHEST_SQL = (
-    "SELECT l.Item AS item, g.entry AS entry "
-    "FROM acore_world.gameobject_loot_template l "
-    "JOIN acore_world.gameobject_template g ON g.type = 3 AND g.Data1 = l.Entry "
-    "WHERE l.Item IN ({items})"
 )
 
 # Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
@@ -1034,6 +1015,10 @@ class Quest:
     droppable: frozenset = frozenset()
     # (required item, creature entry that drops it) for every dropper with a spawn.
     drops: tuple = ()
+    # (item, creature entry) each USE_HERE source item the quest needs and
+    # the creatures that drop it (a source field when a dropper spawns).
+    source_drops: tuple = ()
+    source_fields: tuple = ()
     # (kind, entry) of each non-creature start: a gameobject or an item.
     other_starts: tuple = ()
     # quest_template_addon.ExclusiveGroup: a positive group lets a player take
@@ -1458,6 +1443,21 @@ def _quest(
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
     )
+    source_drops = tuple(
+        (use.item, e)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+    )
+    source_fields = tuple(
+        (use.item, sp)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+        for sp in by_entry.get(e, ())
+    )
     return Quest(
         qid,
         str(r.get("title") or ""),
@@ -1485,6 +1485,8 @@ def _quest(
             for e in sorted(droppers.get(i, ()))
             if by_entry.get(e)
         ),
+        source_drops,
+        source_fields,
         tuple((others or {}).get(qid, ())),
         max(0, _int(r.get("exclusive"))),
         _sources(r),
@@ -1537,8 +1539,8 @@ def build(
 
     `giver_rows` are GIVERS_SQL's, `spawn_rows` SPAWNS_SQL's for every creature
     an objective names (a creature to kill, one that drops a required item, or
-    one an item is used on) and `loot_rows` LOOT_SQL's. `use_rows` are
-    USE_ITEMS_SQL's, `chest_rows` CHEST_SQL's and `object_rows`
+    one an item is used on) and `loot_rows` questworld.DROP_SQL's. `use_rows` are
+    USE_ITEMS_SQL's, `chest_rows` questworld.OBJECT_LOOT_SQL's and `object_rows`
     OBJECT_SPAWNS_SQL's: with none of them no quest has a use, as on a world
     read before the verbs existed. `start_rows` are STARTERS_SQL's: the quests a
     gameobject or an item starts. `summon_rows` are SUMMONERS_SQL's over the
@@ -2051,7 +2053,7 @@ def _missing_item_blocker(quest: Quest, member, use: Use) -> tuple:
 def _use_blocker(quest: Quest, member) -> tuple:
     """(kind, sentence) when a quest with uses cannot be done now, else
     ("", "")."""
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if _unmet(quest):
         return _source_blocker(quest)
@@ -2091,7 +2093,7 @@ def _all_elite(spawns) -> bool:
     return bool(spawns) and all(s.rank >= ELITE_RANK for s in spawns)
 
 
-def _elite_only(quest: Quest) -> bool:
+def elite_only(quest: Quest) -> bool:
     """True when some objective can be met only at an elite: every spawn of a
     creature it kills, of every creature that drops an item it needs, or of
     every creature an item is used on is elite (or rare), or every creature a
@@ -2113,15 +2115,10 @@ def _elite_only(quest: Quest) -> bool:
     return any(u.verb == USE_ITEM and _all_elite(u.spots) for u in quest.uses)
 
 
-def elite_only(quest: Quest) -> bool:
-    """Public wrapper: true when some objective can be met only at an elite."""
-    return _elite_only(quest)
-
-
 def solo_fields(quest: Quest) -> tuple:
     """The objective spawns a member hunts alone: every one but the elites,
-    unless an objective is met only at elites (a group's hunt, _elite_only)."""
-    if _elite_only(quest):
+    unless an objective is met only at elites (a group's hunt, elite_only)."""
+    if elite_only(quest):
         return quest.fields
     return tuple(s for s in quest.fields if s.rank < ELITE_RANK)
 
@@ -2134,7 +2131,7 @@ def blocker_of(quest: Quest, member) -> tuple:
         return _use_blocker(quest, member)
     if quest.objects:
         return OBJECT, "%s needs a gameobject used, which no verb does" % quest.title
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if (quest.kills or quest.items) and not quest.fields and _unmet(quest):
         return _source_blocker(quest)
@@ -2565,6 +2562,27 @@ def _slow_respawns(book: Book) -> dict:
         for entry, times in seen.items()
         if len(times) <= SLOW_SPAWNS
     }
+
+
+def giver_wait(quest) -> int:
+    """Minutes to wait before a refused take of `quest` is asked again: its
+    givers' soonest starter respawn, rounded up, within RESPAWN_MIN_MINUTES and
+    RESPAWN_CAP_MINUTES (_slow_respawns, over the givers). 0 unless every start
+    is one of SLOW_SPAWNS or fewer creature spawns whose own respawn time is
+    read and rounds up to the wait floor: a giver the world brings back sooner,
+    or one of many spawns, is asked again at once, and a refusal at one is a
+    fact about the quest as it always was (questers.take_held, #3906)."""
+    if not quest.starters or len(quest.starters) > SLOW_SPAWNS:
+        return 0
+    if any(kind != "creature" for kind, _entry in quest.other_starts):
+        return 0
+    times = [int(s.respawn) for s in quest.starters]
+    if not times or min(times) <= 0:
+        return 0
+    soonest = -(-min(times) // 60)
+    if soonest < RESPAWN_MIN_MINUTES:
+        return 0
+    return min(RESPAWN_CAP_MINUTES, soonest)
 
 
 def spawn_entries(book: Book) -> dict:

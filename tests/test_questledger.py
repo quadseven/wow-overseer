@@ -327,6 +327,8 @@ class TheVerdictPredicates(unittest.TestCase):
         self.assertTrue(ql.is_retryable_in_pass(failed))
         self.assertFalse(ql.is_quester_bound(giver))
         self.assertFalse(ql.is_retryable_in_pass(giver))
+
+
 class TheQuesters(unittest.TestCase):
     def test_the_ledger_follows_the_approved_questers(self):
         # Twenty, ten per guild, read from raidteams so the second ten are

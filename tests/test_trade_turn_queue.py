@@ -14,6 +14,7 @@ import classic  # noqa: E402
 import craft_rhythm  # noqa: E402
 import jobs  # noqa: E402
 import profloop  # noqa: E402
+import raidrun  # noqa: E402
 import townerrand  # noqa: E402
 import tradeturn  # noqa: E402
 from test_campaign_queue import FakeWorld, _Log, _load, _q, _queue_pass  # noqa: E402
@@ -96,6 +97,7 @@ class TurnWorld(FakeWorld):
                 "asyncio": asyncio,
                 "dataclasses": dataclasses,
                 "campaignqueue": campaignqueue,
+                "raidrun": raidrun,
                 "tradeturn": tradeturn,
                 "jobs": __import__("jobs"),
                 "log": self.log,
@@ -227,6 +229,7 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         for row in w.family("Zug"):
             if row["name"] != "Zug":
                 self.assertEqual("raid:ubrs", row["job"])
+
     def test_the_job_is_not_the_queues_for_the_turn_and_comes_back(self):
         w = started_world()
         w.run_pass()
@@ -343,6 +346,31 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual(1, len(ends), w.log.lines)
         self.assertIn("Zug", starts[0])
         self.assertIn("Zug", ends[0])
+
+
+class TheFinishedRaidReleasesTheOldQueuedSlice(unittest.TestCase):
+    def test_yielded_slice_is_cleared_in_memory_and_persisted_for_restart(self):
+        old = profloop.State(phase=profloop.GATHER, queued_since=42.0, yielded=True)
+        loops = {}
+        yielded = {"Zug"}
+        saved = {}
+        ns = _load(
+            ["_prof_loop_release_after_mc"],
+            {
+                "_PROF_LOOPS": loops,
+                "_PROF_LOOP_YIELD": yielded,
+                "_prof_loop_restore": lambda key: loops.setdefault(key, old),
+                "_prof_loop_keep": lambda key, state: saved.update({key: state}),
+                "dataclasses": dataclasses,
+            },
+        )
+
+        ns["_prof_loop_release_after_mc"]("Zug")
+
+        self.assertFalse(loops["Zug"].yielded)
+        self.assertEqual(0.0, loops["Zug"].queued_since)
+        self.assertEqual(loops["Zug"], saved["Zug"])
+        self.assertNotIn("Zug", yielded)
 
 
 class TheTurnCountsTradeTimeInTheBridge(unittest.TestCase):

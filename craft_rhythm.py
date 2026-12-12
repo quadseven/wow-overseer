@@ -47,6 +47,8 @@ existing economy passes. This module's whole output is a job mode.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import asdict, dataclass, replace
 
@@ -1694,7 +1696,13 @@ class Route:
     when it was routed, `closed` once the bags held what it needed. `seen` is
     the caller's clock at the event's latest last_seen (None: `since`), and
     `base` what a gatherer other than the requester already carried of the
-    reagent when it was routed, so only what it gathers since counts."""
+    reagent when it was routed, so only what it gathers since counts.
+
+    `unanswered` is set for a buy route whose reagent the house WAS read and
+    listed none of: the purchase cannot be filled, so `requested_stands` must
+    not mark the shortage `ROUTED` and silence the vote as a supplied route
+    does. False also means "not read" - an unread house is not a house with
+    nothing in it (#3643)."""
 
     request: MaterialRequest
     how: str
@@ -1704,6 +1712,7 @@ class Route:
     closed: bool = False
     seen: float | None = None
     base: int = 0
+    unanswered: bool = False
 
 
 def material_request(row) -> MaterialRequest | None:
@@ -2024,6 +2033,13 @@ def _fallback_buy_routes(
         if route.closed or route.how != ROUTE_BUY:
             continue
         entry = int(route.request.entry)
+        # `listed is None` is "not read", never "none listed": an unread house
+        # keeps its route supplied and keeps the purchase its window.
+        unanswered = listed is not None and int(listed.get(entry, 0)) <= 0
+        if route.unanswered != unanswered:
+            pending[key] = route = replace(route, unanswered=unanswered)
+        if now - route.since < GATHER_SECONDS:
+            continue
         if listed is not None and listed.get(entry, 0) > 0:
             continue  # the house lists it, keep buying
         holders = _gatherers(route, kinds, skills)
@@ -2140,7 +2156,14 @@ def open_routes(pending, how: str = "") -> list:
 
 
 def requested_stands(stands, routes) -> tuple:
-    """Apply open material routes to the stand that can answer each one."""
+    """Apply open material routes to the stand that can answer each one.
+
+    A buy route marks its shortage `ROUTED` - the family crafts while the
+    purchase is supplied - EXCEPT one the house was read and listed none of.
+    That purchase cannot be filled, so the stand stays `SHORT` and the vote in
+    `rhythm` can choose gather instead of a family sitting on job=craft with
+    nothing to cast (#3643).
+    """
     routes = tuple(routes or ())
     asks = {r.who: r for r in routes if r.how == ROUTE_GATHER and not r.closed}
     buys = {
@@ -2169,7 +2192,7 @@ def requested_stands(stands, routes) -> tuple:
             )
         if item.verdict == SHORT:
             route = buys.get((item.name, item.thinnest_entry))
-            if route is not None:
+            if route is not None and not route.unanswered:
                 request = route.request
                 item = replace(
                     item,
@@ -2192,6 +2215,7 @@ def route_memo(route: Route, offset: float) -> dict:
         "closed": bool(route.closed),
         "seen": None if route.seen is None else float(route.seen) + offset,
         "base": int(route.base),
+        "unanswered": bool(route.unanswered),
     }
 
 
@@ -2206,4 +2230,282 @@ def route_from_memo(value, offset: float) -> Route:
         closed=bool(value["closed"]),
         seen=None if value.get("seen") is None else float(value["seen"]) - offset,
         base=int(value.get("base") or 0),
+        unanswered=bool(value.get("unanswered", False)),
     )
+
+
+# ---------------------------------------------------------------------------
+# ONE BOUNDED CRAFT WINDOW FOR ONE FAMILY (#2369, slice 1 of #2368).
+#
+# The operator wants the families to run in deliberate phases (dungeon, craft,
+# quest) instead of being interrupted all day. This is the smallest slice: one
+# scheduled craft window for the Cave family (roster family key "Grug", whose
+# crafter is Grug himself, Mining and Blacksmithing). Inside the window the
+# crafter is not offered a dungeon group or a town errand; the existing trade
+# ladder, gather errands and profession loop are what it does. No new crafting
+# or gathering verb lives here, and this planner writes no job at all - the
+# bridge ticks it once per craft-rhythm cycle and every gate only reads the
+# timestamped state it leaves in the bridge memo store.
+#
+# BOUNDED BY CONSTRUCTION. A window lasts at most CRAFT_WINDOW_MAX_SECONDS and
+# is followed by CRAFT_WINDOW_COOLDOWN_SECONDS in which no new one opens, so a
+# stuck window ends by itself: `craft_window_is_open` is a pure clock check
+# (`started <= now < ends`) and never trusts a stored flag. A tick that arrives
+# late still records the scheduled end, never the tick time stretched past it.
+# An early close is recorded only when the crafter's absence is observed
+# before the deadline; an absence first seen after it records the scheduled
+# expiry, because nobody knows when after the deadline the crafter left. A
+# stored state with a start but no end is incomplete data, not a window that
+# ran: it closes quietly with no fabricated log row.
+#
+# THE SWITCH IS OFF BY DEFAULT (`CRAFT_PHASE` must say on explicitly, the
+# familyseat.enabled shape), so shipping this changes no live behaviour until
+# a realm turns it on.
+
+CRAFT_WINDOW_ENV = "CRAFT_PHASE"
+# Roster family key -> its crafter. Slice 1 is one family only.
+CRAFT_WINDOW_SCHEDULE = {"Grug": "Grug"}
+CRAFT_WINDOW_MAX_SECONDS = 2 * 3600
+CRAFT_WINDOW_COOLDOWN_SECONDS = 6 * 3600
+CRAFT_WINDOW_LOG_KEEP = 10
+CRAFT_WINDOW_MEMO_KIND = "craft_window"
+# A memo row outlives a window and its cool-down, then drops by itself; a lost
+# row only skips what is left of the cool-down, which is the safe direction.
+CRAFT_WINDOW_MEMO_SECONDS = (
+    CRAFT_WINDOW_MAX_SECONDS + CRAFT_WINDOW_COOLDOWN_SECONDS + 3600
+)
+CRAFT_WINDOW_READ_SQL = (
+    "SELECT subject, value, since FROM overseer_bridge_memo "
+    "WHERE kind = %s AND subject = %s AND expires > UNIX_TIMESTAMP()"
+)
+CRAFT_WINDOW_PHASE = "craft"
+CRAFT_WINDOW_IDLE = "idle"
+CRAFT_WINDOW_REASON_OPENED = "the cool-down passed and the crafter is free of runs"
+CRAFT_WINDOW_REASON_LENGTH = "the window reached its maximum length"
+CRAFT_WINDOW_REASON_GONE = "the crafter is no longer on the roster"
+
+
+def craft_window_enabled(environ=None) -> bool:
+    """Whether the craft window switch is on: explicit on only, off by default."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get(CRAFT_WINDOW_ENV, "") or "").strip().lower()
+    return raw in ("on", "1", "true", "yes")
+
+
+@dataclass(frozen=True)
+class CraftWindow:
+    """One family's craft window state.
+
+    `started`/`ends` stand together while a window stands (both None when
+    idle); `last_end` is when the latest window ended (None: never ran), and
+    `log` is the bounded phase history, newest last. Every row is
+    {family, phase, start, end, reason}.
+    """
+
+    family: str
+    crafter: str
+    started: float | None = None
+    ends: float | None = None
+    last_end: float | None = None
+    log: tuple = ()
+
+
+@dataclass(frozen=True)
+class CraftWindowFacts:
+    """What the planner reads about one tick: the family's roster names, and
+    whether a dungeon or guild run, an already-armed dungeon job, or a town
+    errand is already under way (any of which keeps a new window closed)."""
+
+    roster: frozenset = frozenset()
+    in_run: bool = False
+    armed: bool = False
+    town_active: bool = False
+
+
+@dataclass(frozen=True)
+class CraftWindowPlan:
+    """The window's next state, and the log row this tick wrote (None: none)."""
+
+    state: CraftWindow
+    row: dict | None = None
+
+
+def craft_window_is_open(state, now: float) -> bool:
+    """Whether the window stands at `now`: a pure clock check, never a flag.
+
+    Both timestamps must stand and `now` must lie inside them, so a stale
+    stored state, an incomplete one (a start with no end), and a time before
+    the recorded start all read as closed.
+    """
+    return bool(
+        state is not None
+        and state.started is not None
+        and state.ends is not None
+        and state.started <= now < state.ends
+    )
+
+
+def _craft_window_row(state: CraftWindow, start: float, end: float, reason: str):
+    """One phase-log row: family, phase, start, end, reason."""
+    return {
+        "family": state.family,
+        "phase": CRAFT_WINDOW_PHASE,
+        "start": start,
+        "end": end,
+        "reason": reason,
+    }
+
+
+def _craft_window_logged(state: CraftWindow, row: dict) -> tuple:
+    """The state's log plus `row`, bounded to the newest CRAFT_WINDOW_LOG_KEEP."""
+    return (tuple(state.log) + (row,))[-CRAFT_WINDOW_LOG_KEEP:]
+
+
+def plan_craft_window(
+    state: CraftWindow,
+    facts: CraftWindowFacts,
+    now: float,
+    enabled: bool = True,
+) -> CraftWindowPlan:
+    """The window's next state at `now`, and the log row it wrote, if any.
+
+    Off, and nothing moves. Standing: unchanged inside its interval while the
+    crafter is on the roster; closed at the recorded deadline once `now`
+    reaches it (however late the tick), or at `now` when the crafter's
+    absence is observed before it. Idle: opens only with the crafter on the
+    roster, no run, armed job or town errand under way, and the cool-down
+    since the last window passed.
+    """
+    now = float(now)
+    if not enabled:
+        return CraftWindowPlan(state)
+    if state.started is not None:
+        if state.ends is None:
+            # Incomplete data is not a window that ran: close it quietly and
+            # invent neither an end time nor a reason for it.
+            return CraftWindowPlan(replace(state, started=None, ends=None))
+        if now < state.started:
+            return CraftWindowPlan(state)
+        if now < state.ends and state.crafter in facts.roster:
+            return CraftWindowPlan(state)
+        if now >= state.ends:
+            end, reason = float(state.ends), CRAFT_WINDOW_REASON_LENGTH
+        else:
+            end, reason = now, CRAFT_WINDOW_REASON_GONE
+        row = _craft_window_row(state, float(state.started), end, reason)
+        closed = CraftWindow(
+            state.family,
+            state.crafter,
+            last_end=end,
+            log=_craft_window_logged(state, row),
+        )
+        return CraftWindowPlan(closed, row)
+    if (
+        state.crafter not in facts.roster
+        or facts.in_run
+        or facts.armed
+        or facts.town_active
+    ):
+        return CraftWindowPlan(state)
+    if (
+        state.last_end is not None
+        and now - state.last_end < CRAFT_WINDOW_COOLDOWN_SECONDS
+    ):
+        return CraftWindowPlan(state)
+    ends = now + CRAFT_WINDOW_MAX_SECONDS
+    row = _craft_window_row(state, now, ends, CRAFT_WINDOW_REASON_OPENED)
+    opened = CraftWindow(
+        state.family,
+        state.crafter,
+        started=now,
+        ends=ends,
+        last_end=state.last_end,
+        log=_craft_window_logged(state, row),
+    )
+    return CraftWindowPlan(opened, row)
+
+
+def craft_window_protected(states, now: float) -> frozenset:
+    """The crafters inside an open window at `now`."""
+    return frozenset(s.crafter for s in states or () if craft_window_is_open(s, now))
+
+
+def craft_window_barred(crafters, names) -> bool:
+    """Whether `names` hold a protected crafter.
+
+    The crafter is the family's head and walker, so a family-wide dungeon
+    start or town errand would pull it even though the start names the whole
+    family; the gates therefore ask family-wide, not for the crafter alone.
+    """
+    return bool(set(crafters or ()) & set(names or ()))
+
+
+def craft_window_encode(state: CraftWindow) -> dict:
+    """A CraftWindow as JSON for the memo store."""
+    return {
+        "crafter": state.crafter,
+        "started": state.started,
+        "ends": state.ends,
+        "last_end": state.last_end,
+        "log": list(state.log),
+    }
+
+
+def craft_window_decode(family: str, value) -> CraftWindow:
+    """The CraftWindow a memo value stored; anything unreadable is a fresh,
+    idle state for the scheduled family (which protects nobody, the safe
+    reading of data nobody can parse)."""
+
+    def num(key):
+        got = value.get(key) if isinstance(value, dict) else None
+        if isinstance(got, bool) or not isinstance(got, (int, float)):
+            return None
+        return float(got)
+
+    fresh = CraftWindow(family, CRAFT_WINDOW_SCHEDULE.get(family, ""))
+    if not isinstance(value, dict):
+        return fresh
+    rows = value.get("log")
+    log = ()
+    if isinstance(rows, list):
+        log = tuple(r for r in rows if isinstance(r, dict))[-CRAFT_WINDOW_LOG_KEEP:]
+    return CraftWindow(
+        family,
+        CRAFT_WINDOW_SCHEDULE.get(family, ""),
+        started=num("started"),
+        ends=num("ends"),
+        last_end=num("last_end"),
+        log=log,
+    )
+
+
+def craft_window_page(rows, now: float) -> list:
+    """The read the site shows: one entry per scheduled family in `rows`
+    (memo rows, `value` JSON text or already decoded), sorted, each with its
+    current phase, its window's timestamps, and its bounded log. Unreadable
+    rows are skipped rather than shown as a window that never stood."""
+    out = []
+    for row in sorted(rows or (), key=lambda r: str(r.get("subject") or "")):
+        family = str(row.get("subject") or "")
+        if family not in CRAFT_WINDOW_SCHEDULE:
+            continue
+        value = row.get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value or "{}")
+            except (TypeError, ValueError):
+                continue
+        state = craft_window_decode(family, value)
+        open_now = craft_window_is_open(state, now)
+        out.append(
+            {
+                "family": family,
+                "crafter": state.crafter,
+                "phase": CRAFT_WINDOW_PHASE if open_now else CRAFT_WINDOW_IDLE,
+                "since": state.started if open_now else state.last_end,
+                "ends": state.ends if open_now else None,
+                "last_end": state.last_end,
+                "log": list(state.log),
+            }
+        )
+    return out

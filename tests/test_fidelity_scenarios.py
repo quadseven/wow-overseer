@@ -64,6 +64,9 @@ class Scenarios(unittest.TestCase):
         path = HERE / "fidelity" / "scenarios" / "synthetic-not-a-full-clear.json"
         fx = fixture.load(path)
         self.assertFalse(fx.expect["runs"][0]["clear"])
+        self.assertEqual(
+            (fx.expect["runs"][0]["credited"], fx.expect["runs"][0]["of"]), (18, 19)
+        )
         with mock.patch.object(guildrun, "every_boss_fell", lambda done, total: True):
             result = replay.run(fx)
         self.assertTrue(result.problems)
