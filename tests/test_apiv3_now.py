@@ -347,7 +347,7 @@ class TheRoute(unittest.TestCase):
         self.assertIn("/api/v3/now", apiv3.ROUTES)
         code, payload = apiv3.handle("/api/v3/nope", {}, context())
         self.assertEqual(code, 404)
-        self.assertIn("/api/v3/now", payload["endpoints"])
+        self.assertEqual(payload["endpoints"], sorted(apiv3.ROUTES))
 
     def test_a_healthy_now_is_one_envelope_with_shell_facts(self):
         reader = FakeReader(
@@ -949,7 +949,9 @@ class Dispatch(unittest.TestCase):
         handler = FakeHandler("/api/v3/nope")
         handler.do_GET()
         self.assertEqual(handler.codes, [404])
-        self.assertIn("/api/v3/now", json.loads(b"".join(handler.chunks))["endpoints"])
+        self.assertEqual(
+            json.loads(b"".join(handler.chunks))["endpoints"], sorted(apiv3.ROUTES)
+        )
 
     def test_the_shared_send_gives_an_etag_and_then_a_304(self):
         body = json.dumps(build()).encode()
