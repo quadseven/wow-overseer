@@ -185,7 +185,7 @@ def main(argv=None, reader=None, env=None) -> int:
         "--guild",
         action="append",
         default=[],
-        help="guild the chronicle surface reads (required for chronicle, unused for run)",
+        help="guild to read (required for chronicle and goal, unused for run)",
     )
     ap.add_argument(
         "--days",
@@ -215,6 +215,10 @@ def main(argv=None, reader=None, env=None) -> int:
         ap.error("--guild is required for the chronicle surface")
     if opts.surface == "run" and opts.run is None:
         ap.error("--run is required for the run surface")
+    if opts.surface == "goal" and len(opts.guild) != 1:
+        ap.error("--guild is required once for the goal surface")
+    if opts.surface == "goal" and (opts.run is not None or opts.days is not None):
+        ap.error("the goal surface takes neither --run nor --days")
     args = surfaces.default_args(opts.surface, opts.guild, opts.run)
     if opts.days is not None:
         args["days"] = opts.days
