@@ -21,7 +21,7 @@ tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 
 if ! curl -fsS "https://raw.githubusercontent.com/${REPO}/${SHA}/${TPL_PATH}" > "$tmp"; then
-  echo "sync_agents: failed to download ${REPO}@${SHA}:${PATH}" >&2
+  echo "sync_agents: failed to download ${REPO}@${SHA}:${TPL_PATH}" >&2
   exit 1
 fi
 
