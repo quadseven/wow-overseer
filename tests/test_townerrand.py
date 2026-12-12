@@ -697,6 +697,76 @@ class TheAdapter(unittest.TestCase):
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
 
+    def test_a_release_during_the_pass_is_not_written_over(self):
+        # #3731: the trade turn released the family's errand at 02:31:43 while
+        # a pass was under way, and the pass wrote its stale errand back. The
+        # errand then held the travel column until 02:48 with nobody at the
+        # hub, and the economy's vendor aim waited on it every pass.
+        released = []
+
+        async def _town_errand_release(names, leader, slot, label):
+            slot.unreserve("town errand")
+            released.append(leader)
+
+        self.fam._town_errand_release = _town_errand_release
+        state = self.tick()
+        self.assertTrue(state.active)
+        key = ("Bork", "Grug")
+        settle = self.fam._settled_positions
+
+        async def released_mid_pass(names):
+            # What _trade_turn_family writes, without the errand's lock.
+            self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+            self.fam.slot.unreserve("town errand")
+            return await settle(names)
+
+        self.fam._settled_positions = released_mid_pass
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(["Grug"], released)
+        self.assertEqual("-town errand", self.fam.slot.reserved[-1])
+
+    def unlanded_release_line(self):
+        """Drive the errand until its walk is released unlanded; the one
+        release line the pass logged."""
+        said = []
+
+        async def _town_errand_release(*a):
+            pass
+
+        self.fam._town_errand_release = _town_errand_release
+        self.ns["dataclasses"] = __import__("dataclasses")
+        self.ns["log"] = types.SimpleNamespace(
+            info=lambda fmt, *a: said.append(fmt % a if a else fmt)
+        )
+        state = self.tick()
+        while state.active:
+            state = self.tick(60.0)
+        self.assertTrue(state.unlanded)
+        released = [line for line in said if te.DID_NOT_LAND in line]
+        self.assertEqual(1, len(released), said)
+        return released[0]
+
+    def test_an_unlanded_release_names_what_held_the_leader(self):
+        # #4106: the module kept the leader on a fetch for a straggler, and
+        # the release line said only that the walk did not land.
+        self.ns["_walk_intent_signal"] = lambda leader: ("fetch", True)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module drove Grug on 'fetch' instead of the errand walk, so "
+            "the family goes back to its campaign",
+            line,
+        )
+
+    def test_an_unlanded_release_with_no_intent_reader_still_names_a_cause(self):
+        self.ns.pop("_walk_intent_signal", None)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module's intent book had no fresh walk for Grug, so the "
+            "family goes back to its campaign",
+            line,
+        )
+
     def test_an_aim_the_book_still_walks_is_never_handed_back(self):
         # A walk in the module's hand (`errand`) is the module's to finish or
         # end; the writer of the aim does not pull it out from under it.
@@ -807,6 +877,26 @@ class TheAdapter(unittest.TestCase):
     def test_a_member_with_no_free_slot_still_triggers_the_errand(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=0))
         self.assertTrue(state.active)
+
+    def test_no_free_slot_does_not_restart_a_walk_that_never_landed(self):
+        # #4106: the bag-room errand released unlanded was the run attempt's
+        # one try; a member at 0 free slots no longer restarts it.
+        said = []
+        names, _leader = self.ns["_family_of"](None)
+        self.ns["_campaign_waiting"] = lambda names: True
+        self.ns["_fetch_free_slots"] = lambda names: self.free_with(first=0)
+        self.ns["_bag_errand_needed"] = lambda *a: True
+        self.ns["log"] = types.SimpleNamespace(
+            info=lambda fmt, *a: said.append(fmt % a if a else fmt)
+        )
+        before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
+        state = asyncio.run(
+            self.fam._town_errand_start(before, names, "Grug", False, self.now, "")
+        )
+        self.assertFalse(state.active)
+        self.assertEqual([], self.jobs)
+        self.assertTrue(any("waits for the run" in line for line in said), said)
+        self.assertTrue(any(te.BAG_PRESSURE_WHY in line for line in said), said)
 
     def test_a_member_below_the_comfortable_floor_does_not(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=2))
