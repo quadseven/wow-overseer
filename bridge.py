@@ -38542,13 +38542,20 @@ async def _queue_vendor_sales(
                 continue
             _SALE_WRITE_SPOT[holder] = standing
         insert = guard(_insert_sell, holder_town)
+        # THE LINE COUNTS ROWS WRITTEN, NOT ROWS PLANNED (#4202). The writer
+        # refuses a planned row it may not write (the loot policy, the keep
+        # list, the counter re-read), and "queued 15/15" over a total of 0
+        # read as a gate on the aim when every row was refused at the write.
+        wrote = 0
         for candidate in plan.write:
             if await asyncio.to_thread(insert, candidate):
-                inserted += 1
+                wrote += 1
+        inserted += wrote
         log.info(
-            "economy: holder=%s queued %d/%d vendor sale(s), held back %s",
-            holder, len(plan.write), len(holder_candidates),
-            item_plan.reasons(plan.skipped),
+            "economy: holder=%s queued %d/%d vendor sale(s), held back %s, "
+            "refused at the write %d",
+            holder, wrote, len(holder_candidates),
+            item_plan.reasons(plan.skipped), len(plan.write) - wrote,
         )
         # THE ROUTE'S SALES FOR THIS HOLDER (#1977) go out after the loop,
         # through the same insert and the same counter gate.
