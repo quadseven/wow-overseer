@@ -20,6 +20,9 @@ with stub_modules(pymysql=PYMYSQL):
     from fidelity import derive, fixture, verify
     from test_fidelity_replay import (
         FULL_CLEAR,
+        GOAL_TALLIES,
+        GoalSource,
+        goal_fixture,
         LOOT_CLAIMS,
         NOT_A_FULL_CLEAR,
         loot_fixture,
@@ -127,6 +130,28 @@ class RunLootDerive(unittest.TestCase):
         with self.assertRaises(derive.NoCreditedRecord):
             derive.claims(fixture.parse(doc))
         self.assertTrue(verify.problems(fixture.parse(doc)))
+
+
+class GoalDerive(unittest.TestCase):
+    def test_tallies_come_from_the_captured_run_rows_alone(self):
+        self.assertEqual(
+            derive.claims(fixture.parse(goal_fixture())), {"runs": GOAL_TALLIES}
+        )
+
+    def test_a_tally_edited_after_capture_is_refused(self):
+        doc = goal_fixture()
+        doc["expect"]["runs"]["entered"] = 4
+        problems = verify.problems(fixture.parse(doc))
+        self.assertTrue(problems)
+        self.assertIn("runs.entered", " ".join(problems))
+
+    def test_an_empty_window_tallies_zero_and_no_run_read_is_refused(self):
+        doc = goal_fixture(GoalSource(rows=[]))
+        self.assertEqual(doc["expect"]["runs"]["formed"], 0)
+        self.assertIsNone(doc["expect"]["runs"]["clears_per_attempt"])
+        doc["reads"] = [r for r in doc["reads"] if "overseer_guild_run" not in r["sql"]]
+        with self.assertRaises(derive.NoCreditedRecord):
+            derive.claims(fixture.parse(doc))
 
 
 if __name__ == "__main__":

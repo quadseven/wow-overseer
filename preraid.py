@@ -525,7 +525,7 @@ class Source:
 
 
 def _pct(chance: float) -> str:
-    return "%d%%" % round(chance) if chance >= 10 else "%.1f%%" % chance
+    return "%d%%" % round(chance) if round(chance, 1) >= 10 else "%.1f%%" % chance
 
 
 @dataclass(frozen=True)

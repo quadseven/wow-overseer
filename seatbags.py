@@ -391,7 +391,20 @@ def relieve(
     if not itemplan_vendor.enabled(environ):
         return list(members), ()
     seats = [m for m in members if needs_plan(m)]
-    due = [m for m in seats if not memo.fresh(m.name, now)]
+    plan, lines = _planned(seats, read, now, memo)
+    bank = bank_enabled(environ)
+    spots = _spots_for(seats, plan.banks, bankers_for) if bank else ()
+    counters = ()
+    if auctioneers_for is not None and plan.auctions:
+        counters = _spots_for(seats, plan.auctions, auctioneers_for)
+    return attach(members, plan, spots, cap, bank, counters), lines
+
+
+def _planned(members, read, now, memo):
+    """(the plan for these members, the fresh plan's log lines): a member
+    planned inside REFRESH_SECONDS keeps its last plan and is not read
+    again, and a failed read plans nothing new."""
+    due = [m for m in members if not memo.fresh(m.name, now)]
     fresh_plan = SeatPlan()
     if due:
         got = read([m.name for m in due])
@@ -409,27 +422,42 @@ def relieve(
             )
             memo.keep([m.name for m in due], fresh_plan, now)
     plan = memo.merged(
-        [m.name for m in seats if m.name not in {d.name for d in due}], fresh_plan
+        [m.name for m in members if m.name not in {d.name for d in due}], fresh_plan
     )
-    bank = bank_enabled(environ)
-    spots = ()
-    if bank and plan.banks:
-        maps = sorted(
-            {
-                int(m.map_id)
-                for m in seats
-                if m.name in plan.banks and m.map_id is not None
-            }
-        )
-        spots = bankers_for(maps) if maps else ()
-    counters = ()
-    if auctioneers_for is not None and plan.auctions:
-        maps = sorted(
-            {
-                int(m.map_id)
-                for m in seats
-                if m.name in plan.auctions and m.map_id is not None
-            }
-        )
-        counters = auctioneers_for(maps) if maps else ()
-    return attach(members, plan, spots, cap, bank, counters), fresh_plan.lines
+    return plan, fresh_plan.lines
+
+
+def _spots_for(members, planned, spots_for):
+    """The spots on the maps of the members `planned` names, none when it
+    names nobody placed."""
+    if not planned:
+        return ()
+    maps = sorted(
+        {int(m.map_id) for m in members if m.name in planned and m.map_id is not None}
+    )
+    return spots_for(maps) if maps else ()
+
+
+def bank_plans(members, read, bankers_for, cap, now, memo, environ=None):
+    """(name -> (the stacks the plan banks, the nearest banker or None), log
+    lines) for members a caller has already judged short of room (#3995).
+
+    The seat loop's plan for a member that holds no seat: a quester at its
+    sale floor is planned over its whole bags exactly as a seat is
+    (`plan_for`, the same memo and the same switches), and only the deposit
+    half is handed back, because its sale and destroy steps are its own
+    pass's. Nothing is read while the vendor route or the bank switch is
+    off, and a member the plan banks nothing for is left out."""
+    if not itemplan_vendor.enabled(environ) or not bank_enabled(environ):
+        return {}, ()
+    members = list(members)
+    plan, lines = _planned(members, read, now, memo)
+    spots = _spots_for(members, plan.banks, bankers_for)
+    return (
+        {
+            m.name: (tuple(plan.banks[m.name]), nearest_banker(m, spots, cap))
+            for m in members
+            if plan.banks.get(m.name)
+        },
+        lines,
+    )

@@ -62,6 +62,7 @@ class CraftingItemTablesMatchWorldDB(unittest.TestCase):
         for table_name, table in (
             ("BAG_FEED", craft_rhythm.BAG_FEED),
             ("DISENCHANT_FED", craft_rhythm.DISENCHANT_FED),
+            ("SMELT_FED", craft_rhythm.SMELT_FED),
         ):
             for spell, regs in table.items():
                 for r in regs:

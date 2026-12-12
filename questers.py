@@ -219,6 +219,12 @@ DESTROY_ACTION = SELL_ACTION + "-destroy"
 DESTROY_WHY = (
     "no quest it is on or could still take names it, no vendor price, common quality"
 )
+# The bank visit of a quester the sale leaves short of room (`bank_step`,
+# #3995): under SELL_ACTION's prefix so the pass's recent read holds its
+# rows, and on the seat bank's own clock (guildjobs.COOLDOWN_MINUTES for
+# SEAT_BANK_ACTION), long enough for the walk and the deposits.
+BANK_ACTION = SELL_ACTION + "-bank"
+BANK_COOLDOWN_MINUTES = 30
 # Free general bag slots at or under which a quester sells: one for the item a
 # quest hands over and one for the loot of the next kill.
 SELL_FLOOR = 1
@@ -3758,6 +3764,65 @@ def destroy_step(member, carried, kept, cat: Catalogue, recent, tried=(), guard=
             )
             for c in stacks
         ),
+    )
+
+
+def bank_cooling(name, recent) -> bool:
+    """A bank row of this quester's younger than BANK_COOLDOWN_MINUTES (its
+    walk reads as the same action, guildjobs.recent_from_rows)."""
+    return any(
+        r.name == name
+        and r.action == BANK_ACTION
+        and int(r.age_minutes) < BANK_COOLDOWN_MINUTES
+        for r in recent or ()
+    )
+
+
+def bank_step(member, stacks, banker, recent, cap, tried=()):
+    """The guildcorps.Step that sends a quester the sale leaves short of room
+    to a banker, or None: its bags have room or are unread, it is offline,
+    dead or unplaced, its last bank visit is younger than
+    BANK_COOLDOWN_MINUTES, the item plan banks nothing, or no banker stands
+    within the walk's cap.
+
+    `stacks` is what the seat loop's plan banks for it over its whole bags
+    (seatbags.bank_plans: the plan's own gates, its bank room and reserve
+    included, so a full bank plans no stack) and `banker` the banker spawn
+    nearest it. One `deposit guid:` row per planned stack, the seat bank
+    step's rows (guildjobs._seat_bank_step): nothing is granted, the step
+    only moves what the quester already carries into its own bank. The pass
+    asks it only when the destroy and the sale have no step of their own, so
+    a sale that frees room ends the matter (the bags then read over
+    SELL_FLOOR) and a sale that does not is cooling when this is asked."""
+    if not needs_sale(member, tried) or not stacks or banker is None:
+        return None
+    if not member.online or not member.alive or not member.placed:
+        return None
+    if bank_cooling(member.name, recent):
+        return None
+    stacks = tuple(stacks)
+    return guildcorps.Step(
+        member.name,
+        BANK_ACTION,
+        int(banker.spawn),
+        "%s has %d free bag slot(s) and walks to a banker to bank %d stack(s) "
+        "the item plan keeps" % (member.name, int(member.free_slots or 0), len(stacks)),
+        rows=tuple(
+            guildcorps.Row(
+                "bank",
+                "deposit guid:%d" % int(c.guid),
+                "",
+                guildjobs.source_for(BANK_ACTION, member.name),
+            )
+            for c in stacks
+        ),
+        walk=guildcorps.Row(
+            "job",
+            banker.command + guildroute.errand_cap_word(cap),
+            "",
+            guildjobs.source_for(BANK_ACTION + "-walk", member.name),
+        ),
+        goal=banker.name or "a banker",
     )
 
 

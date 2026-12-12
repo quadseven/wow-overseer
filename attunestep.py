@@ -414,14 +414,13 @@ class Seats:
     line: str
 
 
-def seat_moves(facts: Facts, levelling=frozenset()) -> Seats:
+def seat_moves(facts: Facts) -> Seats:
     """Each seat that can go to Lothos now, and the line naming the rest.
 
-    `levelling` names the seats still levelling to the cap first
-    (guildjobs.levelling_first): the guild job rung never walks them to
-    Lothos (guildjobs.attune_due leaves them out), so the line names them
-    apart and never counts them among the seats that go. Their quest row is
-    kept in `moves`, so nothing a pass decides changes."""
+    A seat still levelling goes once the quest admits it (#4211): the quest
+    takes a level 55 character and Blackrock Depths suits 55 to 60, so the
+    guild job rung walks it as it walks a 60, and the line names it among
+    the seats that go."""
     members = tuple(facts.members)
     if not members:
         return Seats({}, "")
@@ -432,16 +431,11 @@ def seat_moves(facts: Facts, levelling=frozenset()) -> Seats:
     attuned = [m for m in members if m.rewarded]
     holding = [m for m in members if not m.rewarded and not need(m)]
     parts = ["%d of %d attuned" % (len(attuned), len(members))]
-    going = [m for m, _ in ready if m.name not in levelling]
-    later = [m for m, _ in ready if m.name in levelling]
+    going = [m for m, _ in ready]
     if going:
         parts.append(
             "%s go%s to Lothos Riftwaker"
             % (_names(going), "es" if len(going) == 1 else "")
-        )
-    if later:
-        parts.append(
-            "%s level%s to %d first" % (_names(later), _s(later), raidready.LEVEL_CAP)
         )
     if holding:
         parts.append(

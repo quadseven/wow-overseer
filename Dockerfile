@@ -39,7 +39,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
      followhold.py \
-     learnaim.py reagentplan.py recipebook.py \
+     learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wealth.py questlog.py modelviewer.py \
@@ -64,7 +64,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py preraidcatalog.py fireplan.py recipehunt.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py gearroutingexec.py gearroutingread.py gearroomwait.py \
      situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
@@ -75,10 +75,11 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      index.html /app/
 
 # The operations app (index.html above loads it): its modules and styles, and
-# the /api/v2 endpoints. Whole directories, so a new view or endpoint is a new
-# file and not a new line here.
+# the /api/v2 and /api/v3 endpoints. Whole directories, so a new view or
+# endpoint is a new file and not a new line here.
 COPY app /app/app
 COPY apiv2 /app/apiv2
+COPY apiv3 /app/apiv3
 
 # The scheduled metric collector is another runtime entry point.
 # AI-REVIEW 2026-11-01 [codex/in-process/release-sequence] METRIC-IMAGE-891

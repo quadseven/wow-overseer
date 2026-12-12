@@ -697,6 +697,35 @@ class TheAdapter(unittest.TestCase):
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
 
+    def test_a_release_during_the_pass_is_not_written_over(self):
+        # #3731: the trade turn released the family's errand at 02:31:43 while
+        # a pass was under way, and the pass wrote its stale errand back. The
+        # errand then held the travel column until 02:48 with nobody at the
+        # hub, and the economy's vendor aim waited on it every pass.
+        released = []
+
+        async def _town_errand_release(names, leader, slot, label):
+            slot.unreserve("town errand")
+            released.append(leader)
+
+        self.fam._town_errand_release = _town_errand_release
+        state = self.tick()
+        self.assertTrue(state.active)
+        key = ("Bork", "Grug")
+        settle = self.fam._settled_positions
+
+        async def released_mid_pass(names):
+            # What _trade_turn_family writes, without the errand's lock.
+            self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+            self.fam.slot.unreserve("town errand")
+            return await settle(names)
+
+        self.fam._settled_positions = released_mid_pass
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(["Grug"], released)
+        self.assertEqual("-town errand", self.fam.slot.reserved[-1])
+
     def unlanded_release_line(self):
         """Drive the errand until its walk is released unlanded; the one
         release line the pass logged."""

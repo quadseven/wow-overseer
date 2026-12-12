@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 import guildrun
-from apiv2 import chronicle
+from apiv2 import chronicle, goal
 from apiv2 import run as apiv2_run
 
 _BOSSES = re.compile(r"(\d+) of (\d+) bosses")
@@ -77,14 +77,29 @@ def claims_run(payload: dict) -> dict:
     return {"items": sorted(items, key=_item_order)}
 
 
+def run_goal(args: dict, reader) -> dict:
+    """One guild's goal page as GET /api/v2/goal builds it, uncached."""
+    return goal.build(reader, str(args["guild"]))
+
+
+def claims_goal(payload: dict) -> dict:
+    """The goal page's run tallies, and nothing else the page reports."""
+    return {"runs": dict(payload["runs"])}
+
+
 def default_args(surface: str, guilds: list, run_id: int | None = None) -> dict:
     """What the recorder asks `surface` for `guilds`: the site's own dungeon
     names, and no family (so no first-kill items, which need the live roster).
-    The run surface is asked for one run id and nothing else."""
+    The run surface is asked for one run id and nothing else, and the goal
+    surface for exactly one guild."""
     if surface == "run":
         if run_id is None:
             raise ValueError("the run surface needs a run id")
         return {"run": int(run_id)}
+    if surface == "goal":
+        if len(guilds) != 1:
+            raise ValueError("the goal surface needs exactly one guild")
+        return {"guild": str(guilds[0])}
     if surface != "chronicle":
         raise KeyError(surface)
     import achievements
@@ -98,4 +113,5 @@ def default_args(surface: str, guilds: list, run_id: int | None = None) -> dict:
 SURFACES = {
     "chronicle": (run_chronicle, claims_chronicle),
     "run": (run_run, claims_run),
+    "goal": (run_goal, claims_goal),
 }
