@@ -519,15 +519,16 @@ def vendor_holders_to_queue(
     )
 
 
-def leader_leaving(column: str, aimed: bool) -> bool:
-    """Is the leader's travel column walking it away from where it stands?
+def leader_leaving(step: str, aimed: bool) -> bool:
+    """Is the leader walking off the counter on another pass's errand?
 
-    True when the column carries an aim this vendor pass did not take and
-    that is not the vendor keyword (#4222). An empty column, or `vendor`
-    from any writer, keeps the leader at the counter.
+    True when this pass asked for the vendor aim (`VENDOR_ERRAND_AIM`) and
+    the town slot refused it, which is the leader's column held by somebody
+    else's errand (#4222: Grug read 7.3 yards from a counter while the
+    auction pass walked it to an auctioneer). HOLD keeps the standing vendor
+    aim and RELEASE ends it at the counter; neither moves the leader.
     """
-    column = str(column or "").strip()
-    return bool(column) and column != "vendor" and not aimed
+    return step == VENDOR_ERRAND_AIM and not aimed
 
 
 def town_run_needed(

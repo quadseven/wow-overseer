@@ -18317,6 +18317,7 @@ class Bridge(discord.Client):
         inserted = await _queue_vendor_sales(
             candidates, leader, aimed, mode, attempts,
             route_sales=route_sales,
+            leaving=bag_pressure.leader_leaving(step, aimed),
         )
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
@@ -38717,7 +38718,7 @@ _VENDOR_REACH_SAID_SECONDS = 600.0
 
 async def _queue_vendor_sales(
     candidates, leader: str, aimed: bool, mode: str, attempts,
-    route_sales=(),
+    route_sales=(), leaving: bool = False,
 ) -> int:
     """Write the sell rows each holder can execute from where it stands.
 
@@ -38751,10 +38752,6 @@ async def _queue_vendor_sales(
     for holder in sorted(by_holder) + sorted(route_only):
         town = await asyncio.to_thread(_fetch_town, holder)
         holder_town[holder] = town
-    # A LEADER AT A COUNTER ON ANOTHER PASS'S ERRAND IS LEAVING IT (#4222).
-    # Looked up: the economy tests load this pass in isolation.
-    column_read = globals().get("_current_travel_npc")
-    column = await asyncio.to_thread(column_read, leader) if column_read else ""
     queue_holders = set(bag_pressure.vendor_holders_to_queue(
         tuple(candidates) + tuple(sale.candidate for sale in route_sales),
         leader=leader,
@@ -38764,7 +38761,9 @@ async def _queue_vendor_sales(
         # vendor aim: taken or held this pass. Refused, it walks nowhere
         # and its rows would answer `vendor not in range` (#297).
         leader_walking=aimed,
-        leader_leaving=bag_pressure.leader_leaving(column, aimed),
+        # A leader whose vendor ask another pass's errand refused is walking
+        # off the counter on that errand (#4222).
+        leader_leaving=leaving,
     ))
     queue_holders = bag_pressure.counter_holders(
         queue_holders, mode, leader_at_counter,

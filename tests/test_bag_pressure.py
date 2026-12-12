@@ -385,12 +385,13 @@ class TheLeaderSellsOnlyAtACounterItStaysAt(unittest.TestCase):
         self.assertEqual(("Grug",), self.queue(at_counter=True))
         self.assertEqual(("Grug",), self.queue(at_counter=True, walking=True))
 
-    def test_leaving_is_another_pass_aim_on_the_column(self):
-        self.assertTrue(leader_leaving("auctioneer", aimed=False))
-        self.assertTrue(leader_leaving("1324", aimed=False))
-        self.assertFalse(leader_leaving("", aimed=False))
-        self.assertFalse(leader_leaving("vendor", aimed=False))
-        self.assertFalse(leader_leaving("vendor", aimed=True))
+    def test_leaving_is_a_vendor_ask_another_errand_refused(self):
+        self.assertTrue(leader_leaving(bag_pressure.VENDOR_ERRAND_AIM, aimed=False))
+        self.assertFalse(leader_leaving(bag_pressure.VENDOR_ERRAND_AIM, aimed=True))
+        self.assertFalse(leader_leaving(bag_pressure.VENDOR_ERRAND_HOLD, aimed=False))
+        self.assertFalse(
+            leader_leaving(bag_pressure.VENDOR_ERRAND_RELEASE, aimed=False)
+        )
 
 
 class BindingIsAFactAboutTheCopy(unittest.TestCase):
