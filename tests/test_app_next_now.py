@@ -19,6 +19,11 @@ from test_app_shell import node_module
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 NOW = int(time.time())
+# The parallel suite imports a whole batch before it runs any of it, so a
+# fixture stamped at import can be minutes old when this module finally
+# draws. Node reads the same frozen clock the fixtures were stamped from;
+# the ages below are then exact, however long the batch took to get here.
+CLOCK = "Date.now = () => %d;\n" % (NOW * 1000)
 
 
 def run(run_id=7, live=True, **over):
@@ -161,7 +166,7 @@ def payload():
 
 
 def render(read):
-    script = (
+    script = CLOCK + (
         "const read = %s;\n"
         "const asked = [];\n"
         "const ctx = { get: (k) => { asked.push(k); return read; } };\n"
@@ -220,7 +225,7 @@ class TheHealthyPage(unittest.TestCase):
     def test_verdict_age_and_sections_lead_in_order_with_real_links(self):
         out = render(ready())["markup"]
         self.assertLess(out.index("Every tier is on."), out.index("Needs attention"))
-        self.assertRegex(out, r"Data generated \d+s ago")
+        self.assertRegex(out, "Data generated 12s ago")
         order = [
             'data-section="attention"',
             'data-section="guilds"',
@@ -367,7 +372,7 @@ class TheStates(unittest.TestCase):
         data["sources"]["roster"]["checked_at"] = NOW - 7200
         out = text(render(ready(data))["markup"])
         self.assertRegex(
-            out, r"Data generated \d+s ago\. Oldest source \(roster\) checked 2h ago\."
+            out, r"Data generated 12s ago\. Oldest source \(roster\) checked 2h ago\."
         )
         data = payload()
         data["sources"]["readiness"] = {
@@ -499,9 +504,9 @@ class TheStates(unittest.TestCase):
 
     def test_saved_and_stale_copies_say_so_beside_the_age(self):
         saved = text(render(ready(saved=True))["markup"])
-        self.assertRegex(saved, r"Saved copy\. Data generated \d+s ago")
+        self.assertRegex(saved, r"Saved copy\. Data generated 12s ago")
         stale = text(render(ready(failures=2))["markup"])
-        self.assertRegex(stale, r"Stale data\. Data generated \d+s ago")
+        self.assertRegex(stale, r"Stale data\. Data generated 12s ago")
         self.assertIn("The latest read did not answer.", stale)
 
     def test_server_text_is_escaped_and_long_names_stay_whole(self):
@@ -527,7 +532,7 @@ class TheStates(unittest.TestCase):
             data["data"]["runs"] = [run(7 + i)] if i % 2 else []
             data["data"]["attention_total"] = i
             payloads.append(data)
-        script = (
+        script = CLOCK + (
             "const payloads = %s;\n"
             "console.log(JSON.stringify(payloads.map((data) => "
             "M.default.render({get: () => ({data, at: %d, error: null, "
