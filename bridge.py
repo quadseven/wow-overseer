@@ -1626,6 +1626,42 @@ def _bot_held_names(names: list) -> list:
         return [r["name"] for r in cur.fetchall()]
 
 
+def _member_zones(names: list) -> dict:
+    """name -> zone_id for each member, from the characters table.
+
+    Read so _give_them_a_life can tell whether a member stands inside one of
+    its avoided zones and withhold `new rpg` until the escape gets it out.
+
+    THE COLUMN CAN LEGITIMATELY BE ABSENT: characters arrives with
+    mod-overseer's SQL, applied by the worldserver at startup, and this bridge
+    is a separate deployment with its own restarts. Returning an empty dict on
+    1054 degrades to the old behaviour - every member gets `new rpg` as before
+    - which is the safe direction. Warned, because a silently empty zone map
+    would grant `new rpg` to every looper and hide the real fault.
+    """
+    if not names:
+        return {}
+    placeholders = ",".join(["%s"] * len(names))
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT name, zone_id FROM characters WHERE name IN (%s)"
+                % placeholders,
+                names,
+            )
+            return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
+    except pymysql.err.OperationalError as exc:
+        # 1054 is ER_BAD_FIELD_ERROR. Matched on the code, not the message
+        # text, which is localised.
+        if exc.args and exc.args[0] == 1054:
+            log.warning(
+                "characters has no zone_id column - no member's zone is "
+                "known, so `new rpg` is granted as before"
+            )
+            return {}
+        raise
+
+
 def _aimed_names() -> set:
     """Who currently has somewhere to be, by name.
 
@@ -1800,6 +1836,25 @@ def _give_them_a_life(names: list) -> int:
     # `head`: a follower that borrows the head for a trade errand still needs
     # the strategy from this loop.
     leads = _roster_leads()
+    # The death-loop avoided zones are read from memos by _death_avoid_memos.
+    # Read them here so the life loop can withhold `new rpg` from a member
+    # standing inside its avoided zone (#4062).
+    memos = _death_avoid_memos()
+    if memos is None:
+        # _death_avoid_memos logged the read failure; fail open so the life
+        # pass keeps granting `new rpg` instead of stalling every member.
+        memos = {}
+    # _death_avoid_memos maps name -> (dict, expiry); the dict carries "zones".
+    # Guard an empty tuple so a malformed memo cannot null-deref the lookup.
+    avoided = {}
+    for name, memo in memos.items():
+        if name not in driven:
+            continue
+        payload = memo[0] if isinstance(memo, tuple) and memo else memo
+        if not isinstance(payload, dict):
+            continue
+        avoided[name] = frozenset(payload.get("zones", []))
+    zones = _member_zones(driven)
     for name in driven:
         # The leader always travels. A follower travels when it has somewhere
         # to be - see goals.life_strategies: an UNAIMED follower given the
@@ -1819,6 +1874,8 @@ def _give_them_a_life(names: list) -> int:
                 gathering=(name in gathering),
                 in_town=(name in in_town),
                 campaign=(name in campaigning),
+                avoided_zones=avoided.get(name, frozenset()),
+                zone_id=zones.get(name, 0),
             ),
             name in leads,
         ):
