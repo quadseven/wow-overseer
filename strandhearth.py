@@ -50,13 +50,18 @@ MIN_YARDS = 300.0
 # far from the leader; it must not land the member much FARTHER than it is.
 SLACK_YARDS = 300.0
 NO_NEARER = "bind_farther"
-# A MEMBER STRANDED THIS LONG USES ITS STONE EVEN WHEN THE BIND IS FARTHER
-# (#3183). The bind_farther refusal kept such a member split from its leader for
-# hours: nothing else moves it, and the leader cycled fetch and regroup. Its bind
-# is a town with a flight master, where the module's catch-up can take a flight
-# to the leader, which the stranded spot ("no flight that carries it") cannot.
-# Three strand windows, so a member the walk may still bring back is left to it.
-# The hourly hearth limit and the back-off keep it from looping.
+# HOW LONG ONE SPLIT MAY LAST BEFORE THE TOWN ERRAND STOPS YIELDING TO THE
+# FETCH (FETCH_FIRST_SECONDS below). Read live on 2026-12-12 09:48: a member
+# 1,073 yards from its held leader and not closing for 2,797 seconds had its
+# stone fired because the bind_farther refusal used to lift past this line —
+# "so it uses its stone although its bind is farther from the leader than it
+# stands". The stone landed it 7,000+ yards from the leader and the module's
+# own catch-up refused the walk back ("past the 1500 yard line a catch-up may
+# walk ... and no flight carries it"), so the rescue made the split worse and
+# reset the clocks that were bringing the member home. A stone that lands the
+# member farther from its leader is refused at every age now; what moves a
+# member nothing can walk back is the module's own fetch and the widened foot
+# limit, which are what the fetch-first door serves.
 LONG_STRAND_SECONDS = 3 * STRAND_SECONDS
 # THE LONG STRAND IS READ ON THE SPLIT, NOT ON THE BEST GAP (#3183). The
 # not-closing clock restarts each time the gap shrinks by IMPROVE_YARDS, and
@@ -187,9 +192,12 @@ def why_not(
 ) -> str:
     """Why this member's stone is no way back to the leader, or "".
 
-    `stranded` is how long it has not closed (stranded_seconds). Past
-    LONG_STRAND_SECONDS a bind farther from the leader no longer refuses
-    (#3183); every other refusal still does.
+    `stranded` is how long it has not closed (stranded_seconds). A bind that
+    lands farther from the leader than the member stands refuses at every age:
+    the stone would make the split worse, and read live on 2026-12-12 the
+    catch-up it was trusted to hand the member to refused the walk back ("past
+    the 1500 yard line ... no flight carries it"). Every other refusal holds
+    the same at any age.
     """
     bind = member.bind
     if bind is None or bind.map != (leader_at or {}).get("map_id"):
@@ -207,24 +215,9 @@ def why_not(
         float(bind.x) - float(leader_at["pos_x"]),
         float(bind.y) - float(leader_at["pos_y"]),
     )
-    if away > yards + SLACK_YARDS and stranded < LONG_STRAND_SECONDS:
+    if away > yards + SLACK_YARDS:
         return NO_NEARER
     return ""
-
-
-def long_strand(
-    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float
-) -> bool:
-    """Is this stone sent only because the member has been stranded so long
-    (#3183)? True when the bind lands farther than SLACK_YARDS allows."""
-    bind = member.bind
-    if bind is None or stranded < LONG_STRAND_SECONDS:
-        return False
-    away = math.hypot(
-        float(bind.x) - float(leader_at["pos_x"]),
-        float(bind.y) - float(leader_at["pos_y"]),
-    )
-    return away > yards + SLACK_YARDS
 
 
 # A MEMBER LEFT ALONE INSIDE AN INSTANCE. The walk-back rule above sees only a

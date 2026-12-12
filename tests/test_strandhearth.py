@@ -142,7 +142,7 @@ def able(**over):
     return hc.Member(
         name="Oz",
         at={"map_id": 0, "pos_x": -7636.0, "pos_y": -759.0},
-        bind=BIND,
+        bind=facts.pop("bind", BIND),
         **facts,
     )
 
@@ -204,9 +204,10 @@ class LongStrand(unittest.TestCase):
         )
 
     def test_the_live_read_refuses_at_1073_yards_and_2797_seconds(self):
-        self.assertEqual(
-            sh.why_not(able(), LEADER, 1073.0, 2797.0), sh.NO_NEARER
-        )
+        # The member stands 1,073 yards from its held leader; its bind sits on
+        # the far side of the continent, 8,000 yards from the leader.
+        far = able(bind=situation.Point(0, -138.0, -4351.0, 67.4))
+        self.assertEqual(sh.why_not(far, LEADER, 1073.0, 2797.0), sh.NO_NEARER)
 
     def test_a_nearer_bind_is_no_refusal_at_any_age(self):
         self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
@@ -242,7 +243,7 @@ class LongStrand(unittest.TestCase):
         bridge = (here / "bridge.py").read_text(encoding="utf-8")
         self.assertIn("strandhearth.apart_seconds(", bridge)
         self.assertIn("member, positions.get(leader), yards, stranded)", bridge)
-        self.assertIn("strandhearth.long_strand(", bridge)
+        self.assertNotIn("strandhearth.long_strand(", bridge)
 
 
 class HeldTooFar(unittest.TestCase):
