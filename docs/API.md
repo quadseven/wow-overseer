@@ -498,6 +498,12 @@ body is read.
 - Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
 - Example: `overseer get /api/v3/council family=grug`
 
+## `GET /api/v3/loot`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of notable item stories, newest first, with recorded identity.
+- Example: `overseer get /api/v3/loot limit=20`
+
 ## `GET /api/v3/now`
 
 - Query: none
