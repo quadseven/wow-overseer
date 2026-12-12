@@ -255,9 +255,7 @@ class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
             mock.patch.object(bridge, "log", fake_log),
         ):
             inserted = asyncio.run(
-                bridge._queue_vendor_sales(
-                    tuple(candidates), "Lead", aimed, "trip", ()
-                )
+                bridge._queue_vendor_sales(tuple(candidates), "Lead", aimed, "trip", ())
             )
         return inserted, written
 
@@ -265,9 +263,7 @@ class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
         rows = [grey("Lead", n) for n in range(1, 16)] + [
             grey("Bea", n) for n in range(20, 27)
         ]
-        inserted, written = self.run_pass(
-            rows, at_counter={"Lead", "Bea"}, aimed=False
-        )
+        inserted, written = self.run_pass(rows, at_counter={"Lead", "Bea"}, aimed=False)
         self.assertEqual(22, inserted)
         self.assertEqual(22, len(written))
 
