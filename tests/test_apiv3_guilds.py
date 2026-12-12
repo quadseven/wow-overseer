@@ -6,6 +6,7 @@ these reads reuse the Now summaries and the shared run verdicts, so they are
 judged over the same shapes.
 """
 
+import gzip
 import json
 import logging
 import unittest
@@ -313,10 +314,27 @@ class Measurement(unittest.TestCase):
             {"active": [run_row(1)], "recent": [run_row(2, state="ended")]},
         ]
         got = comparison(roster=roster)
-        old_bytes = sum(len(json.dumps(p)) for p in old)
-        new_bytes = len(json.dumps(got))
+        old_bodies = [json.dumps(p).encode() for p in old]
+        new_body = json.dumps(got).encode()
+        old_bytes = sum(len(b) for b in old_bodies)
+        old_gzip = sum(len(gzip.compress(b, 5)) for b in old_bodies)
+        # The PR's measurement comes from this line, in the format the Now
+        # realistic-payload test prints, so the numbers can be re-read from
+        # any test log rather than taken on trust.
+        print(
+            "v3 guilds fixture: %d requests %d json bytes (%d gzip), "
+            "v3 1 request %d json bytes (%d gzip)"
+            % (
+                len(old_bodies),
+                old_bytes,
+                old_gzip,
+                len(new_body),
+                len(gzip.compress(new_body, 5)),
+            )
+        )
         # Four browser reads become one, and the answer is the smaller.
-        self.assertLess(new_bytes, old_bytes)
+        self.assertEqual(len(old_bodies), 4)
+        self.assertLess(len(new_body), old_bytes)
         self.assertEqual(got["data"]["guilds"][0]["size"], 86)
 
 
