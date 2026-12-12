@@ -2139,8 +2139,8 @@ def _untaken_step(m, cap, recent):
 # attunestep.seat_moves names the quest row a seat needs at Lothos Riftwaker
 # (`take` or `turnin` of Attunement to the Core); this walks the seat to his
 # spawn and writes that one kind='quest' row there, the way _untaken_step takes
-# a quest at its giver. Only a seat done levelling (levelling_first), in the
-# world, alive, out of a fight and walking alone. A step another pass holds the
+# a quest at its giver. Only a seat in the world, alive, out of a fight and
+# walking alone. A step another pass holds the
 # seat for (a run, an order, another walk) is refused as every guild step is
 # (_step_refusal). Once a step was written, the seat is not sent again for
 # ATTUNE_RETRY_MINUTES, whatever the module answered.
@@ -2152,6 +2152,16 @@ def _untaken_step(m, cap, recent):
 # step crosses (weapon_cross_step): held while its last crossing is young
 # (crossing_cooling) and never asked to a map the module refused it for good
 # (class_walls). Once it stands on Lothos's map, the next pass walks it to him.
+#
+# A SEAT STILL LEVELLING GOES FROM THE QUEST'S OWN MINIMUM (#4211). The quest
+# takes a level 55 character and Blackrock Depths, where the fragment drops,
+# suits 55 to 60, so a seat levelling first (levelling_first) is walked too:
+# attunestep.seat_moves gives no row to a seat below the quest's MinLevel, and
+# that seat never holds back one who can (#2106). The walk costs the seat one
+# trip to take the quest and one to hand it in, each retried no sooner than
+# ATTUNE_RETRY_MINUTES. The hold before a guild run (attune_due) stays at seats
+# done levelling: a levelling seat levels in groups of five, and holding it out
+# of a forming run costs that run, while its walk fits between runs unheld.
 ATTUNE_ACTION = "attune"
 ATTUNE_RETRY_MINUTES = 60
 ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
@@ -2182,9 +2192,9 @@ def with_attunement(members, moves, spot) -> list:
 
 
 def _attune_free(m) -> bool:
-    """A seat with an attunement row, done levelling, in the world and free
-    to go alone."""
-    if m.attune is None or levelling_first(m):
+    """A seat with an attunement row, in the world and free to go alone. A
+    seat still levelling goes too: its row means the quest admits it (#4211)."""
+    if m.attune is None:
         return False
     return m.online and m.alive and not m.in_combat and not m.follows
 
@@ -2220,8 +2230,9 @@ def _attune_walk(m, cap, far):
 
 def attune_due(members) -> frozenset:
     """The names of the seats with a walk to Lothos to make and done
-    levelling (_attune_free's level rule): the seats the guild run passes hold
-    out of a run that has not formed (guildrun.attune_holds, #4152)."""
+    levelling (levelling_first): the seats the guild run passes hold out of a
+    run that has not formed (guildrun.attune_holds, #4152). A seat still
+    levelling walks to Lothos too (#4211) but is never held for it."""
     return frozenset(
         m.name for m in members or () if m.attune is not None and not levelling_first(m)
     )
@@ -7203,7 +7214,9 @@ def _member_step(
     zone or in town after the hearth (death_loop_first).
 
     A SEAT BELOW THE CAP LEVELS FIRST (levelling_first): of the rungs between
-    the class quest and the level walk, only those that block play stay."""
+    the class quest and the level walk, only those that block play stay, and
+    the walk to Lothos for the Core attunement once the quest admits the seat
+    (attune_step, #4211)."""
     levelling = levelling_first(m)
     found = _loop_first(
         m,
