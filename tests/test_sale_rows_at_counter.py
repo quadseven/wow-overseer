@@ -276,5 +276,50 @@ class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
         self.assertEqual([], written)
 
 
+class TheHolderLineCountsRowsWritten(unittest.TestCase):
+    """#4202: the live line read `holder=Grug queued 15/15` over a total of
+    0, because every planned row was refused at the write by the loot
+    policy. The per-holder line now counts rows written."""
+
+    def test_rows_refused_at_the_write_are_not_reported_as_queued(self):
+        bridge = import_bridge()
+        lines = []
+
+        async def no_reading(*args):
+            return None
+
+        fake_log = types.SimpleNamespace(
+            info=lambda msg, *a: lines.append(msg % a),
+            warning=lambda msg, *a: None,
+        )
+        with (
+            mock.patch.object(
+                bridge,
+                "_fetch_town",
+                side_effect=lambda name: types.SimpleNamespace(vendor=True),
+            ),
+            mock.patch.object(bridge, "_insert_sell", return_value=0),
+            mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
+            mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
+            mock.patch.object(bridge, "_log_sale_reading", no_reading),
+            mock.patch.object(bridge, "_SALE_WRITE_SPOT", {}),
+            mock.patch.object(bridge, "log", fake_log),
+        ):
+            inserted = asyncio.run(
+                bridge._queue_vendor_sales(
+                    tuple(grey("Lead", n) for n in range(1, 16)),
+                    "Lead",
+                    False,
+                    "trip",
+                    (),
+                )
+            )
+        self.assertEqual(0, inserted)
+        holder = [line for line in lines if "holder=Lead queued" in line]
+        self.assertEqual(1, len(holder))
+        self.assertIn("queued 0/15", holder[0])
+        self.assertIn("refused at the write 15", holder[0])
+
+
 if __name__ == "__main__":
     unittest.main()
