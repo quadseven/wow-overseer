@@ -3344,10 +3344,10 @@ def _note_bag_floor(names, free_slots: dict, rows: list, sellable: dict) -> None
             said.discard(name)
 
 
-_VISITS_SQL = ("SELECT subject_name AS name, last_seen FROM "
+_VISITS_SQL = ("SELECT subject_name AS name, MAX(last_seen) AS last_seen FROM "
                "acore_characters.overseer_event WHERE kind = 'town_trip' "
                "AND subject_id = 0 AND LEFT(detail, 7) = 'vendor:' "
-               "AND subject_name IN (%s)")
+               "AND subject_name IN (%s) GROUP BY subject_name")
 
 
 def _note_vendor_visits(names) -> None:
@@ -3356,6 +3356,10 @@ def _note_vendor_visits(names) -> None:
     The module writes a 'town_trip' event per visit; proof 0 is nothing
     changed. A visit is counted once per new last_seen. A member whose bags
     a vendor changed (more free slots than the last visit) starts over.
+
+    ONLY THE LATEST ROW IS A VISIT (#3731). The table keeps one row per trip,
+    and compared row by row each stored row counted: right after a restart
+    Grog's 198 rows read as "199 vendor visits changed nothing".
     """
     names = list(names)
     if not names:
@@ -3367,8 +3371,12 @@ def _note_vendor_visits(names) -> None:
     except Exception:
         log.exception("bag floor: could not read the vendor visits")
         return
+    latest = {}
     for row in rows:
         name, seen = row["name"], row["last_seen"]
+        if name not in latest or seen > latest[name]:
+            latest[name] = seen
+    for name, seen in latest.items():
         if _VISIT_SEEN.get(name) != seen:
             _VISIT_SEEN[name] = seen
             _VISITS_UNCHANGED[name] = _VISITS_UNCHANGED.get(name, 0) + 1
@@ -3911,26 +3919,41 @@ class _ClockMemo(dict):
     time minus monotonic time now; `clock(value)` is the monotonic start the
     log line and the memo row's `since` report. A falsy value is deleted
     rather than stored (an empty borrow clock is no clock at all).
+
+    With `renew_seconds`, an unchanged value is written again once that long
+    has passed since its last write (and on its first assignment after a
+    restore), so a clock that stays the same for longer than `keep_seconds`
+    keeps its row instead of expiring while it still holds.
     """
 
     _MISSING = object()
 
     def __init__(self, kind: str, label: str, encode, decode, clock,
-                 keep_seconds: float):
+                 keep_seconds: float, renew_seconds: float | None = None):
         super().__init__()
         self.kind, self.label = kind, label
         self._encode, self._decode, self._clock = encode, decode, clock
         self.keep_seconds = keep_seconds
+        self.renew_seconds = renew_seconds
+        self._written: dict = {}
+
+    def _renew_due(self, subject) -> bool:
+        if self.renew_seconds is None:
+            return False
+        last = self._written.get(subject)
+        return last is None or time.time() - last >= self.renew_seconds
 
     def __setitem__(self, subject, value) -> None:
         unchanged = subject in self and dict.__getitem__(self, subject) == value
         super().__setitem__(subject, value)
-        if unchanged:
+        if unchanged and not (value and self._renew_due(subject)):
             return
         if not value:
+            self._written.pop(subject, None)
             _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
             return
         wall = time.time()
+        self._written[subject] = wall
         offset = wall - time.monotonic()
         _MEMO_WRITER.submit(
             _memo_job, _memo_upsert, self.kind, subject,
@@ -3939,6 +3962,7 @@ class _ClockMemo(dict):
 
     def __delitem__(self, subject) -> None:
         super().__delitem__(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
 
     def pop(self, subject, default=_MISSING):
@@ -3947,6 +3971,7 @@ class _ClockMemo(dict):
                 raise KeyError(subject)
             return default
         value = super().pop(subject)
+        self._written.pop(subject, None)
         _MEMO_WRITER.submit(_memo_job, _memo_delete, self.kind, subject)
         return value
 
@@ -6299,8 +6324,9 @@ def _apply_queue_move(
     if move.quest:
         current = _jobs_of(names)
         for name in names:
-            if jobs.is_raid_job(current.get(name, "")):
-                continue  # don't overwrite an active raid order with quest
+            job = (current.get(name) or "").strip().lower()
+            if jobs.is_raid_job(job) and job != move.released_raid_job:
+                continue
             try:
                 _insert_job(name, jobs.DEFAULT, campaignqueue.SOURCE)
             except Exception:
@@ -8478,6 +8504,14 @@ def _insert_rebind(name: str) -> int:
         orders.MySqlStore(_connect),
         orders.Order(target=name, command="", kind="bind", source=rebind.SOURCE),
     )
+
+
+def _strand_fetch_first(watch, leader: str) -> str:
+    """The member `leader` goes back for before a new town errand, or "".
+    `watch` is the strand-hearth pass's own (strandhearth.fetch_first)."""
+    if not watch or not leader:
+        return ""
+    return strandhearth.fetch_first(watch, leader, time.monotonic())
 
 
 def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
@@ -10675,7 +10709,17 @@ class Bridge(discord.Client):
         # the wait over (#2597).
         self._bag_room_since: dict = _ClockMemo(
             "bag_room", "bag-room wait", _bag_wait_memo, _bag_wait_from_memo,
-            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS)
+            _bag_wait_clock, BAG_WAIT_MEMO_SECONDS,
+            renew_seconds=BAG_WAIT_RENEW_SECONDS)
+        # When each raid seat's hold for the Core attunement walk began
+        # (guildrun.attune_holds, #4152): kept in the memo store so a restart
+        # or a deploy does not hold every due seat out of the runs again.
+        self._attune_hold_since: dict = _ClockMemo(
+            "attune_hold", "attunement hold", _bag_wait_memo, _bag_wait_from_memo,
+            _bag_wait_clock, ATTUNE_HOLD_MEMO_SECONDS)
+        # The seats the last guild jobs pass named due at Lothos
+        # (guildjobs.attune_due), which the guild run passes hold (#4152).
+        self._attune_due: frozenset = frozenset()
         # Equip rows whose outcome has already been logged, by row id, so each
         # answer is said once (#146).
         self._equip_reported: set = set()
@@ -10965,7 +11009,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_class_roads"):
+                     "_attune_hold_since", "_class_roads"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -12782,7 +12826,8 @@ class Bridge(discord.Client):
                                cohort: str | None = None,
                                distance: float | None = None,
                                priority_after: float | None = None,
-                               traveller: str | None = None) -> bool:
+                               traveller: str | None = None,
+                               closing_yards: float | None = None) -> bool:
         """Ask for the family's one traveller, and act on the answer (infra#3703).
 
         THE ONE DOOR EVERY TOWN ERRAND NOW GOES THROUGH. Seven passes write
@@ -12941,6 +12986,7 @@ class Bridge(discord.Client):
                     "way of %s first", claimant, aim, refusal, waypoint)
                 aim = waypoint
                 distance = None
+                closing_yards = None
             else:
                 # A CLEAN ASK REFILLS THE DETOUR BUDGET (#2540): the line
                 # to this aim clears from where the leader now stands, so
@@ -12949,6 +12995,24 @@ class Bridge(discord.Client):
                 if counts:
                     counts.pop((leader, aim), None)
         column = await asyncio.to_thread(_current_travel_npc, leader)
+        # THE LEADER GOES BACK FOR A STRANDED MEMBER FIRST (#3183). A new
+        # errand holds off the module's fetch or takes the leader from it,
+        # and cannot land while the family is apart. An errand the column
+        # already carries is left to finish. Looked up like the holds above.
+        fetch_first = globals().get("_strand_fetch_first")
+        if fetch_first and not traveller and column != aim:
+            stranded = fetch_first(getattr(self, "_strand_watch", None), leader)
+            said = (leader, "fetch first")
+            if stranded:
+                if _ERRAND_HOLD_SAID.get(said) != stranded:
+                    _ERRAND_HOLD_SAID[said] = stranded
+                    log.info(
+                        "town slot: %s takes no new errand (%s asked for %s) "
+                        "while %s has not closed on it; the module's fetch "
+                        "goes back for it first (#3183)",
+                        leader, claimant, aim, stranded)
+                return False
+            _ERRAND_HOLD_SAID.pop(said, None)
         now = time.monotonic()
         trainer_route = (
             claimant == WEAPON_SKILL_CLAIMANT
@@ -12962,6 +13026,7 @@ class Bridge(discord.Client):
             urgent=urgent, distance=distance,
             priority_after=priority_after,
             trainer_route=trainer_route,
+            closing_yards=closing_yards,
         )
         lapsed = getattr(slot, "take_lapse", lambda _now: "")(now)
         if lapsed:
@@ -13897,8 +13962,9 @@ class Bridge(discord.Client):
         pairs = sorted({(name, entry) for name in names for entry in entries}
                        | {(r.who, r.request.entry) for r in mine})
         held = await asyncio.to_thread(_fetch_item_counts, pairs)
-        kinds = await asyncio.to_thread(
-            _fetch_item_kinds, sorted({r.entry for r in requests}))
+        # The kinds of every reagent in play, the pending routes' too: a gather
+        # route whose row has left the read still needs its trade to be escalated.
+        kinds = await asyncio.to_thread(_fetch_item_kinds, sorted(entries))
         skills = await asyncio.to_thread(_fetch_trade_skills, names)
         zone_minimums = await asyncio.to_thread(
             _fetch_zone_gathering_minimums, leader)
@@ -13915,9 +13981,11 @@ class Bridge(discord.Client):
                           "buy routes are not fallen back to gather")
         _log_material_routes("forgotten", craft_rhythm.expire_requests(pending, now))
         _log_material_routes("answered", craft_rhythm.settle_requests(pending, held))
-        _log_material_routes("moved", craft_rhythm.escalate_requests(pending, now))
+        _log_material_routes("moved", craft_rhythm.escalate_requests(
+            pending, now, listed, kinds, skills, names))
         _log_material_routes("routed", craft_rhythm.take_requests(
-            pending, requests, kinds, skills, held, now, zone_minimums, listed))
+            pending, requests, kinds, skills, held, now, zone_minimums, listed,
+            names))
         return craft_rhythm.open_routes(
             {key: route for key, route in pending.items()
              if route.request.character in names})
@@ -18043,11 +18111,14 @@ class Bridge(discord.Client):
         # A VENDOR IN THE SAME TOWN MAKES IT A SHORT STOP (townslot.
         # STOP_CLAIMANTS), the one ask a staging campaign lets through. A
         # far vendor passes no distance and stays an ordinary trip.
+        # THE SAME YARDS SAY WHETHER A FAR WALK IS STILL CLOSING (#4185), so
+        # gathering, which yields to this trip, cannot take it past its lease.
+        vendor_yards = await asyncio.to_thread(_nearest_vendor_yards, leader)
         aimed = await self._claim_town_slot(
             "economy", leader, "vendor", urgent=True,
             cohort=getattr(cohort, "key", None),
-            distance=townslot.stop_yards("economy", await asyncio.to_thread(
-                _nearest_vendor_yards, leader)),
+            distance=townslot.stop_yards("economy", vendor_yards),
+            closing_yards=vendor_yards,
             # A town errand can renew its reservation at every step while a
             # bounded follower is left behind. Give a sustained vendor ask a
             # turn after one reservation, ahead of the general one-hour bound.
@@ -19650,7 +19721,9 @@ class Bridge(discord.Client):
                          "%s for %d seconds; it uses its own hearthstone",
                          member.name, leader, strandhearth.INSIDE_SECONDS)
                 continue
-            stranded = strandhearth.stranded_seconds(
+            # THE SPLIT, NOT THE BEST GAP (#3183): a fetch that shrinks the
+            # gap restarts the not-closing clock, never this one.
+            stranded = strandhearth.apart_seconds(
                 watch, leader, member.name, now)
             why = strandhearth.why_not(
                 member, positions.get(leader), yards, stranded)
@@ -19669,7 +19742,7 @@ class Bridge(discord.Client):
                          leader, stranded, strandhearth.LONG_STRAND_SECONDS)
             await asyncio.to_thread(_insert_hearth, member.name,
                                     strandhearth.SOURCE)
-            watch.pop((leader, member.name), None)
+            strandhearth.forget(watch, leader, member.name)
             sent += 1
             sent_names.append(member.name)
             log.info("strand hearth: %s is %d yards from the held leader %s and "
@@ -21697,6 +21770,11 @@ class Bridge(discord.Client):
                 held.pop(qid)
                 log.info("questers: %s asks again for quest %d, whose failed "
                          "attempt was dropped over a day ago", m.name, qid)
+            # A scripted-event verdict the world rows no longer hold (a follow
+            # escort, #3955) is taken again: no longer held broken.
+            for qid in questers.lifted_scripted_events(cat, m.name, ledger_reasons):
+                held.pop(qid, None)
+                ledger[(m.name, qid)] = questers.LEDGER_STALLED
             known = questers.known_broken(m.name, held, ledger)
             plan = questers.plan(
                 cat, m, self._quester_clock, now, known, tried,
@@ -23351,6 +23429,13 @@ class Bridge(discord.Client):
         members, quest_lines = await asyncio.to_thread(_seat_untaken_quests, members)
         for line in quest_lines:
             log.info("guild jobs: %s", line)
+        # A RAID SEAT OUTSIDE THE CAMPAIGN FAMILIES WALKS TO LOTHOS FOR THE
+        # MOLTEN CORE ATTUNEMENT (#4091).
+        members, attune_lines = await asyncio.to_thread(_seat_attunement, members)
+        for line in attune_lines:
+            log.info("%s", line)
+        # Those seats are held out of the next guild run while they go (#4152).
+        self._attune_due = guildjobs.attune_due(members)
         # The flag the module holds a death-looping member's own wandering by
         # (deathhold.py, #2152) and the native-avoidance contract
         # (deathavoid.py, #3664) go out BEFORE planning: the contract must
@@ -25703,6 +25788,16 @@ class Bridge(discord.Client):
             if memory is not None:
                 memory[key] = townerrand.remember_released(
                     memory.get(key), failed, now)
+        if line and failed:
+            # A WALK THAT NEVER LANDED SAYS WHAT HELD THE LEADER (#4106), and
+            # the next errand waits for the queued run (run_wait_until).
+            # Looked up: the adapter tests load this method in isolation; with
+            # no reader the line still says the book gave no fresh walk.
+            signal = globals().get("_walk_intent_signal")
+            intent = (await asyncio.to_thread(signal, leader)
+                      if signal is not None else ("none", False))
+            line = "%s; %s, so the family goes back to its campaign" % (
+                line, townerrand.unlanded_cause(leader, *intent))
         if line:
             away = sorted(n for n in names if not townerrand.in_range(
                 hub, positions.get(n), townerrand.GATHER_YARDS))
@@ -27977,6 +28072,9 @@ class Bridge(discord.Client):
             seated=frozenset(facts.get("seated", ())))
         # ROOM TO LOOT BEFORE THE DOOR (#1568).
         members = _skip_bag_room(members, skipped, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152).
+        members = _skip_bag_room(members, skipped, _attune_held(self, facts),
+                                 guildrun.GOES_TO_LOTHOS)
         pools = guildrun.pools(members, doors)
         if not pools:
             log.info("guild runs: %d free member(s) in %s, and no five of one guild and one "
@@ -28081,6 +28179,11 @@ class Bridge(discord.Client):
         # ROOM TO LOOT BEFORE THE DOOR (#1568): a member short of bag room is
         # held, within a bound, while the guild jobs pass sends it to sell.
         held, lent, needs = _hold_bag_room(held, lent, needs, _bag_room_short(self, facts))
+        # THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152): a level 60 seat
+        # without it is held, within a bound, while the guild jobs pass walks it
+        # to Lothos Riftwaker. A run already queued or inside is not touched.
+        held, lent, needs = _hold_bag_room(held, lent, needs, _attune_held(self, facts),
+                                           guildrun.GOES_TO_LOTHOS)
         needs = await _member_loop_needs(mates, held, needs, doors)
         log.info("guild social: %s", guildsocial.census(mates, held))
         # PICK-UP GROUPS (guildpug, #591): a pug who said yes counts as free.
@@ -28577,8 +28680,7 @@ class Bridge(discord.Client):
                 _apply_queue_move, move, fam["names"], key, self._claims
             )
             if (
-                move.finish
-                and rows[0].get("keyword") == raidrun.MOLTEN_CORE
+                move.released_raid_job
                 and not said.startswith("withheld:")
             ):
                 # The finished order no longer owns the job. A yielded
@@ -29881,19 +29983,28 @@ class Bridge(discord.Client):
 
     def _attune_hold_spent(self, key: str, who: str, step) -> bool:
         """Has this stretch of holding the planner run past its limit?
-        Said once when it has; the stretch ends when the step stops holding."""
+        Said once per step line when it has; the stretch ends when the step
+        stops holding.
+
+        THE WAIT AND THE WALK ARE TIMED APART (#2424). Each verdict that holds
+        (WAIT for another job or a run, GO for the walk) gets its own
+        HOLD_LIMIT_SECONDS from the first pass of the stretch that said it.
+        One shared clock let two hours of waiting for the profession loop's
+        farm job spend the walk's time too, so when the family came off the
+        job the step said GO and the walk was never claimed."""
         if not step.hold_planner:
             self._attune_since.pop(key, None)
             return False
         now = time.monotonic()
-        since = self._attune_since.setdefault(key, now)
+        since = self._attune_since.setdefault(key, {}).setdefault(step.verdict, now)
         if now - since <= attunestep.HOLD_LIMIT_SECONDS:
             return False
-        line = ("gave the planner back after %d minutes without finishing: %s"
-                % (int((now - since) // 60), step.line))
-        if self._attune_said.get(key) != line:
-            log.warning("attunement: %s: %s", who, line)
-        self._attune_said[key] = line
+        said = "spent: %s" % step.line
+        if self._attune_said.get(key) != said:
+            log.warning("attunement: %s: gave the planner back after %d minutes "
+                        "without finishing: %s", who, int((now - since) // 60),
+                        step.line)
+        self._attune_said[key] = said
         return True
 
     async def _attune_carry_out(self, key: str, who: str, leader: str,
@@ -36726,6 +36837,11 @@ _ON_A_GUILD_JOB = "on a guild job"
 # hold every full-bagged member again for BAG_ROOM_WAIT_SECONDS (#2597). The
 # value is the monotonic start; the memo stores wall time.
 BAG_WAIT_MEMO_SECONDS = 6 * 3600
+# A seat can stay short for longer than the memo is kept: the row was written
+# once, when the shortage began, and expired 6 hours later, so on 2026-12-11 a
+# deploy held 42 Bonkers and 34 Cave seats again for the whole wait. The row is
+# written again once an hour while the seat stays short (_ClockMemo renew).
+BAG_WAIT_RENEW_SECONDS = 3600
 
 
 def _bag_wait_memo(start, offset) -> float:
@@ -36752,35 +36868,62 @@ def _bag_room_short(owner, facts: dict) -> frozenset:
         facts.get("bag_room") or {}, dict(book), time.monotonic(),
         exempt=guildrun.levelling_seats(facts.get("rows")))
     # Updated in place: the book is a _ClockMemo that a restart does not start
-    # over (#2597), which stores only the entries that change.
+    # over (#2597), which stores an entry when it changes and renews an
+    # unchanged one hourly (BAG_WAIT_RENEW_SECONDS), so a long shortage keeps
+    # its row.
+    for name in [n for n in book if n not in clock]:
+        del book[name]
+    for name, start in clock.items():
+        book[name] = start
+    return short
+
+
+# The attunement hold's clock outlives a hold and the wait before the next one.
+ATTUNE_HOLD_MEMO_SECONDS = guildrun.ATTUNE_HOLD_EVERY_SECONDS + 3600
+
+
+def _attune_held(owner, facts: dict) -> frozenset:
+    """The raid seats held this pass for their walk to Lothos before a run
+    (guildrun.attune_holds, #4152): the seats the last guild jobs pass named
+    due, the hold's clock kept on the bridge so it is bounded across passes
+    and restarts. A seat under 60 is never held (guildrun.levelling_seats)."""
+    book = getattr(owner, "_attune_hold_since", None)
+    if book is None:
+        book = owner._attune_hold_since = {}
+    held, clock = guildrun.attune_holds(
+        getattr(owner, "_attune_due", ()) or (), dict(book), time.monotonic(),
+        exempt=guildrun.levelling_seats(facts.get("rows")))
     for name in [n for n in book if n not in clock]:
         del book[name]
     for name, start in clock.items():
         if name not in book or book[name] != start:
             book[name] = start
-    return short
+    return held
 
 
-def _skip_bag_room(members: list, skipped: dict, short) -> list:
-    """The old picker's free members less those short of bag room, each one
-    left out counted in `skipped` under its reason (#1568)."""
+def _skip_bag_room(members: list, skipped: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> list:
+    """The old picker's free members less those short of bag room (or held
+    for `why`), each one left out counted in `skipped` under it (#1568)."""
     kept = [m for m in members if m.name not in short]
     if len(kept) < len(members):
-        skipped[guildrun.SHORT_OF_BAG_ROOM] = len(members) - len(kept)
+        skipped[why] = len(members) - len(kept)
     return kept
 
 
-def _hold_bag_room(held: dict, lent, needs: dict, short) -> tuple:
-    """(held, lent, needs) with every member short of bag room held for it: no
-    ask of its own, no seat lent, and its yes taken back. Held, it is not
-    spoken for (_guild_social_names), so the guild jobs pass is free to send it
-    to a vendor. A member held for anything else keeps that reason, except a
-    guild job, which may be that very sale: the census then says why."""
+def _hold_bag_room(held: dict, lent, needs: dict, short,
+                   why: str = guildrun.SHORT_OF_BAG_ROOM) -> tuple:
+    """(held, lent, needs) with every member short of bag room (or held for
+    `why`) held for it: no ask of its own, no seat lent, and its yes taken
+    back. Held, it is not spoken for (_guild_social_names), so the guild jobs
+    pass is free to send it to a vendor (or to Lothos). A member held for
+    anything else keeps that reason, except a guild job, which may be that
+    very errand: the census then says why."""
     short = set(short or ())
     held = dict(held)
     for name in short:
         if held.get(name) in (None, _ON_A_GUILD_JOB):
-            held[name] = guildrun.SHORT_OF_BAG_ROOM
+            held[name] = why
     return (held, set(lent or ()) - short,
             {n: v for n, v in needs.items() if n not in short})
 
@@ -37799,6 +37942,82 @@ def _seat_untaken_quests(members):
     except Exception:
         log.exception("seat quests: the plan failed; the pass carries on without it")
         return list(members), ()
+
+
+# What the seat attunement last said per guild, so a line is said on change.
+_SEAT_ATTUNE_SAID: dict = {}
+
+
+def _seat_attunement(members):
+    """(members with each raid seat's walk to Lothos, log lines), blocking.
+
+    THE RAID SEATS OUTSIDE THE CAMPAIGN FAMILIES (#4091). attunestep decides
+    per guild which quest row each approved seat needs at Lothos Riftwaker;
+    guildjobs.attune_step walks it there. Off with ATTUNEMENT_STEP like the
+    families' step. A failed read or plan is logged and the pass carries on
+    with no seat sent."""
+    if not attunestep.enabled():
+        return list(members), ()
+    seats = [m for m in members if seatbags.is_seat(m)]
+    if not seats:
+        return list(members), ()
+    try:
+        return _seat_attunement_plan(members, seats)
+    except (OSError, pymysql.err.MySQLError) as exc:
+        log.warning("attunement: the raid seats could not be read: %s", exc)
+    except Exception:
+        log.exception("attunement: the raid seat plan failed; no seat is sent")
+    return guildjobs.with_attunement(members, {}, None), ()
+
+
+def _seat_attunement_plan(members, seats):
+    """`_seat_attunement`'s read and decision, which may raise."""
+    rows = _read_seat_attunement([m.name for m in seats])
+    member_rows, rewarded_rows, log_rows, quest_rows, spawn_rows = rows
+    moves, lines = {}, []
+    for guild in sorted({m.guild for m in seats}):
+        names = [m.name for m in seats if m.guild == guild]
+        facts = attunestep.facts_from_rows(
+            guild, "", names, member_rows, [], rewarded_rows, log_rows,
+            quest_rows, spawn_rows, [])
+        # A seat still levelling to the cap is not walked to Lothos yet
+        # (guildjobs.levelling_first), so the line names it apart.
+        levelling = frozenset(
+            m.name for m in seats if m.guild == guild and guildjobs.levelling_first(m))
+        found = attunestep.seat_moves(facts, levelling)
+        moves.update(found.moves)
+        if found.line and _SEAT_ATTUNE_SAID.get(guild) != found.line:
+            lines.append("attunement: %s raid seats: %s" % (guild, found.line))
+        _SEAT_ATTUNE_SAID[guild] = found.line
+    spot = None
+    if spawn_rows:
+        r = spawn_rows[0]
+        spot = guildjobs.Spot(
+            kind="creature", spawn=int(r["guid"]), map_id=int(r["map"]),
+            x=float(r["position_x"]), y=float(r["position_y"]),
+            name="Lothos Riftwaker", near=int(attunestep.REACH_YARDS))
+    return guildjobs.with_attunement(members, moves, spot), tuple(lines)
+
+
+def _read_seat_attunement(names):
+    """The rows attunestep.seat_moves reads for these seats, on one connection:
+    (characters, rewarded, quest log, quest rows, Lothos's spawn)."""
+    holes = ", ".join(["%s"] * len(names))
+    quests = attunestep.quest_list()
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(attunestep.MEMBERS_SQL.format(holes=holes), tuple(names))  # noqa: S608 - placeholders only
+        member_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.REWARDED_SQL.format(holes=holes, quests=quests),  # noqa: S608 - placeholders and ids only
+                    tuple(names))
+        rewarded_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.LOG_SQL.format(holes=holes, quests=quests),  # noqa: S608 - placeholders and ids only
+                    tuple(names))
+        log_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.QUEST_SQL.format(quests=quests))  # noqa: S608 - ids only
+        quest_rows = [dict(r) for r in cur.fetchall()]
+        cur.execute(attunestep.SEAT_SPAWN_SQL, (attunestep.LOTHOS,))
+        spawn_rows = [dict(r) for r in cur.fetchall()]
+    return member_rows, rewarded_rows, log_rows, quest_rows, spawn_rows
 
 
 def _read_seat_quests(names):
@@ -41892,7 +42111,12 @@ def _insert_corps_row(holder: str, row) -> int:
 # reservations keep.py's (`_KEEP`).
 _JOB_MEMBERS_SQL = (
     "SELECT g.name AS guild_name, c.guid, c.name, c.class AS class_id, c.race, "
-    "c.level, c.money, (s.name IS NOT NULL) AS online, c.map AS map_id, s.pos_x, s.pos_y, s.pos_z, "
+    "c.level, c.money, (s.name IS NOT NULL) AS online, "
+    # The snapshot's map while it is fresh: characters.map only moves at
+    # logout, so a bot that has not relogged since it was moved still reads
+    # its old continent here and every walk off it is planned from a place
+    # it left (#3500: cross-to-map map:1 no-ops while it stands in Un'Goro).
+    "COALESCE(s.map_id, c.map) AS map_id, s.pos_x, s.pos_y, s.pos_z, "
     "s.in_combat, "
     "s.zone_id, s.health, s.group_leader, "
     "EXISTS (SELECT 1 FROM corpse k WHERE k.guid = c.guid) AS has_corpse, "
@@ -42797,8 +43021,10 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             level=int(r.get("level") or 0), class_id=int(r.get("class_id") or 0),
             race=int(r.get("race") or 0), online=bool(int(r.get("online") or 0)),
             in_combat=bool(int(r.get("in_combat") or 0)),
-            # The saved map even when the snapshot is stale; the position only
-            # from a fresh snapshot, so a walk is never judged from an old one.
+            # The snapshot's map while the snapshot is fresh, the saved map
+            # only under a stale one (_JOB_MEMBERS_SQL's COALESCE); the
+            # position only from a fresh snapshot, so a walk is never judged
+            # from an old one.
             map_id=_row_int(r, "map_id"),
             x=_row_float(r, "pos_x"),
             y=_row_float(r, "pos_y"),
@@ -42826,7 +43052,8 @@ def _guild_members_and_crafters(rows, family, role_of, skills, known, carried, e
             bag_slots=(bag_slots or {}).get(name),
             worn=(worn or {}).get(name),
             follows=bool(int(r.get("group_leader") or 0))
-            and int(r.get("group_leader") or 0) != guid))
+            and int(r.get("group_leader") or 0) != guid,
+            grouped=bool(int(r.get("group_leader") or 0))))
     return members, crafters
 
 
