@@ -140,6 +140,16 @@ class TheStates(unittest.TestCase):
         self.assertIn("2 named bosses down of 7", text(out))
         self.assertRegex(text(out), r"Data generated \d+s ago")
 
+    def test_a_bad_id_or_cursor_draws_the_plain_error_line(self):
+        for out in (
+            render(ready(), params={"id": "7x"}),
+            render(ready(), query={"tab": "recent", "cursor": "x"}),
+        ):
+            self.assertEqual(out["reads"], [])
+            self.assertIn(
+                "That runs link is not one this preview answers", text(out["markup"])
+            )
+
     def test_stale_empty_truncated_and_unmeasured_are_plain(self):
         stale = render(ready(failures=1))["markup"]
         self.assertIn("Stale data.", text(stale))
