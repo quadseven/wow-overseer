@@ -461,6 +461,30 @@ class TheRaidSeats(unittest.TestCase):
         self.assertIn("1 of 3 attuned", got.line)
         self.assertIn("Durg holds it for Blackrock Depths", got.line)
 
+    def test_a_seat_levelling_from_55_is_said_to_go(self):
+        # #4211: a level 57 seat may take the quest, and the guild job rung
+        # walks it as it walks a 60, so the line counts it among those that go.
+        got = attunestep.seat_moves(
+            seats_facts([member("Brug"), member("Crag", level=57)])
+        )
+        self.assertIn("Brug, Crag go to Lothos Riftwaker", got.line)
+        self.assertNotIn("first", got.line)
+        self.assertEqual(
+            got.moves, {"Brug": "take quest:7848", "Crag": "take quest:7848"}
+        )
+
+    def test_with_every_ready_seat_levelling_all_are_said_to_go(self):
+        # #4211 turns this case around: two seats at 57 and 56 both go, and the
+        # "level to 60 first" clause is gone (bridge half in test_attune_from_55).
+        got = attunestep.seat_moves(
+            seats_facts([member("Crag", level=57), member("Dug", level=56)])
+        )
+        self.assertIn("Crag, Dug go to Lothos Riftwaker", got.line)
+        self.assertNotIn("first", got.line)
+        self.assertEqual(
+            got.moves, {"Crag": "take quest:7848", "Dug": "take quest:7848"}
+        )
+
     def test_no_spawn_sends_nobody(self):
         got = attunestep.seat_moves(seats_facts([member("Brug")], spawn=None))
         self.assertEqual(got.moves, {})
@@ -528,9 +552,8 @@ class TheGuildJobRung(unittest.TestCase):
         self.assertIsNone(step.walk)
         self.assertEqual([r.command for r in step.rows], ["take quest:7848"])
 
-    def test_not_off_the_eastern_kingdoms_offline_dead_or_following(self):
+    def test_not_offline_dead_or_following(self):
         for over in (
-            {"map_id": 1},
             {"online": False},
             {"follows": True},
             {"alive": False},
@@ -540,9 +563,10 @@ class TheGuildJobRung(unittest.TestCase):
                 getattr(step, "action", ""), guildjobs.ATTUNE_ACTION, over
             )
 
-    def test_a_seat_still_levelling_is_not_walked(self):
+    def test_a_seat_still_levelling_is_walked_once_the_quest_admits_it(self):
+        # #4211: the quest's MinLevel is 55, so a 57 still levelling goes.
         step = self.step(self.sent(level=57))
-        self.assertNotEqual(getattr(step, "action", ""), guildjobs.ATTUNE_ACTION)
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
 
     def test_a_seat_sent_lately_waits_out_the_retry(self):
         def sent_ago(minutes):
@@ -583,6 +607,94 @@ class TheGuildJobRung(unittest.TestCase):
         self.assertEqual(
             (out.attune.quest, out.attune.command), (7487, "turnin quest:7487")
         )
+
+
+def crossing(minutes, refusal="", dest=0):
+    return guildjobs.Recent(
+        name="Brug",
+        action=guildjobs.ATTUNE_CROSS_ACTION,
+        age_minutes=minutes,
+        status="failed" if refusal else "done",
+        command="cross-to-map map:0",
+        refusal=refusal,
+        dest=dest,
+    )
+
+
+class ASeatOnKalimdorCrossesFirst(unittest.TestCase):
+    """#4101: Lothos stands on the Eastern Kingdoms, and a seat at the level
+    cap has no level step to carry it across, so a seat on Kalimdor is given
+    its faction's crossing before the walk."""
+
+    def plan(self, members, **kw):
+        kw.setdefault("masters", {"Cave": "Grug"})
+        return guildjobs.plan(members, **kw)
+
+    def step(self, m, **kw):
+        steps = [s for s in self.plan([m], **kw).steps if s.holder == m.name]
+        return steps[0] if steps else None
+
+    def on_kalimdor(self, **over):
+        over.setdefault("map_id", 1)
+        over.setdefault("x", 1600.0)
+        over.setdefault("y", -4400.0)
+        return guildjobs.with_attunement(
+            [raid_seat(**over)], {"Brug": "take quest:7848"}, LOTHOS_SPOT
+        )[0]
+
+    def test_a_level_60_seat_on_kalimdor_is_given_the_crossing(self):
+        step = self.step(self.on_kalimdor())
+        self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
+        self.assertIsNone(step.walk)
+        self.assertEqual(
+            [(r.kind, r.command) for r in step.rows],
+            [("job", "cross-to-map map:0")],
+        )
+        self.assertEqual(
+            step.rows[0].source,
+            guildjobs.source_for(guildjobs.ATTUNE_CROSS_ACTION, "Brug"),
+        )
+        self.assertIn("Eastern Kingdoms", step.said)
+
+    def test_the_crossing_shares_every_crossings_clock(self):
+        self.assertIn(guildjobs.ATTUNE_CROSS_ACTION, guildjobs.CROSS_ACTIONS)
+        step = self.step(self.on_kalimdor(), recent=(crossing(5),))
+        self.assertIsNone(step)
+        step = self.step(
+            self.on_kalimdor(),
+            recent=(crossing(guildjobs.classquest.CROSS_COOLDOWN_MINUTES + 1),),
+        )
+        self.assertEqual([r.command for r in step.rows], ["cross-to-map map:0"])
+
+    def test_a_crossing_the_module_refused_for_good_is_not_asked(self):
+        wall = sorted(guildjobs.classquest.CROSS_WALLS)[0]
+        refused = crossing(guildjobs.classquest.CROSS_COOLDOWN_MINUTES + 1, wall)
+        self.assertEqual(guildjobs.class_walls("Brug", (refused,)), {0: wall})
+        self.assertIsNone(self.step(self.on_kalimdor(), recent=(refused,)))
+
+    def test_not_offline_dead_or_following(self):
+        for over in (
+            {"online": False},
+            {"follows": True},
+            {"alive": False},
+        ):
+            step = self.step(self.on_kalimdor(**over))
+            self.assertFalse(
+                step is not None
+                and any(r.command.startswith("cross-to-map") for r in step.rows),
+                over,
+            )
+
+    def test_only_from_the_other_classic_continent(self):
+        for map_id in (530, 36, None):
+            (seat,) = guildjobs.with_attunement(
+                [raid_seat(map_id=map_id)], {"Brug": "take quest:7848"}, LOTHOS_SPOT
+            )
+            self.assertIsNone(guildjobs.attune_cross_step(seat, ()), map_id)
+
+    def test_a_seat_with_no_attunement_row_does_not_cross(self):
+        (seat,) = guildjobs.with_attunement([raid_seat(map_id=1)], {}, LOTHOS_SPOT)
+        self.assertIsNone(guildjobs.attune_cross_step(seat, ()))
 
 
 class TheGuildJobPassCarriesItOut(unittest.TestCase):

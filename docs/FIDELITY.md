@@ -7,9 +7,9 @@ A change to the overseer is proven twice. [docs/LIVEPROOF.md](LIVEPROOF.md) prov
 One JSON file under `fidelity/scenarios/`, named for what it proves:
 
 - `provenance`: `kind` is `realm` (taken from the realm, with `source` saying where and when) or `synthetic` (rows written to exercise the machinery). A synthetic scenario is never realm truth: its file name starts with `synthetic-` and it cannot list tickets under `proves`.
-- `surface` and `args`: which existing read path runs and what it is asked. Two surfaces exist: `chronicle`, the feed behind `GET /api/v2/chronicle`, and `run`, the gear of one run behind `GET /api/v2/run` (see below).
+- `surface` and `args`: which existing read path runs and what it is asked. Three surfaces exist: `chronicle`, the feed behind `GET /api/v2/chronicle`, `run`, the gear of one run behind `GET /api/v2/run`, and `goal`, one guild's run tallies behind `GET /api/v2/goal` (see below).
 - `reads`: the realm reads that path made, in order, each with its statement, parameters and rows (`gap` when the realm lacked the table).
-- `expect`: the claims the credited record supports. For a chronicle run: how many encounters were credited, how many it expects, and whether a clear is credited. For the run surface: one `items` entry per gear item, with its member, entry and source.
+- `expect`: the claims the credited record supports. For a chronicle run: how many encounters were credited, how many it expects, and whether a clear is credited. For the run surface: one `items` entry per gear item, with its member, entry and source. For the goal surface: the `runs` tallies for the captured window.
 - `proves`: realm scenarios only. The awaiting-live-check tickets whose behavior the scenario proves.
 
 ## Capture a scenario
@@ -34,6 +34,12 @@ The live Chronicle feed defaults to seven days. Set `--days` when the real run i
 
 The expected items come from the captured gear rows alone. A capture with no gear rows for the run is refused, because it says nothing about attribution. The recorder needs no `--guild` for this surface; it needs `--run`.
 
+## The goal surface
+
+`--surface goal --guild <guild>` captures one guild's goal window. The surface runs `apiv2.goal.build` unchanged over the reader (not the cached handler), and its claims keep only the `runs` block: formed, refused, not entered, in flight, entered, cleared, wiped, abandoned, timed out and clears per attempt. It takes neither `--run` nor `--days`; the goal page reads its own last-day window and its clock from the realm, so the capture replays offline.
+
+The expected tallies are counted from the captured `overseer_guild_run` rows alone. A capture with no run read is refused; an empty run read is a real empty window and tallies zero. `cleared` here counts runs that ended `cleared`, which is what the goal page reports, and is not a credited full clear: the credited-encounter rule below still decides Chronicle clears.
+
 ## Where expected outputs come from
 
 From the realm's credited record at capture time, never from the code under test. `fidelity/derive.py` reads the credited tally out of the captured rows and states the claim; it imports nothing from the overseer, and a test pins that. A fixture whose expectations the code under test wrote would agree with the code by construction and prove nothing.
@@ -52,4 +58,4 @@ A change that alters credited-encounter behavior fails the replay unless the sce
 
 ## Not yet here
 
-Goal transitions and stuck classification are later surfaces on the same format. A real capture of a run's loot is not in the suite yet: it needs a realm read, and `synthetic-run-loot-attribution.json` proves the machinery only. The first real Blackrock Depths Chronicle capture is `realm-brd-clear-7077.json`; it replays run 7077 as an 8 of 8 clear. Additional realm fixtures should name only tickets whose behavior they directly demonstrate.
+Stuck classification is a later surface on the same format. A real capture of a goal window is not in the suite yet: it needs a realm read, and `synthetic-goal-run-tallies.json` proves the machinery only. A real capture of a run's loot is not in the suite yet: it needs a realm read, and `synthetic-run-loot-attribution.json` proves the machinery only. The first real Blackrock Depths Chronicle capture is `realm-brd-clear-7077.json`; it replays run 7077 as an 8 of 8 clear. Additional realm fixtures should name only tickets whose behavior they directly demonstrate.

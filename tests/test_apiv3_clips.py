@@ -5,7 +5,10 @@ synthetic shelf payloads in, the envelope a page would draw out. No
 stream, recorder or cutter behavior is here.
 """
 
+import contextlib
 import json
+import os
+import tempfile
 import logging
 import pathlib
 import sys
@@ -20,6 +23,8 @@ with stub_modules(pymysql=PYMYSQL):
     import apiv3
     import clipledger
     import map_server
+    import readcache
+    from unittest import mock
     from apiv2._context import Context
 
 
@@ -138,16 +143,100 @@ class TheClipsPage(unittest.TestCase):
         self.assertFalse(got["data"]["page"]["more_in_window"])
 
     def test_a_full_page_stays_under_its_payload_budget(self):
-        rows = [
-            clip(100 - n, context="A dungeon, on a run", subject="A sword")
-            for n in range(100)
-        ]
+        # A shelf at its 100 clip cap: 49 single cards and one card that
+        # folded 51, every card carrying the extras a loot card carries.
+        # This fuller fixture still fits the old 20000 byte line.
+        rows = []
+        for n in range(49):
+            rows.append(
+                clip(
+                    100 - n,
+                    context="A dungeon, on a run with the guild",
+                    subject="A sword of the test realm",
+                    poster=f"/clips/clip-{100 - n}.jpg",
+                    icon="inv_sword_04",
+                    entry=1000 + n,
+                    quality=4,
+                    nth=n + 1,
+                    of=60,
+                )
+            )
+        rows.append(
+            clip(
+                51,
+                context="A dungeon, on a run with the guild",
+                subject="A shield of the test realm",
+                poster="/clips/clip-51.jpg",
+                icon="inv_shield_04",
+                entry=2000,
+                quality=4,
+                count=51,
+                earlier=[
+                    {"url": f"/clips/old-{n}.mp4", "at": "2026-12-01T11:00:00"}
+                    for n in range(50)
+                ],
+            )
+        )
         _code, got = get({"limit": ["50"]}, shelf(rows))
-        whole = len(json.dumps(shelf(rows)).encode())
+        self.assertEqual(got["data"]["page"]["source_clips"], 100)
+        self.assertEqual(len(got["data"]["clips"]), 50)
         page = len(json.dumps(got).encode())
-        print(f"clips fixture: shelf {whole} json bytes, v3 page {page}")
-        self.assertLess(page, whole)
+        print(f"clips fixture: v3 page {page} json bytes")
         self.assertLess(page, 20000)
+
+    def test_non_ascii_huge_and_repeated_parameters_are_400(self):
+        for query in (
+            {"limit": ["\u00b2"]},
+            {"limit": ["\u0665"]},
+            {"limit": ["9" * 5000]},
+            {"limit": ["+5"]},
+            {"limit": ["1", "50"]},
+            {"cursor": ["x", "y"]},
+        ):
+            with self.subTest(query=query):
+                code, _payload = get(query, shelf([clip(1)]))
+                self.assertEqual(code, 400)
+
+    def test_a_poster_rides_only_under_the_clips_path(self):
+        _code, got = get({}, shelf([clip(1, poster="/clips/clip-1.jpg")]))
+        self.assertEqual(got["data"]["clips"][0]["poster"], "/clips/clip-1.jpg")
+        _code, got = get({}, shelf([clip(1, poster="https://example.com/x.jpg")]))
+        self.assertEqual(got["data"]["clips"], [])
+        self.assertTrue(got["partial"])
+
+    def test_an_unreadable_row_nulls_exact_source_claims(self):
+        rows = [clip(100 - n) for n in range(99)] + [{"id": "x"}]
+        _code, got = get({}, shelf(rows))
+        self.assertIsNone(got["data"]["page"]["source_clips"])
+        self.assertIsNone(got["data"]["page"]["source_at_limit"])
+        self.assertIn("page.source_clips", got["unknowns"])
+        self.assertIn("page.source_at_limit", got["unknowns"])
+
+    def test_a_missing_or_wrong_shaped_empty_is_named_partial(self):
+        for payload in ({"clips": [clip(1)]}, {"clips": [], "empty": 7}):
+            with self.subTest(payload=payload):
+                _code, got = get({}, payload)
+                self.assertIsNone(got["data"]["empty"])
+                self.assertIn("empty", got["unknowns"])
+                self.assertTrue(got["partial"])
+
+    def test_callers_inside_the_window_share_one_shelf_and_its_clock(self):
+        calls = []
+
+        def read(_ctx):
+            calls.append(1)
+            return shelf([clip(2), clip(1)])
+
+        shared = readcache.ReadCache(
+            5.0, open_reader=lambda: contextlib.nullcontext(None)
+        )
+        ctx = Context(read=None, server=SimpleNamespace(clip_shelf=read), shared=shared)
+        one = apiv3.handle("/api/v3/clips", {"limit": ["1"]}, ctx)[1]
+        two = apiv3.handle("/api/v3/clips", {"limit": ["2"]}, ctx)[1]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(one["generated_at"], two["generated_at"])
+        again = apiv3.handle("/api/v3/clips", {"limit": ["1"]}, ctx)[1]
+        self.assertEqual(json.dumps(one), json.dumps(again))
 
 
 class ThePublicShelfSeam(unittest.TestCase):
@@ -177,6 +266,33 @@ class ThePublicShelfSeam(unittest.TestCase):
         self.assertEqual([row["id"] for row in got["clips"]], [7])
         self.assertEqual(got["clips"][0]["url"], "/clips/a.mp4")
         self.assertIn((clipledger.SHELF_LIMIT,), calls)
+
+    def test_the_shelf_discovers_a_poster_frame_and_only_a_present_one(self):
+        class Reader:
+            def rows(self, sql, params=(), **_kw):
+                if "state = 'ready'" in sql:
+                    return [
+                        {
+                            "id": 7,
+                            "kind": "level",
+                            "character": "Alpha",
+                            "event_key": "level:7",
+                            "event_at": "2026-12-01T12:00:00",
+                            "state": "ready",
+                            "file_name": "a.mp4",
+                            "detail": "",
+                        }
+                    ]
+                return []
+
+        ctx = Context(read=Reader(), server=map_server)
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(map_server, "CLIPS_DIR", root):
+                self.assertNotIn("poster", map_server.clip_shelf(ctx)["clips"][0])
+                with open(os.path.join(root, "a.jpg"), "w") as held:
+                    held.write("frame")
+                got = map_server.clip_shelf(ctx)
+        self.assertEqual(got["clips"][0]["poster"], "/clips/a.jpg")
 
 
 if __name__ == "__main__":

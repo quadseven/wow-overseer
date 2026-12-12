@@ -415,7 +415,12 @@ class Seats:
 
 
 def seat_moves(facts: Facts) -> Seats:
-    """Each seat that can go to Lothos now, and the line naming the rest."""
+    """Each seat that can go to Lothos now, and the line naming the rest.
+
+    A seat still levelling goes once the quest admits it (#4211): the quest
+    takes a level 55 character and Blackrock Depths suits 55 to 60, so the
+    guild job rung walks it as it walks a 60, and the line names it among
+    the seats that go."""
     members = tuple(facts.members)
     if not members:
         return Seats({}, "")
@@ -426,8 +431,8 @@ def seat_moves(facts: Facts) -> Seats:
     attuned = [m for m in members if m.rewarded]
     holding = [m for m in members if not m.rewarded and not need(m)]
     parts = ["%d of %d attuned" % (len(attuned), len(members))]
-    if ready:
-        going = [m for m, _ in ready]
+    going = [m for m, _ in ready]
+    if going:
         parts.append(
             "%s go%s to Lothos Riftwaker"
             % (_names(going), "es" if len(going) == 1 else "")

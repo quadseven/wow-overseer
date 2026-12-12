@@ -686,6 +686,72 @@ class Runs(unittest.TestCase):
         self.assertIsNone(got["data"]["recent_runs"])
         self.assertIsNone(got["data"]["guilds"][0]["active_runs"])
 
+    def test_counts_never_recorded_are_null_and_unverified_is_null(self):
+        got, _ = self.one(
+            row=run_row(
+                1,
+                bosses_done=0,
+                bosses_total=0,
+                deaths=0,
+                seconds_inside=0,
+                created_at=stamp(NOW - 600),
+            )
+        )
+        run = got["data"]["runs"][0]
+        for field in ("bosses_done", "bosses_total", "deaths", "seconds_inside"):
+            self.assertIsNone(run[field], field)
+            self.assertIn("runs.1.%s" % field, got["unknowns"])
+        self.assertIsNone(run["unverified"])
+
+    def test_a_queued_run_with_no_start_is_unknown_not_neutral(self):
+        got, _ = self.one(row=run_row(1, state="queued", created_at=""))
+        self.assertEqual(got["data"]["runs"][0]["verdict"]["tone"], "unknown")
+
+    def test_a_non_numeric_kill_row_names_no_boss_and_never_raises(self):
+        bad = kill()
+        bad.update(entry="x", map="y")
+        got, _ = self.one(
+            row=run_row(1, bosses_done=0, created_at=stamp(NOW - 600)), kills=[bad]
+        )
+        self.assertEqual(got["data"]["runs"][0]["named_bosses"], 0)
+
+    def test_a_cut_kill_read_names_its_window_unknown(self):
+        got, _ = self.one(kills=[kill(entry=1000 + n) for n in range(5000)])
+        self.assertIsNone(got["data"]["runs"][0]["named_bosses"])
+        self.assertIn("runs.boss_kills_window", got["unknowns"])
+        self.assertIn("runs.1.last_boss_at", got["unknowns"])
+
+    def test_a_full_recent_window_that_cannot_fill_recent_is_named(self):
+        reader = FakeReader(recent=[run_row(n + 1) for n in range(60)])
+        got = build(context(reader))
+        self.assertEqual(got["data"]["recent_runs"], [])
+        self.assertIn("recent_runs.window", got["unknowns"])
+
+    def test_null_attention_guild_and_level_paths_are_named(self):
+        got = build(context(FakeReader(fail=True)))
+        self.assertIn("attention_total", got["unknowns"])
+        self.assertIn("guilds.Alphaguild.active_runs", got["unknowns"])
+        got = build(context(FakeReader(fail=True)), roster=OSError("down"))
+        self.assertIn("attention", got["unknowns"])
+        self.assertIn("attention_total", got["unknowns"])
+        members = roster_payload()["members"]
+        for row in members:
+            row["level"] = 0
+        got = build(roster=roster_payload(members))
+        self.assertIn("guilds.Alphaguild.levels", got["unknowns"])
+        self.assertIn("families.Alpha.levels", got["unknowns"])
+
+    def test_an_unmeasured_placed_count_is_named(self):
+        payload = readiness_payload()
+        payload["milestones"][0]["measured"] = False
+        got = build(readiness={"Alphaguild": payload})
+        self.assertIsNone(got["data"]["guilds"][0]["readiness"]["placed"])
+        self.assertIn("guilds.Alphaguild.readiness.placed", got["unknowns"])
+        payload = readiness_payload()
+        del payload["milestones"][0]["blockers"][0]["seats_short"]
+        got = build(readiness={"Alphaguild": payload})
+        self.assertIsNone(got["data"]["guilds"][0]["readiness"]["placed"])
+
 
 class Partial(unittest.TestCase):
     def test_one_failed_source_nulls_its_section_and_says_no_more(self):
@@ -805,18 +871,17 @@ class ThePayload(unittest.TestCase):
                         % (zones[i % len(zones)], i),
                     )
                 )
-        for key, names in FAMILIES.items():
-            guild = "Alphaguild" if key == "Alpha" else "Betaguild"
-            members += [
-                member(
-                    n,
-                    guild=guild,
-                    family=key,
-                    zone=zones[i],
-                    line="Following the family through %s, leg %d." % (zones[i], i + 2),
-                )
-                for i, n in enumerate(names)
-            ]
+        # Every roster member sits in a drawn family, as on the realm:
+        # the old fixture drew ten family members beside 172 roster rows.
+        families = {}
+        for prefix in ("Alpha", "Beta"):
+            names = [_name(prefix, i) for i in range(86)]
+            for start in range(0, len(names), 5):
+                group = names[start : start + 5]
+                families[group[0]] = group
+                for row in members:
+                    if row["name"] in group:
+                        row["family"] = group[0]
         doors = [
             "deadmines",
             "wailing",
@@ -869,8 +934,14 @@ class ThePayload(unittest.TestCase):
             for i in range(12)
         ]
         got = build(
-            context(FakeReader(active=active, recent=recent, kills=[])),
-            roster=roster_payload(members),
+            context(
+                FakeReader(active=active, recent=recent, kills=[]),
+                families=FakeFamilies(families=families),
+            ),
+            roster=roster_payload(members, families=families),
+        )
+        self.assertEqual(
+            sum(len(row["members"]) for row in got["data"]["families"]), 172
         )
         body = json.dumps(got).encode()
         packed = gzip.compress(body, 5)
@@ -878,7 +949,11 @@ class ThePayload(unittest.TestCase):
             "v3 now realistic payload: %d json bytes, %d gzip bytes"
             % (len(body), len(packed))
         )
-        self.assertLess(len(body), 48_000)
+        # Budget reset plainly: the old 48000 byte line was measured on
+        # ten drawn family members. Drawing all 172 measures about 72000
+        # json bytes and about 6500 gzip bytes, so json is now 80000 and
+        # the gzip line is unchanged.
+        self.assertLess(len(body), 80_000)
         self.assertLess(len(packed), 12_000)
 
     def test_callers_inside_the_window_share_one_build_and_its_bytes(self):

@@ -1075,10 +1075,10 @@ def ago(seconds: float | None) -> str:
         return "just now"
     minutes = seconds // 60
     if minutes < 90:
-        return "%d minutes ago" % minutes
+        return "1 minute ago" if minutes == 1 else "%d minutes ago" % minutes
     hours = minutes // 60
     if hours < 36:
-        return "%d hours ago" % hours
+        return "1 hour ago" if hours == 1 else "%d hours ago" % hours
     days = hours // 24
     return "1 day ago" if days == 1 else "%d days ago" % days
 

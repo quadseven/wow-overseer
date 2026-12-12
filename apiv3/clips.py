@@ -26,6 +26,7 @@ import logging
 import time
 
 import clipledger
+from apiv2._context import shared_build
 
 from . import _envelope
 
@@ -33,6 +34,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 50
+TTL_SECONDS = 5.0
+STALE_SECONDS = 30.0
 _TEXT = ("kind", "character", "view_owner", "subject", "url")
 _EXTRA_TEXT = ("icon", "context")
 _EXTRA_INT = ("entry", "quality", "nth", "of", "count")
@@ -43,11 +46,15 @@ def _one(query: dict, name: str) -> str | None:
     return None if not values else str(values[0])
 
 
+def _repeated(query: dict) -> bool:
+    return any(len(query.get(name) or ()) > 1 for name in ("limit", "cursor"))
+
+
 def _limit(query: dict) -> int | None:
     raw = _one(query, "limit")
     if raw is None:
         return DEFAULT_LIMIT
-    if not raw.isdigit():
+    if len(raw) > 2 or not raw.isascii() or not raw.isdigit():
         return None
     value = int(raw)
     return value if 1 <= value <= MAX_LIMIT else None
@@ -79,6 +86,12 @@ def _extras(row: dict) -> dict | None:
             if not _whole(row[field]) or row[field] < 0:
                 return None
             out[field] = row[field]
+    if "poster" in row:
+        if not isinstance(row["poster"], str) or not row["poster"].startswith(
+            clipledger.CLIPS_PATH
+        ):
+            return None
+        out["poster"] = row["poster"]
     if "earlier" in row:
         if not _earlier(row["earlier"]):
             return None
@@ -172,8 +185,11 @@ def _answer(now_at, limit, after, payload) -> dict:
     held = [card for card in cards if card is not None]
     # A folded card is every clip it folded, so the cap is judged on
     # clips, not cards.
-    source_clips = sum(card.get("count") or 1 for card in held)
-    at_limit = source_clips >= clipledger.SHELF_LIMIT
+    counted = sum(card.get("count") or 1 for card in held)
+    # An unreadable row may have folded any number of clips, so neither
+    # the exact source count nor the at-cap claim was measured.
+    source_clips = None if unreadable else counted
+    at_limit = None if unreadable else counted >= clipledger.SHELF_LIMIT
     shown = sorted(held, key=_place, reverse=True)
     if after is not None:
         shown = [card for card in shown if _place(card) < after]
@@ -182,8 +198,14 @@ def _answer(now_at, limit, after, payload) -> dict:
     if at_limit:
         unknowns.append("clips.older_clips")
     if unreadable:
-        unknowns.append("clips.unreadable_clips")
+        unknowns += [
+            "clips.unreadable_clips",
+            "page.source_at_limit",
+            "page.source_clips",
+        ]
     empty = payload.get("empty")
+    if not isinstance(empty, str):
+        unknowns.append("empty")
     data = {
         "clips": page_cards,
         "empty": empty if isinstance(empty, str) else None,
@@ -196,13 +218,15 @@ def _answer(now_at, limit, after, payload) -> dict:
             source_at_limit=at_limit,
         ),
     }
-    state = _envelope.PARTIAL if unreadable else _envelope.OK
+    state = _envelope.PARTIAL if unreadable or "empty" in unknowns else _envelope.OK
     sources = {"clips": _envelope.source(state, now_at)}
     return _envelope.envelope(now_at, sources, unknowns, data)
 
 
 def clips(query: dict, ctx) -> tuple[int, dict]:
     """GET /api/v3/clips?limit=30&cursor=X - one bounded page of the saved clip shelf, newest first, with a stable cursor."""
+    if _repeated(query):
+        return 400, {"error": "a parameter may be given once"}
     limit = _limit(query)
     if limit is None:
         return 400, {"error": f"limit must be 1 to {MAX_LIMIT}"}
@@ -210,12 +234,23 @@ def clips(query: dict, ctx) -> tuple[int, dict]:
     after = _after(raw) if raw is not None else None
     if raw is not None and after is None:
         return 400, {"error": "bad cursor"}
-    now_at = int(time.time())
     try:
-        payload = ctx.server.clip_shelf(ctx)
+        # The shelf and its clock are shared; paging happens outside, so
+        # every limit and cursor in the window reads one shelf and a
+        # repeat request returns identical bytes for the validator.
+        now_at, payload = shared_build(
+            ctx,
+            "/api/v3/clips:shelf",
+            lambda shared_ctx: (
+                int(time.time()),
+                shared_ctx.server.clip_shelf(shared_ctx),
+            ),
+            ttl=TTL_SECONDS,
+            stale=STALE_SECONDS,
+        )
     except Exception:  # noqa: BLE001 - one source down is a partial answer
         log.exception("v3 clips: the clip shelf read failed")
-        return 200, _failed(now_at, limit)
+        return 200, _failed(int(time.time()), limit)
     return 200, _answer(now_at, limit, after, payload)
 
 

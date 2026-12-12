@@ -146,15 +146,23 @@ def _placed(payload: dict) -> int | None:
     )
     if not first or not first.get("measured"):
         return None
-    open_seats = next(
+    seats = payload.get("seats")
+    if not isinstance(seats, int) or isinstance(seats, bool):
+        return None
+    blocker = next(
         (
-            int(row.get("seats_short") or 0)
+            row
             for row in first.get("blockers") or ()
-            if row.get("key") == "open-seat"
+            if isinstance(row, dict) and row.get("key") == "open-seat"
         ),
-        0,
+        None,
     )
-    return int(payload.get("seats") or 0) - open_seats
+    if blocker is None:
+        return seats
+    open_seats = blocker.get("seats_short")
+    if not isinstance(open_seats, int) or isinstance(open_seats, bool):
+        return None
+    return seats - open_seats
 
 
 def _readiness(payload: dict | None) -> dict | None:
@@ -450,7 +458,7 @@ def _attention(
     return deduped[:ATTENTION_SHOWN], total
 
 
-def _unknowns(readings: dict, states: dict) -> list:
+def _unknowns(readings: dict, states: dict, data: dict) -> list:
     named = []
     if readings["shell"] is None:
         named.append("shell")
@@ -461,20 +469,38 @@ def _unknowns(readings: dict, states: dict) -> list:
     if readings["runs"] is None:
         named += ["attention.runs", "recent_runs", "runs"]
     else:
-        live, back = readings["runs"]
-        named += _runs.unknowns("runs", live) + _runs.unknowns("recent_runs", back)
+        live, back, window_unknowns = readings["runs"]
+        named += (
+            _runs.unknowns("runs", live)
+            + _runs.unknowns("recent_runs", back)
+            + window_unknowns
+        )
     named += [
         "guilds.%s.readiness" % name
         for name, row in states.items()
         # `none` is no approved raid, a fact; only a failure is unmeasured.
         if row["state"] == _envelope.FAILED
     ]
+    if data["attention"] is None:
+        named.append("attention")
+    if data["attention_total"] is None:
+        named.append("attention_total")
+    for guild in data["guilds"] or ():
+        for field in ("active_runs", "levels"):
+            if guild[field] is None:
+                named.append("guilds.%s.%s" % (guild["name"], field))
+        readiness = guild["readiness"]
+        if readiness is not None and readiness["placed"] is None:
+            named.append("guilds.%s.readiness.placed" % guild["name"])
+    for family in data["families"] or ():
+        if family["levels"] is None:
+            named.append("families.%s.levels" % family["key"])
     return named
 
 
 def _data(readings: dict, names: list, readiness: dict) -> dict:
     roster, runs = readings["roster"], readings["runs"]
-    live, back = runs if runs is not None else (None, None)
+    live, back = runs[:2] if runs is not None else (None, None)
     attention, total = _attention(roster, live)
     return {
         "shell": readings["shell"],
@@ -515,9 +541,8 @@ def build_now(ctx, now_at: int) -> dict:
         # The roster is a shared build of its own: its clock, not this one's.
         sources["roster"]["checked_at"] = int(roster["checked_at"])
     sources["readiness"] = _readiness_source(states, now_at)
-    return _envelope.envelope(
-        now_at, sources, _unknowns(readings, states), _data(readings, names, readiness)
-    )
+    data = _data(readings, names, readiness)
+    return _envelope.envelope(now_at, sources, _unknowns(readings, states, data), data)
 
 
 def now(_query: dict, ctx) -> tuple[int, dict]:

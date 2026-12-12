@@ -133,6 +133,17 @@ class TheBridgeRead(unittest.TestCase):
         self.assertNotEqual(LOTHOS_GUID, 14387)
         self.assertEqual(m.attune.spot.spawn, LOTHOS_GUID)
 
+    def test_a_seat_levelling_from_55_goes_but_is_not_held_for_a_run(self):
+        # #4211: a level 57 seat holds a quest row and walks to Lothos while
+        # levelling; the attune hold before a guild run stays at 60 (#4152).
+        self.rows["FROM characters WHERE"] = [{"name": SEAT, "level": 57, "race": 1}]
+        (m,), lines = bridge._seat_attunement([ready_seat(level=57)])
+        self.assertTrue(guildjobs.levelling_first(m))
+        self.assertNotIn(SEAT, guildjobs.attune_due([m]))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("%s goes to Lothos Riftwaker" % SEAT, lines[0])
+        self.assertNotIn("first", lines[0])
+
     def test_the_line_is_said_once_until_it_changes(self):
         bridge._seat_attunement([ready_seat()])
         _, lines = bridge._seat_attunement([ready_seat()])
