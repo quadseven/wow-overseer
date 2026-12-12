@@ -3,11 +3,12 @@
 .nextmembers { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 1180px; width: 100%; }
 .nextmembers p, .nextmembers li, .nextmembers label { min-width: 0; overflow-wrap: anywhere; }
 .nm-controls { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
-.nm-controls .input { width: 100%; min-height: 44px; box-sizing: border-box; }
+/* 16px controls: below that, iOS Safari auto-zooms on focus. */
+.nm-controls .input { width: 100%; min-height: 44px; box-sizing: border-box; font-size: var(--fs-3); }
 .nm-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .nm-row { min-width: 0; padding: 8px 12px 12px; border-radius: var(--radius-md); background: var(--color-surface); content-visibility: auto; contain-intrinsic-size: auto 132px; }
 .nm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.nm-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+.nm-link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; font-weight: 600; }
 .nm-meta, .nm-note, .nm-count, .nm-quiet { color: var(--color-neutral-400); }
 .nm-row p { margin: 2px 0; }
 .nm-tail { display: flex; gap: 8px 14px; flex-wrap: wrap; }

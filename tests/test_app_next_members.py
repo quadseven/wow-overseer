@@ -6,6 +6,7 @@ tests. Fixtures are synthetic and follow apiv3/members.py.
 
 import json
 import pathlib
+import re
 import unittest
 
 from test_app_flagship import needs_node
@@ -177,6 +178,43 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("placed, not ready", out)
         self.assertIn('href="#/m/Alpha"', out)
 
+    def test_unnamed_shared_blocker_says_family_once(self):
+        payload = envelope()
+        payload["data"]["shared_blockers"][0].update(family="", leader="")
+        out = render(payload=payload)["markup"]
+        self.assertIn("A family stalled.", out)
+        self.assertNotIn("Family family", out)
+
+    def test_a_control_redraw_reads_the_roster_again(self):
+        # A poll can replace the cached read while the shell holds its
+        # redraw (a touch or a recent scroll) or gates an identical body
+        # out, leaving these handlers bound. The next keystroke must draw
+        # the roster the cache holds now, not the one at binding time.
+        first = ready(envelope())
+        second = ready(envelope([member("Delta", guild="Betaguild", family="")]))
+        script = (
+            "globalThis.location = {hash: '#/next/members'};\n"
+            "globalThis.history = {replaceState: (a, b, url) => {"
+            " location.hash = url; }};\n"
+            "let current = " + json.dumps(first) + ";\n"
+            "const ctx = {params: {}, query: {}, get: () => current};\n"
+            "const region = {innerHTML: ''};\n"
+            "const search = {value: '', handler: null,"
+            " addEventListener: (kind, fn) => { search.handler = fn; }};\n"
+            "const main = {querySelector: (s) =>"
+            " s === '[data-region=nextmembers]' ? region :"
+            " s === '#nm-search' ? search : null};\n"
+            "M.default.after(main, ctx);\n"
+            "current = " + json.dumps(second) + ";\n"
+            "search.handler();\n"
+            "console.log(JSON.stringify({markup: region.innerHTML,"
+            " hash: location.hash}));\n"
+        )
+        got = node_module("views/nextmembers.js", script)
+        self.assertIn("Delta", got["markup"])
+        self.assertNotIn("Alphab", got["markup"])
+        self.assertEqual(got["hash"], "#/next/members")
+
     def test_unknown_is_not_zero_or_green(self):
         out = render({"q": "beta", "show": "unknown"})["markup"]
         self.assertIn("Beta", out)
@@ -247,7 +285,15 @@ console.log(JSON.stringify([
     def test_css_targets_and_copy(self):
         css = (HERE / "app/views/nextmembers.css").read_text()
         js = (HERE / "app/views/nextmembers.js").read_text()
-        self.assertIn("min-height: 44px", css)
+        link = re.search(r"\.nm-link \{([^}]*)\}", css)
+        self.assertIsNotNone(link)
+        self.assertIn("min-width: 44px", link.group(1))
+        self.assertIn("min-height: 44px", link.group(1))
+        controls = re.search(r"\.nm-controls \.input \{([^}]*)\}", css)
+        self.assertIsNotNone(controls)
+        self.assertIn("font-size: var(--fs-3)", controls.group(1))
+        tokens = (HERE / "app/tokens.css").read_text()
+        self.assertRegex(tokens, r"--fs-3:\s*16px;")
         self.assertIn("min-width: 0", css)
         self.assertNotIn("—", js + css)
         self.assertTrue(all(ord(c) < 128 for c in js + css))
