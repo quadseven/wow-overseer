@@ -94,9 +94,23 @@ class TheLootPage(unittest.TestCase):
             row(3, 10, item_guid=0, character_name="Beta"),
         ]
         stories = lootstory.build_loot(rows, ZONES, limit=None)["stories"]
-        by_kind = {story["id_kind"]: story for story in stories}
-        self.assertEqual(by_kind["item_guid"]["id"], "item:9001")
-        self.assertEqual(by_kind["anchor_event"]["id"], "event:3")
+        self.assertEqual(
+            {(story["id"], story["id_kind"]) for story in stories},
+            {
+                ("item:9001", "item_guid"),
+                ("item:9002", "item_guid"),
+                ("event:3", "anchor_event"),
+            },
+        )
+        # A later step grows the sentence; the recorded identity stands.
+        grown = lootstory.build_loot(
+            [*rows, row(4, 20, kind="item_equip", via="", item_guid=9001)],
+            ZONES,
+            limit=None,
+        )["stories"]
+        before = next(s for s in stories if s["id"] == "item:9001")
+        after = next(s for s in grown if s["id"] == "item:9001")
+        self.assertNotEqual(before["line"], after["line"])
 
     def test_the_route_pages_newest_first_with_a_stable_cursor(self):
         self.assertIn("/api/v3/loot", apiv3.ROUTES)
@@ -189,6 +203,139 @@ class TheLootPage(unittest.TestCase):
         print(f"loot fixture: 150 stories {whole} json bytes, v3 page {page}")
         self.assertLess(page, whole)
         self.assertEqual(len(answer["data"]["stories"]), 30)
+
+    def test_limit_is_only_a_short_ascii_digit_string_in_range(self):
+        # A superscript two passes str.isdigit and raises in int(); a
+        # 5000 digit string raises the conversion limit. Both are a
+        # caller's bad input, so 400, never a raise the server draws 503.
+        for raw in ("²", "٥", "9" * 5000, "", " 5", "+5", "5.0", "-1"):
+            code, _answer = get({"limit": [raw]}, payload([row(1, 0)]))
+            self.assertEqual(code, 400, raw[:20])
+        for raw in ("", "x" * 600, "²²", "e30"):
+            code, _answer = get({"cursor": [raw]}, payload([row(1, 0)]))
+            self.assertEqual(code, 400, raw[:20])
+
+    def test_a_repeated_parameter_is_refused_not_silently_first(self):
+        _code, first = get({"limit": ["1"]}, payload([row(1, 0), row(2, 5)]))
+        cursor = first["data"]["page"]["next_cursor"]
+        for query in (
+            {"limit": ["1", "2"]},
+            {"limit": ["1", "1"]},
+            {"cursor": [cursor, cursor]},
+        ):
+            code, _answer = get(query, payload([row(1, 0)]))
+            self.assertEqual(code, 400, query)
+
+    def test_a_story_missing_any_carried_field_is_one_unreadable_story(self):
+        for field in ("id", "id_kind", "item", "guild", "line", "at", "since"):
+            with self.subTest(field=field):
+                held = payload([row(1, 0), row(2, 5)])
+                del held["stories"][0][field]
+                code, answer = get(held=held)
+                self.assertEqual(code, 200)
+                self.assertTrue(answer["partial"])
+                self.assertIn("stories.unreadable_stories", answer["unknowns"])
+                self.assertEqual(len(answer["data"]["stories"]), 1)
+
+    def test_null_empty_or_basis_is_named_and_partial(self):
+        for field, bad in (("empty", 7), ("basis", ["words"]), ("empty", None)):
+            with self.subTest(field=field, bad=bad):
+                code, answer = get(held=payload([row(1, 0)], **{field: bad}))
+                self.assertEqual(code, 200)
+                self.assertIsNone(answer["data"][field])
+                self.assertIn(field, answer["unknowns"])
+                self.assertTrue(answer["partial"])
+                self.assertEqual(answer["sources"]["loot"]["state"], "partial")
+
+    def test_negative_caps_are_a_failed_source_not_a_measurement(self):
+        for over in ({"source_rows": -1}, {"source_row_limit": -2000}):
+            with self.subTest(over=over):
+                code, answer = get(held=payload([row(1, 0)], **over))
+                self.assertEqual(code, 200)
+                self.assertTrue(answer["partial"])
+                self.assertIsNone(answer["data"]["stories"])
+                self.assertEqual(answer["sources"]["loot"]["state"], "failed")
+
+    def test_at_cap_is_a_measured_window_named_unknown_not_partial(self):
+        # Pinned decision: the cap is the window the read measured, not
+        # a failure. Older stories are named unknown, the source stays
+        # ok and partial stays false, as the clips read answers its cap.
+        held = payload([row(1, 0)], source_rows=2000, source_at_limit=True)
+        _code, answer = get(held=held)
+        self.assertIn("stories.older_stories", answer["unknowns"])
+        self.assertFalse(answer["partial"])
+        self.assertEqual(answer["sources"]["loot"]["state"], "ok")
+
+    def test_a_story_that_gains_a_step_between_pages_waits_for_a_refresh(self):
+        # Pinned decision: the cursor places a story by its latest
+        # step, so an unseen story that gains a step between pages
+        # moves ahead of the cursor and is skipped for that paging
+        # session, never drawn twice. A fresh first page leads with it.
+        rows = [row(n, n) for n in (1, 2, 3)]
+        _code, first = get({"limit": ["1"]}, payload(rows))
+        self.assertEqual([s["id"] for s in first["data"]["stories"]], ["item:9003"])
+        moved = [*rows, row(4, 40, kind="item_equip", via="", item_guid=9001)]
+        cursor = first["data"]["page"]["next_cursor"]
+        _code, second = get({"limit": ["2"], "cursor": [cursor]}, payload(moved))
+        self.assertEqual([s["id"] for s in second["data"]["stories"]], ["item:9002"])
+        _code, fresh = get({"limit": ["1"]}, payload(moved))
+        self.assertEqual([s["id"] for s in fresh["data"]["stories"]], ["item:9001"])
+
+    def test_only_the_named_item_and_clip_fields_ride_the_answer(self):
+        held = payload([row(1, 0)])
+        held["stories"][0]["item"]["unnamed"] = "raw"
+        held["stories"][0]["clip"] = {
+            "url": "/clips/one.mp4",
+            "kind": "loot",
+            "view_note": "another view",
+            "unnamed": "raw",
+        }
+        _code, answer = get(held=held)
+        story = answer["data"]["stories"][0]
+        self.assertEqual(
+            set(story["item"]),
+            {
+                "entry",
+                "name",
+                "quality",
+                "quality_name",
+                "ilvl",
+                "icon",
+                "wowhead",
+                "tooltip",
+            },
+        )
+        self.assertEqual(set(story["clip"]), {"url", "kind", "view_note"})
+
+    def test_a_bad_named_item_or_clip_field_is_one_unreadable_story(self):
+        bad_items = (
+            {"quality": "epic"},
+            {"ilvl": "high"},
+            {"icon": 7},
+            {"wowhead": None},
+            {"tooltip": "words"},
+            {"tooltip": {"lines": {1, 2}}},
+            {"entry": 0},
+        )
+        for bad in bad_items:
+            with self.subTest(bad=bad):
+                held = payload([row(1, 0)])
+                held["stories"][0]["item"].update(bad)
+                _code, answer = get(held=held)
+                self.assertTrue(answer["partial"])
+                self.assertEqual(answer["data"]["stories"], [])
+        for clip in ({"url": 7, "kind": "loot"}, {"url": "/x"}, {"kind": "loot"}):
+            with self.subTest(clip=clip):
+                held = payload([row(1, 0)])
+                held["stories"][0]["clip"] = clip
+                _code, answer = get(held=held)
+                self.assertTrue(answer["partial"])
+                self.assertEqual(answer["data"]["stories"], [])
+        held = payload([row(1, 0)])
+        del held["stories"][0]["item"]["quality_name"]
+        _code, answer = get(held=held)
+        self.assertTrue(answer["partial"])
+        self.assertEqual(answer["data"]["stories"], [])
 
     def test_the_api_document_lists_the_route(self):
         doc = (HERE / "docs" / "API.md").read_text(encoding="utf-8")
