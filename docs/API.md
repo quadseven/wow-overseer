@@ -498,6 +498,12 @@ body is read.
 - Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
 - Example: `overseer get /api/v3/clips limit=20`
 
+## `GET /api/v3/council`
+
+- Query: `family`
+- Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
+- Example: `overseer get /api/v3/council family=grug`
+
 ## `GET /api/v3/loot`
 
 - Query: `limit`, `cursor`
