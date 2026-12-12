@@ -3,9 +3,9 @@
 Pure module, same seam as professions.py and council.py: a skill id and a
 skill value in, a spell id (or nothing) out. Nothing here talks to MySQL.
 
-WHY THIS EXISTS (infra#440, the crafting half of infra#2757's sibling gap).
+WHY THIS EXISTS (tracker-46b60185, the crafting half of tracker-5145ad67's sibling gap).
 professions.py already answers "how does a character LEARN a trade" - walk to
-a trainer, buy the skill, infra#2757's `learn_skill` errand. It does not
+a trainer, buy the skill, tracker-5145ad67's `learn_skill` errand. It does not
 answer "how does a character RAISE a trade it already holds past 1/75" for
 the CRAFTING trades specifically (blacksmithing, leatherworking, tailoring,
 engineering, alchemy, enchanting) - GATHERING trades (mining, herbalism,
@@ -19,7 +19,7 @@ mechanism a real player's "Create" click runs) is the right primitive rather
 than driving mod-playerbots' own SetCraftAction, which is built for an
 attended master trading reagents across a live trade window.
 
-SECONDARY SKILLS (First Aid, Cooking - infra#2757's Cooking/First Aid slice,
+SECONDARY SKILLS (First Aid, Cooking - tracker-5145ad67's Cooking/First Aid slice,
 sibling to whichever primary profession each other pass covers) ARE COVERED
 TOO, and by design apply to ALL FIVE characters at once rather than to
 whoever `professions.assigned` gave a trade to - `professions.SECONDARY`
@@ -67,11 +67,11 @@ SKILL_IDS = goals.SKILL_IDS
 MODE = "craft"
 
 # ---------------------------------------------------------------------------
-# WHY THIS MODULE MUST NOT PREDICT WHAT THE WORLDSERVER WILL DO (infra#3695).
+# WHY THIS MODULE MUST NOT PREDICT WHAT THE WORLDSERVER WILL DO (tracker-aea157ec).
 #
 # It is tempting to add a `readiness()` here that answers "can the family
 # craft right now" before the order is written, the way trainjob.readiness
-# does for `train`. It was tried in infra#3687 and it was WRONG, and the
+# does for `train`. It was tried in tracker-8f586f3c and it was WRONG, and the
 # reason is worth the space because the next reader will be tempted the same
 # way and the evidence looks convincing right up until it is tested.
 #
@@ -137,7 +137,7 @@ class Recipe:
     still grant points. The route means "worth aiming at", not "guaranteed to
     grant a point every time".
 
-    `repeatable` is the TOOL-VS-CONSUMABLE distinction (infra#440's Engineering
+    `repeatable` is the TOOL-VS-CONSUMABLE distinction (tracker-46b60185's Engineering
     follow-up). Most recipes are worth casting many times in a row - a Bolt of
     Linen Cloth, a Rough Blasting Powder - and `repeatable=True` (the default)
     is exactly that: DriveCraft keeps recasting the same errand every poll
@@ -158,13 +158,13 @@ class Recipe:
     of these sixty times" bracket for a tool by mistake.
 
     `focus` IS `Spell.dbc`'s OWN `RequiresSpellFocus`, AND IT IS THE ONE FACT
-    THIS TABLE USED TO CARRY ONLY AS PROSE (infra#3738). Every entry's `note`
+    THIS TABLE USED TO CARRY ONLY AS PROSE (tracker-e2e899e1). Every entry's `note`
     has always said "no focus needed", and that claim is load-bearing -
     DriveCraft casts in place and does NOT walk anyone to a forge or an anvil,
     so a recipe that needs one sits refused on every poll for ever
     (SPELL_FAILED_REQUIRES_SPELL_FOCUS) rather than eventually succeeding. But
     a claim that lives only in free prose is a claim nothing checks, and
-    infra#3738 was filed proposing to add exactly such a recipe on the
+    tracker-e2e899e1 was filed proposing to add exactly such a recipe on the
     strength of a spell id that turned out to name a different spell. So the
     The value is a `SpellFocusObject.dbc` id rather than a boolean.
     `FOCUS_AIMS` lists bridge routes for Forge (3) and Black Forge (543).
@@ -192,17 +192,17 @@ class Recipe:
 
 
 # WHICH SPELL FOCUS OBJECTS SOMETHING IN THIS REPO ACTUALLY WALKS TO
-# (infra#3748). SpellFocusObject.dbc id -> the name of the pass that stands a
+# (tracker-29f4693e). SpellFocusObject.dbc id -> the name of the pass that stands a
 # character in it.
 #
-# THIS IS THE GUARD infra#3747 ASKED FOR, ONE TURN ON. That change added
+# THIS IS THE GUARD tracker-e977da5e ASKED FOR, ONE TURN ON. That change added
 # `Recipe.focus` and a test holding the WHOLE table to `focus == 0`, because at
 # the time nothing anywhere could stand a character next to a focus object and
 # a recipe that needed one would have sat refused on every twenty-second poll
 # for ever. "Zero" was the right rule while the true answer was "none of them".
 # It is the wrong rule now that the answer is "one of them", and widening it to
 # "any non-zero value is fine" would be the wrong rule in the other direction -
-# it would let infra#3617's Anvil-gated Blacksmithing recipes in, which still
+# it would let tracker-7325b558's Anvil-gated Blacksmithing recipes in, which still
 # have no walk AND still need a Blacksmith Hammer equipped.
 #
 # So the test now holds every entry's `focus` to zero OR to a key of this dict,
@@ -226,7 +226,7 @@ BLACKSMITH_HAMMER = 5956
 
 
 # WHICH BAG TOOLS SOMETHING ACTUALLY WALKS A CRAFTER FOR, the `FOCUS_AIMS` of
-# `Recipe.tool`. THE HAMMER IS WALKED (mod-overseer#524, #1590): the module
+# `Recipe.tool`. THE HAMMER IS WALKED (tracker-a6327b37, tracker-d3e33676): the module
 # half that walks a smith to the nearest Anvil, takes the hammer out of the
 # bank to craft and banks it again afterwards (mod-overseer PRs 1163 and 1180)
 # is in the image the dev realm runs since wow-dev roll 75. So `recipe_for`
@@ -269,8 +269,8 @@ TOOL_ITEMS: dict = {
 # discipline. Grow this table by adding entries with the SAME care, not by
 # filling every profession at once from memory.
 #
-# ENGINEERING (Grog, skill 202; infra#440's Engineering follow-up, sibling of
-# infra#2757). Every spell id below was checked against two independent
+# ENGINEERING (Grog, skill 202; tracker-46b60185's Engineering follow-up, sibling of
+# tracker-5145ad67). Every spell id below was checked against two independent
 # WotLK/3.3.5a spell+item references (wowhead's /wotlk/ and /classic/ trees,
 # wotlkdb.com, classicdb.ch, warcraft.wiki.gg), not read off wowhead's
 # `/wotlk/` (2022 Classic-relaunch) pages alone - that tree silently diverges
@@ -294,8 +294,8 @@ TOOL_ITEMS: dict = {
 # `test_brackets_do_not_overlap_within_one_skill` already holds the whole
 # table to this.
 #
-# 106-124 (infra#3616): Bronze Tube (spell 3938) needs Weak Flux, a plain
-# vendor-bought reagent - craft_supply.REAGENT (infra#3613's reagent-buying
+# 106-124 (tracker-9b6ef3c7): Bronze Tube (spell 3938) needs Weak Flux, a plain
+# vendor-bought reagent - craft_supply.REAGENT (tracker-5fafda11's reagent-buying
 # module, generalized past Alchemy's vials to cover this) now keeps it
 # stocked, so Bronze Tube is filled in below rather than left empty.
 # Standard Scope (spell 3978, the guide's next bracket) is NOT added: it
@@ -335,7 +335,7 @@ TOOL_ITEMS: dict = {
 # own docstring already argues against. The `note` on each entry names them
 # for a human reading this table, not for anything the code checks.
 #
-# ALCHEMY (infra#2757, the Alchemy slice) - the full skill 1-300 potion/elixir
+# ALCHEMY (tracker-5145ad67, the Alchemy slice) - the full skill 1-300 potion/elixir
 # progression from wow-professions.com's classic Alchemy guide, with every
 # spell id, reagent, and output item cross-checked against two independent
 # public WotLK spell/item databases (wowhead.com/wotlk and classicdb.ch) - no
@@ -361,7 +361,7 @@ TOOL_ITEMS: dict = {
 #
 # VIAL-BUYING IS NOT WIRED YET - EVERY RECIPE BELOW NEEDS ONE. Empty Vial,
 # Leaded Vial and Crystal Vial are vendor-bought, never gathered, and
-# `towntrip.py`'s `kind='buy'` plumbing (mod-overseer#227) only knows how to
+# `towntrip.py`'s `kind='buy'` plumbing (tracker-ba0944db) only knows how to
 # restock food and drink today - the same gap PR #3608 already found and
 # deferred for Tailoring's thread/dye recipes, except there every recipe
 # past the plain cloth bolts needed it and here EVERY recipe does. Shipping
@@ -374,7 +374,7 @@ TOOL_ITEMS: dict = {
 # wire vial-buying through `kind='buy'` (see the PR this shipped with).
 #
 # BLACKSMITHING (Grug, skill 164) - the Sharpening/Grinding Stone family
-# only (infra#2757 follow-up to #440). Every entry below creates a plain
+# only (tracker-5145ad67 follow-up to #440). Every entry below creates a plain
 # stone item from smelted-ore-adjacent mining byproduct (Rough/Coarse/
 # Heavy/Solid/Dense Stone - the "junk" stone mining also yields alongside
 # ore, which Grug's own mining already carries as a side effect), and every
@@ -431,7 +431,7 @@ TOOL_ITEMS: dict = {
 # wow-professions.com guide's own "recycle a gathered good into armor"
 # bracket - every reagent is Skinning output, none bought from a vendor.
 #
-# infra#3611 ADDED FOURTEEN MORE (Embossed Leather Gloves through Runic
+# tracker-6ceded1c ADDED FOURTEEN MORE (Embossed Leather Gloves through Runic
 # Leather Headband) once craft_supply.REAGENTS existed to buy their
 # thread/dye - see that table's own header comment, directly above the
 # `leatherworking` entry below, for the verification and bracket-shifting
@@ -439,25 +439,25 @@ TOOL_ITEMS: dict = {
 # The bracket's own 46-55 entry (Handstitched Leather Cloak) is deliberately
 # NOT among them - see the comment beside its bracket's own gap, below.
 #
-# TAILORING - the "Bolt of X Cloth" family (infra#2757 follow-up to #440).
+# TAILORING - the "Bolt of X Cloth" family (tracker-5145ad67 follow-up to #440).
 # Every bolt entry below is a plain cloth->bolt SPELL_EFFECT_CREATE_ITEM
 # spell: no SpellInfo::RequiresSpellFocus (a tailor needs no workbench for
 # any bolt recipe), one cloth reagent, no vendor-bought thread/dye. That was
 # a deliberate v1 scoping decision, not an oversight - see
-# docs/design/profession-crafting-drive.md's follow-up note. infra#3609
+# docs/design/profession-crafting-drive.md's follow-up note. tracker-7a8ba596
 # closed the FIRST thread-dependent gap once craft_supply.REAGENTS existed
 # to buy it (Linen Belt, added directly below the Linen bolt entry - see its
 # own comment for the verification and the Woolen-bolt bracket shift it
 # needed). Silk Headband, Crimson Silk Vest, Runecloth Belt/Bag/Gloves and
 # the rest of the guide's thread/dye recipes are still deferred to a
-# follow-up - infra#3609's own acceptance criteria asked only for "at least
+# follow-up - tracker-7a8ba596's own acceptance criteria asked only for "at least
 # the next Tailoring bracket that needs thread", which Linen Belt satisfies.
 # Real thread-and-dye recipes are worth more skill per cast, so a character
 # still sits idle in the remaining gaps between these brackets instead of
 # the y-axis staying full - the accepted cost of only shipping what this
 # pass could verify.
 #
-# THIS BLOCK WAS RE-VERIFIED AGAINST THE SERVER ITSELF (infra#3689) and two
+# THIS BLOCK WAS RE-VERIFIED AGAINST THE SERVER ITSELF (tracker-fedba3eb) and two
 # of the facts it stated were wrong. The earlier pass used "two independent
 # public WotLK/classic spell databases (wowhead.com and classicdb.ch)"
 # cross-referenced against a leveling guide's cumulative reagent totals.
@@ -508,10 +508,10 @@ TOOL_ITEMS: dict = {
 # source the existing Linen entry's 1-60 already leaned on before this pass
 # extended it slightly past the guide's stated 1-45). The gaps that used to
 # sit between them (101-124, 145-174, 185-249, 260-300) are filled now by
-# the thread and dye rungs infra#3609 deferred; see Woolen Bag's comment and
+# the thread and dye rungs tracker-7a8ba596 deferred; see Woolen Bag's comment and
 # the TAILORING 145-300 block beside Bolt of Silk Cloth below.
 #
-# LINEN BELT (infra#3609, the minimum bracket its own acceptance criteria
+# LINEN BELT (tracker-7a8ba596, the minimum bracket its own acceptance criteria
 # asked for once craft_supply's buy plumbing existed - see
 # craft_supply.REAGENTS). Spell 8776 creates item 7026 from 1x Bolt of Linen
 # Cloth (2996) + 1x Coarse Thread (2320, vendor-bought - see
@@ -527,23 +527,23 @@ TOOL_ITEMS: dict = {
 # covers.
 # ---------------------------------------------------------------------------
 # MINING AND SMELTING ARE IN THIS TABLE NOW, AND THE FORGE IS WHY THEY WERE NOT
-# (infra#3738 found the gap, infra#3747 proved the cause, infra#3748 shipped
-# the walk; part of infra#3731).
+# (tracker-e2e899e1 found the gap, tracker-e977da5e proved the cause, tracker-29f4693e shipped
+# the walk; part of tracker-a5cf68aa).
 #
-# Everything from here to "WHAT THIS PASS ADDED" is infra#3747's investigation,
+# Everything from here to "WHAT THIS PASS ADDED" is tracker-e977da5e's investigation,
 # kept intact because it is the expensive part and because two of its facts
 # were wrong in ways worth recording. Read it as the argument for the walk, not
 # as a reason the table is still empty.
 #
 # This is the gap that caps Grog's Engineering at skill 31. From that value on,
 # every Engineering bracket above except the four plain blasting powders
-# consumes a SMELTED BAR, and infra#3738 measured that Copper, Steel, Mithril
+# consumes a SMELTED BAR, and tracker-e2e899e1 measured that Copper, Steel, Mithril
 # and Thorium Bar have zero `npc_vendor` rows and no loot source anywhere on
 # this world. Re-counted here and confirmed: Copper Bar (2840) has 0 vendor, 0
 # creature-loot and 0 gameobject-loot rows. A bar is smelted from ore by the
 # Mining skill, and nothing in this system smelts.
 #
-# THE EXACT COUNT, RECOUNTED RATHER THAN QUOTED. infra#3738 says "12 of the 19
+# THE EXACT COUNT, RECOUNTED RATHER THAN QUOTED. tracker-e2e899e1 says "12 of the 19
 # Engineering entries". The table above holds EIGHTEEN Engineering entries, not
 # nineteen, and classifying each one's reagents against Spell.dbc gives ELEVEN
 # that consume a bar directly: Handful of Copper Bolts, Arclight Spanner and
@@ -563,14 +563,14 @@ TOOL_ITEMS: dict = {
 #
 # So: 12 of 18 unreachable, 6 reachable, and the ceiling is real.
 #
-# infra#3738 PROPOSED A PLANNER-ONLY FIX AND IT WOULD NOT HAVE WORKED. Its
+# tracker-e2e899e1 PROPOSED A PLANNER-ONLY FIX AND IT WOULD NOT HAVE WORKED. Its
 # words: "Smelt Copper is spell 2659 ... the same SPELL_EFFECT_CREATE_ITEM
 # shape DriveCraft already handles - so this may be a planner change rather
 # than a C++ one. Worth checking whether `craft_spell` can simply name 2659".
 # It was checked, against the running worldserver's own `Spell.dbc`
 # (/azerothcore/env/dist/data/dbc/Spell.dbc, md5-verified byte-identical to the
 # copy the server loaded, 49839 records x 234 fields), with the parse proved
-# first against infra#3689's known-good anchor: spell 2963 resolves to
+# first against tracker-fedba3eb's known-good anchor: spell 2963 resolves to
 # Reagent[0]=2589, ReagentCount[0]=2. Two things came back, and both of them
 # kill the proposal:
 #
@@ -622,7 +622,7 @@ TOOL_ITEMS: dict = {
 #   twenty. `travel.ROLES` is also a test-enforced mirror of mod-overseer's own
 #   `TravelRoles()`, so a new keyword cannot be added from this side at all.
 #
-# THE ROUTE THAT DOES WORK, AND IT IS SMALLER THAN infra#3617 CONCLUDED. That
+# THE ROUTE THAT DOES WORK, AND IT IS SMALLER THAN tracker-7325b558 CONCLUDED. That
 # issue investigated the sibling question for Blacksmithing's anvil and
 # concluded that walking to a focus object "means indexing GameObject spawns
 # the same way creatures are indexed today - a new second index". That is not
@@ -637,7 +637,7 @@ TOOL_ITEMS: dict = {
 # forge renders as `at:1:-7198.8,-3766.4,9.2`, 24 of the 32 characters
 # `travel_npc` allows.
 #
-# AND SMELTING IS THE ONE CASE THAT NEEDS ONLY THAT HALF. infra#3617 left the
+# AND SMELTING IS THE ONE CASE THAT NEEDS ONLY THAT HALF. tracker-7325b558 left the
 # forge work parked because every Blacksmithing recipe behind it ALSO needs a
 # Blacksmith Hammer equipped (`EquippedItemClass`), which is an unsolved
 # "swap a tool in and put the weapon back" problem, and it noted that the
@@ -649,33 +649,33 @@ TOOL_ITEMS: dict = {
 #
 # ---------------------------------------------------------------------------
 # WHAT THIS PASS ADDED, AND THE TWO THINGS ABOVE THAT IT HAD TO CORRECT FIRST
-# (infra#3748).
+# (tracker-29f4693e).
 #
 # THE DBC FIELD INDEX ABOVE WAS READ FROM THE WRONG COLUMN, AND THE ANSWER WAS
 # RIGHT ANYWAY. Re-deriving the smelt facts from the same md5-verified
 # `Spell.dbc` (543b9fe61355b6a77a01714d52fea2e5, matched against the running
-# worldserver pod's own `md5sum` on 2026-09-13) reproduced infra#3747's
+# worldserver pod's own `md5sum` on 2026-09-13) reproduced tracker-e977da5e's
 # conclusion only after the field offsets were fixed: `RequiresSpellFocus` is
 # field 18 and `EquippedItemClass` is field 68 in the 234-field 3.3.5a layout,
 # NOT 23 and 69. Read at 23, every smelt spell answers `focus = 0` and only
 # ELEVEN spells in the whole 49,839-record file carry any value at all - which
 # is the tell, because the real field is non-zero for 647 Anvil-gated spells
-# alone. The anchor infra#3747 used (spell 2963 -> Reagent[0]=2589,
+# alone. The anchor tracker-e977da5e used (spell 2963 -> Reagent[0]=2589,
 # ReagentCount[0]=2) proves Reagent/ReagentCount/EffectItemType/SpellName and
 # does NOT touch focus or tool, so it passes either way. Recorded because an
 # anchor only proves the fields it reads, and the next reader re-deriving this
 # will hit the same trap.
 #
-# WITH THE RIGHT FIELDS, infra#3747 AND infra#3748 ARE EXACTLY RIGHT:
+# WITH THE RIGHT FIELDS, tracker-e977da5e AND tracker-29f4693e ARE EXACTLY RIGHT:
 #
 #   29 spells are named "Smelt ..."; 24 of them create an item; all 24 require
 #   a focus and NOT ONE has `focus = 0`. 22 of the 24 need Forge (focus 3); the
 #   other two are Smelt Dark Iron (543, "Black Forge") and Smelt Jagged Shards
 #   (1580, "Malykriss Furnace"). Every one of the 24 reads
 #   `EquippedItemClass = -1`: no tool, which is what makes smelting the
-#   forge-only case infra#3617 said did not exist.
+#   forge-only case tracker-7325b558 said did not exist.
 #
-# THE FOCUS RADIUS IS NOT ALWAYS TEN, which infra#3748's fact table states as a
+# THE FOCUS RADIUS IS NOT ALWAYS TEN, which tracker-29f4693e's fact table states as a
 # flat value and which matters because the travel drive lands an `at:` aim
 # within five yards, not on top of the point. Counted live:
 #
@@ -689,7 +689,7 @@ TOOL_ITEMS: dict = {
 # travel.ARRIVED_POSITION_YARDS for the whole argument.
 #
 # AND THE "THEY ALREADY STAND NEAR ONE" MEASUREMENT HAS EXPIRED, which is worth
-# knowing before anyone re-runs infra#3747's coin-flip argument. That pass
+# knowing before anyone re-runs tracker-e977da5e's coin-flip argument. That pass
 # measured the family 9.02 to 11.65 yards from the Gadgetzan forge and
 # concluded a dry run there would prove nothing. Measured again 2026-09-13
 # 22:21 against a snapshot 25 seconds old: the family is SPLIT, Grug and Ugga
@@ -735,7 +735,7 @@ TOOL_ITEMS: dict = {
 # measured in the table above.
 #
 # WHERE MINING SITS RELATIVE TO CRAFTING AND GATHERING, since that was
-# infra#3748's own open question. Mining STAYS in `professions.GATHERING` and
+# tracker-29f4693e's own open question. Mining STAYS in `professions.GATHERING` and
 # nothing about `professions.plan` changes: it is gathered from nodes, it costs
 # a primary slot as a gathering trade, and the family's two miners hold it for
 # that reason. What changes is only that `RECIPES` - which is keyed by SKILL
@@ -747,7 +747,7 @@ TOOL_ITEMS: dict = {
 # bars, and that lives in `craft_rhythm.errand` where the inventory counts are.
 # ---------------------------------------------------------------------------
 # COLOUR BANDS: EVERY BRACKET EDGE IN THIS TABLE IS NOW THE REALM'S OWN NUMBER,
-# AND TEN OF THEM WERE NOT (this pass, part of infra#3731).
+# AND TEN OF THEM WERE NOT (this pass, part of tracker-a5cf68aa).
 #
 # Until now a bracket edge came from a leveling guide's stated range, shifted by
 # a point where two entries collided. That is the right source for the ROUTE -
@@ -911,7 +911,7 @@ TOOL_ITEMS: dict = {
 # So Lesser Healing Potion at Alchemy 80, Bolt of Woolen Cloth at Tailoring 68
 # and Coarse Grinding Stone at Blacksmithing 75 have all been named here from
 # the beginning and are all taught. What makes that work at all is the fact
-# this module's own infra#3695 comment already establishes from the other side:
+# this module's own tracker-aea157ec comment already establishes from the other side:
 # these are PLAYERBOTS, and mod-playerbots grants profession recipes at init,
 # which is why `character_spell` is empty for recipes the family has been
 # WATCHED casting. The table has always relied on that grant, silently.
@@ -935,7 +935,7 @@ RECIPES: dict = {
             "no focus needed. NOT spell 3910 - that id is 'Tailoring', "
             "the Expert rank profession spell, which creates nothing; "
             "see this table's own header comment for how that went "
-            "unnoticed (infra#3689). max_skill was 60 against a "
+            "unnoticed (tracker-fedba3eb). max_skill was 60 against a "
             "TrivialSkillLineRankHigh of 50 - see the COLOUR BANDS "
             "block above; Og sat at exactly 50 casting this for free",
         ),
@@ -1162,7 +1162,7 @@ RECIPES: dict = {
             "Pattern 14481, not needed), yellow 290, grey 320",
         ),
     ),
-    # FIRST AID (infra#2757's Cooking/First Aid slice) - a SECONDARY skill,
+    # FIRST AID (tracker-5145ad67's Cooking/First Aid slice) - a SECONDARY skill,
     # not a CRAFTING one: every one of the five already holds it at 1/75
     # (verified live, character_skills skill 129, 2026-09-12) rather than
     # having to be assigned it, so `craft_errand` below checks it for every
@@ -1172,7 +1172,7 @@ RECIPES: dict = {
     # family already carries cloth from humanoid kills while questing.
     #
     # ONLY ONE ENTRY, AND THE SECOND ONE WAS REMOVED RATHER THAN RE-BRACKETED
-    # (infra#3614). An earlier pass shipped Linen Bandage 1-39 and Heavy Linen
+    # (tracker-383add19). An earlier pass shipped Linen Bandage 1-39 and Heavy Linen
     # Bandage 40-74 on the belief that both are "taught TOGETHER the moment
     # Apprentice First Aid is learned". `SkillLineAbility.dbc`, pulled from the
     # running worldserver and parsed with the anchor this table's header
@@ -1192,7 +1192,7 @@ RECIPES: dict = {
     # 2026-09-13). For all five, 3276 is `trainer_spell` at ReqSkillRank 40 for
     # 100 copper - and the nearest Alliance-usable First Aid trainer is 15,513
     # yards away across an ocean `ResolveTravelTarget` will not cross
-    # (infra#3732). Naming it here bought a `craft_spell` DriveCraft drops as a
+    # (tracker-d649d28d). Naming it here bought a `craft_spell` DriveCraft drops as a
     # planner bug the moment the bracket is entered, so First Aid stalled dead
     # at 39 with nothing saying why.
     #
@@ -1202,10 +1202,10 @@ RECIPES: dict = {
     # skill-granting value - and First Aid's headroom goes from 0 to 58 points
     # with no trainer, no purchase, no spell focus and no C++ change. That is
     # the whole of the reachable First Aid progression today; 60-75 needs the
-    # trainer, which infra#3614 owns and mod-overseer#454 unblocks.
+    # trainer, which tracker-383add19 owns and tracker-2fbe72dc unblocks.
     #
     # WHY 3275 IS TREATED AS HELD WHEN `character_spell` HAS NO ROW FOR IT, and
-    # this is the reading infra#3732 got backwards, so the control matters.
+    # this is the reading tracker-d649d28d got backwards, so the control matters.
     # That PR concluded "auto-learn has never fired on this realm" from 0 of
     # 1175 First Aid holders having 3275 while 1008 have 3276, and inferred the
     # family therefore knows no bandage recipe at all. The same query run
@@ -1216,7 +1216,7 @@ RECIPES: dict = {
     #
     # Og cast 2963 and Ugga cast 2330 seven times on 2026-09-13, both logged by
     # mod-overseer, both with zero rows in `character_spell` - see this
-    # module's own infra#3695 comment above. So AcquireMethod 1 spells are
+    # module's own tracker-aea157ec comment above. So AcquireMethod 1 spells are
     # simply never written to that table (`Player::_SaveSpells` skips an
     # UNCHANGED spell), for anybody, ever; their absence is the save gap and
     # not evidence. AcquireMethod 0 spells persist perfectly - 1008 of 1008
@@ -1428,7 +1428,7 @@ RECIPES: dict = {
         ),
     ),
     # ELEVEN OF THESE EIGHTEEN NEED AN ANVIL, AND UNTIL NOW EVERY ONE OF THEM
-    # SAID IT DID NOT (infra#3760, corrected here as part of infra#3748).
+    # SAID IT DID NOT (tracker-dd64929d, corrected here as part of tracker-29f4693e).
     #
     # `Spell.dbc` gives each of the eleven marked `focus=1` below
     # `RequiresSpellFocus = 1`, which `SpellFocusObject.dbc` resolves to Anvil.
@@ -1446,7 +1446,7 @@ RECIPES: dict = {
     # `craft_errand` skips these rows (#53), so he is handed a secondary rung
     # or nothing there, never a cast DriveCraft is refused on every poll.
     #
-    # AND infra#3617'S HAMMER IS NOT WHY, WHICH IS THE EXPENSIVE PART OF THIS
+    # AND tracker-7325b558'S HAMMER IS NOT WHY, WHICH IS THE EXPENSIVE PART OF THIS
     # NOTE. That issue parked the whole anvil question on a second blocker -
     # "every 'worn' Blacksmithing recipe requires an Anvil PLUS an equipped
     # Blacksmith Hammer (SpellInfo::EquippedItemClass)" - and called the
@@ -1456,15 +1456,15 @@ RECIPES: dict = {
     # 645 read `EquippedItemClass = -1`. The only two that need a tool are
     # Socket Bracer (55628) and Socket Gloves (55641), and they want class 4
     # (armour), not a hammer. Every one of the eleven below reads -1, and so
-    # does every one of the thirteen Blacksmithing recipes infra#3617 names by
+    # does every one of the thirteen Blacksmithing recipes tracker-7325b558 names by
     # hand - Runed Copper Belt (2666), Silver Rod (7818), Rough Bronze Leggings
     # (2668), Patterned Bronze Bracers (2672), Golden Rod (14379), Green Iron
     # Bracers (3501), Green Iron Leggings (3506), Golden Scale Bracers (7223),
     # Heavy Mithril Gauntlet (9928), Steel Plate Helm (9935), Mithril Spurs
     # (9964), Imperial Plate Bracers (16649), Imperial Plate Boots (16657). So
     # the anvil half needs only a walk, exactly as the forge half did, and the
-    # tool half is a blocker that does not exist. That is infra#3617's and
-    # infra#3760's to act on, not this change's - but it is written down here
+    # tool half is a blocker that does not exist. That is tracker-7325b558's and
+    # tracker-dd64929d's to act on, not this change's - but it is written down here
     # so nobody pays for the measurement twice.
     #
     # THE WALK IS ALSO NEARLY FREE WHEN IT COMES. Counted live against
@@ -1695,7 +1695,7 @@ RECIPES: dict = {
             note="1x Copper Ore (2770) -> 1x Copper Bar (2840); "
             "RequiresSpellFocus = 3 (Forge), which bridge._forge_once "
             "walks the leader to, and EquippedItemClass = -1 (no tool, "
-            "which is why this ships while infra#3617's Anvil-gated "
+            "which is why this ships while tracker-7325b558's Anvil-gated "
             "Blacksmithing recipes do not). AcquireMethod = 1: granted "
             "with Apprentice Mining, so no trainer visit is needed and "
             "no trainer_spell row exists for it. max_skill clipped to 64 "
@@ -2157,7 +2157,7 @@ RECIPES: dict = {
             "Anvil and Blacksmith Hammer; the rung at the 300 cap",
         ),
     ),
-    # LEATHERWORKING'S THREAD/DYE BRACKETS (infra#3611) - the fifteen
+    # LEATHERWORKING'S THREAD/DYE BRACKETS (tracker-6ceded1c) - the fifteen
     # recipes the issue named, every one now that craft_supply.REAGENTS
     # exists to buy their thread/dye. Every spell id, output item and
     # reagent list was cross-checked against at least two independent
@@ -2166,7 +2166,7 @@ RECIPES: dict = {
     # One genuine source disagreement was found and resolved the same way
     # the Tailoring bolt table's own header comment already resolved one:
     # Runecloth Gloves is NOT in this pass (it is a Tailoring recipe, not
-    # Leatherworking - infra#3609's remaining scope, not this issue's).
+    # Leatherworking - tracker-7a8ba596's remaining scope, not this issue's).
     #
     # A SCRAPING ARTIFACT WAS CAUGHT AND DISCARDED, not shipped. Wowhead's
     # rendered spell pages for Handstitched Leather Cloak and Embossed
@@ -2268,7 +2268,7 @@ RECIPES: dict = {
             note="1x Light Leather -> 1x Light Armor Kit, no focus needed",
         ),
         # 46-55 IS FILLED NOW, AND THE EVIDENCE THAT EMPTIED IT WAS READ
-        # BACKWARDS (this pass, part of infra#3731).
+        # BACKWARDS (this pass, part of tracker-a5cf68aa).
         #
         # The gap's own comment refused spell 9058 because "no `trainer_spell`
         # row teaches it (unlike every other recipe in this table, all
@@ -2825,7 +2825,7 @@ def focus_for(spell_id: int) -> int:
     """The `SpellFocusObject.dbc` id this recipe needs nearby, or 0 for none.
 
     THE READ THAT LETS A CALLER HONOUR `Recipe.focus` WITHOUT KNOWING THE TABLE
-    (infra#3748). `bridge._forge_once` has to answer "does anybody's standing
+    (tracker-29f4693e). `bridge._forge_once` has to answer "does anybody's standing
     `craft_spell` need a forge right now" from a roster column holding a bare
     spell id, and the alternative to this function is that pass walking
     `RECIPES` itself - a second reader of the table's shape, which is how the
@@ -2874,7 +2874,7 @@ def smelt_errand(name: str, skills: dict, primaries=None) -> int:
     """The smelt `craft_spell` this character could carry, or 0.
 
     THE GATHERING-TRADE SIBLING OF `craft_errand`, AND DELIBERATELY A SECOND
-    FUNCTION RATHER THAN A WIDER LOOP IN THAT ONE (infra#3748). Both read the
+    FUNCTION RATHER THAN A WIDER LOOP IN THAT ONE (tracker-29f4693e). Both read the
     same `RECIPES` table; they differ in which of a character's assigned trades
     they are allowed to answer for, and that difference is the whole safety
     property. `craft_errand` considers `professions.CRAFTING` then
@@ -2960,7 +2960,7 @@ QUEST_TAUGHT = frozenset({14891})
 # is the same file's row at those Mining trainers (78-80, rank 65, 50
 # copper), read 2026-12-10.
 # mod-overseer's TrainOnArrival buys a trade's recipes at this price once
-# a learn errand brings the member to that trainer (mod-overseer#862);
+# a learn errand brings the member to that trainer (tracker-1b7dad22);
 # guildjobs.recipes_due reads this table to write that errand only when the
 # skill and the purse allow the purchase.
 TRAINER_RECIPES: dict[int, tuple[int, int]] = {

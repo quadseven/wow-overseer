@@ -79,7 +79,7 @@ LIVE_SKILLS = {
     },
 }
 # OG'S ENTRY IS 8776 AND IT USED TO BE 2963, AND THAT CHANGE IS THE WHOLE
-# POINT OF THE BRACKET SWEEP (part of infra#3731). The 2026-09-13 roster really
+# POINT OF THE BRACKET SWEEP (part of tracker-a5cf68aa). The 2026-09-13 roster really
 # did hold 2963 for him - this table is a faithful snapshot - but 2963 is Bolt
 # of Linen Cloth, whose TrivialSkillLineRankHigh is 50, and Og's Tailoring is
 # exactly 50. He was casting a recipe that cannot roll a skill-up, for ever,
@@ -376,7 +376,7 @@ class TheHysteresisHoldsInBothDirections(unittest.TestCase):
 class ItRefusesToArbitrateAnythingElse(unittest.TestCase):
     def test_a_dungeon_run_is_never_interrupted(self):
         """The dungeon coordinator's SOLE trigger is the leader's job being
-        'dungeon' (mod-overseer#88/#144). A pass that helpfully switched the
+        'dungeon' (tracker-da1b2fe7/tracker-f3c8be9f). A pass that helpfully switched the
         family to 'quest' mid-run would end the run."""
         plan = craft_rhythm.rhythm(_family({"Grug": 0}), "dungeon")
         self.assertEqual(plan.mode, "")
@@ -441,7 +441,7 @@ class AnUnsupplyableMemberNeverHoldsTheFamilyHostage(unittest.TestCase):
 
 
 class TheReportNamesWhatWouldOtherwiseNeedAQuery(unittest.TestCase):
-    """infra#3696's own words: "a character with a correct errand and no
+    """tracker-5d5deae9's own words: "a character with a correct errand and no
     materials is indistinguishable from one with nothing to do", because
     DriveCraft's reagent pre-filter is a bare `continue` with no log line."""
 
@@ -557,7 +557,7 @@ class TheCallerIsWiredAndWritesOnlyAJobMode(unittest.TestCase):
     def test_the_only_write_is_a_job_mode(self):
         """NOT `travel_npc`, and this is a rule rather than an oversight: a
         second writer for that column has pinned this family in a shop for half
-        an hour more than once (infra#3703, infra#3708, infra#3728)."""
+        an hour more than once (tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42)."""
         for forbidden in (
             "_write_trade_errand",
             "_write_craft_errand",
@@ -577,7 +577,7 @@ class TheCallerIsWiredAndWritesOnlyAJobMode(unittest.TestCase):
 
     def test_it_goes_through_the_sanctioned_write_path(self):
         """`_set_job` is where `jobs.why_not` is asked. A second writer next to
-        it is exactly the omission infra#3338 was filed about."""
+        it is exactly the omission tracker-f3ef4205 was filed about."""
         self.assertIn("self._set_job(", self.body)
         self.assertNotIn("_insert_job", self.body)
 
@@ -590,7 +590,7 @@ class TheCallerIsWiredAndWritesOnlyAJobMode(unittest.TestCase):
         )
 
     def test_the_report_is_logged_before_the_change_gate(self):
-        """The starvation this names is the half of infra#3696 that has nothing
+        """The starvation this names is the half of tracker-5d5deae9 that has nothing
         to do with the mode, so it must survive a pass that writes nothing."""
         self.assertLess(
             self.body.index("craft_rhythm.report(plan)"),
@@ -601,7 +601,7 @@ class TheCallerIsWiredAndWritesOnlyAJobMode(unittest.TestCase):
         """craft_spell is only written while the family is already crafting, so
         a pass that read it could never let a family start.
 
-        infra#3748 moved the derivation one step along - from
+        tracker-29f4693e moved the derivation one step along - from
         `craft.craft_errand` to `craft_rhythm.errand`, which wraps it and may
         answer with a miner's smelt instead - but the property being pinned is
         unchanged and is the reason this test exists: the answer is COMPUTED
@@ -647,7 +647,7 @@ class DarkIronCraftGateIsWired(unittest.TestCase):
 
 
 class SpendOrSmelt(unittest.TestCase):
-    """infra#3748's alternation: which of a miner's two recipes it carries.
+    """tracker-29f4693e's alternation: which of a miner's two recipes it carries.
 
     THE REALM IS NOT IN ANY OF THESE STATES, WHICH IS WHY THEY ARE HERE.
     Measured 2026-09-13 22:21, Grug holds 3x Silver Ore and nothing else and
@@ -664,7 +664,7 @@ class SpendOrSmelt(unittest.TestCase):
     """
 
     def test_a_miner_who_can_craft_crafts(self):
-        """Mining is the supply line and infra#3731 is about the crafting
+        """Mining is the supply line and tracker-a5cf68aa is about the crafting
         trades, so the craft wins the tie. The ore keeps."""
         chosen = craft_rhythm.errand(
             "Grug",
@@ -796,7 +796,7 @@ class SpendOrSmelt(unittest.TestCase):
         self.assertFalse(chosen.smelting)
 
     def test_a_miner_with_no_ore_keeps_its_craft_errand(self):
-        """AND THIS IS WHAT KEEPS THE ORE ENTRY SAFE. infra#3747 refused to add
+        """AND THIS IS WHAT KEEPS THE ORE ENTRY SAFE. tracker-e977da5e refused to add
         Copper Ore to GATHERED because a character short of it would read as
         SHORT and hold the family in gathering mode for a bar he could not
         make. He can make it now - but only if he has ore, so a character with
@@ -873,7 +873,7 @@ class SpendOrSmelt(unittest.TestCase):
 
 
 class TheOreEntryTheForgeChangeLands(unittest.TestCase):
-    """infra#3747 wrote down exactly one deferred entry and this is it.
+    """tracker-e977da5e wrote down exactly one deferred entry and this is it.
 
     Its words: "the ORE that feeds it deliberately stays out of this table too
     - adding Copper Ore here would make Grog read as SHORT and send the whole

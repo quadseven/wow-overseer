@@ -4,7 +4,7 @@ Pure module, same seam as bag_pressure.py, disposition.py and craft_supply.py:
 facts about held reagents in, a job mode and a sentence out. Nothing here talks
 to MySQL, to Discord or to the worldserver.
 
-WHY THIS EXISTS (infra#3696, the keystone of infra#3731). `job='craft'` is a
+WHY THIS EXISTS (tracker-5d5deae9, the keystone of tracker-a5cf68aa). `job='craft'` is a
 PERMISSION in mod_overseer.cpp's DriveCraft - "jobIt->second != 'craft'" skips
 anyone it was not told about - and the SAME column read one layer up stands the
 quest drive down for every non-quest value. So the two halves of a profession
@@ -40,7 +40,7 @@ sanctioned write path precisely because it asks `jobs.why_not` first.
 
 IT NEVER WRITES `travel_npc`, AND THAT IS A RULE RATHER THAN AN OVERSIGHT. This
 project has been burned repeatedly by a second writer for that column
-(infra#3703, infra#3708, infra#3728): a background pass that latches it pins
+(tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42): a background pass that latches it pins
 the family in a shop for half an hour. The only sanctioned writers are the
 existing economy passes. This module's whole output is a job mode.
 """
@@ -71,7 +71,7 @@ import professions
 # it did not, mod_overseer.cpp reads every non-quest value as "the quest drive
 # stands down, full stop, until each mode gets its own drive built". Setting
 # `farm` would stand the family down harder than `craft` does, with nothing in
-# its place. That is infra#3338's whole lesson, one mode along.
+# its place. That is tracker-f3ef4205's whole lesson, one mode along.
 #
 # `quest` is the mode that actually gathers, and the evidence is not a guess.
 # craft.py's own docstring records it: "GATHERING trades (mining, herbalism,
@@ -132,7 +132,7 @@ class Reagent:
 
 
 # ---------------------------------------------------------------------------
-# THE GATHERED REAGENT PER RECIPE (infra#3696).
+# THE GATHERED REAGENT PER RECIPE (tracker-5d5deae9).
 #
 # THIS IS NOT A THIRD COPY OF A MAP THAT ALREADY EXISTS TWICE. That was the
 # first thing checked, because `craft_supply.REAGENT` and
@@ -161,12 +161,12 @@ class Reagent:
 # `Spell.dbc`, NOT AGAINST A WIKI. That file (/azerothcore/env/dist/data/dbc/
 # Spell.dbc in the worldserver pod, 49839 records x 234 fields) is the one the
 # server itself loaded, so it cannot disagree with the world the family lives
-# in - the same source infra#3689 used to catch two wrong facts in the
+# in - the same source tracker-fedba3eb used to catch two wrong facts in the
 # Tailoring table, and the same one `acore_world` cannot substitute for
 # (`spell_dbc` holds 4492 override rows, none of them these, and
 # `skilllineability_dbc` is an empty shell). The parse was proved against a
 # known-good value before any new fact was read off it: spell 2963 resolves to
-# Reagent[0]=2589, ReagentCount[0]=2, which is exactly what infra#3689
+# Reagent[0]=2589, ReagentCount[0]=2, which is exactly what tracker-fedba3eb
 # established by hand. Reagent[] is fields 52-59 and ReagentCount[] 60-67.
 #
 # Every row here is cross-checked against the recipe note and its spell's
@@ -187,7 +187,7 @@ class Reagent:
 #   vendor row of any reagent below does.
 #
 #   THAT DISTINCTION IS LOAD-BEARING AND IT CORRECTS THE ISSUE'S OWN PROSE.
-#   infra#3696 and infra#3731 both state that none of the five live materials
+#   tracker-5d5deae9 and tracker-a5cf68aa both state that none of the five live materials
 #   is vendor-buyable. Six NPCs do in fact sell Peacebloom, twelve sell
 #   Bruiseweed, and one sells Linen Cloth. Every one of those rows is limited
 #   stock on a restock timer: 1 to 3 units every 3600 to 43200 seconds. A
@@ -228,13 +228,13 @@ class Reagent:
 #   the family roaming for an item the world will never drop. Filed as its own
 #   gap rather than papered over here.
 #
-#   THE BARS STAY ABSENT AND THE ORE HAS NOW ARRIVED (infra#3738 -> #3747 ->
+#   THE BARS STAY ABSENT AND THE ORE HAS NOW ARRIVED (tracker-e2e899e1 -> #3747 ->
 #   #3748). The obvious fix was to name a smelt spell in `craft_spell` and let
 #   DriveCraft cast it, since smelting is the same SPELL_EFFECT_CREATE_ITEM
 #   shape as everything else here. Checked against the running worldserver's own
 #   Spell.dbc, that alone does not work: EVERY smelt spell in the game carries
 #   `RequiresSpellFocus = 3`, which SpellFocusObject.dbc resolves to "Forge",
-#   and DriveCraft casts in place. So infra#3747 added the focus field and left
+#   and DriveCraft casts in place. So tracker-e977da5e added the focus field and left
 #   BOTH the bars and the ore out of this table, with an explicit reason for the
 #   ore: "adding Copper Ore here would make Grog read as SHORT and send the
 #   whole family mining for something he still could not turn into a bar, which
@@ -243,7 +243,7 @@ class Reagent:
 #
 #   THIS IS THAT CHANGE, SO THAT REASONING INVERTS - and it inverts completely
 #   rather than partially, which is the bit worth being precise about. The
-#   deadlock infra#3747 feared needs BOTH halves to be true: the ore must be
+#   deadlock tracker-e977da5e feared needs BOTH halves to be true: the ore must be
 #   judgeable AND the ore must be useless. `bridge._forge_once` walks the
 #   leader to a spawned Forge and `craft.RECIPES` now carries Smelt Copper, so
 #   the second half is false: a mining trip that comes back with Copper Ore
@@ -305,7 +305,7 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     3865: (Reagent(4338, "Mageweave Cloth", 4),),
     18401: (Reagent(14047, "Runecloth", 4),),
     # FIRST AID - the same Linen the bolts want, which is the competition
-    # infra#3731 names between Tailoring and First Aid for one material.
+    # tracker-a5cf68aa names between Tailoring and First Aid for one material.
     # Nothing here arbitrates that; both simply read as short at once, and one
     # gathering trip answers both. And it is not a hypothetical competition:
     # live on 2026-09-13 the whole family held ONE Linen Cloth between them
@@ -342,7 +342,7 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     3945: (Reagent(2838, "Heavy Stone", 1),),
     12585: (Reagent(7912, "Solid Stone", 2),),
     19788: (Reagent(12365, "Dense Stone", 2),),
-    # MINING - the ore a smelt consumes, which is the entry infra#3747 wrote
+    # MINING - the ore a smelt consumes, which is the entry tracker-e977da5e wrote
     # down as deferred and this change lands (see the block above). Copper Ore
     # is gathered exactly the way Rough Stone is - 14 `gameobject_loot_template`
     # rows, the copper veins the family's two miners already walk past - so a
@@ -1287,7 +1287,7 @@ def _spend_or_smelt(
 ) -> Errand:
     """Spend, or smelt? The choice `errand` makes after the bag errand.
 
-    THE ALTERNATION infra#3748 ASKED FOR, AND IT LIVES HERE RATHER THAN IN
+    THE ALTERNATION tracker-29f4693e ASKED FOR, AND IT LIVES HERE RATHER THAN IN
     `craft` FOR THE REASON THAT ISSUE GAVE: "a character holds one
     `craft_spell`, so something must choose when Grog smelts ore into bars and
     when he spends bars on bolts. This needs held-inventory counts that
@@ -1315,13 +1315,13 @@ def _spend_or_smelt(
         recipe waiting on a smelt.
       * Otherwise it spends. A miner who CAN craft, crafts.
 
-    WHY THE CRAFT WINS THE TIE RATHER THAN THE SMELT. infra#3731 is about the
+    WHY THE CRAFT WINS THE TIE RATHER THAN THE SMELT. tracker-a5cf68aa is about the
     crafting trades; Mining is the supply line, not the goal. A miner who can
     cast its real recipe should be casting it, and the bars it is not smelting
     this session are not lost - the ore keeps. The reverse preference would
     have every miner smelt down to its last ore before crafting anything, which
     maximises Mining and stalls Blacksmithing and Engineering, which is the
-    exact complaint infra#3738 was filed about wearing different clothes.
+    exact complaint tracker-e2e899e1 was filed about wearing different clothes.
 
     AND THE SMELT CANNOT STARVE THE CRAFT OF ITS OWN REAGENT, because the two
     never consume the same item. Copper Ore feeds only the smelt; Rough Stone
@@ -1524,7 +1524,7 @@ def standing_mode(job_by_name: dict, exempt=()) -> str:
 
     A JOB IS FAMILY-WIDE BY CONSTRUCTION (jobs.py's docstring has the full
     argument: mod-overseer gates `new rpg` to the leader alone, so a per
-    character mode is infra#2812's 937-yard scatter one layer up). The column
+    character mode is tracker-1ab73de6's 937-yard scatter one layer up). The column
     is per row all the same, and a fan-out can land partially - `_set_job`
     itself counts written against called and reports the difference. So the
     rows CAN disagree, and when they do this module must not act: deciding a
@@ -1570,7 +1570,7 @@ def rhythm(stands, standing: str) -> Rhythm:
     `dungeon` while a campaign runs, `train` while somebody walks to a trainer,
     `rest` - this returns no mode at all. That is not caution for its own sake:
     the dungeon coordinator's SOLE trigger is the leader's `job` being
-    `dungeon` (mod-overseer#88/#144), so a pass that helpfully switched the
+    `dungeon` (tracker-da1b2fe7/tracker-f3c8be9f), so a pass that helpfully switched the
     family to `quest` mid-run would end the run. A background decision must
     never outrank a standing order it knows nothing about.
 
@@ -1580,12 +1580,12 @@ def rhythm(stands, standing: str) -> Rhythm:
     their own reagents on the same walk, so one trip serves all five at once.
     A crafting session is EXCLUSIVE: it produces nothing for a member who has
     no materials, and leaves them standing at a counter in exactly the silent
-    idle infra#3696 was filed about. So one short member is enough to make
+    idle tracker-5d5deae9 was filed about. So one short member is enough to make
     gathering the better use of everyone's time, while crafting has to earn
     every member before it is worth sitting the family down.
 
     Gathering is also never wasted, which is what makes that asymmetry cheap.
-    infra#3731 wants Skinning, Mining and Herbalism maxed too, and those climb
+    tracker-a5cf68aa wants Skinning, Mining and Herbalism maxed too, and those climb
     only while roaming; the same roaming earns the levels the higher-rank
     trainers need. An unnecessary gathering trip still makes progress on three
     of the professions the epic is about. An unnecessary crafting session makes
@@ -1680,7 +1680,7 @@ def report(plan: Rhythm) -> str:
     """One line for the log, naming what a person would otherwise have to run
     a query to discover.
 
-    THIS IS HALF THE DELIVERABLE, NOT DECORATION. infra#3696's own words: "a
+    THIS IS HALF THE DELIVERABLE, NOT DECORATION. tracker-5d5deae9's own words: "a
     character with a correct errand and no materials is indistinguishable from
     one with nothing to do", because DriveCraft's reagent pre-filter is a bare
     `continue`. So every pass says which characters are starved, of what, and
