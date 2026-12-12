@@ -510,6 +510,12 @@ body is read.
 - Answers: every family guild's totals first: purse, bank, live auctions and trades.
 - Example: `overseer get /api/v3/economy`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/guild-raid/{id}`
 
 - Query: none
@@ -540,11 +546,41 @@ body is read.
 - Answers: one bounded page of notable item stories, newest first, with recorded identity.
 - Example: `overseer get /api/v3/loot limit=20`
 
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
+
 ## `GET /api/v3/now`
 
 - Query: none
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
+
+## `GET /api/v3/quests`
+
+- Query: `faction`, `zone`, `level_min`, `level_max`, `status`, `limit`, `cursor`
+- Answers: broken quests first, one bounded page with recorded reasons.
+- Example: `overseer get /api/v3/quests faction=X`
+
+## `GET /api/v3/quests/{id}`
+
+- Query: none
+- Answers: one quest with its recorded attempts.
+- Example: `overseer get /api/v3/quests/{id}`
+
+## `GET /api/v3/search`
+
+- Query: `q`, `limit`
+- Answers: the app's global search, bounded and enveloped.
+- Example: `overseer get /api/v3/search q=grug`
+
+## `GET /api/v3/shell`
+
+- Query: none
+- Answers: the realm's verdict, the family and guild lists, and the honest navigation counts.
+- Example: `overseer get /api/v3/shell`
 
 ## `GET /api/wall`
 
