@@ -111,11 +111,12 @@ observe:
       WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter_refused' AND created_at >= @t0
         AND detail = 'Og is saved to another copy and cannot enter this one'
     expect: {scalar: ">= 1"}
+  # The `_` in the LIKE stands for the module's semicolon: the world guard refuses any ';' in a query.
   - name: the-enter-row-keeps-og-out-of-the-count
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM overseer_dungeon_run_event
       WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'enter' AND created_at >= @t0
-        AND detail LIKE 'the raid enters its copy as is, with % of 10 encounters already credited; kept out of the count: Og'
+        AND detail LIKE 'the raid enters its copy as is, with % of 10 encounters already credited_ kept out of the count: Og'
     expect: {scalar: ">= 1"}
