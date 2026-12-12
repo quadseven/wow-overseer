@@ -36,6 +36,7 @@ import dungeonstall as stall  # noqa: E402
 import errandgate  # noqa: E402
 import jev_family_intent  # noqa: E402
 import jobs  # noqa: E402
+import passwatch  # noqa: E402
 import raidrun  # noqa: E402
 
 SFK = 33
@@ -623,6 +624,7 @@ def _pass(world):
             "_fetch_queue_roster": world.fetch_roster,
             "_fetch_module_crossing": lambda: "",
             "crossing": crossing,
+            "passwatch": passwatch,
             "_mark_queue": world.mark,
             "_drive_dungeon": world.drive,
             "_drive_raid": world.drive_raid,

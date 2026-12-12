@@ -17,13 +17,18 @@ WHAT THIS DOES.
     logs the line it is waiting at (`where`), then logs how long it took once
     it ends. It never cancels the pass: a pass slowed by a busy core that was
     cancelled at a bound would never complete at all.
+  * `StageTimer` is checkpointed after each named stage of a pass and
+    after each family's step, and its one summary line names the time in
+    every stage and family step and the slowest of each. A wait line says where
+    one sample stopped; only the checkpoints say where the minutes went.
   * `Sampler` reads every thread's stack once a second on its own daemon
     thread and, every report period, logs the app functions the busy samples
     were in, most first. A thread waiting on a socket, a lock or the event
     loop's selector is idle and not counted.
 
-Stdlib only; `where` and `Sampler.add` take their inputs as arguments so they
-are tested without a running loop or real threads.
+Stdlib only; `where` and `Sampler.add` take their inputs as arguments and
+`StageTimer` takes its clock, so they are tested without a running loop,
+real threads or real waiting.
 """
 
 from __future__ import annotations
@@ -113,6 +118,61 @@ async def watch(
     if slow:
         log.warning("%s: the pass took %ds", name, int(clock() - started))
     return task.result()
+
+
+class StageTimer:
+    """Where one pass's minutes went, checkpoint by checkpoint.
+
+    `stage` and `family` each close the stretch since the last checkpoint
+    under that name, so the caller adds one line after work it already does
+    and reorders nothing. The families also stand together as the family
+    steps stage: a pass whose family steps took most of it must say so,
+    not name the largest stage before them.
+    """
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._started = self._last = clock()
+        self._stages: list = []
+        self._families: list = []
+
+    def _close(self, into: list, name: str) -> None:
+        now = self._clock()
+        into.append((name, now - self._last))
+        self._last = now
+
+    def stage(self, name: str) -> None:
+        self._close(self._stages, name)
+
+    def family(self, name: str) -> None:
+        self._close(self._families, name)
+
+    def summary(self) -> str:
+        stages = list(self._stages)
+        if self._families:
+            stages.append(
+                ("family steps", sum(seconds for _, seconds in self._families))
+            )
+        total = "%.1fs total" % (self._clock() - self._started)
+        if not stages:
+            return total + "; no stages timed"
+        parts = [total, "slowest stage " + _timed(max(stages, key=lambda x: x[1]))]
+        if self._families:
+            parts.append(
+                "slowest family step " + _timed(max(self._families, key=lambda x: x[1]))
+            )
+        parts.append("stages " + ", ".join(_timed(stage) for stage in stages))
+        parts.append(
+            "family steps by family " + ", ".join(_timed(f) for f in self._families)
+            if self._families
+            else "family steps none"
+        )
+        return "; ".join(parts)
+
+
+def _timed(named) -> str:
+    name, seconds = named
+    return "%s %.1fs" % (name, seconds)
 
 
 def _in_app(filename: str, root: str) -> bool:

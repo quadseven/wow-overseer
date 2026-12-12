@@ -29893,6 +29893,12 @@ class Bridge(discord.Client):
         # stall breaker's silence clock restarts from it (#2210). Looked up:
         # the queue tests load this method in isolation.
         off_job = globals().get("_note_heads_off_job", lambda rows, keys: None)
+        # WHERE THE MINUTES WENT (#4095): passes of 332s to 913s were read
+        # on the dev realm on 2026-12-11, and the wait lines named only the
+        # line one sample stopped at. One checkpoint after each stage below
+        # and each family's step, one timing line at the end; the order and
+        # the decisions are the ones that were already here.
+        timer = passwatch.StageTimer()
 
         # WHAT THE MODULE CAN CROSS, read before any door is judged, so a
         # queued or planned door on the other continent is refused or allowed
@@ -29903,13 +29909,16 @@ class Bridge(discord.Client):
                      "on the other continent is %s", crosses or "",
                      "reachable by its boats" if crossing.module_boards()
                      else "refused until it can cross")
+        timer.stage("crossing")
         notices = getattr(self, "_send_queue_item_notices", None)
         if notices is not None:
             await notices()
+        timer.stage("notices")
         pending = campaignqueue.pending_by_family(
             await asyncio.to_thread(_fetch_queue_rows))
         fams = campaignqueue.families(await asyncio.to_thread(_fetch_queue_roster))
         _prune_bag_hold_stuck(fams)
+        timer.stage("queue and roster")
         # THE OPERATOR HOLD BEFORE ANYTHING BELOW (operatorhold.py, #2403): a
         # held family is absent from this pass, so no planner, attunement,
         # spire, trade turn, dungeon quest, town first or step writes for it,
@@ -29924,12 +29933,14 @@ class Bridge(discord.Client):
             say_held = getattr(self, "_say_spire_held", None)
             if say_held is not None:
                 say_held(stood)
+        timer.stage("operator hold")
         # THE STAND-IN BEFORE ANYTHING DRIVES THE FAMILY (standin.py): a member
         # sitting out to craft leaves every family's names here, so no hold,
         # gate or job write below reaches it.
         standin_pass = getattr(self, "_standin_pass", None)
         if standin_pass is not None:
             fams = await standin_pass(pending, fams)
+        timer.stage("stand-in")
         # THE MOLTEN CORE HOLD BEFORE THE PLANNER (mcorder.standing, #3805): a
         # self-order whose raid cannot enter is parked, and a started one goes
         # back to queued, so the planner and every pass below see the family
@@ -29937,6 +29948,7 @@ class Bridge(discord.Client):
         mc_hold = getattr(self, "_mc_hold", None)
         if mc_hold is not None:
             pending = await mc_hold(fams, stood)
+        timer.stage("Molten Core hold")
         # THE PLANNER BEFORE THE STEP: a family whose queue is empty or on its
         # last finished entry gets its next dungeon appended here, so the step
         # below moves on to it instead of sending the family back to quest.
@@ -29944,6 +29956,7 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("planner")
         # A LEVEL-60 FAMILY ON JOB=QUEST WITH NO QUEST TARGET (#3829) must not
         # stand idle when the planner queued no dungeon.
         idle_quest = getattr(self, "_idle_quest_pass", None)
@@ -29951,6 +29964,7 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("idle quest")
         # THE UPPER SPIRE RUN ORDERS AND ENDS ITSELF (spirerun.py). After the
         # planner, so the order sits among the entries it just wrote.
         spire_pass = getattr(self, "_spire_pass", None)
@@ -29958,7 +29972,9 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("spire")
         pending = await _mc_requeue(self, pending, fams, stood)
+        timer.stage("Molten Core requeue")
         # THE TRADE TURN (tradeturn.py, #2262), after the planner and the spire
         # pass so neither sees a queue it must not extend. A family in a turn
         # is an empty queue to everything below: no step, no travel claim.
@@ -29967,20 +29983,28 @@ class Bridge(discord.Client):
             before = pending
             pending = await trade_turn(pending, fams)
             off_job(before, set(before) - set(pending))
+        timer.stage("trade turn")
         # THE TRAVEL COLUMN FIRST, AND FOR EVERY FAMILY (#227): a family whose
         # queue emptied must get its town errands back this pass too.
         note_stalls = getattr(self, "_note_stalls", None)
         if note_stalls is not None:
             await note_stalls(pending, fams)
+        timer.stage("stalls")
         await self._campaign_owns_travel(pending, fams)
+        timer.stage("travel")
         dungeonquest_pass = getattr(self, "_dungeonquest_pass", None)
         held = (await dungeonquest_pass(pending, fams)
                 if dungeonquest_pass is not None else set())
+        timer.stage("dungeon quests")
         await self._leave_town_when_done(fams)
+        timer.stage("leave town")
         if not pending:
+            log.info("queue: timing %s", timer.summary())
             return
         for key, rows in pending.items():
             await self._campaign_queue_family_once(key, rows, fams, held)
+            timer.family(key)
+        log.info("queue: timing %s", timer.summary())
 
     async def _trade_turn_pass(self, pending: dict, fams: dict) -> dict:
         """Give each family a trade turn after a finished run (tradeturn.py).
