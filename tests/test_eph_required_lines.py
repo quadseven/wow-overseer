@@ -50,6 +50,12 @@ REFLECT_PATCH = (
     / "mod-playerbots"
     / "0017-casters-hold-on-a-majordomo-add-with-magic-reflection.patch"
 )
+AREA_HOLD_PATCH = (
+    ROOT
+    / "patches"
+    / "mod-playerbots"
+    / "0021-majordomo-add-holds-also-apply-to-area-target-selection.patch"
+)
 
 # The core's log levels, as the `Logger.<name>` config value counts them.
 LEVELS = {"FATAL": 1, "ERROR": 2, "WARN": 3, "INFO": 4, "DEBUG": 5, "TRACE": 6}
@@ -113,7 +119,7 @@ def patch_added_text(text):
 class Line(NamedTuple):
     """One logging call: where it is, what it formats, and sample arguments."""
 
-    source: str  # "module", "raid-door-fix", "reflect-patch", or "bridge"
+    source: str  # "module", "raid-door-fix", "reflect-patch", "area-hold-patch", or "bridge"
     level: str
     logger: str
     fmt: str
@@ -242,6 +248,35 @@ def flight_report(**errand):
 PINS = {
     ("majordomo-reflect-hold", "casters-held-on-a-magic-reflection-add"): Pin(
         writers=(
+            Line(
+                "reflect-patch",
+                "INFO",
+                "playerbots",
+                "[MC] majordomo: {} casters holding, magic reflection on {}",
+                (3, "Flamewaker Healer"),
+            ),
+        ),
+    ),
+    ("majordomo-reflect-hold", "area-target-hold-was-logged"): Pin(
+        writers=(
+            Line(
+                "area-hold-patch",
+                "INFO",
+                "playerbots",
+                "[MC] majordomo: area-target hold, caster magic reflection on {}",
+                ("Flamewaker Healer",),
+            ),
+            Line(
+                "area-hold-patch",
+                "INFO",
+                "playerbots",
+                "[MC] majordomo: area-target hold, melee damage shield on {}",
+                ("Flamewaker Elite",),
+            ),
+        ),
+        ignores=(
+            # The direct damage-target holding line must not satisfy the
+            # area-target check: telling the two apart is the whole point.
             Line(
                 "reflect-patch",
                 "INFO",
@@ -1243,6 +1278,9 @@ class RequiredLinesTest(unittest.TestCase):
             "module": log_calls(modsource.read(modsource.MODULE, errors="replace")),
             "reflect-patch": log_calls(
                 patch_added_text(REFLECT_PATCH.read_text(encoding="utf-8"))
+            ),
+            "area-hold-patch": log_calls(
+                patch_added_text(AREA_HOLD_PATCH.read_text(encoding="utf-8"))
             ),
             "bridge": bridge_log_calls(cls.bridge_text),
         }

@@ -57,6 +57,24 @@ SERIES = (
     PATCH.name,
 )
 
+# The area-target hold log line text is pinned to the decree
+# (data/decrees/majordomo-reflect-hold.yaml, check "area-target-hold-was-logged")
+# and to issue 1659: it names each hold and is gated to the Aoe path. These are
+# the expected strings, sourced from the decree/issue, not read back from the
+# patch under test so the test cannot fold the patch's own wrong text and pass.
+AREA_HOLD_CASTER = "[MC] majordomo: area-target hold, caster magic reflection on"
+AREA_HOLD_MELEE = "[MC] majordomo: area-target hold, melee damage shield on"
+
+# The rate-limit window is the issue's three-second window (issue 1659), in ms.
+AREA_HOLD_WINDOW_MS = 3000
+
+# The recording booleans and the per-hold mutex are the patch's design: one line
+# per hold per three seconds, separate stamps so neither hold starves the other.
+# Named here as expected shapes rather than read back from the patch's bytes.
+SHIELDED_DECL = "Unit* shielded = nullptr;"
+SHIELDED_ASSIGN = "shielded = unit;"
+AREA_MUTEX_GUARD = "std::lock_guard<std::mutex> guard(areaHoldMutex);"
+
 
 def added_lines(text):
     return [
@@ -116,7 +134,7 @@ class MajordomoAoeHoldsPatchTest(unittest.TestCase):
             "bool const casterHolds = type == TargetValueExclusionType::DpsTarget "
             "&& PlayerbotAI::IsCaster(bot); "
             "bool const meleeStepsOff = type == TargetValueExclusionType::DpsTarget "
-            "&& PlayerbotAI::IsMelee(bot);",
+            "&& PlayerbotAI::IsMelee(bot); exclusions.insert(guid);",
             folded(self.removed),
         )
 
@@ -127,10 +145,67 @@ class MajordomoAoeHoldsPatchTest(unittest.TestCase):
 
     def test_the_conditions_of_0017_and_0018_are_not_touched(self):
         self.assertNotIn("HasAura", self.added)
-        self.assertNotIn("exclusions.insert", self.added)
+        # The one added insert is the melee branch's own insert, rewritten
+        # only so that branch can also record the shielded add it excluded.
+        self.assertEqual(1, self.added.count("exclusions.insert(guid);"))
         self.assertNotIn("SPELL_MAGIC_REFLECTION", self.added)
         self.assertNotIn("SPELL_DAMAGE_REFLECTION", self.added)
         self.assertNotIn("NPC_FLAMEWAKER", self.added)
+
+    def test_area_target_signal_names_both_holds_and_only_the_area_path(self):
+        # reflecting is set only by the caster Magic Reflection branch and
+        # shielded only by the melee Damage Shield branch, so neither line
+        # can fire for a guard that excluded nothing. The Aoe test is what
+        # keeps the direct damage-target path from writing either line.
+        self.assertIn(SHIELDED_DECL, self.folded)
+        self.assertIn(SHIELDED_ASSIGN, self.folded)
+        self.assertIn(
+            "if (TargetValueExclusionType::Aoe == type && (reflecting || shielded)) {",
+            self.folded,
+        )
+        self.assertIn(
+            'LOG_INFO("playerbots", "{} {{}}", reflecting->GetName());'.format(
+                AREA_HOLD_CASTER
+            ),
+            self.folded,
+        )
+        self.assertIn(
+            'LOG_INFO("playerbots", "{} {{}}", shielded->GetName());'.format(
+                AREA_HOLD_MELEE
+            ),
+            self.folded,
+        )
+        self.assertEqual(2, self.added.count("LOG_INFO("))
+
+    def test_area_target_signal_is_rate_limited_per_hold(self):
+        # Separate stamps, so a caster line cannot starve the melee line
+        # (or the reverse) when both holds recur inside one window.
+        self.assertIn(
+            "getMSTimeDiff(lastCasterAreaLogMs, areaNowMs) >= {}".format(
+                AREA_HOLD_WINDOW_MS
+            ),
+            self.folded,
+        )
+        self.assertIn(
+            "getMSTimeDiff(lastMeleeAreaLogMs, areaNowMs) >= {}".format(
+                AREA_HOLD_WINDOW_MS
+            ),
+            self.folded,
+        )
+        self.assertIn(AREA_MUTEX_GUARD, self.folded)
+
+    def test_decree_requires_the_area_target_signal(self):
+        decree = (ROOT / "data/decrees/majordomo-reflect-hold.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("name: area-target-hold-was-logged", decree)
+        self.assertIn(
+            r"\\[MC\\] majordomo: area-target hold, "
+            r"(caster magic reflection|melee damage shield) on ",
+            decree,
+        )
+        self.assertNotIn("area versus damage targeting is not distinguishable", decree)
+        self.assertNotIn("does not tell them", decree)
 
     def test_kill_order_and_tank_block_are_untouched(self):
         self.assertNotIn("healersFirst", self.added)
