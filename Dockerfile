@@ -39,7 +39,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
      followhold.py \
-     learnaim.py reagentplan.py recipebook.py \
+     learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wealth.py questlog.py modelviewer.py \
