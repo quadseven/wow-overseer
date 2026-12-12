@@ -17345,7 +17345,7 @@ class Bridge(discord.Client):
             # there on Oj's full bags while Oj was held too far to walk.
             served = list(vendor_stall.following(names, states))
             pressure = bag_pressure.family_town_run_needed(
-                {name: free_slots[name] for name in served if name in free_slots})
+                dict(zip(served, map(free_slots.get, served))))
             family_stall = vendor_stall.family_progress(
                 self._vendor_family_movement.get(leader),
                 await asyncio.to_thread(_fetch_positions, names),
