@@ -60,29 +60,44 @@ class Geometry:
     def to_fraction(self, map_id: int, x: float, y: float) -> tuple[float, float]:
         return _fraction(self.continents[str(map_id)], x, y)
 
-    def place(self, map_id: int, x: float, y: float):
-        """(region_key, u, v) for any character position, or None.
+    def placement(self, map_id: int, x: float, y: float):
+        """(region_key, u, v, kind) for any character position, or None.
 
         Continent dwellers place in whichever region contains them (exile
         regions checked first); a point in none of them clamps into the
         map's own region rather than drawing off-canvas. Instance dwellers
         surface at their instance's overworld entrance; an instance with no
-        known entrance places nowhere - the caller counts those instead of
-        guessing.
+        known entrance places nowhere, so the caller can name those instead
+        of guessing. The kind is the honest part a dot alone cannot say:
+        measured inside a region, clamped to a region edge, or an instance
+        entrance, with a clamped entrance named as both. No zone center is
+        ever invented here.
         """
         if map_id in CONTINENT_IDS:
             fallback = None
             for key, region in self._regions_for(map_id):
                 if _inside(region, x, y):
-                    return key, *_fraction(region, x, y)
+                    return key, *_fraction(region, x, y), "measured"
                 fallback = (key, region)
             key, region = fallback
             u, v = _fraction(region, x, y)
-            return key, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
+            return key, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0), "clamped"
         entrance = self.entrances.get(str(map_id))
         if not entrance:
             return None
-        return self.place(entrance["map"], entrance["x"], entrance["y"])
+        placed = self.placement(entrance["map"], entrance["x"], entrance["y"])
+        if placed is None:
+            return None
+        key, u, v, kind = placed
+        named = (
+            "instance_entrance_clamped" if kind == "clamped" else "instance_entrance"
+        )
+        return key, u, v, named
+
+    def place(self, map_id: int, x: float, y: float):
+        """(region_key, u, v) for any character position, or None."""
+        placed = self.placement(map_id, x, y)
+        return None if placed is None else placed[:3]
 
     def zone_by_id(self, zone_id) -> str | None:
         """The zone the WORLD says a character is in, by its area id.
