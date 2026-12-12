@@ -1634,34 +1634,32 @@ def _member_zones(names: list) -> dict:
     Read so _give_them_a_life can tell whether a member stands inside one of
     its avoided zones and withhold `new rpg` until the escape gets it out.
 
-    THE COLUMN CAN LEGITIMATELY BE ABSENT: characters arrives with
-    mod-overseer's SQL, applied by the worldserver at startup, and this bridge
-    is a separate deployment with its own restarts. Returning an empty dict on
-    1054 degrades to the old behaviour - every member gets `new rpg` as before
-    - which is the safe direction. Warned, because a silently empty zone map
-    would grant `new rpg` to every looper and hide the real fault.
+    THE COLUMN IS `zone`, THE REALM'S OWN (#4062). The first cut of this read
+    asked for `zone_id`, a column characters does not have, and the
+    missing-column fallback under it answered every real lookup with an empty
+    map - so every looper was granted `new rpg` as before and the contract
+    never fired, with only a warning to say so. The corps read one query over
+    (_CORPS_MEMBERS_SQL) already aliases the truth: `c.zone AS zone_id`.
+
+    NO MISSING-COLUMN FALLBACK HERE, unlike the drive_quest and travel_npc
+    reads below. Those guard columns mod-overseer's own SQL adds, where a
+    bridge can legitimately boot beside a worldserver that has not applied
+    them yet. `zone` is part of the characters schema the worldserver itself
+    runs on: a read that cannot see it is a fault to name, not a policy to
+    quietly reverse. The unknown-zone fail-open that matters lives at the
+    strategy seam - goals.life_strategies grants `new rpg` when zone_id is 0,
+    so an unreadable row still degrades to the old behaviour, one member at a
+    time, instead of disabling the contract wholesale.
     """
     if not names:
         return {}
     placeholders = ",".join(["%s"] * len(names))
-    try:
-        with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, zone_id FROM characters WHERE name IN (%s)"
-                % placeholders,
-                names,
-            )
-            return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
-    except pymysql.err.OperationalError as exc:
-        # 1054 is ER_BAD_FIELD_ERROR. Matched on the code, not the message
-        # text, which is localised.
-        if exc.args and exc.args[0] == 1054:
-            log.warning(
-                "characters has no zone_id column - no member's zone is "
-                "known, so `new rpg` is granted as before"
-            )
-            return {}
-        raise
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, zone FROM characters WHERE name IN (%s)" % placeholders,
+            names,
+        )
+        return {str(row["name"]): int(row.get("zone") or 0) for row in cur.fetchall()}
 
 
 def _aimed_names() -> set:
