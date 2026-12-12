@@ -25937,6 +25937,11 @@ class Bridge(discord.Client):
             if slot.reserve(TOWN_ERRAND_CLAIMANT, now,
                             "the family's town errand") is False:
                 log.info("town slot: %s", slot.refused)
+        # THE ERRAND THIS PASS RUNS, AS STORED (#3731). The trade turn releases
+        # an errand without this lock, and one pass can take minutes, so a
+        # release can land while the pass awaits. The pass then must not
+        # write its stale errand back over the release.
+        stored = _TOWN_ERRANDS.get(key)
         await self._town_errand_release_trainer(state, leader, in_run, label)
         positions = await self._settled_positions(names)
         hub = state.hub
@@ -26009,6 +26014,16 @@ class Bridge(discord.Client):
                     aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
                 state = townerrand.aimed(state)
+        if _TOWN_ERRANDS.get(key) is not stored:
+            # RELEASED WHILE THIS PASS RAN (#3731). Written back, the released
+            # errand kept the family's one travel column with nobody at the
+            # hub, and the economy's vendor aim waited on it. This pass's own
+            # aim and reservation are handed back as well.
+            log.info("town errand: released while its pass ran%s; the pass "
+                     "leaves the release standing", label)
+            _TOWN_ERRAND_MARKS.pop(key, None)
+            await self._town_errand_release(names, leader, slot, label)
+            return
         new, line = townerrand.advance(
             state, now, in_run=in_run, leader_at_hub=leader_at_hub,
             gathered=gathered, step_done=step_done,
