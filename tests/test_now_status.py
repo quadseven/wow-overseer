@@ -661,16 +661,75 @@ class ARestartKeepsTheClock(unittest.TestCase):
                 self.assertNotIn("INSERT", [v for v, _, _ in log])
 
     def test_the_lookup_is_bounded_by_the_same_step_window(self):
-        log, _ = self.run_store(row_age=60)
+        log, _ = self.run_store(kind="town_errand", row_age=60)
         find = [a for v, sql, a in log if sql == nowstatus.FIND_SQL][0]
         self.assertEqual(find[-1], nowstatus.SAME_STEP_SECONDS)
+        self.assertEqual(find[:5], ("Zug", "character", "town_errand", "a", "b"))
+
+    def test_the_lookup_of_a_vendor_wait_is_bounded_by_the_wait_window(self):
+        log, _ = self.run_store(kind="no_vendor", row_age=60)
+        find = [a for v, sql, a in log if sql == nowstatus.FIND_SQL][0]
+        self.assertEqual(find[-1], nowstatus.VENDOR_WAIT_CONTINUITY_SECONDS)
         self.assertEqual(find[:5], ("Zug", "character", "no_vendor", "a", "b"))
 
     def test_a_stored_row_older_than_the_window_starts_a_new_clock(self):
-        log, seen = self.run_store(row_age=nowstatus.SAME_STEP_SECONDS + 1)
+        log, seen = self.run_store(
+            kind="town_errand", row_age=nowstatus.SAME_STEP_SECONDS + 1
+        )
         self.assertEqual([v for v, _, _ in log].count("INSERT"), 1)
         self.assertNotIn("UPDATE", [v for v, _, _ in log])
         self.assertEqual(list(seen.values())[0][0], 99)
+
+    def test_a_no_vendor_row_seen_inside_the_wait_window_continues(self):
+        # The say-once line is repeated at most every 600 s on a 300 s vendor
+        # cycle, so one wait's sightings can sit 1000 s apart and still be one
+        # wait; the 900 s window restarted its clock every time.
+        log, seen = self.run_store(kind="no_vendor", row_age=1000)
+        self.assertNotIn("INSERT", [v for v, _, _ in log])
+        self.assertEqual([a for v, _, a in log if v == "UPDATE"], [(41,)])
+        self.assertEqual(list(seen.values())[0][0], 41)
+
+    def test_a_no_vendor_row_older_than_the_wait_window_starts_a_new_clock(self):
+        log, seen = self.run_store(kind="no_vendor", row_age=1801)
+        self.assertEqual([v for v, _, _ in log].count("INSERT"), 1)
+        self.assertNotIn("UPDATE", [v for v, _, _ in log])
+        self.assertEqual(list(seen.values())[0][0], 99)
+
+    def test_the_vendor_wait_read_counts_rows_inside_the_wait_window(self):
+        # The read drops a row once its last sighting is older than the
+        # window; a 10 minute read lost a wait between its own sightings.
+        bridge = _import_bridge()
+        sqls = []
+
+        class Cur:
+            def __enter__(self_):
+                return self_
+
+            def __exit__(self_, *a):
+                return False
+
+        class Conn:
+            def __enter__(self_):
+                return self_
+
+            def __exit__(self_, *a):
+                return False
+
+            def cursor(self_):
+                return Cur()
+
+        def capture(cur, label, sql, args):
+            sqls.append(sql)
+            return [{"seconds": 0}]
+
+        with (
+            mock.patch.object(bridge, "_connect", return_value=Conn()),
+            mock.patch.object(bridge, "_situation_try", capture),
+        ):
+            bridge._fetch_vendor_wait_seconds(["Zug", "Zrog"])
+        self.assertEqual(len(sqls), 1)
+        self.assertIn("INTERVAL 1800 SECOND", sqls[0])
+        self.assertNotIn("INTERVAL 10 MINUTE", sqls[0])
 
     def test_no_stored_row_starts_a_new_clock(self):
         log, seen = self.run_store(row_age=None)

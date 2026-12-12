@@ -44,6 +44,11 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
 
   1. drop a quest it holds that is broken (`classquest.ABANDON`);
   2. hand in a complete quest, the nearest turn-in NPC first;
+  2b. walk an incomplete follow escort it holds to its ender, before any take:
+     the escort's giver follows the quester there and the arrival completes
+     it, inside the quest's timer (`_escort`, FOLLOW_ESCORTS_SQL, #3955); a
+     scripted-event verdict the ledger holds for such a quest is lifted
+     (`lifted_scripted_events`);
   3. take a quest in reach while the log has a free slot (questlog.LOG_SLOTS),
      the nearest quest giver first;
   4. work a quest it holds: open the nearest chest that holds an item it still
@@ -114,6 +119,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
   * NO_OBJECTIVES: two hours of play pass while the quest is incomplete and
     the world rows define no required creature, item, or object objective a
     quester can work;
+  * AREA_TRIGGER: an exploration quest with an area trigger and no other
+    workable objective is skipped at take time. A held one breaks after the
+    stall clock because the lone-quester planner cannot earn trigger credit;
   * REFUSED_TAKE / REFUSED_TURN_IN: the world refused the take or the hand-in
     FAILS_BEFORE_BROKEN times in a day, with its own words appended;
   * CANNOT_TURN_IN: the world refused the hand-in once and said no retry
@@ -324,6 +332,7 @@ OFF_HOME_MAP = (
 STALLED = questledger.STALLED
 NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
 SCRIPTED_EVENT = questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT)
+AREA_TRIGGER = questledger.format_reason(questledger.BrokenKind.AREA_TRIGGER)
 GIVER_MISSING = questledger.format_reason(questledger.BrokenKind.GIVER_MISSING)
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
 # for objective credit. Questers can hunt and use quest verbs, but cannot speak
@@ -452,6 +461,13 @@ REASON_WIDTH = 255
 QUESTER_NPC_NEAR = 1
 QUESTER_OBJECT_NEAR = 12
 QUESTER_HUNT_NEAR = 12
+# THE ESCORT WALK (#3955). The move kind of a follow escort's walk to its ender
+# (`_escort`): a walk alone, no quest row. The follower checks each second for
+# a creature of its end entry within the core's interaction distance (5.5
+# yards) and follows a yard behind, so a quester within ESCORT_NEAR yards of
+# the ender has walked it there and writes nothing more.
+ESCORT = "escort"
+ESCORT_NEAR = 4.0
 
 _FAILED = ("error", "failed", "refused", "expired")
 UNCHANGED = "unchanged"
@@ -478,6 +494,27 @@ _ITEM_OBJECTIVES = "".join(
     "q.RequiredItemId%d AS item%d, s.itemcount%d, " % (i, i, i) for i in range(1, 7)
 )
 
+# A FOLLOW ESCORT (#3955). Some quests flagged as an exploration or event
+# (SpecialFlags 2) with no area trigger are escorts a lone quester drives: the
+# giver's smart script, on the take of the quest (event 19, SMART_EVENT_ACCEPTED_QUEST),
+# follows the taker (action 29, SMART_ACTION_FOLLOW) until it stands by a
+# creature of the end entry (action_param3), and then credits the quest as an
+# event (action_param4 the quest, action_param5 1). Mist (creature 3568) gives
+# Mist (quest 938) and follows the taker to Sentinel Arynia Cloudsbreak
+# (creature 3519), who is the quest's ender, inside its 540 seconds. The
+# quester walks to the ender and the follower comes along (`_escort`). One
+# uncorrelated set of the quests whose giver's script does that and whose end
+# entry is a creature that ends the quest; a constant string, no outside value.
+FOLLOW_ESCORTS_SQL = (
+    "SELECT s.event_param1 FROM acore_world.smart_scripts s "
+    "JOIN acore_world.creature_queststarter g "
+    "ON g.id = s.entryorguid AND g.quest = s.event_param1 "
+    "JOIN acore_world.creature_questender e "
+    "ON e.id = s.action_param3 AND e.quest = s.event_param1 "
+    "WHERE s.source_type = 0 AND s.event_type = 19 AND s.action_type = 29 "
+    "AND s.action_param4 = s.event_param1 AND s.action_param5 = 1"
+)
+
 # Every quest with a zone, of the classic level range, that a five may reach.
 # The world's quests, the same columns classquest.QUESTS_SQL reads and the
 # quest's own level, zone and type. Built from this module's integer constants
@@ -489,6 +526,7 @@ QUESTS_SQL = (
     "q.MinLevel AS min_level, COALESCE(a.MaxLevel, 0) AS max_level, "
     "COALESCE(a.SpecialFlags, 0) AS special, "
     "q.ID IN (SELECT quest FROM acore_world.areatrigger_involvedrelation) AS area_trigger, "
+    "q.ID IN (" + FOLLOW_ESCORTS_SQL + ") AS follow_escort, "
     "q.AllowableRaces AS races, "
     "COALESCE(a.AllowableClasses, 0) AS classes, "
     "COALESCE(a.PrevQuestID, 0) AS prev_signed, "
@@ -691,6 +729,22 @@ def known_broken(name, held, ledger) -> frozenset:
     )
 
 
+def lifted_scripted_events(cat: Catalogue, name, reasons) -> frozenset:
+    """The quests the ledger holds broken for this quester as a scripted event
+    no lone quester drives (questledger.BrokenKind.SCRIPTED_EVENT) that the
+    catalogue's world rows no longer call one: a follow escort (#3955). The
+    verdict was a reading of the world rows, so the quest is taken again;
+    `reasons` is the ledger reason map keyed by (name, quest)."""
+    return frozenset(
+        int(q)
+        for (who, q), reason in (reasons or {}).items()
+        if who == name
+        and int(q) in cat.facts
+        and not cat.facts[int(q)].scripted_event
+        and questledger.classify_reason(reason) == questledger.BrokenKind.SCRIPTED_EVENT
+    )
+
+
 BROKEN_SQL = (
     "INSERT INTO overseer_quest_ledger "
     "(quest, guid, character_name, state, first_taken, finished, reason) "
@@ -881,6 +935,12 @@ class Facts:
     required_skill: int = 0
     required_skill_points: int = 0
     scripted_event: bool = False
+    # A follow escort (FOLLOW_ESCORTS_SQL): its giver follows the taker to its
+    # ender and the arrival completes it, so it is not a scripted event no
+    # lone quester drives, and a held one is walked to its ender (`_escort`).
+    follow_escort: bool = False
+    # SpecialFlags 2 with an areatrigger_involvedrelation row.
+    exploration: bool = False
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
     scales: bool = False
@@ -948,14 +1008,14 @@ def catalogue(
     focus_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
-    GIVERS_SQL, SPAWNS_SQL and LOOT_SQL rows for these quests, STARTERS_SQL's,
+    GIVERS_SQL, SPAWNS_SQL and questworld.DROP_SQL rows for these quests, STARTERS_SQL's,
     ENDERS_SQL's, LINKS_SQL's and `classquest.CONDITIONS_SQL` rows for the
     quest-available conditions.
 
     Only the classic world: a quest is kept when its zone holds a quest whose
     giver is spawned on a classic continent, or is one of the starting lands.
 
-    `chest_rows` (classquest.CHEST_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
+    `chest_rows` (questworld.OBJECT_LOOT_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
     name the chests that hold a required item no creature drops and where they
     stand: each such quest carries a USE_OBJECT use (`chest_spots`).
     """
@@ -1014,7 +1074,10 @@ def catalogue(
             max_rep=_rep(r, "max"),
             required_skill=_int(r.get("required_skill")),
             required_skill_points=_int(r.get("required_skill_points")),
-            scripted_event=guildlevel.scripted_event_quest(r),
+            scripted_event=guildlevel.scripted_event_quest(r)
+            and not _int(r.get("follow_escort")),
+            follow_escort=bool(_int(r.get("follow_escort"))),
+            exploration=guildlevel.exploration_quest(r),
             scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
@@ -2517,7 +2580,7 @@ def _failed_reason(quest, facts: Facts) -> str:
     """
     notes = [OFF_HOME_MAP % (entry, n) for entry, n in _off_home(quest, facts)]
     if classhunt.wanted(quest) == 0 and not quest.uses and not quest.objects:
-        notes.append(NO_OBJECTIVES)
+        notes.append(AREA_TRIGGER if facts.exploration else NO_OBJECTIVES)
     if not notes:
         return questledger.format_reason(questledger.BrokenKind.FAILED)
     return questledger.format_reason(
@@ -2621,7 +2684,9 @@ def _broken_reason(
         and classhunt.wanted(quest) == 0
         and not quest.objects
     ):
-        return SCRIPTED_EVENT if facts.scripted_event else NO_OBJECTIVES
+        if facts.scripted_event:
+            return SCRIPTED_EVENT
+        return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2664,6 +2729,11 @@ def _reward_unearned(member, quest) -> bool:
     )
 
 
+def _trigger_only(quest, facts) -> bool:
+    """Whether the quest has a trigger and no counters or supported uses."""
+    return facts.exploration and classhunt.wanted(quest) == 0 and not quest.uses
+
+
 def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
     """A ledger reason for skipping a quest in reach, or "" to leave it unrecorded.
 
@@ -2673,6 +2743,8 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
     quest, facts = cat.quest(qid), cat.facts[qid]
     if facts.scripted_event:
         return SCRIPTED_EVENT
+    if _trigger_only(quest, facts):
+        return AREA_TRIGGER
     if int(qid) in (35, 109):
         return UNSUPPORTED_OBJECTIVE
     vendor = _vendor_item(quest, member.quest_item_objectives.get(qid, {}))
@@ -2788,7 +2860,8 @@ def next_zone(
     """(zone, its open quest ids) of the zone the quester goes to next, or
     (0, []) when no zone holds a quest in reach for it: the lowest band of
     its side among those zones, the most quests first on a tie. A quest counts
-    when it has no scripted event gate and the quester can go to its giver:
+    when it has no scripted-event or trigger-only gate and the quester can go
+    to its giver:
     a zone whose open quests an item or a gameobject starts, or whose givers
     are all gone or left, is passed over, not chosen and then found to have no
     way there, pass after pass. A giver on a continent in `unsailed` (the maps
@@ -2811,6 +2884,7 @@ def next_zone(
             qid
             for qid in in_reach(cat, member, zone, broken)
             if not cat.facts[qid].scripted_event
+            and not _trigger_only(cat.quest(qid), cat.facts[qid])
             and _giver_to_go_to(cat, member, qid, gone, unsailed)
         ]
         if not opens:
@@ -2943,6 +3017,11 @@ def next_move(
     )
     object_left = object_spawns_left(cat, member.name, tried)
     move = _hand_in(cat, member, hand_skip, left, complete, object_left)
+    if move is not None:
+        return move, "", []
+    # 2b. A follow escort it holds, before any take: its timer runs from the
+    # take, and the follower completes it only by the ender (#3955).
+    move = _escort(cat, member, skip, left, object_left)
     if move is not None:
         return move, "", []
     # The held quest that has waited its turn the longest, or 0 when none has
@@ -3081,6 +3160,31 @@ def _hand_in(
         quest.title,
     )
     return _move(classquest.TURN_IN, member, quest, spot, said)
+
+
+def _escort(cat: Catalogue, member, skip, left, object_left=frozenset()):
+    """The walk to the nearest creature ender of an incomplete follow escort
+    the quester holds (Facts.follow_escort), or None. The giver follows the
+    quester there and its arrival completes the quest; the hand-in is the
+    next pass's, as any complete quest's is (#3955)."""
+    walks = []
+    for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        facts = cat.facts.get(qid)
+        if facts is None or not facts.follow_escort:
+            continue
+        spots = tuple(
+            s
+            for s in _ender_spots(quest, facts, left, object_left)
+            if not isinstance(s, ObjectSpawn)
+        )
+        spot = _nearest(member, spots)
+        if spot is not None:
+            walks.append((_yards(member, spot), qid, quest, spot))
+    if not walks:
+        return None
+    _d, _q, quest, spot = min(walks, key=_by_yards)
+    said = "%s walks %s to %s" % (member.name, quest.title, spot.name or "its ender")
+    return _move(ESCORT, member, quest, spot, said)
 
 
 def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
@@ -3403,6 +3507,10 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
         rows = (guildcorps.Row("job", row, "", source),) if row else ()
         if row and yards <= QUESTER_HUNT_NEAR:
             walk = None
+    elif move.kind == ESCORT:
+        if _yards(member, move.spot) <= ESCORT_NEAR:
+            return None
+        rows = ()
     elif move.kind == classquest.CROSS:
         rows = _move_rows(move, guildjobs.source_for(CROSS_ACTION, member.name))
     else:
@@ -3669,7 +3777,7 @@ def _walk_row(member, move, cap):
     if move.spot is None:
         return None
     to_object = _walks_to_object(move)
-    if move.kind in (classquest.TAKE, classquest.TURN_IN):
+    if move.kind in (classquest.TAKE, classquest.TURN_IN, ESCORT):
         near = QUESTER_OBJECT_NEAR if to_object else QUESTER_NPC_NEAR
     elif move.kind == classquest.USE:
         near = int(classquest.USE_NEAR)

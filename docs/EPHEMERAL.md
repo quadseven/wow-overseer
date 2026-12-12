@@ -675,6 +675,21 @@ naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
 
+A started Job whose pod the scheduler refuses for memory for longer than
+`unschedulable_grace_seconds` is suspended again, with the reason in its
+`eph/requeued` annotation. It is waiting, not lost: the rest of its batch stays
+queued, and it can start again from the next pass.
+
+A node's `max_worlds` of 0 drains it: nothing starts there, and its queued Jobs
+move to a node that admits them, as below. Use it for a node whose label,
+client-data claim or memory cannot hold a world, so its queue does not wait
+for the 24 hour age-out.
+
+When a node's entry moves to a new client-data claim, its queued Jobs still name
+the old claim, which no configured node names any more. Such a Job can never
+start where it is, so it moves the same way, to any node that admits it. A Job
+on a node listed in `never_nodes` stays where it is.
+
 A queued Job is bound to a node by its client-data claim, fixed at submit time,
 and a suspended Job's volumes cannot change. When the Job's own node refuses it
 for a node reason (at its world cap, short of disk, short of memory) and another
@@ -792,8 +807,12 @@ lines. The box is ticked only when every
 declared pair meets the decree rule (control `FAIL`, treatment `PASS`) and one
 checkbox uniquely matches its exact text or prefix and every completed run has
 a UTC start time. Missing or ambiguous boxes are reported without a body edit.
+When the box ticks, the comment opens with a `## Ticket evidence` section that
+quotes the box and the verdict, so the shared ticket evidence workflow, which
+trusts the configured App, closes the ticket once no box is left. A batch that
+falls short posts the table alone and the ticket stays open.
 `--dry-run` prints the exact comment and makes no issue changes. This command
-never closes an issue.
+never closes an issue; the shared workflow does.
 
 The runner config names each class template in `template_images`. A dated tag
 (`host/path:lean-<stamp>`) is used as written. `host/path:newest` makes `submit` list the

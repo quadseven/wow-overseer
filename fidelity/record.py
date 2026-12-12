@@ -170,7 +170,7 @@ def record(
         doc["expect"] = derive.claims(fixture.parse(doc))
     except derive.NoCreditedRecord as err:
         raise Refused(str(err)) from err
-    if not doc["expect"]["runs"]:
+    if surface == "chronicle" and not doc["expect"]["runs"]:
         raise Refused("the capture holds no run with a credited tally")
     problems = verify.problems(fixture.parse(doc))
     if problems:
@@ -181,7 +181,12 @@ def record(
 def main(argv=None, reader=None, env=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--surface", required=True, choices=sorted(surfaces.SURFACES))
-    ap.add_argument("--guild", required=True, action="append")
+    ap.add_argument(
+        "--guild",
+        action="append",
+        default=[],
+        help="guild the chronicle surface reads (required for chronicle, unused for run)",
+    )
     ap.add_argument(
         "--days",
         type=positive_days,
@@ -197,12 +202,20 @@ def main(argv=None, reader=None, env=None) -> int:
         default=[],
         help="awaiting-live-check issue this realm capture proves (repeatable)",
     )
-    ap.add_argument("--run", type=positive_ticket, help="capture one Chronicle run")
+    ap.add_argument(
+        "--run",
+        type=positive_ticket,
+        help="capture one run: the Chronicle's run, or the run surface's one run (required for run)",
+    )
     ap.add_argument("--alias", action="append", default=[], metavar="REAL=ALIAS")
     ap.add_argument("--out", required=True)
     opts = ap.parse_args(argv)
     table = dict(pair.split("=", 1) for pair in opts.alias)
-    args = surfaces.default_args(opts.surface, opts.guild)
+    if opts.surface == "chronicle" and not opts.guild:
+        ap.error("--guild is required for the chronicle surface")
+    if opts.surface == "run" and opts.run is None:
+        ap.error("--run is required for the run surface")
+    args = surfaces.default_args(opts.surface, opts.guild, opts.run)
     if opts.days is not None:
         args["days"] = opts.days
     if opts.run is not None:

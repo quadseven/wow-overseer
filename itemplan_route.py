@@ -16,10 +16,11 @@ that already walks a family to a banker or the guild vault, writes
 window and refuses a row for an item a quest in the log names.
 
 THE GUARD. Every move passes the loot policy first (`lootpolicy.allowed`
-with the deposit kinds): the guild vault takes only what the policy files
-under BANK_OR_AUCTION, the holder's own bank also takes a bound piece that
-stays with its holder, and an upgrade for a guildmate, an unread fact or a
-quest-log hold never moves. A deposit never writes a sale, so an epic is never
+with the deposit kinds): the guild vault takes what the policy files under
+BANK_OR_AUCTION and common trade stock the policy marks bankable (#4167), the
+holder's own bank also takes a bound piece that stays with its holder, and an
+upgrade for a guildmate, an unread fact, gray or junk, or a quest-log hold
+never moves. A deposit never writes a sale, so an epic is never
 sold by this route. A judge that is missing or fails deposits nothing.
 
 PURE. Decisions and rows in, moves out. No MySQL, no clock.

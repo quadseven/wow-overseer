@@ -270,7 +270,7 @@ MAINHAND_CASTS = {12842: (53343, 1552)}
 # focus 1552; the gameobjects are read from gameobject_template (type 8). The
 # take does not hand the sword over (it is the quest's ItemDrop4, not its
 # StartItem): it is looted from a Battle-worn Sword chest (gameobject 190584)
-# on Acherus, so these items are read in the chest read (CHEST_SQL) too.
+# on Acherus, so these items are read in the questworld chest read too.
 #
 # THE WARLOCK'S BINDINGS (2026-10-10). Each The Binding hands its item over on
 # the take and asks for one Summoned Voidwalker (5676), Succubus (5677) or
@@ -812,22 +812,6 @@ TRAINED_SQL = (
     "WHERE SpellId IN ({spells})"
 )
 
-# Which creatures drop a required item.
-LOOT_SQL = (
-    "SELECT l.Item AS item, ct.entry AS entry FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Item IN ({items}) UNION ALL "
-    "SELECT r.Item AS item, ct.entry AS entry "
-    "FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Reference <> 0 AND r.Item IN ({items}) UNION ALL "
-    "SELECT qi.ItemId AS item, ct.entry AS entry "
-    "FROM acore_world.creature_questitem qi "
-    "JOIN acore_world.creature_template ct ON ct.entry = qi.CreatureEntry "
-    "WHERE qi.ItemId IN ({items})"
-)
-
 # The items whose on-use spell is bound to named creatures, in either of the
 # two ways a spell condition (source type 17) names them:
 #   type 31 "object entry", value1 3 = a creature, on the spell's target
@@ -894,15 +878,6 @@ SUMMONERS_SQL = (
 HELD_SQL = (
     "SELECT l.Entry AS container, l.Item AS item "
     "FROM acore_world.item_loot_template l WHERE l.Entry IN ({items})"
-)
-
-# The chests (gameobject type 3) whose loot holds a required item, or an item a
-# use needs that the take does not hand over (a source item, a FOCUS_ITEMS item).
-CHEST_SQL = (
-    "SELECT l.Item AS item, g.entry AS entry "
-    "FROM acore_world.gameobject_loot_template l "
-    "JOIN acore_world.gameobject_template g ON g.type = 3 AND g.Data1 = l.Entry "
-    "WHERE l.Item IN ({items})"
 )
 
 # Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
@@ -1564,8 +1539,8 @@ def build(
 
     `giver_rows` are GIVERS_SQL's, `spawn_rows` SPAWNS_SQL's for every creature
     an objective names (a creature to kill, one that drops a required item, or
-    one an item is used on) and `loot_rows` LOOT_SQL's. `use_rows` are
-    USE_ITEMS_SQL's, `chest_rows` CHEST_SQL's and `object_rows`
+    one an item is used on) and `loot_rows` questworld.DROP_SQL's. `use_rows` are
+    USE_ITEMS_SQL's, `chest_rows` questworld.OBJECT_LOOT_SQL's and `object_rows`
     OBJECT_SPAWNS_SQL's: with none of them no quest has a use, as on a world
     read before the verbs existed. `start_rows` are STARTERS_SQL's: the quests a
     gameobject or an item starts. `summon_rows` are SUMMONERS_SQL's over the
