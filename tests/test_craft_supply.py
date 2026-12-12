@@ -5,8 +5,8 @@ this module was written, not an invented number - the same discipline
 test_towntrip.py's own module docstring states and holds its fixtures to:
 "a threshold tested only against numbers chosen to make it fire proves
 nothing." Read directly from `characters`/`item_instance` on 2026-09-12
-(Ugga/Grug), and again on 2026-09-13 for Grog (infra#3616's Weak Flux slice)
-and for Bork/Og (infra#3609/#3611's thread/dye slice):
+(Ugga/Grug), and again on 2026-09-13 for Grog (tracker-9b6ef3c7's Weak Flux slice)
+and for Bork/Og (tracker-7a8ba596/tracker-6ceded1c's thread/dye slice):
 
     Ugga   money 1,721,704 copper   0x Empty Vial    13x Peacebloom  20x Silverleaf
     Grug   money 1,658,352 copper   0x Leaded Vial
@@ -24,7 +24,7 @@ why Moss Agate (Standard Scope's other reagent) is deliberately NOT here: it
 carries zero npc_vendor rows on this world and is a mined gem, not a vendor
 purchase.
 
-WHERE THEY HAVE TO WALK TO BUY IT (infra#3692) is the second half of this
+WHERE THEY HAVE TO WALK TO BUY IT (tracker-eec6bf18) is the second half of this
 suite, and its fixtures are measured the same way - read off the live world
 on 2026-09-13 while all five stood in Gadgetzan. See the table above
 `SupplyTripTests` for the four creatures involved and why 5411 in particular
@@ -541,7 +541,7 @@ class CraftReagentErrandsTests(unittest.TestCase):
                 self.assertGreater(price, 0)
 
 
-# WHERE THE FAMILY MUST WALK (infra#3692). Every number below was read off
+# WHERE THE FAMILY MUST WALK (tracker-eec6bf18). Every number below was read off
 # the live wow-dev world on 2026-09-13, while all five stood in Gadgetzan at
 # roughly (-7116, -3734) on map 1:
 #
@@ -586,7 +586,7 @@ class SupplyTripTests(unittest.TestCase):
     """craft_supply.supply_trip - which vendor, and who walks to it."""
 
     def test_it_aims_at_a_vendor_that_stocks_it_and_not_at_a_role(self):
-        # The whole of infra#3692's first half. The old pass wrote the
+        # The whole of tracker-eec6bf18's first half. The old pass wrote the
         # `vendor` role keyword, mod-overseer resolved that to creature 5411
         # (nearest vendor, no Empty Vial), Ugga arrived and bought nothing.
         trip = craft_supply.supply_trip(
@@ -601,7 +601,7 @@ class SupplyTripTests(unittest.TestCase):
         self.assertEqual(trip.entry, EMPTY_VIAL)
 
     def test_the_leader_walks_and_not_the_shopper(self):
-        # infra#3692's second half: the family carries exactly one `new rpg`
+        # tracker-eec6bf18's second half: the family carries exactly one `new rpg`
         # and it is the leader's, so an aim written onto a follower moves
         # nobody. The shopper is still named, because the BUY is hers.
         trip = craft_supply.supply_trip(
@@ -674,7 +674,7 @@ class SupplyTripTests(unittest.TestCase):
         self.assertIn("Crystal Vial", trip.unreachable[0])
 
     def test_one_trip_per_pass_and_the_nearest_need_wins(self):
-        # The family has exactly one traveller; two aims is infra#2812's
+        # The family has exactly one traveller; two aims is tracker-1ab73de6's
         # 937-yard scatter with a fresh reason attached (trainjob.plan states
         # the same restraint). Ranking on the chosen vendor's distance means
         # the shopper who can be served in 83 yards goes before the one who
@@ -1000,7 +1000,7 @@ class SupplyReportTests(unittest.TestCase):
 
     def test_it_names_the_vendor_the_faction_and_the_runners_up(self):
         # The faction is said because the gate that can refuse this aim lives
-        # in the C++ and reads exactly that column (mod-overseer#234); the
+        # in the C++ and reads exactly that column (tracker-b34753cf); the
         # runners-up are said so "it went to the wrong one" and "it was
         # refused and there was no other" are different sentences. The vendor
         # is said by name, never a bare entry.
@@ -1081,7 +1081,7 @@ class TheBridgeWalksTheLeaderToTheRightShop(unittest.TestCase):
     def test_the_aim_is_written_onto_the_leader(self):
         body = _bridge_block("    async def _aim_at_reagent_vendor(")
         self.assertIn("_head_now", body)
-        # THROUGH THE TOWN SLOT SINCE infra#3703, which is the one door every
+        # THROUGH THE TOWN SLOT SINCE tracker-8cabd791, which is the one door every
         # town errand asks at - and which writes through the same guarded
         # writer this used to name. Still the traveller the pure module chose,
         # still the target it chose, still never a second UPDATE.
@@ -1191,7 +1191,7 @@ def _unexplained_returns(body: str) -> list:
 
 
 class ThePassIsNotDarkWhileTheFamilyGathers(unittest.TestCase):
-    """infra#3805. `craft_supply` is the pass whose whole job is the vendor
+    """tracker-405a7763. `craft_supply` is the pass whose whole job is the vendor
     reagents, and it emitted ZERO lines in ninety minutes of wow-dev logs on
     2026-09-14 while `craft_rhythm` logged thirteen and `auction` thirty-five.
     Two faults, one symptom: it read the candidates through the job='craft'
@@ -1285,7 +1285,7 @@ class ThePassIsNotDarkWhileTheFamilyGathers(unittest.TestCase):
     def test_the_summary_names_the_job_the_shopping_happened_on(self):
         """One greppable line proves the fix. `queued ... on job=quest` is
         this pass working while the family gathers, which is the cycle
-        infra#3805 says it kept missing."""
+        tracker-405a7763 says it kept missing."""
         summary = self.code[self.code.index("craft_supply: queued") :]
         self.assertIn("job=%s", summary)
         self.assertRegex(summary, r"len\(multi_candidates\), mode,")

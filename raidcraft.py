@@ -124,7 +124,7 @@ SKILL_IDS = goals.SKILL_IDS
 #
 # TRAINER      `acore_world.trainer_spell` has a row: a character at the rank
 #              can be walked to a trainer and taught it. professions.py owns
-#              that journey, and `infra#3732`'s measurement of how far the
+#              that journey, and `tracker-d649d28d`'s measurement of how far the
 #              nearest usable trainer is applies.
 # RECIPE_ITEM  no trainer row; an `item_template` row whose `spellid_2` is this
 #              spell teaches it, and that item has to be bought, looted or
@@ -638,7 +638,7 @@ CONSUMABLES: tuple[Consumable, ...] = (
         "whose reagent the family already gathers by accident. "
         "trainer_spell rank 180, and Manual: Heavy Silk Bandage "
         "(item 16112) at the same rank. BLOCKED: no First Aid "
-        "trainer is reachable (infra#3614, mod-overseer#454)",
+        "trainer is reachable (tracker-383add19, tracker-2fbe72dc)",
     ),
     Consumable(
         10840,
@@ -784,7 +784,7 @@ def castable(skill: str, value: int) -> tuple:
     said here. This answers the SKILL question only: is the character at or
     past the rank this realm states. Whether they hold the recipe is a question
     only the worldserver can answer - `character_spell` is not authoritative
-    for playerbots and craft.py's infra#3695 comment is the full argument - and
+    for playerbots and craft.py's tracker-aea157ec comment is the full argument - and
     whether the recipe can be got at all is `Consumable.taught`, which is a
     pattern purchase for thirteen of these and a mechanism nothing has built.
 
@@ -851,7 +851,7 @@ def gap(name: str, skills: dict) -> str:
     training, and a sentence that said only "161 points" would read as an
     evening's work. `skills` is one character's trades as `professions.plan`'s
     callers already build it, and the value is `character_skills`' own, which
-    craft.py's infra#3695 comment establishes is late by up to fifteen minutes
+    craft.py's tracker-aea157ec comment establishes is late by up to fifteen minutes
     but converges - fine for a sentence about a distance of a hundred points.
     """
     said = []

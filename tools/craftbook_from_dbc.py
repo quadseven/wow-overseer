@@ -1,6 +1,6 @@
 """Regenerate craftbook.json - every craft in the game, per profession.
 
-infra#3507 (the Trades view) closes with a paragraph admitting the one thing
+tracker-476358ca (the Trades view) closes with a paragraph admitting the one thing
 that page could not do, and guildcraft.py's own `_trainer_line` repeats it:
 
     A craft a TRAINER teaches is counted and never named.
@@ -90,7 +90,7 @@ F_EFFECT_ITEM_TYPE = 107
 F_NAME = 136
 
 # 3.3.5a SkillLineAbility.dbc, 14 fields. AcquireMethod is the field
-# professions.py's infra#3614 note turns on: 0 is an explicit grant (a trainer
+# professions.py's tracker-383add19 note turns on: 0 is an explicit grant (a trainer
 # purchase, a quest, a recipe item) and PERSISTS to `character_spell`, while 1
 # is auto-learned on a rank-up and is NEVER written back, so its absence from
 # that table proves nothing. A projection that dropped it would leave every
