@@ -196,7 +196,7 @@ class TheRouteAndRead(unittest.TestCase):
 const r = (h) => M.resolve(M.parse(h));
 console.log(JSON.stringify({
   sections: M.SECTIONS,
-  routes: ["#/next/now", "#/next", "#/next/members", "#/next/now/extra",
+  routes: ["#/next/now", "#/next", "#/next/nothing", "#/next/now/extra",
     "#/now", "#/now/server", "#/nothing"].map(r),
   legacy: ["#watch", "#eye", "#/next/now"].map(M.legacy),
 }));

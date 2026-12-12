@@ -1380,6 +1380,15 @@ def _fetch_guild_gear() -> list[dict]:
     return rows
 
 
+def guild_gear_reading() -> dict:
+    """Every family guild's gear, for a read that composes it in process.
+
+    The same rows and rules /api/guildgear serves, behind one public name,
+    so no handler reads a private name off this module.
+    """
+    return guildgear.build(_fetch_guild_gear())
+
+
 # EVERY MEMBER OF EVERY FAMILY GUILD AND THE TRADES THEY HOLD (#2157), the same
 # guilds _GUILD_GEAR binds. The skill join is a LEFT JOIN restricted to the
 # profession ids, so a member with no trade comes back once with a NULL skill
@@ -6171,6 +6180,76 @@ def _with_bank_reasons(rows, placed: dict) -> list:
     return out
 
 
+def member_gear_payload(wanted: str) -> tuple[dict, bool]:
+    """(the /api/armory/member payload, whether gear origin was read).
+
+    The caller gates the name first, as the handler and the v3 roster read
+    each do. A failed origin read costs the tooltip its origin line and
+    nothing else, and the flag lets a composing read say that honestly
+    instead of drawing an empty origin as a measured fact.
+    """
+    fetched = _fetch_armory([wanted])
+    fetched.pop("equip_event_rows")
+    payload = armory.build_armory(**fetched, book=BOOK, items=ITEMS,
+                                  families=[("", [wanted])])
+    try:
+        origin = gearorigin.origins(
+            wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
+            zones=recap.zone_names(GEO.continents))
+        measured = True
+    except Exception:
+        log.exception("gear origin read failed for %s; the sheet "
+                      "draws without origin lines", wanted)
+        origin, measured = {}, False
+    return ({"member": payload["members"][0], "doll": payload["doll"],
+             "origin": origin}, measured)
+
+
+def _member_client_scope(wanted: str):
+    """(name, family key, family names) for a roster name, else None."""
+    if not _NAME_RE.fullmatch(wanted):
+        return None
+    for key, names in FAMILIES.families().items():
+        if wanted in names:
+            return wanted, key, names
+    # A member of a family guild gets the same frames, as a family of one
+    # with no family key. Still a closed set: FAMILIES.may_answer.
+    if FAMILIES.may_answer(wanted):
+        return wanted, "", [wanted]
+    return None
+
+
+def _inventory_frame(name: str, names, where: str) -> dict:
+    f = _fetch_client_inventory(name)
+    rows = _with_bank_reasons(f["rows"], _fetch_bank_policy(names))
+    if where == vclient.BAGS:
+        return vclient.build_inventory(rows, CLIENT_ICONS, where,
+                                       money=f["money"])
+    return vclient.build_inventory(rows, CLIENT_ICONS, where)
+
+
+def member_inventory_payload(wanted: str, where: str) -> dict | None:
+    """The client bags or bank frame for one scoped member, for a read
+    that composes it in process, or None outside the closed set."""
+    scope = _member_client_scope(wanted)
+    if scope is None or where not in (vclient.BAGS, vclient.BANK):
+        return None
+    name, key, names = scope
+    payload = _inventory_frame(name, names, where)
+    payload.setdefault("name", name)
+    payload["family_key"] = key
+    return payload
+
+
+def member_quests_payload(name: str) -> dict:
+    """One character's quest log, the client quests frame's own facts.
+    The caller gates the name first."""
+    log_ = questlog.build_questlog(**_fetch_questlog([name]), roster=[name])
+    member = next((m for m in log_.get("members") or ()
+                   if m.get("name") == name), None)
+    return {"member": member}
+
+
 def _family_scope(query: dict):
     """(names, family key, every family) for a request's `family` key.
 
@@ -7575,7 +7654,7 @@ class Handler(BaseHTTPRequestHandler):
         No parameters: it answers about the guilds the families are in and
         nothing else (guildgear.py has the rules)."""
         # A failed read answers 503 (_answer).
-        payload = guildgear.build(_fetch_guild_gear())
+        payload = guild_gear_reading()
         return 200, payload
 
     @_get_route("guild professions query failed")
@@ -7614,23 +7693,7 @@ class Handler(BaseHTTPRequestHandler):
         wanted = query.get("name", [""])[0]
         if not FAMILIES.may_answer(wanted):
             return 404, {"error": "not a guild member"}
-        fetched = _fetch_armory([wanted])
-        fetched.pop("equip_event_rows")
-        payload = armory.build_armory(**fetched, book=BOOK, items=ITEMS,
-                                      families=[("", [wanted])])
-        # Where each worn item came from (#371): gearorigin decides, from
-        # the rows this reads. A failed read costs the tooltip its origin
-        # line and nothing else: the sheet still draws.
-        try:
-            origin = gearorigin.origins(
-                wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
-                zones=recap.zone_names(GEO.continents))
-        except Exception:
-            log.exception("gear origin read failed for %s; the sheet "
-                          "draws without origin lines", wanted)
-            origin = {}
-        return 200, {"member": payload["members"][0], "doll": payload["doll"],
-                     "origin": origin}
+        return 200, member_gear_payload(wanted)[0]
 
     @_get_route("upgrades query failed")
     def _upgrades(query: dict, _ctx) -> tuple[int, dict]:
@@ -7654,18 +7717,7 @@ class Handler(BaseHTTPRequestHandler):
     # and the name is only ever compared against the family rosters.
     def _client_scope(self, query: dict):
         """(name, family key, family names) for a roster name, else None."""
-        wanted = query.get("name", [""])[0]
-        if not _NAME_RE.fullmatch(wanted):
-            return None
-        for key, names in FAMILIES.families().items():
-            if wanted in names:
-                return wanted, key, names
-        # A MEMBER OF A FAMILY GUILD gets the same frames, as a family of one
-        # with no family key: the Lineup tab's gear table opens them. Still a
-        # closed set: FAMILIES.may_answer, the guilds the families are in.
-        if FAMILIES.may_answer(wanted):
-            return wanted, "", [wanted]
-        return None
+        return _member_client_scope(query.get("name", [""])[0])
 
     def _client_frame(self, query: dict, build, what: str) -> None:
         """Scope the name, build the frame, and send it; 404 off the roster."""
@@ -7691,19 +7743,14 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/client/bags?name=X - the backpack and the four bags, each
         stack the bank policy files carrying where it goes and why (#320)."""
         def build(name, _key, names):
-            f = _fetch_client_inventory(name)
-            rows = _with_bank_reasons(f["rows"], _fetch_bank_policy(names))
-            return vclient.build_inventory(rows, CLIENT_ICONS, vclient.BAGS,
-                                           money=f["money"])
+            return _inventory_frame(name, names, vclient.BAGS)
         self._client_frame(query, build, "bags")
 
     def _client_bank(self, query: dict) -> None:
         """GET /api/client/bank?name=X - the bank and its seven bag slots, a
         kept set saying why it is kept (#320)."""
         def build(name, _key, names):
-            f = _fetch_client_inventory(name)
-            rows = _with_bank_reasons(f["rows"], _fetch_bank_policy(names))
-            return vclient.build_inventory(rows, CLIENT_ICONS, vclient.BANK)
+            return _inventory_frame(name, names, vclient.BANK)
         self._client_frame(query, build, "bank")
 
     def _client_guild_bank(self, query: dict) -> None:
@@ -7718,10 +7765,7 @@ class Handler(BaseHTTPRequestHandler):
         frame. By name rather than by family key, so a guildmate opened from
         the Lineup tab has one too; the name is scoped like every frame's."""
         def build(name, _key, _names):
-            log_ = questlog.build_questlog(**_fetch_questlog([name]), roster=[name])
-            member = next((m for m in log_.get("members") or ()
-                           if m.get("name") == name), None)
-            return {"member": member}
+            return member_quests_payload(name)
         self._client_frame(query, build, "quests")
 
     @_get_route("guild runs query failed", default=str)
