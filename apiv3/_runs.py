@@ -4,8 +4,9 @@ The runs are guildrun's: active_runs for the groups out now and a bounded
 recent read for the ones that came back. What this module adds is the
 contradiction the v2 run page already refuses to draw over (apiv2/run.py):
 `bosses_done` is the module's count, and a boss kill row names a boss. A
-count no named kill accounts for is unverified, said as its own field rather
-than drawn as bosses alive or bosses down.
+count and the named kills disagreeing either way is unverified, said as its
+own field rather than drawn as bosses alive or bosses down, and a cleared
+run is green only when the two agree.
 
 The named kills are ONE read for every run on the page, narrowed to the
 parties, the maps and the window the runs span, then matched to each run the
@@ -17,7 +18,14 @@ null, never a zero that reads as "no boss fell".
 
 Times are Unix seconds. A run view carries the database's naive timestamps,
 read as UTC (THE CLOCK, realmread.py), and the kill rows are read on the
-same clock, so a window and a threshold never compare two zones.
+same clock, so a window and a threshold never compare two zones. A run's
+start is when it was formed (created_at), the clock guildrun's own lost
+bounds count from; seconds_inside is the module's snapshot from its last
+poll, so no verdict ages a run by it. No named boss yet ages from the
+forming time at the same lines a stale last boss does, and a run still out
+past guildrun's lost bound needs attention even when its kills were never
+measured. A queue has no shorter line in the repo to borrow, so a queued
+run is judged by the lost bound alone.
 """
 
 from __future__ import annotations
@@ -137,22 +145,40 @@ def _named(view: dict, rows: list | None, now_at: int) -> tuple[int | None, int 
     mine = []
     for row in rows:
         when = _at(row.get("at"))
+        entry = int(row.get("entry") or 0)
+        # A row naming no creature names no boss, and its time is no boss's
+        # time either: counted for one and not the other, it read as progress.
         if (
-            row.get("member") in party
+            entry
+            and row.get("member") in party
             and int(row.get("map") or 0) == _map_id(view)
             and when is not None
             and start <= when <= end
         ):
-            mine.append((int(row.get("entry") or 0), when))
-    named = {entry for entry, _when in mine if entry}
+            mine.append((entry, when))
+    named = {entry for entry, _when in mine}
     return len(named), max((when for _entry, when in mine), default=None)
 
 
-def _inside_verdict(named, last_boss_at, unverified, now_at: int) -> dict:
-    """A group inside: how long since a boss was named, then the count."""
-    if last_boss_at is not None and now_at - last_boss_at > BAD_AFTER_SECONDS:
+def _inside_verdict(named, last_boss_at, unverified, started, now_at: int) -> dict:
+    """A group inside: how long since a boss was named, then the count.
+
+    No boss named yet counts from when the run was formed, but only when the
+    kills were measured: time inside alone is no stall, since a real run
+    lasts hours. Past guildrun's lost bound it is one either way.
+    """
+    if started is not None and now_at - started > guildrun.INSIDE_LOST_MINUTES * 60:
+        return {
+            "tone": "bad",
+            "label": "Still inside over %d minutes after it was formed"
+            % guildrun.INSIDE_LOST_MINUTES,
+        }
+    since = last_boss_at
+    if since is None and named is not None:
+        since = started
+    if since is not None and now_at - since > BAD_AFTER_SECONDS:
         return {"tone": "bad", "label": "No named boss for over 40 minutes"}
-    if last_boss_at is not None and now_at - last_boss_at > WARN_AFTER_SECONDS:
+    if since is not None and now_at - since > WARN_AFTER_SECONDS:
         return {"tone": "warn", "label": "No named boss for over 25 minutes"}
     if unverified:
         return {"tone": "warn", "label": "Boss count not verified by named kills"}
@@ -163,13 +189,27 @@ def _inside_verdict(named, last_boss_at, unverified, now_at: int) -> dict:
     return {"tone": "unknown", "label": "No named boss yet"}
 
 
-def _verdict(view: dict, named, last_boss_at, unverified, now_at: int) -> dict:
+def _verdict(view: dict, named, last_boss_at, unverified, started, now_at: int) -> dict:
     state = view.get("run_state") or ""
     if state == guildrun.INSIDE:
-        return _inside_verdict(named, last_boss_at, unverified, now_at)
+        return _inside_verdict(named, last_boss_at, unverified, started, now_at)
     if state == guildrun.QUEUED:
+        if started is not None and now_at - started > guildrun.LOST_AFTER_MINUTES * 60:
+            return {
+                "tone": "bad",
+                "label": "Queued over %d minutes since it was formed"
+                % guildrun.LOST_AFTER_MINUTES,
+            }
         return {"tone": "neutral", "label": "Queued"}
     if state == guildrun.CLEARED:
+        # Cleared is the module's word; green needs the named kills to agree.
+        if unverified:
+            return {
+                "tone": "warn",
+                "label": "Cleared, boss count not verified by named kills",
+            }
+        if named is None:
+            return {"tone": "unknown", "label": "Cleared, boss kills not measured"}
         return {"tone": "ok", "label": "Cleared"}
     return {"tone": "neutral", "label": (state or "ended").capitalize()}
 
@@ -179,7 +219,14 @@ def compact(view: dict, rows: list | None, now_at: int) -> dict:
     named, last_boss_at = _named(view, rows, now_at)
     done = int(view.get("bosses_done") or 0)
     total = int(view.get("bosses_total") or 0)
-    unverified = None if named is None else done > named
+    state = view.get("run_state") or ""
+    # Either direction disagrees, and a cleared run with no named kill at all
+    # is one the rows do not account for whatever its count says (apiv2/run.py).
+    unverified = (
+        None
+        if named is None
+        else done != named or (state == guildrun.CLEARED and not named)
+    )
     started, _end = _window(view, now_at)
     return {
         "id": view.get("id"),
@@ -187,8 +234,8 @@ def compact(view: dict, rows: list | None, now_at: int) -> dict:
         "place": view.get("place") or "",
         "keyword": view.get("keyword") or "",
         "band": view.get("band") or "",
-        "state": view.get("run_state") or "",
-        "live": view.get("run_state") in (guildrun.QUEUED, guildrun.INSIDE),
+        "state": state,
+        "live": state in (guildrun.QUEUED, guildrun.INSIDE),
         "party": [
             {
                 "name": m.get("name") or "",
@@ -208,7 +255,7 @@ def compact(view: dict, rows: list | None, now_at: int) -> dict:
         "seconds_inside": int(view.get("seconds_inside") or 0),
         "started_at": started,
         "ended_at": _at(view.get("ended_at")),
-        "verdict": _verdict(view, named, last_boss_at, unverified, now_at),
+        "verdict": _verdict(view, named, last_boss_at, unverified, started, now_at),
     }
 
 
@@ -218,6 +265,7 @@ def fetch(reader, now_at: int) -> tuple[list, list]:
     One active read, one bounded recent read and one batched kill read for
     both lists together.
     """
+    before = len(reader.unavailable())
     live = guildrun.active_runs(reader)
     out = {view.get("id") for view in live}
     back = [
@@ -225,6 +273,12 @@ def fetch(reader, now_at: int) -> tuple[list, list]:
         for row in guildrun.recent(reader, None, RECENT_READ)
         if str(row.get("state") or "") == guildrun.ENDED and row.get("id") not in out
     ][:RECENT_SHOWN]
+    if len(reader.unavailable()) > before:
+        # The guarded reader answered a run read with an empty list because
+        # this realm's schema lacks the table or a column both statements
+        # need. That is a failed source, never no runs out. The kill read
+        # below is judged apart: its absence leaves bosses unmeasured.
+        raise OSError("the run table is unavailable on this realm")
     rows = _kill_rows(reader, live + back, now_at)
     return (
         [compact(view, rows, now_at) for view in live],
@@ -236,7 +290,7 @@ def unknowns(prefix: str, runs: list) -> list:
     """The run fields that are null because nothing measured them."""
     named = []
     for run in runs:
-        for field in ("bosses_total", "named_bosses"):
+        for field in ("bosses_total", "named_bosses", "unverified", "started_at"):
             if run[field] is None:
                 named.append("%s.%s.%s" % (prefix, run["id"], field))
     return named

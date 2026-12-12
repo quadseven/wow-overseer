@@ -4,12 +4,13 @@
 
 `generated_at` is Unix seconds, stamped inside the shared build, so every
 caller a build serves reads the same clock and the same bytes. `version` is
-the sha256 of the canonical answer with every clock left out (generated_at,
-and each source's checked_at): it moves when a fact or a verdict moves, and
-not when a page polls again. `partial` says a source failed and a section
-is null because of it. `sources` names each source's state and when it was
-checked, never an exception's words: a failure's detail belongs in the log,
-not on a page. `unknowns` names the paths that are null because nothing
+a content hash: the sha256 of the canonical answer with generated_at, every
+checked_at and a run's seconds_inside snapshot left out. It moves when any
+other fact or verdict moves, and a source line whose own words carry an
+elapsed time is content, so it can move the hash as that line is rewritten.
+`partial` says a source failed and a section is null because of it.
+`sources` names each source's state and when it was checked, never an
+exception's words: a failure's detail belongs in the log, not on a page. `unknowns` names the paths that are null because nothing
 measured them.
 
 Null always means not measured. It is never zero, never false and never an
@@ -35,27 +36,33 @@ def source(state: str, checked_at: int, **extra) -> dict:
     return {"state": state, "checked_at": int(checked_at), **extra}
 
 
-def _without_clocks(value):
-    """`value` with every checked_at dropped, at any depth."""
+# The fields a poll rewrites without a fact moving: when a source was
+# checked, and seconds_inside, the module's snapshot while a run is out
+# (an ended run's duration goes with it, so it alone moves no hash).
+_VOLATILE = ("checked_at", "seconds_inside")
+
+
+def _without_volatile(value):
+    """`value` with every volatile field dropped, at any depth."""
     if isinstance(value, dict):
         return {
-            key: _without_clocks(item)
+            key: _without_volatile(item)
             for key, item in value.items()
-            if key != "checked_at"
+            if key not in _VOLATILE
         }
     if isinstance(value, list):
-        return [_without_clocks(item) for item in value]
+        return [_without_volatile(item) for item in value]
     return value
 
 
 def version_of(partial: bool, sources: dict, unknowns: list, data: dict) -> str:
-    """The answer's version: its facts and verdicts, with no clock in it."""
+    """The answer's content hash, volatile fields left out (above)."""
     canonical = json.dumps(
         {
             "partial": partial,
-            "sources": _without_clocks(sources),
+            "sources": _without_volatile(sources),
             "unknowns": unknowns,
-            "data": data,
+            "data": _without_volatile(data),
         },
         sort_keys=True,
         separators=(",", ":"),
