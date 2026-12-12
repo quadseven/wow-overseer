@@ -123,6 +123,12 @@ class ThePass(unittest.TestCase):
         spawn = dict(self.SPAWN, d2=3000.0**2)
         self.assertEqual(self.run_pass({"Lead": SMELT_COPPER}, spawn), [])
 
+    def test_a_bronze_smelt_with_both_bars_walks_to_the_forge(self):
+        # #2415: Smelt Bronze eats bars, not ore, so the demand read must
+        # count what feeds it or nobody is ever walked for it.
+        claims = self.run_pass({"Lead": 2659}, dict(self.SPAWN))
+        self.assertEqual(claims, [("Lead", "at:0:1.0,2.0,3.0")])
+
     def test_no_standing_craft_is_no_walk(self):
         self.assertEqual(self.run_pass({}, dict(self.SPAWN)), [])
 

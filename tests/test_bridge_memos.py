@@ -8,6 +8,11 @@ import logging
 import time
 import unittest
 
+try:
+    import pymysql
+except ImportError:  # lane may lack the driver
+    pymysql = None
+
 import bag_pressure
 import classquest
 import guildjobs
@@ -174,6 +179,115 @@ class Wiring(unittest.TestCase):
         text = ast.get_source_segment(SOURCE, ensure)
         self.assertIn("owing.restore", text)
         self.assertIn("_restore_bag_holds", text)
+
+    def test_a_missing_column_raises_instead_of_disabling_the_contract(self):
+        """#4062: the merged lookup asked characters for `zone_id`, a column
+        the realm schema does not have, and the 1054 fail-open under it
+        answered every real lookup with an empty map - so `new rpg` was
+        granted as before and only a warning ever said so. `zone` is part of
+        the characters schema the worldserver itself runs on, so a lookup
+        that cannot see it is a fault to name, not a policy to quietly
+        reverse. The unknown-zone fail-open that matters lives at the
+        strategy seam (goals.life_strategies grants on zone_id 0)."""
+        tree = ast.parse(SOURCE)
+        node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_member_zones"
+        )
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, *a, **k):
+                raise pymysql.err.OperationalError(
+                    1054, "Unknown column 'zone_id' in 'field list'"
+                )
+
+            def fetchall(self):
+                return []
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _Cur()
+
+        ns = {
+            "_connect": lambda: _Conn(),
+            "pymysql": pymysql,
+            "log": logging.getLogger("member-zone-test"),
+        }
+        exec(  # noqa: S102 - bridge.py's own source, executed in a sealed namespace
+            compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"),
+            ns,
+        )
+        with self.assertRaises(pymysql.err.OperationalError):
+            ns["_member_zones"](["Morwick", "Gorrk"])
+
+    def test_member_zones_reads_mapped_zone_ids_from_characters(self):
+        """#4062: _member_zones maps each member to its zone from rows the
+        realm schema serves - the column is `zone` - with the documented
+        sample rows the independent source for the expected mapping (not the
+        code under test's own output)."""
+        tree = ast.parse(SOURCE)
+        node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_member_zones"
+        )
+
+        sample = [
+            # #4062: Morwick's zone 28, Gorrk's zone 4, from the ticket's
+            # 2026-12-10 outcome probe (idle-signature overseer_death rows).
+            {"name": "Morwick", "zone": 28},
+            {"name": "Gorrk", "zone": 4},
+        ]
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, *a, **k):
+                return None
+
+            def fetchall(self):
+                return sample
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _Cur()
+
+        ns = {
+            "_connect": lambda: _Conn(),
+            "pymysql": pymysql,
+            "log": logging.getLogger("member-zone-test"),
+        }
+        exec(  # noqa: S102 - bridge.py's own source, executed in a sealed namespace
+            compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"),
+            ns,
+        )
+        self.assertEqual(
+            {"Morwick": 28, "Gorrk": 4},
+            ns["_member_zones"](["Morwick", "Gorrk"]),
+        )
 
 
 class BagHoldMemoTests(unittest.TestCase):

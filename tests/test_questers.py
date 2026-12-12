@@ -12,6 +12,7 @@ import questers
 import questledger
 
 ELWYNN, NORTHSHIRE, WESTFALL, REDRIDGE, DUSKWOOD = 12, 9, 40, 44, 10
+BARRENS = 17
 BADLANDS = 15
 HUMAN, ORC = 1, 2
 PRIEST, WARRIOR = 5, 1
@@ -1099,6 +1100,71 @@ class Broken(unittest.TestCase):
             [(quest_id, questers.NO_OBJECTIVES)],
         )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, quest_id))
+
+    def quest870_world(self, other_quest=None):
+        """Quest 870's rows: no objective columns, SpecialFlags 2 and an
+        areatrigger_involvedrelation row (trigger 216); creature 3448 both
+        gives and takes it, spawned."""
+        row = quest(870, BARRENS, 13, min_level=10, title="The Forgotten Pools")
+        row.update(special=2, area_trigger=1, npc_count1=0)
+        rows = [row] if other_quest is None else [row, other_quest]
+        givers = [
+            giver(r["id"], role, 3448, 3448, 5, 0, map_id=1, name="Tonga Runetotem")
+            for r in rows
+            for role in ("start", "end")
+        ]
+        return questers.catalogue(
+            rows,
+            givers,
+            [spawn(2001, 200, 150, 0, level=13, map_id=1)],
+            [],
+            [started(r["id"], 3448) for r in rows],
+            [ended(r["id"], 3448) for r in rows],
+        )
+
+    def test_an_area_trigger_quest_is_skipped_in_favor_of_a_workable_quest(self):
+        other = quest(9870, BARRENS, 13, kill=200)
+        other.update(special=2, area_trigger=1)
+        cat = self.quest870_world(other)
+        member = mirra(level=13, race=ORC, zone_id=BARRENS, map_id=1)
+        p, _ = self._play(member, 0, cat=cat)
+
+        self.assertEqual([(b.quest, b.held) for b in p.broken], [(870, False)])
+        self.assertIn("requires area-trigger credit", p.broken[0].reason)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 9870))
+
+    def test_an_area_trigger_quest_does_not_draw_the_quester_to_its_zone(self):
+        member = mirra(level=13, race=ORC, zone_id=14, map_id=1)
+        self.assertEqual(questers.next_zone(self.quest870_world(), member), (0, []))
+
+    def test_a_held_area_trigger_quest_breaks_with_the_trigger_reason(self):
+        cat = self.quest870_world()
+        member = mirra(
+            level=13,
+            race=ORC,
+            zone_id=BARRENS,
+            map_id=1,
+            quest_log={870: questers.STATUS_INCOMPLETE},
+        )
+        p, _ = self._play(member, 115, cat=cat)
+        self.assertEqual(p.broken, ())
+        p, _ = self._play(member, 120, cat=cat)
+
+        self.assertEqual([(b.quest, b.held) for b in p.broken], [(870, True)])
+        self.assertIn("requires area-trigger credit", p.broken[0].reason)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, 870))
+
+    def test_a_completed_area_trigger_quest_is_still_turned_in(self):
+        member = mirra(
+            level=13,
+            race=ORC,
+            zone_id=BARRENS,
+            map_id=1,
+            quest_log={870: questers.STATUS_COMPLETE},
+        )
+        p, _ = self._play(member, 0, cat=self.quest870_world())
+        self.assertEqual(p.broken, ())
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TURN_IN, 870))
 
     def test_failed_trial_of_the_lake_explains_its_missing_objectives(self):
         # Fixture values are the ticket's world rows; quest() defaults all

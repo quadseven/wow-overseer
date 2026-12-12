@@ -130,10 +130,11 @@ class RuleTwoUsableOrNobody(unittest.TestCase):
         v = lootpolicy.decide(row, EVERY_CLASS, nobody)
         self.assertEqual(v.route, DISENCHANT)
 
-    def test_a_bound_piece_that_cannot_be_disenchanted_is_held(self):
+    def test_a_bound_piece_that_cannot_be_disenchanted_is_sold(self):
+        # Held, it filled its holder's bags for good (#4204).
         row = piece(instance_flags=1, disenchant_id=0, **UNWEARABLE)
         v = lootpolicy.decide(row, EVERY_CLASS, nobody)
-        self.assertEqual(v.route, HOLD)
+        self.assertEqual(v.route, VENDOR)
 
     def test_a_bound_piece_somebody_could_use_stays_with_its_holder(self):
         v = lootpolicy.decide(piece(instance_flags=1), EVERY_CLASS, nobody)
@@ -188,6 +189,14 @@ class RuleThreeVendorOnlyGrayAndJunk(unittest.TestCase):
                             item_class=klass,
                             inventory_type=inv,
                         )
+                        if (
+                            klass == 15
+                            and quality < lootpolicy.EPIC
+                            and lootpolicy.is_bound(row)
+                        ):
+                            # Bound, nobody uses it, nobody can break it
+                            # down: it is sold, not held for good (#4204).
+                            continue
                         for judge in (yes(["A"]), nobody, unread, None):
                             v = lootpolicy.decide(row, EVERY_CLASS, judge)
                             self.assertNotEqual(v.route, VENDOR, row)

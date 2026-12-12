@@ -278,5 +278,88 @@ class LootAttribution(unittest.TestCase):
         self.assertIn(", the overseer said ", result.problems[0])
 
 
+GOAL_TALLIES = {
+    "formed": 8,
+    "refused": 1,
+    "not_entered": 1,
+    "in_flight": 1,
+    "entered": 5,
+    "cleared": 1,
+    "wiped": 1,
+    "abandoned": 1,
+    "timed_out": 1,
+    "clears_per_attempt": 0.2,
+}
+
+
+def goal_run_rows():
+    outcomes = [
+        "refused",
+        "not entered",
+        "cleared",
+        "wiped",
+        "abandoned",
+        "timed out",
+        "stalled",
+    ]
+    rows = [
+        {
+            "id": 100 + n,
+            "guild": GUILD,
+            "state": guildrun.ENDED,
+            "outcome": outcome,
+        }
+        for n, outcome in enumerate(outcomes)
+    ]
+    rows.append({"id": 107, "guild": GUILD, "state": guildrun.INSIDE, "outcome": ""})
+    return rows
+
+
+class GoalSource(realmread.Reader):
+    """An in-memory realm for one SYNTHETIC goal window: a clock, the run
+    rows, and empty rows for every other read the goal page makes."""
+
+    def __init__(self, rows=None):
+        self.rows = goal_run_rows() if rows is None else rows
+
+    def _run(self, sql, params):
+        if "UNIX_TIMESTAMP() AS now" in sql:
+            return [{"now": 100000}]
+        if "FROM overseer_guild_run" in sql:
+            return [dict(r) for r in self.rows]
+        return []
+
+
+def goal_fixture(source=None, name="synthetic-goal-run-tallies"):
+    return record.record(
+        "goal",
+        {"guild": GUILD},
+        source or GoalSource(),
+        name=name,
+        kind="synthetic",
+        source="unit test machinery",
+    )
+
+
+class GoalTallies(unittest.TestCase):
+    def test_a_goal_window_replays_green_with_no_network(self):
+        fx = fixture.parse(goal_fixture())
+        with mock.patch.object(socket, "socket", lambda *a, **k: 1 / 0):
+            result = replay.run(fx)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(fx.expect, {"runs": GOAL_TALLIES})
+
+    def test_an_outcome_dropped_from_entered_turns_the_replay_red(self):
+        fx = fixture.parse(goal_fixture())
+        with mock.patch.object(
+            guildrun,
+            "WENT_IN",
+            tuple(o for o in guildrun.WENT_IN if o != "wiped"),
+        ):
+            result = replay.run(fx)
+        self.assertTrue(result.problems)
+        self.assertIn("runs.entered", " ".join(result.problems))
+
+
 if __name__ == "__main__":
     unittest.main()

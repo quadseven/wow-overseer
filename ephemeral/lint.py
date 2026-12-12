@@ -31,8 +31,15 @@ REQUIRED_TOP = (
 SET_KEYS = {
     "level", "alive", "health_pct", "money", "skills", "spells_add", "spells_remove",
     "items", "quests", "homebind", "at", "at_each", "corpse_at", "free_backpack_slots",
+    "free_slots",
 }  # fmt: skip
-GRANT_KEYS = ("money", "skills", "spells_add", "items")  # level has its own range check
+GRANT_KEYS = (
+    "money",
+    "skills",
+    "spells_add",
+    "items",
+    "free_slots",
+)  # level has its own range check
 ANCHOR_KINDS = (
     "creature",
     "gameobject",
@@ -493,6 +500,13 @@ def _cast_set(lint, path, entry, s):
         "schema",
         "must be an integer from 1 to 16",
     )
+    lint.ensure(
+        "free_slots" not in s or (_is_int(s["free_slots"]) and s["free_slots"] >= 0),
+        f"{sp}.free_slots",
+        "schema",
+        "must be an integer of 0 or more; the seed refuses a count the "
+        "character's general bags cannot be filled down to",
+    )
     _set_quests(lint, sp, s.get("quests"))
     _set_places(lint, sp, s, entry.get("who"))
     _set_ceiling(lint, path, entry, s)
@@ -662,7 +676,7 @@ def _set_ceiling(lint, path, entry, s):
         lint.err(
             f"{path}.ceiling",
             "ceiling",
-            "required whenever set grants anything (level, money, skills, spells, items)",
+            "required whenever set grants anything (level, money, skills, spells, items, free_slots filler)",
         )
     if not has_text:
         return

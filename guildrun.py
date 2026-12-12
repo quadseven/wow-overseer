@@ -844,6 +844,52 @@ def bag_room_holds(
     return frozenset(held), clock
 
 
+# THE CORE ATTUNEMENT BEFORE THE NEXT RUN (#4152). The guild jobs pass walks a
+# level 60 raid seat without Attunement to the Core to Lothos Riftwaker
+# (guildjobs.attune_step, #4102), but a seat picked for a run is spoken for, so
+# on 2026-12-11 no seat of 70 reached him in 6.5 hours. A seat the guild jobs
+# pass names as due (guildjobs.attune_due) is held out of a run that has not
+# formed, its ask or yes taken back, for ATTUNE_HOLD_SECONDS, while the guild
+# jobs pass sends it. The hold is bounded: once that time is spent the seat is
+# free to runs again, and it is held again no sooner than ATTUNE_HOLD_EVERY_SECONDS
+# after the hold began, so a seat that cannot reach Lothos does not keep its
+# guild out of its dungeons. A run already queued or inside is never touched,
+# and a seat still levelling is never held (#2106).
+GOES_TO_LOTHOS = "goes to Lothos for the Core attunement"
+ATTUNE_HOLD_SECONDS = 60 * 60
+ATTUNE_HOLD_EVERY_SECONDS = 4 * 3600
+
+
+def attune_holds(
+    due,
+    since: dict,
+    now: float,
+    wait: float = ATTUNE_HOLD_SECONDS,
+    every: float = ATTUNE_HOLD_EVERY_SECONDS,
+    exempt=frozenset(),
+) -> tuple:
+    """(names held for the attunement walk now, the clock to keep).
+
+    `due` is the names with a walk to Lothos to make; `since` is the clock this
+    returned last time (name -> when its hold began). A due name is held for
+    `wait` seconds from the start of its hold; a new hold starts once `every`
+    seconds have passed since the last began. A name no longer due (it took or
+    handed in the quest) is forgotten, and a name in `exempt` (levelling_seats)
+    is neither held nor clocked."""
+    clock = {}
+    held = set()
+    for name in due or ():
+        if name in exempt:
+            continue
+        start = (since or {}).get(name)
+        if start is None or now - start >= every:
+            start = now
+        clock[name] = start
+        if now - start < wait:
+            held.add(name)
+    return frozenset(held), clock
+
+
 def settling(uptime_seconds, settle_seconds: int = SETTLE_SECONDS) -> bool:
     """Whether the worldserver is too newly started to pick anyone. An
     unknown uptime (no uptime table) does not hold the coordinator back."""
@@ -1731,9 +1777,11 @@ class Rate:
         if self.bosses_done:
             seconds_per_boss = self.seconds_inside // self.bosses_done
             if seconds_per_boss < 60:
-                pace = "about %d seconds a boss" % seconds_per_boss
+                count = seconds_per_boss
+                pace = "about %d second%s a boss" % (count, "" if count == 1 else "s")
             else:
-                pace = "about %d minutes a boss" % round(seconds_per_boss / 60)
+                count = round(seconds_per_boss / 60)
+                pace = "about %d minute%s a boss" % (count, "" if count == 1 else "s")
             words += "; %s" % pace
         return words
 

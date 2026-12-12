@@ -1,4 +1,4 @@
-"""Step a wiping family down to a dungeon it can clear, and back up (mod-overseer#767).
+"""Step a wiping family down to a dungeon it can clear, and back up.
 
 WHY THIS EXISTS. For forty hours on wow-dev (2026-09-26 to 09-27) both
 families ran the same doors and wiped: 2 of 273 recorded runs completed, 406
