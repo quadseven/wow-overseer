@@ -6,6 +6,7 @@ tests. Fixtures are synthetic and follow apiv3/server.py.
 
 import json
 import pathlib
+import re
 import time
 import unittest
 
@@ -157,15 +158,42 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("not measured", out)
 
     def test_collapsed_depth_expands_only_when_the_server_says(self):
+        def folds(markup):
+            # (kind, open) per <details>, in page order: the tier rows
+            # (abnormal first), then What is live, then Upstream.
+            return [
+                (kind, bool(flag))
+                for kind, flag in re.findall(
+                    r'<details class="(ns-row|ns-fold)"( open)?>', markup
+                )
+            ]
+
         out = render()["markup"]
         # Abnormal tier open, healthy tier and both depth sections shut.
-        self.assertEqual(out.count(" open>"), 1)
+        self.assertEqual(
+            folds(out),
+            [
+                ("ns-row", True),
+                ("ns-row", False),
+                ("ns-fold", False),
+                ("ns-fold", False),
+            ],
+        )
         payload = envelope()
         payload["data"]["upstream"]["expanded"] = True
         payload["data"]["upstream"]["rows"][0]["behind"] = None
         payload["data"]["upstream"]["rows"][0]["stale"] = True
         out = render(payload=payload)["markup"]
-        self.assertEqual(out.count(" open>"), 2)
+        # The server expanded Upstream, so that section alone opens.
+        self.assertEqual(
+            folds(out),
+            [
+                ("ns-row", True),
+                ("ns-row", False),
+                ("ns-fold", False),
+                ("ns-fold", True),
+            ],
+        )
         self.assertIn("stale", out)
         self.assertNotIn("behind 0", out)
 
