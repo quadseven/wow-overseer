@@ -36912,38 +36912,50 @@ def _follow_guild_runs() -> int:
     return changed
 
 
-def _run_wipe_pass(cur) -> int:
+def _run_wipe_pass(cur) -> tuple:
     """End an inside guild run once, as abandoned, when two or more of its
     members keep dying inside that run's instance (the run-wipe kind).
 
-    Reads the inside runs and each member's recent deaths, counts only deaths
-    in the run's own instance map after the run entered (deaths in another
-    zone, or before entry, are another member's habit or another run's wipe,
-    not this one), and judges them with
-    deathloop.loops(..., slow=True) -> tag_runs -> run_step_downs. A run steps
-    down only when at least deathloop.RUN_WIPE_MIN_MEMBERS of its members are
-    looping inside it, so one bot's solo habit never ends a run. The ending
-    update is idempotent (WHERE state = 'inside') and writes
-    RunStepDown.reason() into why, logged once. Returns the runs ended."""
+    Reads the inside runs, each member's level now (off characters; a member
+    that dinged inside the run is recovering and its run is untouched, the
+    run row's formation level stands in when the realm does not say) and
+    their recent deaths, and counts only deaths in the run's own instance
+    map after the run entered (deaths in another zone, or before entry, are
+    another member's habit or another run's wipe, not this one). The deaths
+    are judged with deathloop.loops(..., slow=True) -> tag_runs ->
+    run_step_downs: a run steps down only when at least
+    deathloop.RUN_WIPE_MIN_MEMBERS of its members are looping inside it, so
+    one bot's solo habit never ends a run. The ending update is idempotent
+    (WHERE state = 'inside'), carries ended_at like every run end so the
+    ended-run readers see it, and writes RunStepDown.reason() into why,
+    logged once. A write that matched nothing (the follow pass ended the run
+    between this read and this write) counts nothing. Returns (the runs
+    ended, the members those runs release)."""
     try:
-        cur.execute("SELECT NOW() AS now")
-        now = int((cur.fetchone() or {}).get("now") or time.time())
+        cur.execute("SELECT UNIX_TIMESTAMP() AS now")
+        now = int((cur.fetchone() or {}).get("now") or 0)
     except pymysql.err.MySQLError:
         log.exception("run wipe: the clock could not be read; no run is judged")
-        return 0
+        return 0, []
+    if now <= 0:
+        # Without the database's clock the entry-time filter judges nothing
+        # honestly, so nothing is judged.
+        log.warning("run wipe: the clock read %d; no run is judged", now)
+        return 0, []
     try:
         cur.execute(
             "SELECT id, keyword, members, UNIX_TIMESTAMP(created_at) AS started "
-            "FROM overseer_guild_run WHERE state = 'inside'",
+            "FROM overseer_guild_run WHERE state = 'inside' ORDER BY id DESC",
         )
     except pymysql.err.MySQLError:
         log.exception("run wipe: the inside runs could not be read; none is judged")
-        return 0
+        return 0, []
     runs = list(cur.fetchall())
     if not runs:
-        return 0
+        return 0, []
     run_of: dict[str, int] = {}
     levels: dict[str, int] = {}
+    run_members: dict[int, list[str]] = {}
     run_started: dict[int, int] = {}
     run_map: dict[int, int] = {}
     for row in runs:
@@ -36956,14 +36968,35 @@ def _run_wipe_pass(cur) -> int:
             name = str(m.get("name") or "")
             if not name:
                 continue
-            run_of[name] = run_id
+            # The newest run owns a member two inside runs name, as the
+            # stuck reader's own read (guildrun.inside_runs) resolves it.
+            run_of.setdefault(name, run_id)
+            run_members.setdefault(run_id, []).append(name)
             try:
                 levels[name] = int(m.get("level") or 0)
             except (TypeError, ValueError):
                 levels[name] = 0
     if not run_of:
-        return 0
+        return 0, []
     names = sorted(run_of)
+    marks = ",".join(["%s"] * len(names))
+    try:
+        cur.execute(
+            "SELECT name, level FROM characters WHERE name IN (" + marks + ")",
+            tuple(names),
+        )
+    except pymysql.err.MySQLError:
+        log.exception(
+            "run wipe: the members' levels could not be read; no run is judged"
+        )
+        return 0, []
+    levels.update(
+        {
+            str(r["name"]): int(r.get("level") or 0)
+            for r in cur.fetchall()
+            if r.get("name") and r.get("level") is not None
+        }
+    )
     try:
         cur.execute(
             deathloop.SQL.format(holes=",".join(["%s"] * len(names))),
@@ -36971,7 +37004,7 @@ def _run_wipe_pass(cur) -> int:
         )
     except pymysql.err.MySQLError:
         log.exception("run wipe: the deaths could not be read; no run is judged")
-        return 0
+        return 0, []
     deaths = list(cur.fetchall())
     # A death counts for a run only when it is that member's run, in that run's
     # instance map, and after the run entered.
@@ -36991,32 +37024,47 @@ def _run_wipe_pass(cur) -> int:
         run_deaths.append(d)
         run_levels[name] = levels.get(name, 0)
     if not run_deaths:
-        return 0
+        return 0, []
     loops = deathloop.tag_runs(
         deathloop.loops(run_deaths, run_levels, slow=True), run_of
     )
     downs = deathloop.run_step_downs(loops)
     ended = 0
+    released: list[str] = []
     for run_id, down in downs.items():
         reason = down.reason()
         try:
             cur.execute(
                 "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
-                "why = %s WHERE id = %s AND state = 'inside'",
+                "why = %s, ended_at = NOW() WHERE id = %s AND state = 'inside'",
                 (reason[:255], run_id),
             )
         except pymysql.err.MySQLError:
             log.exception("run wipe: run %d could not be ended as abandoned", run_id)
             continue
+        if int(cur.rowcount or 0) < 1:
+            # Another pass ended it between the read and this write; the row
+            # stands as that ending wrote it, and this pass says nothing.
+            continue
         ended += 1
+        released += run_members.get(run_id, [])
         log.info("run wipe: run %d ended - abandoned; %s", run_id, reason)
-    return ended
+    return ended, released
 
 
 def _run_wipe_pass_once() -> int:
-    """Production entry: open one connection and run the run-wipe pass once."""
+    """Production entry: open one connection, run the run-wipe pass once, and
+    give the released members back their own set, as every run end does."""
     with _connect() as conn, conn.cursor() as cur:
-        return _run_wipe_pass(cur)
+        ended, released = _run_wipe_pass(cur)
+    if released:
+        try:
+            _restore_set_swaps(sorted(released))
+        except pymysql.err.MySQLError:
+            log.exception(
+                "run wipe: the released members' set swaps could not be restored"
+            )
+    return ended
 
 
 # THE SOCIAL LAYER (guildsocial, #568, #569). Bridge-owned state like
