@@ -46,6 +46,12 @@ class Config:
     nodes: dict = field(default_factory=dict)
     never_nodes: tuple = ()
     min_free_percent: int = 20
+    # A percentage floor reserves too much on a large disk (20% of 639 GB is
+    # 128 GB). With min_free_gib set, the floor is the smaller of
+    # the two, but never under min_free_hard_percent, which keeps a margin over
+    # the kubelet's own eviction at 10% free. 0 keeps the percentage alone.
+    min_free_gib: int = 0
+    min_free_hard_percent: int = 12
     decree_repo: str = "quadseven/wow-overseer"
     author_login: str = "agent-anthropic-claude-code[bot]"
     fix_pin_env: dict = field(default_factory=lambda: dict(DEFAULT_FIX_PIN_ENV))
@@ -81,8 +87,10 @@ def _node(name, spec, never):
     if name in never:
         raise ConfigError(f"node {name!r} is listed as never-use")
     mx = spec.get("max_worlds")
-    if not isinstance(mx, int) or isinstance(mx, bool) or mx < 1:
-        raise ConfigError(f"node {name!r} needs max_worlds of at least 1")
+    # 0 drains the node: it takes no new world, and the dispatcher moves its
+    # queued Jobs to a node that admits them ("node is at its cap of 0").
+    if not isinstance(mx, int) or isinstance(mx, bool) or mx < 0:
+        raise ConfigError(f"node {name!r} needs max_worlds of 0 or more")
     classes = tuple(spec.get("classes") or ("lean",))
     if not set(classes) <= {"lean", "full"}:
         raise ConfigError(f"node {name!r} classes must be lean and/or full")
@@ -115,6 +123,12 @@ def _check(cfg):
         raise ConfigError("queue_max_age_seconds must be at least 1")
     if not 1 <= int(cfg.min_free_percent) <= 90:
         raise ConfigError("min_free_percent must be between 1 and 90")
+    if int(cfg.min_free_gib) < 0:
+        raise ConfigError("min_free_gib must be 0 (off) or more")
+    if not 1 <= int(cfg.min_free_hard_percent) <= int(cfg.min_free_percent):
+        raise ConfigError(
+            "min_free_hard_percent must be between 1 and min_free_percent"
+        )
 
 
 def from_dict(raw):

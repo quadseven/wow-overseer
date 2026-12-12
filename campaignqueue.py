@@ -263,6 +263,7 @@ class Move:
               from nothing
     quest     return every member to job=quest (the queue ran out)
     why       the sentence the bridge logs
+    released_raid_job  the raid job this completion may replace with quest
     """
 
     finish: int = 0
@@ -274,6 +275,7 @@ class Move:
     quest: bool = False
     why: str = ""
     first_kill: bool = False
+    released_raid_job: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -767,6 +769,18 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
     if done >= runs or acquired:
         if len(rows) > 1:
             nxt = rows[1]
+            if keyword == raidrun.MOLTEN_CORE:
+                # Finish this order first. The next pass offers the persisted
+                # trade turn before the queued successor may take the job.
+                return Move(
+                    finish=int(head["id"]),
+                    acquired_item=target if acquired else 0,
+                    quest=True,
+                    released_raid_job=jobs.raid_job(keyword),
+                    why=("item %d is owned; " % target if acquired else "")
+                    + "%s is done at %d of %d; the next order waits for a trade turn"
+                    % (place, done, runs),
+                )
             return Move(
                 finish=int(head["id"]),
                 acquired_item=target if acquired else 0,
@@ -789,6 +803,9 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             finish=int(head["id"]),
             acquired_item=target if acquired else 0,
             quest=True,
+            released_raid_job=jobs.raid_job(keyword)
+            if keyword == raidrun.MOLTEN_CORE
+            else None,
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),

@@ -10,8 +10,10 @@ first. A tick unsuspends a Job only when ALL of these hold:
 - the node's world count is under its cap;
 - the namespace quota has room for the Job's pod count and resources, counting
   worlds this tick already started and worlds started before a pod exists;
-- the node would still have at least `min_free_percent` free disk after the
-  Job's disk and every recently started world's disk are counted. If the node's
+- the node would still have its free-disk floor after the Job's disk
+  (`disk_floor`: `min_free_percent` of capacity, or with `min_free_gib` the
+  smaller of that and the fixed size, never under `min_free_hard_percent`)
+  after the Job's disk and every recently started world's disk are counted. If the node's
   stats cannot be read, the answer is no.
 
 Smaller Jobs may skip a head that does not fit (backfill), but once the head
@@ -273,6 +275,15 @@ def _reserve_quota(used_extra, job):
         used_extra[field] += _job_quota_usage(job, field)
 
 
+def disk_floor(cfg, cap):
+    """The free bytes a node must keep after a world starts."""
+    floor = cfg.min_free_percent * cap / 100
+    if cfg.min_free_gib:
+        floor = min(floor, cfg.min_free_gib * 1024**3)
+        floor = max(floor, cfg.min_free_hard_percent * cap / 100)
+    return floor
+
+
 def job_disk(job):
     return sum(
         quantity(v["emptyDir"]["sizeLimit"])
@@ -333,6 +344,7 @@ class Dispatcher:
         self.claim_node = {n.claim: n for n in cfg.nodes.values()}
         self._stats = {}
         self._holding = False
+        self._held, self._requeued = set(), set()
 
     def log(self, msg):
         self.out(msg)
@@ -392,6 +404,7 @@ class Dispatcher:
         if not self._holding:
             return
         self._holding = False
+        self._held, self._requeued = set(), set()
         try:
             cur = self.kube.get(
                 "leases.coordination.k8s.io", runids.LEASE_NAME, missing_ok=True
@@ -492,6 +505,8 @@ class Dispatcher:
     def tick(self):
         self._lease()
         self._stats = {}
+        self._requeued = set()
+        self._free_mem = self._publish_free_memory()
         jobs = sorted(
             self.kube.list("jobs", selector=runids.JOB_LABEL_ARM),
             key=lambda j: (j["metadata"]["creationTimestamp"], j["metadata"]["name"]),
@@ -741,7 +756,13 @@ class Dispatcher:
         reason goes on the Job (annotation `eph/requeued`) and in the log, and
         the next tick admits it again only where it fits. It is not an
         INVALID run: nothing ran.
+
+        The requeued Job stays in the returned list, suspended, so the batch
+        checks after this one still see it. Dropping it made a requeued first
+        run look lost, and `_early_stop` then removed the rest of its batch
+        as INVALID on the same pass. `_admit` skips it until the next tick.
         """
+        self._requeued = set()
         running = {j["metadata"]["name"]: j for j in jobs if is_running(j)}
         if not running:
             return jobs
@@ -782,7 +803,13 @@ class Dispatcher:
                 continue
             requeued.add(name)
             self.log(f"{rid}: {why}")
-        return [j for j in jobs if j["metadata"]["name"] not in requeued]
+        self._requeued = requeued
+        return [
+            {**j, "spec": {**j["spec"], "suspend": True}}
+            if j["metadata"]["name"] in requeued
+            else j
+            for j in jobs
+        ]
 
     def _record_invalid(self, j, rid, reason, verdicts, **extra):
         """Write the run's INVALID result ConfigMap; True once it exists."""
@@ -917,12 +944,16 @@ class Dispatcher:
             if j["spec"].get("suspend") is not True or finished(j):
                 continue
             name, rid = j["metadata"]["name"], runids.run_of_job(j)
-            if name in self._held:
+            if name in self._held or name in self._requeued:
                 continue
             ok, why, never = self._fits(
                 j, quota, used_extra, per_node, reserved, reserved_mem
             )
-            if not ok and not never and why.startswith(NODE_REFUSALS):
+            # A Job whose claim no configured node names (the node's claim
+            # changed, as after a rename) can never start where it is, but it
+            # can still move; a Job on a never-node stays put.
+            orphaned = never and self.claim_node.get(job_claim(j)) is None
+            if not ok and (orphaned or (not never and why.startswith(NODE_REFUSALS))):
                 moved = self._relocate(
                     j, why, quota, used_extra, per_node, reserved, reserved_mem
                 )
@@ -1013,10 +1044,12 @@ class Dispatcher:
             return False, "disk stats unreadable, refusing", False
         avail, cap = stats
         left = avail - reserved.get(node.name, 0) - job_disk(j)
-        if left * 100 < cfg.min_free_percent * cap:
+        floor = disk_floor(cfg, cap)
+        if left < floor:
             return (
                 False,
-                f"disk: node would drop under {cfg.min_free_percent}% free",
+                f"disk: node would drop under its floor of "
+                f"{floor / 1024**3:.0f} GiB ({100 * floor / cap:.0f}%) free",
                 False,
             )
         # Memory: the scheduler will not place a pod on a node whose free

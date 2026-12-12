@@ -2113,6 +2113,11 @@ def _elite_only(quest: Quest) -> bool:
     return any(u.verb == USE_ITEM and _all_elite(u.spots) for u in quest.uses)
 
 
+def elite_only(quest: Quest) -> bool:
+    """Public wrapper: true when some objective can be met only at an elite."""
+    return _elite_only(quest)
+
+
 def solo_fields(quest: Quest) -> tuple:
     """The objective spawns a member hunts alone: every one but the elites,
     unless an objective is met only at elites (a group's hunt, _elite_only)."""

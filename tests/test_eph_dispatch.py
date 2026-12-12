@@ -289,6 +289,46 @@ class DiskTest(Base):
         self.tick()
         self.assertTrue(self.suspended("333333-c1"))
 
+    def test_a_fixed_floor_admits_a_large_node_under_the_percentage(self):
+        # 20% of a big disk reserves too much. A 10 GiB floor on
+        # this 100 GiB node admits a world that leaves 12.25 GiB free.
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a1a1a1-c1", "control")
+        self.free(node_a=0.15)
+        self.tick()
+        self.assertFalse(self.suspended("a1a1a1-c1"))
+
+    def test_a_fixed_floor_still_refuses_under_its_size(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a2a2a2-c1", "control")
+        self.free(node_a=0.10)  # 7.25 GiB would be left
+        self.tick()
+        self.assertTrue(self.suspended("a2a2a2-c1"))
+        self.assertTrue(any("floor of 10 GiB" in line for line in self.logs))
+
+    def test_the_hard_percentage_wins_over_a_small_fixed_floor(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 2, 12
+        self.add("a3a3a3-c1", "control")
+        self.free(node_a=0.13)  # 10.25 GiB left, under the 12 GiB hard floor
+        self.tick()
+        self.assertTrue(self.suspended("a3a3a3-c1"))
+
+    def test_the_floor_settings_are_validated(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 1}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).min_free_gib, 0)
+        self.assertEqual(runcfg.from_dict({**raw, "min_free_gib": 40}).min_free_gib, 40)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_gib": -1})
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_hard_percent": 30})
+
     def test_refuses_when_stats_cannot_be_read(self):
         del self.c.node_stats["node-a"]
         self.add("444444-c1", "control")
@@ -732,6 +772,33 @@ class UnschedulableTest(Base):
         self.tick()
         self.assertTrue(self.suspended("ccc116-c1"))
 
+    def test_a_requeued_first_run_keeps_the_rest_of_its_batch(self):
+        """A requeued first control is waiting, not lost: its batch must survive.
+
+        Before the fix the requeue dropped the Job from the pass's list, so
+        the lost-first-run check removed every later run as INVALID on the
+        same pass (batches 2f2244 and 0fcd51 on 2026-12-10)."""
+        self.add("ccc117-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc117-c1", age=20 * 60)
+        for rid, arm in (("ccc117-t1", "treatment"), ("ccc117-c2", "control"),
+                         ("ccc117-t2", "treatment")):  # fmt: skip
+            self.add(rid, arm, age=40 * 60)
+        self.tick()
+        self.assertTrue(self.suspended("ccc117-c1"))
+        for rid in ("ccc117-t1", "ccc117-c2", "ccc117-t2"):
+            self.assertIn(("jobs", "wow-ephemeral", f"eph-{rid}"), self.c.objs)
+            self.assertIsNone(self.result_of(rid))
+        self.assertFalse(any("can never start" in line for line in self.logs))
+
+    def test_a_requeued_world_is_not_started_again_on_the_same_pass(self):
+        self.add("ccc118-c1", "control", suspend=False, started=-20 * 60,
+                 age=40 * 60)  # fmt: skip
+        self.pod("ccc118-c1", age=20 * 60)
+        started = self.tick()
+        self.assertNotIn("ccc118-c1", started)
+        self.assertTrue(self.suspended("ccc118-c1"))
+
 
 class LeaseTest(Base):
     def test_second_dispatcher_is_refused_while_the_lease_is_live(self):
@@ -1130,6 +1197,37 @@ class RelocateTest(Base):
             self.logs,
         )
 
+    def test_a_drained_node_moves_its_queued_job_to_a_node_that_admits_it(self):
+        """max_worlds 0 drains a node: nothing starts there, its queue moves."""
+        self.cfg.nodes["node-b"].max_worlds = 0
+        self.add("bbbbb2-c1", "control", claim="client-data-b", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb2-c1"])
+        self.assertEqual(self.claim("bbbbb2-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb2-c1: moved from node-b to node-a (node is at its cap of 0)",
+            self.logs,
+        )
+
+    def test_a_job_whose_claim_no_node_names_moves_to_a_node_that_admits_it(self):
+        """A node's claim changed (a rename): its queued Jobs still name the old
+        claim, which no configured node names any more. They move, not strand."""
+        self.add("bbbbb3-c1", "control", claim="client-data-gone", age=60)
+        started = self.tick()
+        self.assertEqual(started, ["bbbbb3-c1"])
+        self.assertEqual(self.claim("bbbbb3-c1"), "client-data-a")
+        self.assertIn(
+            "bbbbb3-c1: moved from ? to node-a (its node is not one the config allows)",
+            self.logs,
+        )
+
+    def test_a_job_on_a_never_node_is_still_not_moved(self):
+        self.cfg.never_nodes = ("node-b",)
+        self.add("bbbbb4-c1", "control", claim="client-data-b", age=60)
+        self.tick()
+        self.assertTrue(self.suspended("bbbbb4-c1"))
+        self.assertEqual(self.claim("bbbbb4-c1"), "client-data-b")
+
     def test_the_running_world_is_never_moved(self):
         self.add(
             "bbbbb0-c1", "control", claim="client-data-b", suspend=False, started=-600
@@ -1202,6 +1300,19 @@ class RelocateTest(Base):
         )
         with self.assertRaises(runcfg.ConfigError):
             runcfg.from_dict({**raw, "relocate_waiting": "yes"})
+
+    def test_max_worlds_zero_drains_and_a_negative_cap_is_refused(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 0}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).nodes["n"].max_worlds, 0)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "nodes": {"n": {"claim": "c", "max_worlds": -1}}})
 
     def test_a_move_stays_inside_the_declared_dispatcher_rules(self):
         self.add(

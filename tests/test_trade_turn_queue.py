@@ -167,6 +167,66 @@ def started_world():
 
 
 class TheQueueYieldsForATurn(unittest.TestCase):
+    def test_live_molten_core_order_keeps_raid_job_after_prior_run_end(self):
+        w = TurnWorld()
+        w.queue = [
+            _q(1, "moltencore", 2, "active", 0),
+            _q(2, "moltencore", 2, "queued", 1),
+        ]
+        for row in w.family("Zug"):
+            row["job"] = "raid:moltencore"
+        w.zug()["dungeon_runs_done"] = 1
+        w.last_end = RUN_END
+
+        w.run_pass()
+
+        self.assertEqual("raid:moltencore", w.zug()["job"])
+        self.assertEqual([], w.saved)
+        self.assertEqual(["active", "queued"], [r["status"] for r in w.queue])
+
+    def test_finished_molten_core_order_gives_back_to_back_order_a_craft_turn(self):
+        w = TurnWorld()
+        w.queue = [
+            _q(1, "moltencore", 2, "active", 0),
+            _q(2, "moltencore", 2, "queued", 1),
+        ]
+        for row in w.family("Zug"):
+            row["job"] = "raid:moltencore"
+        w.zug()["dungeon_runs_done"] = 2
+        w.last_end = RUN_END
+
+        w.run_pass()
+        self.assertEqual(["done", "queued"], [r["status"] for r in w.queue])
+        self.assertEqual("quest", w.zug()["job"])
+
+        w.run_pass()
+        self.assertEqual({"Zug"}, w.held)
+        self.assertEqual("queued", w.queue[1]["status"])
+        w.insert_job("Zug", "craft", profloop.SOURCE)
+        w.clock.now += 60
+        w.run_pass()
+        self.assertEqual("craft", w.zug()["job"])
+        self.assertEqual("queued", w.queue[1]["status"])
+
+        w.clock.now += SECONDS
+        w.run_pass()
+        self.assertEqual("active", w.queue[1]["status"])
+        self.assertEqual("raid:moltencore", w.zug()["job"])
+
+    def test_last_molten_core_order_releases_only_its_raid_job(self):
+        w = TurnWorld()
+        w.queue = [_q(1, "moltencore", 1, "active", 0)]
+        for row in w.family("Zug"):
+            row["job"] = "raid:ubrs"
+        w.zug().update(job="raid:moltencore", dungeon_runs_done=1)
+
+        w.run_pass()
+
+        self.assertEqual("done", w.queue[0]["status"])
+        self.assertEqual("quest", w.zug()["job"])
+        for row in w.family("Zug"):
+            if row["name"] != "Zug":
+                self.assertEqual("raid:ubrs", row["job"])
     def test_the_job_is_not_the_queues_for_the_turn_and_comes_back(self):
         w = started_world()
         w.run_pass()

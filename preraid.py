@@ -1446,6 +1446,8 @@ class Progress:
 
     rank   2 for the attunement, 1 for the key: which the planner puts first
     gains  whether a run advances it now (the objective can drop for us)
+    lothos whether a member must walk to Lothos Riftwaker first, to take the
+           attunement quest or to hand in a Core Fragment (#4092)
     """
 
     place: str
@@ -1453,6 +1455,7 @@ class Progress:
     needed: bool
     gains: bool
     line: str
+    lothos: bool = False
 
     @property
     def rank(self) -> int:
@@ -1498,6 +1501,9 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
         for n in unattuned
         if in_log.get(n, set()) & attune and not held.get(n, {}).get(CORE_FRAGMENT)
     ]
+    # Everyone else not attuned takes the quest or hands in a fragment, and
+    # both are at Lothos Riftwaker.
+    lothos = len(seeking) < len(unattuned)
     if seeking:
         line = (
             "Attunement to the Core: %s hold%s the quest and need%s a Core Fragment, "
@@ -1508,7 +1514,7 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
                 "s" if len(seeking) == 1 else "",
             )
         )
-        return Progress("blackrock-depths", ATTUNEMENT, True, True, line)
+        return Progress("blackrock-depths", ATTUNEMENT, True, True, line, lothos)
     carrying = [n for n in unattuned if held.get(n, {}).get(CORE_FRAGMENT)]
     if carrying:
         line = (
@@ -1518,14 +1524,14 @@ def _attunement(names, rewarded, in_log, held) -> Progress:
                 "ies" if len(carrying) == 1 else "y",
             )
         )
-        return Progress("blackrock-depths", ATTUNEMENT, True, False, line)
+        return Progress("blackrock-depths", ATTUNEMENT, True, False, line, lothos)
     line = (
         "Attunement to the Core: %d of %d are not attuned and none holds the quest; "
         "each takes it from Lothos Riftwaker on Blackrock Mountain "
         "first, because the Core Fragment drops only for a holder"
         % (len(unattuned), len(names))
     )
-    return Progress("blackrock-depths", ATTUNEMENT, True, False, line)
+    return Progress("blackrock-depths", ATTUNEMENT, True, False, line, lothos)
 
 
 def _key(names, rewarded, held) -> Progress:
