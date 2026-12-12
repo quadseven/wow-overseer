@@ -36,12 +36,21 @@ export function gearRows(gg) {
 
 // ---- member state ----------------------------------------------------------------
 
+// Secondary Dead or Ghost tag paired with a stuck label when a stuck member
+// is also dead or a released spirit.
+export function lifeTag(m) {
+  if (!m || (m.life !== "dead" && m.life !== "ghost")) return "";
+  return html`<span class="tag tag-bad state-life">${m.life === "dead" ? "Dead" : "Ghost"}</span>`;
+}
+
 // The status label a member wears in a list.
 export function stateLabel(m, checkedAt) {
   const k = stateOf(m);
   if (k === "stuck") {
     const d = stuckFor(m, checkedAt);
-    return d ? status("stuck", "Stuck " + d) : html`<span class="status" style="color:var(--color-neutral-400)"><i class="ph-fill ph-hand-palm" aria-hidden="true"></i>Stuck, since not measured</span>`;
+    const primary = d ? status("stuck", "Stuck " + d) : html`<span class="status" style="color:var(--color-neutral-400)"><i class="ph-fill ph-hand-palm" aria-hidden="true"></i>Stuck, since not measured</span>`;
+    const tag = lifeTag(m);
+    return tag ? html`<span class="state-pair">${primary}${tag}</span>` : primary;
   }
   if (k === "ghost") return status("ghost", m.life === "dead" ? "Dead" : "Ghost");
   return status(k);
