@@ -111,7 +111,11 @@ class RunStepDownDecision(unittest.TestCase):
         self.assertEqual(list(out), [RUN])
         self.assertEqual(out[RUN].members, ("Brann", "Clunk"))
         self.assertEqual(out[RUN].zone, ZONE)
-        self.assertTrue(out[RUN].reason().startswith("run wipe (run 6257): 2 members"))
+        self.assertEqual(
+            out[RUN].reason(),
+            "run wipe (run 6257): 2 members died 10 times in all; "
+            "stepping the run down once",
+        )
 
     def test_one_looping_member_of_a_run_gives_nothing(self):
         self.assertEqual(deathloop.run_step_downs(self.tagged({"Clunk": RUN})), {})
@@ -335,11 +339,10 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
         self.assertIn("deaths = %s", update_sql)
         self.assertIn("seconds_inside = %s", update_sql)
         self.assertEqual(args[3], 6257)
-        self.assertEqual(
-            args[0],
-            "run wipe (run 6257): 2 members died 10 times in all; "
-            "stepping the run down once"[:255],
-        )
+        expected_reason = deathloop.RunStepDown(
+            6257, ("Brann", "Clunk"), ZONE, 10
+        ).reason()
+        self.assertEqual(args[0], expected_reason[:255])
         self.assertEqual(args[1], 10)
         self.assertEqual(args[2], 2000)
 
@@ -456,8 +459,8 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                 "created_age": 5000,
             }
         ]
-        # The command was observed 1000 seconds ago: deaths at 1260s ago
-        # predate the run's observed entry.
+        # The command was observed 1000 seconds ago; every death is older
+        # than that entry and must be excluded.
         scholo_map = campaignplan.BY_KEYWORD["scholomance"].map_id
         deaths = []
         for name in ("Clunk", "Brann"):
@@ -469,7 +472,7 @@ class RunWipePassEndsWipingRun(unittest.TestCase):
                         "map": scholo_map,
                         "level": 60,
                         "killer": "Diseased Ghoul",
-                        "age": 60 + i * 300,
+                        "age": 1260 + i * 300,
                     }
                 )
         cursor = _WipeCursor(reads=[run_reads, deaths])
@@ -632,6 +635,33 @@ class RunWipeLiveWitnesses(unittest.TestCase):
         self.assertFalse(
             any("outcome = 'abandoned'" in sql for sql, _ in cursor.writes)
         )
+
+
+class RunWipeEscapeDatabaseErrors(unittest.TestCase):
+    def _bridge_with_error(self, code):
+        bridge = bridge_module()
+
+        class _ErrorCursor(_WipeCursor):
+            def execute(self, sql, args=()):
+                raise PYMYSQL.err.MySQLError(code, "database read failed")
+
+        cursor = _ErrorCursor()
+        return bridge, cursor, _fake_connect_wipe(cursor)
+
+    def test_missing_member_table_is_the_only_database_error_swallowed(self):
+        bridge, _cursor, connect = self._bridge_with_error(1146)
+        with mock.patch.object(bridge, "_connect", connect):
+            with self.assertLogs("wow-overseer", level="ERROR"):
+                result = bridge.Bridge._fetch_ended_members(
+                    types.SimpleNamespace(), ["Clunk"]
+                )
+        self.assertEqual(result, [])
+
+    def test_other_database_errors_propagate_from_member_read(self):
+        bridge, _cursor, connect = self._bridge_with_error(1205)
+        with mock.patch.object(bridge, "_connect", connect):
+            with self.assertRaises(PYMYSQL.err.MySQLError):
+                bridge.Bridge._fetch_ended_members(types.SimpleNamespace(), ["Clunk"])
 
 
 class RunWipeEscapeJustEnded(unittest.TestCase):

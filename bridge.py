@@ -21891,9 +21891,11 @@ class Bridge(discord.Client):
                     eligible,
                 )
                 rows = {str(r["name"]): r for r in cur.fetchall()}
-            except pymysql.err.MySQLError:
-                log.exception("run wipe escape: could not read member data")
-                return []
+            except pymysql.err.MySQLError as exc:
+                if exc.args and exc.args[0] == 1146:
+                    log.exception("run wipe escape: could not read member data")
+                    return []
+                raise
         for name in eligible:
             row = rows.get(name)
             if row is None:
@@ -28040,11 +28042,7 @@ class Bridge(discord.Client):
         while not self.is_closed():
             try:
                 await asyncio.to_thread(_follow_guild_runs)
-                try:
-                    changed, ended_members = await asyncio.to_thread(_run_wipe_pass)
-                except pymysql.err.MySQLError:
-                    log.exception("run wipe: pass failed; retrying next cycle")
-                    ended_members = []
+                changed, ended_members = await asyncio.to_thread(_run_wipe_pass)
                 # Same-pass refresh: reserve active runs and social parties so
                 # the just-ended members are no longer held and become eligible
                 # for escape, while other active runs and social parties stay
@@ -28073,7 +28071,7 @@ class Bridge(discord.Client):
                     log.info("guild runs: GUILD_RUNS is off; runs in flight are still "
                              "followed, nothing new is formed")
                     said_off = True
-            except Exception:
+            except pymysql.err.MySQLError:
                 log.exception("guild runs: pass failed; retrying next cycle")
             await asyncio.sleep(cycle)
 
