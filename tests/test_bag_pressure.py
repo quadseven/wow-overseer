@@ -21,6 +21,7 @@ from bag_pressure import (
     vendor_trip_makes_room,
     vendor_batch,
     vendor_candidates,
+    leader_leaving,
     vendor_holders_to_queue,
 )
 
@@ -332,9 +333,64 @@ class BagPressureTests(unittest.TestCase):
             )
 
         self.assertEqual((), queue(False))
-        self.assertEqual(("Zug",), queue(True))
+        # Walking to a counter is not standing at one (#4222): the world
+        # refuses at once and holds nothing (mod-overseer#230).
+        self.assertEqual((), queue(True))
         # A follower standing at a counter of its own still sells.
         self.assertEqual(("Oz",), queue(False, lambda name: name == "Oz"))
+
+
+class TheLeaderSellsOnlyAtACounterItStaysAt(unittest.TestCase):
+    """#4222, wow-dev 2026-12-12: Jug's nine rows at 02:23 were refused
+    `vendor not in range` at 66.7 yards while it walked to the counter, and
+    Grug's six at 03:53:43, read 7.3 yards from Kyra Boucher, were refused at
+    17 yards because the auction pass had taken its column for 'auctioneer'
+    nine seconds before and walked it off."""
+
+    ROWS = vendor_candidates(
+        [
+            {
+                "holder": name,
+                "item_guid": guid,
+                "count": 1,
+                "quality": 0,
+                "sell_price": 4,
+                "quest_item": False,
+                "reagent": False,
+                "profession_needed": False,
+            }
+            for guid, name in enumerate(("Grug", "Og"), start=1)
+        ]
+    )
+
+    def queue(self, *, at_counter, walking=False, leaving=False, og=False):
+        return vendor_holders_to_queue(
+            self.ROWS,
+            leader="Grug",
+            leader_at_counter=at_counter,
+            holder_at_counter=lambda name: at_counter if name == "Grug" else og,
+            leader_walking=walking,
+            leader_leaving=leaving,
+        )
+
+    def test_a_leader_17_yards_out_and_walking_gets_no_rows(self):
+        self.assertEqual((), self.queue(at_counter=False, walking=True))
+
+    def test_a_leader_at_a_counter_but_leaving_on_another_errand_gets_none(self):
+        self.assertEqual((), self.queue(at_counter=True, leaving=True))
+        # A follower at its own counter is judged on its own range.
+        self.assertEqual(("Og",), self.queue(at_counter=True, leaving=True, og=True))
+
+    def test_a_leader_at_a_counter_it_stays_at_gets_its_rows(self):
+        self.assertEqual(("Grug",), self.queue(at_counter=True))
+        self.assertEqual(("Grug",), self.queue(at_counter=True, walking=True))
+
+    def test_leaving_is_another_pass_aim_on_the_column(self):
+        self.assertTrue(leader_leaving("auctioneer", aimed=False))
+        self.assertTrue(leader_leaving("1324", aimed=False))
+        self.assertFalse(leader_leaving("", aimed=False))
+        self.assertFalse(leader_leaving("vendor", aimed=False))
+        self.assertFalse(leader_leaving("vendor", aimed=True))
 
 
 class BindingIsAFactAboutTheCopy(unittest.TestCase):
