@@ -215,5 +215,70 @@ class TheSalePass(unittest.TestCase):
         self.assertEqual(inserted, len(written))
 
 
+class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
+    """#4202: the aim left as it is (`taken=False`) must not cost the rows.
+
+    Live on the dev realm the leader stood at a vendor (counter=True), the
+    errand step held the aim rather than re-taking it, and the pass logged
+    `holder=Grug queued 15/15`, `holder=Bork queued 7/7`, then `queued 0/24
+    ... (taken=False)`.
+    """
+
+    def setUp(self):
+        self.bridge = import_bridge()
+
+    def run_pass(self, candidates, at_counter, aimed):
+        bridge = self.bridge
+        written = []
+
+        async def no_reading(*args):
+            return None
+
+        def insert(candidate):
+            written.append((candidate.holder, candidate.item_guid))
+            return 1
+
+        def town(name):
+            return types.SimpleNamespace(vendor=name in at_counter)
+
+        fake_log = types.SimpleNamespace(
+            info=lambda msg, *a: None, warning=lambda msg, *a: None
+        )
+        with (
+            mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_insert_sell", side_effect=insert),
+            mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
+            mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
+            mock.patch.object(bridge, "_log_sale_reading", no_reading),
+            mock.patch.object(bridge, "_SALE_WRITE_SPOT", {}),
+            mock.patch.object(bridge, "_VENDOR_REACH_SAID", {}, create=True),
+            mock.patch.object(bridge, "log", fake_log),
+        ):
+            inserted = asyncio.run(
+                bridge._queue_vendor_sales(
+                    tuple(candidates), "Lead", aimed, "trip", ()
+                )
+            )
+        return inserted, written
+
+    def test_holders_at_the_counter_get_their_rows_with_the_aim_left_as_is(self):
+        rows = [grey("Lead", n) for n in range(1, 16)] + [
+            grey("Bea", n) for n in range(20, 27)
+        ]
+        inserted, written = self.run_pass(
+            rows, at_counter={"Lead", "Bea"}, aimed=False
+        )
+        self.assertEqual(22, inserted)
+        self.assertEqual(22, len(written))
+
+    def test_a_leader_away_from_a_counter_without_the_aim_gets_no_rows(self):
+        rows = [grey("Lead", n) for n in range(1, 16)] + [
+            grey("Bea", n) for n in range(20, 27)
+        ]
+        inserted, written = self.run_pass(rows, at_counter=set(), aimed=False)
+        self.assertEqual(0, inserted)
+        self.assertEqual([], written)
+
+
 if __name__ == "__main__":
     unittest.main()
