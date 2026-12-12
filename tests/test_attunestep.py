@@ -461,6 +461,31 @@ class TheRaidSeats(unittest.TestCase):
         self.assertIn("1 of 3 attuned", got.line)
         self.assertIn("Durg holds it for Blackrock Depths", got.line)
 
+    def test_a_seat_levelling_to_the_cap_is_not_said_to_go(self):
+        # A level 57 seat may take the quest, but the guild job rung levels it
+        # to the cap first and never walks it to Lothos, so the line does not
+        # count it among the seats that go.
+        got = attunestep.seat_moves(
+            seats_facts([member("Brug"), member("Crag", level=57)]),
+            levelling=frozenset({"Crag"}),
+        )
+        self.assertIn("Brug goes to Lothos Riftwaker", got.line)
+        self.assertNotIn("Crag goes", got.line)
+        self.assertNotIn("Brug, Crag", got.line)
+        self.assertIn("Crag levels to 60 first", got.line)
+        # The quest rows are unchanged: only the line is new.
+        self.assertEqual(
+            got.moves, {"Brug": "take quest:7848", "Crag": "take quest:7848"}
+        )
+
+    def test_with_every_ready_seat_levelling_none_is_said_to_go(self):
+        got = attunestep.seat_moves(
+            seats_facts([member("Crag", level=57), member("Dug", level=56)]),
+            levelling=frozenset({"Crag", "Dug"}),
+        )
+        self.assertNotIn("Lothos Riftwaker", got.line)
+        self.assertIn("Crag, Dug level to 60 first", got.line)
+
     def test_no_spawn_sends_nobody(self):
         got = attunestep.seat_moves(seats_facts([member("Brug")], spawn=None))
         self.assertEqual(got.moves, {})
