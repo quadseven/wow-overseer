@@ -466,6 +466,7 @@ def vendor_holders_to_queue(
     leader_at_counter: bool,
     holder_at_counter,
     leader_walking: bool,
+    leader_leaving: bool = False,
 ) -> tuple:
     """Which candidate holders may receive sell rows this pass.
 
@@ -488,6 +489,16 @@ def vendor_holders_to_queue(
     on wow-dev 2026-09-24: the Horde leader held a trainer walk the economy may
     not take, and 57 sell rows written from where it stood all answered
     `vendor not in range`, until the item memory refused those items outright.
+
+    AND WALKING TO ONE IS NOT ENOUGH EITHER (#4222). The world refuses a sale
+    out of reach at once and holds nothing (mod-overseer#230), so a row
+    written on the way is a refusal: Jug's nine on wow-dev 2026-12-12 came
+    back `vendor not in range` at 66.7 yards. `leader_walking` no longer
+    queues anything; the next pass writes the rows once the leader stands at
+    the counter. A leader read at a counter while another pass's errand holds
+    its column (`leader_leaving`) is walking off it: Grug's six, read 7.3
+    yards from the counter, were refused at 17 yards on the way to an
+    auctioneer.
     """
     holders = sorted(
         {
@@ -499,9 +510,65 @@ def vendor_holders_to_queue(
     return tuple(
         name
         for name in holders
-        if (name == leader and (leader_at_counter or leader_walking))
-        or holder_at_counter(name)
+        if (
+            name == leader
+            and (leader_at_counter or holder_at_counter(name))
+            and not leader_leaving
+        )
+        or (name != leader and holder_at_counter(name))
     )
+
+
+def leader_leaving(current_aim, aimed: bool) -> bool:
+    """Is the leader walking off the counter on another pass's errand?
+
+    True when the leader's travel column, read before this pass asked for the
+    vendor aim, carried another errand and this pass did not take it (#4222:
+    the auction pass held 'auctioneer' on Grug and walked him off the counter
+    nine seconds before his rows were written). A refused ask on an empty
+    column is not leaving: the town slot also refuses for reasons that leave
+    the leader standing (a starved pass owed the free column, a dead or
+    instanced leader), and a leader standing in sell reach keeps its rows.
+    The vendor keyword is our own errand, whoever wrote it.
+    """
+    aim = str(current_aim or "").strip()
+    return bool(aim) and aim != "vendor" and not aimed
+
+
+# THE MODULE'S SELL REACH (#4222). DoSell refuses `vendor not in range` unless
+# the core's GetNPCIfCanInteractWith passes for a vendor, and that gate is
+# INTERACTION_DISTANCE, five yards. It refuses at once and holds nothing
+# (mod-overseer#230). The town box (bridge TOWN_COUNTER_YARDS, 8) is wider on
+# purpose for the buy, bank and repair passes and stays as it is; only a sell
+# row waits for this. Measured on wow-dev 2026-12-12: Grug read 7.3 yards from
+# Kyra Boucher, inside the town box, and all six rows written there were
+# refused. A centre distance is read against it, which is never looser than
+# the core's own check.
+SELL_REACH_YARDS = 5.0
+
+
+def in_sell_reach(offsets) -> bool:
+    """Is a seller with these (dx, dy, dz) to its nearest vendor in reach?
+
+    None, or an offset that does not read as a number, is not in reach: a
+    row written on a guess is a refusal.
+    """
+    if not offsets:
+        return False
+    try:
+        yards = sum(float(axis) ** 2 for axis in offsets) ** 0.5
+    except (TypeError, ValueError):
+        return False
+    return yards <= SELL_REACH_YARDS
+
+
+def at_sell_counter(town_vendor, offsets) -> bool:
+    """At a counter a sale can be made from: inside the town box AND inside the
+    module's sell reach (#4222). The vendor errand step reads this, so a
+    leader standing in the box but out of reach is AIM and the vendor keyword
+    walks it the last yards to the same nearest vendor; the module closes the
+    gap (CounterArrival::CloseTheGap) and the next pass writes the rows."""
+    return bool(town_vendor) and in_sell_reach(offsets)
 
 
 def town_run_needed(

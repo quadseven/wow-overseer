@@ -18,6 +18,13 @@ FROM python:3.12-slim
 
 RUN pip install --no-cache-dir discord.py==2.4.0 PyMySQL==1.1.1
 
+# The frame decoder a new clip's poster is cut with (clipcutter.write_poster).
+# Without it every upload still lands, with no poster; with it the shelf card
+# shows the moment instead of a bare Play button.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY core.py bridge.py voice.py transform.py world_data.py \
@@ -32,7 +39,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
      followhold.py \
-     learnaim.py reagentplan.py recipebook.py \
+     learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wealth.py questlog.py modelviewer.py \
