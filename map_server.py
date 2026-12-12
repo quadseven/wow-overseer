@@ -29,6 +29,7 @@ import pymysql
 
 import achievements
 import apiv2
+import apiv3
 from apiv2 import members as v2_members
 from apiv2 import operator as v2_operator
 from apiv2 import presence as v2_presence
@@ -2531,6 +2532,16 @@ def _fetch_eye() -> dict:
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
 
 
+def eye_reading() -> dict:
+    """The eye's rollup, for a read that composes it in process (apiv3).
+
+    The tiers and the strip /api/eye serves, without that route's watch
+    tiles: a composed page asks what the realm is, not whose picture moved.
+    Public, so no handler reads a private name off this module.
+    """
+    return eye.build_eye(**_fetch_eye())
+
+
 # --- what the guild still needs before it can raid (infra#3508) --------------
 #
 # TEN READS, NONE OF THEM PER GOAL AND NONE OF THEM WHOLE-WORLD. This view
@@ -4820,6 +4831,44 @@ _CLIP_FACT_RUNS_SQL = (
     " ORDER BY started_at DESC LIMIT 500"
 )
 
+
+def clip_shelf(ctx) -> dict:
+    """The saved clip shelf /api/clips serves, as one public read.
+
+    Ready rows with a file, newest first, the missed moments, and the
+    loot facts a loot clip carries. The route and the v3 clips page
+    share this read, so the ledger rules are decided once and no
+    caller reaches into a private handler or copies a query.
+    """
+    rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
+                         what="the clip shelf")
+    lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
+                         what="the clip shelf")
+    ids = clipledger.loot_event_ids(rows)
+    facts = {}
+    if ids:
+        holes = ", ".join(["%s"] * len(ids))
+        fact_rows = ctx.read.rows(
+            _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+            tuple(ids),
+            what="the clip shelf items")
+        maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+        firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+        runs = (ctx.read.rows(
+            _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                holes=", ".join(["%s"] * len(maps))),
+            (*maps, min(firsts)),
+            what="the clip shelf runs") if maps and firsts else [])
+        facts = clipledger.loot_facts(
+            fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+            recap.zone_names(GEO.continents), runs)
+    root = _clips_root()
+    posters = {r["file_name"] for r in rows if root and r.get("file_name")
+               and clipcutter.poster_name(r["file_name"])
+               and os.path.isfile(os.path.join(
+                   root, clipcutter.poster_name(r["file_name"])))}
+    return clipledger.shelf([*rows, *lost], facts, posters)
+
 _LEDGER_DOWN = object()
 
 
@@ -4831,9 +4880,13 @@ def _ready_clip_path(name: str):
     root = os.path.realpath(CLIPS_DIR) if CLIPS_DIR else ""
     if not root or not os.path.isdir(root):
         return ""
+    # A poster is asked by its own name and judged by its video's row: the
+    # ledger holds the MP4, and only a ready clip's frame is ever served.
+    poster = name.endswith(".jpg")
+    asked = name[:-4] + ".mp4" if poster else name
     try:
         with realmread.Session(_connect) as rd:
-            rows = rd.rows(_CLIP_FILE_SQL, (name,), what="a clip file")
+            rows = rd.rows(_CLIP_FILE_SQL, (asked,), what="a clip file")
     except (pymysql.err.MySQLError, OSError):
         # What a ledger read raises: the driver's errors (the same class the
         # rest of this file catches) and a refused or dropped connection. A
@@ -4843,6 +4896,10 @@ def _ready_clip_path(name: str):
     stored = (rows[0].get("file_name") or "") if rows else ""
     if not stored or stored != os.path.basename(stored) or stored.startswith("."):
         return ""
+    if poster:
+        stored = clipcutter.poster_name(stored) or ""
+        if not stored:
+            return ""
     full = os.path.realpath(os.path.join(root, stored))
     return full if full.startswith(root + os.sep) and os.path.isfile(full) else ""
 
@@ -6146,7 +6203,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(CLIPS_PREFIX):
                 self._clip_file(unquote(path[len(CLIPS_PREFIX):]))
                 return
-            if path.startswith(apiv2.PREFIX):
+            if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
                     self._v2(path, parse_qs(urlsplit(self.path).query))
                 return
@@ -6282,7 +6339,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self.send_response(206 if span else 200)
-            clipserve.headers(size, span, send=self.send_header)
+            clipserve.headers(size, span, send=self.send_header,
+                              content_type=(clipserve.POSTER_TYPE
+                                            if found.endswith(".jpg")
+                                            else clipserve.CONTENT_TYPE))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             first, last = span if span else (0, size - 1)
@@ -6292,9 +6352,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # the player seeked away or closed; nothing to report
 
     def _v2(self, path: str, query: dict) -> None:
-        """GET /api/v2/... - the reads the operations app adds (apiv2/)."""
-        _answer(self, lambda q, ctx: apiv2.handle(path, q, ctx), query,
-                "v2 read failed: " + path)
+        """GET /api/v2/... and /api/v3/... - the reads the operations app
+        adds (apiv2/, apiv3/), one package per prefix and one answer shape."""
+        package = apiv3 if path.startswith(apiv3.PREFIX) else apiv2
+        _answer(self, lambda q, ctx: package.handle(path, q, ctx), query,
+                ("v3" if package is apiv3 else "v2") + " read failed: " + path)
 
     def _jquery_file(self, _query: dict) -> None:
         # Wowhead's model viewer needs jQuery. Vendored (3.7.1, verified
@@ -6887,7 +6949,7 @@ class Handler(BaseHTTPRequestHandler):
         # Blanking this one would be the worst failure on the page: a
         # rollup that exists to say what is NOT real, rendering empty,
         # reads as a realm where nothing is real at all.
-        payload = eye.build_eye(**_fetch_eye())
+        payload = eye_reading()
         # The watch wall's own tiles, so the watched set and the live flag are
         # the page's, built with no snapshot rows (only names and URLs are used).
         wall = watchwall.build_heads(
@@ -8052,29 +8114,7 @@ class Handler(BaseHTTPRequestHandler):
         `entry`, `quality`, `icon` and where it dropped (`context`). A realm
         with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
-        rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
-                             what="the clip shelf")
-        lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
-                             what="the clip shelf")
-        ids = clipledger.loot_event_ids(rows)
-        facts = {}
-        if ids:
-            holes = ", ".join(["%s"] * len(ids))
-            fact_rows = ctx.read.rows(
-                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
-                tuple(ids),
-                what="the clip shelf items")
-            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
-            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
-            runs = (ctx.read.rows(
-                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(maps))),
-                (*maps, min(firsts)),
-                what="the clip shelf runs") if maps and firsts else [])
-            facts = clipledger.loot_facts(
-                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents), runs)
-        return 200, clipledger.shelf([*rows, *lost], facts)
+        return 200, clip_shelf(ctx)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""

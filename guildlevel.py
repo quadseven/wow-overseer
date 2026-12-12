@@ -502,6 +502,14 @@ def scripted_event_quest(fact) -> bool:
     )
 
 
+def exploration_quest(fact) -> bool:
+    """Whether the quest has the exploration/event flag and a world area trigger."""
+    special = int(fact.get("special") or 0)
+    return bool(special & EXPLORATION_OR_EVENT_FLAG) and bool(
+        int(fact.get("area_trigger") or 0)
+    )
+
+
 def _solo(fact) -> bool:
     """A quest a lone member works, given by a spawn of the world."""
     return (

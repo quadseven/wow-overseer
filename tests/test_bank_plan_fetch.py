@@ -57,11 +57,11 @@ def carried_fill(n):
     ]
 
 
-def plan(rows, leaves):
-    storage = bank.storage_from(HELD, plan_leaves=leaves)
+def plan(rows, leaves, gift_books=None, held=HELD):
+    storage = bank.storage_from(held, plan_leaves=leaves, gift_books=gift_books)
     return bank.plan(
         bank.members_from_rows(rows, NAMES),
-        bank.family_from_skills(HELD),
+        bank.family_from_skills(held),
         storage=storage,
     )
 
@@ -115,6 +115,109 @@ class ABankedStackThePlanSellsComesOut(unittest.TestCase):
         ]
         self.assertEqual([(bank.DEPOSIT, 21)], moves(plan(rows, {})))
         self.assertEqual([], moves(plan(rows, {21: "sold"})))
+
+
+ALCHEMY = {"Ugga": {"alchemy": 10, "herbalism": 10}}
+
+
+def trade_fill(n):
+    """The holder's own alchemy stock: no ordinary rule deposits it."""
+    return [
+        row(
+            holder="Ugga",
+            item_guid=500 + i,
+            name="Peacebloom",
+            entry=2447,
+            slot=23 + i,
+            item_class=7,
+            quality=1,
+        )
+        for i in range(n)
+    ]
+
+
+def class_book(slot=40):
+    return banked_row(
+        21,
+        slot,
+        name="Codex: Prayer of Fortitude",
+        entry=17413,
+        item_class=9,
+        quality=2,
+    )
+
+
+BOOK_LEAF = {
+    21: "the item plan routes the book out of bank (class book for guildmate Ekka)"
+}
+BOOK_GIFT = {21: "Ekka"}
+
+
+class ABankedClassBookGiftClearsRoomFirst(unittest.TestCase):
+    """#2418: the eight-slot guard stays; safe deposits are planned ahead."""
+
+    def test_three_free_slots_clear_six_stacks_then_fetch_the_book(self):
+        result = plan(trade_fill(13) + [class_book()], BOOK_LEAF, BOOK_GIFT, ALCHEMY)
+        self.assertEqual(
+            [bank.DEPOSIT] * 6 + [bank.WITHDRAW], [m.verb for m in result.moves]
+        )
+        self.assertEqual(21, result.moves[-1].guid)
+        self.assertTrue(all("Ekka" in m.why for m in result.moves[:-1]))
+
+    def test_eight_free_slots_clear_one_stack_then_fetch_the_book(self):
+        result = plan(trade_fill(8) + [class_book()], BOOK_LEAF, BOOK_GIFT, ALCHEMY)
+        self.assertEqual([bank.DEPOSIT, bank.WITHDRAW], [m.verb for m in result.moves])
+        self.assertEqual(21, result.moves[-1].guid)
+
+    def test_one_free_slot_spends_one_visit_clearing_and_the_next_fetching(self):
+        first = plan(trade_fill(15) + [class_book()], BOOK_LEAF, BOOK_GIFT, ALCHEMY)
+        self.assertEqual(
+            [bank.DEPOSIT] * bank.VISIT_LIMIT, [m.verb for m in first.moves]
+        )
+        # Those deposits landed: seven stacks carried, nine slots free.
+        second = plan(trade_fill(7) + [class_book()], BOOK_LEAF, BOOK_GIFT, ALCHEMY)
+        self.assertEqual([(bank.WITHDRAW, 21)], moves(second))
+
+    def test_nothing_safe_to_put_down_leaves_the_book_banked(self):
+        result = plan(carried_fill(13) + [class_book()], BOOK_LEAF, BOOK_GIFT, ALCHEMY)
+        self.assertEqual([], moves(result))
+        self.assertTrue(any("keeps 8 free slots" in n for n in result.notes))
+
+    def test_stacks_the_plan_already_routes_are_not_clearance(self):
+        leaves = {**BOOK_LEAF, **{500 + i: "sold" for i in range(13)}}
+        result = plan(trade_fill(13) + [class_book()], leaves, BOOK_GIFT, ALCHEMY)
+        self.assertEqual([], moves(result))
+
+    def test_a_bank_at_its_reserve_cannot_clear(self):
+        junk = [banked_row(100 + i, 41 + i) for i in range(25)]
+        result = plan(
+            trade_fill(13) + [class_book()] + junk, BOOK_LEAF, BOOK_GIFT, ALCHEMY
+        )
+        self.assertEqual([], moves(result))
+
+    def test_a_sale_leaf_gets_no_clearance_and_keeps_the_floor(self):
+        result = plan(
+            trade_fill(13) + [banked_row(21, 40)], {21: "sold"}, None, ALCHEMY
+        )
+        self.assertEqual([], moves(result))
+
+    def test_the_cleared_slot_goes_to_the_book_not_an_earlier_sale(self):
+        rows = trade_fill(13) + [banked_row(20, 39), class_book()]
+        result = plan(rows, {**BOOK_LEAF, 20: "sold"}, BOOK_GIFT, ALCHEMY)
+        self.assertEqual(
+            [(bank.WITHDRAW, 21)],
+            [(m.verb, m.guid) for m in result.moves if m.verb == bank.WITHDRAW],
+        )
+
+    def test_banked_stock_does_not_refill_the_cleared_room(self):
+        stock = banked_row(30, 41, name="Peacebloom", entry=2447, item_class=7)
+        result = plan(
+            trade_fill(13) + [class_book(), stock], BOOK_LEAF, BOOK_GIFT, ALCHEMY
+        )
+        self.assertEqual(
+            [(bank.WITHDRAW, 21)],
+            [(m.verb, m.guid) for m in result.moves if m.verb == bank.WITHDRAW],
+        )
 
 
 def decision_for(entry, route, **kw):
@@ -250,8 +353,8 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             mock.patch.dict("os.environ", {}, clear=True),
             mock.patch.object(b, "_banked_rows", side_effect=AssertionError("read")),
         ):
-            leaves, unread = b._bank_plan_leaves(["Ugga"])
-        self.assertEqual(({}, False), (leaves, unread))
+            leaves, unread, gift_books = b._bank_plan_leaves(["Ugga"])
+        self.assertEqual(({}, False, {}), (leaves, unread, gift_books))
 
     def test_banked_class9_for_give_and_learnable_joins_leaves(self):
         b = self.bridge
@@ -321,7 +424,9 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             mock.patch.dict("os.environ", {"ITEMPLAN_GIVE": "on"}, clear=True),
             mock.patch.object(b, "_fetch_bank_items", return_value=bank_rows),
             mock.patch.object(b, "_fetch_vendor_items", return_value=[]),
-            mock.patch.object(b, "_fetch_free_slots", return_value={"Og": 16}),
+            # Three free slots (#2418): the gift is still confirmed here;
+            # the bank planner tests above clear the room for it.
+            mock.patch.object(b, "_fetch_free_slots", return_value={"Og": 3}),
             mock.patch.object(b, "_fetch_surplus_gear", return_value=[]),
             mock.patch.object(
                 b,
@@ -330,9 +435,12 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             ),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
-            leaves, unread = b._bank_plan_leaves(["Og"])
+            leaves, unread, gift_books = b._bank_plan_leaves(["Og"])
         self.assertFalse(unread)
         self.assertEqual([41, 42], sorted(leaves))
+        # Only the outside guildmate's book is a gift; the book Og learns
+        # personally is never cleared for.
+        self.assertEqual({41: "Glob"}, gift_books)
 
     def test_banked_trade_recipe_for_holder_and_auction_joins_leaves(self):
         b = self.bridge
@@ -412,7 +520,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             ),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
-            leaves, unread = b._bank_plan_leaves(["Oz"])
+            leaves, unread, _gifts = b._bank_plan_leaves(["Oz"])
         self.assertFalse(unread)
         self.assertEqual([43, 44], sorted(leaves))
 
@@ -459,9 +567,10 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             mock.patch.object(b, "_fetch_family_equipped", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
-            leaves, unread = b._bank_plan_leaves(["Ugga"])
+            leaves, unread, gift_books = b._bank_plan_leaves(["Ugga"])
         self.assertFalse(unread)
         self.assertEqual([31], list(leaves))
+        self.assertEqual({}, gift_books)
 
 
 if __name__ == "__main__":

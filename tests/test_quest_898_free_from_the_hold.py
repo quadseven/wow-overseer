@@ -93,7 +93,9 @@ class FreeFromTheHold(unittest.TestCase):
         )
 
     def test_the_quest_ticket_explains_the_reason(self):
-        # The ticket classifies the stored reason by kind and chooses its note.
+        # The quest ticket reads the stored reason by its kind (#3916): a quest
+        # with no objective rows and the planner's scripted-event reason gets
+        # the scripted-event note.
         info = types.SimpleNamespace(items=(), objectives=())
         rows = [{"reason": questers.SCRIPTED_EVENT}]
         self.assertEqual(

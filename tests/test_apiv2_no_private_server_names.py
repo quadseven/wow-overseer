@@ -1,9 +1,9 @@
-"""No apiv2 handler reads a private name off the server module (#1701).
+"""No apiv2 or apiv3 handler reads a private name off the server (#1701).
 
 `ctx.server` is map_server itself (_v2_context). A handler that reads
 `ctx.server._X` couples itself to a name map_server is free to rename, and a
-fake server in a test has to spell that private name too. Every name an apiv2
-handler takes from the server is public. This reads each apiv2 module's
+fake server in a test has to spell that private name too. Every name an apiv2 or
+apiv3 handler takes from the server is public. This reads each module's
 syntax tree, so an alias (`server = ctx.server`) or a parameter that carries
 the server (`build(..., server)`) is held to the same rule.
 """
@@ -13,7 +13,7 @@ import pathlib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APIV2 = ROOT / "apiv2"
+PACKAGES = (ROOT / "apiv2", ROOT / "apiv3")
 
 
 def _is_ctx_server(node: ast.AST) -> bool:
@@ -63,11 +63,14 @@ def private_reads(source: str) -> list[tuple[int, str]]:
 
 
 class NoPrivateServerNamesTest(unittest.TestCase):
-    def test_no_apiv2_module_reads_a_private_server_name(self):
+    def test_no_handler_module_reads_a_private_server_name(self):
         offenders = []
-        for path in sorted(APIV2.glob("*.py")):
-            for line, name in private_reads(path.read_text()):
-                offenders.append(f"apiv2/{path.name}:{line} reads server.{name}")
+        for package in PACKAGES:
+            for path in sorted(package.glob("*.py")):
+                for line, name in private_reads(path.read_text()):
+                    offenders.append(
+                        f"{package.name}/{path.name}:{line} reads server.{name}"
+                    )
         self.assertEqual(offenders, [], "\n".join(offenders))
 
     def test_every_public_name_the_handlers_read_exists(self):
@@ -87,7 +90,8 @@ class NoPrivateServerNamesTest(unittest.TestCase):
                 defined.update((a.asname or a.name).split(".")[0] for a in node.names)
         read = {
             name
-            for path in sorted(APIV2.glob("*.py"))
+            for package in PACKAGES
+            for path in sorted(package.glob("*.py"))
             for _line, name in server_reads(path.read_text())
             if not name.startswith("_")
         }
