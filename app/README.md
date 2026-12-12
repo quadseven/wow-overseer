@@ -90,4 +90,4 @@ The view refreshes daily while visible and refreshes at once when the page retur
 - **Copy:** ASCII only, no em dashes, sentence case.
 - **Accessibility:** taps are at least 44px, focus is the 2px accent outline, body text contrast is at least 4.5:1, and nothing scrolls sideways at 375px.
 - **Items:** draw an item with `item({entry, name, quality, icon, mark})`. The tooltip comes for free on hover, focus and tap.
-- **New data** goes under `/api/v2/` as a module in `apiv2/` with a `ROUTES` table and unit tests.
+- **New data** goes under `/api/v2/` as a module in `apiv2/` with a `ROUTES` table and unit tests. The one exception is a composed page read under `/api/v3/` (a module in `apiv3/`, same `ROUTES` table and tests): one envelope per page, the shell's facts inside it, every verdict decided by the server, and null for anything not measured. A v3 read composes the v2 and v1 reads that exist; it is never where a new fact is first read from the realm.
