@@ -308,6 +308,23 @@ The Discord bridge and live website for a World of Warcraft realm run by bots. `
 Leak scan: exceptions are in `allowed-repo-refs` in `check.leak-scan.yml`.
 Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
 
+### Write every new line for a stranger
+
+This repo was extracted from a private monorepo, and the old code still carries debt: files that name the operator, and three functional defaults that hold an internal hostname (`LLM_URL` in `bridge.py` and `map_server.py`, `WOW_STREAM_BASE` in `family.py`). Production may rely on those defaults. Set the variable in the deployment first and neutralize the default second, as a change of its own.
+
+The debt is not a precedent. In anything added here, including code, comments, fixtures, commit messages and PR bodies:
+
+- No real personal names. Say "the operator", "a reviewer", "a collaborator".
+- No internal hostnames. Take them from config or the environment. In prose, say "the streaming host" or "the private registry".
+- No private IPs or device identifiers.
+- No credentials of any kind, including in a test fixture, and including one believed rotated.
+
+When a file already violates this, fix the lines being edited. Do not scrub a whole directory inside an unrelated change; paying the debt down is its own PR, and welcome.
+
+Keep README.md to the sections its test pins, plus How it deploys, Layout and Docs, with a last-checked date; a change that makes it false fixes it in the same PR.
+
+Optional: a `## Player story` section in the PR body, one sentence in game terms naming who or what was affected and the effect (for example: "Two members could not sell their loot, so a dungeon run waited on their bags"). The ship note lists each included PR by its story, and by its title when it has none. `playerstory.py` reads it; omitting it never fails a check.
+
 ## Read this before changing bot behaviour
 
 The realm's worldserver compiles a core and six upstream modules, each pinned to a commit. The playerbots module already ships raid strategies (Molten Core included), class AI, gathering, travel and questing. The long list is `docs/DEPENDENCIES.md`.
@@ -341,6 +358,15 @@ A new worktree has no submodule. The script initializes `mod-overseer` and warns
 
 `docker build -t wow-overseer .` builds the bridge image.
 
+### Traps
+
+The file above `<!-- repo-specific below -->` is synced from `quadseven/infra-public` and replaced on every sync. Edit below the marker only.
+`bridge.py` and `map_server.py` are read as text by about 110 source-shape tests. The formatter skips both (`ruff.toml`). Do not reflow them.
+The `Dockerfile` lists each module by hand. A new module imported by the bridge or site goes in that list or the image breaks.
+`AC_OVERSEER_SHA` in `UPSTREAM-PINS.env` must equal the `mod-overseer` submodule pin. `AC_MODULE_SHA` must equal the deploy repo's value; `check_fork_pin_parity.py` compares them only where `gh` can read the private deploy repo, so CI skips it with a warning. A fork pin bump needs a local `python3 .github/scripts/check_fork_pin_parity.py --require` run. After a bump, re-run `git apply --check` for every file under `patches/` against the fork at the new revision.
+`check_mod_overseer_pin.py` fetches the module's main branch, so the unittest job needs network access.
+Inside a lane sandbox, the tests that serve a fake site on localhost skip; CI runs them.
+
 ## Checks on a pull request
 
 Required by ruleset on `main`: a PR, `Grug - Chief` and `Grug - Elder`. Force pushes and branch deletion are refused. Approvals are not required.
@@ -362,5 +388,9 @@ This section is this repo's own notes; the shared block above the marker is what
 **CI and required checks.** Run each command in `.loom/validation.conf` before pushing. Agent Apps cannot push `.github/workflows` changes.
 
 **When stuck.** Labels and stages: `docs/BRAIN.md` in `quadseven/loom`. Fleet log: issue 30 in `quadseven/loom`. Poll `gh` at most once per 5 minutes.
+
+### Filing issues
+
+Give every ticket and epic in this repo and in `quadseven/mod-overseer` exactly one `area:` label, plus topic labels such as `dungeon:blackfathom` or `trade:leatherworking`. An epic sits in one area, holds at most 15 tickets, and splits by topic when it outgrows that. Never file into a generic intake epic. The areas, topic labels and reasons are in `docs/agents/area-taxonomy.md`.
 
 <!-- repo-specific end -->
