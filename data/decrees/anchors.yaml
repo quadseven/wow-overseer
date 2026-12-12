@@ -130,6 +130,15 @@ anchors:
     z: 420.643
     o: 2.14675
     provenance: {source: acore_world.gameobject, ref: "guid 65918 (entry 190557, Runeforge)", observed: "2026-12-01", note: "the Acherus Runeforge a death knight's class step walked to on 2026-11-28; the zone is the one the knights' own character rows carry"}
+  # Copied from a game-written worldserver line on 2026-12-12; provenance on the entry.
+  brm-magma-wade-dry-ground:
+    map: 0
+    zone: 46
+    x: -7752.8
+    y: -1382.3
+    z: 137.0
+    o: 0.0
+    provenance: {source: worldserver log, ref: "the 'Grug' wade-out line quoted in quadseven/mod-overseer#1834", observed: "2026-12-06", note: "the dry ground that wade-out walked to, 48 yards from the lava it left at (-7771.1, -1337.9, 129.3); the same Blackrock Mountain magma field is the one the Molten Core door walk crosses - Zug waded out of it at about (-7830, -1265, 129) 598 times in two hours on the Molten Core walk (quadseven/mod-overseer#1573); the line records no orientation"}
   # Copied from a game-written row on 2026-12-09; provenance on the entry.
   bluk-darnassus:
     map: 1
