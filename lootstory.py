@@ -311,6 +311,27 @@ def _council_for(story: dict, council: dict) -> dict | None:
     return None
 
 
+def _identity(story: dict) -> tuple[str | None, str | None]:
+    """The identity the record itself carries, and which kind it is.
+
+    The item guid where any step recorded one: one item instance, however
+    its sentence grows. Without one, the anchor event row the story starts
+    from, named as an anchor because a window that drops that row can
+    anchor the same steps again. Never a hash of the sentence, which would
+    change the day a step or a council reason lands. A story whose rows
+    carry neither has no identity this module can stand behind.
+    """
+    for row in story["steps"]:
+        guid = _int(row.get("item_guid"))
+        if guid:
+            return "item:%d" % guid, "item_guid"
+    for row in story["steps"]:
+        ident = _int(row.get("id"))
+        if ident:
+            return "event:%d" % ident, "anchor_event"
+    return None, None
+
+
 def build_loot(
     rows: list[dict],
     zones: dict,
@@ -351,8 +372,11 @@ def build_loot(
         if award and award.get("reason"):
             line += " Loot council: %s" % award["reason"]
         latest = _latest(story)
+        ident, ident_kind = _identity(story)
         out.append(
             {
+                "id": ident,
+                "id_kind": ident_kind,
                 "item": item,
                 "guild": story["guild"],
                 "line": line,
@@ -362,12 +386,14 @@ def build_loot(
                 **clipledger.link((clips or {}).get(_clip_key(story))),
             }
         )
-    out.sort(key=lambda s: s["_sort"], reverse=True)
+    # Identity breaks a time tie, so a cursor page over an unchanged
+    # window repeats and skips nothing.
+    out.sort(key=lambda s: (s["_sort"], s["id"] or ""), reverse=True)
     for s in out:
         del s["_sort"]
     return {
-        "stories": out[:limit],
-        "more": max(0, len(out) - limit),
+        "stories": out if limit is None else out[:limit],
+        "more": 0 if limit is None else max(0, len(out) - limit),
         "empty": EMPTY,
         "basis": BASIS,
     }

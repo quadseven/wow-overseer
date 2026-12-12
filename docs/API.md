@@ -486,6 +486,90 @@ body is read.
 - Answers: the routing rule's current family danger lists.
 - Example: `overseer get /api/v2/zone-danger`
 
+## `GET /api/v3/chat`
+
+- Query: `channel`, `family`, `guild`, `limit`, `hours`, `cursor`
+- Answers: one bounded raw scan of a closed chat scope, newest first, with scanned and dropped counts.
+- Example: `overseer get /api/v3/chat channel=X`
+
+## `GET /api/v3/clips`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of the saved clip shelf, newest first, with a stable cursor.
+- Example: `overseer get /api/v3/clips limit=20`
+
+## `GET /api/v3/council`
+
+- Query: `family`
+- Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
+- Example: `overseer get /api/v3/council family=grug`
+
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
+## `GET /api/v3/guild-raid/{id}`
+
+- Query: none
+- Answers: one guild's raid milestones, ranked blockers and attempts.
+- Example: `overseer get /api/v3/guild-raid/{id}`
+
+## `GET /api/v3/guilds`
+
+- Query: none
+- Answers: the guild comparison in one read: summaries, raid milestones and server verdicts.
+- Example: `overseer get /api/v3/guilds`
+
+## `GET /api/v3/guilds/{id}`
+
+- Query: none
+- Answers: one guild in one read: its summary, families, classes and runs.
+- Example: `overseer get /api/v3/guilds/{id}`
+
+## `GET /api/v3/loot`
+
+- Query: `limit`, `cursor`
+- Answers: one bounded page of notable item stories, newest first, with recorded identity.
+- Example: `overseer get /api/v3/loot limit=20`
+
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
+
+## `GET /api/v3/member-activity/{id}`
+
+- Query: none
+- Answers: one roster member's bounded command and level activity, read only when the activity tab opens.
+- Example: `overseer get /api/v3/member-activity/{id}`
+
+## `GET /api/v3/member-bags/{id}`
+
+- Query: none
+- Answers: one roster member's bags, read only when the bags tab opens.
+- Example: `overseer get /api/v3/member-bags/{id}`
+
+## `GET /api/v3/member-bank/{id}`
+
+- Query: none
+- Answers: one roster member's bank, read only when the bank tab opens.
+- Example: `overseer get /api/v3/member-bank/{id}`
+
+## `GET /api/v3/member-gear/{id}`
+
+- Query: none
+- Answers: one roster member's gear profile, read only when the gear tab opens.
+- Example: `overseer get /api/v3/member-gear/{id}`
+
+## `GET /api/v3/member-quests/{id}`
+
+- Query: none
+- Answers: one roster member's quest log, read only when the quests tab opens.
+- Example: `overseer get /api/v3/member-quests/{id}`
+
 ## `GET /api/v3/members`
 
 - Query: none
@@ -503,6 +587,18 @@ body is read.
 - Query: none
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
+
+## `GET /api/v3/search`
+
+- Query: `q`, `limit`
+- Answers: the app's global search, bounded and enveloped.
+- Example: `overseer get /api/v3/search q=grug`
+
+## `GET /api/v3/shell`
+
+- Query: none
+- Answers: the realm's verdict, the family and guild lists, and the honest navigation counts.
+- Example: `overseer get /api/v3/shell`
 
 ## `GET /api/wall`
 
