@@ -12999,7 +12999,17 @@ class Bridge(discord.Client):
         # errand holds off the module's fetch or takes the leader from it,
         # and cannot land while the family is apart. An errand the column
         # already carries is left to finish. Looked up like the holds above.
+        # AN ERRAND ALREADY UNDER WAY IS NOT A NEW ERRAND (#4208). The column
+        # is cleared mid walk (the module ends it, another pass preempts it),
+        # and the town errand's re-aim of its own hub then read as new and was
+        # refused, while the errand pick (#2122) kept the module off the
+        # fetch: the leader walked neither, the errand ran out unlanded and
+        # counted as the run attempt's one try (#4106).
         fetch_first = globals().get("_strand_fetch_first")
+        underway = globals().get("_town_errand_underway")
+        if (underway is not None and claimant == TOWN_ERRAND_CLAIMANT
+                and underway(leader)):
+            fetch_first = None
         if fetch_first and not traveller and column != aim:
             stranded = fetch_first(getattr(self, "_strand_watch", None), leader)
             said = (leader, "fetch first")
@@ -46214,6 +46224,18 @@ def _bag_errand_started(leader: str):
                 and state.why == townerrand.BAG_PRESSURE_WHY):
             return state.started
     return None
+
+
+def _town_errand_underway(leader: str) -> bool:
+    """Whether the town errand of the family `leader` leads is past its first
+    aim: written once on this walk (`go_aimed`), or gathering or at its steps.
+    The door leaves such an errand to finish while a member is stranded
+    (#4208); only a new errand waits for the fetch (#3183)."""
+    for key, state in _TOWN_ERRANDS.items():
+        if leader in key and state.active and (
+                state.go_aimed or state.phase != townerrand.GO):
+            return True
+    return False
 
 
 def _errand_pick_standing_for(leader: str) -> bool:
