@@ -3779,7 +3779,7 @@ def _flag_death_loop_holds(members, facts) -> None:
     now = time.time()
     flags = deathhold.plan(
         deathhold.flagged(facts.get("death_loops"), facts.get("death_forming")),
-        levels, memos, now, facts.get("roster") or ())
+        levels, memos, now)
     for write in flags.writes:
         _memo_upsert(deathhold.KIND, write.name, write.value, write.since, write.expires)
         log.info("death loop hold: %s is flagged in zone %d, so its own wandering is "
