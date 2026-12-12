@@ -180,9 +180,15 @@ class Wiring(unittest.TestCase):
         self.assertIn("owing.restore", text)
         self.assertIn("_restore_bag_holds", text)
 
-    def test_member_zones_fail_open_on_missing_column_1054(self):
-        """#4062: when characters lacks zone_id (1054), _member_zones returns
-        {} so every member keeps `new rpg` - fail-open, safe direction."""
+    def test_a_missing_column_raises_instead_of_disabling_the_contract(self):
+        """#4062: the merged lookup asked characters for `zone_id`, a column
+        the realm schema does not have, and the 1054 fail-open under it
+        answered every real lookup with an empty map - so `new rpg` was
+        granted as before and only a warning ever said so. `zone` is part of
+        the characters schema the worldserver itself runs on, so a lookup
+        that cannot see it is a fault to name, not a policy to quietly
+        reverse. The unknown-zone fail-open that matters lives at the
+        strategy seam (goals.life_strategies grants on zone_id 0)."""
         tree = ast.parse(SOURCE)
         node = next(
             n
@@ -224,12 +230,14 @@ class Wiring(unittest.TestCase):
             compile(ast.Module(body=[node], type_ignores=[]), "bridge.py", "exec"),
             ns,
         )
-        self.assertEqual({}, ns["_member_zones"](["Morwick", "Gorrk"]))
+        with self.assertRaises(pymysql.err.OperationalError):
+            ns["_member_zones"](["Morwick", "Gorrk"])
 
     def test_member_zones_reads_mapped_zone_ids_from_characters(self):
-        """#4062: when characters has zone_id, _member_zones maps each member
-        to its zone from a documented sample row, the independent source for
-        the expected mapping (not the code under test's own output)."""
+        """#4062: _member_zones maps each member to its zone from rows the
+        realm schema serves - the column is `zone` - with the documented
+        sample rows the independent source for the expected mapping (not the
+        code under test's own output)."""
         tree = ast.parse(SOURCE)
         node = next(
             n
@@ -240,8 +248,8 @@ class Wiring(unittest.TestCase):
         sample = [
             # #4062: Morwick's zone 28, Gorrk's zone 4, from the ticket's
             # 2026-12-10 outcome probe (idle-signature overseer_death rows).
-            {"name": "Morwick", "zone_id": 28},
-            {"name": "Gorrk", "zone_id": 4},
+            {"name": "Morwick", "zone": 28},
+            {"name": "Gorrk", "zone": 4},
         ]
 
         class _Cur:
