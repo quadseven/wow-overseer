@@ -473,6 +473,18 @@ class TheRaidSeats(unittest.TestCase):
             got.moves, {"Brug": "take quest:7848", "Crag": "take quest:7848"}
         )
 
+    def test_with_every_ready_seat_levelling_all_are_said_to_go(self):
+        # #4211 turns this case around: two seats at 57 and 56 both go, and the
+        # "level to 60 first" clause is gone (bridge half in test_attune_from_55).
+        got = attunestep.seat_moves(
+            seats_facts([member("Crag", level=57), member("Dug", level=56)])
+        )
+        self.assertIn("Crag, Dug go to Lothos Riftwaker", got.line)
+        self.assertNotIn("first", got.line)
+        self.assertEqual(
+            got.moves, {"Crag": "take quest:7848", "Dug": "take quest:7848"}
+        )
+
     def test_no_spawn_sends_nobody(self):
         got = attunestep.seat_moves(seats_facts([member("Brug")], spawn=None))
         self.assertEqual(got.moves, {})

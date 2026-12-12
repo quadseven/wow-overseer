@@ -8,6 +8,7 @@ first. A seat below 55 stays "not yet" and never holds back one who can
 """
 
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import attunestep
@@ -91,6 +92,26 @@ class TheBridgeSendsA57(unittest.TestCase):
         self.assertNotIn("levels to 60 first", lines[0])
         step = only_step(plan([m], cap=20000.0), SEAT)
         self.assertEqual(step.action, guildjobs.ATTUNE_ACTION)
+
+    def test_with_every_ready_seat_levelling_all_are_said_to_go(self):
+        # The case test_attunestep pinned as "none go" before #4211: two seats
+        # at 57 and 56, both levelling, both go and none is told to level first.
+        self.rows["FROM characters WHERE"] = [
+            {"name": SEAT, "level": 57, "race": 1},
+            {"name": "Dug", "level": 56, "race": 1},
+        ]
+        seats = [ready_seat(level=57), replace(ready_seat(level=56), name="Dug")]
+        self.assertTrue(all(guildjobs.levelling_first(m) for m in seats))
+        got, lines = bridge._seat_attunement(seats)
+        self.assertEqual(
+            {m.name: m.attune.command for m in got},
+            {SEAT: "take quest:7848", "Dug": "take quest:7848"},
+        )
+        self.assertEqual(len(lines), 1)
+        self.assertIn("go to Lothos Riftwaker", lines[0])
+        self.assertIn(SEAT, lines[0])
+        self.assertIn("Dug", lines[0])
+        self.assertNotIn("first", lines[0])
 
     def test_a_54_is_not_yet_and_given_no_walk(self):
         self.rows["FROM characters WHERE"] = [{"name": SEAT, "level": 54, "race": 1}]
