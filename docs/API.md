@@ -504,6 +504,24 @@ body is read.
 - Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
 - Example: `overseer get /api/v3/council family=grug`
 
+## `GET /api/v3/guild-raid/{id}`
+
+- Query: none
+- Answers: one guild's raid milestones, ranked blockers and attempts.
+- Example: `overseer get /api/v3/guild-raid/{id}`
+
+## `GET /api/v3/guilds`
+
+- Query: none
+- Answers: the guild comparison in one read: summaries, raid milestones and server verdicts.
+- Example: `overseer get /api/v3/guilds`
+
+## `GET /api/v3/guilds/{id}`
+
+- Query: none
+- Answers: one guild in one read: its summary, families, classes and runs.
+- Example: `overseer get /api/v3/guilds/{id}`
+
 ## `GET /api/v3/loot`
 
 - Query: `limit`, `cursor`
@@ -516,11 +534,23 @@ body is read.
 - Answers: the Now page in one read: shell facts, the realm's verdict, ranked attention, guilds, families and runs.
 - Example: `overseer get /api/v3/now`
 
+## `GET /api/v3/search`
+
+- Query: `q`, `limit`
+- Answers: the app's global search, bounded and enveloped.
+- Example: `overseer get /api/v3/search q=grug`
+
 ## `GET /api/v3/server`
 
 - Query: none
 - Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
 - Example: `overseer get /api/v3/server`
+
+## `GET /api/v3/shell`
+
+- Query: none
+- Answers: the realm's verdict, the family and guild lists, and the honest navigation counts.
+- Example: `overseer get /api/v3/shell`
 
 ## `GET /api/wall`
 
