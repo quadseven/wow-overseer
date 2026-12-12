@@ -1952,6 +1952,12 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             "quest_rewards": quest_rewards, "roster": names, "now": db_now}
 
 
+# The loot window's own caps, named once so a read at either cap can say
+# older stories or council reasons are unknown rather than absent.
+_LOOT_ROWS = 2000
+_LOOT_COUNCIL_ROWS = 200
+
+
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
     (mod-overseer#567), as rows for lootstory.build_loot.
@@ -1980,7 +1986,7 @@ def _fetch_loot() -> dict:
             "WHERE e.kind IN ('item_loot', 'item_given', 'item_equip') "
             "AND e.subject_quality >= %s "
             "AND e.last_seen >= NOW() - INTERVAL 14 DAY "
-            "ORDER BY e.last_seen DESC LIMIT 2000"
+            f"ORDER BY e.last_seen DESC LIMIT {_LOOT_ROWS}"
         )
         rows = rd.rows(
             base.format(story="e.item_guid, e.counterpart, e.via, e.source, "),
@@ -2019,8 +2025,34 @@ _LOOT_COUNCIL_SQL = (
     "item_quality, status, recipient, reason, decided_by, given_to, item_guid, "
     "outcome, opened_at, decided_at, given_at FROM overseer_loot_council "
     "WHERE opened_at >= NOW() - INTERVAL %d DAY "
-    "ORDER BY opened_at DESC LIMIT 200"
+    "ORDER BY opened_at DESC LIMIT " + str(_LOOT_COUNCIL_ROWS)
 )
+
+
+def loot_read(limit=lootstory.STORY_LIMIT) -> dict:
+    """The notable item stories /api/loot serves, as one public read.
+
+    The route and the v3 loot page share this read, so the event query,
+    the story sentences, the recorded story identity and the council
+    board are decided once and no caller reaches into a private handler
+    or copies a query. A limit of None hands back every story the source
+    window built, for a caller that pages the window itself. The source
+    caps ride the answer: at either cap, older stories or council
+    reasons are unknown, never absent.
+    """
+    fetched = _fetch_loot()
+    council = fetched.get("council_rows") or []
+    payload = lootstory.build_loot(
+        fetched["rows"], recap.zone_names(GEO.continents),
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        limit=limit, council=lootcouncil.by_item_guid(council),
+        clips=fetched.get("clips"))
+    payload["council"] = lootcouncil.board(council)
+    payload["source_rows"] = len(fetched["rows"])
+    payload["source_row_limit"] = _LOOT_ROWS
+    payload["source_at_limit"] = len(fetched["rows"]) >= _LOOT_ROWS
+    payload["council_at_limit"] = len(council) >= _LOOT_COUNCIL_ROWS
+    return payload
 
 
 def _fetch_loot_council_view() -> dict:
@@ -2440,7 +2472,7 @@ def _fetch_council() -> dict:
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
         thought_rows = rd.rows(
-            "SELECT character_name, text, created_at "  # noqa: S608
+            "SELECT id, character_name, text, created_at "  # noqa: S608
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
@@ -2472,7 +2504,34 @@ def _fetch_council() -> dict:
         db_now = rd.db_now()
     return {"thought_rows": thought_rows, "goal_rows": goal_rows,
             "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+            "roster_rows": roster_rows, "now": db_now,
+            "thought_limit": _COUNCIL_LINES}
+
+
+def council_read() -> dict:
+    """Every family's sitting and consensus, with the source cap said.
+
+    The public seam a transcript read composes: the same fetch and the
+    same council judgement /api/council serves, without the Chronicle
+    cards or the prospects a sitting page never draws. The thought
+    read's rows, cap and whether it arrived at that cap ride along, so
+    a caller can name earlier lines unknown rather than absent.
+    """
+    rows = _fetch_council()
+    limit = rows.get("thought_limit") or _COUNCIL_LINES
+    at_limit = len(rows["thought_rows"]) >= limit
+    # No db_now: naive UTC, exactly as build_council stands in for it.
+    now = rows["now"] or datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "families": [
+            council.family_sitting(
+                fam, names, rows["thought_rows"], rows["goal_rows"],
+                rows["level_rows"], rows["quest_titles"],
+                rows["roster_rows"], now, thought_at_limit=at_limit)
+            for fam, names in council.families_of(rows["roster_rows"])],
+        "source_rows": len(rows["thought_rows"]),
+        "source_limit": limit,
+        "source_at_limit": at_limit}
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
@@ -6648,15 +6707,7 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         # The Chronicle keeps the list it has drawn and says it may be
         # stale, like every other poll on the page.
-        fetched = _fetch_loot()
-        council = fetched.get("council_rows") or []
-        payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
-            council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
-        payload["council"] = lootcouncil.board(council)
-        return 200, payload
+        return 200, loot_read()
 
     @_get_route("thought query failed")
     def _thoughts(query: dict, _ctx) -> tuple[int, dict]:

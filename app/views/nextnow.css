@@ -1,0 +1,175 @@
+/* The Now preview. Repo tokens only: focus-visible and reduced motion are
+   already global in app.css, so this sheet adds layout and tone, not a second
+   palette or motion system. Long server words wrap in place; no fixed width
+   here can push a 375px phone sideways. */
+
+.nextnow {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  max-width: 1180px;
+  width: 100%;
+}
+.nextnow h3,
+.nextnow p,
+.nextnow li,
+.nextnow dd,
+.nextnow .nn-partial,
+.nextnow .state {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nextnow a { max-width: 100%; overflow-wrap: anywhere; }
+.nextnow .state > div { min-width: 0; }
+.nextnow .member { white-space: normal; }
+
+.nn-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 16px;
+  box-shadow: inset 3px 0 0 var(--color-neutral-500);
+}
+.nn-lead[data-tone="ok"] { box-shadow: inset 3px 0 0 var(--ok); }
+.nn-lead[data-tone="warn"] { box-shadow: inset 3px 0 0 var(--warn); }
+.nn-lead[data-tone="bad"] { box-shadow: inset 3px 0 0 var(--bad); }
+.nn-lead-main { min-width: 0; }
+.nn-lead-verdict { font-size: var(--fs-4); font-weight: 500; line-height: 1.25; }
+.nn-age { color: var(--color-neutral-400); font-size: var(--fs-1); margin-top: 4px; }
+.nn-server { justify-self: end; }
+.nn-partial {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--warn-line);
+  color: var(--color-neutral-300);
+}
+.nn-partial strong { color: var(--warn); font-weight: 500; }
+
+.nn-list,
+.nn-grid {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.nn-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.nn-row {
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: inset 3px 0 0 var(--color-neutral-500);
+  /* Attention can be a long list. Skip off-screen row layout and paint,
+     with a close starting height so the scroll bar does not jump far. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
+}
+.nn-row[data-tone="warn"] { box-shadow: inset 3px 0 0 var(--warn); }
+.nn-row[data-tone="bad"] { box-shadow: inset 3px 0 0 var(--bad); }
+.nn-row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.nn-card { gap: 10px; padding: 14px; }
+.nn-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.nn-card-head h3 { flex: 1 1 auto; }
+.nn-link { color: var(--color-text); text-decoration-color: var(--color-accent); }
+.nn-link:hover { color: var(--color-accent-200); }
+.nn-meta { color: var(--color-neutral-400); font-size: var(--fs-1); }
+.nn-meta .nn-link { color: var(--color-accent-300); }
+.nn-note { color: var(--color-neutral-400); font-size: var(--fs-1); }
+.nn-blocker { color: var(--warn); }
+
+.nn-verdict {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 3px 8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--color-divider);
+  color: var(--color-neutral-300);
+  font-size: var(--fs-1);
+  line-height: 1.3;
+  text-align: center;
+}
+.nn-verdict[data-tone="ok"] { color: var(--ok); }
+.nn-verdict[data-tone="warn"] { color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.nn-verdict[data-tone="bad"] { color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad-line); }
+
+.nn-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  min-width: 0;
+}
+.nn-facts div { min-width: 0; }
+.nn-facts dt { color: var(--color-neutral-500); font-size: var(--fs-1); }
+.nn-facts dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.nn-facts-small { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.nn-readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  box-shadow: inset 0 1px 0 var(--color-divider);
+}
+.nn-readiness strong { font-weight: 500; }
+.nn-milestones,
+.nn-party,
+.nn-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.nn-milestones li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  color: var(--color-neutral-300);
+  font-size: var(--fs-1);
+}
+.nn-milestones li span:last-child {
+  flex: none;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.nn-party li,
+.nn-member {
+  padding: 6px 0;
+  box-shadow: inset 0 1px 0 var(--color-divider);
+  min-width: 0;
+}
+.nn-party .nn-meta,
+.nn-member .nn-meta { display: block; }
+
+@media (max-width: 559.98px) {
+  .nextnow { gap: 16px; }
+  .nn-lead { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .nn-server { justify-self: start; }
+  .nn-card-head { flex-direction: column; }
+  .nn-verdict { text-align: left; }
+  .nn-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Every link in this preview is a real touch target where a finger can
+   reach it: any coarse pointer (a touch screen can sit behind a fine
+   primary one), or a phone width. A wide fine pointer keeps denser rows. */
+@media (any-pointer: coarse), (max-width: 559.98px) {
+  .nextnow a {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
