@@ -57,12 +57,17 @@ class EventQuests(unittest.TestCase):
             with self.subTest(zone=zone):
                 self.assertIsNone(quest_plan(quest_row(), zone).move)
 
-    def test_a_quest_with_an_area_trigger_remains_available(self):
+    def test_a_quest_with_an_area_trigger_stays_open_to_the_guild(self):
+        # Roster members can earn the trigger's credit, so the guild pick keeps it.
         quest = quest_row(area_trigger=1)
         self.assertEqual(open_quests(quest), {REDRIDGE: 1})
-        plan = quest_plan(quest)
-        self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TAKE, QUEST))
-        self.assertEqual(plan.broken, ())
+
+    def test_a_lone_quester_skips_an_area_trigger_quest_with_its_reason(self):
+        # An off-roster quester cannot earn trigger credit: skipped, not taken.
+        plan = quest_plan(quest_row(area_trigger=1))
+        self.assertIsNone(plan.move)
+        (broken,) = plan.broken
+        self.assertEqual(broken.reason, questers.AREA_TRIGGER)
 
     def test_repeatable_quests_keep_their_treatment(self):
         quest = quest_row(special=1)
