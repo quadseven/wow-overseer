@@ -42,27 +42,39 @@ def tracker_refs(text):
     return [m.group(0) for m in TRACKER_REF.finditer(text)]
 
 
+def ref(repo, number):
+    """A `<repo>#N` sample, joined at run time so this file never holds the
+    shape the public leak scan flags."""
+    return f"{repo}#{number}"
+
+
 class ThePatternMatchesTheScrubbedShapes(unittest.TestCase):
     def test_a_bare_reference_to_another_repo_is_caught(self):
         self.assertEqual(
-            tracker_refs("sit in different groups (some-tracker#3173);"),
-            ["some-tracker#3173"],
+            tracker_refs(f"sit in different groups ({ref('some-tracker', 3173)});"),
+            [ref("some-tracker", 3173)],
         )
 
     def test_an_owner_qualified_reference_is_caught_whole(self):
         self.assertEqual(
-            tracker_refs("(owning ticket `an-owner/other-repo#1573`)."),
-            ["an-owner/other-repo#1573"],
+            tracker_refs(f"(owning ticket `{ref('an-owner/other-repo', 1573)}`)."),
+            [ref("an-owner/other-repo", 1573)],
         )
 
     def test_a_reference_in_a_docstring_first_line_is_caught(self):
         self.assertEqual(
-            tracker_refs('"""Step down a dungeon, and back up (other-repo#767).'),
-            ["other-repo#767"],
+            tracker_refs(
+                f'"""Step down a dungeon, and back up ({ref("other-repo", 767)}).'
+            ),
+            [ref("other-repo", 767)],
         )
 
     def test_this_repos_own_references_pass(self):
-        for text in ("see #3669", "wow-overseer#4018", "an-owner/wow-overseer#4018"):
+        for text in (
+            "see #3669",
+            ref("wow-overseer", 4018),
+            ref("an-owner/wow-overseer", 4018),
+        ):
             with self.subTest(text=text):
                 self.assertEqual(tracker_refs(text), [])
 
