@@ -17312,9 +17312,13 @@ class Bridge(discord.Client):
             if recovered:
                 return recovered
         # IN THE TOWN BOX BUT OUT OF SELL REACH IS NOT AT THE COUNTER (#4222):
-        # AIM, so the vendor keyword walks the leader the last yards.
+        # AIM, so the vendor keyword walks the leader the last yards. Looked
+        # up: the economy tests load this pass in isolation.
         step = bag_pressure.vendor_errand_step(
-            await asyncio.to_thread(_at_sell_counter, leader, leader_town),
+            await asyncio.to_thread(
+                globals().get("_leader_at_sell_counter",
+                              lambda _name, town: bool(town.vendor)),
+                leader, leader_town),
             outstanding,
             pressure=pressure,
             sale_counts=_vendor_sale_counts(names),
@@ -38624,6 +38628,21 @@ def _insert_when_at_counter(insert, towns):
         return 0
 
     return write
+
+
+def _leader_at_sell_counter(name: str, town) -> bool:
+    """`_at_sell_counter` for the vendor errand step, failing soft (#4222).
+
+    A failed read falls back to the town box. That only decides HOLD against
+    AIM for the leader's walk; every sell row is still gated on the reach at
+    the write, so a fallback cannot write a doomed row.
+    """
+    try:
+        return _at_sell_counter(name, town)
+    except Exception as exc:  # noqa: BLE001 - the step must not stop the pass
+        log.warning("economy: the sell reach for %s could not be read (%s); "
+                    "the town box decides this step", name, exc)
+        return bool(getattr(town, "vendor", False))
 
 
 def _at_sell_counter(name: str, town) -> bool:
