@@ -169,7 +169,16 @@ class TheLootPage(unittest.TestCase):
         self.assertTrue(answer["data"]["page"]["source_at_limit"])
 
     def test_a_failed_source_is_null_stories_never_an_empty_fortnight(self):
-        code, answer = get(error=OSError("private words"))
+        # The module mutes this logger for the other tests; here the
+        # failure must reach the log, and its words must stay out of the body.
+        logger = logging.getLogger("apiv3.loot")
+        logger.disabled = False
+        try:
+            with self.assertLogs("apiv3.loot", level="ERROR") as logged:
+                code, answer = get(error=OSError("private words"))
+        finally:
+            logger.disabled = True
+        self.assertIn("private words", "\n".join(logged.output))
         self.assertEqual(code, 200)
         self.assertTrue(answer["partial"])
         self.assertIsNone(answer["data"]["stories"])
