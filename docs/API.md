@@ -504,6 +504,12 @@ body is read.
 - Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
 - Example: `overseer get /api/v3/council family=grug`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/guild-raid/{id}`
 
 - Query: none
@@ -545,6 +551,18 @@ body is read.
 - Query: none
 - Answers: one quest with its recorded attempts.
 - Example: `overseer get /api/v3/quests/{id}`
+
+## `GET /api/v3/search`
+
+- Query: `q`, `limit`
+- Answers: the app's global search, bounded and enveloped.
+- Example: `overseer get /api/v3/search q=grug`
+
+## `GET /api/v3/shell`
+
+- Query: none
+- Answers: the realm's verdict, the family and guild lists, and the honest navigation counts.
+- Example: `overseer get /api/v3/shell`
 
 ## `GET /api/wall`
 
