@@ -504,6 +504,12 @@ body is read.
 - Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
 - Example: `overseer get /api/v3/council family=grug`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/guild-raid/{id}`
 
 - Query: none
