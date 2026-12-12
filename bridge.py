@@ -1641,24 +1641,24 @@ def _member_zones(names: list) -> dict:
     if not names:
         return {}
     placeholders = ",".join(["%s"] * len(names))
-    with _connect() as conn, conn.cursor() as cur:
-        try:
+    try:
+        with _connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT name, zone_id FROM characters WHERE name IN (%s)"
                 % placeholders,
                 names,
             )
-        except pymysql.err.OperationalError as exc:
-            # 1054 is ER_BAD_FIELD_ERROR. Matched on the code, not the message
-            # text, which is localised.
-            if exc.args and exc.args[0] == 1054:
-                log.warning(
-                    "characters has no zone_id column - no member's zone is "
-                    "known, so `new rpg` is granted as before"
-                )
-                return {}
-            raise
-        return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
+            return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
+    except pymysql.err.OperationalError as exc:
+        # 1054 is ER_BAD_FIELD_ERROR. Matched on the code, not the message
+        # text, which is localised.
+        if exc.args and exc.args[0] == 1054:
+            log.warning(
+                "characters has no zone_id column - no member's zone is "
+                "known, so `new rpg` is granted as before"
+            )
+            return {}
+        raise
 
 
 def _aimed_names() -> set:
