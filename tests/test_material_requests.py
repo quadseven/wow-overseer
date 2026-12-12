@@ -263,6 +263,13 @@ class PendingRequestsAreActedOnOnce(unittest.TestCase):
         back = cr.route_from_memo(memo, 1000.0)
         self.assertEqual((back.seen, back.base, back.since), (None, 0, 50.0))
 
+    def test_a_memo_written_before_the_unanswered_flag_still_reads(self):
+        """A route memo from before #3643 has no `unanswered` key at all."""
+        self._take([_request()], now=50.0)
+        memo = cr.route_memo(next(iter(self.pending.values())), 1000.0)
+        del memo["unanswered"]
+        self.assertFalse(cr.route_from_memo(memo, 1000.0).unanswered)
+
 
 class AGathererElsewhereClosesItsRoute(unittest.TestCase):
     def setUp(self):
@@ -449,7 +456,7 @@ class TheBridgeRoutesTheRequests(unittest.TestCase):
         """The bridge supplies the live zone's node and skinning facts."""
         body = self._body("_material_routes")
         self.assertIn("_fetch_zone_gathering_minimums, leader", body)
-        self.assertIn("zone_minimums, listed))", body)
+        self.assertIn("zone_minimums, listed,\n            names)", body)
         self.assertIn("g.zoneId = %s", self.source)
         self.assertIn("c.zoneId = %s", self.source)
         self.assertIn(
@@ -576,6 +583,373 @@ class ABuyRouteTheHouseCannotFillFallsBackToGather(unittest.TestCase):
         plan = cr.rhythm(cr.requested_stands(stands, routes), cr.MODE_CRAFT)
         self.assertEqual(plan.mode, cr.MODE_CRAFT)
 
+    def test_an_unanswered_buy_route_does_not_hold_the_family_on_craft(self):
+        """The house was read and lists none, so the purchase is not supplied.
+
+        Inside the window the route stays a buy - the auction pass still sees
+        it and still finds nothing - but a purchase nothing can fill must not
+        silence the vote the way one the house can fill does.
+        """
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed={PEACEBLOOM: 0},
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(route.how, cr.ROUTE_BUY)
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.SHORT)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_GATHER)
+        self.assertTrue(plan.changed)
+        self.assertNotIn("while those routes are supplied", cr.report(plan))
+
+    def test_a_buy_route_the_house_can_fill_still_holds_the_family_crafting(self):
+        """The control: a purchase the house answers keeps its routed stand."""
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed={PEACEBLOOM: 5},
+        )
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.ROUTED)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_CRAFT)
+        self.assertIn("while those routes are supplied", cr.report(plan))
+
+    def test_a_buy_route_whose_listings_were_not_read_keeps_its_routed_stand(self):
+        """`listed is None` is "not read", never "none listed": nothing changes.
+
+        This is the guard on the whole change: a house that could not be read
+        must not be read as a house with nothing in it.
+        """
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            {},
+            600.0,
+            zone_minimums={},
+            listed=None,
+        )
+        stands = (cr.stand("Ugga", 2330, {PEACEBLOOM: 0}),)
+        out = cr.requested_stands(stands, cr.open_routes(self.pending))
+        self.assertEqual(out[0].verdict, cr.ROUTED)
+        plan = cr.rhythm(out, cr.MODE_CRAFT)
+        self.assertEqual(plan.mode, cr.MODE_CRAFT)
+
+
+def _pass(pending, request, kinds, skills, held, now, listed):
+    """One material pass in the order `bridge._material_routes` runs it."""
+    expired = cr.expire_requests(pending, now)
+    settled = cr.settle_requests(pending, held)
+    moved = cr.escalate_requests(pending, now, listed, kinds, skills)
+    routed = cr.take_requests(
+        pending, [request] if request else [], kinds, skills, held, now, None, listed
+    )
+    return expired, settled, moved, routed
+
+
+class AnEmptyAuctionDoesNotEraseGatheredProgress(unittest.TestCase):
+    """Two passes past the window with no listings and a family herbalist
+    gathering: the request settles at what the gatherer has collected, and the
+    zero-stock passes report no purchase transition."""
+
+    def setUp(self):
+        self.pending = {}
+        self.kinds = {PEACEBLOOM: HERB}
+        self.skills = {"Uzza": {"alchemy": 14}, "Gatherer": {"herbalism": 132}}
+        self.listed = {PEACEBLOOM: 0}
+        self.request = _request(
+            name="Uzza", entry=PEACEBLOOM, detail="short 4x Peacebloom (needs 4, has 0)"
+        )
+        cr.take_requests(
+            self.pending,
+            [self.request],
+            self.kinds,
+            self.skills,
+            {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): 0},
+            0.0,
+            None,
+            self.listed,
+        )
+        route = next(iter(self.pending.values()))
+        self.assertEqual(
+            (route.how, route.who, route.base), (cr.ROUTE_GATHER, "Gatherer", 0)
+        )
+
+    def _pass(self, now, gathered):
+        held = {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): gathered}
+        return _pass(
+            self.pending, self.request, self.kinds, self.skills, held, now, self.listed
+        )
+
+    def test_two_passes_with_no_listings_settle_at_the_gathered_four(self):
+        window = cr.GATHER_SECONDS + 1
+        _, settled, moved, routed = self._pass(window, gathered=2)
+        self.assertEqual((settled, moved, routed), ([], [], []))
+        route = next(iter(self.pending.values()))
+        self.assertEqual(
+            (route.how, route.who, route.base), (cr.ROUTE_GATHER, "Gatherer", 0)
+        )
+
+        _, settled, moved, routed = self._pass(window + 60, gathered=4)
+        self.assertEqual(moved, [])
+        self.assertEqual(routed, [])
+        self.assertEqual(len(settled), 1)
+        self.assertEqual(cr.open_routes(self.pending), [])
+
+    def test_no_pass_after_the_window_reports_a_purchase(self):
+        for step in range(1, 4):
+            _, _, moved, _ = self._pass(cr.GATHER_SECONDS + step * 60, gathered=step)
+            self.assertEqual(moved, [])
+            self.assertEqual(
+                [r.how for r in cr.open_routes(self.pending)], [cr.ROUTE_GATHER]
+            )
+
+
+class AStockedMarketTakesOverOnce(unittest.TestCase):
+    """The control: a reagent the house lists is bought after the window,
+    with the route's owner unchanged and no second buy command."""
+
+    def setUp(self):
+        self.pending = {}
+        self.kinds = {PEACEBLOOM: HERB}
+        self.skills = {"Uzza": {"alchemy": 14}, "Gatherer": {"herbalism": 132}}
+        self.request = _request(
+            name="Uzza", entry=PEACEBLOOM, detail="short 4x Peacebloom (needs 4, has 0)"
+        )
+        cr.take_requests(
+            self.pending,
+            [self.request],
+            self.kinds,
+            self.skills,
+            {("Gatherer", PEACEBLOOM): 0},
+            0.0,
+            None,
+            {PEACEBLOOM: 5},
+        )
+
+    def test_a_listed_reagent_is_bought_once_by_the_same_owner(self):
+        held = {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): 2}
+        _, _, moved, routed = _pass(
+            self.pending,
+            self.request,
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 1,
+            {PEACEBLOOM: 5},
+        )
+        self.assertEqual([r.how for r in moved], [cr.ROUTE_BUY])
+        self.assertEqual(moved[0].who, "Gatherer")
+        self.assertEqual(routed, [])
+        self.assertEqual([r.how for r in cr.open_routes(self.pending)], [cr.ROUTE_BUY])
+
+        _, _, moved, routed = _pass(
+            self.pending,
+            self.request,
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 60,
+            {PEACEBLOOM: 5},
+        )
+        self.assertEqual((moved, routed), ([], []))
+        self.assertEqual([r.how for r in cr.open_routes(self.pending)], [cr.ROUTE_BUY])
+
+
+class AFallbackKeepsTheGatherersBase(unittest.TestCase):
+    """A route bought while stocked whose market then empties goes back to
+    the same gatherer with its base kept, so only gathering since routing
+    counts."""
+
+    def setUp(self):
+        self.pending = {}
+        self.kinds = {PEACEBLOOM: HERB}
+        self.skills = {"Uzza": {"alchemy": 14}, "Gatherer": {"herbalism": 132}}
+        self.request = _request(
+            name="Uzza", entry=PEACEBLOOM, detail="short 4x Peacebloom (needs 4, has 0)"
+        )
+        cr.take_requests(
+            self.pending,
+            [self.request],
+            self.kinds,
+            self.skills,
+            {("Gatherer", PEACEBLOOM): 3},
+            0.0,
+            None,
+            {PEACEBLOOM: 5},
+        )
+
+    def test_the_fallback_counts_only_what_the_gatherer_gathers_after_routing(self):
+        window = cr.GATHER_SECONDS + 1
+        _pass(
+            self.pending,
+            self.request,
+            self.kinds,
+            self.skills,
+            {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): 3},
+            window,
+            {PEACEBLOOM: 5},
+        )
+        _, settled, moved, routed = _pass(
+            self.pending,
+            self.request,
+            self.kinds,
+            self.skills,
+            {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): 5},
+            window + 60,
+            {PEACEBLOOM: 0},
+        )
+        self.assertEqual((moved, routed, settled), ([], [], []))
+        route = next(iter(self.pending.values()))
+        self.assertEqual(
+            (route.how, route.who, route.base), (cr.ROUTE_GATHER, "Gatherer", 3)
+        )
+
+        _, settled, _, _ = _pass(
+            self.pending,
+            self.request,
+            self.kinds,
+            self.skills,
+            {("Uzza", PEACEBLOOM): 0, ("Gatherer", PEACEBLOOM): 7},
+            window + 120,
+            {PEACEBLOOM: 0},
+        )
+        self.assertEqual(len(settled), 1)
+
+
+class TheBridgeHandsEscalationTheListings(unittest.TestCase):
+    def test_material_routes_gives_escalation_the_listings_and_trades(self):
+        source = BRIDGE.read_text()
+        start = source.index("    async def _material_routes(")
+        end = source.index("\n    async def ", start + 1)
+        body = " ".join(source[start:end].split())
+        self.assertIn(
+            "escalate_requests( pending, now, listed, kinds, skills, names))", body
+        )
+        self.assertLess(body.index("listed = await"), body.index("escalate_requests("))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnUnrelatedFamilyPassLeavesAnotherFamilyRouteInPlace(unittest.TestCase):
+    """A pass scoped to one family does not touch another family's pending
+    material routes, whether they are gathering or buying."""
+
+    def setUp(self):
+        self.pending = {}
+        self.kinds = {PEACEBLOOM: HERB}
+        self.skills = {
+            "OtherCrafter": {"alchemy": 14},
+            "OtherGatherer": {"herbalism": 10},
+            "FirstGatherer": {"herbalism": 10},
+        }
+
+    def _gather_route(self):
+        request = cr.MaterialRequest(
+            "OtherCrafter",
+            100,
+            PEACEBLOOM,
+            "Peacebloom",
+            4,
+            4,
+            event_id=7,
+            occurrence=1,
+        )
+        return cr.Route(request, cr.ROUTE_GATHER, "OtherGatherer", base=0)
+
+    def _buy_route(self):
+        request = cr.MaterialRequest(
+            "OtherCrafter",
+            101,
+            PEACEBLOOM,
+            "Peacebloom",
+            4,
+            4,
+            event_id=8,
+            occurrence=1,
+        )
+        return cr.Route(request, cr.ROUTE_BUY, "OtherCrafter", unanswered=False)
+
+    def test_an_overdue_zero_stock_gather_route_stays_gather(self):
+        route = self._gather_route()
+        self.pending["OtherCrafter:%d" % PEACEBLOOM] = route
+        names = ["FirstFamilyHead", "FirstGatherer"]
+        held = {("FirstGatherer", PEACEBLOOM): 0}
+        cr.escalate_requests(
+            self.pending,
+            cr.GATHER_SECONDS + 1,
+            {PEACEBLOOM: 0},
+            self.kinds,
+            self.skills,
+            names,
+        )
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 1,
+            None,
+            {PEACEBLOOM: 0},
+            names,
+        )
+        self.assertEqual(
+            (
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].base,
+            ),
+            (cr.ROUTE_GATHER, "OtherGatherer", 0),
+        )
+
+    def test_an_overdue_buy_route_stays_buy_and_its_owner(self):
+        route = self._buy_route()
+        self.pending["OtherCrafter:%d" % PEACEBLOOM] = route
+        names = ["FirstFamilyHead", "FirstGatherer"]
+        held = {("FirstGatherer", PEACEBLOOM): 0}
+        cr.escalate_requests(
+            self.pending,
+            cr.GATHER_SECONDS + 1,
+            {PEACEBLOOM: 0},
+            self.kinds,
+            self.skills,
+            names,
+        )
+        cr.take_requests(
+            self.pending,
+            [],
+            self.kinds,
+            self.skills,
+            held,
+            cr.GATHER_SECONDS + 1,
+            None,
+            {PEACEBLOOM: 0},
+            names,
+        )
+        self.assertEqual(
+            (
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].how,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].who,
+                self.pending["OtherCrafter:%d" % PEACEBLOOM].unanswered,
+            ),
+            (cr.ROUTE_BUY, "OtherCrafter", False),
+        )

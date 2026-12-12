@@ -1,20 +1,27 @@
-# A family on farm:mining raises a mining skill number (wow-overseer issue 2466). The control never gives a
-# farm job the gather and loot strategies, so the bots stand beside a node and pick nothing: no skill moves.
-# Every member of the Zug family is seeded at Mining 5 of 75 with the Mining spell, so any vein the family
-# opens is a guaranteed skill-up and a rise cannot come from anywhere but a pick; the family starts beside
-# Gazlowe in the Barrens and is grouped around Zug so the followers walk with the leader (a solo headless
-# bot has no master). The act waits for the cast to be online, because a job row for a character who is not
-# online is refused. Four backpack slots are freed for every member so a pick has somewhere to land.
+# A family on farm:mining gains Mining skill in treatment while control fails (wow-overseer issue 2466).
+# The first decree pinned the strategy grant (pull 2467): its treatment received the farm order and still
+# gained no Mining (run 12fe9e-t1), so a control from before that merge would differ from a current
+# treatment by everything since, not by one fix. The change that landed after the failed run is the
+# gathering-tool fix (pull 3606): a valid farm order checks for the trade tool a member is missing and
+# walks to a vendor for it, where before a farm job was neither quest nor craft and the supply pass never
+# bought one. fix.commit names that merge, so the control lacks it and the treatment carries it.
+# Every member of the Zug family is seeded at Mining 5 of 75 with the Mining spell, so a rise cannot come
+# from anywhere but a pick; the family starts beside Gazlowe in the Barrens and is grouped around Zug so
+# the followers walk with the leader (a solo headless bot has no master). The act waits for the cast to be
+# online, because a job row for a character who is not online is refused. Four backpack slots are freed
+# for every member so a pick has somewhere to land. Cast, ceiling, act and observations are unchanged
+# from the first decree; no item is seeded or taken away, so whether the template family already holds a
+# pick is shown only by a run.
 # Scope: a Mining value above the seeded 5 for at least one member at the end. The strategies themselves
 # are in the bot's memory, not a table, so the skill number is the evidence, as the ticket's box says.
-# Fix: wow-overseer pull 2467.
+# Fix: wow-overseer pull 3606.
 decree: v1
 id: farm-job-grants-gather-and-loot-strategies
 proves:
   - repo: quadseven/wow-overseer
     issue: 2466
-    criterion: "Live: a family on farm:mining raises a mining skill number."
-fix: {repo: quadseven/wow-overseer, commit: "6b1445aeec7ae35cbdcc6aa4090cd8e11db0a6db"}
+    criterion: "A valid proving run shows a farm:mining family gain Mining skill in treatment while control fails."
+fix: {repo: quadseven/wow-overseer, commit: "e4f6cfc37031d4cd78f1e8ddf36a9ac6f923f058"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 1h

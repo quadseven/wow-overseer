@@ -191,13 +191,25 @@ class TheBridgeGate(unittest.TestCase):
         self.inner.wanted[7001] = ()
         self.bridge._insert_sell(self.inner.candidate("Grug", 7001, 2))
         written = self.inner.inserts()
-        self.assertEqual(len(written), 2)
-        give, breakdown = written
+        # The give alone (#2411): a named disenchant written now could time
+        # out while the gift is still in transit.
+        self.assertEqual(len(written), 1)
+        give = written[0]
         self.assertEqual(give[1][:3], ("Grug", "guid:7001", "give"))
         self.assertEqual(give[1][3], "Og")
+        self.assertFalse(any("'sell'" in sql for sql, _p in written))
+        # Once Og carries it, the arrival pass names the disenchant.
+        self.assertEqual(self.bridge._write_arrived_disenchant("Og", 7001), 1)
+        breakdown = self.inner.inserts()[1]
         self.assertIn("'disenchant'", breakdown[0])
         self.assertEqual(breakdown[1][0], "Og")
-        self.assertFalse(any("'sell'" in sql for sql, _p in written))
+        self.assertEqual(breakdown[1][1], "guid:7001 count:1")
+
+    def test_an_arrival_that_became_an_upgrade_is_not_broken_down(self):
+        self.inner.facts[7008] = green(item_guid=7008)
+        self.inner.wanted[7008] = ("Zrog",)
+        self.assertEqual(self.bridge._write_arrived_disenchant("Og", 7008), 0)
+        self.assertEqual(self.inner.inserts(), [])
 
     def test_a_valuable_green_is_neither_given_nor_sold(self):
         self.inner.facts[7002] = green(item_guid=7002)
@@ -374,10 +386,11 @@ class OneGivePerCopy(unittest.TestCase):
 
     def test_the_sale_path_first_then_the_plan_gift_writes_one_give(self):
         self.assertTrue(self.bridge._disenchant_instead("Grug", 8001))
-        # The give and the enchanter's own disenchant, and no second give.
-        self.assertEqual(self.kinds(), ["give", "disenchant"])
+        # The give alone: the enchanter's named disenchant waits until the
+        # gift actually lands (#2411), and no second give is written.
+        self.assertEqual(self.kinds(), ["give"])
         self.assertEqual(self.bridge._insert_guild_gift(self.gift), 0)
-        self.assertEqual(self.kinds(), ["give", "disenchant"])
+        self.assertEqual(self.kinds(), ["give"])
 
     def test_the_check_and_the_insert_are_one_statement(self):
         STATEMENTS.clear()

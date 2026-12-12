@@ -1,0 +1,99 @@
+# The raid timeline names each Molten Core boss it credits (mod-overseer issue 1459). Before the fix a boss
+# row carried only a count ("1 encounter done, 4 of 10 in all"); after it the module also writes one row per
+# newly DONE boss slot, "<boss> done" (RaidTimelineEvents in overseer_decisions.cpp), and keeps the count row.
+# The cast starts at the outside Molten Core staging point and must enter the newly bound, empty instance
+# through the real raid door. The lineup is explicitly seeded for Grug's moltencore order from cast members.
+# Scope: only the boss half of the live box is asserted. A wipe ("wipe on <boss>") cannot be arranged on
+# purpose, so the criterion below is narrower than the box and matches no checkbox; a pass posts evidence
+# and ticks nothing. The kept count row is checked too, so a fix that dropped it would fail.
+# Fix: mod-overseer pull 1463 (squash commit below).
+decree: v1
+id: molten-core-timeline-names-credited-boss
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1459, criterion: "a credited Molten Core boss writes a boss row that names it (for example 'Lucifron done') beside the kept count row (the wipe row is not asserted here)"}
+fix: {repo: quadseven/mod-overseer, commit: "e801a127fca59ceffca24a125cd103205ad3dcd7"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 2h
+cast:
+  - who: family:grug
+    set: {alive: true, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+  - who: family:zug
+    set: {alive: true, at: {captured: moltencore-raid-staging}}
+    ceiling: "nothing granted but position"
+arrange:
+  - instance: {map: "Molten Core", as: mc, bind: family:grug}
+  - group: {members: [family:grug, family:zug], leader: Grug}
+  - raid_seats: {family: Grug, keyword: moltencore, seats: [{who: family:grug, role: dps}, {who: family:zug, role: dps}]}
+act:
+  - at: 0s
+    roster: {who: family:grug, job: "raid:moltencore"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: cast-starts-at-the-outside-entrance
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger_teleport a ON a.ID = 2890
+      WHERE c.guid IN (@cast) AND c.map = a.target_map
+        AND POW(c.position_x - a.target_position_x, 2)
+          + POW(c.position_y - a.target_position_y, 2)
+          + POW(c.position_z - a.target_position_z, 2) <= 1600
+    expect: {scalar: ">= 5"}
+  - name: seats-were-written-for-the-ordered-family-and-cast
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_raid_seat
+      WHERE family = 'Grug' AND keyword = 'moltencore'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+    expect: {scalar: ">= 5"}
+  - name: the-raid-job-reached-the-head
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grug' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'raid:moltencore' AND created_at >= @t0
+        AND status IN ('applied', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: raid-entered-molten-core
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run WHERE map_id = 409 AND started_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: the-raid-reached-enter
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'phase'
+        AND phase = 'ENTER' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  # A newly completed boss in the bound instance establishes that a credit was owed a row.
+  - name: encounter-credited
+    role: precondition
+    when: end
+    encounter: {instance: mc, boss: "Any Molten Core boss"}
+  - name: the-count-row-is-kept
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
+        AND detail LIKE '% encounter% done, % of 10 in all'
+    expect: {scalar: ">= 1"}
+  - name: a-boss-row-names-the-boss
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_dungeon_run_event
+      WHERE family = 'Grug' AND portal = 'moltencore' AND kind = 'boss' AND created_at >= @t0
+        AND detail REGEXP '^(Lucifron|Magmadar|Gehennas|Garr|Shazzrah|Baron Geddon|Golemagg the Incinerator|Sulfuron Harbinger|Majordomo Executus|Ragnaros) done$'
+    expect: {scalar: ">= 1"}

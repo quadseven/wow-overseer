@@ -63,14 +63,56 @@ def compare(
 ) -> list:
     """What differs between the claims the record holds and what was observed."""
     problems = []
-    want = {r["run"]: r for r in expected.get("runs", [])}
-    got = {r["run"]: r for r in observed.get("runs", [])}
-    for run in sorted(set(want) | set(got)):
-        if want.get(run) != got.get(run):
+    if isinstance(expected.get("runs"), dict) or isinstance(observed.get("runs"), dict):
+        problems.extend(
+            _compare_tallies(expected.get("runs"), observed.get("runs"), words)
+        )
+    else:
+        want = {r["run"]: r for r in expected.get("runs", [])}
+        got = {r["run"]: r for r in observed.get("runs", [])}
+        for run in sorted(set(want) | set(got)):
+            if want.get(run) != got.get(run):
+                problems.append(
+                    "run %s: %s %s, %s %s"
+                    % (run, words[0], want.get(run), words[1], got.get(run))
+                )
+    problems.extend(
+        _compare_items(expected.get("items", []), observed.get("items", []), words)
+    )
+    return problems
+
+
+def _compare_tallies(want, got, words: tuple) -> list:
+    """Goal run tallies, one problem per tally that differs."""
+    want = want if isinstance(want, dict) else {}
+    got = got if isinstance(got, dict) else {}
+    return [
+        "runs.%s: %s %s, %s %s" % (key, words[0], want.get(key), words[1], got.get(key))
+        for key in sorted(set(want) | set(got))
+        if want.get(key) != got.get(key)
+    ]
+
+
+def _item_text(claim: dict) -> str:
+    return "%s %s (%s)" % (claim["member"], claim["entry"], claim["source"])
+
+
+def _compare_items(want: list, got: list, words: tuple) -> list:
+    """Gear claims as a multiset: each claim the record holds must be observed
+    once, and each observed claim the record lacks is a problem."""
+    remaining = list(got)
+    problems = []
+    for claim in want:
+        if claim in remaining:
+            remaining.remove(claim)
+        else:
             problems.append(
-                "run %s: %s %s, %s %s"
-                % (run, words[0], want.get(run), words[1], got.get(run))
+                "item %s: %s it, %s nothing" % (_item_text(claim), words[0], words[1])
             )
+    for claim in remaining:
+        problems.append(
+            "item %s: %s nothing, %s it" % (_item_text(claim), words[0], words[1])
+        )
     return problems
 
 

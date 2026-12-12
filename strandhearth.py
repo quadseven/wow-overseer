@@ -30,8 +30,16 @@ WATCHED_STATES = (WALKING_BACK, HELD_TOO_FAR)
 # "following" with nothing driving it, then the hold starts again. The watch
 # forgot the member each time the word changed, so no clock ever ran out and the
 # stone was never used. A "following" member this far out is watched too.
+#
+# FROM MIN_YARDS, NOT FROM THE FOOT LIMIT (#3731). The floor was the module's
+# CATCH_UP_FOOT_LIMIT_YARDS (1500), on the reading that its catch-up walks a
+# nearer member back. Read live on 2026-12-12, it did not: Ot, Utta and Trog
+# read "following" at 341, 772 and 1050 yards and stood still, the watch
+# dropped them every pass ("watching 1"), and the family sat at the bag floor
+# with no vendor in their reach. The not-closing clock is what tells a member
+# that is catching up from one that is stuck, at any distance.
 FOLLOWING = "following"
-FOLLOWING_FAR_YARDS = 1500.0  # the module's CATCH_UP_FOOT_LIMIT_YARDS
+FOLLOWING_FAR_YARDS = 300.0  # equal to MIN_YARDS
 # No 5-yard improvement for this long is "not closing".
 STRAND_SECONDS = 600.0
 IMPROVE_YARDS = 5.0
@@ -42,14 +50,38 @@ MIN_YARDS = 300.0
 # far from the leader; it must not land the member much FARTHER than it is.
 SLACK_YARDS = 300.0
 NO_NEARER = "bind_farther"
-# A MEMBER STRANDED THIS LONG USES ITS STONE EVEN WHEN THE BIND IS FARTHER
-# (#3183). The bind_farther refusal kept such a member split from its leader for
-# hours: nothing else moves it, and the leader cycled fetch and regroup. Its bind
-# is a town with a flight master, where the module's catch-up can take a flight
-# to the leader, which the stranded spot ("no flight that carries it") cannot.
-# Three strand windows, so a member the walk may still bring back is left to it.
-# The hourly hearth limit and the back-off keep it from looping.
+# HOW LONG ONE SPLIT MAY LAST BEFORE THE TOWN ERRAND STOPS YIELDING TO THE
+# FETCH (FETCH_FIRST_SECONDS below). Read live on 2026-12-12 09:48: a member
+# 1,073 yards from its held leader and not closing for 2,797 seconds had its
+# stone fired because the bind_farther refusal used to lift past this line —
+# "so it uses its stone although its bind is farther from the leader than it
+# stands". The stone landed it 7,000+ yards from the leader and the module's
+# own catch-up refused the walk back ("past the 1500 yard line a catch-up may
+# walk ... and no flight carries it"), so the rescue made the split worse and
+# reset the clocks that were bringing the member home. A stone that lands the
+# member farther from its leader is refused at every age now; what moves a
+# member nothing can walk back is the module's own fetch and the widened foot
+# limit, which are what the fetch-first door serves.
 LONG_STRAND_SECONDS = 3 * STRAND_SECONDS
+# THE LONG STRAND IS READ ON THE SPLIT, NOT ON THE BEST GAP (#3183). The
+# not-closing clock restarts each time the gap shrinks by IMPROVE_YARDS, and
+# the module's fetch shrinks it on every trip: it carries the leader back to
+# the foot limit and ends there, the member's walk stalls again, and the clock
+# starts from zero. Read live on 2026-12-11, the Tug family stayed split for
+# more than 30 hours while no member's not-closing clock ever reached
+# LONG_STRAND_SECONDS. The split clock starts when the watch first sees the
+# member, and stops only when it is read inside MIN_YARDS of its leader, leaves
+# the leader's row or uses its stone.
+SPLIT = "split"
+# A LEADER WHOSE MEMBER IS STRANDED GOES BACK FOR IT BEFORE ANY TOWN ERRAND
+# (#3183). The town passes aimed the Tug leader at about twenty errands in two
+# hours while members stood 700 to 2,400 yards back; each one held off the
+# module's fetch ("does not go back yet - its travel column holds ...") or took
+# the leader from it, and none could land while the family was apart. The door
+# yields while a member has not closed for STRAND_SECONDS, and for at most this
+# long into one split, so a member nothing can bring back cannot stop the
+# family's errands for good.
+FETCH_FIRST_SECONDS = 2 * LONG_STRAND_SECONDS
 
 
 # A module row older than this is a leader that no longer leads.
@@ -89,6 +121,8 @@ def observe(watch: dict, leader: str, states: dict, now: float) -> list:
     stranded = []
     for name, (state, yards) in sorted(states.items()):
         key = (leader, name)
+        if yards is not None and yards < MIN_YARDS:
+            watch.pop((SPLIT, leader, name), None)
         if state == FOLLOWING:
             floor = FOLLOWING_FAR_YARDS
         elif state in WATCHED_STATES:
@@ -103,11 +137,46 @@ def observe(watch: dict, leader: str, states: dict, now: float) -> list:
         if best is None or yards <= best - IMPROVE_YARDS:
             best, since = yards, now
         watch[key] = (best, since)
+        watch.setdefault((SPLIT, leader, name), since)
         if now - since >= STRAND_SECONDS:
             stranded.append(name)
     for key in [k for k in watch if k[0] == leader and k[1] not in states]:
         watch.pop(key, None)
+    for key in [
+        k for k in watch if k[0] == SPLIT and k[1] == leader and k[2] not in states
+    ]:
+        watch.pop(key, None)
     return stranded
+
+
+def apart_seconds(watch: dict, leader: str, name: str, now: float) -> float:
+    """How long `name` has been read apart from `leader` (the split clock).
+
+    Never less than the not-closing clock, which a split always contains."""
+    since = watch.get((SPLIT, leader, name))
+    split = 0.0 if since is None else max(0.0, now - since)
+    return max(split, stranded_seconds(watch, leader, name, now))
+
+
+def forget(watch: dict, leader: str, name: str) -> None:
+    """A member that used its stone starts a new watch and a new split."""
+    watch.pop((leader, name), None)
+    watch.pop((SPLIT, leader, name), None)
+
+
+def fetch_first(watch: dict, leader: str, now: float) -> str:
+    """The member this leader should go back for before any town errand, or "".
+
+    One that has not closed for STRAND_SECONDS, inside the first
+    FETCH_FIRST_SECONDS of its split. The first by name, so two passes in one
+    cycle name the same member."""
+    for key in sorted(k for k in watch if len(k) == 2 and k[0] == leader):
+        name = key[1]
+        if stranded_seconds(watch, leader, name, now) < STRAND_SECONDS:
+            continue
+        if apart_seconds(watch, leader, name, now) < FETCH_FIRST_SECONDS:
+            return name
+    return ""
 
 
 def stranded_seconds(watch: dict, leader: str, name: str, now: float) -> float:
@@ -123,9 +192,12 @@ def why_not(
 ) -> str:
     """Why this member's stone is no way back to the leader, or "".
 
-    `stranded` is how long it has not closed (stranded_seconds). Past
-    LONG_STRAND_SECONDS a bind farther from the leader no longer refuses
-    (#3183); every other refusal still does.
+    `stranded` is how long it has not closed (stranded_seconds). A bind that
+    lands farther from the leader than the member stands refuses at every age:
+    the stone would make the split worse, and read live on 2026-12-12 the
+    catch-up it was trusted to hand the member to refused the walk back ("past
+    the 1500 yard line ... no flight carries it"). Every other refusal holds
+    the same at any age.
     """
     bind = member.bind
     if bind is None or bind.map != (leader_at or {}).get("map_id"):
@@ -143,24 +215,9 @@ def why_not(
         float(bind.x) - float(leader_at["pos_x"]),
         float(bind.y) - float(leader_at["pos_y"]),
     )
-    if away > yards + SLACK_YARDS and stranded < LONG_STRAND_SECONDS:
+    if away > yards + SLACK_YARDS:
         return NO_NEARER
     return ""
-
-
-def long_strand(
-    member: hearthcast.Member, leader_at: dict, yards: float, stranded: float
-) -> bool:
-    """Is this stone sent only because the member has been stranded so long
-    (#3183)? True when the bind lands farther than SLACK_YARDS allows."""
-    bind = member.bind
-    if bind is None or stranded < LONG_STRAND_SECONDS:
-        return False
-    away = math.hypot(
-        float(bind.x) - float(leader_at["pos_x"]),
-        float(bind.y) - float(leader_at["pos_y"]),
-    )
-    return away > yards + SLACK_YARDS
 
 
 # A MEMBER LEFT ALONE INSIDE AN INSTANCE. The walk-back rule above sees only a

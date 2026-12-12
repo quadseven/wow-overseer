@@ -18,8 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 with stub_modules(pymysql=PYMYSQL):
     import guildrun
+    import realmread
     from apiv2 import chronicle
-    from fidelity import fixture, replay
+    from apiv2 import run as apiv2_run
+    from fidelity import fixture, record, replay
 
 GUILD = "Cave"
 RUN_WHERE = (
@@ -134,6 +136,229 @@ class Replay(unittest.TestCase):
         with mock.patch.object(socket, "socket", refuse):
             result = replay.run(fixture.parse(NOT_A_FULL_CLEAR))
         self.assertEqual(result.problems, [])
+
+
+LOOT_RUN = 88
+LOOT_RUN_WINDOW = ("2026-12-01 20:00:00", "2026-12-01 21:00:00")
+LOOT_ROWS = {
+    "overseer_event": [
+        {
+            "member": "Alpha",
+            "entry": 19019,
+            "name": "Thunderfury",
+            "quality": 5,
+            "kind": "item_loot",
+            "at": "2026-12-01 20:30:00",
+        },
+        {
+            "member": "Bravo",
+            "entry": 12345,
+            "name": "Stormhelm",
+            "quality": 4,
+            "kind": "item_equip",
+            "at": "2026-12-01 20:40:00",
+        },
+    ],
+    "overseer_loot_council": [
+        {
+            "member": "Bravo",
+            "entry": 22222,
+            "name": "Ring of Vigor",
+            "quality": 4,
+            "outcome": "won",
+            "at": "2026-12-01 20:50:00",
+        },
+    ],
+}
+LOOT_CLAIMS = [
+    {"member": "Alpha", "entry": 19019, "source": "looted"},
+    {"member": "Bravo", "entry": 12345, "source": "equipped"},
+    {"member": "Bravo", "entry": 22222, "source": "won by loot council"},
+]
+
+
+def loot_run_row():
+    return {
+        "id": LOOT_RUN,
+        "guild": GUILD,
+        "keyword": "blackrock-depths",
+        "band": "50-60",
+        "composition": "",
+        "tank": "Alpha",
+        "members": "Alpha:tank:warrior:60,Bravo:healer:priest:60",
+        "state": guildrun.ENDED,
+        "outcome": "cleared",
+        "bosses_done": 8,
+        "bosses_total": 8,
+        "created_at": LOOT_RUN_WINDOW[0],
+        "ended_at": LOOT_RUN_WINDOW[1],
+        "created_unix": 1000,
+        "ended_unix": 2000,
+        "proposer": "Alpha",
+    }
+
+
+class LootSource(realmread.Reader):
+    """An in-memory realm holding one ended run with loot SYNTHETIC rows.
+
+    It answers the run table and the two gear reads, and nothing else."""
+
+    def __init__(self, events=None, council=None):
+        self.events = LOOT_ROWS["overseer_event"] if events is None else events
+        self.council = (
+            LOOT_ROWS["overseer_loot_council"] if council is None else council
+        )
+
+    def _run(self, sql, params):
+        if "FROM overseer_guild_run" in sql:
+            return [loot_run_row()]
+        if "FROM overseer_event" in sql and "item_loot" in sql:
+            return [dict(r) for r in self.events]
+        if "FROM overseer_loot_council" in sql:
+            return [dict(r) for r in self.council]
+        return []
+
+
+def loot_fixture(source=None, name="synthetic-run-loot-attribution"):
+    doc = record.record(
+        "run",
+        {"run": LOOT_RUN},
+        source or LootSource(),
+        name=name,
+        kind="synthetic",
+        source="unit test machinery",
+    )
+    return doc
+
+
+class LootAttribution(unittest.TestCase):
+    def test_a_loot_run_replays_green_with_no_network(self):
+        fx = fixture.parse(loot_fixture())
+        with mock.patch.object(socket, "socket", lambda *a, **k: 1 / 0):
+            result = replay.run(fx)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(fx.expect, {"items": LOOT_CLAIMS})
+
+    def test_an_item_credited_to_the_wrong_member_turns_the_replay_red(self):
+        fx = fixture.parse(loot_fixture())
+        real = apiv2_run._gear_item
+
+        def swapped(row, source):
+            item = real(row, source)
+            item["member"] = "Bravo" if item["member"] == "Alpha" else "Alpha"
+            return item
+
+        with mock.patch.object(apiv2_run, "_gear_item", swapped):
+            result = replay.run(fx)
+        self.assertTrue(result.problems)
+        self.assertIn("19019", " ".join(result.problems))
+
+    def test_a_looted_item_reported_as_equipped_turns_the_replay_red(self):
+        fx = fixture.parse(loot_fixture())
+        real = apiv2_run._gear_item
+
+        def as_equipped(row, source):
+            return real(row, "equipped" if source == "looted" else source)
+
+        with mock.patch.object(apiv2_run, "_gear_item", as_equipped):
+            result = replay.run(fx)
+        self.assertTrue(result.problems)
+        self.assertIn("19019", " ".join(result.problems))
+
+    def test_chronicle_failure_messages_keep_their_wording(self):
+        wrong = scenario(
+            [run_row(41, "cleared", 18, 19)],
+            [{"run": 41, "credited": 18, "of": 19, "clear": True}],
+        )
+        result = replay.run(fixture.parse(wrong))
+        self.assertTrue(
+            result.problems[0].startswith("run 41: the record says "),
+            result.problems[0],
+        )
+        self.assertIn(", the overseer said ", result.problems[0])
+
+
+GOAL_TALLIES = {
+    "formed": 8,
+    "refused": 1,
+    "not_entered": 1,
+    "in_flight": 1,
+    "entered": 5,
+    "cleared": 1,
+    "wiped": 1,
+    "abandoned": 1,
+    "timed_out": 1,
+    "clears_per_attempt": 0.2,
+}
+
+
+def goal_run_rows():
+    outcomes = [
+        "refused",
+        "not entered",
+        "cleared",
+        "wiped",
+        "abandoned",
+        "timed out",
+        "stalled",
+    ]
+    rows = [
+        {
+            "id": 100 + n,
+            "guild": GUILD,
+            "state": guildrun.ENDED,
+            "outcome": outcome,
+        }
+        for n, outcome in enumerate(outcomes)
+    ]
+    rows.append({"id": 107, "guild": GUILD, "state": guildrun.INSIDE, "outcome": ""})
+    return rows
+
+
+class GoalSource(realmread.Reader):
+    """An in-memory realm for one SYNTHETIC goal window: a clock, the run
+    rows, and empty rows for every other read the goal page makes."""
+
+    def __init__(self, rows=None):
+        self.rows = goal_run_rows() if rows is None else rows
+
+    def _run(self, sql, params):
+        if "UNIX_TIMESTAMP() AS now" in sql:
+            return [{"now": 100000}]
+        if "FROM overseer_guild_run" in sql:
+            return [dict(r) for r in self.rows]
+        return []
+
+
+def goal_fixture(source=None, name="synthetic-goal-run-tallies"):
+    return record.record(
+        "goal",
+        {"guild": GUILD},
+        source or GoalSource(),
+        name=name,
+        kind="synthetic",
+        source="unit test machinery",
+    )
+
+
+class GoalTallies(unittest.TestCase):
+    def test_a_goal_window_replays_green_with_no_network(self):
+        fx = fixture.parse(goal_fixture())
+        with mock.patch.object(socket, "socket", lambda *a, **k: 1 / 0):
+            result = replay.run(fx)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(fx.expect, {"runs": GOAL_TALLIES})
+
+    def test_an_outcome_dropped_from_entered_turns_the_replay_red(self):
+        fx = fixture.parse(goal_fixture())
+        with mock.patch.object(
+            guildrun,
+            "WENT_IN",
+            tuple(o for o in guildrun.WENT_IN if o != "wiped"),
+        ):
+            result = replay.run(fx)
+        self.assertTrue(result.problems)
+        self.assertIn("runs.entered", " ".join(result.problems))
 
 
 if __name__ == "__main__":

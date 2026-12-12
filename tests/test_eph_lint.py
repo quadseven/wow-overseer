@@ -136,6 +136,70 @@ class CastOnlineLintTest(unittest.TestCase):
         self.assertIn("online", rules(d))
 
 
+class RosterActTest(unittest.TestCase):
+    def test_roster_who_must_name_a_cast_member(self):
+        d = doc()
+        d["act"][0]["roster"]["who"] = "Ugga"
+        found = [f for f in errors(d) if f.path == "decree.act[0].roster.who"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].rule, "schema")
+
+    def test_roster_who_accepts_a_cast_family_head(self):
+        d = doc()
+        d["cast"][0]["who"] = "family:grug"
+        d["act"][0]["roster"]["who"] = "Grug"
+        self.assertEqual(errors(d), [])
+
+    def test_unknown_roster_job_is_rejected(self):
+        d = doc()
+        d["act"][0]["roster"]["job"] = "qeust"
+        found = [f for f in errors(d) if f.path == "decree.act[0].roster.job"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].rule, "schema")
+
+    def test_prefixed_roster_jobs_are_accepted(self):
+        for job in ("dungeon:blackrock-depths", "raid:moltencore", "farm:mining"):
+            with self.subTest(job=job):
+                d = doc()
+                d["act"][0]["roster"]["job"] = job
+                self.assertEqual(errors(d), [])
+
+    def test_a_job_longer_than_the_column_is_rejected(self):
+        def roster_findings(job):
+            d = doc()
+            d["act"][0]["roster"]["job"] = job
+            return [f for f in errors(d) if f.path == "decree.act[0].roster.job"]
+
+        self.assertEqual(lint._JOB_WIDTH, 32)
+        fits = "dungeon:" + "a" * (lint._JOB_WIDTH - len("dungeon:"))
+        self.assertEqual(len(fits), 32)
+        self.assertEqual(roster_findings(fits), [])
+        self.assertEqual(roster_findings("dungeon:blackrock-depths"), [])
+        over = roster_findings(fits + "a")
+        self.assertEqual(len(over), 1)
+        self.assertEqual(over[0].rule, "schema")
+
+    def test_job_modes_match_the_bridge_vocabulary(self):
+        import jobs
+
+        self.assertEqual(set(lint._JOB_MODES), set(jobs.MODES))
+
+
+class GroupLeaderTest(unittest.TestCase):
+    def test_group_leader_must_be_a_member(self):
+        d = doc()
+        d["arrange"] = [{"group": {"members": ["Grug"], "leader": "Zug"}}]
+        found = [f for f in errors(d) if f.path == "decree.arrange[0].group.leader"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].rule, "schema")
+
+    def test_group_leader_accepts_a_family_head(self):
+        d = doc()
+        d["cast"][0]["who"] = "family:grug"
+        d["arrange"] = [{"group": {"members": ["family:grug"], "leader": "Grug"}}]
+        self.assertEqual(errors(d), [])
+
+
 class CoordinatesTest(unittest.TestCase):
     def test_family_at_each_anchor_forms_are_accepted(self):
         self.assertEqual(errors(scattered_doc()), [])
@@ -770,6 +834,30 @@ class ShippedDecreesTest(unittest.TestCase):
     def test_no_em_dash_in_decrees_or_package(self):
         for path in [*DECREES, *(ROOT / "ephemeral").glob("*.py")]:
             self.assertNotIn(chr(0x2014), path.read_text(encoding="utf-8"), path.name)
+
+
+class FreeSlotsLintTest(unittest.TestCase):
+    def test_free_slots_is_accepted_with_a_ceiling(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 0
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        self.assertEqual(errors(d), [])
+
+    def test_free_slots_needs_a_ceiling_because_the_filler_is_a_grant(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 0
+        self.assertIn("ceiling", rules(d))
+
+    def test_free_slots_must_be_a_whole_count_of_zero_or_more(self):
+        for bad in (-1, "0", True, 1.5):
+            with self.subTest(bad=bad):
+                d = doc()
+                d["cast"][0]["set"]["free_slots"] = bad
+                d["cast"][0]["ceiling"] = "grey vendor-junk filler"
+                found = [
+                    f for f in errors(d) if f.path == "decree.cast[0].set.free_slots"
+                ]
+                self.assertEqual(len(found), 1)
 
 
 class CliTest(unittest.TestCase):

@@ -157,23 +157,25 @@ TURN_CREATE_SQL = (
 )
 # Added after the first release, so an existing table gains them at start-up:
 # the seconds counted on a trade job, the allowance used off one, and whether
-# a town errand was released already.
+# a town errand was released already, and the cooldown after a completed turn.
 TURN_ADDED_COLUMNS = (
     ("counted_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("off_seconds", "DOUBLE NOT NULL DEFAULT 0"),
     ("released", "TINYINT UNSIGNED NOT NULL DEFAULT 0"),
+    ("finished_at", "DOUBLE NOT NULL DEFAULT 0"),
 )
 TURN_SELECT_SQL = (
     "SELECT family, run_ended, started_at, finished, counted_seconds, "
-    "off_seconds, released FROM overseer_dungeon_queue_turn"
+    "off_seconds, released, finished_at FROM overseer_dungeon_queue_turn"
 )
 TURN_UPSERT_SQL = (
     "INSERT INTO overseer_dungeon_queue_turn (family, run_ended, started_at, "
-    "finished, counted_seconds, off_seconds, released) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+    "finished, counted_seconds, off_seconds, released, finished_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
     "run_ended = VALUES(run_ended), started_at = VALUES(started_at), "
     "finished = VALUES(finished), counted_seconds = VALUES(counted_seconds), "
-    "off_seconds = VALUES(off_seconds), released = VALUES(released)"
+    "off_seconds = VALUES(off_seconds), released = VALUES(released), "
+    "finished_at = VALUES(finished_at)"
 )
 # A PERSON'S ORDER ENDS THE FAMILY'S LIVE TURN (#3805). The decree promises
 # that the first entry starts within a minute, and a live turn makes the queue
@@ -183,7 +185,8 @@ TURN_UPSERT_SQL = (
 # over, so its family takes no new one until a run ends or the ownership
 # ceiling passes again (tradeturn.ceiling_due).
 TURN_END_SQL = (
-    "UPDATE overseer_dungeon_queue_turn SET finished = 1 "
+    "UPDATE overseer_dungeon_queue_turn SET finished = 1, "
+    "finished_at = UNIX_TIMESTAMP() "
     "WHERE family = %s AND finished = 0"
 )
 
@@ -260,6 +263,7 @@ class Move:
               from nothing
     quest     return every member to job=quest (the queue ran out)
     why       the sentence the bridge logs
+    released_raid_job  the raid job this completion may replace with quest
     """
 
     finish: int = 0
@@ -271,6 +275,7 @@ class Move:
     quest: bool = False
     why: str = ""
     first_kill: bool = False
+    released_raid_job: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -764,6 +769,18 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
     if done >= runs or acquired:
         if len(rows) > 1:
             nxt = rows[1]
+            if keyword == raidrun.MOLTEN_CORE:
+                # Finish this order first. The next pass offers the persisted
+                # trade turn before the queued successor may take the job.
+                return Move(
+                    finish=int(head["id"]),
+                    acquired_item=target if acquired else 0,
+                    quest=True,
+                    released_raid_job=jobs.raid_job(keyword),
+                    why=("item %d is owned; " % target if acquired else "")
+                    + "%s is done at %d of %d; the next order waits for a trade turn"
+                    % (place, done, runs),
+                )
             return Move(
                 finish=int(head["id"]),
                 acquired_item=target if acquired else 0,
@@ -786,6 +803,9 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             finish=int(head["id"]),
             acquired_item=target if acquired else 0,
             quest=True,
+            released_raid_job=jobs.raid_job(keyword)
+            if keyword == raidrun.MOLTEN_CORE
+            else None,
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),
@@ -1057,6 +1077,7 @@ def views(queue_rows: list, roster_rows: list) -> dict:
 # the log says where the two disagree.
 
 GATE_ERRAND = "town-errand"
+GATE_CRAFT = "craft-window"
 GATE_GEAR = "gear"
 GATE_BAG_STUCK = "bag-hold-stuck"
 GATE_BAG_FULL = "bags-near-full"
@@ -1081,14 +1102,18 @@ class Withhold:
 
 @dataclass(frozen=True)
 class Facts:
-    """What the five gates read, as plain values.
+    """What the six gates read, as plain values.
 
     `gear` is name -> the gear-up reader's facts for that member, `mailed` is
     name -> pieces waiting in the post, `free_slots` is name -> free bag slots.
     `gear_since` and `town_since` are the monotonic times those holds began
     (None: not holding), `stall` the seconds the family's queue head has gone
     without a run, `hold` the previous bag hold reading, `armed` whether any
-    member already carries this dungeon's job.
+    member already carries this dungeon's job, `craft_window` whether the
+    family's crafter is inside its bounded craft window (#2369).
+    `cannot_relieve` is the members at the floor no vendor trip can free
+    (bridge `_vendor_cannot_relieve`, #3731): a stuck hold does not wait on
+    them, the same rule `_drive_dungeon` applies.
     """
 
     errand_active: bool = False
@@ -1100,6 +1125,8 @@ class Facts:
     armed: bool = False
     town_since: float | None = None
     stall: float = 0.0
+    craft_window: bool = False
+    cannot_relieve: frozenset = frozenset()
 
 
 def _held(since: float | None, now: float, stall: float) -> float:
@@ -1110,6 +1137,16 @@ def _held(since: float | None, now: float, stall: float) -> float:
 def _errand_gate(facts: Facts):
     if facts.errand_active:
         return Withhold(GATE_ERRAND, "the family is on its town errand (#365)")
+    return None
+
+
+def _craft_gate(facts: Facts):
+    """A family whose crafter is inside its craft window waits (#2369)."""
+    if facts.craft_window:
+        return Withhold(
+            GATE_CRAFT,
+            "the family's crafter is in its craft window (#2369)",
+        )
     return None
 
 
@@ -1136,17 +1173,42 @@ def _gear_gate(facts: Facts, now: float):
     return Withhold(GATE_GEAR, "gear-up first: " + ", ".join(short))
 
 
-def _bag_stuck_gate(facts: Facts, now: float, free_slots: dict):
+def _stuck_members(facts: Facts, now: float, free_slots: dict) -> tuple:
+    """The members a released hold names, or () while room is still being made,
+    nobody is at the floor, or the hold stood past its forget bound."""
     progress = bag_pressure.bag_hold_progress(
         facts.hold, free_slots, now, running=facts.errand_active
     )
     if progress is None:
-        return None
+        return ()
     if progress.released and (
         now - progress.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS
     ):
-        return None
-    stuck = bag_pressure.bag_hold_stuck(progress)
+        return ()
+    return bag_pressure.bag_hold_stuck(progress)
+
+
+def _without_unfreeable(facts: Facts, now: float, free_slots: dict) -> dict:
+    """`free_slots` without the stuck members no vendor trip can free (#3731).
+
+    A STUCK HOLD WAITS ONLY ON A MEMBER A VENDOR CAN RELIEVE, as in bridge
+    `_drive_dungeon` since #4231. Read live on 2026-12-12 12:25: Zug's family
+    withheld for "Zork, Zrog at the bag floor and no town pass has made room
+    (Zork carries nothing a vendor will buy: 78 stack(s) kept ...)". A member
+    the vendor pass never read is not in `cannot_relieve` and still holds.
+    """
+    cannot = set(facts.cannot_relieve or ())
+    if not cannot:
+        return free_slots
+    stuck = _stuck_members(facts, now, free_slots)
+    drop = cannot.intersection(stuck)
+    if not drop:
+        return free_slots
+    return {name: free for name, free in free_slots.items() if name not in drop}
+
+
+def _bag_stuck_gate(facts: Facts, now: float, free_slots: dict):
+    stuck = _stuck_members(facts, now, free_slots)
     if not stuck:
         return None
     return Withhold(
@@ -1184,9 +1246,10 @@ def decide_admission(family, keyword: str, facts: Facts, now: float):
     chain's order, and a gate that releases (a ceiling passed, nothing short)
     lets the next one speak.
     """
-    free_slots = facts.free_slots or {}
+    free_slots = _without_unfreeable(facts, now, facts.free_slots or {})
     for gate in (
         _errand_gate(facts),
+        _craft_gate(facts),
         _gear_gate(facts, now),
         _bag_stuck_gate(facts, now, free_slots),
         _near_full_gate(free_slots),

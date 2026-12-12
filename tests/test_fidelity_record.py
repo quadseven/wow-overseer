@@ -25,7 +25,15 @@ with stub_modules(pymysql=PYMYSQL):
     import realmread
     from fidelity import fixture, record, replay, verify
     from liveproof import run as liveproof
-    from test_fidelity_replay import GUILD, NOT_A_FULL_CLEAR, run_row, scenario
+    from test_fidelity_replay import (
+        GUILD,
+        GoalSource,
+        LOOT_RUN,
+        NOT_A_FULL_CLEAR,
+        LootSource,
+        run_row,
+        scenario,
+    )
 
 
 def source_of(doc: dict) -> realmread.Memory:
@@ -288,6 +296,95 @@ class Command(unittest.TestCase):
             )
             self.assertEqual(code, 1)
             self.assertFalse(out.exists())
+
+
+class RunCommand(unittest.TestCase):
+    def test_it_records_one_run_surface_without_a_guild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "scenario.json"
+            code = quietly(
+                lambda: record.main(
+                    [
+                        "--surface",
+                        "run",
+                        "--run",
+                        str(LOOT_RUN),
+                        "--name",
+                        "synthetic-run-cli",
+                        "--kind",
+                        "synthetic",
+                        "--source",
+                        "recorder unit test",
+                        "--out",
+                        str(out),
+                    ],
+                    reader=LootSource(),
+                )
+            )
+            self.assertEqual(code, 0)
+            fx = fixture.load(out)
+        self.assertEqual(fx.surface, "run")
+        self.assertEqual(fx.args["run"], LOOT_RUN)
+        self.assertEqual(replay.run(fx).problems, [])
+
+    def test_a_run_capture_with_no_gear_rows_is_refused_and_writes_nothing(self):
+        out_err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "scenario.json"
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(out_err),
+            ):
+                code = record.main(
+                    [
+                        "--surface",
+                        "run",
+                        "--run",
+                        str(LOOT_RUN),
+                        "--name",
+                        "synthetic-run-empty",
+                        "--kind",
+                        "synthetic",
+                        "--source",
+                        "recorder unit test",
+                        "--out",
+                        str(out),
+                    ],
+                    reader=LootSource(events=[], council=[]),
+                )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+        self.assertIn("no gear rows", out_err.getvalue())
+
+
+class GoalCommand(unittest.TestCase):
+    def test_it_records_one_goal_surface_for_one_guild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "scenario.json"
+            code = quietly(
+                lambda: record.main(
+                    [
+                        "--surface",
+                        "goal",
+                        "--guild",
+                        GUILD,
+                        "--name",
+                        "synthetic-goal-cli",
+                        "--kind",
+                        "synthetic",
+                        "--source",
+                        "recorder unit test",
+                        "--out",
+                        str(out),
+                    ],
+                    reader=GoalSource(),
+                )
+            )
+            self.assertEqual(code, 0)
+            fx = fixture.load(out)
+        self.assertEqual(fx.surface, "goal")
+        self.assertEqual(fx.args, {"guild": GUILD})
+        self.assertEqual(replay.run(fx).problems, [])
 
 
 if __name__ == "__main__":

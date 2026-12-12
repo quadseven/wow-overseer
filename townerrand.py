@@ -291,10 +291,20 @@ def run_wait_until(
 
     The door waits only while a run is queued for the family, its last errand
     has ended, and no run has opened since (`ran_since`). A member with no free
-    bag slot at all (`no_room`) cannot loot, which is a real blocker, so it is
-    never made to wait; being under the comfortable floor is not that.
+    bag slot at all (`no_room`) cannot loot, which is a real blocker, so after
+    an errand that reached its counter it is not made to wait; being under the
+    comfortable floor is not that.
+
+    A WALK THAT NEVER LANDED WAS THE TRY (#4106). `no_room` skips the wait
+    only after an errand that reached its counter. One released `unlanded`
+    made no room, and starting it again UNLANDED_RETRY_SECONDS later only
+    takes the traveller from the campaign and every other pass once more:
+    wow-dev 2026-12-11, Tug's family, two members at 0 free slots, cycled a
+    bag-room errand it could not land for 8.5 hours.
     """
-    if not run_queued or no_room or state.active or not state.ended:
+    if no_room and not state.unlanded:
+        return 0.0
+    if not run_queued or state.active or not state.ended:
         return 0.0
     if state.ran_since:
         return 0.0
@@ -1069,6 +1079,38 @@ def hearthing(state: State, now: float) -> State:
 def aim_now(state: State, now: float) -> bool:
     """Whether the leader may be aimed: not inside a hearth's cast window."""
     return now >= state.hearth_until
+
+
+# The intent book's name for the errand walk it is driving: the kind it
+# reports while the leader is in the module's hand on this errand's aim.
+WALKING_KIND = "errand"
+
+
+def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) -> bool:
+    """Whether this errand's walk is over while its own aim still stands
+    (#3616). The module ends a failed walk but deliberately leaves the
+    bridge's aim in the travel column - its book "did not claim the aim it
+    would have erased" - and that stale aim fences every later aim, so the
+    errand spends its whole GO ceiling re-writing a refused aim. The column
+    must hold exactly this errand's aim, the module's intent row must be
+    fresh (a stale book proves nothing), and the book must no longer say the
+    errand walk is the one being driven: a walk in the module's hand
+    (`errand`) is never declared over by the writer of the aim it walks."""
+    return bool(
+        standing and standing == aim and intent_fresh and intent_kind != WALKING_KIND
+    )
+
+
+def unlanded_cause(leader: str, intent_kind: str, intent_fresh: bool) -> str:
+    """What held the leader off the errand's walk, for the release line of a
+    walk that never landed (#4106), from the module's intent book
+    (`bridge._walk_intent_signal`)."""
+    kind = str(intent_kind or "")
+    if not intent_fresh or kind in ("", "none"):
+        return "the module's intent book had no fresh walk for %s" % leader
+    if kind == WALKING_KIND:
+        return "the module still drove %s on the errand walk" % leader
+    return "the module drove %s on '%s' instead of the errand walk" % (leader, kind)
 
 
 def end(state: State, now: float, why: str) -> tuple:

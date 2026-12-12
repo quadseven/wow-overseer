@@ -190,45 +190,60 @@ class AuraResponseContract(unittest.TestCase):
         self.assertIn("timed out", responses[("Alliance", "Grug")]["error"])
         self.assertEqual(len(conn.fake_cursor.inserted), 1)
 
-    def test_short_cache_reuses_aura_sample(self):
-        roster = {"Alliance": ["Grug"]}
-        previous = map_server._AURA_CACHE
-        map_server._AURA_CACHE = None
-        try:
-            with patch.object(map_server, "_sample_auras", return_value={}) as sample:
-                first = map_server._cached_auras_payload(roster)
-                second = map_server._cached_auras_payload(roster)
-            self.assertIs(first, second)
-            sample.assert_called_once_with(roster)
-        finally:
-            map_server._AURA_CACHE = previous
+    def _route_handler(self):
+        """A bare handler whose sends are captured: the route cache sits in _shared_get."""
+        handler = map_server.Handler.__new__(map_server.Handler)
+        handler.sent = []
+        handler._send = lambda *args, **kwargs: handler.sent.append(args)
+        return handler
 
-    def test_concurrent_cold_cache_requests_share_one_sample(self):
-        roster = {"Alliance": ["Grug"]}
-        previous = map_server._AURA_CACHE
-        map_server._AURA_CACHE = None
+    def test_short_window_reuses_aura_sample(self):
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
+        rosters = {"Alliance": ["Grug"]}
+        handler = self._route_handler()
+        with (
+            patch.object(map_server, "FAMILIES") as families,
+            patch.object(map_server, "_sample_auras", return_value={}) as sample,
+        ):
+            families.families.return_value = rosters
+            handler._shared_get(map_server.Handler._auras, "/api/auras", {})
+            handler._shared_get(map_server.Handler._auras, "/api/auras", {})
+        sample.assert_called_once_with(rosters)
+        self.assertEqual(handler.sent[0], handler.sent[1])
+        self.assertEqual(handler.sent[0][0], 200)
+
+    def test_concurrent_cold_requests_share_one_sample(self):
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
+        rosters = {"Alliance": ["Grug"]}
+        handler = self._route_handler()
         entered_sample = threading.Event()
         release_sample = threading.Event()
-        try:
 
-            def sample(_roster):
-                entered_sample.set()
-                self.assertTrue(release_sample.wait(timeout=2))
-                return {}
+        def sample(_roster):
+            entered_sample.set()
+            self.assertTrue(release_sample.wait(timeout=2))
+            return {}
 
-            with patch.object(
-                map_server, "_sample_auras", side_effect=sample
-            ) as mocked:
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    first = pool.submit(map_server._cached_auras_payload, roster)
-                    self.assertTrue(entered_sample.wait(timeout=2))
-                    second = pool.submit(map_server._cached_auras_payload, roster)
-                    time.sleep(0.02)
-                    release_sample.set()
-                    self.assertIs(first.result(timeout=2), second.result(timeout=2))
-                mocked.assert_called_once_with(roster)
-        finally:
-            map_server._AURA_CACHE = previous
+        with (
+            patch.object(map_server, "FAMILIES") as families,
+            patch.object(map_server, "_sample_auras", side_effect=sample) as mocked,
+        ):
+            families.families.return_value = rosters
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(
+                    handler._shared_get, map_server.Handler._auras, "/api/auras", {}
+                )
+                self.assertTrue(entered_sample.wait(timeout=2))
+                second = pool.submit(
+                    handler._shared_get, map_server.Handler._auras, "/api/auras", {}
+                )
+                time.sleep(0.02)
+                release_sample.set()
+                first.result(timeout=2)
+                second.result(timeout=2)
+            mocked.assert_called_once_with(rosters)
 
     def test_endpoint_rejects_character_selectors(self):
         handler = map_server.Handler.__new__(map_server.Handler)

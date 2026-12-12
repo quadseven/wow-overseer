@@ -75,6 +75,12 @@ _SOULBOUND = 0x1  # item_instance.flags bit 1
 # clear over the vendor for the item plan to list at all, so a piece the plan
 # would not bother to list is not worth shelving either.
 TRASH_CEILING = 10_000
+# Bounded time a carried guildmate-upgrade piece waits for gear routing before
+# a member at or below the bag floor may vendor it (#3731). At 0 free slots the
+# guildmate UPGRADE keep yields immediately so hand-offs cannot deadlock.
+GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
+# Epic quality and above: floor relief never vendors epics.
+EPIC = 4
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,10 @@ class Verdict:
     # guild's vault. Every other HOLD (an unread fact, a quest that names it)
     # moves nowhere.
     stays: bool = False
+    # A VENDOR verdict for common trade stock (a herb, a reagent, a potion):
+    # it may be sold, and it may also be deposited, so the item plan can bank
+    # a stack the sale pass keeps for a trade (#4167). Gray and junk never are.
+    bankable: bool = False
 
 
 def _int(value):
@@ -194,7 +204,7 @@ def decide(
         and not equipment
         and _int(row.get("item_class")) != _RECIPE_CLASS
     ):
-        return Verdict(VENDOR, "a common item no guild rule claims")
+        return Verdict(VENDOR, "a common item no guild rule claims", bankable=True)
     if equipment and (
         _int(row.get("required_level")) is None
         or _int(row.get("inventory_type")) is None
@@ -229,8 +239,48 @@ def _wearable_verdict(
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
     if quality == COMMON:
         return Verdict(VENDOR, "a common piece nobody would wear over their own")
+    if is_bound(row) and not _holder_grows_into(row):
+        # A BOUND PIECE IS ONLY EVER ITS HOLDER'S (#4204): "a guild member
+        # could use it later" cannot come true for anybody else, and holding
+        # it for them filled the family's bags for good.
+        return _bound_disposal(
+            row, "only its holder could ever use it, and it would not", enchanters
+        )
     return _shelve(
         row, "a guild member could use it later", True, auction_value, enchanters
+    )
+
+
+def _holder_grows_into(row: dict) -> bool:
+    """Could the holder wear this piece at a level it has not reached yet?
+    An unread holder level is answered yes: the piece is kept."""
+    holder_level = _int(row.get("holder_level"))
+    if holder_level is None:
+        return True
+    level = _int(row.get("required_level"))
+    if level is None or level <= holder_level:
+        return False
+    holder_class = _int(row.get("holder_class")) or 0
+    return holder_class > 0 and _wearable(row, frozenset({holder_class}))
+
+
+def _bound_disposal(row: dict, why: str, enchanters) -> Verdict:
+    """A bound piece its holder will never use (#4204): a family enchanter who
+    can breaks it down, and when none can it is sold. An unread enchanter list
+    or skill disenchants rather than sells, and an epic is never sold."""
+    if _can_disenchant(row):
+        skills = enchanters() if enchanters is not None else None
+        if skills is None or _int(row.get("disenchant_skill")) is None:
+            return Verdict(DISENCHANT, why + "; it is bound, so it is disenchanted")
+        breaker = _breakable_by(row, skills)
+        if breaker:
+            return Verdict(
+                DISENCHANT, why + "; it is bound, so %s disenchants it" % breaker
+            )
+    if (_int(row.get("quality")) or 0) >= EPIC:
+        return Verdict(HOLD, why + "; it is bound and an epic is never sold")
+    return Verdict(
+        VENDOR, why + "; it is bound and no family enchanter can break it down"
     )
 
 
@@ -265,8 +315,8 @@ def _shelve(
     row: dict, why: str, usable: bool = False, auction_value=None, enchanters=None
 ) -> Verdict:
     """Bank or auction an item that can leave the bags. A bound piece nobody
-    can use is disenchanted; a bound piece somebody could use stays with its
-    holder; what is bound and cannot be broken down is held. An unbound piece
+    can use is disenchanted, or sold when no family enchanter can break it down
+    (#4204); a bound piece its holder could use stays with its holder. An unbound piece
     that is truly trash (worth little, upgrades nobody, an enchanter can break
     it down) is disenchanted too."""
     if not is_bound(row):
@@ -283,9 +333,7 @@ def _shelve(
         return Verdict(
             HOLD, why + "; it is bound and stays with its holder", stays=True
         )
-    if _can_disenchant(row):
-        return Verdict(DISENCHANT, why + "; it is bound, so it is disenchanted")
-    return Verdict(HOLD, why + "; it is bound and cannot be disenchanted")
+    return _bound_disposal(row, why, enchanters)
 
 
 BANK_DEPOSIT = "bank deposit"
@@ -303,19 +351,90 @@ def allowed(verdict: Verdict, kind: str) -> bool:
     that is not about trash. The guild bank takes only what the policy files
     under BANK_OR_AUCTION (an upgrade goes to the guildmate it upgrades, a
     bound piece cannot be banked for the guild). The holder's own bank takes
-    that too, and a bound piece that stays with its holder. An unread fact, a
-    quest in the log that names the item, an upgrade for a guildmate and trash
-    are never deposited.
+    that too, and a bound piece that stays with its holder. Both banks also
+    take common trade stock (a VENDOR verdict marked `bankable`): the sale pass
+    keeps such a stack for a trade, and without the deposit it would stay in
+    the bags for good (#4167). An unread fact, a quest in the log that names
+    the item, an upgrade for a guildmate, gray and junk are never deposited.
     """
+    stock = verdict.route == VENDOR and verdict.bankable
     if kind == GUILD_DEPOSIT:
-        return verdict.route == BANK_OR_AUCTION
+        return verdict.route == BANK_OR_AUCTION or stock
     if kind == BANK_DEPOSIT:
-        return verdict.route == BANK_OR_AUCTION or (
-            verdict.route == HOLD and verdict.stays
+        return (
+            verdict.route == BANK_OR_AUCTION
+            or stock
+            or (verdict.route == HOLD and verdict.stays)
         )
     if kind == "disenchant":
         return verdict.route == DISENCHANT
     return verdict.route == VENDOR
+
+
+def _floor_relief_row_safe(row: dict, free_slots: int | None, floor: int) -> bool:
+    """Facts that must be sound before any floor policy exception applies."""
+    if not isinstance(free_slots, int) or isinstance(free_slots, bool):
+        return False
+    if not 0 <= free_slots <= floor or row.get("equipment_slot") is not None:
+        return False
+    if "quest_needed" in row:
+        needed = row.get("quest_needed")
+        if needed is None or bool(needed):
+            return False
+    if "sell_price" in row and (_int(row.get("sell_price")) or 0) <= 0:
+        return False
+    quality = _int(row.get("quality"))
+    return quality is not None and quality < EPIC
+
+
+def floor_relief_allows(
+    verdict: Verdict,
+    row: dict,
+    holder: str,
+    *,
+    free_slots: int | None,
+    floor: int = bag_pressure.TOWN_RUN_FREE_SLOTS,
+    waited_seconds: float = 0.0,
+    recipe_useless: bool = False,
+) -> bool:
+    """May a member at or below the town-run floor vendor this item (#3731)?
+
+    Normal policy rules stand whenever the member is above the floor. At or
+    below `floor`, the policy yields only for:
+      * carried non-epic gear that is not an upgrade for `holder` itself:
+        declined / non-upgrade gear (BANK_OR_AUCTION, DISENCHANT, or bound
+        HOLD with stays=True), or a guildmate-only UPGRADE that
+        has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a
+        member at 0 free slots;
+      * recipes marked `recipe_useless` (already known by the holder or
+        unlearnable by any family member).
+
+    Never allows equipped gear, real upgrades for `holder` itself, quest items
+    an open quest needs (or unread quest log), or unreadable facts (HOLD with
+    stays=False).
+    """
+    if not _floor_relief_row_safe(row, free_slots, floor):
+        return False
+    if verdict.route == VENDOR:
+        return True
+    if verdict.route == HOLD and not verdict.stays:
+        return False
+    if verdict.route == UPGRADE and (not holder or holder in (verdict.wanted_by or ())):
+        return False
+    if _is_equipment(row):
+        if verdict.route == UPGRADE:
+            return (
+                free_slots == 0
+                or float(waited_seconds or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS
+            )
+        return verdict.route in (BANK_OR_AUCTION, DISENCHANT) or (
+            verdict.route == HOLD and verdict.stays
+        )
+    if _int(row.get("item_class")) == _RECIPE_CLASS and recipe_useless:
+        return verdict.route == BANK_OR_AUCTION or (
+            verdict.route == HOLD and verdict.stays
+        )
+    return False
 
 
 def kept_line(row: dict, holder: str, verdict: Verdict, kind: str = "sell") -> str:
