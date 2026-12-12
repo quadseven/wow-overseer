@@ -100,7 +100,7 @@ class TheLongStrandReadsTheSplit(unittest.TestCase):
             sh.apart_seconds(watch, "Tug", "Trog", 3303.0), sh.LONG_STRAND_SECONDS
         )
 
-    def test_trog_uses_its_stone_once_it_stops_closing_again(self):
+    def test_trogs_far_bind_refuses_whatever_the_clock_says(self):
         watch, _ = replay(3303)
         now = 3179.0 + sh.STRAND_SECONDS
         stranded = sh.observe(watch, "Tug", {"Trog": (WALKING, 852.0)}, now)
@@ -108,8 +108,7 @@ class TheLongStrandReadsTheSplit(unittest.TestCase):
         old = sh.stranded_seconds(watch, "Tug", "Trog", now)
         self.assertEqual(sh.why_not(trog(), TUG_AT, 852.0, old), sh.NO_NEARER)
         apart = sh.apart_seconds(watch, "Tug", "Trog", now)
-        self.assertEqual(sh.why_not(trog(), TUG_AT, 852.0, apart), "")
-        self.assertTrue(sh.long_strand(trog(), TUG_AT, 852.0, apart))
+        self.assertEqual(sh.why_not(trog(), TUG_AT, 852.0, apart), sh.NO_NEARER)
 
 
 class TheDoorYields(unittest.TestCase):

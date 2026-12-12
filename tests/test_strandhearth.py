@@ -181,24 +181,35 @@ class Exit(unittest.TestCase):
 
 
 class LongStrand(unittest.TestCase):
-    """A bind_farther member is not left split for hours (#3183)."""
+    """A bind that lands farther than the member stands is never the exit.
+
+    Read live on 2026-12-12 09:48: a member 1,073 yards from its held leader,
+    not closing for 2,797 seconds (past LONG_STRAND_SECONDS), was hearthed
+    anyway because its bind sat 7,000+ yards from the leader. The stone moved
+    it 7,400 yards the wrong way and the module's own catch-up refused to walk
+    it back ("past the 1500 yard line ... no flight carries it"), undoing a
+    walk-back that was still closing and a fetch that had started seconds
+    before."""
 
     def test_refused_before_the_long_strand(self):
         self.assertEqual(
             sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0),
             sh.NO_NEARER,
         )
-        self.assertFalse(
-            sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0)
+
+    def test_refused_after_the_long_strand_too(self):
+        self.assertEqual(
+            sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS),
+            sh.NO_NEARER,
         )
 
-    def test_sent_after_the_long_strand(self):
-        self.assertEqual(sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS), "")
-        self.assertTrue(sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS))
+    def test_the_live_read_refuses_at_1073_yards_and_2797_seconds(self):
+        self.assertEqual(
+            sh.why_not(able(), LEADER, 1073.0, 2797.0), sh.NO_NEARER
+        )
 
-    def test_a_nearer_bind_is_not_called_a_long_strand(self):
+    def test_a_nearer_bind_is_no_refusal_at_any_age(self):
         self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
-        self.assertFalse(sh.long_strand(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS))
 
     def test_every_other_refusal_still_refuses_after_it(self):
         long = sh.LONG_STRAND_SECONDS * 10
