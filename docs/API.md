@@ -576,6 +576,12 @@ body is read.
 - Answers: the app's global search, bounded and enveloped.
 - Example: `overseer get /api/v3/search q=grug`
 
+## `GET /api/v3/server`
+
+- Query: none
+- Answers: the server verdict, eye tiers abnormal first, with what is live and upstream collapsed unless abnormal.
+- Example: `overseer get /api/v3/server`
+
 ## `GET /api/v3/shell`
 
 - Query: none
