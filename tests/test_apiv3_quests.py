@@ -134,6 +134,11 @@ class FiltersAndPaging(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(call(query)[0], 400)
 
+    def test_an_empty_limit_is_absent_like_an_empty_filter(self):
+        code, out, _ctx = call({"limit": [""], "zone": [""]})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["data"]["page"]["limit"], 30)
+
     def test_filters_reach_the_v2_read_once(self):
         seen = []
 

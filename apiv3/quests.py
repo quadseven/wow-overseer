@@ -105,7 +105,7 @@ def _filters(query: dict) -> dict | None:
 
 def _limit(query: dict) -> int | None:
     raw = _one(query, "limit")
-    if raw is None:
+    if raw is None or raw == "":
         return DEFAULT_LIMIT
     value, ok = _bounded(raw, 1, MAX_LIMIT)
     return value if ok and value is not None else None
