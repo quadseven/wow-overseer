@@ -197,11 +197,15 @@ class LongStrand(unittest.TestCase):
             sh.NO_NEARER,
         )
 
-    def test_refused_after_the_long_strand_too(self):
+    def test_no_longer_sent_after_the_long_strand(self):
+        # Replaces test_sent_after_the_long_strand: the same member 700 yards
+        # out at LONG_STRAND_SECONDS was sent; its farther bind now refuses
+        # and no long-strand override is left to fire the stone.
         self.assertEqual(
             sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS),
             sh.NO_NEARER,
         )
+        self.assertFalse(hasattr(sh, "long_strand"))
 
     def test_the_live_read_refuses_at_1073_yards_and_2797_seconds(self):
         # The member stands 1,073 yards from its held leader; its bind sits on
@@ -209,8 +213,12 @@ class LongStrand(unittest.TestCase):
         far = able(bind=situation.Point(0, -138.0, -4351.0, 67.4))
         self.assertEqual(sh.why_not(far, LEADER, 1073.0, 2797.0), sh.NO_NEARER)
 
-    def test_a_nearer_bind_is_no_refusal_at_any_age(self):
+    def test_a_nearer_bind_is_still_sent_with_no_long_strand_left(self):
+        # Replaces test_a_nearer_bind_is_not_called_a_long_strand: the same
+        # member 1,180 yards out at LONG_STRAND_SECONDS is still sent on its
+        # nearer bind, and the long-strand label it was checked against is gone.
         self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
+        self.assertFalse(hasattr(sh, "long_strand"))
 
     def test_every_other_refusal_still_refuses_after_it(self):
         long = sh.LONG_STRAND_SECONDS * 10
