@@ -8,7 +8,10 @@ import logging
 import time
 import unittest
 
-import pymysql
+try:
+    import pymysql
+except ImportError:  # lane may lack the driver
+    pymysql = None
 
 import bag_pressure
 import classquest

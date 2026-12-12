@@ -1975,7 +1975,7 @@ class SeedRunTest(unittest.TestCase):
 
 class NoDeploymentNamesTest(unittest.TestCase):
     def test_no_internal_hostname_in_the_package_example_or_tests(self):
-        words = ["wow" + "-dev", "\." + "svc\b", "e" + "humps", "cluster" + "\.local"]
+        words = ["wow" + "-dev", r"\." + "svc\b", "e" + "humps", "cluster" + r"\.local"]
         bad = re.compile("|".join(words))
         files = [
             *(ROOT / "ephemeral").glob("*.py"),
