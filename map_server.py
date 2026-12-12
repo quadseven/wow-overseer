@@ -5637,6 +5637,9 @@ def _fetch_decree() -> dict:
         # THE NEWEST JOB ROW PER CHARACTER, FROM ANY SOURCE. The goal loop
         # and the Discord bridge write job rows too, and this is what lets
         # decree.py tell "a later order replaced it" from "it never took".
+        # Include the equality-constrained leading index key in GROUP BY so
+        # MySQL can use its loose index group-by path. `kind` is fixed to
+        # 'job', so grouping on it does not change the per-target result.
         newest_job_rows = rd.rows(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
             "WHERE kind = 'job' GROUP BY kind, target_name",
