@@ -3570,6 +3570,17 @@ def _at_floor(names, free_slots: dict) -> list:
             and 0 <= free_slots[name] <= bag_pressure.TOWN_RUN_FREE_SLOTS]
 
 
+def _vendor_cannot_relieve(names, free_slots: dict) -> frozenset:
+    """The members of `names` at the floor whose bags no vendor trip can free
+    (#3731): nothing a vendor will buy (only kept stacks), or vendor visits
+    that changed nothing (bag_pressure.vendor_cannot_clear). A member the
+    vendor pass has not read is never one of them."""
+    sellable = globals().get("_VENDOR_SELLABLE", {})
+    visits = globals().get("_VISITS_UNCHANGED", {})
+    return frozenset(name for name in _at_floor(names, free_slots)
+                     if bag_pressure.vendor_cannot_clear(name, sellable, visits))
+
+
 def _vendor_trip_makes_room(names, free_slots: dict) -> bool:
     """Whether the family's bag-room hold is waiting on a vendor trip that
     would make room (#1243).
@@ -4901,6 +4912,16 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
     # this function in isolation.
     hold_stuck = globals().get("_bag_hold_stuck")
     stuck = hold_stuck(names, free_slots, claim_store) if hold_stuck else ()
+    # A STUCK HOLD WAITS ONLY ON A MEMBER A VENDOR CAN RELIEVE (#3731). The
+    # release above keeps a member no vendor can clear while the bank plan
+    # can deposit from it (#3966); once the hold is stuck no town pass made
+    # room, and Zork (75 kept stacks) held Zug from its dungeon for good.
+    cannot = globals().get("_vendor_cannot_relieve")
+    cannot = cannot(stuck, free_slots) if stuck and cannot else ()
+    if cannot:
+        stuck = tuple(name for name in stuck if name not in cannot)
+        free_slots = {name: free for name, free in free_slots.items()
+                      if name not in cannot}
     # WHY THE HOLD STANDS, once it has stood long enough to be called stuck
     # (#986): what each member at the floor carries, and how the last town
     # pass ended. Looked up like the gates above.
@@ -17303,6 +17324,7 @@ class Bridge(discord.Client):
         current_aim = await asyncio.to_thread(_current_travel_npc, leader)
         stall = None
         intent: dict = {}
+        served = list(names)
         if current_aim == "vendor":
             intent = (await asyncio.to_thread(_fetch_family_intents)).get(leader, {})
             bag_wait_seconds = max(0.0, float(intent.get("current_for") or 0))
@@ -17318,6 +17340,12 @@ class Bridge(discord.Client):
                 m.name: m.state
                 for m in jev_family_intent.parse_members(intent.get("members_state"))
             }
+            # THE PRESSURE IS THE PRESSURE OF THE MEMBERS THE TRIP SERVES
+            # (#3731). Jug stood at a vendor with every sale refused, held
+            # there on Oj's full bags while Oj was held too far to walk.
+            served = list(vendor_stall.following(names, states))
+            pressure = bag_pressure.family_town_run_needed(
+                {name: free_slots[name] for name in served if name in free_slots})
             family_stall = vendor_stall.family_progress(
                 self._vendor_family_movement.get(leader),
                 await asyncio.to_thread(_fetch_positions, names),
@@ -17378,7 +17406,7 @@ class Bridge(discord.Client):
                 leader, leader_town),
             outstanding,
             pressure=pressure,
-            sale_counts=_vendor_sale_counts(names),
+            sale_counts=_vendor_sale_counts(served),
         )
         step = bag_pressure.bound_pressure_hold(
             step, leader, time.monotonic(), leader_town.vendor, current_aim,
@@ -17386,7 +17414,7 @@ class Bridge(discord.Client):
         )
         if (step == bag_pressure.VENDOR_ERRAND_HOLD
                 and outstanding == 0
-                and bag_pressure.family_town_run_needed(free_slots)):
+                and pressure):
             # This is deliberately a warning rather than a release. A quiet
             # queue can mean the holder rows have not reached the counter yet;
             # releasing here would send the family away with the same full

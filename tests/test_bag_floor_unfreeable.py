@@ -146,8 +146,12 @@ class _Family:
     def drive(self):
         withheld = []
         self.ns["_drive_dungeon"](
-            "zulfarrak", 50, self.names, "overseer:queue",
-            withheld=withheld, claim_store=None,
+            "zulfarrak",
+            50,
+            self.names,
+            "overseer:queue",
+            withheld=withheld,
+            claim_store=None,
         )
         return withheld
 
@@ -207,8 +211,9 @@ class AStuckHoldWaitsOnlyOnAVendorItCanUse(unittest.TestCase):
     def test_an_unread_member_still_holds(self):
         """A member the vendor pass has not read is never called unfreeable."""
         sellable = {n: c for n, c in ZUG_SELLABLE.items() if n != "Zork"}
-        family = _Family(ZUG, dict(ZUG_FREE, Uzza=10), sellable,
-                         _deposits("Zork", "Zrog"))
+        family = _Family(
+            ZUG, dict(ZUG_FREE, Uzza=10), sellable, _deposits("Zork", "Zrog")
+        )
 
         withheld = family.drive()
 
