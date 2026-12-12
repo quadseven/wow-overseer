@@ -350,7 +350,12 @@ SQL are checked against a snapshot of the game databases
 - `free_backpack_slots: N` (1 to 16) deletes items from the highest used backpack slots of the
   world's own copy until N are free, so an `items` grant has a slot (the family carries full
   backpacks). It grants nothing and needs no ceiling by itself.
-- A grant (level, money, skills, spells, items) needs a `ceiling`, and a grant
+- `free_slots: N` (0 or more) fills the backpack and the worn general bags (item_template class 1,
+  subclass 0; a quiver or soul bag is no room) of the world's own copy with one-count grey vendor-junk
+  stacks down to exactly N free general slots. It runs after `free_backpack_slots` and `items`, so a
+  named grant keeps its slot, and it only fills: a count above the room the character has after its
+  grants is refused. The filler is a grant, so it needs a `ceiling`.
+- A grant (level, money, skills, spells, items, `free_slots` filler) needs a `ceiling`, and a grant
   above what the ceiling text allows is rejected.
 - At least one precondition and one check. This only stops a decree with no
   observations of one kind; whether the scenario is reached is shown by a run.

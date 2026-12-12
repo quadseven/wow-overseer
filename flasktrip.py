@@ -16,7 +16,7 @@ fact a walk or a read can settle BEFORE the cast row is written:
 
     recipe   the alchemist holds the craft spell. THE SAVED TABLE CANNOT
              ANSWER THIS: `character_spell` misses a recipe granted at
-             runtime (craft.py's infra#3695 header measured it, and
+             runtime (craft.py's header measured it, and
              recipebook.py states the rule), so `known` carries only
              worldserver-recorded proofs - a crafted line for the spell, or
              a `use` of the teaching item that was not refused as already

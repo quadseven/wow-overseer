@@ -1378,7 +1378,17 @@ RECIPES: dict = {
         Recipe(
             2540, "Roasted Boar Meat", 50, 74, "1x Chunk of Boar Meat (769)", focus=4
         ),
-        Recipe(8607, "Smoked Bear Meat", 75, 119, "1x Bear Meat (3173)", focus=4),
+        Recipe(
+            8607,
+            "Smoked Bear Meat",
+            75,
+            119,
+            focus=4,
+            note="1x Bear Meat (3173); taught by a manual, not a trainer: "
+            "Recipe: Smoked Bear Meat (item 6892), 250 copper, from "
+            "Drac Roughcut 1465 (Alliance) or Andrew Hilbert 3556 (Horde); "
+            "the purchase errand is written by recipemanual.py",
+        ),
         Recipe(
             2545,
             "Cooked Crab Claw",
