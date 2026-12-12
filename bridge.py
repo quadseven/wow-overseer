@@ -87,6 +87,8 @@ import classic
 import classask
 import deathask
 import deathparty
+import craftpug
+import flasktrip
 import classtrain
 import healerrespec
 import taughtspells
@@ -5732,6 +5734,96 @@ def _fetch_queue_rows(parked: bool = False) -> list:
         raise
 
 
+def _campaign_family_for(key: str):
+    """The family dict (`campaignqueue.families`) for `key`, or None when the
+    roster names no such family right now. One read, no judgement; the craft
+    trip pass reads it once per family per pass."""
+    roster = _fetch_queue_roster()
+    return campaignqueue.families(roster).get(str(key or ""))
+
+
+def _fetch_cast_history(names: list, spells: list) -> list:
+    """(name, spell) rows for kind='cast' rows the worldserver recorded as
+    applied, for these names and spell ids - a crafted line, the proof a
+    recipe is held (flasktrip's `known` reads only worldserver records,
+    never character_spell)."""
+    spells = sorted({int(s) for s in (spells or []) if int(s) > 0})
+    if not names or not spells:
+        return []
+    sql = (
+        "SELECT target_name AS name, command AS spell FROM overseer_command "
+        "WHERE kind = 'cast' AND status = 'applied' "
+        "AND target_name IN (%s) AND command IN (%s)" % (
+            ",".join(["%s"] * len(names)), ",".join(["%s"] * len(spells))))
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(sql, [str(n) for n in names] + [str(s) for s in spells])
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return []
+            raise
+        return [{"name": str(row["name"]), "spell": int(row["spell"] or 0)}
+                for row in cur.fetchall()]
+
+
+def _fetch_trip_learn_proofs(name: str, items: list) -> list:
+    """What the worldserver has answered about `name`'s `use` rows for these
+    teaching-item entries: (entry, status, detail) per row, the read-back
+    flasktrip's `known` gate consumes. The entry comes out of the result
+    JSON, not out of the command (`use guid:<n>` names a guid that is gone
+    the moment the item is consumed) - the same shape
+    `_fetch_recipe_verdicts` reads back for its own pass, plus the status
+    this one needs to tell an applied use from a refusal."""
+    if not items:
+        return []
+    sql = (
+        "SELECT target_name, detail, result, status FROM overseer_command "
+        "WHERE kind = %s AND source = %s AND target_name = %s "
+        "AND status IN ('delivered', 'applied', 'unchanged', 'error')")
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(sql, (recipebook.LEARN_KIND, recipebook.LEARN_SOURCE,
+                              name))
+            rows = cur.fetchall()
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146, 1265):
+                return []
+            raise
+    out = []
+    for row in rows:
+        entry = 0
+        try:
+            entry = int((json.loads(row["result"] or "{}") or {}).get("entry") or 0)
+        except (ValueError, TypeError):
+            entry = 0
+        if entry and int(entry) in {int(i) for i in items}:
+            out.append({"entry": int(entry), "status": str(row["status"] or ""),
+                        "detail": str(row["detail"] or "")})
+    return out
+
+
+def _recent_trip_casts(name: str, spell: int, minutes: int) -> bool:
+    """Whether a cast row for `name` and `spell` still stands unanswered, or
+    was answered inside `minutes` - the guard that keeps a cast the world
+    has not judged from being written twice. Terminal statuses are the four
+    the executor writes (`delivered`, `applied`, `unchanged`, `error`);
+    anything else is still in flight."""
+    sql = (
+        "SELECT status FROM overseer_command WHERE kind = 'cast' "
+        "AND source = %s AND target_name = %s AND command = %s "
+        "AND (status NOT IN ('delivered', 'applied', 'unchanged', 'error') "
+        "OR updated_at > NOW() - INTERVAL %s MINUTE) LIMIT 1")
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(sql, (flasktrip.SOURCE, name, str(int(spell)),
+                              int(minutes)))
+            return bool(cur.fetchone())
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146, 1265):
+                return False
+            raise
+
+
 # WHETHER THE MODULE BOARDS TRANSPORTS (mod-overseer#671). Its build report
 # carries `crossing = boards` when it does; a realm with no such row, or no
 # overseer_build table at all, reads as a module that refuses every crossing.
@@ -10757,6 +10849,7 @@ PASSES = (
     _Pass("_craft_supply_loop"),
     _Pass("_craft_rhythm_loop"),
     _Pass("_prof_loop_loop"),
+    _Pass("_craft_trip_loop"),
     _Pass("_farm_loop"),
     _Pass("_forge_loop"),
     _Pass("_auction_loop"),
@@ -14587,6 +14680,473 @@ class Bridge(discord.Client):
             log.info("job: family %s told %s by %s (%d/%d)", key, mode,
                      profloop.SOURCE, written, len(names))
         return written
+
+    # --- the craft trip runner (craftpug/flasktrip, #3765) ----------------------
+    # Family key -> the live trip: the planner's state, the trip row, the step
+    # kind the trip serves, the task running it. In memory only, like the
+    # death-party book: a restart loses the state and the next pass re-plans
+    # from the facts, and the party's own cap (craftpug.PARTY_SECONDS) bounds
+    # how long a trip whose runner died can hold a group.
+    _CRAFT_TRIPS: dict = {}
+    _CRAFT_TRIP_SAID: dict = {}
+    CRAFT_TRIP_CYCLE_SECONDS = float(
+        os.environ.get("CRAFT_TRIP_CYCLE_SECONDS", "120"))
+    CRAFT_TRIP_WATCH_SECONDS = float(
+        os.environ.get("CRAFT_TRIP_WATCH_SECONDS", "60"))
+    # A cast the world has not answered yet is never written twice inside this
+    # window; after it the trip asks again, and the worldserver's own refusal
+    # or record is the referee, the way recipebook reads its verdicts back.
+    CRAFT_TRIP_CAST_RETRY_MINUTES = 20
+
+    async def _craft_trip_loop(self) -> None:
+        """Step the gap pug (craftpug.plan) every cycle: the finished-order
+        trade turn is the gap, and the families in it are the trip's only
+        seats. Staggered behind `_prof_loop_loop`, whose job column the trip
+        rides and never writes."""
+        await self.wait_until_ready()
+        await asyncio.sleep(min(self.CRAFT_TRIP_CYCLE_SECONDS * 2, 300.0))
+        while not self.is_closed():
+            try:
+                await self._craft_trip_once()
+            except Exception:
+                log.exception("craft trip: pass failed; retrying next cycle")
+            await asyncio.sleep(self.CRAFT_TRIP_CYCLE_SECONDS)
+
+    def _craft_trip_quiet(self, key, line: str) -> None:
+        """Log a trip line once, until it changes (`_prof_loop_quiet`)."""
+        if self._CRAFT_TRIP_SAID.get(key) != line:
+            log.info("craft trip: %s: %s", key or "this family", line)
+        self._CRAFT_TRIP_SAID[key] = line
+
+    async def _craft_trip_once(self) -> None:
+        """One pass: the gap families and the families with a live trip.
+
+        THE GAP IS A FACT READ, NOT A RULE RESTATED. #3871's trade turn owns
+        the gap; this pass reads `key in _TRADE_TURN` and never re-derives it.
+        The plan's word is the whole act: FORM seats, HOLD keeps, DISBAND
+        ends, NONE says why once. A family whose trip is live keeps being
+        evaluated even when its turn ends, so the disband is read from the
+        same planner that formed the trip.
+        """
+        for key in sorted(set(_TRADE_TURN) | set(self._CRAFT_TRIPS)):
+            fam = await asyncio.to_thread(_campaign_family_for, key)
+            if fam is None:
+                self._craft_trip_end(key, "the family left the roster")
+                continue
+            planned = await self._craft_trip_facts(key, fam)
+            if planned is None:
+                continue
+            facts, trip = planned
+            record = self._CRAFT_TRIPS.get(key)
+            state = None if record is None else record["state"]
+            action = craftpug.plan(facts, state,
+                                   taken=self._craft_trip_taken(key))
+            if action.word == craftpug.FORM:
+                await self._craft_trip_form(key, facts, action.trip, trip)
+            elif action.word == craftpug.DISBAND:
+                self._craft_trip_end(key, action.why)
+            elif action.word == craftpug.HOLD:
+                # The step can advance while the trip holds (a recipe learned,
+                # a rank earned, reagents gathered): the record carries the
+                # newest step, and the cast act reads it from there.
+                record["trip"] = trip or record["trip"]
+                record["kind"] = facts.kind
+                record["aim"] = facts.aim
+                self._craft_trip_quiet(key, action.why)
+            else:
+                self._craft_trip_quiet(key, action.why)
+            await self._craft_trip_cast(key)
+
+    async def _craft_trip_facts(self, key: str, fam: dict):
+        """(craftpug.Facts, the trip row) for one family, or None when the
+        reads say nothing can be judged this pass. The step is the master
+        crafter's own (flasktrip.decide), read before the plan so the plan's
+        trip names what the group is for. A live order skips the step reads:
+        the plan answers NONE on the order alone, and the trip's step is not
+        needed to say so."""
+        names = list(fam["names"])
+        rows = campaignqueue.pending_by_family(
+            await asyncio.to_thread(_fetch_queue_rows)).get(key, [])
+        order_live = bool(rows) and (
+            str(rows[0].get("status")) == campaignqueue.ACTIVE
+            and jobs.raid_job(str(rows[0].get("keyword") or "")) is not None)
+        if order_live and key not in self._CRAFT_TRIPS:
+            self._craft_trip_quiet(key, "no trip forms while an order stands")
+            return None
+        jobs_now = await asyncio.to_thread(_jobs_of, names)
+        skills = await asyncio.to_thread(_fetch_trade_skills, names)
+        trades = {n: int((skills.get(n) or {}).get("alchemy") or 0)
+                  for n in names}
+        facts = craftpug.Facts(
+            now=time.monotonic(),
+            order_live=order_live,
+            order_queued=bool(rows) and not order_live,
+            gap_live=key in _TRADE_TURN,
+            jobs=jobs_now,
+            head=str(fam["leader"].get("name") or ""),
+            trades=trades,
+        )
+        subject = craftpug.master_crafter(facts, self._craft_trip_taken(key))
+        live = self._CRAFT_TRIPS.get(key) is not None
+        if subject is None:
+            if live:
+                # A live trip the reads can no longer seat a leader for is the
+                # plan's own disband: pass the base facts so `craftpug.plan`
+                # names the frozen member itself.
+                return facts, None
+            self._craft_trip_quiet(key, "no alchemy holder may lead the trip: "
+                                   "the only candidates are the head or a "
+                                   "member on a raid job")
+            return None
+        found = self._craft_trip_step(subject, trades.get(subject, 0))
+        if found is None:
+            if live:
+                return dataclasses.replace(facts, kind="", aim=""), None
+            self._craft_trip_quiet(key, "every trip in the table stands down "
+                                   "for %s's facts, so no trip is served" %
+                                   subject)
+            return None
+        trip, step = found
+        return dataclasses.replace(facts, kind=step.kind, aim=step.aim), trip
+
+    def _craft_trip_step(self, subject: str, skill: int):
+        """The subject's next (trip, step), or None when the table has
+        nothing to serve. The trips are tried in flasktrip's table order and
+        the first step that is not a stand-down is the trip: the entry fire
+        potion stands down on its never-measured reagents, so the trip
+        serves the first recipe the facts can actually advance. `known`
+        carries only worldserver-recorded proofs (flasktrip's docstring):
+        an applied cast row for the spell, or a learn verdict for its
+        teaching item - both read back here, never from character_spell."""
+        alchemist = flasktrip.Alchemist(
+            subject, skill=int(skill or 0),
+            known=self._craft_trip_known(subject),
+            bags=self._craft_trip_bags(subject))
+        for trip in flasktrip.TRIPS:
+            step = flasktrip.decide(trip, alchemist, labs=())
+            if step.kind != flasktrip.STAND_DOWN:
+                return trip, step
+        return None
+
+    def _craft_trip_known(self, subject: str) -> frozenset:
+        """The trip spells the worldserver's own records prove `subject`
+        holds: an applied kind='cast' row whose command is the spell id
+        (a crafted line), or a recipebook learn verdict for the spell's
+        teaching item - an applied `use` taught it, and an `already knows`
+        refusal is the worldserver saying it was held all along."""
+        spells = [t.spell for t in flasktrip.TRIPS]
+        items = {t.recipe_item: t.spell for t in flasktrip.TRIPS}
+        known = set()
+        try:
+            for row in _fetch_cast_history([subject], spells):
+                known.add(int(row["spell"]))
+            for verdict in _fetch_trip_learn_proofs(subject, sorted(items)):
+                spell = items.get(int(verdict.get("entry") or 0))
+                if spell is None:
+                    continue
+                if str(verdict.get("status") or "") in ("applied", "delivered"):
+                    known.add(int(spell))
+                elif (str(verdict.get("detail") or "").strip()
+                        == recipebook.ALREADY_KNOWN):
+                    known.add(int(spell))
+        except pymysql.err.MySQLError:
+            log.exception("craft trip: the recipe proofs for %s could not be "
+                          "read; the trip plans none this pass", subject)
+            return frozenset()
+        return frozenset(known)
+
+    def _craft_trip_bags(self, subject: str) -> dict:
+        """entry -> count in `subject`'s bags, the only store a cast eats
+        from (flasktrip's gate): recipe items and reagents alike."""
+        entries = sorted({t.recipe_item for t in flasktrip.TRIPS} | {
+            entry for t in flasktrip.TRIPS for entry, _n in t.reagents})
+        try:
+            stock = _fetch_reagent_stock([(subject, e) for e in entries])
+        except pymysql.err.MySQLError:
+            log.exception("craft trip: the bag counts for %s could not be "
+                          "read; the trip gathers nothing this pass", subject)
+            return {}
+        return {entry: counts[0] for (_name, entry), counts in stock.items()}
+
+    def _craft_trip_taken(self, skip: str) -> frozenset:
+        """Everybody seated on another family's live trip, so no body is
+        named twice across families in one pass."""
+        out = set()
+        for key, record in self._CRAFT_TRIPS.items():
+            if key == skip or record is None:
+                continue
+            out.update(record["state"].names())
+        return frozenset(out)
+
+    async def _craft_trip_form(self, key: str, facts, trip, row) -> None:
+        """Seat one trip and start its runner task. The record carries the
+        state `craftpug.plan` handed back, so the watch disbands from the
+        same planner that formed the group; the trip row is the one the
+        step served (the cast act reads its spell from it)."""
+        state = craftpug.TripState(
+            leader=trip.leader, helpers=tuple(trip.helpers),
+            formed=int(facts.now))
+        self._CRAFT_TRIPS[key] = {
+            "state": state, "trip": row or trip, "kind": facts.kind,
+            "aim": facts.aim, "task": None,
+        }
+        log.info("craft trip: %s: %s", key, trip.why)
+        self._start_craft_trip(key)
+
+    def _start_craft_trip(self, key: str) -> None:
+        """Start one runner task for a seated trip. A bare object driven
+        outside the bridge's loop (a test of the seating pass) starts no
+        task, exactly as the death-party runner behaves."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None or record.get("task") is not None:
+            return
+        task = asyncio.ensure_future(self._run_craft_trip(key))
+        record["task"] = task
+        task.add_done_callback(lambda _t, k=key: self._craft_trip_task_done(k))
+
+    def _craft_trip_task_done(self, key: str) -> None:
+        """The task's own callback: a trip that ended itself leaves the book,
+        so the next pass re-plans the family from the facts."""
+        record = self._CRAFT_TRIPS.get(key)
+        if record is not None:
+            record["task"] = None
+
+    def _craft_trip_end(self, key: str, why: str) -> None:
+        """End a live trip: the runner task's watch does the disbanding act;
+        this drops the book row so the family is re-planned from scratch,
+        and says why once."""
+        record = self._CRAFT_TRIPS.pop(key, None)
+        if record is None:
+            self._craft_trip_quiet(key, why)
+            return
+        task = record.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        log.info("craft trip: %s: %s", key, why)
+
+    async def _run_craft_trip(self, key: str) -> None:
+        """One seated trip from its meeting to its end, the death-party
+        shape: re-check the plan against the newest reads before each act,
+        walk the helpers to the leader, form the pug with the party verbs,
+        keep it formed while `craftpug.plan` still holds the trip, then
+        disband it. However it ends, the book row is dropped and every
+        member is free again. A trip with no free helper is the leader's
+        own walk: it seats, skips the meeting and the invite, and holds the
+        same watch - a pug of one is still a trip."""
+        formed = False
+        solo = False
+        why = "the trip ended"
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None:
+            return
+        try:
+            solo = not record["state"].helpers
+            if not await self._craft_trip_still_valid(key):
+                why = "the plan no longer holds the trip"
+            elif not solo and not await self._craft_trip_meet(key):
+                why = "the meeting failed"
+            elif not await self._craft_trip_still_valid(key):
+                why = "the plan no longer holds the trip"
+            elif not solo and not await self._craft_trip_party_up(key):
+                why = "the party did not form"
+            else:
+                formed = not solo
+                state = record["state"]
+                log.info("craft trip: %s %s: %s leads%s (%s)",
+                         key, "walks alone" if solo else "formed",
+                         state.leader,
+                         "" if solo else ", %s along" % ", ".join(state.helpers),
+                         record["kind"] or "the trip")
+                why = await self._craft_trip_watch(key)
+        except asyncio.CancelledError:
+            why = "the trip was ended by the pass"
+        except Exception:
+            log.exception("craft trip: %s's runner failed", key)
+            why = "the runner failed"
+        finally:
+            await self._craft_trip_close(key, formed, why)
+
+    async def _craft_trip_still_valid(self, key: str) -> bool:
+        """The act-time re-check: `craftpug.plan` over the newest reads must
+        still answer FORM or HOLD for this family's own trip. The order
+        always wins here, before any walk, invite or cast row. A family the
+        reads cannot judge (a failed read, a step that stands down) is not
+        proved, and what is not proved is not acted on."""
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None:
+            return False
+        fam = await asyncio.to_thread(_campaign_family_for, key)
+        if fam is None:
+            return False
+        planned = await self._craft_trip_facts(key, fam)
+        if planned is None:
+            return False
+        facts, _trip = planned
+        action = craftpug.plan(facts, record["state"],
+                               taken=self._craft_trip_taken(key))
+        return action.word in (craftpug.FORM, craftpug.HOLD)
+
+    async def _craft_trip_meet(self, key: str) -> bool:
+        """Walk each helper to the spawn nearest the leader and see the trip
+        stand together there (deathparty.together over the live snapshot),
+        read again while somebody arrived but was not yet seen beside the
+        leader, at most deathparty.MEET_READS times."""
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None:
+            return False
+        state = record["state"]
+        arrived = set()
+        for name in state.helpers:
+            if await self._craft_trip_meet_walk(key, name, state.leader):
+                arrived.add(name)
+        if len(arrived) != len(state.helpers):
+            log.info("craft trip: %s: %d of %d helper(s) reached %s",
+                     key, len(arrived), len(state.helpers), state.leader)
+            return False
+        for read in range(deathparty.MEET_READS):
+            if read:
+                await asyncio.sleep(deathparty.MEET_READ_SECONDS)
+            stands = await asyncio.to_thread(_class_party_stands, state.names())
+            if deathparty.together(stands, state):
+                return True
+        log.info("craft trip: %s: the trip was not seen standing together",
+                 key)
+        return False
+
+    async def _craft_trip_meet_walk(self, key: str, name: str,
+                                    leader: str) -> bool:
+        """Walk one helper to the creature spawn nearest the leader
+        (deathparty.meet_command, the module's own spawn walk); True when
+        it arrived in time."""
+        cap = self._guild_walk_cap()
+        spawn = await asyncio.to_thread(_death_party_meet_spawn, leader)
+        if spawn is None:
+            log.info("craft trip: %s: no creature spawn stands within %d "
+                     "yards of %s to walk %s to", key,
+                     int(deathparty.MEET_SPAWN_YARDS), leader, name)
+            return False
+        row = guildcorps.Row(
+            "job", deathparty.meet_command(spawn, guildroute.errand_cap_word(cap)),
+            "", craftpug.SOURCE)
+
+        def insert():
+            return _insert_corps_row(name, row)
+
+        row_id = await asyncio.to_thread(insert)
+        if not row_id:
+            log.info("craft trip: %s: no meeting walk row was written for %s",
+                     key, name)
+            return False
+        try:
+            answer, row_id = await asyncio.wait_for(
+                self._follow_guild_walk("craft trip", name, row_id, cap, insert,
+                                        leader),
+                timeout=deathparty.MEET_SECONDS)
+        except asyncio.TimeoutError:
+            log.info("craft trip: %s: %s did not reach %s within %d seconds",
+                     key, name, leader, int(deathparty.MEET_SECONDS))
+            return False
+        if answer.state == guildroute.ARRIVED:
+            return True
+        log.info("craft trip: %s: meeting walk row %d for %s ended without "
+                 "arriving: %s", key, row_id, name, answer.said)
+        return False
+
+    async def _craft_trip_party_up(self, key: str) -> bool:
+        """Write party-up for the leader with its helpers and follow its
+        answer (classparty.judge_up, the party verbs' own judge); True when
+        the pug formed."""
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None:
+            return False
+        state = record["state"]
+        row = guildcorps.Row("guild", classparty.up_command(state.helpers), "",
+                             classparty.SOURCE)
+        row_id = await asyncio.to_thread(_insert_corps_row, state.leader, row)
+        if not row_id:
+            log.info("craft trip: %s: the invite (party-up) row was not "
+                     "written", key)
+            return False
+        answer = await self._await_corps_answer(
+            row_id, classparty.UP_FOLLOW_SECONDS) or {}
+        verdict = classparty.judge_up(
+            state.leader, answer.get("status"), answer.get("detail"),
+            answer.get("result"))
+        log.info("craft trip: %s: party-up row %d for %s: %s",
+                 key, row_id, state.leader, verdict.said)
+        return verdict.state == classparty.FORMED
+
+    async def _craft_trip_watch(self, key: str) -> str:
+        """Keep the formed pug up while `craftpug.plan` still holds it: one
+        re-check every CRAFT_TRIP_WATCH_SECONDS until the plan disbands the
+        trip, or the trip's own cap (craftpug.PARTY_SECONDS) is up. The
+        words the trip ended with."""
+        if self._CRAFT_TRIPS.get(key) is None:
+            return "the trip was gone"
+        deadline = time.monotonic() + craftpug.PARTY_SECONDS
+        while True:
+            await asyncio.sleep(self.CRAFT_TRIP_WATCH_SECONDS)
+            if not await self._craft_trip_still_valid(key):
+                return "the plan no longer holds the trip"
+            if time.monotonic() >= deadline:
+                return "the trip's time is up (%d s held)" % int(
+                    craftpug.PARTY_SECONDS)
+
+    async def _craft_trip_close(self, key: str, formed: bool, why: str) -> None:
+        """End the trip: disband the party when it formed, drop the book row,
+        and log the one ended line naming the outcome."""
+        record = self._CRAFT_TRIPS.get(key)
+        try:
+            if formed and record is not None:
+                state = record["state"]
+                row = guildcorps.Row("guild", classparty.DISBAND, "",
+                                     classparty.SOURCE)
+                row_id = await asyncio.to_thread(
+                    _insert_corps_row, state.leader, row)
+                if row_id:
+                    answer = await self._await_corps_answer(
+                        row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
+                    log.info("craft trip: %s: party-disband row %d for %s "
+                             "came back %s", key, row_id, state.leader,
+                             answer.get("status") or "unanswered")
+        except Exception:
+            log.exception("craft trip: %s: the disband failed", key)
+        finally:
+            self._CRAFT_TRIPS.pop(key, None)
+            self._CRAFT_TRIP_SAID.pop(key, None)
+            log.info("craft trip: %s: %s", key, why)
+
+    async def _craft_trip_cast(self, key: str) -> None:
+        """The trip's one own write: when the master crafter's step is the
+        cast, write the one kind='cast' row for the spell, and only while no
+        cast for it still stands unanswered or was answered inside the retry
+        window. Every other gate (recipe, rank, reagents, lab) is
+        flasktrip.decide's, read before the plan; the completion is never
+        claimed here - the worldserver's own record is the referee."""
+        record = self._CRAFT_TRIPS.get(key)
+        if record is None or record.get("kind") != flasktrip.CAST:
+            return
+        trip = record.get("trip")
+        leader = record["state"].leader
+        if trip is None or not int(getattr(trip, "spell", 0)):
+            return
+        if await asyncio.to_thread(_recent_trip_casts, leader, trip.spell,
+                                   self.CRAFT_TRIP_CAST_RETRY_MINUTES):
+            self._craft_trip_quiet(key, "the %s cast row stands unanswered "
+                                   "or was answered inside %d minutes, so no "
+                                   "second row is written"
+                                   % (trip.name,
+                                      self.CRAFT_TRIP_CAST_RETRY_MINUTES))
+            return
+        row = guildcorps.Row("cast", str(trip.spell), "", flasktrip.SOURCE)
+        row_id = await asyncio.to_thread(_insert_corps_row, leader, row)
+        if row_id:
+            log.info("craft trip: %s: cast row %d for %s (spell %d) by %s",
+                     key, row_id, trip.name, trip.spell, leader)
 
     async def _set_family_job(self, cohort, mode: str, source: str) -> int:
         """Write another family's job on every member, and say so (#215).
