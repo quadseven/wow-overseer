@@ -534,6 +534,12 @@ body is read.
 - Answers: one bounded page of notable item stories, newest first, with recorded identity.
 - Example: `overseer get /api/v3/loot limit=20`
 
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
+
 ## `GET /api/v3/now`
 
 - Query: none
