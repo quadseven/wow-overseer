@@ -132,6 +132,17 @@ class OnlyLedgerNamesAreServed(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertNotIn(b"secret", body)
 
+    def test_a_ready_clips_poster_is_jpeg_and_no_other_frame_is_served(self):
+        root = pathlib.Path(self.clips_dir)
+        (root / "clip-1-loot.jpg").write_bytes(b"\xff\xd8\xffframe")
+        (root / "clip-2-loot.jpg").write_bytes(b"expired")
+        (root / "stray.jpg").write_bytes(b"stray")
+        status, headers, body = self.get("/clips/clip-1-loot.jpg")
+        self.assertEqual((status, body), (200, b"\xff\xd8\xffframe"))
+        self.assertEqual(headers["content-type"], "image/jpeg")
+        self.assertEqual(self.get("/clips/clip-2-loot.jpg")[0], 404)
+        self.assertEqual(self.get("/clips/stray.jpg")[0], 404)
+
     def test_unset_directory_is_404_and_reads_no_ledger(self):
         status, _h, _b = self.get("/clips/" + NAME, clips_dir="")
         self.assertEqual(status, 404)

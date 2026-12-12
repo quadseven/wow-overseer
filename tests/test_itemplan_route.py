@@ -426,5 +426,114 @@ class TheAuditTrailAndTheDryRun(unittest.TestCase):
         self.assertEqual((), route.dry_run(route.Routed()))
 
 
+def policy_row(s):
+    """The facts the guild loot policy reads for a carried stack."""
+    return {
+        "quality": s.quality,
+        "item_class": s.item_class,
+        "subclass": s.subclass,
+        "inventory_type": 0,
+        "required_level": s.req_level,
+        "allowable_class": -1,
+        "bonding": s.bind,
+        "instance_flags": 0,
+        "holder_class": 1,
+        "quest_needed": False,
+        "disenchant_id": 0,
+    }
+
+
+class CommonTradeStockIsBankedNotStranded(unittest.TestCase):
+    """A common herb or reagent the plan banks is deposited (#4167).
+
+    The policy files a common trade good under VENDOR ("a common item no guild
+    rule claims"), and the deposit kinds took only BANK_OR_AUCTION, so a stack
+    the item plan routed to a bank was held in the bags while the sale pass
+    kept the same stack as trade stock: neither path moved it, and a family at
+    the bag floor stayed there. A deposit moves nothing out of the guild's
+    hands, so the common stock the plan banks goes to the bank; gray and junk
+    still never do.
+    """
+
+    def judge(self, by_guid):
+        def real(row, holder):
+            return lootpolicy.decide(by_guid[row["item_guid"]], {1, 8})
+
+        return real
+
+    def test_a_common_stack_the_plan_banks_ends_banked_not_held(self):
+        dye = [
+            stack(
+                entry=6260,
+                name="Blue Dye",
+                item_class=7,
+                subclass=11,
+                sell=12,
+                count=20,
+                quest_needed=False,
+            )
+            for _ in range(3)
+        ]
+        tailor = member(skills=[(197, 145, 225)])
+        ctx = Context(guild_free={("Fam", itemplan.GUILD_TAB_MATERIALS): 5})
+        _, plan = decide(dye, [tailor], ctx)
+        rows = rows_for(dye)
+        by_guid = {
+            r["item_guid"]: policy_row(s) for s, r in zip(dye, rows, strict=True)
+        }
+        banked = [d for d in plan.decisions if d.route == itemplan.GUILD_BANK]
+        self.assertEqual(1, len(banked))
+        self.assertFalse([d for d in plan.decisions if d.route == itemplan.SELL_VENDOR])
+        verdict = lootpolicy.decide(policy_row(dye[0]), {1, 8})
+        self.assertEqual(lootpolicy.VENDOR, verdict.route)
+        out = route.routes_for(plan, pairs_of(dye, rows), self.judge(by_guid))
+        self.assertEqual((), out.held)
+        self.assertEqual(1, len(out.moves))
+        move = out.moves[0]
+        self.assertEqual(
+            (bank.GUILD, itemplan.GUILD_TAB_MATERIALS), (move.to, move.tab)
+        )
+
+    def test_common_stock_may_go_into_either_bank(self):
+        herb = {
+            "quality": 1,
+            "item_class": 7,
+            "subclass": 9,
+            "inventory_type": 0,
+            "bonding": 0,
+            "instance_flags": 0,
+            "quest_needed": False,
+        }
+        potion = dict(herb, item_class=0, subclass=1)
+        for row in (herb, potion):
+            verdict = lootpolicy.decide(row, {1})
+            self.assertEqual(lootpolicy.VENDOR, verdict.route)
+            self.assertTrue(lootpolicy.allowed(verdict, "sell"))
+            for kind in (lootpolicy.BANK_DEPOSIT, lootpolicy.GUILD_DEPOSIT):
+                self.assertTrue(lootpolicy.allowed(verdict, kind), (row, kind))
+
+    def test_gray_junk_and_a_common_piece_nobody_wears_are_never_banked(self):
+        gray = {
+            "quality": 0,
+            "item_class": 7,
+            "subclass": 9,
+            "inventory_type": 0,
+            "bonding": 0,
+            "instance_flags": 0,
+            "quest_needed": False,
+        }
+        junk = dict(gray, quality=1, item_class=15, subclass=0)
+        for row in (gray, junk):
+            verdict = lootpolicy.decide(row, {1})
+            self.assertEqual(lootpolicy.VENDOR, verdict.route)
+            for kind in (lootpolicy.BANK_DEPOSIT, lootpolicy.GUILD_DEPOSIT):
+                self.assertFalse(lootpolicy.allowed(verdict, kind), (row, kind))
+        plain = lootpolicy.Verdict(
+            lootpolicy.VENDOR, "a common piece no guild class can wear"
+        )
+        for kind in (lootpolicy.BANK_DEPOSIT, lootpolicy.GUILD_DEPOSIT):
+            self.assertFalse(lootpolicy.allowed(plain, kind), kind)
+
+
 if __name__ == "__main__":
     unittest.main()

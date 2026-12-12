@@ -36,12 +36,26 @@ QUERIES = {
     "areatrigger": "SELECT map, x, y, z, orientation FROM acore_world.areatrigger WHERE entry = %s",
     "graveyard": "SELECT Map, x, y, z FROM acore_world.game_graveyard WHERE ID = %s",
     "graveyards_on_map": "SELECT ID, x, y, z FROM acore_world.game_graveyard WHERE Map = %s ORDER BY ID",
-    "item": "SELECT entry, stackable, MaxDurability FROM acore_world.item_template WHERE name = %s ORDER BY entry",
+    "item": "SELECT entry, stackable, MaxDurability, Quality, SellPrice, maxcount FROM acore_world.item_template WHERE name = %s ORDER BY entry",
     "quest": "SELECT ID FROM acore_world.quest_template WHERE LogTitle = %s ORDER BY ID",
     "maxhealth": "SELECT maxhealth FROM acore_characters.character_stats WHERE guid = %s",
     "character": "SELECT money, playerFlags FROM acore_characters.characters WHERE guid = %s",
     "used_slots": "SELECT slot FROM acore_characters.character_inventory WHERE guid = %s AND bag = 0",
     "backpack_items": "SELECT slot, item FROM acore_characters.character_inventory WHERE guid = %s AND bag = 0 AND slot BETWEEN 23 AND 38 ORDER BY slot",
+    # The worn general bags (item_template class 1, subclass 0, the room
+    # gear.general_bag_room counts; a quiver or soul bag is no room) and the
+    # used slot of each item in them, bag position first. A bag with nothing
+    # in it still gets one row, its used slot NULL.
+    "worn_general_bags": (
+        "SELECT b.item, it.ContainerSlots, ci.slot "
+        "FROM acore_characters.character_inventory b "
+        "JOIN acore_characters.item_instance ii ON ii.guid = b.item "
+        "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+        "LEFT JOIN acore_characters.character_inventory ci "
+        "ON ci.guid = b.guid AND ci.bag = b.item "
+        "WHERE b.guid = %s AND b.bag = 0 AND b.slot BETWEEN 19 AND 22 "
+        "AND it.class = 1 AND it.subclass = 0 ORDER BY b.slot, ci.slot"
+    ),
     "max_item_guid": "SELECT COALESCE(MAX(guid), 0) FROM acore_characters.item_instance",
     "max_instance_id": "SELECT COALESCE(MAX(id), 0) FROM acore_characters.instance",
     "max_group_guid": "SELECT COALESCE(MAX(guid), 0) FROM acore_characters.`groups`",
@@ -87,7 +101,7 @@ class Resolver:
         raise NotImplementedError
 
     def items(self, name):
-        """[dict(entry, stackable, max_durability)] for an exact item name."""
+        """[dict(entry, stackable, max_durability, quality, sell_price, max_count)] for an exact item name."""
         raise NotImplementedError
 
     def quests(self, title):
@@ -106,6 +120,11 @@ class Resolver:
 
     def backpack_items(self, guid):
         """[(slot, item guid)] in the sixteen backpack slots, lowest slot first."""
+        raise NotImplementedError
+
+    def worn_general_bags(self, guid):
+        """[(bag item guid, ContainerSlots, {used slots})] for the worn
+        general bags, lowest bag position first."""
         raise NotImplementedError
 
     def max_item_guid(self):
@@ -168,7 +187,14 @@ class SqlResolver(Resolver):
 
     def items(self, name):
         return [
-            {"entry": r[0], "stackable": r[1], "max_durability": r[2]}
+            {
+                "entry": r[0],
+                "stackable": r[1],
+                "max_durability": r[2],
+                "quality": r[3],
+                "sell_price": r[4],
+                "max_count": r[5],
+            }
             for r in self._q("item", name)
         ]
 
@@ -188,6 +214,15 @@ class SqlResolver(Resolver):
 
     def backpack_items(self, guid):
         return [(r[0], r[1]) for r in self._q("backpack_items", guid)]
+
+    def worn_general_bags(self, guid):
+        bags = []
+        for bag, size, slot in self._q("worn_general_bags", guid):
+            if not bags or bags[-1][0] != bag:
+                bags.append((bag, size, set()))
+            if slot is not None:
+                bags[-1][2].add(slot)
+        return bags
 
     def max_item_guid(self):
         return self._q("max_item_guid")[0][0]
