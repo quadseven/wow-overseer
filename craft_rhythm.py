@@ -1938,6 +1938,7 @@ def take_requests(
     now: float,
     zone_minimums=None,
     listed=None,
+    names=(),
 ) -> list:
     """Route every request not already acted on; return the new routes.
 
@@ -1953,6 +1954,10 @@ def take_requests(
     none of falls back to a family member who holds the gathering trade - the
     inverse of `escalate_requests` - so the rhythm can vote gathering instead
     of holding job=craft on a purchase with nothing to buy.
+
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     _refresh(pending, requests, now)
     routed = []
@@ -1980,7 +1985,7 @@ def take_requests(
             base=base,
         )
         routed.append(pending[key])
-    _fallback_buy_routes(pending, listed, kinds, skills, held, now)
+    _fallback_buy_routes(pending, listed, kinds, skills, held, now, names)
     return routed
 
 
@@ -2002,7 +2007,9 @@ def _gatherers(route: Route, kinds, skills) -> list:
     )
 
 
-def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> None:
+def _fallback_buy_routes(
+    pending, listed, kinds, skills, held, now: float, names=()
+) -> None:
     """Move an open buy route the house cannot answer to a family gatherer, once.
 
     The inverse of `escalate_requests`: a buy route open past GATHER_SECONDS
@@ -2015,8 +2022,14 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
     recomputed on every pass, because that is the fact `requested_stands`
     needs the moment the route is routed rather than once the window has
     passed (#3643). Written in place.
+
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     for key, route in sorted(pending.items()):
+        if names and route.request.character not in names:
+            continue
         if route.closed or route.how != ROUTE_BUY:
             continue
         entry = int(route.request.entry)
@@ -2076,9 +2089,17 @@ def settle_requests(pending, held: dict) -> list:
 
 
 def escalate_requests(
-    pending, now: float, listed=None, kinds=None, skills=None
+    pending, now: float, listed=None, kinds=None, skills=None, names=None
 ) -> list:
     """Send every gather route open past GATHER_SECONDS to the house, once.
+
+    When `names` is given, only routes owned by this family pass are touched:
+    `names` is the set of characters the pass read, and a route whose
+    requester is not among them belongs to another family's memo entry and is
+    left in place. An unrelated pass escalating a zero-stock gather route
+    owned elsewhere would rewrite another family's shared `_ClockMemo` and
+    rebaseline its gathered stock. When `names` is omitted, every open
+    overdue gather is bought, as it always was.
 
     A route whose reagent the house lists none of (`listed` None, the house
     not read, counts as none) stays a gather route while a family member can
@@ -2091,6 +2112,8 @@ def escalate_requests(
     """
     moved = []
     for key, route in sorted(pending.items()):
+        if names and route.request.character not in names:
+            continue
         if (
             route.closed
             or route.how != ROUTE_GATHER

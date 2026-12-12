@@ -82,7 +82,7 @@ DIRECTOR = {
     "usage": "watch <character> | off",
 }
 
-PRELUDE = """
+PRELUDE = r"""
 const listeners = {};
 const posted = [];
 const swapped = [];

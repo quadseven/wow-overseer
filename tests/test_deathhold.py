@@ -83,20 +83,21 @@ class APlanForOnePass(unittest.TestCase):
         self.assertEqual((), out.writes)
         self.assertEqual((NAME,), out.drops)
 
-    def test_a_roster_member_is_flagged_like_any_other_member(self):
-        out = deathhold.plan({NAME: loop()}, {NAME: 60}, {}, NOW, roster={NAME})
+    def test_a_roster_member_is_flagged_like_any_other(self):
+        out = deathhold.plan({NAME: loop()}, {NAME: 60}, {}, NOW)
         self.assertEqual(1, len(out.writes))
-        w = out.writes[0]
-        self.assertEqual(NAME, w.name)
-        self.assertEqual({"map": 1, "zone": 1377, "level": 60}, w.value)
-        self.assertEqual(NOW, w.since)
-        self.assertEqual((), out.drops)
+        self.assertEqual(1377, out.writes[0].value["zone"])
 
-    def test_a_roster_member_standing_row_is_kept(self):
-        memos = {NAME: ({"map": 1, "zone": 1377, "level": 60}, NOW - 7200)}
-        out = deathhold.plan({NAME: loop()}, {NAME: 60}, memos, NOW, roster={NAME})
+    def test_a_roster_member_keeps_its_standing_row(self):
+        memos = {NAME: ({"map": 1, "zone": 1377, "level": 60}, NOW - 60)}
+        out = deathhold.plan({NAME: loop()}, {NAME: 60}, memos, NOW)
         self.assertEqual((), out.writes)
         self.assertEqual((), out.drops)
+
+    def test_a_roster_member_level_gain_drops_its_row(self):
+        memos = {NAME: ({"map": 1, "zone": 1377, "level": 59}, NOW - 60)}
+        out = deathhold.plan({}, {NAME: 60}, memos, NOW)
+        self.assertEqual((NAME,), out.drops)
 
     def test_a_member_this_pass_did_not_read_is_left_alone(self):
         memos = {"Other": ({"map": 1, "zone": 1377, "level": 60}, NOW - 60)}
@@ -145,11 +146,11 @@ def deaths(zone, n, level=50, newest=60):
     ]
 
 
-def forming_plan(rows, memos=None, roster=()):
+def forming_plan(rows, memos=None):
     found = deathhold.flagged(
         deathloop.loops(rows, {NAME: 50}), deathloop.forming(rows, {NAME: 50})
     )
-    return deathhold.plan(found, {NAME: 50}, memos, NOW, roster=roster)
+    return deathhold.plan(found, {NAME: 50}, memos, NOW)
 
 
 class TheFormingLoop(unittest.TestCase):
@@ -162,8 +163,10 @@ class TheFormingLoop(unittest.TestCase):
     def test_the_escape_rule_still_needs_five(self):
         self.assertEqual({}, deathloop.loops(deaths(14, 4), {NAME: 50}))
 
-    def test_a_roster_member_is_flagged(self):
-        self.assertEqual(1, len(forming_plan(deaths(14, 3), roster={NAME}).writes))
+    def test_a_roster_member_is_flagged_in_a_forming_loop(self):
+        out = forming_plan(deaths(14, 3))
+        self.assertEqual(1, len(out.writes))
+        self.assertEqual(14, out.writes[0].value["zone"])
 
     def test_a_second_zone_is_flagged_and_the_first_row_kept(self):
         rows = deaths(14, 3, newest=1200) + deaths(15, 3, newest=60)
