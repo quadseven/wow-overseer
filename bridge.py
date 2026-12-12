@@ -17368,8 +17368,15 @@ class Bridge(discord.Client):
             )
             if recovered:
                 return recovered
+        # IN THE TOWN BOX BUT OUT OF SELL REACH IS NOT AT THE COUNTER (#4222):
+        # AIM, so the vendor keyword walks the leader the last yards. Looked
+        # up: the economy tests load this pass in isolation.
         step = bag_pressure.vendor_errand_step(
-            bool(leader_town.vendor), outstanding,
+            await asyncio.to_thread(
+                globals().get("_leader_at_sell_counter",
+                              lambda _name, town: bool(town.vendor)),
+                leader, leader_town),
+            outstanding,
             pressure=pressure,
             sale_counts=_vendor_sale_counts(names),
         )
@@ -18374,6 +18381,7 @@ class Bridge(discord.Client):
         inserted = await _queue_vendor_sales(
             candidates, leader, aimed, mode, attempts,
             route_sales=route_sales,
+            leaving=bag_pressure.leader_leaving(current_aim, aimed),
         )
         _report_vendor_claim(slot, aimed, inserted)
         return inserted
@@ -38648,30 +38656,63 @@ def _insert_when_at_counter(insert, towns):
     sees. A row left unwritten returns 0, which every caller already treats as
     "asked again next pass". The read is repeated at most once per
     `_COUNTER_RECHECK_SECONDS` per holder, not once per row.
+
+    EVERY HOLDER, AT THE MODULE'S SELL REACH (#4222). The re-read is
+    `_at_sell_counter`: the town box AND the core's 5 yard reach, so a holder
+    standing 7.3 yards off (inside the box) gets no row, and a holder the pass
+    did not read at a counter is read too rather than let through. Ordinary
+    and route rows both come through here. `towns` is kept for the callers.
     """
-    holders = {name for name, town in towns.items() if town.vendor}
+    del towns
     reads: dict = {}
     left: set = set()
 
     def write(candidate):
         holder = candidate.holder
-        if holder not in holders:
-            return insert(candidate)
         now = time.monotonic()
         seen = reads.get(holder)
         if seen is None or now - seen[0] >= _COUNTER_RECHECK_SECONDS:
-            seen = (now, bool(_fetch_town(holder).vendor))
+            seen = (now, _at_sell_counter(holder, _fetch_town(holder)))
             reads[holder] = seen
         if seen[1]:
             return insert(candidate)
         if holder not in left:
             left.add(holder)
             log.info(
-                "economy: %s is no longer at a counter, so its remaining "
-                "sale row(s) wait for the next pass (#2220)", holder)
+                "economy: %s is not within %.0f yards of a vendor, so its "
+                "sale row(s) wait for the next pass (#2220, #4222)",
+                holder, bag_pressure.SELL_REACH_YARDS)
         return 0
 
     return write
+
+
+def _leader_at_sell_counter(name: str, town) -> bool:
+    """`_at_sell_counter` for the vendor errand step, failing soft (#4222).
+
+    A failed read falls back to the town box. That only decides HOLD against
+    AIM for the leader's walk; every sell row is still gated on the reach at
+    the write, so a fallback cannot write a doomed row.
+    """
+    try:
+        return _at_sell_counter(name, town)
+    except Exception as exc:  # noqa: BLE001 - the step must not stop the pass
+        log.warning("economy: the sell reach for %s could not be read (%s); "
+                    "the town box decides this step", name, exc)
+        return bool(getattr(town, "vendor", False))
+
+
+def _at_sell_counter(name: str, town) -> bool:
+    """Can `name` sell from where it stands now (#4222)?
+
+    The town box first, which the caller already read, then the nearest
+    vendor's fresh (dx, dy, dz) against `bag_pressure.SELL_REACH_YARDS`. No
+    vendor in the box is no read at all.
+    """
+    if not getattr(town, "vendor", False):
+        return False
+    reading = _nearest_vendor_reading(name)
+    return bag_pressure.at_sell_counter(True, reading[1:] if reading else None)
 
 
 # Where each member stood when its sell rows were last written, so the next
@@ -38714,8 +38755,8 @@ def _recent_range_refusals(seconds: int) -> dict:
 
 
 # The nearest vendor's template entry and offset from the seller, in all three
-# axes, for the sale pass's reading line (#1962). Diagnostic only; nothing
-# gates on it.
+# axes, for the sale pass's reading line (#1962) and, since #4222, the sell
+# reach `_at_sell_counter` gates every sell row on.
 _NEAREST_VENDOR_READING_SQL = (
     "SELECT cr.id AS entry, cr.position_x - s.pos_x AS dx, "
     "cr.position_y - s.pos_y AS dy, "
@@ -38774,7 +38815,7 @@ _VENDOR_REACH_SAID_SECONDS = 600.0
 
 async def _queue_vendor_sales(
     candidates, leader: str, aimed: bool, mode: str, attempts,
-    route_sales=(),
+    route_sales=(), leaving: bool = False,
 ) -> int:
     """Write the sell rows each holder can execute from where it stands.
 
@@ -38817,6 +38858,9 @@ async def _queue_vendor_sales(
         # vendor aim: taken or held this pass. Refused, it walks nowhere
         # and its rows would answer `vendor not in range` (#297).
         leader_walking=aimed,
+        # A leader whose vendor ask another pass's errand refused is walking
+        # off the counter on that errand (#4222).
+        leader_leaving=leaving,
     ))
     queue_holders = bag_pressure.counter_holders(
         queue_holders, mode, leader_at_counter,

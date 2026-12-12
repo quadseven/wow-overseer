@@ -31,6 +31,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import bag_pressure  # noqa: E402
 import itemplan_vendor as vendor  # noqa: E402
 
+# The nearest vendor's (entry, dx, dy, dz), inside the module's 5 yard sell
+# reach (#4222), so "at a counter" here is what each fake town says.
+IN_REACH = (1275, 2.3, 1.1, 0.1)
+
 
 def import_bridge():
     discord = types.ModuleType("discord")
@@ -75,6 +79,8 @@ class TheGuardedInsert(unittest.TestCase):
         self.written = []
         self.reads = []
         self.at_counter = {"Ana": True}
+        # (dx, dy, dz) to the nearest vendor; inside the 5 yard sell reach.
+        self.offsets = {"Ana": (2.3, 1.1, 0.1)}
 
     def guard(self, holders=("Ana",)):
         bridge = self.bridge
@@ -88,8 +94,13 @@ class TheGuardedInsert(unittest.TestCase):
             self.reads.append(name)
             return types.SimpleNamespace(vendor=self.at_counter.get(name, False))
 
+        def reading(name):
+            offsets = self.offsets.get(name)
+            return (1275, *offsets) if offsets else None
+
         patches = (
             mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_nearest_vendor_reading", side_effect=reading),
             mock.patch.object(bridge, "time", self.clock),
             mock.patch.object(bridge, "log", mock.Mock()),
         )
@@ -98,6 +109,21 @@ class TheGuardedInsert(unittest.TestCase):
             self.addCleanup(patch.stop)
         towns = {name: types.SimpleNamespace(vendor=True) for name in holders}
         return bridge._insert_when_at_counter(insert, towns)
+
+    def test_a_holder_standing_7_3_yards_off_gets_no_row(self):
+        """#4222: Grug read 7.3 yards from Kyra Boucher (per-axis 4.3/5.9/0.1)
+        is inside the 8 yard town box and outside the core's 5 yard reach;
+        DoSell refuses the row at once. Nothing else holds his column here."""
+        write = self.guard()
+        self.offsets["Ana"] = (4.3, 5.9, 0.1)
+        self.assertFalse(write(grey("Ana", 1)))
+        self.assertEqual([], self.written)
+
+    def test_a_holder_inside_the_sell_reach_gets_its_row(self):
+        write = self.guard()
+        self.offsets["Ana"] = (3.0, 4.0, 0.0)
+        self.assertTrue(write(grey("Ana", 1)))
+        self.assertEqual([1], self.written)
 
     def test_a_row_is_written_while_the_holder_is_still_at_the_counter(self):
         write = self.guard()
@@ -129,13 +155,14 @@ class TheGuardedInsert(unittest.TestCase):
         self.assertGreaterEqual(len(self.reads), 2)
         self.assertLess(len(self.reads), 8)
 
-    def test_a_holder_the_pass_did_not_read_at_a_counter_is_left_alone(self):
-        # The leader walking to a counter (#297) was never read at one; its
-        # rows keep the route they had.
+    def test_a_holder_the_pass_did_not_read_at_a_counter_is_read_too(self):
+        # #4222: a leader walking to a counter (#297) was let through unread,
+        # and the world refused its rows at once (Jug at 66.7 yards). Every
+        # row now waits for its holder's own reach at the write.
         write = self.guard(holders=("Ana",))
-        self.assertTrue(write(grey("Lead", 9)))
-        self.assertEqual([9], self.written)
-        self.assertEqual([], self.reads)
+        self.assertFalse(write(grey("Lead", 9)))
+        self.assertEqual([], self.written)
+        self.assertEqual(["Lead"], self.reads)
 
 
 class TheSalePass(unittest.TestCase):
@@ -166,6 +193,7 @@ class TheSalePass(unittest.TestCase):
         )
         with (
             mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", side_effect=insert),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
@@ -246,6 +274,7 @@ class TheLeaderAlreadyAtTheCounter(unittest.TestCase):
         )
         with (
             mock.patch.object(bridge, "_fetch_town", side_effect=town),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", side_effect=insert),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
@@ -298,6 +327,7 @@ class TheHolderLineCountsRowsWritten(unittest.TestCase):
                 "_fetch_town",
                 side_effect=lambda name: types.SimpleNamespace(vendor=True),
             ),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(bridge, "_insert_sell", return_value=0),
             mock.patch.object(bridge, "_recent_range_refusals", return_value={}),
             mock.patch.object(bridge, "_fetch_vendor_position", return_value=None),
