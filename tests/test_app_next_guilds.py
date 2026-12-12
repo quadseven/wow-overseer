@@ -229,7 +229,13 @@ console.log(JSON.stringify({sections: M.SECTIONS, routes:
         self.assertIn("Alphaguild", out)
         self.assertIn("38 of 40 seats placed", out)
         self.assertNotRegex(out, r"seats ready|ready seats")
-        self.assertIn("not measured", out)  # Betaguild active runs
+        # Betaguild's null active runs reads not measured, never zero, on
+        # its own card; the page carries "not measured" for other reasons.
+        cards = re.sub(r"<[^>]+>", "", out).split("Betaguild")
+        self.assertEqual(len(cards), 2)
+        self.assertIn("active runs 1.", cards[0])
+        self.assertIn("active runs not measured.", cards[1])
+        self.assertNotIn("active runs 0", cards[1])
         self.assertIn('href="#/next/guilds/alphaguild"', out)
 
     def test_guild_page_overview_and_raid_escaped_and_honest(self):
