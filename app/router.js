@@ -141,6 +141,11 @@ export function resolve(route) {
     return { view: "economy", section: "economy", params: { tab } };
   }
   if (top === "gaming") return { view: "gaming", section: "gaming", params: {} };
+  if (top === "next" && p[1] === "guilds" && p.length <= 3) {
+    const g = (p[2] || "").toLowerCase();
+    if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
+    return { view: "nextguilds", section: "", params: g ? { guild: g } : {} };
+  }
   if (top === "operator") return { view: "operator", section: "", params: {} };
   return { view: "notfound", section: "", params: {} };
 }

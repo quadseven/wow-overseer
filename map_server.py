@@ -1961,6 +1961,12 @@ def _fetch_achievements(names=None, maps=None) -> dict:
             "quest_rewards": quest_rewards, "roster": names, "now": db_now}
 
 
+# The loot window's own caps, named once so a read at either cap can say
+# older stories or council reasons are unknown rather than absent.
+_LOOT_ROWS = 2000
+_LOOT_COUNCIL_ROWS = 200
+
+
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
     (mod-overseer#567), as rows for lootstory.build_loot.
@@ -1989,7 +1995,7 @@ def _fetch_loot() -> dict:
             "WHERE e.kind IN ('item_loot', 'item_given', 'item_equip') "
             "AND e.subject_quality >= %s "
             "AND e.last_seen >= NOW() - INTERVAL 14 DAY "
-            "ORDER BY e.last_seen DESC LIMIT 2000"
+            f"ORDER BY e.last_seen DESC LIMIT {_LOOT_ROWS}"
         )
         rows = rd.rows(
             base.format(story="e.item_guid, e.counterpart, e.via, e.source, "),
@@ -2028,8 +2034,34 @@ _LOOT_COUNCIL_SQL = (
     "item_quality, status, recipient, reason, decided_by, given_to, item_guid, "
     "outcome, opened_at, decided_at, given_at FROM overseer_loot_council "
     "WHERE opened_at >= NOW() - INTERVAL %d DAY "
-    "ORDER BY opened_at DESC LIMIT 200"
+    "ORDER BY opened_at DESC LIMIT " + str(_LOOT_COUNCIL_ROWS)
 )
+
+
+def loot_read(limit=lootstory.STORY_LIMIT) -> dict:
+    """The notable item stories /api/loot serves, as one public read.
+
+    The route and the v3 loot page share this read, so the event query,
+    the story sentences, the recorded story identity and the council
+    board are decided once and no caller reaches into a private handler
+    or copies a query. A limit of None hands back every story the source
+    window built, for a caller that pages the window itself. The source
+    caps ride the answer: at either cap, older stories or council
+    reasons are unknown, never absent.
+    """
+    fetched = _fetch_loot()
+    council = fetched.get("council_rows") or []
+    payload = lootstory.build_loot(
+        fetched["rows"], recap.zone_names(GEO.continents),
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        limit=limit, council=lootcouncil.by_item_guid(council),
+        clips=fetched.get("clips"))
+    payload["council"] = lootcouncil.board(council)
+    payload["source_rows"] = len(fetched["rows"])
+    payload["source_row_limit"] = _LOOT_ROWS
+    payload["source_at_limit"] = len(fetched["rows"]) >= _LOOT_ROWS
+    payload["council_at_limit"] = len(council) >= _LOOT_COUNCIL_ROWS
+    return payload
 
 
 def _fetch_loot_council_view() -> dict:
@@ -2449,7 +2481,7 @@ def _fetch_council() -> dict:
         # S608: `holes` is a run of placeholders sized by the roster, and
         # every VALUE is bound by the driver on the line below.
         thought_rows = rd.rows(
-            "SELECT character_name, text, created_at "  # noqa: S608
+            "SELECT id, character_name, text, created_at "  # noqa: S608
             "FROM overseer_thought "
             f"WHERE source = %s AND character_name IN ({holes}) "
             f"ORDER BY id DESC LIMIT {_COUNCIL_LINES}",
@@ -2481,7 +2513,34 @@ def _fetch_council() -> dict:
         db_now = rd.db_now()
     return {"thought_rows": thought_rows, "goal_rows": goal_rows,
             "level_rows": level_rows, "quest_titles": quest_titles,
-            "roster_rows": roster_rows, "now": db_now}
+            "roster_rows": roster_rows, "now": db_now,
+            "thought_limit": _COUNCIL_LINES}
+
+
+def council_read() -> dict:
+    """Every family's sitting and consensus, with the source cap said.
+
+    The public seam a transcript read composes: the same fetch and the
+    same council judgement /api/council serves, without the Chronicle
+    cards or the prospects a sitting page never draws. The thought
+    read's rows, cap and whether it arrived at that cap ride along, so
+    a caller can name earlier lines unknown rather than absent.
+    """
+    rows = _fetch_council()
+    limit = rows.get("thought_limit") or _COUNCIL_LINES
+    at_limit = len(rows["thought_rows"]) >= limit
+    # No db_now: naive UTC, exactly as build_council stands in for it.
+    now = rows["now"] or datetime.now(timezone.utc).replace(tzinfo=None)
+    return {
+        "families": [
+            council.family_sitting(
+                fam, names, rows["thought_rows"], rows["goal_rows"],
+                rows["level_rows"], rows["quest_titles"],
+                rows["roster_rows"], now, thought_at_limit=at_limit)
+            for fam, names in council.families_of(rows["roster_rows"])],
+        "source_rows": len(rows["thought_rows"]),
+        "source_limit": limit,
+        "source_at_limit": at_limit}
 
 
 # THE CHRONICLE RUN CARDS FOR THE COUNCIL (#2051). The council reads one
@@ -4840,6 +4899,39 @@ _CLIP_FACT_RUNS_SQL = (
     " ORDER BY started_at DESC LIMIT 500"
 )
 
+
+def clip_shelf(ctx) -> dict:
+    """The saved clip shelf /api/clips serves, as one public read.
+
+    Ready rows with a file, newest first, the missed moments, and the
+    loot facts a loot clip carries. The route and the v3 clips page
+    share this read, so the ledger rules are decided once and no
+    caller reaches into a private handler or copies a query.
+    """
+    rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
+                         what="the clip shelf")
+    lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
+                         what="the clip shelf")
+    ids = clipledger.loot_event_ids(rows)
+    facts = {}
+    if ids:
+        holes = ", ".join(["%s"] * len(ids))
+        fact_rows = ctx.read.rows(
+            _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+            tuple(ids),
+            what="the clip shelf items")
+        maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+        firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+        runs = (ctx.read.rows(
+            _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                holes=", ".join(["%s"] * len(maps))),
+            (*maps, min(firsts)),
+            what="the clip shelf runs") if maps and firsts else [])
+        facts = clipledger.loot_facts(
+            fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+            recap.zone_names(GEO.continents), runs)
+    return clipledger.shelf([*rows, *lost], facts)
+
 _LEDGER_DOWN = object()
 
 
@@ -6684,15 +6776,7 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         # The Chronicle keeps the list it has drawn and says it may be
         # stale, like every other poll on the page.
-        fetched = _fetch_loot()
-        council = fetched.get("council_rows") or []
-        payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
-            items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
-            council=lootcouncil.by_item_guid(council),
-            clips=fetched.get("clips"))
-        payload["council"] = lootcouncil.board(council)
-        return 200, payload
+        return 200, loot_read()
 
     @_get_route("thought query failed")
     def _thoughts(query: dict, _ctx) -> tuple[int, dict]:
@@ -8109,29 +8193,7 @@ class Handler(BaseHTTPRequestHandler):
         `entry`, `quality`, `icon` and where it dropped (`context`). A realm
         with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
-        rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
-                             what="the clip shelf")
-        lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
-                             what="the clip shelf")
-        ids = clipledger.loot_event_ids(rows)
-        facts = {}
-        if ids:
-            holes = ", ".join(["%s"] * len(ids))
-            fact_rows = ctx.read.rows(
-                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
-                tuple(ids),
-                what="the clip shelf items")
-            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
-            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
-            runs = (ctx.read.rows(
-                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(maps))),
-                (*maps, min(firsts)),
-                what="the clip shelf runs") if maps and firsts else [])
-            facts = clipledger.loot_facts(
-                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents), runs)
-        return 200, clipledger.shelf([*rows, *lost], facts)
+        return 200, clip_shelf(ctx)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
