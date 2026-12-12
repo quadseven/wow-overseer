@@ -10,9 +10,11 @@ they are still counted, but the cause is the run's and the reader names it:
 
 import pathlib
 import sys
+import types
 import unittest
+from unittest import mock
 
-from _stub_modules import PYMYSQL, stub_modules
+from _stub_modules import PYMYSQL, fresh_import, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
     HERE = pathlib.Path(__file__).resolve().parents[1]
@@ -25,17 +27,28 @@ with stub_modules(pymysql=PYMYSQL):
     from apiv2 import health, members
     from test_guild_rest_supply import member
 
+_discord = types.ModuleType("discord")
+
+
+class _DiscordClient:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+_discord.Client = _DiscordClient
+bridge = fresh_import("bridge", discord=_discord, pymysql=PYMYSQL)
+
 NOW = 1_800_000_000
 MINUTE = 60
 ZONE, MAP = 2057, 289
 RUN = 6257
 
 
-def death(age_minutes, name="Clunk", level=60, killer="Diseased Ghoul"):
+def death(age_minutes, name="Clunk", level=60, killer="Diseased Ghoul", map_id=MAP):
     return {
         "name": name,
         "zone": ZONE,
-        "map": MAP,
+        "map": map_id,
         "level": level,
         "killer": killer,
         "age": int(age_minutes * MINUTE),
@@ -331,6 +344,297 @@ class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
         )
         self.assertTrue(guildjobs.home_in_loop_zone(m, self.tagged()))
         self.assertIsNone(guildjobs.death_loop_hearth(m, self.tagged(), ()))
+
+
+# --- #3124: the run-wipe pass ends a wiping run once -----------------------
+
+
+def two_wipe_deaths():
+    """Five deaths each for the run's two members, all inside its instance
+    map and after the run entered (deaths ten to fourteen minutes old)."""
+    return [death(10 + i, "Clunk") for i in range(5)] + [
+        death(10 + i, "Brann") for i in range(5)
+    ]
+
+
+def run_row(
+    run_id,
+    keyword,
+    members,
+    state="inside",
+    started=None,
+    bosses_done=1,
+    seconds_inside=3600,
+):
+    """An inside run row as the pass reads it: the members as formed, with
+    the follow pass's progress columns already on the row."""
+    if started is None:
+        started = NOW - 3600
+    return {
+        "id": run_id,
+        "keyword": keyword,
+        "members": members,
+        "state": state,
+        "started": started,
+        "bosses_done": bosses_done,
+        "seconds_inside": seconds_inside,
+    }
+
+
+class _WipeCursor:
+    """A cursor that replays canned runs, levels and deaths and applies the
+    abandon update in memory, so the pass can be run and repeated without a
+    database. It answers the pass's own reads: the inside runs, the members'
+    levels (characters), the deaths (deathloop.SQL) and the clock
+    (UNIX_TIMESTAMP)."""
+
+    def __init__(self, runs, deaths, now=NOW):
+        self.runs = [dict(r) for r in runs]
+        self.deaths = list(deaths)
+        self.now = now
+        self.calls = []
+        self.updates = []
+        self.rows = []
+        self.rowcount = 0
+        # A write finds its row; a test flips this to replay the race where
+        # the follow pass ended the run between the read and the write.
+        self.matches = True
+        # The realm's level for each member, as characters holds it: the run
+        # row's formation level stands in until a test says otherwise.
+        self.char_levels = {}
+        for r in self.runs:
+            for m in guildrun._member_list(r.get("members") or ""):
+                self.char_levels[m["name"]] = m["level"]
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, params))
+        lower = sql.lower()
+        self.rows = []
+        self.rowcount = 0
+        if lower.startswith("update"):
+            run_id = params[1] if len(params) > 1 else None
+            reason = params[0] if len(params) > 0 else ""
+            self.updates.append((int(run_id), reason))
+            if not self.matches:
+                return
+            for r in self.runs:
+                if int(r.get("id")) == int(run_id):
+                    r["state"] = "ended"
+                    r["outcome"] = "abandoned"
+                    r["why"] = reason
+                    r["ended_at"] = self.now
+                    self.rowcount = 1
+            return
+        if "overseer_death" in lower:
+            self.rows = list(self.deaths)
+            return
+        if "from characters" in lower:
+            self.rows = [
+                {"name": str(p), "level": self.char_levels.get(str(p))} for p in params
+            ]
+            return
+        if "overseer_guild_run" in lower:
+            # The runs read and the active-run ownership read: both see only
+            # what still reads as inside.
+            self.rows = [r for r in self.runs if str(r.get("state")) == "inside"]
+            return
+        if "unix_timestamp" in lower:
+            self.rows = [{"now": self.now}]
+            return
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+class TheRunWipePass(unittest.TestCase):
+    def two_looping_members(self):
+        return _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            two_wipe_deaths(),
+        )
+
+    def test_two_looping_members_of_one_run_end_it_once(self):
+        cur = self.two_looping_members()
+        with mock.patch.object(bridge.log, "info") as info:
+            ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 1)
+        self.assertEqual(sorted(released), ["Brann", "Clunk"])
+        self.assertEqual(len(cur.updates), 1)
+        run_id, reason = cur.updates[0]
+        self.assertEqual(run_id, RUN)
+        self.assertTrue(reason.startswith("run wipe (run 6257): 2 members died"))
+        # The ending update carries ended_at like every run end, so the
+        # ended-run readers (the members' cooldown, the site) see the row.
+        update_sql = next(
+            sql for sql, _params in cur.calls if sql.lower().startswith("update")
+        )
+        self.assertIn("ended_at = NOW()", update_sql)
+        self.assertTrue(info.call_args_list)
+        self.assertEqual(info.call_args_list[0].args[1], RUN)
+        self.assertIn("ended - abandoned", info.call_args_list[0].args[0])
+        self.assertEqual(info.call_args_list[0].args[2], reason)
+        # Post-transition: the run no longer reads as inside, so its members
+        # leave the stuck list on the next read.
+        self.assertEqual(cur.runs[0]["state"], "ended")
+        self.assertEqual(cur.runs[0]["outcome"], "abandoned")
+        self.assertTrue(
+            cur.runs[0]["why"].startswith("run wipe (run 6257): 2 members died")
+        )
+
+    def test_the_released_members_leave_the_active_run_ownership_read(self):
+        cur = self.two_looping_members()
+        held = bridge._guild_run_state_names(cur, ("queued", "inside"))
+        self.assertEqual(set(held), {"Clunk", "Brann"})
+        with mock.patch.object(bridge.log, "info"):
+            ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 1)
+        self.assertEqual(sorted(released), ["Brann", "Clunk"])
+        # The active-run ownership read has refreshed: the released members
+        # are named by no queued or inside run, so the escape a death-loop
+        # member gets is offered to them on the next pass.
+        self.assertEqual(bridge._guild_run_state_names(cur, ("queued", "inside")), [])
+        # And the written row reads as an ended run to the members' cooldown
+        # gate, so the same door is not relaunched with the same party while
+        # the escape hears them out.
+        self.assertTrue(guildrun.rests_members(cur.runs[0]))
+
+    def test_a_member_that_dinged_inside_the_run_clears_the_judgment(self):
+        # Clunk dinged inside the run: characters says 60 while every death
+        # the ledger holds is at 59, so Clunk is not looping and Brann alone
+        # is below the run-wipe threshold. A recovering run is untouched.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:59,Brann:tank:warrior:59",
+                )
+            ],
+            [death(10 + i, "Clunk", level=59) for i in range(5)]
+            + [death(10 + i, "Brann", level=59) for i in range(5)],
+        )
+        cur.char_levels = {"Clunk": 60, "Brann": 59}
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_a_write_that_matches_nothing_counts_nothing(self):
+        # The follow pass ended the run between this pass's read and its
+        # write: the update matches no inside row, so the pass counts and
+        # says nothing, and the row stands as that ending wrote it.
+        cur = self.two_looping_members()
+        cur.matches = False
+        with mock.patch.object(bridge.log, "info") as info:
+            ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(info.call_args_list, [])
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_repeating_the_pass_writes_nothing(self):
+        cur = self.two_looping_members()
+        bridge._run_wipe_pass(cur)
+        bridge._run_wipe_pass(cur)
+        self.assertEqual(len(cur.updates), 1)
+        self.assertEqual(cur.runs[0]["state"], "ended")
+
+    def test_one_looping_member_ends_nothing(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [death(10 + i, "Clunk") for i in range(5)],
+        )
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_a_cleared_run_is_untouched(self):
+        # Only Clunk still loops; Brann has no deaths in the window.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [death(10 + i, "Clunk") for i in range(5)],
+        )
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_deaths_in_another_map_are_excluded(self):
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [death(10 + i, "Clunk", map_id=1) for i in range(5)]
+            + [death(10 + i, "Brann", map_id=1) for i in range(5)],
+        )
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_a_death_before_run_entry_is_excluded(self):
+        # The run entered an hour ago; these deaths are two hours old.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            [death(120, "Clunk") for i in range(5)]
+            + [death(120, "Brann") for i in range(5)],
+        )
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+
+    def test_two_runs_are_judged_apart(self):
+        cur = _WipeCursor(
+            [
+                run_row(RUN, "scholomance", "Clunk:dps:warrior:60"),
+                run_row(RUN + 1, "scholomance", "Brann:tank:warrior:60"),
+            ],
+            two_wipe_deaths(),
+        )
+        ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 0)
+        self.assertEqual(released, [])
+        self.assertEqual(len(cur.updates), 0)
+        self.assertEqual(cur.runs[0]["state"], "inside")
+        self.assertEqual(cur.runs[1]["state"], "inside")
 
 
 if __name__ == "__main__":
