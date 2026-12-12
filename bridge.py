@@ -36561,124 +36561,152 @@ def _follow_guild_runs() -> int:
 # an inside run as abandoned once its members cross the run-wipe threshold
 # inside the run's own map, logs the reason, and leaves the members to the
 # existing death-loop escape on the next guild jobs pass.
-def _run_wipe_pass() -> tuple[int, list[str]]:
-    """End inside runs whose members are wiping together inside the run's map.
+def _run_wipe_read_runs(cur) -> list[dict]:
+    """Read inside guild runs, tolerating only the absent-table migration."""
+    try:
+        cur.execute(
+            "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
+            "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
+            "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
+            "AS command_age FROM overseer_guild_run r "
+            "LEFT JOIN overseer_command c ON c.id = r.command_id "
+            "WHERE r.state = 'inside'"
+        )
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return []
+        raise
+    return list(cur.fetchall())
 
-    Reads inside runs with their overseer_command row, maps members to runs,
-    takes each run's observed instance map and entry time from the command's
-    outcome JSON (falling back to the keyword's map and the run's created_at
-    when there is no command yet), reads recent deaths scoped to the instance
-    start time, judges loops with the slow rule, tags loops with their run,
-    keeps only loops in the run's instance map, and steps down runs with at
-    least deathloop.RUN_WIPE_MIN_MEMBERS looping members. Persists one
-    idempotent ended/abandoned transition per run, guarded by WHERE id = ?
-    AND state = 'inside', with RunStepDown.reason() in why and in one log
-    line, recording deaths and elapsed instance seconds. Returns the number
-    of runs ended and the names of their members.
-    """
+
+def _run_wipe_context(runs: list[dict]) -> dict:
+    """Index each member and each run's observed instance and entry age."""
+    run_of: dict = {}
+    run_map: dict = {}
+    levels: dict = {}
+    all_names: list[str] = []
+    run_started_age: dict = {}
+    run_member_names: dict = {}
+    for row in runs:
+        run_id = int(row["id"])
+        keyword = str(row.get("keyword") or "")
+        door = campaignplan.BY_KEYWORD.get(keyword)
+        result = guildrun._result_of(row)
+        observed_map = int(result.get("map") or -1) if result else -1
+        run_map[run_id] = (
+            observed_map if observed_map >= 0 else (int(door.map_id) if door else -1)
+        )
+        names: list[str] = []
+        for member in guildrun._member_list(row.get("members") or ""):
+            name = str(member["name"])
+            names.append(name)
+            run_of[name] = run_id
+            levels[name] = int(member.get("level") or 0)
+            all_names.append(name)
+        # The command's updated_at is the entry evidence. Without a command,
+        # created_at is the conservative fallback for this run id.
+        command_age = row.get("command_age")
+        started_age = (
+            int(command_age)
+            if command_age is not None
+            else int(row.get("created_age") or 0)
+        )
+        run_started_age[run_id] = started_age
+        run_member_names[run_id] = names
+    return {
+        "run_of": run_of,
+        "run_map": run_map,
+        "levels": levels,
+        "all_names": all_names,
+        "run_started_age": run_started_age,
+        "run_member_names": run_member_names,
+    }
+
+
+def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
+    """Read the slow-window death facts for the current inside members."""
+    holes = ",".join(["%s"] * len(names))
+    cur.execute(
+        "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
+        "WHERE character_name IN ({holes}) "
+        "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
+        (*names, deathloop.SLOW_READ_SECONDS),
+    )
+    return list(cur.fetchall())
+
+
+def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
+    """Keep only deaths after each member's own run entry evidence."""
+    run_started_age = context["run_started_age"]
+    if not run_started_age:
+        return death_rows
+    scoped = []
+    for row in death_rows:
+        run_id = context["run_of"].get(str(row.get("name") or ""))
+        started_age = run_started_age.get(run_id)
+        # Both ages count seconds backward from NOW. A greater death age is
+        # older, so it predates this run's entry and cannot be wipe evidence.
+        if started_age is not None and int(row.get("age") or 0) >= started_age:
+            continue
+        scoped.append(row)
+    return scoped
+
+
+def _run_wipe_step_downs(death_rows: list[dict], context: dict) -> dict:
+    """Find looping members whose tagged run and instance map both match."""
+    loops = deathloop.loops(
+        _run_wipe_scoped_deaths(death_rows, context), context["levels"], slow=True
+    )
+    tagged = deathloop.tag_runs(loops, context["run_of"])
+    in_map = {
+        name: loop
+        for name, loop in (tagged or {}).items()
+        if loop.run and loop.map_id == context["run_map"].get(loop.run, -1)
+    }
+    return deathloop.run_step_downs(in_map)
+
+
+def _run_wipe_persist(cur, step_downs: dict, context: dict) -> tuple[int, list[str]]:
+    """Write one guarded end transition per run and return eligible members."""
     changed = 0
     ended_members: list[str] = []
-    with _connect() as conn, conn.cursor() as cur:
-        try:
-            cur.execute(
-                "SELECT r.id, r.keyword, r.members, r.created_at, c.status, c.detail, "
-                "c.result, c.updated_at, TIMESTAMPDIFF(SECOND, r.created_at, NOW()) "
-                "AS created_age, TIMESTAMPDIFF(SECOND, c.updated_at, NOW()) "
-                "AS command_age FROM overseer_guild_run r "
-                "LEFT JOIN overseer_command c ON c.id = r.command_id "
-                "WHERE r.state = 'inside'"
+    for run_id, step_down in step_downs.items():
+        reason = step_down.reason()
+        started_age = context["run_started_age"].get(run_id, 0)
+        cur.execute(
+            "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
+            "why = %s, ended_at = NOW(), deaths = %s, seconds_inside = %s "
+            "WHERE id = %s AND state = 'inside'",
+            (reason[:255], step_down.deaths, started_age, run_id),
+        )
+        if cur.rowcount:
+            changed += 1
+            ended_members.extend(context["run_member_names"].get(run_id, []))
+            log.info(
+                "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all, %ds inside",
+                run_id,
+                reason,
+                len(step_down.members),
+                step_down.deaths,
+                started_age,
             )
-        except pymysql.err.MySQLError as exc:
-            if exc.args and exc.args[0] == 1146:
-                return 0, []
-            raise
-        runs = list(cur.fetchall())
+    return changed, sorted(set(ended_members))
+
+
+def _run_wipe_pass() -> tuple[int, list[str]]:
+    """Orchestrate run reads, entry-scoped death evidence, and guarded ends."""
+    with _connect() as conn, conn.cursor() as cur:
+        runs = _run_wipe_read_runs(cur)
         if not runs:
             return 0, []
-        run_of: dict = {}
-        run_map: dict = {}
-        levels: dict = {}
-        all_names: list = []
-        run_started_age: dict = {}
-        run_member_names: dict = {}
-        for row in runs:
-            run_id = int(row["id"])
-            keyword = str(row.get("keyword") or "")
-            door = campaignplan.BY_KEYWORD.get(keyword)
-            # -1, not 0: map 0 is Eastern Kingdoms, so a 0 sentinel would let
-            # open-world deaths end a run whose keyword is unknown.
-            result = guildrun._result_of(row)
-            observed_map = int(result.get("map") or -1) if result else -1
-            map_id = observed_map if observed_map >= 0 else (
-                int(door.map_id) if door else -1)
-            run_map[run_id] = map_id
-            names: list[str] = []
-            for m in guildrun._member_list(row.get("members") or ""):
-                name = str(m["name"])
-                names.append(name)
-                run_of[name] = run_id
-                levels[name] = int(m.get("level") or 0)
-                all_names.append(name)
-            # Authoritative guild-run lifecycle evidence: the command's own
-            # updated_at (when the run was observed inside) keyed by the guild
-            # run's id, falling back to created_at when there is no command
-            # yet. created_at is set before the finder command is inserted, so
-            # a queued or outdoor death after creation is not an instance wipe.
-            command_age = row.get("command_age")
-            if command_age is not None:
-                started_age = int(command_age)
-            else:
-                started_age = int(row.get("created_age") or 0)
-            run_started_age[run_id] = started_age
-            run_member_names[run_id] = names
-        if not all_names:
+        context = _run_wipe_context(runs)
+        names = context["all_names"]
+        if not names:
             return 0, []
-        holes = ",".join(["%s"] * len(all_names))
-        cur.execute(
-            "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
-            "WHERE character_name IN ({holes}) "
-            "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
-            (*all_names, deathloop.SLOW_READ_SECONDS),
-        )
-        death_rows = list(cur.fetchall())
-        # Scope deaths to the run's instance: only deaths after the run's own
-        # entry evidence count toward a run wipe, and only on the run's map.
-        if run_started_age:
-            scoped = []
-            for row in death_rows:
-                name = str(row.get("name") or "")
-                run_id = run_of.get(name)
-                started_age = run_started_age.get(run_id)
-                if started_age is not None and int(row.get("age") or 0) >= started_age:
-                    continue
-                scoped.append(row)
-            death_rows = scoped
-        loops = deathloop.loops(death_rows, levels, slow=True)
-        tagged = deathloop.tag_runs(loops, run_of)
-        in_map = {
-            name: loop
-            for name, loop in (tagged or {}).items()
-            if loop.run and loop.map_id == run_map.get(loop.run, -1)
-        }
-        step_downs = deathloop.run_step_downs(in_map)
-        for run_id, step_down in step_downs.items():
-            reason = step_down.reason()
-            started_age = run_started_age.get(run_id, 0)
-            cur.execute(
-                "UPDATE overseer_guild_run SET state = 'ended', outcome = 'abandoned', "
-                "why = %s, ended_at = NOW(), deaths = %s, seconds_inside = %s "
-                "WHERE id = %s AND state = 'inside'",
-                (reason[:255], step_down.deaths, started_age, run_id),
-            )
-            if cur.rowcount:
-                changed += 1
-                ended_members.extend(run_member_names.get(run_id, []))
-                log.info(
-                    "guild runs: run %d ended - abandoned (%s); %d member(s), %d death(s) in all, %ds inside",
-                    run_id, reason, len(step_down.members), step_down.deaths, started_age,
-                )
-    return changed, sorted(set(ended_members))
+        death_rows = _run_wipe_read_deaths(cur, names)
+        step_downs = _run_wipe_step_downs(death_rows, context)
+        return _run_wipe_persist(cur, step_downs, context)
 
 
 # THE SOCIAL LAYER (guildsocial, #568, #569). Bridge-owned state like
