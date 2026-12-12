@@ -504,6 +504,12 @@ body is read.
 - Answers: one family sitting and its consensus, with recorded thought identity and the source cap said.
 - Example: `overseer get /api/v3/council family=grug`
 
+## `GET /api/v3/feed`
+
+- Query: `guild`, `kind`, `limit`, `cursor`
+- Answers: one bounded page of the chronicle, filtered, with a stable cursor.
+- Example: `overseer get /api/v3/feed guild=cave`
+
 ## `GET /api/v3/guild-raid/{id}`
 
 - Query: none
@@ -527,6 +533,12 @@ body is read.
 - Query: `limit`, `cursor`
 - Answers: one bounded page of notable item stories, newest first, with recorded identity.
 - Example: `overseer get /api/v3/loot limit=20`
+
+## `GET /api/v3/map`
+
+- Query: `continent`
+- Answers: every fresh member with a named placement, instance and unplaced members explicit.
+- Example: `overseer get /api/v3/map continent=X`
 
 ## `GET /api/v3/now`
 

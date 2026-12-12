@@ -145,6 +145,8 @@ export function resolve(route) {
     if (p.length > 2) return { view: "notfound", section: "", params: {} };
     return { view: "nextserver", section: "", params: {} };
   }
+  // A preview beside production, with no section or nav entry of its own.
+  if (top === "next" && p[1] === "now" && p.length === 2) return { view: "nextnow", section: "", params: {} };
   if (top === "next" && p[1] === "guilds" && p.length <= 3) {
     const g = (p[2] || "").toLowerCase();
     if (g && !isGuild(g)) return { view: "notfound", section: "", params: {} };
