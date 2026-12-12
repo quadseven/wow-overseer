@@ -197,10 +197,12 @@ class LongStrand(unittest.TestCase):
             sh.NO_NEARER,
         )
 
-    def test_no_longer_sent_after_the_long_strand(self):
-        # Replaces test_sent_after_the_long_strand: the same member 700 yards
-        # out at LONG_STRAND_SECONDS was sent; its farther bind now refuses
-        # and no long-strand override is left to fire the stone.
+    def test_sent_after_the_long_strand(self):
+        """Reversed by #3731: the same member 700 yards out at
+        LONG_STRAND_SECONDS, once sent on its farther bind, is now refused,
+        and no long-strand override is left to fire the stone. Live proof
+        (2026-12-12 09:48): Ujja was hearthed from 1,073 to 8,541 yards from
+        its leader, and the catch-up refused the walk back past 1,500."""
         self.assertEqual(
             sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS),
             sh.NO_NEARER,
@@ -213,10 +215,11 @@ class LongStrand(unittest.TestCase):
         far = able(bind=situation.Point(0, -138.0, -4351.0, 67.4))
         self.assertEqual(sh.why_not(far, LEADER, 1073.0, 2797.0), sh.NO_NEARER)
 
-    def test_a_nearer_bind_is_still_sent_with_no_long_strand_left(self):
-        # Replaces test_a_nearer_bind_is_not_called_a_long_strand: the same
-        # member 1,180 yards out at LONG_STRAND_SECONDS is still sent on its
-        # nearer bind, and the long-strand label it was checked against is gone.
+    def test_a_nearer_bind_is_not_called_a_long_strand(self):
+        """The same member 1,180 yards out at LONG_STRAND_SECONDS still
+        hearths on its nearer bind. The long_strand() helper this test once
+        checked was removed by #3731 (live proof: Ujja hearthed from 1,073 to
+        8,541 yards, and the catch-up refused the walk back past 1,500)."""
         self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
         self.assertFalse(hasattr(sh, "long_strand"))
 
