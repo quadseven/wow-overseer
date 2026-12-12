@@ -22,15 +22,16 @@ from tests.test_questers import ORC, WARRIOR, giver, quest, started, ended
 DUROTAR = 14
 LAR = 3140
 LAR_SPAWN = 4699
-# gameobject entry -> (spawn guid, name, x, y), read from acore_world.
+# Captured rows and read-only source queries: tests/fixtures/quest_786_world_rows.md.
+# gameobject entry -> (spawn guid, name, x, y, z), read from acore_world.
 KOLKAR_ATTACK_PLANS = {
-    3189: (12388, "Attack Plan: Valley of Trials", -1056.98, -4596.39),
-    3190: (12389, "Attack Plan: Sen'jin Village", -917.836, -4482.29),
-    3192: (12390, "Attack Plan: Orgrimmar", -974.429, -4406.92),
+    3189: (12388, "Attack Plan: Valley of Trials", -1056.98, -4596.39, 25.8219),
+    3190: (12389, "Attack Plan: Sen'jin Village", -917.836, -4482.29, 29.5817),
+    3192: (12390, "Attack Plan: Orgrimmar", -974.429, -4406.92, 29.2641),
 }
 
 
-def object_spawn(guid, entry, x, y):
+def object_spawn(guid, entry, x, y, z):
     return {
         "guid": guid,
         "entry": entry,
@@ -40,7 +41,7 @@ def object_spawn(guid, entry, x, y):
         "name": KOLKAR_ATTACK_PLANS[entry][1],
         "rank": 0,
         "level": 0,
-        "z": 0,
+        "z": z,
     }
 
 
@@ -62,8 +63,8 @@ def kolkar_world():
         [started(786, LAR)],
         [ended(786, LAR)],
         object_rows=[
-            object_spawn(guid, entry, x, y)
-            for entry, (guid, _name, x, y) in KOLKAR_ATTACK_PLANS.items()
+            object_spawn(guid, entry, x, y, z)
+            for entry, (guid, _name, x, y, z) in KOLKAR_ATTACK_PLANS.items()
         ],
     )
 
