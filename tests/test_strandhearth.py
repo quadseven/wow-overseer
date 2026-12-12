@@ -142,7 +142,7 @@ def able(**over):
     return hc.Member(
         name="Oz",
         at={"map_id": 0, "pos_x": -7636.0, "pos_y": -759.0},
-        bind=BIND,
+        bind=facts.pop("bind", BIND),
         **facts,
     )
 
@@ -181,24 +181,47 @@ class Exit(unittest.TestCase):
 
 
 class LongStrand(unittest.TestCase):
-    """A bind_farther member is not left split for hours (#3183)."""
+    """A bind that lands farther than the member stands is never the exit.
+
+    Read live on 2026-12-12 09:48: a member 1,073 yards from its held leader,
+    not closing for 2,797 seconds (past LONG_STRAND_SECONDS), was hearthed
+    anyway because its bind sat 7,000+ yards from the leader. The stone moved
+    it 7,400 yards the wrong way and the module's own catch-up refused to walk
+    it back ("past the 1500 yard line ... no flight carries it"), undoing a
+    walk-back that was still closing and a fetch that had started seconds
+    before."""
 
     def test_refused_before_the_long_strand(self):
         self.assertEqual(
             sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0),
             sh.NO_NEARER,
         )
-        self.assertFalse(
-            sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS - 1.0)
-        )
 
     def test_sent_after_the_long_strand(self):
-        self.assertEqual(sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS), "")
-        self.assertTrue(sh.long_strand(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS))
+        """Reversed by #3731: the same member 700 yards out at
+        LONG_STRAND_SECONDS, once sent on its farther bind, is now refused,
+        and no long-strand override is left to fire the stone. Live proof
+        (2026-12-12 09:48): Ujja was hearthed from 1,073 to 8,541 yards from
+        its leader, and the catch-up refused the walk back past 1,500."""
+        self.assertEqual(
+            sh.why_not(able(), LEADER, 700.0, sh.LONG_STRAND_SECONDS),
+            sh.NO_NEARER,
+        )
+        self.assertFalse(hasattr(sh, "long_strand"))
+
+    def test_the_live_read_refuses_at_1073_yards_and_2797_seconds(self):
+        # The member stands 1,073 yards from its held leader; its bind sits on
+        # the far side of the continent, 8,000 yards from the leader.
+        far = able(bind=situation.Point(0, -138.0, -4351.0, 67.4))
+        self.assertEqual(sh.why_not(far, LEADER, 1073.0, 2797.0), sh.NO_NEARER)
 
     def test_a_nearer_bind_is_not_called_a_long_strand(self):
+        """The same member 1,180 yards out at LONG_STRAND_SECONDS still
+        hearths on its nearer bind. The long_strand() helper this test once
+        checked was removed by #3731 (live proof: Ujja hearthed from 1,073 to
+        8,541 yards, and the catch-up refused the walk back past 1,500)."""
         self.assertEqual(sh.why_not(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS), "")
-        self.assertFalse(sh.long_strand(able(), LEADER, 1180.0, sh.LONG_STRAND_SECONDS))
+        self.assertFalse(hasattr(sh, "long_strand"))
 
     def test_every_other_refusal_still_refuses_after_it(self):
         long = sh.LONG_STRAND_SECONDS * 10
@@ -231,7 +254,7 @@ class LongStrand(unittest.TestCase):
         bridge = (here / "bridge.py").read_text(encoding="utf-8")
         self.assertIn("strandhearth.apart_seconds(", bridge)
         self.assertIn("member, positions.get(leader), yards, stranded)", bridge)
-        self.assertIn("strandhearth.long_strand(", bridge)
+        self.assertNotIn("strandhearth.long_strand(", bridge)
 
 
 class HeldTooFar(unittest.TestCase):

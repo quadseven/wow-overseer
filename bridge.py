@@ -20633,13 +20633,6 @@ class Bridge(discord.Client):
                          yards, leader, why)
                 skipped.append((member.name, why))
                 continue
-            if strandhearth.long_strand(
-                    member, positions.get(leader), yards, stranded):
-                log.info("strand hearth: %s has not closed on %s for %d seconds "
-                         "(past %d), so it uses its stone although its bind is "
-                         "farther from the leader than it stands; the module's "
-                         "catch-up flies it on from there (#3183)", member.name,
-                         leader, stranded, strandhearth.LONG_STRAND_SECONDS)
             await asyncio.to_thread(_insert_hearth, member.name,
                                     strandhearth.SOURCE)
             strandhearth.forget(watch, leader, member.name)
