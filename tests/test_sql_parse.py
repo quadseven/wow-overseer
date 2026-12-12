@@ -3,8 +3,8 @@
 The API tests read through realmread.Memory, which matches a SQL string and
 never parses it, so a syntax error passed them and was found live: #1025's
 gear read aliased a column `AS character`, a MySQL 8 reserved word, and
-answered 503. This test parses every module-level `*_SQL` string in apiv2/
-and the top-level modules with sqlglot's MySQL dialect (pinned in
+answered 503. This test parses every module-level `*_SQL` string in apiv2/,
+apiv3/ and the top-level modules with sqlglot's MySQL dialect (pinned in
 tests/requirements.txt) and fails on a parse error or on a reserved word used
 as a bare identifier or alias. CI needs no database.
 
@@ -49,7 +49,11 @@ NAME_LINE = re.compile(r"^(_?[A-Z][A-Z0-9_]*_SQL)\s*[:=]", re.M)
 
 
 def source_files():
-    return sorted(ROOT.glob("*.py")) + sorted((ROOT / "apiv2").glob("*.py"))
+    return (
+        sorted(ROOT.glob("*.py"))
+        + sorted((ROOT / "apiv2").glob("*.py"))
+        + sorted((ROOT / "apiv3").glob("*.py"))
+    )
 
 
 def module_name(path):

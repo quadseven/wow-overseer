@@ -1,0 +1,13 @@
+/* The Economy preview. Repo tokens only, phone first: one column that
+   wraps inside a 375px phone, and 44px targets. */
+.nexteconomy { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 1040px; width: 100%; }
+.nexteconomy p, .nexteconomy li, .nexteconomy label { min-width: 0; overflow-wrap: anywhere; }
+.ne-grid, .ne-items { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.ne-card, .ne-row { min-width: 0; padding: 8px 12px 12px; border-radius: var(--radius-md); background: var(--color-surface); }
+.ne-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ne-meta, .ne-note { color: var(--color-neutral-400); }
+.ne-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.ne-controls .input { flex: 1 1 180px; min-width: 0; min-height: 44px; box-sizing: border-box; }
+.ne-controls .btn { min-height: 44px; }
+.ne-notice { padding: 10px 12px; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--warn-line); }
+@media (min-width: 760px) { .ne-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); } }

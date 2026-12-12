@@ -1,0 +1,19 @@
+/* Quests preview: phone first, one column, controls a thumb can hit. */
+.nextquests { display: grid; gap: 1rem; min-width: 0; }
+.nq-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.nq-control {
+  align-items: center; display: inline-flex; min-height: 44px;
+  min-width: 44px; padding: .5rem .75rem; overflow-wrap: anywhere;
+}
+.nq-grid { display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); }
+.nq-card { min-width: 0; overflow-wrap: anywhere; }
+.nq-head { align-items: start; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: space-between; }
+.nq-meta, .nq-note { opacity: .8; }
+.nq-verdict { font-weight: 700; }
+.nq-verdict[data-tone="bad"] { color: var(--bad, #b42318); }
+.nq-verdict[data-tone="unknown"] { color: var(--warn, #b54708); }
+.nq-attempts { display: grid; gap: .5rem; padding-left: 1.25rem; }
+.nq-attempts li { overflow-wrap: anywhere; }
+@media (min-width: 720px) {
+  .nq-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
