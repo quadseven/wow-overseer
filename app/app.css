@@ -435,7 +435,8 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
 /* On a touch screen an item or a member is a 44px target; a mouse keeps the
    dense rows. Tabs and the skip link meet 44px everywhere. */
 @media (pointer: coarse) {
-  .item, a.member, .chip { min-height: 44px; }
+  .item, a.member, .chip { min-height: 44px; min-width: 44px; }
+  .chip { justify-content: center; }
   .card > a:not([class]) { min-height: 44px; display: flex; align-items: center; }
   .table th button { min-height: 44px; }
 }
@@ -572,6 +573,6 @@ main.main.enter > :not([data-stale-cache]) { animation: enter 140ms ease-out; }
 .seat-ic { font-size: 14px; flex-shrink: 0; }
 .g-seat-name .seat-ic { margin-right: 6px; vertical-align: -2px; }
 @media (pointer: coarse) {
-  .seat-chip { min-height: 44px; }
+  .seat-chip { min-height: 44px; min-width: 44px; justify-content: center; }
   .seat-pill { min-height: 30px; padding: 3px 11px; }
 }
