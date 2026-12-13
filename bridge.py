@@ -22791,37 +22791,31 @@ class Bridge(discord.Client):
             self._quester_death_loop_step(m, death_facts, cap, mono)
 
     def _fetch_ended_members(self, eligible: list[str]) -> list:
-        """Read current data for ended-run members so they can be escaped."""
-        members: list = []
+        """Read current data for ended-run members so they can be escaped.
+
+        The quester pass's own member read (`questers.MEMBERS_SQL`), so the
+        escape grades the same member shape the death-loop pass grades: the
+        shared escape judges a member by its class and race side, its home
+        bind, its taxi nodes and its online state, and
+        `_quester_death_job_member` reads the taxi mask off it. A narrow
+        characters read left every one of those at its default (online
+        False, class and race 0, no home, no mask), so the live escape
+        planned from them, and a member with a judged loop met the mask
+        read on a member type that never carried it. A schema missing one
+        of the read's tables or columns reads as empty (`_job_read`), and
+        the pass plans without it, as the quester pass itself does."""
+        if not eligible:
+            return []
         with _connect() as conn, conn.cursor() as cur:
-            holes = ",".join(["%s"] * len(eligible))
-            try:
-                cur.execute(
-                    "SELECT name, level, zone, map FROM characters WHERE name IN (%s)" % holes,
-                    eligible,
-                )
-                rows = {str(r["name"]): r for r in cur.fetchall()}
-            except pymysql.err.MySQLError as exc:
-                if exc.args and exc.args[0] == 1146:
-                    log.warning(
-                        "run wipe escape: characters table is missing; just-ended "
-                        "members were not escaped this pass"
-                    )
-                    return []
-                raise
-        for name in eligible:
-            row = rows.get(name)
-            if row is None:
-                continue
-            members.append(guildjobs.Member(
-                name=name,
-                guild="",
-                role=guildjobs.UNASSIGNED,
-                level=int(row.get("level") or 0),
-                map_id=int(row.get("map") or 0),
-                zone_id=int(row.get("zone") or 0),
-            ))
-        return members
+            marks = ",".join(["%s"] * len(eligible))
+            rows = _job_read(cur, "run-wipe ended members",
+                             questers.MEMBERS_SQL.format(names=marks), list(eligible))
+            if not rows:
+                return []
+            guids = ",".join(str(int(r["guid"])) for r in rows)
+            rewarded = _job_read(cur, "run-wipe ended members' rewarded quests",
+                                 questers.REWARDED_SQL.format(guids=guids))
+        return questers.members_from_rows(rows, (), rewarded)
 
     async def _quester_ledger(
         self, m, plan, held: dict, ledger: dict, ledger_reasons: dict, mono: float

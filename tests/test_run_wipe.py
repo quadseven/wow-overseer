@@ -919,7 +919,7 @@ class RunWipeEscapeDatabaseErrors(unittest.TestCase):
                 )
         self.assertEqual(result, [])
         self.assertIn(
-            "just-ended members were not escaped this pass",
+            "run-wipe ended members read failed on this schema (1146)",
             captured.output[0],
         )
 
@@ -981,6 +981,87 @@ class RunWipeEscapeJustEnded(unittest.TestCase):
             )
 
         self.assertEqual(escaped, ["JustEnded"])
+
+
+class RunWipeEscapeMembersAreRealShaped(unittest.TestCase):
+    """`_fetch_ended_members` reads the quester pass's own member read, so the
+    run-wipe escape grades the member shape the death-loop pass grades.
+
+    The first cut read four characters columns and seated the rest at their
+    defaults: the escape was asked to route a member it read as offline, of
+    no class and race, with no home bind and no taxi mask, and a member with
+    a judged loop met the adapter's taxi-mask read on a member type
+    (`guildjobs.Member`) that never carried one."""
+
+    # One characters row shaped like questers.MEMBERS_SQL reads it: a level 60
+    # human warrior, online and placed in the loop's zone, hearthed to a home
+    # outside it (zone 12, Elwynn Forest), a taxi mask of one word holding
+    # bits 0 and 1, and quest 1727 rewarded.
+    ROW = {
+        "guid": 12,
+        "name": "Clunk",
+        "class_id": 1,
+        "race": 1,
+        "level": 60,
+        "online": 1,
+        "map_id": 0,
+        "saved_zone": ZONE,
+        "taximask": "3",
+        "pos_x": -11000.0,
+        "pos_y": -2000.0,
+        "zone_id": ZONE,
+        "health": 5000,
+        "in_combat": 0,
+        "home_map": 0,
+        "home_zone": 12,
+        "home_x": -9460.0,
+        "home_y": 110.0,
+        "has_corpse": 0,
+    }
+
+    def _fetched(self):
+        bridge = bridge_module()
+        cursor = _WipeCursor(reads=[[dict(self.ROW)], [{"guid": 12, "quest": 1727}]])
+        with mock.patch.object(bridge, "_connect", _fake_connect_wipe(cursor)):
+            (member,) = bridge.Bridge._fetch_ended_members(
+                types.SimpleNamespace(), ["Clunk"]
+            )
+        return member
+
+    def test_the_read_fills_class_race_online_home_and_taxi(self):
+        member = self._fetched()
+        self.assertEqual(member.name, "Clunk")
+        self.assertEqual(member.class_id, 1)
+        self.assertEqual(member.race, 1)
+        self.assertTrue(member.online)
+        self.assertTrue(member.alive)
+        self.assertEqual((member.map_id, member.zone_id), (0, ZONE))
+        self.assertEqual((member.home_map, member.home_zone), (0, 12))
+        # Hand-worked: mask word 3 holds bits 0 and 1, and bit N-1 of word W
+        # is node W*32 + N, so flightlearn reads it as nodes 1 and 2.
+        self.assertEqual(member.taxi_mask, "3")
+        self.assertEqual(member.quests_done, frozenset({1727}))
+
+    def test_the_death_loop_rung_escapes_a_looping_ended_member(self):
+        """The fetched member carries the class, home and online state the
+        shared escape judges, so the rung plans its hearth out of the loop's
+        zone instead of refusing a member it read as offline."""
+        bridge = bridge_module()
+        member = self._fetched()
+        loop = deathloop.loops(five(), {"Clunk": 60})["Clunk"]
+        started = []
+        this = types.SimpleNamespace(_job_steps={}, _quester_last={})
+        this._start_quester_step = lambda step, cap: started.append(step)
+        facts = {
+            "loops": {"Clunk": loop},
+            "recent": (),
+            "leveling": None,
+            "avoided": {},
+            "worn": {},
+        }
+        bridge.Bridge._quester_death_loop_step(this, member, facts, 300.0, 1.0)
+        self.assertEqual([s.holder for s in started], ["Clunk"])
+        self.assertEqual(started[0].action, "hearth")
 
 
 # --- #3583: the measured Hinterlands run wipe ------------------------------
