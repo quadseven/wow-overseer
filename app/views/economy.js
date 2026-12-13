@@ -8,6 +8,7 @@ import { html, raw, isHttps, pageHead, sectionHead, tabs, item, notMeasured, gol
 import { build } from "../router.js";
 import { familyKeys } from "../families.js";
 import { since, fromClock } from "../models/time.js";
+import { jumpToTarget } from "../focus.js";
 
 const TABS = [
   ["gold", "Bags and gold"],
@@ -556,7 +557,7 @@ export default {
           t.open = true;
           folds.set(t.getAttribute("data-fold"), true);
         }
-        t.scrollIntoView();
+        jumpToTarget(t);
       });
     });
     const box = main.querySelector("[data-bank]");

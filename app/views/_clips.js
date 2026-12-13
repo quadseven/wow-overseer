@@ -11,6 +11,7 @@
 import { html, raw, state, pendingRead, plural, item } from "../ui.js";
 import { u } from "../api.js";
 import { clock, toSeconds } from "../models/time.js";
+import { handoffFocus } from "../focus.js";
 
 export const CSS = "views/clips.css";
 export const READ = "/api/clips";
@@ -206,6 +207,7 @@ export function bindShelf(main) {
       v.preload = "metadata";
       v.src = u(url);
       b.replaceWith(v);
+      handoffFocus(v, main);
       const started = v.play();
       if (started && started.catch) started.catch(() => {});
     });

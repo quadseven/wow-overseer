@@ -458,6 +458,7 @@ class TheBankCategories(unittest.TestCase):
         files = {
             "views/economy.js": app_file("views/economy.js"),
             "models/time.js": app_file("models/time.js"),
+            "focus.js": app_file("focus.js"),
             "ui.js": app_file("ui.js"),
             "router.js": app_file("router.js"),
             "families.js": app_file("families.js"),
