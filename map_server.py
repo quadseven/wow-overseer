@@ -2036,6 +2036,23 @@ def _fetch_loot() -> dict:
             "clips": {r["event_key"]: r for r in clip_rows}}
 
 
+def loot_read(ctx) -> dict:
+    """The public loot read: capped loot stories for the v3 loot page.
+
+    Shares the _fetch_loot read with /api/loot so the same rows, items,
+    council and clips are decided once. The v3 page caps and cursors the
+    stories itself; this read names no cap.
+    """
+    fetched = _fetch_loot()
+    return lootstory.build_loot(
+        fetched["rows"], recap.zone_names(GEO.continents),
+        items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
+        council=lootcouncil.by_item_guid(fetched.get("council_rows") or []),
+        clips=fetched.get("clips"),
+        limit=1000,
+    )
+
+
 # THE LOOT COUNCIL'S ROWS (#194), newest first, for the Chronicle and Bags.
 # mod-overseer writes them (its #642); the bridge answers them. A realm that
 # has not applied the table (1146) reads as no rows through the reader's rows().
