@@ -79,7 +79,7 @@
       {
         "name": "boot_sent_bytes",
         "limit": 82000,
-        "reason": "Added shared filterField and formField primitives in app/ui.js and companion form/filter styles in app/app.css (#748); 80,550 bytes sent with headroom."
+        "reason": "Structured pageHead and mediaCtlBar primitives (#4294, #4297) plus Now summaryTone and 44px touch width on .page-head-back in app/app.css; 80,259 bytes sent with headroom."
       }
     ]
   }

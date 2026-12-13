@@ -6,7 +6,7 @@
 
 import { html, raw, ago, duration, plural, notMeasured, pageHead, state, skeletons, STATUS, readState } from "../ui.js";
 import * as D from "./now/data.js";
-import { buildSummary } from "./now/summary.js";
+import { buildSummary, summaryTone } from "./now/summary.js";
 import { fromClock } from "../models/time.js";
 import { roster as rosterModel, stuckFor } from "../models/roster.js";
 import { guildRuns } from "../models/guildruns.js";
@@ -409,8 +409,10 @@ export default {
     const runsRead = ctx.get("/api/guildruns");
     const gr = guildRuns(runsRead);
     const runs = gr.insideNow();
-    const summary = buildSummary({ eye: ctx.get("/api/eye"), agendas, need, runs, roster: ctx.get("/api/v2/roster") });
-    const head = html`${pageHead("Now", summary, realmLine(ctx), "now-head")}
+    const eye = ctx.get("/api/eye");
+    const summary = buildSummary({ eye, agendas, need, runs, roster: ctx.get("/api/v2/roster") });
+    const tone = summaryTone({ eye, agendas, need });
+    const head = html`${pageHead({ title: "Now", summary, tone, extra: realmLine(ctx), cls: "now-head" })}
 ${chips(ctx, agendas, need, gr, runs)}`;
     const fams = familiesSection(ctx, agendas);
     const liveRead = ctx.get(LIVE_READ);

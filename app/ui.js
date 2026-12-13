@@ -177,8 +177,39 @@ export function pendingRead(read, rows) {
 
 // ---- page furniture ------------------------------------------------------
 
+const PAGE_HEAD_TONES = new Set(["ok", "warn", "bad"]);
+
+function pageHeadBack(back) {
+  if (!back) return "";
+  if (typeof back === "object" && !(back instanceof Safe) && !Array.isArray(back)) {
+    const href = typeof back.href === "string" && (/^#/.test(back.href) || isHttps(back.href)) ? back.href : "";
+    if (!href || !back.label) return "";
+    return html`<a class="page-head-back" href="${href}"><i class="ph ph-arrow-left" aria-hidden="true"></i>${back.label}</a>`;
+  }
+  return html`<div class="page-head-back">${back}</div>`;
+}
+
 export function pageHead(title, summary, extra, cls) {
-  return html`<header class="${cls ? "page-head " + cls : "page-head"}"><h1>${title}</h1>${summary ? html`<p class="summary">${summary}</p>` : ""}${extra || ""}</header>`;
+  let opts;
+  if (title && typeof title === "object" && !(title instanceof Safe) && !Array.isArray(title)) {
+    opts = title;
+  } else {
+    opts = { title, summary, extra, cls };
+  }
+  const heading = opts.title ?? "";
+  const hasRow = Boolean(opts.aside || opts.actions);
+  const titleBlock = hasRow
+    ? html`<div class="page-head-row"><div class="page-head-title"><h1>${heading}</h1>${opts.aside ? html`<span class="page-head-aside">${opts.aside}</span>` : ""}</div>${opts.actions ? html`<div class="page-head-actions">${opts.actions}</div>` : ""}</div>`
+    : html`<h1>${heading}</h1>`;
+  const tone = typeof opts.tone === "string" && PAGE_HEAD_TONES.has(opts.tone) ? opts.tone : "";
+  const summaryCls = tone ? "summary summary-" + tone : "summary";
+  const summaryBlock = opts.summary
+    ? (tone
+      ? html`<p class="${summaryCls}" data-tone="${tone}">${opts.summary}</p>`
+      : html`<p class="summary">${opts.summary}</p>`)
+    : "";
+  const headerCls = opts.cls ? "page-head " + opts.cls : "page-head";
+  return html`<header class="${headerCls}">${pageHeadBack(opts.back)}${titleBlock}${summaryBlock}${opts.extra || ""}</header>`;
 }
 
 export function sectionHead(idx, title, aside) {

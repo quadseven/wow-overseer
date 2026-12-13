@@ -143,3 +143,21 @@ export function buildSummary({ eye, agendas, need, runs, roster }) {
 
   return cap(clauses.join("; ")) + ".";
 }
+
+export function summaryTone({ eye, agendas, need }) {
+  const eyeOk = D.ok(eye);
+  const tier = eyeOk ? (eye.data.tiers || []).find((t) => t.tier === "REALM") : null;
+  const wsUp = tier ? tier.state === "ON" : null;
+  const gh = need ? need.ghosts : null;
+  const st = need ? need.stuck : null;
+  const agendasOk = Array.isArray(agendas) && agendas.length > 0 && agendas.every(D.ok);
+  const stalledCount = agendasOk ? agendas.filter((a) => a.data.stalled).length : null;
+
+  if (wsUp === false || (Array.isArray(gh) && gh.length > 0)) return "bad";
+  if ((stalledCount !== null && stalledCount > 0) || (st && st.list.length > 0)) return "warn";
+  if (wsUp === true && stalledCount === 0 && Array.isArray(gh) && gh.length === 0 && st && st.list.length === 0) {
+    return "ok";
+  }
+  return "";
+}
+

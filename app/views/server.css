@@ -13,7 +13,8 @@
 .verdict-band[data-tone="bad"] .verdict-line { color: var(--bad); }
 .verdict-sub { margin: 0; color: var(--color-neutral-300); }
 
-.sv-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+.sv-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 4px; }
+.sv-chips .chip { min-height: 44px; }
 
 /* A tier headline clamps to two lines; the disclosure opens it in full. */
 .tier-text { min-width: 0; display: grid; gap: 2px; }
