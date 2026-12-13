@@ -964,6 +964,110 @@ console.log(JSON.stringify({ closedBeforeMap, closedAfterMap: connections.map((c
         )
         self.assertEqual(got, {"closedBeforeMap": [False], "closedAfterMap": [True]})
 
+    def test_status_summary_and_warnings_render_above_the_map(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+const html = mapView.render(ctx).s;
+const pos = (needle) => html.indexOf(needle);
+const head = pos('class="head-row"');
+const status = pos('class="wm-status');
+const counts = pos("Of ours on this continent:");
+const roster = pos("Roster total:");
+const warn = pos('<details class="wm-warn"');
+const offMap = pos("Not on a map this page draws:");
+const unread = pos("Position not read on either map");
+const unplaced = pos("3 characters in the world could not be placed");
+const chips = pos('class="wm-chips"');
+const canvas = pos('<div class="wm" data-map-box="full">');
+const hint = pos('class="dim small wm-hint"');
+const where = pos('class="where"');
+const topBlock = html.slice(status, chips);
+const nonAscii = /[^\x20-\x7e\n]/.test(topBlock);
+console.log(JSON.stringify({
+  order:
+    head >= 0 &&
+    head < status &&
+    status < counts &&
+    counts < roster &&
+    roster < warn &&
+    warn < offMap &&
+    offMap < unread &&
+    unread < unplaced &&
+    unplaced < chips &&
+    chips < canvas &&
+    canvas < hint &&
+    hint < where,
+  headline: html.includes("3 items need attention: 1 off-map, 1 unread position, 3 unplaced in world"),
+  nonAscii,
+}));
+"""
+        )
+        self.assertEqual(got, {"order": True, "headline": True, "nonAscii": False})
+
+    def test_healthy_map_hides_the_attention_block(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+reads["/api/v2/roster"].data = {
+  members: [{ name: "Grug", family: "Grug", guild: "Cave", class: "warrior", lead: true }],
+  checked_at: 100,
+};
+reads["/api/wall"].data = {
+  members: [{ name: "Grug", family: "Grug", class: "warrior", leader: true, present: true, zone: "Stormwind City" }],
+};
+reads["/api/map"].data = {
+  unplaced: 0,
+  dots: [{ name: "Grug", continent: "0", zone: "StormwindCity", u: 0.4, v: 0.5, instance: false }],
+};
+const html = mapView.render(ctx).s;
+const status = html.indexOf("Of ours on this continent: 1 placed, 0 in an instance, 0 position not read.");
+const roster = html.indexOf("Roster total: 1.");
+const canvas = html.indexOf('<div class="wm" data-map-box="full">');
+console.log(JSON.stringify({
+  statusBeforeMap: status >= 0 && roster > status && roster < canvas,
+  hasWarning: html.includes("wm-warn") || html.includes("<details"),
+}));
+"""
+        )
+        self.assertEqual(got, {"statusBeforeMap": True, "hasWarning": False})
+
+    def test_roster_unavailable_shows_not_measured_and_warning_above_map(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+reads["/api/v2/roster"] = { error: "HTTP 503" };
+reads["/api/guildgear"].data = { guilds: [{ name: "Cave", members: [{ name: "Grug", class: "warrior" }] }] };
+reads["/api/wall"].data = {
+  members: [{ name: "Grug", family: "Grug", class: "warrior", leader: true, present: true, zone: "Stormwind City" }],
+};
+reads["/api/map"].data = {
+  unplaced: 0,
+  dots: [{ name: "Grug", continent: "0", zone: "StormwindCity", u: 0.4, v: 0.5, instance: false }],
+};
+const html = mapView.render(ctx).s;
+const notMeasured = html.indexOf('<span class="unmeasured">not measured</span>');
+const warn = html.indexOf('<details class="wm-warn"');
+const notice = html.indexOf("The roster did not answer. Counts cover the members the map knows about.");
+const canvas = html.indexOf('<div class="wm" data-map-box="full">');
+console.log(JSON.stringify({
+  notMeasuredBeforeWarn: notMeasured >= 0 && notMeasured < warn,
+  warnBeforeMap: warn < notice && notice < canvas,
+  headline: html.includes("1 item needs attention: roster unavailable"),
+  rosterTotal: html.includes("Roster total"),
+}));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "notMeasuredBeforeWarn": True,
+                "warnBeforeMap": True,
+                "headline": True,
+                "rosterTotal": False,
+            },
+        )
+
     def test_show_all_opens_the_whole_zone_card(self):
         got = run_app_node(
             MAP_FIXTURE

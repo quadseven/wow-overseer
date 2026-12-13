@@ -1,6 +1,6 @@
 """Which recipe a character should stand and cast, to level a crafting trade.
 
-WHY THIS SUITE EXISTS (infra#440). craft.py answers exactly one question -
+WHY THIS SUITE EXISTS (tracker-46b60185). craft.py answers exactly one question -
 given a character who already holds a crafting skill at some value, which
 recipe (if any) is worth aiming them at right now - and nothing else. The
 mod_overseer.cpp side (DriveCraft) is what actually casts the spell and reads
@@ -24,15 +24,15 @@ import travel
 # `Spell.dbc` field 18, `RequiresSpellFocus`, resolved through
 # `SpellFocusObject.dbc`: 0 none, 1 Anvil, 2 Loom, 3 Forge, 4 Cooking Fire.
 #
-# WHY THIS TABLE EXISTS AT ALL (infra#3760, built as part of infra#3748). The
+# WHY THIS TABLE EXISTS AT ALL (tracker-dd64929d, built as part of tracker-29f4693e). The
 # guard this replaces was `assertEqual(recipe.focus, 0)`, and `Recipe.focus`
 # DEFAULTS to 0 - so it compared the declared field against itself and could
 # never fail. Eleven Engineering entries declared 0 while the server required
 # an Anvil, every one of them refused on every twenty-second poll for its whole
-# life, in a table that had a test for exactly this. infra#3758 worked around
-# it by pinning focus-4 spell ids by number and infra#3747 did the same for the
+# life, in a table that had a test for exactly this. tracker-770ce471 worked around
+# it by pinning focus-4 spell ids by number and tracker-e977da5e did the same for the
 # smelts; both catch one focus id each and neither catches a wrong value for
-# any spell nobody happened to list. This is the projection infra#3760 asked
+# any spell nobody happened to list. This is the projection tracker-dd64929d asked
 # for instead: every id the table names, against the server's answer, so a new
 # entry cannot be added without stating a measurement in a second place.
 #
@@ -47,12 +47,12 @@ import travel
 # `tools/spell_focus_from_dbc.py` regenerates this block from those files, so
 # the next reader re-derives it in one command rather than by hand.
 #
-# THE FIELD INDEX IS THE TRAP, AND THE ANCHOR DOES NOT CATCH IT. infra#3689's
+# THE FIELD INDEX IS THE TRAP, AND THE ANCHOR DOES NOT CATCH IT. tracker-fedba3eb's
 # anchor - spell 2963 resolves to Reagent[0]=2589, ReagentCount[0]=2 - proves
 # Reagent/ReagentCount/EffectItemType/SpellName and touches neither focus nor
 # tool. `RequiresSpellFocus` is field **18** and `EquippedItemClass` field
 # **68** in the 3.3.5a layout. Read at 23 and 69 - which a first pass at this
-# did, and which infra#3747's own write-up implies - every smelt answers
+# did, and which tracker-e977da5e's own write-up implies - every smelt answers
 # `focus = 0` and only eleven spells in the whole file carry any value at all.
 # The tell is the total: the real field is non-zero for 647 Anvil spells alone.
 MEASURED_FOCUS = {
@@ -83,7 +83,7 @@ MEASURED_FOCUS = {
     10841: 0,
     18629: 0,
     18630: 0,
-    # ENGINEERING - eleven Anvils, and infra#3760 is the issue for them
+    # ENGINEERING - eleven Anvils, and tracker-dd64929d is the issue for them
     3918: 0,
     3922: 1,
     7430: 1,
@@ -336,8 +336,8 @@ MEASURED_BANDS = {
 
 # The eleven entries that declare a focus nothing in this repo walks to yet.
 # NOT an excuse list: the test below asserts this is EXACTLY the set, so a
-# twelfth cannot be added, and each of these is already filed (infra#3760 for
-# the table, infra#3617 for the anvil walk). They are Engineering's whole
+# twelfth cannot be added, and each of these is already filed (tracker-dd64929d for
+# the table, tracker-7325b558 for the anvil walk). They are Engineering's whole
 # ladder above Rough Blasting Powder.
 FOCUS_WITHOUT_A_WALK = {
     3922,
@@ -355,7 +355,7 @@ FOCUS_WITHOUT_A_WALK = {
 
 # THE WORN BLACKSMITHING RECIPES (Anvil plus a Blacksmith Hammer) are NOT in
 # that debt: DriveCraft walks a smith to the Anvil and fetches the hammer
-# (mod-overseer#524, live on the dev realm), and craft.TOOL_WALKS names the
+# (tracker-a6327b37, live on the dev realm), and craft.TOOL_WALKS names the
 # hammer, so `craft.walked` is true for them (#1590).
 
 
@@ -426,7 +426,7 @@ class RecipeForTests(unittest.TestCase):
         self.assertNotIn(18405, spells)
 
     def test_finds_linen_belt_bracket(self):
-        # infra#3609's own acceptance criteria: the first Tailoring bracket
+        # tracker-7a8ba596's own acceptance criteria: the first Tailoring bracket
         # unblocked once craft_supply.REAGENTS could buy its thread.
         recipe = craft.recipe_for(goals.SKILL_IDS["tailoring"], 61)
         self.assertIsNotNone(recipe)
@@ -475,14 +475,14 @@ class RecipeForTests(unittest.TestCase):
         # worldserver's own Spell.dbc - the Expert rank profession spell,
         # no reagents, creates nothing - so this bracket named a non-recipe
         # for its whole life and DriveCraft dropped every errand built from
-        # it (infra#3689). 2963 is the real Bolt of Linen Cloth, confirmed
+        # it (tracker-fedba3eb). 2963 is the real Bolt of Linen Cloth, confirmed
         # by six live casts once the id was corrected.
         recipe = craft.recipe_for(goals.SKILL_IDS["tailoring"], 1)
         self.assertIsNotNone(recipe)
         self.assertEqual(recipe.spell_id, 2963)
 
     def test_no_tailoring_bracket_names_a_profession_rank_spell(self):
-        # The exact shape of infra#3689: 3908/3909/3910/3911/12180/26790 are
+        # The exact shape of tracker-fedba3eb: 3908/3909/3910/3911/12180/26790 are
         # the Apprentice/Journeyman/Expert/Artisan/Master/Grand Master
         # Tailoring RANK spells, not recipes. One of them sat in this table
         # labelled "Bolt of Linen Cloth" because nothing asserted the
@@ -867,7 +867,7 @@ class LeatherworkingAndAlchemyLadderTests(unittest.TestCase):
 
 
 class EngineeringRecipeForTests(unittest.TestCase):
-    """Engineering (infra#440's follow-up) is the first skill with more than
+    """Engineering (tracker-46b60185's follow-up) is the first skill with more than
     one bracket, so it is what actually exercises `recipe_for` picking among
     several entries rather than the trivial single-entry case Tailoring
     covers above."""
@@ -893,7 +893,7 @@ class EngineeringRecipeForTests(unittest.TestCase):
         self.assertEqual(recipe.spell_id, 19795)  # Thorium Tube
 
     def test_bronze_tube_now_fills_the_106_124_bracket(self):
-        # infra#3616: Weak Flux is a real, verified vendor purchase (see
+        # tracker-9b6ef3c7: Weak Flux is a real, verified vendor purchase (see
         # craft_supply.REAGENT), so Bronze Tube (spell 3938) now fills the
         # bracket that used to answer None here.
         recipe = craft.recipe_for(goals.SKILL_IDS["engineering"], 115)
@@ -921,7 +921,7 @@ class EngineeringRecipeForTests(unittest.TestCase):
 
 
 class ToolRecipeTests(unittest.TestCase):
-    """The tool-vs-consumable distinction (infra#440's Engineering follow-up):
+    """The tool-vs-consumable distinction (tracker-46b60185's Engineering follow-up):
     a recipe that creates a permanent tool, not something to spam, is marked
     `repeatable=False` and MUST use a single-skill-point bracket - that
     narrow bracket, not an inventory check this module cannot make, is what
@@ -1131,7 +1131,7 @@ class CraftErrandTests(unittest.TestCase):
 
 
 class FirstAidAndCookingTests(unittest.TestCase):
-    """infra#2757's Cooking/First Aid slice - the two SECONDARY skills every
+    """tracker-5145ad67's Cooking/First Aid slice - the two SECONDARY skills every
     family character already holds, verified independently of the
     per-character CRAFTING assignment `professions.assigned` gates."""
 
@@ -1141,7 +1141,7 @@ class FirstAidAndCookingTests(unittest.TestCase):
         self.assertEqual(recipe.spell_id, 3275)
 
     def test_linen_bandage_runs_to_its_real_grey_value(self):
-        """59, not 39 (infra#3614).
+        """59, not 39 (tracker-383add19).
 
         `SkillLineAbility.dbc` from the running worldserver gives 3275 a grey
         (TrivialSkillLineRankHigh) of 60, so 59 is the last value it can still
@@ -1190,7 +1190,7 @@ class FirstAidAndCookingTests(unittest.TestCase):
 
     def test_the_family_is_never_handed_a_trainer_bandage(self):
         """3276 and up are trainer purchases for every class the family plays,
-        and no First Aid trainer is reachable for it (infra#3732), so
+        and no First Aid trainer is reachable for it (tracker-d649d28d), so
         craft_errand stays silent past Linen Bandage's grey, exactly as before
         the ladder was filled."""
         for value in (60, 74, 75, 150, 300):
@@ -1258,7 +1258,7 @@ class FirstAidAndCookingTests(unittest.TestCase):
         self.assertEqual(spell_id, 0)
 
     def test_cooking_never_shadows_first_aid_in_the_secondary_fallthrough(self):
-        """The ordering defect the Cooking entry was hiding (infra#3614).
+        """The ordering defect the Cooking entry was hiding (tracker-383add19).
 
         `craft_errand` walks `sorted(professions.SECONDARY)`, and "cooking"
         sorts before "first aid". So for as long as Cooking carried a bracket
@@ -1290,7 +1290,7 @@ class RecipeTableDisciplineTests(unittest.TestCase):
         # CRAFTING (a primary, slot-costing trade) and SECONDARY (First Aid /
         # Cooking / Fishing, free and held by everyone) are the two kinds of
         # skill `craft_errand` answers for, and GATHERING joined them as a
-        # RECIPES key in infra#3748 - not as a third thing `craft_errand`
+        # RECIPES key in tracker-29f4693e - not as a third thing `craft_errand`
         # considers (it still does not; see `test_craft_errand_never_answers_
         # with_a_smelt` below) but because this table is keyed by SKILL ID
         # rather than by trade class, and Mining's smelt brackets are real
@@ -1380,7 +1380,7 @@ class TheModeConstant(unittest.TestCase):
 
 
 class NoForecastOfTheWorldserversAnswer(unittest.TestCase):
-    """infra#3695. This pins an ABSENCE, deliberately, because the thing it
+    """tracker-aea157ec. This pins an ABSENCE, deliberately, because the thing it
     forbids is the thing two agents reached for on the same afternoon.
 
     A `craft.readiness()` that asked whether each character knows its recipe -
@@ -1406,15 +1406,17 @@ class NoForecastOfTheWorldserversAnswer(unittest.TestCase):
 
     def test_the_module_records_why(self):
         source = source_utils.function_source(craft)
-        self.assertIn("3695", source)
+        # The header's tracked-work provenance token (the scrub turned each
+        # old reference into a stable tracker-<sha256[:8]> token).
+        self.assertIn("tracker-aea157ec", source)
         self.assertIn("_SaveSpells", source)
 
 
 class SpellFocusTests(unittest.TestCase):
     """A recipe may need a spell focus only if something here walks to it.
 
-    WHAT THIS CLASS USED TO ASSERT, AND WHY IT CHANGED (infra#3747 ->
-    infra#3748). infra#3747 added `Recipe.focus` and held the WHOLE table to
+    WHAT THIS CLASS USED TO ASSERT, AND WHY IT CHANGED (tracker-e977da5e ->
+    tracker-29f4693e). tracker-e977da5e added `Recipe.focus` and held the WHOLE table to
     `focus == 0`, because at that moment nothing anywhere could stand a
     character next to a focus object: DriveCraft casts in place, CheckCast
     refuses a focus-gated recipe with SPELL_FAILED_REQUIRES_SPELL_FOCUS, and
@@ -1424,12 +1426,12 @@ class SpellFocusTests(unittest.TestCase):
     correct and produced nothing for ever, while the log read like a transient.
     "Zero" was the right rule while the true answer was "none of them".
 
-    infra#3748 SHIPPED THE WALK FOR EXACTLY ONE OF THE THREE. `bridge._forge_once`
+    tracker-29f4693e SHIPPED THE WALK FOR EXACTLY ONE OF THE THREE. `bridge._forge_once`
     stands the leader inside a spawned Forge's focus before a smelt is cast, so
     `focus = 3` is now honourable. The rule therefore becomes "zero, or a focus
     id something actually walks to" - `craft.FOCUS_AIMS` - rather than either
     "zero for ever" (which would refuse the fix) or "any non-zero is fine"
-    (which would let infra#3617's Anvil-gated Blacksmithing recipes in, and
+    (which would let tracker-7325b558's Anvil-gated Blacksmithing recipes in, and
     those still have no walk AND still need a Blacksmith Hammer equipped).
 
     THE SECOND TEST IS WHAT STOPS `FOCUS_AIMS` BECOMING A LIST OF INTENTIONS.
@@ -1457,7 +1459,7 @@ class SpellFocusTests(unittest.TestCase):
                         "Spell.dbc from the worldserver pod and run "
                         "tools/spell_focus_from_dbc.py - a recipe whose focus "
                         "nobody looked up is how eleven Engineering brackets "
-                        "sat refused for their whole life (infra#3760).",
+                        "sat refused for their whole life (tracker-dd64929d).",
                     )
                     self.assertEqual(
                         recipe.focus,
@@ -1482,7 +1484,7 @@ class SpellFocusTests(unittest.TestCase):
     def test_a_focus_gated_recipe_without_a_walk_is_a_named_counted_debt(self):
         """The other half: a declaration can be HONEST and still name a focus
         nothing stands a character in, which is the eleven Engineering entries
-        infra#3760 is filed for. They stay in the table - removing them would
+        tracker-dd64929d is filed for. They stay in the table - removing them would
         hide the gap rather than close it - but the set is pinned exactly, so
         another cannot be added without a walk. The worn Blacksmithing rows
         left this debt when the Anvil walk went live (#1590)."""
@@ -1521,7 +1523,7 @@ class SpellFocusTests(unittest.TestCase):
         self.assertIn(craft.BLACKSMITH_HAMMER, craft.TOOL_WALKS)
 
     def test_an_anvil_gated_recipe_is_still_refused(self):
-        """infra#3617's half stays fenced. Anvil is focus 1 and there is no
+        """tracker-7325b558's half stays fenced. Anvil is focus 1 and there is no
         anvil walk, so widening the rule above for the forge must not have
         quietly admitted every other focus object too."""
         self.assertNotIn(1, craft.FOCUS_AIMS)  # Anvil
@@ -1682,7 +1684,7 @@ class SpellFocusTests(unittest.TestCase):
         against this table's own anchor (2963 -> Reagent[0]=2589,
         ReagentCount[0]=2).
 
-        37836 (Spice Bread) is on the list deliberately. infra#3732 called it
+        37836 (Spice Bread) is on the list deliberately. tracker-d649d28d called it
         "the cheapest real point of secondary progress available" because the
         family demonstrably owns it - and it is focus 4 like the rest, with a
         yellow/grey of 30/40 that is shorter than the Charred Wolf Meat it
@@ -1721,12 +1723,15 @@ class SpellFocusTests(unittest.TestCase):
         self.assertTrue(all(recipe.focus == 4 for recipe in cooking))
 
     def test_the_module_records_the_forge_finding(self):
-        # The measurements behind this are the expensive part of infra#3738,
-        # infra#3747 and infra#3748, and the reason none of it will be
+        # The measurements behind this are the expensive part of tracker-e2e899e1,
+        # tracker-e977da5e and tracker-29f4693e, and the reason none of it will be
         # re-litigated from a wiki.
         source = source_utils.function_source(craft)
-        self.assertIn("3738", source)
-        self.assertIn("3748", source)
+        # The two tracked-work provenance tokens for the forge investigation
+        # (the scrub turned each old reference into a stable
+        # tracker-<sha256[:8]> token).
+        self.assertIn("tracker-e2e899e1", source)
+        self.assertIn("tracker-29f4693e", source)
         self.assertIn("RequiresSpellFocus", source)
         self.assertIn("2657", source)
         # The field-index correction, which is the trap the next reader
@@ -1737,7 +1742,7 @@ class SpellFocusTests(unittest.TestCase):
     def test_the_module_records_the_cooking_fire_finding(self):
         # Same reason as the forge finding above: the campfire measurement
         # (spell 818 -> gameobject 29784, type 8 / Data0 4 / Data1 10) is the
-        # expensive part of infra#3614, and it is what stops the next reader
+        # expensive part of tracker-383add19, and it is what stops the next reader
         # concluding that Cooking is merely missing a bracket.
         source = source_utils.function_source(craft)
         self.assertIn("818", source)

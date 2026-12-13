@@ -237,6 +237,9 @@
 .pf-race { width: 48px; height: 48px; border-radius: 10px; box-shadow: 0 0 0 1px var(--color-neutral-700); flex-shrink: 0; }
 .pf-id { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .pf-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.pf-status { margin: 0; font-size: var(--fs-2); color: var(--color-neutral-200); max-width: 820px; text-wrap: pretty; overflow-wrap: anywhere; }
+.pf-status[data-tone="warn"] { color: var(--warn); }
+.pf-gear-summary { margin: 0; font-size: var(--fs-2); max-width: 820px; text-wrap: pretty; overflow-wrap: anywhere; }
 .pf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
 .pf-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .pf-stuck { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 8px; box-shadow: 0 0 0 1px var(--warn-line); }

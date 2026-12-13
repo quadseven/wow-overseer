@@ -1,6 +1,6 @@
 """Which vendor-bought reagent a craft errand needs, and whether to buy it.
 
-WHY THIS EXISTS (infra#3613, the first slice of the reagent-buying gap every
+WHY THIS EXISTS (tracker-5fafda11, the first slice of the reagent-buying gap every
 craft-leveling PR tonight found and deferred rather than guessed at). Every
 verified Alchemy recipe in craft.RECIPES needs a vial - Empty, Leaded or
 Crystal - that nothing in the family gathers; it is vendor-bought or the
@@ -47,7 +47,7 @@ Alchemy spell id, so no new web verification was needed to trust the pairing:
 All three are confirmed sold with unlimited stock (npc_vendor.maxcount = 0)
 by real vendors on this world (checked live, not assumed).
 
-TAILORING/LEATHERWORKING THREAD AND DYE (infra#3609/#3611) - VERIFIED AND
+TAILORING/LEATHERWORKING THREAD AND DYE (tracker-7a8ba596/tracker-6ceded1c) - VERIFIED AND
 ADDED THIS PASS, as `REAGENTS` (plural) below, a SECOND dict alongside
 `REAGENT` rather than more entries in it. `REAGENT` assumes exactly one
 purchasable reagent per spell, which held for every Alchemy vial and for
@@ -87,7 +87,7 @@ reachable vendor stocks it" forever, the same failure mode the module
 docstring already warns about for Moss Agate below.
 
 WHY A PER-RECIPE TARGET (`CASTS_PER_TRIP` x each entry's own per-cast
-quantity), NOT ONE FLAT COUNT LIKE `TARGET`. infra#3609's own body names
+quantity), NOT ONE FLAT COUNT LIKE `TARGET`. tracker-7a8ba596's own body names
 this decision directly: "probably enough for one recipe run, matching the
 batch sizes the guide already states." A vial is consumed exactly once per
 cast, so `TARGET = 5` cheaply covers five casts of ANY vial recipe. Thread
@@ -108,8 +108,8 @@ by `test_every_reagents_spell_is_a_real_crafting_recipe`, the same
 reverse-lookup discipline `test_every_vial_recipe_is_a_real_crafting_recipe`
 already holds `REAGENT` to.
 
-ENGINEERING'S WEAK FLUX (infra#3616) - VERIFIED AND ADDED, MOSS AGATE -
-VERIFIED AND DELIBERATELY LEFT OUT. infra#3616 assumed both Weak Flux
+ENGINEERING'S WEAK FLUX (tracker-9b6ef3c7) - VERIFIED AND ADDED, MOSS AGATE -
+VERIFIED AND DELIBERATELY LEFT OUT. tracker-9b6ef3c7 assumed both Weak Flux
 (Bronze Tube, spell 3938) and Moss Agate (Standard Scope, spell 3978) were
 "vendor-only purchases", the same shape as Alchemy's vials. Checking that
 assumption against the live database (not trusting the issue's prose, the
@@ -136,7 +136,7 @@ already rejected for the 151-174 Explosive Sheep gap (a recipe that can
 never complete, shipped anyway). Bronze Tube's own single reagent (Weak
 Flux) is fully vendor-solvable, so it is added on its own.
 
-WHERE THE FAMILY MUST WALK WHEN NOTHING IN REACH SELLS IT (infra#3692), AND
+WHERE THE FAMILY MUST WALK WHEN NOTHING IN REACH SELLS IT (tracker-eec6bf18), AND
 THE TWO THINGS THAT WERE WRONG WITH THE ANSWER BEFORE `supply_trip` EXISTED.
 Everything above answers "what should be bought once somebody is standing in
 front of a vendor that stocks it". Nothing here answered "and if they are
@@ -157,7 +157,7 @@ wrong - measured live in Gadgetzan on 2026-09-13, not reasoned about:
   2. IT AIMED THE CANDIDATE, WHO CANNOT MOVE. The family carries exactly one
      `new rpg` and it is on the LEADER, deliberately - it acts at relevance
      3.0-11.0 against follow's 1.0, so a follower holding both wanders off
-     every tick, which is infra#2812's 937-yard scatter.
+     every tick, which is tracker-1ab73de6's 937-yard scatter.
      `professions.traveller` is the whole written argument for that. And
      mod-overseer says so out loud when it happens: "'Ugga' was sent to
      '5594' but does not carry `new rpg` - nothing walks it anywhere.
@@ -167,7 +167,7 @@ WHY A CREATURE ENTRY AND NOT A BETTER KEYWORD. `ResolveTravelTarget` already
 accepts a bare numeric creature entry, and applies its own faction gate,
 guard sweep and route-safety check to it on the character's own map. That is
 the same mechanism `flight master:<nodeId>` uses and for the same stated
-reason (quadseven/mod-overseer#388: "the bare keyword means the nearest one,
+reason (tracker-3e435ea7: "the bare keyword means the nearest one,
 and that is the wrong answer for a deliberate errand"). So no C++ change was
 needed and none was made - and crucially NO COORDINATE IS EVER AUTHORED HERE.
 Naming an entry and letting the module resolve the spawn is the whole point:
@@ -183,7 +183,7 @@ table of them.
 
 ONE TRIP PER PASS AND THE REST WAIT - the same restraint `trainjob.plan`
 already states for the same reason ("two aims is the 937-yard scatter of
-infra#2812 with a fresh reason attached"). It is also, unexpectedly, what
+tracker-1ab73de6 with a fresh reason attached"). It is also, unexpectedly, what
 makes the two-vendor recipes work with no special case at all. A REAGENTS
 recipe needing thread AND dye from vendors that do not share a counter simply
 resolves one of the two this pass; next pass that reagent is carried, is no
@@ -208,7 +208,7 @@ the world database but the REACTION that decides whether a given character
 may deal with that faction is in `FactionTemplate.dbc`, which is not - so
 this module deliberately does not pre-filter on faction and cannot.
 `ResolveTravelTarget` is the authority, and it refuses and logs its own
-refusal by name (quadseven/mod-overseer#234). What this module owes in
+refusal by name (tracker-155bd7a5). What this module owes in
 exchange is that the chosen entry, its faction and the alternatives it beat
 are all NAMED in `report`, so a silent refusal on the C++ side is something a
 person can look up in one query rather than a journey that simply never
@@ -484,8 +484,8 @@ def craft_reagent_errands(
     return errands, notes
 
 
-# THE FISHING POLE, A TOOL AND NOT A REAGENT (mod-overseer#530). job='fish'
-# turns on mod-playerbots' own fishing AI (mod-overseer#448), and its
+# THE FISHING POLE, A TOOL AND NOT A REAGENT (tracker-ca9a14e1). job='fish'
+# turns on mod-playerbots' own fishing AI (tracker-18cf95c6), and its
 # EquipFishingPoleAction equips a pole from the bot's own bags - but buys one
 # only for a random bot, which nobody on this roster is. So the family held
 # Fishing at 1/75 with no pole between them and nothing could change that.

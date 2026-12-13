@@ -301,5 +301,77 @@ class TheLastViewedGuild(unittest.TestCase):
         self.assertIn("has not bought a bank tab", got[1])
 
 
+def extract_summary(rendered_html):
+    start = rendered_html.index('<p class="summary">') + len('<p class="summary">')
+    return rendered_html[start : rendered_html.index("</p>", start)]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
+class TheBankSummary(unittest.TestCase):
+    def test_populated_and_guild_switch_update_the_summary(self):
+        s_cave = extract_summary(page())
+        self.assertEqual(s_cave, "Cave vault: 6 stacks across 2 tabs.")
+        self.assertNotIn("eco-summary-warn", s_cave)
+        self.assertTrue(s_cave.isascii())
+
+        s_bonk = extract_summary(page(query={"guild": "bonkers"}))
+        self.assertIn("Bonkers:", s_bonk)
+        self.assertIn("has not bought a bank tab yet.", s_bonk)
+        self.assertTrue(s_bonk.isascii())
+
+    def test_near_full_tabs_warn_in_the_summary(self):
+        full = {
+            "tab": 0,
+            "name": "Full Tab",
+            "used": 90,
+            "total": 100,
+            "cells": [cell(1, "Thing", "TH")],
+        }
+        reads = {
+            "/api/client/guildbank?name=Grug": {
+                "guild": "Cave",
+                "money": {"gold": 0, "silver": 0, "copper": 0},
+                "tabs": [full],
+            }
+        }
+        s_one = extract_summary(page(reads=reads))
+        self.assertIn("Cave vault: 90 stacks across 1 tab.", s_one)
+        self.assertIn('class="eco-summary-warn"', s_one)
+        self.assertIn("Full Tab is 90% full.", s_one)
+
+        full_two = {
+            "tab": 1,
+            "name": "Overflow",
+            "used": 85,
+            "total": 100,
+            "cells": [cell(2, "Other", "OT")],
+        }
+        reads_two = {
+            "/api/client/guildbank?name=Grug": {
+                "guild": "Cave",
+                "money": {"gold": 0, "silver": 0, "copper": 0},
+                "tabs": [full, full_two],
+            }
+        }
+        s_two = extract_summary(page(reads=reads_two))
+        self.assertIn("Cave vault: 175 stacks across 2 tabs.", s_two)
+        self.assertIn("2 tabs at or above 85% full.", s_two)
+
+    def test_loading_and_unmeasured_bank_reads_never_invent_zero(self):
+        s_load = extract_summary(page(reads={}))
+        self.assertIn("Reading guild bank.", s_load)
+        self.assertNotIn("0", s_load)
+
+        unmeasured = {
+            "/api/client/guildbank?name=Grug": {
+                "guild": "Cave",
+                "tabs": [{"tab": 0, "name": "Materials", "used": None, "total": 98}],
+            }
+        }
+        s_unm = extract_summary(page(reads=unmeasured))
+        self.assertIn("not measured", s_unm)
+        self.assertNotIn("0", s_unm)
+
+
 if __name__ == "__main__":
     unittest.main()

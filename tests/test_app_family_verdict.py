@@ -323,6 +323,162 @@ class FamilyMembers(unittest.TestCase):
         self.assertIn("Following Grug", rows[1])
         self.assertNotIn("waiting on", rows[1])
 
+    def test_unmeasured_stuck_member_shows_ring_tag_kind_and_blocker(self):
+        unmeasured = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": CHECKED_AT - 53 * 60,
+                    "stuck_kind": "hold",
+                    "blocker": "Waiting for vendor trip to complete.",
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "hold",
+                    "blocker": "Left 180 yards behind Grug, read as following, not walking back.",
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": unmeasured})))
+        # Timed stuck head shows duration, kind badge, and blocker below rosterLine.
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn('<span class="tag tag-warn">Stuck 53m</span>', rows[0])
+        self.assertIn('<span class="tag tag-neutral">hold</span>', rows[0])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Waiting for vendor trip to complete.</span>',
+            rows[0],
+        )
+        self.assertLess(
+            rows[0].index("Walking to the vendor"),
+            rows[0].index("fam-blocker"),
+        )
+        # Unmeasured stuck follower still gets the ring, fallback label, kind, and blocker.
+        self.assertTrue(rows[1].startswith(' is-stuck"'))
+        self.assertIn(
+            '<span class="tag tag-warn">Stuck, since not measured</span>',
+            rows[1],
+        )
+        self.assertIn('<span class="tag tag-neutral">hold</span>', rows[1])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Left 180 yards behind Grug, read as following, not walking back.</span>',
+            rows[1],
+        )
+        self.assertLess(rows[1].index("waiting on Grug"), rows[1].index("fam-blocker"))
+        # Healthy member renders no stuck ring, no stuck tag, no kind tag, and no blocker line.
+        self.assertFalse(rows[2].startswith(' is-stuck"'))
+        self.assertNotIn("Stuck", rows[2])
+        self.assertNotIn("tag-neutral", rows[2])
+        self.assertNotIn("fam-blocker", rows[2])
+
+    def test_stuck_edge_cases_for_missing_roster_non_stuck_and_empty_fields(self):
+        edge = roster(
+            members=[
+                # Stuck with empty blocker and empty stuck_kind: keeps ring and Stuck tag, omits empty elements.
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+                # Non-stuck with stray blocker/kind fields: renders no stuck ring, tag, kind, or blocker.
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "hold",
+                    "blocker": "Stale blocker text",
+                    "follows": "Grug",
+                },
+                # Og is omitted from roster so ros.member("Og") is null.
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": edge})))
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn(
+            '<span class="tag tag-warn">Stuck, since not measured</span>',
+            rows[0],
+        )
+        self.assertNotIn("tag-neutral", rows[0])
+        self.assertNotIn("fam-blocker", rows[0])
+
+        for row in (rows[1], rows[2]):
+            self.assertFalse(row.startswith(' is-stuck"'))
+            self.assertNotIn("Stuck", row)
+            self.assertNotIn("tag-neutral", row)
+            self.assertNotIn("fam-blocker", row)
+
+    def test_stuck_omits_only_the_empty_optional_element(self):
+        partial = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "walk restarts",
+                    "blocker": "",
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "Waiting for Grug, who is not in the world.",
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": partial})))
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn('<span class="tag tag-neutral">walk restarts</span>', rows[0])
+        self.assertNotIn("fam-blocker", rows[0])
+
+        self.assertTrue(rows[1].startswith(' is-stuck"'))
+        self.assertNotIn("tag-neutral", rows[1])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Waiting for Grug, who is not in the world.</span>',
+            rows[1],
+        )
+
 
 @unittest.skipUnless(shutil.which("node"), "node is needed for the actual view")
 class FamilyOrder(unittest.TestCase):
