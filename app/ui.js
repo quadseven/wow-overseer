@@ -291,6 +291,53 @@ export function bindHistogram(root) {
   });
 }
 
+// ---- forms and filters ---------------------------------------------------
+
+// A stacked filter input with a persistent visible <label for="..."> above the
+// search box so narrow viewports do not crowd and the label stays visible while
+// typing. `opts`: { id, label, value, placeholder, icon, cls, attrs }.
+export function filterField(opts) {
+  const o = opts || {};
+  const id = o.id || "filter-field";
+  const cls = ["filter-field", o.cls || ""].filter(Boolean).join(" ");
+  const icon = o.icon ? html`<i class="${o.icon}" aria-hidden="true"></i>` : "";
+  const extraAttrs = o.attrs
+    ? raw(Object.entries(o.attrs).map(([k, v]) => {
+      const key = String(k).replace(/[^a-z0-9-]/gi, "");
+      if (!key || v === false || v === null || v === undefined) return "";
+      if (v === true) return " " + key;
+      return " " + key + '="' + esc(v) + '"';
+    }).join(""))
+    : "";
+  const ph = o.placeholder ? raw(' placeholder="' + esc(o.placeholder) + '"') : "";
+  const val = raw(' value="' + esc(o.value || "") + '"');
+  return html`<div class="${cls}"><label class="field-label" for="${id}">${o.label}</label><span class="filter-field-wrap${o.icon ? " has-icon" : ""}">${icon}<input class="input" id="${id}" type="search"${ph}${val}${extraAttrs}></span></div>`;
+}
+
+// A form field with explicit <label for="...">, required semantics, deterministic
+// hint/error IDs, aria-invalid on error, and aria-describedby linking error and
+// hint text. `opts`: { id, label, required, hint, error, cls, control }.
+export function formField(opts) {
+  const o = opts || {};
+  const id = o.id;
+  const hintId = o.hint ? id + "-hint" : "";
+  const errorId = id + "-error";
+  const hasError = !!o.error;
+  const describedBy = [hasError ? errorId : "", hintId].filter(Boolean).join(" ");
+  const cls = ["form-field", o.cls || ""].filter(Boolean).join(" ");
+  const reqMark = o.required ? html`<span class="field-req" aria-hidden="true">*</span>` : "";
+  const ariaParts = [];
+  if (o.required) ariaParts.push(' required aria-required="true"');
+  if (hasError) ariaParts.push(' aria-invalid="true"');
+  if (describedBy) ariaParts.push(' aria-describedby="' + esc(describedBy) + '"');
+  if (hintId) ariaParts.push(' data-hint-id="' + esc(hintId) + '"');
+  ariaParts.push(' data-error-id="' + esc(errorId) + '"');
+  const controlHtml = typeof o.control === "function"
+    ? o.control({ id, hintId, errorId, describedBy, attrs: raw(ariaParts.join("")) })
+    : o.control;
+  return html`<div class="${cls}"><label class="field-label" for="${id}">${o.label}${reqMark}</label>${controlHtml}<p class="field-error" id="${errorId}" data-field-error="${id}"${hasError ? raw(' role="alert"') : raw(" hidden")}>${o.error || ""}</p>${o.hint ? html`<span class="field-hint" id="${hintId}">${o.hint}</span>` : ""}</div>`;
+}
+
 // ---- the state of a read ---------------------------------------------------
 // The one decision every view and read model takes about a read from api.js
 // ({data, error, ...}), so pendingRead and the models never disagree.

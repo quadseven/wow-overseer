@@ -16,7 +16,7 @@
 // /api/frame is the one POST route with no form: it is how the stream agent
 // uploads a picture, not something a person does.
 
-import { html, raw, esc, pageHead, sectionHead, state, skeletons, plural, notMeasured, ready } from "../ui.js";
+import { html, raw, esc, pageHead, sectionHead, state, skeletons, plural, notMeasured, ready, formField } from "../ui.js";
 import { post, refreshNow } from "../api.js";
 
 // What each action sends. `fixed` is merged into every body; `fields` are the
@@ -105,7 +105,7 @@ function form(id) {
   if (!forms[id]) {
     const draft = {};
     ACTIONS[id].fields.forEach((f) => { draft[f.name] = f.initial || ""; });
-    forms[id] = { draft, phase: "idle", body: null, headers: null, answer: null, invalid: null, invalidField: null, touched: false, sentCount: 0 };
+    forms[id] = { draft, phase: "idle", body: null, headers: null, answer: null, invalid: null, invalidField: null, touched: false, sentCount: 0, rankAnnouncement: "" };
   }
   return forms[id];
 }
@@ -191,23 +191,37 @@ function entryOf(dec, pid) {
   return ((dec && dec.priorities && dec.priorities.entries) || []).find((e) => e.id === pid) || { id: pid, label: pid, sentence: "" };
 }
 
-function rankedControl(id, f, dec) {
+const GRIP_ICON = raw('<svg class="op-rank-grip" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.25"/><circle cx="10.5" cy="3.5" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="12.5" r="1.25"/><circle cx="10.5" cy="12.5" r="1.25"/></svg>');
+
+function rankedListMarkup(id, f, dec) {
   const st = form(id);
   const order = shownOrder(id, dec);
   const locked = st.phase === "confirm" || st.phase === "sending" || blockedOf(id, dec);
   const fid = "op-" + id + "-" + f.name;
   const dis = locked ? raw(" disabled") : "";
+  if (!order.length) {
+    return html`<span class="unmeasured">The saved order is not read yet. It comes from the decree console read.</span>`;
+  }
   const rows = order.map((pid, i) => {
     const e = entryOf(dec, pid);
     const up = locked || i === 0 ? raw(" disabled") : "";
     const down = locked || i === order.length - 1 ? raw(" disabled") : "";
-    return html`<li class="op-rank-item" data-op-rank="${id}" data-pid="${pid}"${locked ? "" : raw(' draggable="true"')} tabindex="0" aria-label="${i + 1}. ${e.label}. ${e.sentence}"><span class="op-rank-n" aria-hidden="true">${i + 1}</span><span class="op-rank-text"><span class="op-rank-label">${e.label}</span><span class="op-rank-sentence">${e.sentence}</span></span><span class="op-rank-moves"><button type="button" class="btn btn-ghost op-rank-btn" data-op-move="up" data-op-rank="${id}" data-pid="${pid}" aria-label="Move ${e.label} up"${up}><i class="ph ph-arrow-up" aria-hidden="true"></i></button><button type="button" class="btn btn-ghost op-rank-btn" data-op-move="down" data-op-rank="${id}" data-pid="${pid}" aria-label="Move ${e.label} down"${down}><i class="ph ph-arrow-down" aria-hidden="true"></i></button></span></li>`;
+    return html`<li class="op-rank-item" data-op-rank="${id}" data-pid="${pid}"${locked ? "" : raw(' draggable="true"')}><span class="op-rank-n" aria-hidden="true">${i + 1}</span><span class="op-rank-text"><span class="op-rank-label">${e.label}</span><span class="op-rank-sentence">${e.sentence}</span></span><span class="op-rank-moves"><button type="button" class="btn btn-ghost op-rank-btn op-rank-handle" data-op-handle="${id}" data-op-rank="${id}" data-pid="${pid}" aria-label="Reorder ${e.label}, rank ${i + 1} of ${order.length}"${dis}>${GRIP_ICON}</button><button type="button" class="btn btn-ghost op-rank-btn" data-op-move="up" data-op-rank="${id}" data-pid="${pid}" aria-label="Move ${e.label} up"${up}><i class="ph ph-arrow-up" aria-hidden="true"></i></button><button type="button" class="btn btn-ghost op-rank-btn" data-op-move="down" data-op-rank="${id}" data-pid="${pid}" aria-label="Move ${e.label} down"${down}><i class="ph ph-arrow-down" aria-hidden="true"></i></button></span></li>`;
   });
+  return html`<ol class="op-rank" id="${fid}-list" aria-labelledby="${fid}-label">${rows}</ol>`;
+}
+
+function rankedControl(id, f, dec) {
+  const st = form(id);
+  const order = shownOrder(id, dec);
+  const locked = st.phase === "confirm" || st.phase === "sending" || blockedOf(id, dec);
+  const fid = "op-" + id + "-" + f.name;
+  const errorId = fid + "-error";
+  const hasErr = st.invalidField === f.name && !!st.invalid;
+  const dis = locked ? raw(" disabled") : "";
   const changed = order.join(",") !== savedOrder(dec).join(",");
-  const list = order.length
-    ? html`<ol class="op-rank" id="${fid}-list" aria-labelledby="${fid}-label">${rows}</ol>`
-    : html`<span class="unmeasured">The saved order is not read yet. It comes from the decree console read.</span>`;
-  return html`<div class="op-field"><span class="op-flabel" id="${fid}-label">${f.label}</span>${list}<input type="hidden" id="${fid}" name="${f.name}" data-op-field="${id}" value="${order.join(",")}"${dis}><span class="op-hint"><span class="op-hint-fine">Drag a row, use its arrows, or focus it and press Alt with the up or down arrow.</span></span>${changed ? html`<span class="op-hint op-unsaved" role="status">Not saved yet. Until it is, the family keeps the saved order.</span>` : ""}</div>`;
+  const list = rankedListMarkup(id, f, dec);
+  return html`<div class="op-field form-field"><span class="op-flabel field-label" id="${fid}-label">${f.label}</span><div data-op-ranked-list="${id}">${list}</div><input type="hidden" id="${fid}" name="${f.name}" data-op-field="${id}" data-error-id="${errorId}" value="${order.join(",")}"${dis}><p class="field-error" id="${errorId}" data-field-error="${fid}"${hasErr ? raw(' role="alert"') : raw(" hidden")}>${hasErr ? st.invalid : ""}</p><span class="op-hint"><span class="op-hint-fine">Drag a row, use its arrows, or press Alt with the up or down arrow on a row button.</span></span><span class="op-hint op-unsaved" data-op-unsaved="${id}"${changed ? "" : raw(" hidden")}>${changed ? "Not saved yet. Until it is, the family keeps the saved order." : ""}</span><span class="sr-only" data-op-rank-live="${id}" role="status" aria-live="polite" aria-atomic="true">${st.rankAnnouncement || ""}</span></div>`;
 }
 
 function reorder(id, pid, rank) {
@@ -217,7 +231,15 @@ function reorder(id, pid, rank) {
   if (blockedOf(id, dec)) return;
   st.touched = true;
   if (st.invalidField === "order") { st.invalid = null; st.invalidField = null; }
-  st.draft.order = moveTo(shownOrder(id, dec), pid, rank);
+  const prev = shownOrder(id, dec);
+  const prevRank = prev.indexOf(pid) + 1;
+  const next = moveTo(prev, pid, rank);
+  const nextRank = next.indexOf(pid) + 1;
+  const label = entryOf(dec, pid).label;
+  st.draft.order = next;
+  st.rankAnnouncement = nextRank !== prevRank
+    ? label + " moved to rank " + nextRank + " of " + next.length + "."
+    : label + " is already at rank " + nextRank + " of " + next.length + ".";
   st.answer = null;
   redrawForm(id);
 }
@@ -252,21 +274,30 @@ function control(id, f, dec, dir) {
   const said = f.example ? example(f.example, dec, dir) : "";
   const ph = f.example === "usage" ? "" : said || (f.typed ? "Type " + f.typed : "");
   const hint = f.hint || (f.example === "usage" && said ? "Orders: " + said : "");
+  const err = st.invalidField === f.name ? st.invalid : "";
   const opts = f.choices ? choices(f.choices, dec) : [];
   const dis = locked ? raw(" disabled") : "";
-  let input;
-  if (opts.length) {
-    const known = opts.some((o) => o.value === val);
-    input = html`<select class="input" id="${fid}" name="${f.name}" data-op-field="${id}"${dis}>${known ? "" : html`<option value="${val}" selected>${val ? val : "Pick one"}</option>`}${opts.map((o) => html`<option value="${o.value}"${o.value === val ? raw(" selected") : ""}>${o.label}</option>`)}</select>`;
-  } else if (f.kind === "textarea") {
-    input = html`<textarea class="input op-text" id="${fid}" name="${f.name}" data-op-field="${id}" rows="3"${ph ? raw(' placeholder="' + esc(ph) + '"') : ""}${dis}>${val}</textarea>`;
-  } else {
-    const type = f.kind === "password" ? "password" : "text";
-    const mode = f.kind === "number" ? raw(' inputmode="numeric"') : "";
-    const value = f.kind === "password" ? "" : raw(' value="' + esc(val) + '"');
-    input = html`<input class="input" type="${type}" id="${fid}" name="${f.name}" data-op-field="${id}" autocomplete="off" spellcheck="false"${value}${mode}${ph ? raw(' placeholder="' + esc(ph) + '"') : ""}${dis}>`;
-  }
-  return html`<div class="op-field"><label for="${fid}">${f.label}</label>${input}${hint ? html`<span class="op-hint">${hint}</span>` : ""}</div>`;
+  return formField({
+    id: fid,
+    label: f.label,
+    required: true,
+    hint,
+    error: err,
+    cls: "op-field",
+    control: ({ attrs }) => {
+      if (opts.length) {
+        const known = opts.some((o) => o.value === val);
+        return html`<select class="input" id="${fid}" name="${f.name}" data-op-field="${id}"${attrs}${dis}>${known ? "" : html`<option value="${val}" selected>${val ? val : "Pick one"}</option>`}${opts.map((o) => html`<option value="${o.value}"${o.value === val ? raw(" selected") : ""}>${o.label}</option>`)}</select>`;
+      }
+      if (f.kind === "textarea") {
+        return html`<textarea class="input op-text" id="${fid}" name="${f.name}" data-op-field="${id}" rows="3"${ph ? raw(' placeholder="' + esc(ph) + '"') : ""}${attrs}${dis}>${val}</textarea>`;
+      }
+      const type = f.kind === "password" ? "password" : "text";
+      const mode = f.kind === "number" ? raw(' inputmode="numeric"') : "";
+      const value = f.kind === "password" ? "" : raw(' value="' + esc(val) + '"');
+      return html`<input class="input" type="${type}" id="${fid}" name="${f.name}" data-op-field="${id}" autocomplete="off" spellcheck="false"${value}${mode}${ph ? raw(' placeholder="' + esc(ph) + '"') : ""}${attrs}${dis}>`;
+    },
+  });
 }
 
 // ---- the body, and what a person is asked to confirm ------------------------------
@@ -422,20 +453,30 @@ function successOf(id, res) {
   return { kind: "ok", text: "The server took it." };
 }
 
-function answerBlock(st) {
+function answerBlock(id, st) {
   const a = st.answer;
   if (!a) return "";
+  const titleId = "op-" + id + "-answer-title";
   if (a.list) {
-    return html`<div class="op-answer" data-kind="list" role="status"><div class="t">Answers, in the order they were asked</div><ul class="op-heard">${a.list.map((r) => html`<li data-ok="${r.ok ? "1" : "0"}"><span class="op-k">${r.name}</span> ${r.text}</li>`)}</ul></div>`;
+    return html`<div class="op-answer" data-kind="list" role="region" aria-labelledby="${titleId}" tabindex="-1"><div class="t" id="${titleId}">Answers, in the order they were asked</div><ul class="op-heard">${a.list.map((r) => html`<li data-ok="${r.ok ? "1" : "0"}"><span class="op-k">${r.name}</span> ${r.text}</li>`)}</ul></div>`;
   }
   const title = a.kind === "refused" ? "Refused" : a.kind === "neutral" ? "Sent, nothing changed" : "Done";
   const icon = a.kind === "refused" ? "ph-warning-octagon" : a.kind === "neutral" ? "ph-info" : "ph-check-circle";
-  return html`<div class="op-answer" data-kind="${a.kind}" role="${a.kind === "refused" ? "alert" : "status"}"><i class="ph ${icon}" aria-hidden="true"></i><div><div class="t">${title}</div><div class="b">${a.text}</div></div></div>`;
+  return html`<div class="op-answer" data-kind="${a.kind}" role="region" aria-labelledby="${titleId}" tabindex="-1"><i class="ph ${icon}" aria-hidden="true"></i><div><div class="t" id="${titleId}">${title}</div><div class="b">${a.text}</div></div></div>`;
 }
 
 // ---- one form ------------------------------------------------------------------------
 
-function footer(id, st, dec) {
+function liveStatusText(id, st, dec) {
+  if (st.phase !== "sending") return "";
+  if (ACTIONS[id].fanout) {
+    const total = audience(dec).length;
+    return st.sentCount ? "Sent " + st.sentCount + " of " + total + "." : "Sending to " + total + " of them, one by one.";
+  }
+  return "Sending. Waiting for the server's answer.";
+}
+
+function footerBody(id, st, dec) {
   const a = ACTIONS[id];
   if (blockedOf(id, dec)) {
     return blockedBlock(id, dec);
@@ -444,21 +485,16 @@ function footer(id, st, dec) {
     return confirmBlock(id, st, dec);
   }
   if (st.phase === "sending") {
-    if (a.fanout) {
-      const total = audience(dec).length;
-      const line = st.sentCount ? "Sent " + st.sentCount + " of " + total + "." : "Sending to " + total + " of them, one by one.";
-      return html`<div class="op-sending" role="status"><i class="ph ph-spinner-gap" aria-hidden="true"></i>${line}</div>`;
-    }
-    return html`<div class="op-sending" role="status"><i class="ph ph-spinner-gap" aria-hidden="true"></i>Sending. Waiting for the server's answer.</div>`;
+    return html`<div class="op-sending"><i class="ph ph-spinner-gap" aria-hidden="true"></i>${liveStatusText(id, st, dec)}</div>`;
   }
-  return html`${answerBlock(st)}${st.invalid ? html`<p class="op-invalid" role="alert">${st.invalid}</p>` : ""}<div class="row"><button type="submit" class="btn btn-primary" id="op-${id}-send">${a.submit}</button></div>`;
+  return html`${answerBlock(id, st)}<div class="row"><button type="submit" class="btn btn-primary" id="op-${id}-send">${a.submit}</button></div>`;
 }
 
 function formOf(id, title, lede, dec, dir) {
   const st = form(id);
   const a = ACTIONS[id];
   st.title = title; st.lede = lede;
-  return html`<form class="op-form" data-op="${id}" data-path="${a.path}" novalidate${st.phase === "sending" ? raw(' aria-busy="true"') : ""}><div class="op-form-title">${title}</div>${lede ? html`<p class="op-lede">${lede}</p>` : ""}${a.fields.map((f) => control(id, f, dec, dir))}${footer(id, st, dec)}</form>`;
+  return html`<form class="op-form" data-op="${id}" data-path="${a.path}" novalidate${st.phase === "sending" ? raw(' aria-busy="true"') : ""}><div class="op-form-title">${title}</div>${lede ? html`<p class="op-lede">${lede}</p>` : ""}${a.fields.map((f) => control(id, f, dec, dir))}<div class="op-footer" data-op-footer="${id}"><div class="op-footer-body" data-op-footer-body="${id}">${footerBody(id, st, dec)}</div><div class="sr-only" data-op-status="${id}" role="status" aria-live="polite" aria-atomic="true">${liveStatusText(id, st, dec)}</div></div></form>`;
 }
 
 // ---- the console state (GET /api/decree) ---------------------------------------------
@@ -603,19 +639,91 @@ ${prioritiesCard(d, agendaRead)}
 
 // ---- sending -------------------------------------------------------------------------
 
+function syncFieldError(inp, errorText, scope) {
+  if (!inp || typeof inp.getAttribute !== "function") return;
+  const errId = inp.getAttribute("data-error-id");
+  const hintId = inp.getAttribute("data-hint-id") || "";
+  const hasErr = !!errorText;
+  if (typeof inp.setAttribute === "function" && typeof inp.removeAttribute === "function") {
+    if (hasErr) inp.setAttribute("aria-invalid", "true");
+    else inp.removeAttribute("aria-invalid");
+    const describedBy = [hasErr && errId ? errId : "", hintId].filter(Boolean).join(" ");
+    if (describedBy) inp.setAttribute("aria-describedby", describedBy);
+    else inp.removeAttribute("aria-describedby");
+  }
+  if (!errId) return;
+  const errEl = (scope && typeof scope.querySelector === "function" && scope.querySelector("#" + errId))
+    || (typeof document !== "undefined" && typeof document.getElementById === "function" && document.getElementById(errId));
+  if (!errEl) return;
+  errEl.textContent = hasErr ? errorText : "";
+  errEl.hidden = !hasErr;
+  if (typeof errEl.setAttribute === "function" && typeof errEl.removeAttribute === "function") {
+    if (hasErr) errEl.setAttribute("role", "alert");
+    else errEl.removeAttribute("role");
+  }
+}
+
 function redrawForm(id) {
   const el = document.querySelector('form[data-op="' + id + '"]');
   if (!el || !lastCtx) return;
-  // Only this form is drawn again, from the same builder the page uses, so a
-  // half-typed draft in the form beside it is left alone.
   const st = form(id);
-  const tmp = document.createElement("div");
-  tmp.innerHTML = formOf(id, st.title, st.lede, lastCtx.get("/api/decree").data, lastCtx.get("/api/director").data).s;
-  el.parentNode.replaceChild(tmp.firstChild, el);
+  const dec = lastCtx.get("/api/decree").data;
+  const dir = lastCtx.get("/api/director").data;
+  const foot = typeof el.querySelector === "function" ? el.querySelector("[data-op-footer]") : null;
+  if (!foot) {
+    // Fallback when rendered inside minimal DOM stubs without a persistent footer node.
+    const tmp = document.createElement("div");
+    // nosemgrep: elder-js-unescaped-html-sink -- formOf builds escaped Safe markup via html()
+    tmp.innerHTML = formOf(id, st.title, st.lede, dec, dir).s;
+    if (el.parentNode && el.parentNode.replaceChild) el.parentNode.replaceChild(tmp.firstChild, el);
+    return;
+  }
+  // Keep <form> and its fields mounted; patch only field states and the footer.
+  if (typeof el.setAttribute === "function" && typeof el.removeAttribute === "function") {
+    if (st.phase === "sending") el.setAttribute("aria-busy", "true");
+    else el.removeAttribute("aria-busy");
+  }
+  const locked = st.phase === "confirm" || st.phase === "sending" || blockedOf(id, dec);
+  if (typeof el.querySelectorAll === "function") {
+    el.querySelectorAll("[data-op-field]").forEach((inp) => {
+      inp.disabled = locked;
+      const err = st.invalidField === inp.name ? st.invalid : "";
+      syncFieldError(inp, err, el);
+    });
+  }
+  const rankedWrap = el.querySelector("[data-op-ranked-list]");
+  if (rankedWrap) {
+    const rf = ACTIONS[id].fields.find((x) => x.kind === "ranked");
+    if (rf) {
+      // nosemgrep: elder-js-unescaped-html-sink -- rankedListMarkup builds escaped Safe markup via html()
+      rankedWrap.innerHTML = rankedListMarkup(id, rf, dec).s;
+      const order = shownOrder(id, dec);
+      const hidden = el.querySelector('[data-op-field][name="' + rf.name + '"]');
+      if (hidden) hidden.value = order.join(",");
+      const unsaved = el.querySelector("[data-op-unsaved]");
+      if (unsaved) {
+        const changed = order.join(",") !== savedOrder(dec).join(",");
+        unsaved.hidden = !changed;
+        unsaved.textContent = changed ? "Not saved yet. Until it is, the family keeps the saved order." : "";
+      }
+      const rankLive = el.querySelector("[data-op-rank-live]");
+      if (rankLive) rankLive.textContent = st.rankAnnouncement || "";
+    }
+  }
+  const footBody = foot.querySelector ? foot.querySelector("[data-op-footer-body]") : null;
+  if (footBody) {
+    // nosemgrep: elder-js-unescaped-html-sink -- footerBody builds escaped Safe markup via html()
+    footBody.innerHTML = footerBody(id, st, dec).s;
+  }
+  const statusEl = foot.querySelector ? foot.querySelector("[data-op-status]") : null;
+  if (statusEl) statusEl.textContent = liveStatusText(id, st, dec);
 }
 
 function focusIn(id, sel) {
-  const el = document.querySelector('form[data-op="' + id + '"] ' + sel);
+  const formEl = document.querySelector('form[data-op="' + id + '"]');
+  const el = formEl && typeof formEl.querySelector === "function"
+    ? formEl.querySelector(sel)
+    : document.querySelector('form[data-op="' + id + '"] ' + sel);
   if (el) el.focus();
 }
 
@@ -671,10 +779,13 @@ function bind(main) {
     const st = form(el.getAttribute("data-op-field"));
     st.draft[el.name] = el.value;
     st.touched = true;
-    // Typing in the named field answers its reason; the line itself goes
-    // at the next redraw, so a keystroke never rebuilds the field being
-    // typed in. Typing anywhere else leaves the reason standing.
-    if (st.invalidField === el.name) { st.invalid = null; st.invalidField = null; }
+    // Typing in the named field answers its reason and clears aria-invalid and
+    // the inline field error immediately without rebuilding the input.
+    if (st.invalidField === el.name) {
+      st.invalid = null;
+      st.invalidField = null;
+      syncFieldError(el, "", el.form || main);
+    }
   };
   main.addEventListener("input", keep);
   main.addEventListener("change", keep);
@@ -696,7 +807,7 @@ function bind(main) {
       st.invalidField = miss.name;
       st.answer = null;
       redrawForm(id);
-      focusIn(id, '[name="' + miss.name + '"]');
+      focusIn(id, '[name="' + miss.name + '"]:not([type="hidden"]), button[type="submit"]');
       return;
     }
     st.invalid = null;
@@ -716,9 +827,12 @@ function bind(main) {
       const step = mv.getAttribute("data-op-move") === "up" ? -1 : 1;
       reorder(id, pid, rankOf(id, pid) + step);
       // Focus follows the row: its same arrow while it can still move that
-      // way, the row itself once it has reached the end.
-      focusIn(id, '[data-op-move="' + mv.getAttribute("data-op-move") + '"][data-pid="' + pid + '"]:not([disabled])');
-      if (!document.activeElement || document.activeElement.getAttribute("data-pid") !== pid) focusIn(id, 'li[data-pid="' + pid + '"]');
+      // way, else the sibling drag-handle button once it reaches the end.
+      const dir = mv.getAttribute("data-op-move");
+      focusIn(id, '[data-op-move="' + dir + '"][data-pid="' + pid + '"]:not([disabled])');
+      if (!document.activeElement || document.activeElement.getAttribute("data-pid") !== pid) {
+        focusIn(id, '[data-op-handle][data-pid="' + pid + '"]:not([disabled])');
+      }
       return;
     }
     const yes = e.target.closest && e.target.closest("[data-op-confirm]");
@@ -736,16 +850,29 @@ function bind(main) {
       focusIn(id, "button[type=submit]");
     }
   });
-  // Alt+ArrowUp / Alt+ArrowDown on a focused priority moves it one place.
+  // Alt+ArrowUp / Alt+ArrowDown on a priority row button moves it one place
+  // and keeps focus on the active control.
   main.addEventListener("keydown", (e) => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    const btn = e.target.closest && e.target.closest("[data-op-handle], [data-op-move]");
     const li = e.target.closest && e.target.closest("li[data-op-rank]");
-    if (!li) return;
+    const src = btn || li;
+    if (!src) return;
     e.preventDefault();
-    const id = li.getAttribute("data-op-rank");
-    const pid = li.getAttribute("data-pid");
+    const id = src.getAttribute("data-op-rank");
+    const pid = src.getAttribute("data-pid");
     reorder(id, pid, rankOf(id, pid) + (e.key === "ArrowUp" ? -1 : 1));
-    focusIn(id, 'li[data-pid="' + pid + '"]');
+    if (btn) {
+      const move = btn.getAttribute("data-op-move");
+      if (move) {
+        focusIn(id, '[data-op-move="' + move + '"][data-pid="' + pid + '"]:not([disabled])');
+        if (!document.activeElement || document.activeElement.getAttribute("data-pid") !== pid) {
+          focusIn(id, '[data-op-handle][data-pid="' + pid + '"]:not([disabled])');
+        }
+        return;
+      }
+    }
+    focusIn(id, '[data-op-handle][data-pid="' + pid + '"]:not([disabled])');
   });
   // Drag a row onto another: it takes that row's place and the rest shift.
   main.addEventListener("dragstart", (e) => {
@@ -766,7 +893,7 @@ function bind(main) {
     dragging = null;
     if (li.getAttribute("data-op-rank") !== id) return;
     reorder(id, pid, rankOf(id, li.getAttribute("data-pid")));
-    focusIn(id, 'li[data-pid="' + pid + '"]');
+    focusIn(id, '[data-op-handle][data-pid="' + pid + '"]:not([disabled])');
   });
   main.addEventListener("dragend", () => { dragging = null; });
 }
