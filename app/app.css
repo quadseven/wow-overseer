@@ -126,7 +126,7 @@ a.card:hover { box-shadow: var(--shadow-sm); }
   background: var(--color-surface); display: flex; flex-direction: column; gap: 2px;
   padding: 16px 12px; overflow-y: auto;
 }
-.brand { display: flex; align-items: center; gap: 8px; padding: 2px 10px 14px; color: var(--color-text); text-decoration: none; }
+.brand { display: flex; align-items: center; gap: 8px; padding: 2px 10px 14px; min-height: 44px; color: var(--color-text); text-decoration: none; }
 .brand-name { font-size: var(--fs-3); font-weight: 500; }
 .brand:hover { color: var(--color-text); }
 .search-btn {
