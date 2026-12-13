@@ -806,22 +806,28 @@ class RunWipeLiveWitnesses(unittest.TestCase):
         )
 
     def test_after_entry_grouped_deaths_on_run_map_count(self):
-        """Run 8008 is active Scholomance on map 289. Tukk and a guildmate
-        each recorded six grouped deaths after entry; the run is ended."""
-        deaths = []
-        for name in ("Tukk", "Guildmate"):
-            for i in range(6):
-                deaths.append(
-                    {
-                        "name": name,
-                        "zone": 2057,
-                        "map": 289,
-                        "level": 60,
-                        "killer": "Diseased Ghoul",
-                        "age": 100 + i * 60,
-                    }
-                )
-        changed, ended, _ = self._run(
+        """Run 8008 is active Scholomance on map 289. The ticket's live
+        witness (#3124): a stuck read at 03:31 UTC found Tukk and a
+        guildmate with six grouped deaths each between 02:59:47 and
+        03:20:20 UTC, so the death ages run from 640 seconds
+        (03:31:00 - 03:20:20) to 1873 seconds (03:31:00 - 02:59:47). The
+        command observed the run 5000 seconds ago with 1 second inside,
+        so entry was 5001 seconds ago and every death is inside the run.
+        The run is ended, and the persisted row records 12 deaths and
+        5001 seconds inside."""
+        deaths = [
+            {
+                "name": name,
+                "zone": 2057,
+                "map": 289,
+                "level": 60,
+                "killer": "Diseased Ghoul",
+                "age": age,
+            }
+            for name in ("Tukk", "Guildmate")
+            for age in (640, 887, 1133, 1380, 1626, 1873)
+        ]
+        changed, ended, cursor = self._run(
             8008,
             "scholomance",
             "Tukk:tank:warrior:60,Guildmate:healer:priest:60",
@@ -832,6 +838,12 @@ class RunWipeLiveWitnesses(unittest.TestCase):
         )
         self.assertEqual(changed, 1)
         self.assertEqual(set(ended), {"Tukk", "Guildmate"})
+        update_sql, args = cursor.writes[-1]
+        self.assertIn("UPDATE overseer_guild_run SET state = 'ended'", update_sql)
+        # Hand-worked totals: two members with six scoped deaths each, and
+        # the 5001-second entry age (command_age 5000 + seconds_inside 1).
+        self.assertEqual(args[1], 12)
+        self.assertEqual(args[2], 5000 + 1)
 
     def _grouped_deaths(self, newest_age):
         return [
