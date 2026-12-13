@@ -115,8 +115,7 @@ function parsePx(val, vars = {}) {
   let s = String(val).trim();
   const varMatch = s.match(/^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)$/);
   if (varMatch) {
-    const hasVar = vars && typeof vars === "object" && varMatch[1] in vars;
-    s = (hasVar ? vars[varMatch[1]] : varMatch[2] || "").trim();
+    s = (varMatch[1] in vars ? vars[varMatch[1]] : varMatch[2] || "").trim();
   }
   const m = s.match(/^(-?\d+(?:\.\d+)?)px$/i);
   return m ? Number(m[1]) : null;
