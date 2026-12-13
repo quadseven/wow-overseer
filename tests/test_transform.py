@@ -275,3 +275,7 @@ class GeometryIndexEquivalenceTest(unittest.TestCase):
         self.assertEqual(geo.zone_name(0, 40.0, 40.0), "FirstTie")
         self.assertEqual(geo.zone_by_id(10), "FirstTie")
         self.assertEqual(geo.place(34, 0.0, 0.0), ("0", 0.5, 0.5))
+
+    def test_place_continent_without_regions_returns_none(self):
+        geo = Geometry(continents={}, entrances={})
+        self.assertIsNone(geo.place(0, 0.0, 0.0))

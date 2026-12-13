@@ -185,12 +185,14 @@ class Geometry:
 
     def _place_continent(
         self, map_id: int, x: float, y: float
-    ) -> tuple[str, float, float]:
+    ) -> tuple[str, float, float] | None:
         fallback = None
         for key, region in self._regions_by_map.get(map_id, ()):
             if _inside(region, x, y):
                 return key, *_fraction(region, x, y)
             fallback = (key, region)
+        if fallback is None:
+            return None
         key, region = fallback
         u, v = _fraction(region, x, y)
         return key, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
