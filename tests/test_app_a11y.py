@@ -2523,5 +2523,209 @@ class SemanticRailSwitcherCards(unittest.TestCase):
         self.assertEqual(pause_all[0].attrs.get("data-focus"), "pause-all-streams")
 
 
+class StickyScrollPaddingAndFocusOutlines(unittest.TestCase):
+    APP_CSS = (APP / "app.css").read_text(encoding="utf-8")
+
+    def test_tokens_define_shared_sticky_geometry_in_root(self):
+        root = block(":root {")
+        for token in ("--tabs-h", "--thumb-h", "--view-bar-h", "--scroll-pad-gap"):
+            with self.subTest(token=token):
+                self.assertIn(token, root)
+
+    def test_root_scroll_padding_and_has_selectors_cover_sticky_chrome(self):
+        self.assertIn("scroll-padding-top:", self.APP_CSS)
+        self.assertIn("scroll-padding-bottom:", self.APP_CSS)
+        for selector in (
+            "html:has(.tabs)",
+            "html:has(.pd-jump)",
+            "html:has(.eco-anchors)",
+            "html:has(.qs-sticky)",
+            "html:has(.gc-bar)",
+            "html:has(.gc-bar):has(.gc-member-head)",
+            "html:has(.ro-triage)",
+            "html:has(.stage:not([hidden]):not([data-compact]))",
+            'html:has([data-slot="thumb"]:not([hidden]))',
+            "html:has(.update-toast)",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.APP_CSS)
+
+    def test_main_and_tabindex_targets_render_inset_focus_outline(self):
+        self.assertNotIn(
+            'main:focus-visible, [tabindex="-1"]:focus-visible { outline: none; }',
+            self.APP_CSS,
+        )
+        self.assertRegex(
+            self.APP_CSS,
+            r'main:focus-visible,\s*\[tabindex="-1"\]:focus-visible\s*\{[^}]*'
+            r"outline:\s*2px solid var\(--color-accent\);\s*outline-offset:\s*-2px;",
+        )
+
+    def test_view_sticky_offsets_reuse_shared_tokens_and_clear_mobile_topbar(self):
+        members = (APP / "views" / "members.css").read_text(encoding="utf-8")
+        gearchanges = (APP / "views" / "gearchanges.css").read_text(encoding="utf-8")
+        economy = (APP / "views" / "economy.css").read_text(encoding="utf-8")
+        quests = (APP / "views" / "quests.css").read_text(encoding="utf-8")
+
+        self.assertIn("top: var(--tabs-h);", members)
+        self.assertIn("var(--tabs-h)", members[members.index(".pd {") :])
+        self.assertIn("top: var(--view-bar-h);", gearchanges)
+        self.assertRegex(
+            gearchanges,
+            r"@media \(max-width: 759\.98px\)\s*\{[^}]*\.gc-bar\s*\{[^}]*var\(--header-h\)",
+        )
+        self.assertIn("top: var(--tabs-h);", economy)
+        self.assertRegex(
+            economy,
+            r"@media \(max-width: 759\.98px\)\s*\{[^}]*\.eco-anchors\s*\{[^}]*var\(--header-h\)",
+        )
+        self.assertIn("top: var(--tabs-h);", quests)
+        self.assertIn("var(--header-h)", quests)
+
+    def test_stale_cache_banner_stays_in_normal_flow(self):
+        m = re.search(r"\.banner\[data-stale-cache\]\s*\{([^}]*)\}", self.APP_CSS)
+        self.assertIsNotNone(m)
+        self.assertNotIn("position: fixed", m.group(1))
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+    def test_update_toast_dismisses_on_escape_and_close_button_without_losing_focus(
+        self,
+    ):
+        script = r"""
+const docListeners = {};
+class Node {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.className = "";
+    this.isConnected = true;
+    this._markup = "";
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; c.isConnected = false; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === '[data-update="dismiss"]' && cur.attrs["data-update"] === "dismiss") return cur;
+      if (sel === '[data-update="reload"]' && cur.attrs["data-update"] === "reload") return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  set innerHTML(v) {
+    this._markup = String(v);
+    this.children = [];
+    if (this._markup.includes('data-update="reload"')) {
+      this.appendChild(new Node("button", { "data-update": "reload" }));
+    }
+    if (this._markup.includes('data-update="dismiss"')) {
+      this.appendChild(new Node("button", { "data-update": "dismiss" }));
+    }
+  }
+  get innerHTML() { return this._markup; }
+  focus() { globalThis.document.activeElement = this; }
+}
+function runCase(mode) {
+  Object.keys(docListeners).forEach((k) => { delete docListeners[k]; });
+  const body = new Node("body");
+  const mainEl = new Node("main", { id: "main" });
+  const linkEl = new Node("a", { id: "row-link" });
+  body.appendChild(mainEl);
+  mainEl.appendChild(linkEl);
+  globalThis.location = { hash: "#/members", reload() {} };
+  globalThis.window = {
+    scrollY: 0,
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener() {},
+    setInterval() {},
+    requestAnimationFrame(fn) { fn(); },
+    scrollTo() {},
+  };
+  globalThis.document = {
+    hidden: false,
+    body,
+    activeElement: linkEl,
+    createElement: (t) => new Node(t),
+    getElementById: (id) => (id === "main" ? mainEl : null),
+    querySelector: (s) => (s === 'meta[name="overseer-build"]' ? { getAttribute: () => "0123456789ab" } : null),
+    addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { docListeners[type] = (docListeners[type] || []).filter((x) => x !== fn); },
+  };
+  let realm = { app_build: "0123456789ab" };
+  globalThis.__realm = () => realm;
+  return import("./update.js?case=" + mode).then(async (U) => {
+    U.install();
+    await new Promise((r) => setTimeout(r, 0));
+    realm = { app_build: "ba9876543210" };
+    await U.check();
+    const toast = body.children.find((c) => c.className === "update-toast");
+    const dismissBtn = toast && toast.children.find((c) => c.attrs["data-update"] === "dismiss");
+    if (mode === "escape") {
+      let prevented = false;
+      (docListeners.keydown || []).slice().forEach((fn) => fn({ key: "Escape", preventDefault() { prevented = true; } }));
+      return {
+        hasDismissBtn: !!dismissBtn,
+        prevented,
+        removed: !body.children.some((c) => c.className === "update-toast"),
+        keptFocus: document.activeElement === linkEl,
+        keydownCleaned: (docListeners.keydown || []).length === 0,
+      };
+    }
+    (toast.listeners.focusin || []).forEach((fn) => fn({ target: dismissBtn, relatedTarget: linkEl }));
+    dismissBtn.focus();
+    (toast.listeners.click || []).forEach((fn) => fn({ target: dismissBtn }));
+    return {
+      removed: !body.children.some((c) => c.className === "update-toast"),
+      restoredFocus: document.activeElement === linkEl,
+      keydownCleaned: (docListeners.keydown || []).length === 0,
+    };
+  });
+}
+const escapeRes = await runCase("escape");
+const clickRes = await runCase("click");
+console.log(JSON.stringify({ escapeRes, clickRes }));
+"""
+        files = {
+            "update.js": (APP / "update.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": (
+                "export const load = () => Promise.resolve({ data: globalThis.__realm() });\n"
+                "export const peek = () => ({ data: globalThis.__realm() });\n"
+                "export const onChange = () => {};\n"
+            ),
+        }
+        got = node_dir(files, script)
+        self.assertEqual(
+            got,
+            {
+                "escapeRes": {
+                    "hasDismissBtn": True,
+                    "prevented": True,
+                    "removed": True,
+                    "keptFocus": True,
+                    "keydownCleaned": True,
+                },
+                "clickRes": {
+                    "removed": True,
+                    "restoredFocus": True,
+                    "keydownCleaned": True,
+                },
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

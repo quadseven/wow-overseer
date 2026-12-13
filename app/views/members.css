@@ -55,10 +55,10 @@
 
 /* ---- triage bar (ticket 3369) ------------------------------------------------------ */
 .ro-triage {
-  position: sticky; top: 44px; z-index: 3; background: var(--color-bg); padding: 8px 0;
+  position: sticky; top: var(--tabs-h); z-index: 3; background: var(--color-bg); padding: 8px 0;
   display: flex; flex-direction: column; gap: 8px; box-shadow: 0 1px 0 var(--color-divider);
 }
-@media (max-width: 759.98px) { .ro-triage { top: calc(var(--header-h) + env(safe-area-inset-top) + 44px); } }
+@media (max-width: 759.98px) { .ro-triage { top: calc(var(--header-h) + env(safe-area-inset-top) + var(--tabs-h)); } }
 .ro-summary { margin: 0; font-size: var(--fs-2); color: var(--color-neutral-300); }
 .ro-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .ro-chips::-webkit-scrollbar { display: none; }
@@ -75,12 +75,12 @@
 
 /* ---- paperdoll hub ---------------------------------------------------------------- */
 .pd-jump {
-  position: sticky; top: 44px; z-index: 3; background: var(--color-bg); padding: 8px 0; display: flex; gap: 6px;
+  position: sticky; top: var(--tabs-h); z-index: 3; background: var(--color-bg); padding: 8px 0; display: flex; gap: 6px;
   overflow-x: auto; scrollbar-width: none; box-shadow: 0 1px 0 var(--color-divider);
 }
 .pd-jump::-webkit-scrollbar { display: none; }
 .pd-jump .btn { flex-shrink: 0; background: var(--color-surface); border-color: var(--color-divider); }
-@media (max-width: 759.98px) { .pd-jump { top: calc(var(--header-h) + env(safe-area-inset-top) + 44px); } }
+@media (max-width: 759.98px) { .pd-jump { top: calc(var(--header-h) + env(safe-area-inset-top) + var(--tabs-h)); } }
 .pd-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 8px 16px; font-size: var(--fs-1); color: var(--color-neutral-400); }
 .fbar { width: 3px; height: 14px; border-radius: 2px; display: inline-block; }
 .fbar.alliance { background: #4d9fff; }
@@ -91,7 +91,8 @@
 @media (min-width: 1500px) { .pd-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ---- the paperdoll card ---------------------------------------------------------------- */
-.pd { border-radius: var(--radius-lg); padding: 16px; gap: 14px; scroll-margin-top: 110px; }
+.pd { border-radius: var(--radius-lg); padding: 16px; gap: 14px; scroll-margin-top: calc(var(--tabs-h) + var(--view-bar-h) + var(--scroll-pad-gap)); }
+@media (max-width: 759.98px) { .pd { scroll-margin-top: calc(var(--header-h) + env(safe-area-inset-top) + var(--tabs-h) + var(--view-bar-h) + var(--scroll-pad-gap)); } }
 .pd-none { color: var(--color-neutral-500); min-height: 120px; justify-content: center; }
 .pd-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .pd-icons { display: flex; gap: 4px; flex-shrink: 0; }

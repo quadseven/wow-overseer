@@ -12,16 +12,20 @@
 /* The filter bar sticks while the feed scrolls under it. Its height is the
    chip height plus its own padding; the member headers stick below it at
    exactly that offset. */
-.gc-bar { position: sticky; top: 0; z-index: 4; background: var(--color-bg); padding: var(--space-3) 0; }
+.gc-bar { position: sticky; top: 0; z-index: 4; background: var(--color-bg); padding: var(--space-3) 0; min-height: var(--view-bar-h); }
 .gc-chips { display: flex; gap: var(--space-3); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .gc-chips::-webkit-scrollbar { display: none; }
 .gc-chips .chip { min-height: 44px; padding: 0 var(--space-4); flex-shrink: 0; }
 
 .gc-member { margin: var(--space-8) 0; }
 .gc-member-head {
-  position: sticky; top: calc(44px + 2 * var(--space-3)); z-index: 3;
+  position: sticky; top: var(--view-bar-h); z-index: 3;
   background: var(--color-bg); padding: var(--space-2) 0;
   display: flex; align-items: baseline; gap: var(--space-3);
+}
+@media (max-width: 759.98px) {
+  .gc-bar { top: calc(var(--header-h) + env(safe-area-inset-top)); }
+  .gc-member-head { top: calc(var(--header-h) + env(safe-area-inset-top) + var(--view-bar-h)); }
 }
 .gc-name { font-size: var(--fs-3); font-weight: 700; color: var(--color-text); text-decoration: none; }
 

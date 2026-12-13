@@ -3,7 +3,27 @@
    switches at 760px (phone: header + bottom tab bar; wider: sidebar). */
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable; scroll-padding-top: 56px; }
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+  --scroll-top-shell: env(safe-area-inset-top);
+  --scroll-top-tabs: 0px;
+  --scroll-top-bar: 0px;
+  --scroll-bottom-shell: env(safe-area-inset-bottom);
+  --scroll-bottom-thumb: 0px;
+  --scroll-bottom-toast: 0px;
+  scroll-padding-top: calc(var(--scroll-top-shell) + var(--scroll-top-tabs) + var(--scroll-top-bar) + var(--scroll-pad-gap));
+  scroll-padding-bottom: calc(var(--scroll-bottom-shell) + var(--scroll-bottom-thumb) + var(--scroll-bottom-toast) + var(--scroll-pad-gap));
+}
+html:has(.tabs) { --scroll-top-tabs: var(--tabs-h); }
+html:has(.pd-jump),
+html:has(.eco-anchors),
+html:has(.qs-sticky),
+html:has(.gc-bar) { --scroll-top-bar: var(--view-bar-h); }
+html:has(.gc-bar):has(.gc-member-head) { --scroll-top-bar: calc(var(--view-bar-h) + 40px); }
+html:has(.ro-triage) { --scroll-top-bar: calc(var(--view-bar-h) * 2 + 28px); }
+html:has(.update-toast) { --scroll-bottom-toast: calc(var(--view-bar-h) + var(--scroll-pad-gap)); }
 html, body { margin: 0; background: var(--color-bg); color: var(--color-text); }
 body {
   font-family: var(--font-body); font-size: var(--fs-2); line-height: 1.5;
@@ -21,8 +41,9 @@ button { font: inherit; }
 img { display: block; max-width: 100%; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 2px; }
-/* Keep keyboard focus rings, but suppress outlines on route focus targets. */
-main:focus-visible, [tabindex="-1"]:focus-visible { outline: none; }
+/* Keep keyboard focus rings visible on skip-link and programmatic targets,
+   inset so viewport edges never clip the outline. */
+main:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 ::selection { background: color-mix(in srgb, var(--color-accent) 30%, transparent); }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -234,8 +255,17 @@ main.main {
 
 @media (max-width: 759.98px) {
   html {
-    scroll-padding-top: calc(var(--header-h) + env(safe-area-inset-top) + 56px);
-    scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px);
+    --scroll-top-shell: calc(var(--header-h) + env(safe-area-inset-top));
+    --scroll-bottom-shell: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  }
+  html:has(.stage:not([hidden]):not([data-compact])) {
+    --scroll-top-shell: calc(min(45vh, 260px) + env(safe-area-inset-top));
+  }
+  html:has([data-slot="thumb"]:not([hidden])) {
+    --scroll-bottom-thumb: calc(var(--thumb-h) + 4px);
+  }
+  html:has(.update-toast) {
+    --scroll-bottom-toast: calc(var(--view-bar-h) + 8px);
   }
   .sidebar { display: none; }
   .topbar { display: flex; }
@@ -571,12 +601,12 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 
 /* Press feedback. */
 .btn, .chip, .seg > a, .seg > button, .tab, .navlink, .subnav, .more-link, .search-btn, a.card, a.kpi,
-.search-hit, .icell, .eco-cell .item, .seat-chip, .stretch-card, .update-btn, .tabs a, .fold > summary {
+.search-hit, .icell, .eco-cell .item, .seat-chip, .stretch-card, .update-btn, .update-dismiss, .tabs a, .fold > summary {
   transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease-out,
     background-color 160ms ease-out, box-shadow 160ms ease-out, color 160ms ease-out;
 }
 .btn:active:not(:disabled), .chip:active, .seg > a:active, .seg > button:active, .search-btn:active,
-.seat-chip:active, .update-btn:active { transform: scale(0.96); }
+.seat-chip:active, .update-btn:active, .update-dismiss:active { transform: scale(0.96); }
 a.card:active, a.kpi:active, .stretch-card:has(.stretch-link:active) { transform: scale(0.985); }
 .icell:active:not(.empty), .eco-cell .item:active { transform: scale(0.92); }
 .tab:active, .navlink:active, .subnav:active, .more-link:active, .tabs a:active, .fold > summary:active { opacity: 0.6; }
@@ -596,24 +626,21 @@ main.main.enter > :not([data-stale-cache]) { animation: enter 140ms ease-out; }
 .scrim:not([hidden]) > .sheet { animation: sheet-in 380ms cubic-bezier(0.32, 0.72, 0, 1); }
 .scrim:not([hidden]) > .search-box { animation: pop-in 220ms cubic-bezier(0.16, 1, 0.3, 1); }
 
-/* The copy saved for this tab floats under the header instead of sitting in
-   the page, so the page does not jump up when the world answers. */
+/* The copy saved for this tab sits in normal flow at the top of <main>
+   like .banner so it never floats over focused controls. */
 .banner[data-stale-cache] {
-  position: fixed; z-index: 7; top: 16px; right: calc(24px + env(safe-area-inset-right)); max-width: min(360px, calc(100vw - 32px));
   align-items: center; padding: 8px 14px; border-radius: var(--radius-lg); font-size: var(--fs-1);
-  background: color-mix(in srgb, var(--color-surface) 88%, transparent); box-shadow: var(--shadow-md);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  background: var(--color-surface);
 }
 .banner[data-stale-cache] i { font-size: 16px; }
-@media (max-width: 759.98px) {
-  .banner[data-stale-cache] { top: calc(var(--header-h) + env(safe-area-inset-top) + 8px); left: 50%; right: auto; transform: translateX(-50%); width: max-content; }
-}
 
 /* "Updated, tap to refresh" (update.js). */
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 12px); } }
 .update-toast {
   position: fixed; z-index: 45; left: 50%; transform: translateX(-50%);
-  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 64px); animation: toast-in 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 64px);
+  display: inline-flex; align-items: center; gap: 6px;
+  animation: toast-in 320ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .update-btn {
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border: 0; border-radius: 999px;
@@ -621,6 +648,12 @@ main.main.enter > :not([data-stale-cache]) { animation: enter 140ms ease-out; }
   color: var(--color-accent-200); background: var(--color-accent-900); box-shadow: inset 0 0 0 1px var(--color-accent-700), var(--shadow-md);
 }
 .update-btn i { font-size: 18px; }
+.update-dismiss {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px;
+  cursor: pointer; font-size: 18px;
+  color: var(--color-accent-200); background: var(--color-accent-900); box-shadow: inset 0 0 0 1px var(--color-accent-700), var(--shadow-md);
+}
 @keyframes toast-in-wide { from { opacity: 0; transform: translateY(12px); } }
 @media (min-width: 760px) {
   .update-toast { left: auto; right: calc(24px + env(safe-area-inset-right)); bottom: 24px; transform: none; animation-name: toast-in-wide; }

@@ -99,6 +99,10 @@
   --sidebar-w: 228px;
   --tabbar-h: 60px;
   --header-h: 60px;
+  --tabs-h: 44px;
+  --thumb-h: 56px;
+  --view-bar-h: 60px;
+  --scroll-pad-gap: 12px;
 }
 
 /* Light, by the operator's choice or, with no choice made, by the system. */
