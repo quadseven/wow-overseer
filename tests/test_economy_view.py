@@ -411,5 +411,284 @@ class TheTradesSections(unittest.TestCase):
         self.assertIn('class="eco-hierarchy"', got)
 
 
+def extract_summary(rendered_html):
+    start = rendered_html.index('<p class="summary">') + len('<p class="summary">')
+    return rendered_html[start : rendered_html.index("</p>", start)]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheEconomySummaries(unittest.TestCase):
+    def draw_summary(self, tab, reads, query=None):
+        got = render(
+            "const c = ctx(%s, %s, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+            % (json.dumps(tab), json.dumps(query or {}), json.dumps(reads))
+        )
+        summary = extract_summary(got)
+        self.assertTrue(summary.isascii(), summary)
+        self.assertNotIn("--", summary)
+        return summary
+
+    def test_gold_summary_uses_family_finding_and_warns_on_alarm(self):
+        plain = gold_payload([purse("Grug", 40, 100)])
+        plain["family"]["finding"] = {
+            "lead": "Fourteen free slots across the family",
+            "detail": "50 of 64 slots taken.",
+            "tone": "plain",
+        }
+        s_plain = self.draw_summary("gold", {"/api/wealth": plain})
+        self.assertIn("Fourteen free slots across the family.", s_plain)
+        self.assertIn("50 of 64 slots taken.", s_plain)
+        self.assertNotIn("eco-summary-warn", s_plain)
+
+        alarm = gold_payload([purse("Grug", 100, 100)])
+        alarm["family"]["finding"] = {
+            "lead": "No free slot anywhere in the family",
+            "detail": "64 of 64 slots taken.",
+            "tone": "alarm",
+        }
+        s_alarm = self.draw_summary("gold", {"/api/wealth": alarm})
+        self.assertIn("eco-summary-warn", s_alarm)
+        self.assertIn("No free slot anywhere in the family.", s_alarm)
+
+    def test_gold_summary_reports_loading_and_unmeasured_without_inventing_zero(self):
+        s_load = self.draw_summary("gold", {})
+        self.assertIn("Reading purses and bags.", s_load)
+        self.assertNotIn("0", s_load)
+
+        unmeasured = gold_payload([purse("Grug", 40, 100)])
+        s_unm = self.draw_summary("gold", {"/api/wealth": unmeasured})
+        self.assertIn("not measured", s_unm)
+        self.assertNotIn("0", s_unm)
+
+    def test_auction_summary_reports_listings_bids_and_expiring_never_bag_finding(self):
+        import time
+
+        now = time.time()
+        finding = {
+            "lead": "No free slot anywhere in the family",
+            "detail": "64 of 64 slots taken.",
+            "tone": "alarm",
+        }
+        listings = [
+            {
+                **LISTING,
+                "has_bid": True,
+                "bid": {"total": 150},
+                "expires_at": now + 2100,
+            },
+            {
+                **LISTING,
+                "has_bid": False,
+                "expires_at": now + 7200,
+            },
+            {
+                **LISTING,
+                "has_bid": False,
+                "expires_at": now + 10800,
+            },
+        ]
+        payload = {
+            "family": {"finding": finding},
+            "auctions": {"listings": listings, "any": True, "tracked": True},
+        }
+        s = self.draw_summary("auction", {"/api/wealth": payload})
+        self.assertNotIn("free slot", s)
+        self.assertNotIn("64 of 64", s)
+        self.assertIn("3 active family listings, 1 with a bid.", s)
+        self.assertIn('class="eco-summary-warn"', s)
+        self.assertIn("1 listing expires in 35m.", s)
+
+    def test_auction_summary_handles_multiple_expiring_empty_loading_and_unmeasured(
+        self,
+    ):
+        import time
+
+        now = time.time()
+        two_expiring = {
+            "family": {
+                "finding": {"lead": "Ten free slots", "detail": "6 of 16 taken."}
+            },
+            "auctions": {
+                "listings": [
+                    {**LISTING, "has_bid": True, "expires_at": now + 900},
+                    {**LISTING, "has_bid": True, "expires_at": now + 1800},
+                ],
+                "any": True,
+                "tracked": True,
+            },
+        }
+        s_two = self.draw_summary("auction", {"/api/wealth": two_expiring})
+        self.assertIn("2 active family listings, 2 with bids.", s_two)
+        self.assertIn("2 listings expire under 1h.", s_two)
+        self.assertIn("eco-summary-warn", s_two)
+        self.assertNotIn("free slots", s_two)
+
+        empty_payload = {
+            "family": {
+                "finding": {"lead": "Ten free slots", "detail": "6 of 16 taken."}
+            },
+            "auctions": {
+                "listings": [],
+                "any": False,
+                "empty": {"lead": "Nobody has listed anything yet."},
+            },
+        }
+        s_empty = self.draw_summary("auction", {"/api/wealth": empty_payload})
+        self.assertIn("Nobody has listed anything yet.", s_empty)
+        self.assertNotIn("free slots", s_empty)
+
+        s_load = self.draw_summary("auction", {})
+        self.assertIn("Reading auction listings.", s_load)
+        self.assertNotIn("0", s_load)
+
+        s_unm = self.draw_summary("auction", {"/api/wealth": {"family": {}}})
+        self.assertIn("not measured", s_unm)
+        self.assertNotIn("0", s_unm)
+
+    def test_trades_summary_tracks_selected_family_gaps_learnable_and_missing(self):
+        grug_fam = {
+            "family": "Grug",
+            "heading": "Cave",
+            "line": "Cave trades",
+            "gaps": [{"name": "alchemy"}],
+            "goal": {
+                "professions": [
+                    {"skill": 197, "name": "tailoring", "counts": {"learnable": 3}}
+                ]
+            },
+            "trades": [
+                {
+                    "skill": 197,
+                    "name": "tailoring",
+                    "held": True,
+                    "holders": [{"who": "Og", "value": 150, "max": 225}],
+                    "missing_count": 5,
+                    "missing": [],
+                    "trainer_line": "trained",
+                }
+            ],
+        }
+        zug_fam = {
+            "family": "Zug",
+            "heading": "Bonkers",
+            "line": "Bonkers trades",
+            "gaps": [],
+            "goal": {
+                "professions": [
+                    {"skill": 164, "name": "blacksmithing", "counts": {"learnable": 0}}
+                ]
+            },
+            "trades": [
+                {
+                    "skill": 164,
+                    "name": "blacksmithing",
+                    "held": True,
+                    "holders": [{"who": "Zug", "value": 100, "max": 150}],
+                    "missing_count": 0,
+                    "missing": [],
+                    "trainer_line": "trained",
+                }
+            ],
+        }
+        payload = {**grug_fam, "families": [grug_fam, zug_fam]}
+
+        s_grug = self.draw_summary("trades", {"/api/trades": payload})
+        self.assertIn("Cave:", s_grug)
+        self.assertIn("eco-summary-warn", s_grug)
+        self.assertIn("1 unheld trade, 3 crafts ready to learn now.", s_grug)
+        self.assertIn("5 missing recipes.", s_grug)
+
+        s_zug = self.draw_summary(
+            "trades", {"/api/trades": payload}, query={"family": "zug"}
+        )
+        self.assertIn("Bonkers:", s_zug)
+        self.assertNotIn("eco-summary-warn", s_zug)
+        self.assertIn("all trades held, all listed recipes known.", s_zug)
+
+    def test_trades_summary_handles_empty_loading_and_unmeasured(self):
+        s_load = self.draw_summary("trades", {})
+        self.assertIn("Reading family trades.", s_load)
+        self.assertNotIn("0", s_load)
+
+        s_empty = self.draw_summary(
+            "trades",
+            {
+                "/api/trades": {
+                    "family": "Grug",
+                    "trades": [],
+                    "gaps": [],
+                    "empty_note": "no trades recorded yet",
+                }
+            },
+        )
+        self.assertIn("No trades recorded yet.", s_empty)
+
+        s_unm = self.draw_summary("trades", {"/api/trades": {"family": "Grug"}})
+        self.assertIn("not measured", s_unm)
+        self.assertNotIn("0", s_unm)
+
+    def test_professions_summary_reports_active_capped_and_unheld_trades(self):
+        payload = {
+            "families": [
+                {
+                    "family": "Grug",
+                    "trades": [
+                        {
+                            "name": "tailoring",
+                            "holders": [
+                                {"who": "Og", "value": 225, "max": 225},
+                                {"who": "Bork", "value": 100, "max": 150},
+                            ],
+                        },
+                        {"name": "alchemy", "holders": []},
+                    ],
+                },
+                {
+                    "family": "Zug",
+                    "trades": [
+                        {
+                            "name": "tailoring",
+                            "holders": [{"who": "Zug", "value": 150, "max": 225}],
+                        },
+                        {"name": "alchemy", "holders": []},
+                    ],
+                },
+            ]
+        }
+        s = self.draw_summary("professions", {"/api/trades": payload})
+        self.assertIn("3 active crafters across 1 trade.", s)
+        self.assertIn("eco-summary-warn", s)
+        self.assertIn("1 crafter capped at current training max, 1 unheld trade.", s)
+
+        clean_payload = {
+            "families": [
+                {
+                    "family": "Grug",
+                    "trades": [
+                        {
+                            "name": "tailoring",
+                            "holders": [{"who": "Bork", "value": 100, "max": 150}],
+                        }
+                    ],
+                }
+            ]
+        }
+        s_clean = self.draw_summary("professions", {"/api/trades": clean_payload})
+        self.assertEqual(s_clean, "1 active crafter across 1 trade.")
+        self.assertNotIn("eco-summary-warn", s_clean)
+
+    def test_professions_summary_handles_empty_loading_and_unmeasured(self):
+        s_load = self.draw_summary("professions", {})
+        self.assertIn("Reading crafter skill levels.", s_load)
+        self.assertNotIn("0", s_load)
+
+        s_empty = self.draw_summary("professions", {"/api/trades": {"trades": []}})
+        self.assertIn("No crafters recorded across guilds.", s_empty)
+
+        s_unm = self.draw_summary("professions", {"/api/trades": {"family": "Grug"}})
+        self.assertIn("not measured", s_unm)
+        self.assertNotIn("0", s_unm)
+
+
 if __name__ == "__main__":
     unittest.main()
