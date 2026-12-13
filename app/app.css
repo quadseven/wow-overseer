@@ -190,15 +190,17 @@ main.main {
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 48px;
   justify-content: center; text-decoration: none; font-size: var(--fs-1);
   color: var(--color-neutral-500); position: relative; min-width: 0; white-space: nowrap;
+  background: transparent; border: 0; padding: 0; cursor: pointer;
 }
-.tab i { font-size: var(--fs-4); }
-.tab[aria-current="page"] { color: var(--color-accent-300); }
+.tab i, .tab .tab-ic { font-size: var(--fs-4); }
+.tab .tab-ic { width: 1em; height: 1em; display: block; }
+.tab[aria-current="page"], .tab[aria-expanded="true"], .tab[data-active="true"] { color: var(--color-accent-300); }
 .tab .dot {
   position: absolute; top: 6px; left: calc(50% + 10px);
   width: 8px; height: 8px; border-radius: 50%;
 }
-.tab .dot-warn { background: var(--warn); }
-.tab .dot-accent { background: var(--color-accent-300); }
+.dot-warn { background: var(--warn); }
+.dot-accent { background: var(--color-accent-300); }
 
 @media (max-width: 759.98px) {
   html {
@@ -364,6 +366,24 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
   padding: 10px 16px calc(env(safe-area-inset-bottom) + 16px); display: flex; flex-direction: column; gap: 8px;
 }
 .sheet .grab { align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--color-neutral-700); margin-bottom: 6px; }
+.more-sheet { gap: 4px; }
+.more-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
+.more-title { font-size: var(--fs-1); font-weight: 500; color: var(--color-neutral-400); letter-spacing: .02em; }
+.more-close { min-width: 44px; min-height: 44px; }
+.more-list { display: flex; flex-direction: column; }
+.more-link {
+  display: flex; align-items: center; gap: 14px; min-height: 48px; min-width: 44px;
+  padding: 12px 10px; border-radius: 0; text-decoration: none;
+  color: var(--color-text); font-size: var(--fs-3); font-weight: 500;
+}
+.more-link + .more-link { border-top: 1px solid var(--color-divider); }
+.more-link:hover { background: var(--color-neutral-900); color: var(--color-text); border-radius: var(--radius-md); }
+.more-link[aria-current="page"] { background: var(--color-accent-900); color: var(--color-accent-200); border-radius: var(--radius-md); border-top-color: transparent; }
+.more-link[aria-current="page"] + .more-link { border-top-color: transparent; }
+.more-link i { font-size: var(--fs-4); color: var(--color-neutral-400); flex-shrink: 0; }
+.more-link[aria-current="page"] i { color: inherit; }
+.more-link .label { flex: 1; min-width: 0; }
+.more-link .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .sheet.item-sheet { background: var(--tip-bg); color: var(--tip-text); box-shadow: 0 0 0 1px var(--tip-ring); font-size: 15px; line-height: 1.45; gap: 3px; padding: 10px 20px calc(env(safe-area-inset-bottom) + 18px); }
 .item-sheet .tip-body { display: flex; flex-direction: column; gap: 4px; }
 .item-sheet .ln-name { font-size: 20px; line-height: 1.25; padding-bottom: 4px; }
@@ -498,7 +518,7 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 .thumb .seg { background: color-mix(in srgb, var(--color-surface) 86%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 
 /* Press feedback. */
-.btn, .chip, .seg > a, .seg > button, .tab, .navlink, .subnav, .search-btn, a.card, a.kpi,
+.btn, .chip, .seg > a, .seg > button, .tab, .navlink, .subnav, .more-link, .search-btn, a.card, a.kpi,
 .search-hit, .icell, .eco-cell .item, .seat-chip, .stretch-card, .update-btn, .tabs a, .fold > summary {
   transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease-out,
     background-color 160ms ease-out, box-shadow 160ms ease-out, color 160ms ease-out;
@@ -507,7 +527,7 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 .seat-chip:active, .update-btn:active { transform: scale(0.96); }
 a.card:active, a.kpi:active, .stretch-card:has(.stretch-link:active) { transform: scale(0.985); }
 .icell:active:not(.empty), .eco-cell .item:active { transform: scale(0.92); }
-.tab:active, .navlink:active, .subnav:active, .tabs a:active, .fold > summary:active { opacity: 0.6; }
+.tab:active, .navlink:active, .subnav:active, .more-link:active, .tabs a:active, .fold > summary:active { opacity: 0.6; }
 .search-hit:active { background: var(--color-neutral-900); }
 a:not([class]):active { opacity: 0.6; }
 
