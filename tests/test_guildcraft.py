@@ -18,7 +18,7 @@ guild is meant to cover instead. Writing the fixtures out rather than
 generating them is what lets a failure read as "Og's tailoring line is wrong"
 instead of "member 3 of 5".
 
-Tickets: infra#3507.
+Tickets: tracker-476358ca.
 """
 
 import pathlib
