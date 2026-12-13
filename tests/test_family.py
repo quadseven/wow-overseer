@@ -643,6 +643,6 @@ class TheZoneIsTheWorldsAnswerFirst(unittest.TestCase):
         server = (
             Path(__file__).resolve().parent.parent.joinpath("map_server.py").read_text()
         )
-        fetch = server[server.index("def _fetch_family(names=None)") :]
+        fetch = server[server.index("def _fetch_family(names=None") :]
         fetch = fetch[: fetch.index("# --- the Wealth and Bags view")]
         self.assertIn("zone_id", fetch)

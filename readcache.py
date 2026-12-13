@@ -67,6 +67,7 @@ class ReadCache:
         stale: float = 0.0,
         refresh_workers: int = 4,
         open_reader: Callable[[], Any] | None = None,
+        build_context: Callable[[], Any] | None = None,
     ) -> None:
         self.ttl = ttl
         self.stale = stale
@@ -74,6 +75,7 @@ class ReadCache:
         self.refresh_workers = max(1, int(refresh_workers))
         self._clock = clock
         self._open_reader = open_reader
+        self._build_context = build_context
         self._lock = threading.Lock()
         self._entries: dict = {}  # key -> (fresh_until, keep_until, value)
         self._flights: dict = {}  # key -> _Flight
@@ -123,9 +125,9 @@ class ReadCache:
                 return flight.value
             # The build this caller waited on failed: try once more on its
             # own, exactly as it would have without the cache.
-            return build()
+            return self._run_build(build)
         try:
-            value = build()
+            value = self._run_build(build)
             flight.ok, flight.value = True, value
             self._store(key, value, ttl, stale, flight)
             return value
@@ -133,6 +135,12 @@ class ReadCache:
             with self._lock:
                 self._drop_flight(key, flight)
             flight.done.set()
+
+    def _run_build(self, build: Callable[[], Any]) -> Any:
+        if self._build_context is None:
+            return build()
+        with self._build_context():
+            return build()
 
     def _drop_flight(self, key: str, flight: _Flight) -> None:
         """Forget `flight` for `key` if it is still the key's flight. Hold the lock.
@@ -197,7 +205,7 @@ class ReadCache:
     def _refresh(self, key, build, ttl, stale, flight) -> None:
         """One background build for a stale entry. A failure keeps the old one."""
         try:
-            value = build()
+            value = self._run_build(build)
             flight.ok, flight.value = True, value
             self._store(key, value, ttl, stale, flight)
         except Exception:
