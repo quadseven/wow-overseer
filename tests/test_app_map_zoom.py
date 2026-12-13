@@ -866,6 +866,7 @@ console.log(JSON.stringify({
   offMap: html.includes("Offy") && html.includes("Quel'Thalas"),
   unplaced: html.includes("3 characters in the world could not be placed"),
   hint: html.includes("Pinch or use the buttons to zoom"),
+  panHint: html.includes("arrow keys") && html.includes("pan buttons") && html.includes("cluster to zoom in"),
   oldProse: html.includes("scroll or use the buttons"),
   whereCount: where.includes("10 here"),
   shownNames: ["SG01", "SG02", "SG03", "SG04", "SG05", "SG06", "SG07", "SG08"].every((n) => where.includes(n)),
@@ -882,6 +883,7 @@ console.log(JSON.stringify({
             ("offMap", True),
             ("unplaced", True),
             ("hint", True),
+            ("panHint", True),
             ("oldProse", False),
             ("whereCount", True),
             ("shownNames", True),
@@ -1117,6 +1119,419 @@ console.log(JSON.stringify({ anchor: text?.attrs["text-anchor"] || null }));
         # In the browser's map font this name paints about 107px wide at
         # 12px. The original start anchor leaves only about 68px to its right.
         self.assertEqual(got["anchor"], "end")
+
+
+STAGE_BOX = r"""
+class MapNode {
+  constructor(tag, attrs = {}) {
+    this.tag = tag;
+    this.attrs = {};
+    this.listeners = {};
+    this.children = [];
+    this.parent = null;
+    this.textContent = "";
+    this._html = "";
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
+  focus() { globalThis.document.activeElement = this; }
+  matches(sel) {
+    if (sel === "svg") return this.tag === "svg";
+    if (sel.startsWith(".")) return (this.attrs.class || "").split(/\s+/).includes(sel.slice(1));
+    const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(sel);
+    if (m) return m[2] === undefined ? this.hasAttribute(m[1]) : this.getAttribute(m[1]) === m[2];
+    return this.tag === sel;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches(sel)) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (c.matches(sel)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  getBoundingClientRect() { return { width: this._w || 600, height: this._h || 500, left: 0, top: 0 }; }
+}
+function parseAttrs(str) {
+  const out = {};
+  for (const m of str.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) out[m[1]] = m[2] ?? "";
+  return out;
+}
+function parseSvgInto(stage, html, w, h) {
+  stage.children = [];
+  const svgM = /<svg\s+([^>]*)>/.exec(html);
+  if (!svgM) return;
+  const svg = new MapNode("svg", parseAttrs(svgM[1]));
+  svg._w = w; svg._h = h;
+  for (const m of html.matchAll(/<path\s+([^>]*class="wm-zone"[^>]*)>/g)) svg.appendChild(new MapNode("path", parseAttrs(m[1])));
+  for (const m of html.matchAll(/<a\s+([^>]*class="wm-dot"[^>]*)>/g)) svg.appendChild(new MapNode("a", parseAttrs(m[1])));
+  for (const m of html.matchAll(/<g\s+([^>]*class="wm-cluster"[^>]*)>/g)) svg.appendChild(new MapNode("g", parseAttrs(m[1])));
+  stage.appendChild(svg);
+}
+function stageBox(w, h) {
+  globalThis.document = { activeElement: null };
+  const box = new MapNode("div");
+  box.clientWidth = w; box.clientHeight = h;
+  box.classList = { add() {}, remove() {} };
+  const captures = new Set();
+  box.addEventListener = (t, fn, cap) => { if (t === "click" && cap) captures.add(fn); };
+  box.removeEventListener = (t, fn, cap) => { if (t === "click" && cap) captures.delete(fn); };
+  box._captures = captures;
+  Object.defineProperty(box, "innerHTML", {
+    get() { return this._html; },
+    set(v) {
+      this._html = String(v);
+      this.children = [];
+      const title = new MapNode("div", { class: "wm-title" });
+      const nameM = /<span class="wm-name">([^<]*)<\/span>/.exec(this._html);
+      const nameEl = new MapNode("span", { class: "wm-name" });
+      nameEl.textContent = nameM ? nameM[1] : "";
+      const hoverM = /<span\s+([^>]*data-hover[^>]*)>([^<]*)<\/span>/.exec(this._html);
+      const hoverEl = new MapNode("span", hoverM ? parseAttrs(hoverM[1]) : { class: "wm-hover", "data-hover": "" });
+      hoverEl.textContent = hoverM ? hoverM[2] : "";
+      title.appendChild(nameEl);
+      title.appendChild(hoverEl);
+      this.appendChild(title);
+      for (const m of this._html.matchAll(/<button\s+([^>]*)>/g)) {
+        this.appendChild(new MapNode("button", parseAttrs(m[1])));
+      }
+      if (this._html.includes("data-map-stage")) {
+        const stage = new MapNode("div", { class: "wm-stage", "data-map-stage": "" });
+        Object.defineProperty(stage, "innerHTML", {
+          get() { return this._html; },
+          set(sv) { this._html = String(sv); parseSvgInto(this, this._html, w, h); },
+        });
+        stage.innerHTML = this._html;
+        this.appendChild(stage);
+      }
+    },
+  });
+  return box;
+}
+function stageViewBox(box) {
+  const svg = box.querySelector("svg");
+  return svg && svg.getAttribute("viewBox") ? svg.getAttribute("viewBox").split(" ").map(Number) : null;
+}
+"""
+
+
+@needs_node
+class PanAndKeyboardControls(unittest.TestCase):
+    def test_pan_buttons_shift_clamp_and_preserve_chrome_across_zoom(self):
+        got = run_node(
+            WM_FILES,
+            STAGE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Kalimdor", aspect: 1, coast: [], zones: [] };
+const box = stageBox(600, 600);
+wm.draw(box, { key: "pan-btns", shape, compact: false, focus: [200, 200, 400, 400], summary: "init", dots: [] });
+
+const zoomIn = box.querySelector('[data-zoom="in"]');
+const panUp = box.querySelector('[data-pan="up"]');
+const panDown = box.querySelector('[data-pan="down"]');
+const panLeft = box.querySelector('[data-pan="left"]');
+const panRight = box.querySelector('[data-pan="right"]');
+const hover = box.querySelector("[data-hover]");
+
+const clickEl = (el) => {
+  let stopped = false;
+  const ev = { target: el, preventDefault() {}, stopPropagation() { stopped = true; } };
+  for (const fn of box._captures) fn(ev);
+  if (!stopped) box.onclick(ev);
+};
+
+clickEl(panRight); const afterRight = stageViewBox(box);
+clickEl(panDown);  const afterDown = stageViewBox(box);
+clickEl(panLeft);  const afterLeft = stageViewBox(box);
+clickEl(panUp);    const afterUp = stageViewBox(box);
+
+// Zooming in repaints [data-map-stage] only, keeping chrome buttons mounted & focused.
+zoomIn.focus();
+clickEl(zoomIn);
+const sameZoomBtn = box.querySelector('[data-zoom="in"]') === zoomIn;
+const samePanBtn = box.querySelector('[data-pan="right"]') === panRight;
+const sameHover = box.querySelector("[data-hover]") === hover;
+const focusKeptOnZoom = document.activeElement === zoomIn;
+
+// Pan button still works immediately after a touch pinch (not swallowed by drag guard).
+box.onpointerdown({ pointerId: 1, clientX: 250, clientY: 300, target: box.querySelector("svg") });
+box.onpointerdown({ pointerId: 2, clientX: 350, clientY: 300, target: box.querySelector("svg") });
+box.onpointermove({ pointerId: 2, clientX: 450, clientY: 300 });
+box.onpointerup({ pointerId: 1, clientX: 250, clientY: 300, type: "pointerup" });
+box.onpointerup({ pointerId: 2, clientX: 450, clientY: 300, type: "pointerup" });
+const beforePostPinchPan = stageViewBox(box);
+clickEl(panRight);
+const afterPostPinchPan = stageViewBox(box);
+
+// At full view, panning clamps and stays at [0, 0, 1000, 1000].
+clickEl(box.querySelector('[data-zoom="reset"]'));
+clickEl(panLeft);
+clickEl(panUp);
+const clampedFull = stageViewBox(box);
+
+console.log(JSON.stringify({
+  afterRight, afterDown, afterLeft, afterUp,
+  sameZoomBtn, samePanBtn, sameHover, focusKeptOnZoom,
+  postPinchPanned: afterPostPinchPan[0] > beforePostPinchPan[0],
+  clampedFull,
+}));
+""",
+        )
+        self.assertEqual(got["afterRight"], [280, 200, 400, 400])
+        self.assertEqual(got["afterDown"], [280, 280, 400, 400])
+        self.assertEqual(got["afterLeft"], [200, 280, 400, 400])
+        self.assertEqual(got["afterUp"], [200, 200, 400, 400])
+        self.assertTrue(got["sameZoomBtn"])
+        self.assertTrue(got["samePanBtn"])
+        self.assertTrue(got["sameHover"])
+        self.assertTrue(got["focusKeptOnZoom"])
+        self.assertTrue(got["postPinchPanned"])
+        self.assertEqual(got["clampedFull"], [0, 0, 1000, 1000])
+
+    def test_keyboard_pan_zoom_reset_and_modifier_passthrough(self):
+        got = run_node(
+            WM_FILES,
+            STAGE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Kalimdor", aspect: 1, coast: [], zones: [] };
+const box = stageBox(600, 600);
+wm.draw(box, { key: "kb-nav", shape, compact: false, focus: [200, 200, 400, 400], summary: "", dots: [] });
+const key = (k, mods = {}) => {
+  let prevented = false;
+  box.onkeydown({ key: k, target: box.querySelector("svg"), preventDefault() { prevented = true; }, ...mods });
+  return { prevented, vb: stageViewBox(box) };
+};
+const r = key("ArrowRight");
+const d = key("ArrowDown");
+const l = key("ArrowLeft");
+const u = key("ArrowUp");
+const mod = key("ArrowRight", { altKey: true });
+const zin = key("+");
+const zinEq = key("=");
+const zout = key("-");
+const modZoom = key("=", { ctrlKey: true });
+const reset0 = key("0");
+key("+");
+const resetHome = key("Home");
+console.log(JSON.stringify({ r, d, l, u, mod, zin, zinEq, zout, modZoom, reset0, resetHome }));
+""",
+        )
+        self.assertEqual(got["r"], {"prevented": True, "vb": [280, 200, 400, 400]})
+        self.assertEqual(got["d"], {"prevented": True, "vb": [280, 280, 400, 400]})
+        self.assertEqual(got["l"], {"prevented": True, "vb": [200, 280, 400, 400]})
+        self.assertEqual(got["u"], {"prevented": True, "vb": [200, 200, 400, 400]})
+        self.assertEqual(got["mod"], {"prevented": False, "vb": [200, 200, 400, 400]})
+        self.assertTrue(got["zin"]["prevented"])
+        self.assertLess(got["zin"]["vb"][2], 400)
+        self.assertTrue(got["zinEq"]["prevented"])
+        self.assertLess(got["zinEq"]["vb"][2], got["zin"]["vb"][2])
+        self.assertTrue(got["zout"]["prevented"])
+        self.assertGreater(got["zout"]["vb"][2], got["zinEq"]["vb"][2])
+        self.assertFalse(got["modZoom"]["prevented"])
+        self.assertEqual(got["modZoom"]["vb"], got["zout"]["vb"])
+        self.assertEqual(got["reset0"], {"prevented": True, "vb": [0, 0, 1000, 1000]})
+        self.assertEqual(
+            got["resetHome"], {"prevented": True, "vb": [0, 0, 1000, 1000]}
+        )
+
+    def test_cluster_keyboard_activation_restores_focus_to_revealed_dot_or_cluster(
+        self,
+    ):
+        got = run_node(
+            WM_FILES,
+            STAGE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Kalimdor", aspect: 1, coast: [], zones: [] };
+
+// Case 1: cluster separates into individual dots on Enter -> focus moves to revealed member dot.
+const box1 = stageBox(360, 360);
+wm.draw(box1, {
+  key: "kb-clu-sep", shape, compact: false, focus: null, summary: "",
+  dots: [
+    { name: "FarOne", x: 900, y: 900, color: "#fff", family: true, head: true },
+    { name: "NearA", x: 200, y: 200, color: "#fff", family: true, head: false },
+    { name: "NearB", x: 240, y: 200, color: "#fff", family: false, head: false },
+  ],
+});
+const clu1 = box1.querySelector("[data-cluster]");
+const clu1Tab = clu1.getAttribute("tabindex");
+clu1.focus();
+let enterPrevented = false;
+box1.onkeydown({ key: "Enter", target: clu1, preventDefault() { enterPrevented = true; } });
+const active1 = document.activeElement;
+
+// Case 2: tightly packed cluster stays clustered on Space -> focus moves to remaining cluster.
+const box2 = stageBox(360, 360);
+wm.draw(box2, {
+  key: "kb-clu-tight", shape, compact: false, focus: null, summary: "",
+  dots: [
+    { name: "TightA", x: 200, y: 200, color: "#fff", family: true, head: false },
+    { name: "TightB", x: 201, y: 200, color: "#fff", family: false, head: false },
+  ],
+});
+const clu2 = box2.querySelector("[data-cluster]");
+clu2.focus();
+let spacePrevented = false;
+box2.onkeydown({ key: " ", target: clu2, preventDefault() { spacePrevented = true; } });
+const active2 = document.activeElement;
+
+console.log(JSON.stringify({
+  clu1Tab,
+  enterPrevented,
+  active1Class: active1 && active1.getAttribute("class"),
+  active1Href: active1 && active1.getAttribute("href"),
+  spacePrevented,
+  active2Class: active2 && active2.getAttribute("class"),
+}));
+""",
+        )
+        self.assertEqual(got["clu1Tab"], "0")
+        self.assertTrue(got["enterPrevented"])
+        self.assertEqual(got["active1Class"], "wm-dot")
+        self.assertIn(got["active1Href"], ("#/m/NearA", "#/m/NearB"))
+        self.assertTrue(got["spacePrevented"])
+        self.assertEqual(got["active2Class"], "wm-cluster")
+
+    def test_keyboard_zone_focus_pin_escape_and_refresh_preservation(self):
+        got = run_node(
+            WM_FILES,
+            STAGE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = {
+  name: "Kalimdor", aspect: 1, coast: [],
+  zones: [
+    { name: "Durotar", label: "Durotar", d: "M0 0 L10 10 Z", cx: 200, cy: 200, room: 40 },
+    { name: "Mulgore", label: "Mulgore", d: "M20 20 L30 30 Z", cx: 400, cy: 400, room: 40 },
+  ],
+};
+const box = stageBox(600, 600);
+const opts = {
+  key: "kb-zone", shape, compact: false, focus: null, summary: "initial summary",
+  dots: [], whoIn: (z) => z + ": Aaa",
+};
+wm.draw(box, opts);
+const fireSvg = (type, ev) => (box.querySelector("svg").listeners[type] || []).forEach((fn) => fn(ev));
+const zoneOf = (name) => box.querySelectorAll("[data-zone]").find((z) => z.getAttribute("data-zone") === name);
+const hover = box.querySelector("[data-hover]");
+
+// Focusin previews zone, focusout restores summary when unpinned.
+fireSvg("focusin", { target: zoneOf("Durotar") });
+const onFocus = hover.textContent;
+fireSvg("focusout", { target: zoneOf("Durotar") });
+const onBlur = hover.textContent;
+
+// Enter pins Durotar and sets aria-pressed="true".
+fireSvg("keydown", { key: "Enter", target: zoneOf("Durotar"), preventDefault() {} });
+const pressedAfterPin = zoneOf("Durotar").getAttribute("aria-pressed");
+fireSvg("focusout", { target: zoneOf("Durotar") });
+const staysPinnedOnBlur = hover.textContent;
+
+// 15-second refresh updates whoIn in place without clobbering the pinned zone with summary.
+wm.draw(box, { ...opts, summary: "refreshed summary", whoIn: (z) => z + ": Aaa, Bbb" });
+const afterRefresh = hover.textContent;
+const pressedAfterRefresh = zoneOf("Durotar").getAttribute("aria-pressed");
+
+// Space toggles the pinned zone off.
+fireSvg("keydown", { key: " ", target: zoneOf("Durotar"), preventDefault() {} });
+const afterToggleOff = hover.textContent;
+const pressedAfterToggle = zoneOf("Durotar").getAttribute("aria-pressed");
+
+// Pin Mulgore, then Escape clears the pin.
+fireSvg("keydown", { key: "Enter", target: zoneOf("Mulgore"), preventDefault() {} });
+let escPrevented = false;
+box.onkeydown({ key: "Escape", target: zoneOf("Mulgore"), preventDefault() { escPrevented = true; } });
+const afterEscape = hover.textContent;
+const mulgoreAfterEscape = zoneOf("Mulgore").getAttribute("aria-pressed");
+
+console.log(JSON.stringify({
+  onFocus, onBlur, pressedAfterPin, staysPinnedOnBlur,
+  afterRefresh, pressedAfterRefresh, afterToggleOff, pressedAfterToggle,
+  escPrevented, afterEscape, mulgoreAfterEscape,
+}));
+""",
+        )
+        self.assertEqual(
+            got,
+            {
+                "onFocus": "Durotar: Aaa",
+                "onBlur": "initial summary",
+                "pressedAfterPin": "true",
+                "staysPinnedOnBlur": "Durotar: Aaa",
+                "afterRefresh": "Durotar: Aaa, Bbb",
+                "pressedAfterRefresh": "true",
+                "afterToggleOff": "refreshed summary",
+                "pressedAfterToggle": "false",
+                "escPrevented": True,
+                "afterEscape": "refreshed summary",
+                "mulgoreAfterEscape": "false",
+            },
+        )
+
+    def test_full_map_dom_order_live_region_and_compact_non_interactivity(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = {
+  name: "Kalimdor", aspect: 1, coast: [],
+  zones: [{ name: "TheBarrens", label: "The Barrens", d: "M0 0 L10 10 Z", cx: 200, cy: 200, room: 40 }],
+};
+const full = fakeBox(600, 600);
+wm.draw(full, { key: "dom-full", shape, compact: false, focus: null, summary: "ok", dots: [] });
+const fh = full.innerHTML;
+
+const mini = fakeBox(320, 220);
+wm.draw(mini, { key: "dom-mini", shape, compact: true, focus: [0, 0, 420, 294], summary: "ok", dots: [] });
+const mh = mini.innerHTML;
+
+console.log(JSON.stringify({
+  controlsBeforeStage: fh.indexOf('class="wm-controls"') > -1 && fh.indexOf('class="wm-controls"') < fh.indexOf('data-map-stage'),
+  liveRegion: fh.includes('data-hover role="status" aria-live="polite" aria-atomic="true"'),
+  svgFocusable: /<svg class="wm-svg" tabindex="0"/.test(fh),
+  zoneFocusable: fh.includes('class="wm-zone" data-zone="TheBarrens" tabindex="0" role="button" aria-label="The Barrens" aria-pressed="false"'),
+  panDirs: ["up", "down", "left", "right"].every((d) => fh.includes(`data-pan="${d}"`) && fh.includes(`ph-caret-${d}`)),
+  miniHasControls: mh.includes("wm-controls") || mh.includes("data-pan") || mh.includes("data-zoom"),
+  miniHasTabindex: mh.includes("tabindex="),
+  miniHasLiveRegion: mh.includes('role="status"') || mh.includes("aria-live="),
+  miniZoneInteractive: /class="wm-zone"[^>]*role="button"/.test(mh),
+}));
+""",
+        )
+        self.assertEqual(
+            got,
+            {
+                "controlsBeforeStage": True,
+                "liveRegion": True,
+                "svgFocusable": True,
+                "zoneFocusable": True,
+                "panDirs": True,
+                "miniHasControls": False,
+                "miniHasTabindex": False,
+                "miniHasLiveRegion": False,
+                "miniZoneInteractive": False,
+            },
+        )
 
 
 if __name__ == "__main__":

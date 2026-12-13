@@ -1,6 +1,6 @@
 // The world map: Kalimdor or the Eastern Kingdoms, drawn from shapes.json,
-// with both families and their guildmates placed from /api/map. Drag to pan,
-// wheel or the buttons to zoom, a dot opens the member.
+// with both families and their guildmates placed from /api/map. Drag, arrow
+// keys, or pan buttons pan; pinch, wheel, or buttons zoom; dots open members.
 
 import { html, raw, plural, state, classVar } from "../ui.js";
 import * as D from "./now/data.js";
@@ -181,7 +181,7 @@ export default {
     if (m.missing) return html`${head}${state("unmeasured", "This continent is not drawn", "shapes.json has no shape for it, so no position can be placed on it.")}`;
     return html`${head}${familyChips(m)}
 <div class="wm" data-map-box="full"></div>
-<p class="dim small wm-hint">Drag to pan. Pinch or use the buttons to zoom. Tap a dot for the member, tap a zone to see who is in it.</p>
+<p class="dim small wm-hint">Drag, use the arrow keys, or use the pan buttons to pan. Pinch or use the buttons to zoom. Select a dot for the member, a cluster to zoom in, or a zone to see who is in it.</p>
 ${m.rosterReady ? "" : html`<p class="dim small">The roster did not answer. Counts cover the members the map knows about.</p>`}
 <p class="dim small">Of ours on this continent: ${m.counts.placed} placed${SEP}${m.counts.instanced} in an instance${SEP}${m.counts.unread} position not read.</p>
 ${m.offMap.length ? html`<p class="dim small">Not on a map this page draws: ${offMapText(m.offMap)}.</p>` : ""}
