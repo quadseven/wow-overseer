@@ -258,10 +258,21 @@ class Reading(unittest.TestCase):
         )
 
     def test_components_have_unique_names_and_stay_within_rate_budget(self):
+        # Independent oracle: GitHub's unauthenticated REST API rate limit is
+        # 60 requests/hour, and Board refreshes at most once per hour (TTL=3600).
+        github_unauthenticated_hourly_limit = 60
         names = [spec["name"] for spec in upstream.COMPONENTS]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(len(names), 10)
-        self.assertLessEqual(len(names) * 2, 20)
+        self.assertEqual(upstream.TTL, 3600)
+
+        # Worst-case refresh: every component pinned and ahead_by > PER_PAGE
+        # (spanning 4 pages) so compare() fetches both page 1 and the last page.
+        wire = Wire(default=(200, compare_body(ahead=1000), {}))
+        all_pins = {spec["pin"]: (PIN, "realm") for spec in upstream.COMPONENTS}
+        settle(board(wire, [1.0]), pins=all_pins)
+        self.assertEqual(len(wire.calls), 20)
+        self.assertLessEqual(len(wire.calls), github_unauthenticated_hourly_limit)
 
 
 class NeverBlocks(unittest.TestCase):
