@@ -206,6 +206,7 @@ export default {
       const key = pageKey();
       const read = ctx.get(changesPath(key));
       redrawWithFocus(region, () => {
+        // nosemgrep: elder-js-unescaped-html-sink -- the ui.js html tag escapes every value renderFeed interpolates
         region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
         bind();
       });
