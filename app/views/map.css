@@ -1,9 +1,5 @@
 /* The world map page (#/now/map). The map itself is styled in now.css. */
 
-.wm-status {
-  font-size: var(--fs-2); color: var(--color-text); line-height: 1.45;
-  overflow-wrap: anywhere;
-}
 .wm-warn {
   border: 1px solid var(--warn-line); border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--warn) 10%, var(--color-surface));

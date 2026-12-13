@@ -268,7 +268,7 @@ main.main {
 /* ---- Page furniture ------------------------------------------------------- */
 .page-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .page-head-back, .page-head-back a, .page-head-back button {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+  display: inline-flex; align-items: center; gap: 6px; min-width: 44px; min-height: 44px;
   color: var(--color-neutral-400); text-decoration: none;
 }
 .page-head-back { align-self: flex-start; font-size: var(--fs-2); }

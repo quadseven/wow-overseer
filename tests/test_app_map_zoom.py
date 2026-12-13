@@ -970,8 +970,9 @@ console.log(JSON.stringify({ closedBeforeMap, closedAfterMap: connections.map((c
             + r"""
 const html = mapView.render(ctx).s;
 const pos = (needle) => html.indexOf(needle);
-const head = pos('class="head-row"');
-const status = pos('class="wm-status');
+const head = pos('<header class="page-head">');
+const row = pos('class="page-head-row"');
+const status = pos('<p class="summary');
 const counts = pos("Of ours on this continent:");
 const roster = pos("Roster total:");
 const warn = pos('<details class="wm-warn"');
@@ -987,7 +988,8 @@ const nonAscii = /[^\x20-\x7e\n]/.test(topBlock);
 console.log(JSON.stringify({
   order:
     head >= 0 &&
-    head < status &&
+    head < row &&
+    row < status &&
     status < counts &&
     counts < roster &&
     roster < warn &&
@@ -1091,6 +1093,44 @@ console.log(JSON.stringify({
         )
         self.assertTrue(got["allShown"])
         self.assertGreaterEqual(got["redraws"], 1)
+
+    def test_page_head_renders_structured_header_tones_and_error_fallback(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + r"""
+const warnHtml = mapView.render(ctx).s;
+const warnHead = warnHtml.split("</header>")[0];
+
+reads["/api/v2/roster"].data = {
+  members: [{ name: "Grug", family: "Grug", guild: "Cave", class: "warrior", lead: true }],
+  checked_at: 100,
+};
+reads["/api/wall"].data = {
+  members: [{ name: "Grug", family: "Grug", class: "warrior", leader: true, present: true, zone: "Stormwind City" }],
+};
+reads["/api/map"].data = {
+  unplaced: 0,
+  dots: [{ name: "Grug", continent: "0", zone: "StormwindCity", u: 0.4, v: 0.5, instance: false }],
+};
+const okHead = mapView.render(ctx).s.split("</header>")[0];
+
+reads["/api/map"] = { error: "HTTP 503" };
+const errHead = mapView.render(ctx).s.split("</header>")[0];
+
+console.log(JSON.stringify({ warnHead, okHead, errHead }));
+"""
+        )
+        for head in (got["warnHead"], got["okHead"], got["errHead"]):
+            self.assertIn('<header class="page-head">', head)
+            self.assertIn('<a class="page-head-back" href="#/now">', head)
+            self.assertIn("<h1>World map</h1>", head)
+            self.assertIn('<div class="page-head-actions">', head)
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">', got["warnHead"]
+        )
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', got["okHead"])
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', got["errHead"])
+        self.assertIn('<span class="unmeasured">not measured</span>', got["errHead"])
 
 
 @needs_node
