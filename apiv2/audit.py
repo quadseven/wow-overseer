@@ -51,7 +51,7 @@ import guildgear
 from panel import _BACKPACK_SLOTS, _BAG_SLOTS, _EQUIPMENT_SLOT_NAMES
 
 from ._scope import holes
-from .members import BOSS_SQL, MOVED_SQL
+from .members import BOSS_SQL, MOVED_SQL, newest_moved
 
 DEATH_WINDOW_SECONDS = 3600
 STAT_SLOTS = len(guildgear.STAT_SLOTS)
@@ -221,7 +221,7 @@ def _moved(rows: dict) -> dict:
     any member (credits are kept on the run's leader). A guildmate outside
     the families reads its own events.
     """
-    own = {r["name"]: int(r["at"]) for r in rows["moved"] or () if r.get("at")}
+    own = newest_moved(rows["moved"])
     for r in rows.get("credits") or ():
         if r.get("at"):
             own[r["name"]] = max(own.get(r["name"], 0), int(r["at"]))

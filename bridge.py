@@ -1227,6 +1227,19 @@ def _ensure_event_store() -> None:
                 "ADD KEY idx_character_kind_last_seen (character_name, kind, last_seen)"
             )
             log.info("overseer_event: added idx_character_kind_last_seen")
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM information_schema.STATISTICS "
+            "WHERE table_schema = DATABASE() "
+            "  AND table_name = 'overseer_event' "
+            "  AND index_name = 'idx_character_kind_subject_first'"
+        )
+        if not (cur.fetchone() or {}).get("n"):
+            cur.execute(
+                "ALTER TABLE overseer_event "
+                "ADD KEY idx_character_kind_subject_first "
+                "(character_name, kind, subject_id, first_seen)"
+            )
+            log.info("overseer_event: added idx_character_kind_subject_first")
 
 
 def _ensure_command_store() -> None:
