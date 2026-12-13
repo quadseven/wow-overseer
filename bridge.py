@@ -28989,7 +28989,13 @@ class Bridge(discord.Client):
                 self._guild_run_names = (
                     set(active) | set(getattr(self, "_guild_social_names", ()))
                     | _class_party_names(self) | _death_party_names(self))
-                await self._run_wipe_escape(ended_members)
+                try:
+                    await self._run_wipe_escape(ended_members)
+                except pymysql.err.MySQLError:
+                    log.exception(
+                        "guild runs: run-wipe escape failed after the run ended; "
+                        "members stay with the death-loop pass"
+                    )
                 await asyncio.to_thread(_hearth_stranded_guild_members)
                 # Its own failure does not cost the cycle its runs.
                 try:

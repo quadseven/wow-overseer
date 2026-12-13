@@ -833,6 +833,35 @@ class RunWipeLiveWitnesses(unittest.TestCase):
         self.assertEqual(changed, 1)
         self.assertEqual(set(ended), {"Tukk", "Guildmate"})
 
+    def _grouped_deaths(self, newest_age):
+        return [
+            {
+                "name": name,
+                "zone": 2057,
+                "map": 289,
+                "level": 60,
+                "killer": "Diseased Ghoul",
+                "age": newest_age - i * 10,
+            }
+            for name in ("Tukk", "Guildmate")
+            for i in range(6)
+        ]
+
+    def test_the_entry_boundary_keeps_the_last_second_inside_and_drops_entry(self):
+        """The run entered 1001 seconds ago (command_age 1000 plus 1 second
+        inside at that reading). Six deaths each between 950 and 1000 seconds
+        ago are after entry and end the run; six at 1001 seconds ago and older
+        are at or before entry and end nothing."""
+        members = "Tukk:tank:warrior:60,Guildmate:healer:priest:60"
+        changed, _ended, _ = self._run(
+            8009, "scholomance", members, 289, 1000, 5000, self._grouped_deaths(1000)
+        )
+        self.assertEqual(changed, 1)
+        changed, _ended, _ = self._run(
+            8010, "scholomance", members, 289, 1000, 5000, self._grouped_deaths(1061)
+        )
+        self.assertEqual(changed, 0)
+
     def test_solo_outdoor_deaths_on_another_map_do_not_count(self):
         """Run 8008 is active Scholomance on map 289. Tukk's six solo outdoor
         deaths on map 1 do not count even though the run is on map 289."""
