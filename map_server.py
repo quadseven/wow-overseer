@@ -5630,71 +5630,78 @@ def _is_json_number(val) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
-def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
-    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
-    if not (
+def _is_series_point(pt) -> bool:
+    return isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
+
+
+def _is_series_payload(data: dict) -> bool:
+    return (
         "basis" in data
         and isinstance(data.get("level"), list)
         and isinstance(data.get("xp_per_hour"), list)
         and ("guild" in data or "xp_per_hour_24h" in data)
-    ):
+    )
+
+
+def _series_anchor_ts(level: list, xp_per_hour: list):
+    for series in (level, xp_per_hour):
+        if series and _is_series_point(series[-1]):
+            return series[-1][0]
+    return None
+
+
+def _shift_series_points(
+    points: list, anchor_ts, *, endpoints_only: bool = False
+) -> list:
+    if not points:
+        return []
+    if not endpoints_only:
+        return [
+            [pt[0] - anchor_ts, *pt[1:]] if _is_series_point(pt) else pt
+            for pt in points
+        ]
+    shifted = [list(pt) if isinstance(pt, list) else pt for pt in points]
+    for idx in {0, len(shifted) - 1}:
+        pt = shifted[idx]
+        if _is_series_point(pt):
+            pt[0] = pt[0] - anchor_ts
+    return shifted
+
+
+def _normalize_series_projection(proj, anchor_ts) -> tuple[object, bool]:
+    if not (isinstance(proj, dict) and _is_json_number(proj.get("at"))):
+        return proj, False
+    if anchor_ts is not None:
+        return {**proj, "at": proj["at"] - anchor_ts}, True
+    if proj.get("remaining_xp") == 0:
+        return {**proj, "at": 0}, True
+    return proj, False
+
+
+def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
+    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
+    if not _is_series_payload(data):
         return data, False
     level = data["level"]
     xp_per_hour = data["xp_per_hour"]
-    anchor_ts = None
-    if (
-        level
-        and isinstance(level[-1], list)
-        and len(level[-1]) >= 2
-        and _is_json_number(level[-1][0])
-    ):
-        anchor_ts = level[-1][0]
-    elif (
-        xp_per_hour
-        and isinstance(xp_per_hour[-1], list)
-        and len(xp_per_hour[-1]) >= 2
-        and _is_json_number(xp_per_hour[-1][0])
-    ):
-        anchor_ts = xp_per_hour[-1][0]
+    anchor_ts = _series_anchor_ts(level, xp_per_hour)
     out = dict(data)
     changed = False
     if anchor_ts is not None:
         if xp_per_hour:
-            out["xp_per_hour"] = [
-                [pt[0] - anchor_ts, *pt[1:]]
-                if isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
-                else pt
-                for pt in xp_per_hour
-            ]
+            out["xp_per_hour"] = _shift_series_points(xp_per_hour, anchor_ts)
             changed = True
         if level:
-            if "guild" in data:
-                out["level"] = [
-                    [pt[0] - anchor_ts, *pt[1:]]
-                    if isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
-                    else pt
-                    for pt in level
-                ]
-            else:
-                new_level = [list(pt) if isinstance(pt, list) else pt for pt in level]
-                for idx in {0, len(new_level) - 1}:
-                    pt = new_level[idx]
-                    if isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0]):
-                        pt[0] = pt[0] - anchor_ts
-                out["level"] = new_level
+            out["level"] = _shift_series_points(
+                level, anchor_ts, endpoints_only="guild" not in data
+            )
             changed = True
-    proj = data.get("level_60_projection")
-    if isinstance(proj, dict) and _is_json_number(proj.get("at")):
-        if anchor_ts is not None:
-            new_proj = dict(proj)
-            new_proj["at"] = proj["at"] - anchor_ts
-            out["level_60_projection"] = new_proj
-            changed = True
-        elif proj.get("remaining_xp") == 0:
-            new_proj = dict(proj)
-            new_proj["at"] = 0
-            out["level_60_projection"] = new_proj
-            changed = True
+    proj, proj_changed = _normalize_series_projection(
+        data.get("level_60_projection"), anchor_ts
+    )
+    if proj_changed:
+        out["level_60_projection"] = proj
+        changed = True
     return out, changed
 
 

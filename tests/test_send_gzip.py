@@ -272,6 +272,34 @@ class SemanticEtagAndGzipCache(unittest.TestCase):
         self.assertTrue(g_tag.startswith('W/"'))
         self.assertEqual(send(g2, headers={"If-None-Match": g_tag}).status, 304)
 
+    def test_strip_volatile_json_preserves_ordinary_values_unchanged(self):
+        ordinary_obj = {
+            "now": "Questing in Barrens | c | r",
+            "title": "<b>Elwynn & Westfall</b> |cffff0000note|r",
+            "uptime_label": "uptime_seconds=42, checked_at=100",
+            "items": [
+                {"id": 1, "now": 12345, "text": "plain | pipe & <brackets>"},
+                ["nested", "a|b", 7, True, None],
+            ],
+        }
+        cleaned_obj, changed_obj = map_server._strip_volatile_json(ordinary_obj)
+        self.assertFalse(changed_obj)
+        self.assertEqual(cleaned_obj, ordinary_obj)
+
+        ordinary_list = [
+            "plain text | x",
+            {"label": "ok", "now": {"entry": 100}},
+            [1, 2, "<tag>"],
+        ]
+        cleaned_list, changed_list = map_server._strip_volatile_json(ordinary_list)
+        self.assertFalse(changed_list)
+        self.assertEqual(cleaned_list, ordinary_list)
+
+        ordinary_str = 'ordinary text | a | b <tag> & "quotes" generated_at'
+        cleaned_str, changed_str = map_server._strip_volatile_json(ordinary_str)
+        self.assertFalse(changed_str)
+        self.assertEqual(cleaned_str, ordinary_str)
+
 
 class TheQuestWire(unittest.TestCase):
     def test_the_columns_the_page_never_reads_are_not_sent(self):
