@@ -38,8 +38,9 @@
 .ro-top .mname { font-size: var(--fs-3); }
 .ro-top .status, .gm-top .status, .ro-top .state-pair, .gm-top .state-pair { flex-shrink: 0; }
 .ro-table, .gt-table { padding: 0; gap: 0; overflow: hidden; display: none; }
+.ro-table { overflow-x: auto; }
 .ro-table .table td, .gt-table .table td { vertical-align: baseline; }
-.ro-table .table td:nth-child(6) { white-space: nowrap; }
+.ro-table .table td:nth-child(7) { white-space: nowrap; }
 .ro-table .table th, .gt-table .table th { color: var(--color-neutral-500); }
 .ro-table th[aria-sort] button, .gt-table th[aria-sort] button { color: var(--color-text); }
 .ro-table th button, .gt-table th button { min-height: 32px; }

@@ -3,6 +3,7 @@ import { load, peek } from "../api.js";
 import { CHANGE_LIMIT, changeTime, changesPath, markSeen, observedMarker, pageKey, since, unreadChanges } from "../models/gearchanges.js";
 import { toSeconds, since as timeSince } from "../models/time.js";
 import { liveQuery, setQuery, head, sectionTabs } from "./_members.js";
+import { redrawWithFocus } from "../focus.js";
 
 const SEP = " \u00b7 ";
 
@@ -233,8 +234,11 @@ export default {
       const q = setQuery(patch);
       const key = pageKey();
       const read = ctx.get(changesPath(key));
-      region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
-      bind();
+      redrawWithFocus(region, () => {
+        // nosemgrep: elder-js-unescaped-html-sink -- the ui.js html tag escapes every value renderFeed interpolates
+        region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
+        bind();
+      });
     });
   },
 };

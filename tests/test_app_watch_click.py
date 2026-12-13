@@ -249,6 +249,7 @@ class TheWiring(unittest.TestCase):
         out = run_node(
             {
                 "api.js": app_file("api.js"),
+                "focus.js": app_file("focus.js"),
                 "ui.js": app_file("ui.js"),
                 "views/_spectate.js": app_file("views/_spectate.js"),
                 "views/now/whep.js": app_file("views/now/whep.js"),

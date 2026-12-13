@@ -19,6 +19,7 @@ import {
 import { mountModels } from "./_model.js";
 import { byName, stateOf } from "../models/roster.js";
 import { guilds } from "../families.js";
+import { jumpToTarget } from "../focus.js";
 
 const SLOT_WORDS = {
   head: "head", neck: "neck", shoulders: "shoulders", back: "back", chest: "chest", wrists: "wrists",
@@ -457,8 +458,7 @@ export default {
     mountModels(main);
     main.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => {
       const el = document.getElementById("armory-" + b.getAttribute("data-jump"));
-      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (el) el.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start", inline: "start" });
+      if (el) jumpToTarget(el, { smooth: true, block: "start", inline: "start" });
     }));
   },
 };

@@ -39,6 +39,7 @@ CLIPS = [
 FILES = {
     "views/_clips.js": None,
     "models/time.js": None,
+    "focus.js": None,
     "ui.js": None,
     "api.js": API_STUB,
 }

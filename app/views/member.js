@@ -23,6 +23,7 @@ import { mountModels } from "./_model.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { byName, stuckFor } from "../models/roster.js";
 import { nowSeconds } from "../models/time.js";
+import { handoffFocus } from "../focus.js";
 import { guildSlug } from "../families.js";
 import { badgesCard, CSS as ACH_CSS } from "./_achievements.js";
 import { changesPath, pageKey } from "../models/gearchanges.js";
@@ -394,12 +395,18 @@ function bindActivity(root) {
   if (more) more.addEventListener("click", () => {
     setQuery({ amore: "1" });
     const errorsOnly = !!root.querySelector("[data-act-filter='errors'][aria-pressed='true']");
-    rows().forEach((r) => {
+    const list = rows();
+    const firstNew = list.find((r) => r.hasAttribute("data-capped") && (!errorsOnly || r.hasAttribute("data-error"))) || null;
+    list.forEach((r) => {
       r.removeAttribute("data-capped");
       r.hidden = errorsOnly && !r.hasAttribute("data-error");
     });
     more.hidden = true;
     fixDays();
+    handoffFocus(
+      firstNew,
+      () => root.querySelector("[data-act-row]:not([hidden])") || root.querySelector("[data-act-filter]") || root,
+    );
   });
 }
 

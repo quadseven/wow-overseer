@@ -17,6 +17,7 @@ import * as update from "./update.js";
 import { installWorker } from "./worker.js";
 import { legacy, parse, resolve } from "./router.js";
 import { captureAnchor, resolveAnchor, scrollShift, restoreTarget } from "./scrollanchor.js";
+import { captureFocus, restoreFocus } from "./focus.js";
 import { makeHold, makeGate, endOnce } from "./redraw.js";
 import { NARROW, onCross } from "./breakpoint.js";
 import { learn as learnRealm } from "./families.js";
@@ -157,9 +158,7 @@ function draw(keepPlace) {
   // A reader parked at the very top is not anchored: the top is the top.
   const line = readLine();
   const anchor = keepPlace && y > 0 ? captureAnchor(main, line) : null;
-  const focused = document.activeElement && main.contains(document.activeElement) ? document.activeElement : null;
-  const focusKey = focused ? (focused.id || focused.getAttribute("data-focus") || "") : "";
-  const caret = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
+  const focusSnap = keepPlace ? captureFocus(main, document.activeElement) : null;
   const h = api.health(current.reads);
   const pull = pulling ? html`<div class="refreshing" role="status"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i>Refreshing. Data was ${h.at ? ago((Date.now() - h.at) / 1000) : "not read yet"}.</div>` : "";
   const hadSkeleton = !!main.querySelector(".skeleton");
@@ -190,13 +189,7 @@ function draw(keepPlace) {
     const shift = anchorEl ? scrollShift(anchorEl, anchor, line) : 0;
     const to = restoreTarget(y, shift, window.scrollY, hold.scrolling);
     if (to !== null) window.scrollTo(0, to);
-    if (focusKey) {
-      const el = main.querySelector("#" + CSS.escape(focusKey)) || main.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]');
-      if (el) {
-        el.focus({ preventScroll: true });
-        if (caret && typeof el.setSelectionRange === "function") el.setSelectionRange(caret[0], caret[1]);
-      }
-    }
+    if (focusSnap) restoreFocus(main, focusSnap);
   }
   if (current.view !== "now") hideStage();
   root.setAttribute("data-view", current.view);
