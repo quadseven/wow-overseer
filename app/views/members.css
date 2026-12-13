@@ -48,6 +48,8 @@
 .gt-controls .chip { min-height: 44px; padding: 0 12px; }
 .gt-sort .input { width: auto; min-width: 170px; }
 .gt-tags { gap: 6px; flex-wrap: wrap; }
+.gt-walk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gt-walk a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (min-width: 1180px) {
   .ro-cards, .gt-cards { display: none; }
   .ro-table, .gt-table { display: block; }

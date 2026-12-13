@@ -250,6 +250,86 @@ class TheTriageControls(unittest.TestCase):
             got,
         )
 
+    def test_table_header_summarizes_flagged_members_and_worst_off(self):
+        got = render("table", reads(MEMBERS), "#/members/gear/table")
+        self.assertIn(
+            '<p class="mb-line">2 of 3 members are flagged across all guilds. '
+            "1 has no weapon and 13 slots are empty. "
+            "Fleshless needs attention first: no weapon, 3 empty, item level 47.</p>",
+            got,
+        )
+
+    def test_table_header_reports_all_clear_when_none_are_flagged(self):
+        clean = gear("Grug", empty=0, weapon=True, flags=[])
+        got = render("table", reads([clean]), "#/members/gear/table")
+        self.assertIn(
+            '<p class="mb-line">No members are flagged across all guilds. '
+            "Every member has a weapon and no empty slots.</p>",
+            got,
+        )
+
+    def test_problem_chips_show_live_counts_and_update_on_guild_switch(self):
+        two_guilds = {
+            "/api/v2/roster": ROSTER,
+            "/api/guildgear": {
+                "guilds": [
+                    {"guild": "Cave", "members": [FLESHLESS, ZUG]},
+                    {
+                        "guild": "Bonkers",
+                        "members": [
+                            gear(
+                                "Og",
+                                guild="Bonkers",
+                                level=49,
+                                worn=14,
+                                empty=3,
+                                avg_item_level=30,
+                            )
+                        ],
+                    },
+                ]
+            },
+        }
+        script = (
+            "const c = ctx('table', %s);\n"
+            "const first = V.render(c).s;\n"
+            "const probEls = ['', 'empty', 'weapon', 'grey', 'flagged'].map((k) => {\n"
+            "  const cnt = {textContent: ''};\n"
+            "  return {k, cnt, getAttribute: (n) => n === 'data-prob' ? k : null, "
+            "setAttribute() {}, querySelector: (s) => s === '[data-prob-count]' ? cnt : null};\n"
+            "});\n"
+            "main.querySelector('.gt-wrap').querySelectorAll = (s) => s === '[data-prob]' ? probEls : [];\n"
+            "V.after(main, c);\n"
+            "click('.gt-wrap', {'data-guild': 'bonkers'});\n"
+            "const counts = Object.fromEntries(probEls.map((p) => [p.k, p.cnt.textContent]));\n"
+            "console.log(JSON.stringify({first, line: main.querySelector('.mb-line').textContent, counts}));"
+        ) % json.dumps(two_guilds)
+        got = run("#/members/gear/table", script)
+        self.assertIn(
+            '<p class="mb-line">2 of 3 members are flagged across both guilds.',
+            got["first"],
+        )
+        for key, count in (
+            ("", 3),
+            ("empty", 3),
+            ("weapon", 1),
+            ("grey", 1),
+            ("flagged", 2),
+        ):
+            self.assertRegex(
+                got["first"],
+                r'data-prob="%s"[^>]*>[^<]*<span[^>]*data-prob-count>%d</span>'
+                % (key, count),
+            )
+        self.assertEqual(
+            got["line"],
+            "No members are flagged in Bonkers. 3 slots are empty across 1 member.",
+        )
+        self.assertEqual(
+            got["counts"],
+            {"": "1", "empty": "1", "weapon": "0", "grey": "0", "flagged": "0"},
+        )
+
 
 def upgrades(name):
     return {
@@ -280,6 +360,50 @@ class TheUpgradesWalk(unittest.TestCase):
 
     def test_the_last_flagged_member_has_no_next_link(self):
         self.assertNotIn("Next member with problems", self.markup("Zug"))
+
+    def test_upgrades_header_summarizes_now_count_readiness_and_flagged_members(self):
+        r = reads(MEMBERS)
+        up = upgrades("Fleshless")
+        up["now_count"] = 2
+        up["ready"] = {"pct": 0.65}
+        r["/api/v2/upgrades?name=Fleshless"] = up
+        got = render(
+            "upgrades",
+            r,
+            "#/members/gear/upgrades?name=Fleshless",
+            {"name": "Fleshless"},
+        )
+        self.assertIn('<p class="mb-line">', got)
+        self.assertIn("Fleshless has 2 upgrades at level 60.", got)
+        self.assertIn("Pre-raid readiness: 65%.", got)
+        self.assertIn("2 of 3 guild members are flagged.", got)
+
+    def test_upgrades_header_uses_not_measured_when_metrics_or_guildgear_missing(self):
+        r = {
+            "/api/v2/roster": ROSTER,
+            "/api/v2/upgrades?name=Fleshless": upgrades("Fleshless"),
+        }
+        got = render(
+            "upgrades",
+            r,
+            "#/members/gear/upgrades?name=Fleshless",
+            {"name": "Fleshless"},
+        )
+        line = got.split('<p class="mb-line">', 1)[1].split("</p>", 1)[0]
+        self.assertIn(
+            'Pre-raid readiness: <span class="unmeasured">not measured</span>.', line
+        )
+        self.assertIn(
+            'Flagged guild members: <span class="unmeasured">not measured</span>.', line
+        )
+
+    def test_next_member_with_problems_appears_above_the_slot_table(self):
+        got = self.markup("Fleshless")
+        head_pos = got.index('class="row up-top"')
+        walk_pos = got.index('class="mb-s gt-walk"')
+        slots_pos = got.index('data-region="upslots"')
+        self.assertGreater(walk_pos, head_pos)
+        self.assertLess(walk_pos, slots_pos)
 
 
 def doll_member(name, guild, faction):
