@@ -196,6 +196,23 @@ export function kpi(label, v, href) {
   return href ? html`<a class="kpi" href="${href}">${body}</a>` : html`<div class="kpi">${body}</div>`;
 }
 
+// High-contrast overlay control bar for live media tiles and 3D stages.
+// `controls` are [{label, icon, title, pressed, cls, id, focus, data}].
+export function mediaCtlBar(label, controls, cls) {
+  const btns = (controls || []).map((c) => {
+    const classes = ["btn", "btn-icon", c.cls || ""].filter(Boolean).join(" ");
+    const idAttr = c.id ? raw(' id="' + esc(c.id) + '"') : "";
+    const focusAttr = c.focus ? raw(' data-focus="' + esc(c.focus) + '"') : "";
+    const pressedAttr = c.pressed !== undefined ? raw(' aria-pressed="' + esc(String(Boolean(c.pressed))) + '"') : "";
+    const titleAttr = raw(' title="' + esc(c.title || c.label) + '"');
+    const dataAttrs = c.data
+      ? raw(Object.entries(c.data).map(([k, v]) => " data-" + String(k).replace(/[^a-z0-9-]/gi, "") + '="' + esc(v) + '"').join(""))
+      : "";
+    return html`<button type="button" class="${classes}"${idAttr}${focusAttr} aria-label="${c.label}"${titleAttr}${pressedAttr}${dataAttrs}><i class="${c.icon}" aria-hidden="true"></i></button>`;
+  });
+  return html`<div class="${cls ? "media-ctl-bar " + cls : "media-ctl-bar"}" role="group" aria-label="${label}">${btns}</div>`;
+}
+
 // ---- charts --------------------------------------------------------------
 
 // An area sparkline over `values` (numbers, nulls skipped). Width is the

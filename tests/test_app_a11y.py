@@ -163,7 +163,9 @@ def node_dir(files, script):
         root = pathlib.Path(tmp)
         (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
         for name, text in files.items():
-            (root / name).write_text(text, encoding="utf-8")
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
         (root / "run.js").write_text(script, encoding="utf-8")
         out = subprocess.run(
             [shutil.which("node"), str(root / "run.js")],
@@ -1949,6 +1951,576 @@ console.log(JSON.stringify(out));
         self.assertNotIn("outline: none", base.group(1))
         self.assertIn("outline: 2px solid var(--color-accent)", focus.group(1))
         self.assertRegex(focus.group(1), r"outline-offset:\s*-\d+px")
+
+
+class MediaControlBar(unittest.TestCase):
+    def test_shared_media_ctl_bar_styles_enforce_44px_scrim_pressed_and_focus(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        bar = re.search(r"\.media-ctl-bar\s*\{([^}]*)\}", css)
+        btn = re.search(r"\.media-ctl-bar \.btn-icon\s*\{([^}]*)\}", css)
+        pressed = re.search(
+            r'\.media-ctl-bar \.btn-icon\[aria-pressed="true"\]\s*\{([^}]*)\}', css
+        )
+        focus = re.search(
+            r"\.media-ctl-bar \.btn-icon:focus-visible\s*\{([^}]*)\}", css
+        )
+        self.assertIsNotNone(bar)
+        self.assertIsNotNone(btn)
+        self.assertIsNotNone(pressed)
+        self.assertIsNotNone(focus)
+        self.assertIn("min-width: 44px", btn.group(1))
+        self.assertIn("min-height: 44px", btn.group(1))
+        self.assertIn("rgba(", btn.group(1))
+        self.assertIn("var(--color-accent)", pressed.group(1))
+        self.assertIn("outline: 2px solid var(--color-accent-400)", focus.group(1))
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+    def test_media_ctl_bar_helper_renders_accessible_group_and_escapes_inputs(self):
+        script = r"""
+import { mediaCtlBar } from "./ui.js";
+const markup = String(mediaCtlBar('Model "Grug" controls', [
+  { icon: "ph-arrow-counter-clockwise", label: "Turn <left>", focus: "m-left", data: { "model-ctl": "left" } },
+  { icon: "ph-pause", label: "Pause spin", pressed: true, cls: "extra", data: { "model-ctl": "spin" } },
+], "pd-ctls"));
+console.log(JSON.stringify(markup));
+"""
+        out = node_dir({"ui.js": (APP / "ui.js").read_text(encoding="utf-8")}, script)
+        self.assertIn('class="media-ctl-bar pd-ctls"', out)
+        self.assertIn('role="group"', out)
+        self.assertIn('aria-label="Model &quot;Grug&quot; controls"', out)
+        self.assertIn('aria-label="Turn &lt;left&gt;"', out)
+        self.assertIn('data-focus="m-left"', out)
+        self.assertIn('aria-pressed="true"', out)
+        self.assertIn('class="btn btn-icon extra"', out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class StreamPauseControls(unittest.TestCase):
+    def _run_streams(self, body):
+        harness = (
+            r"""
+const intervals = [];
+let nextId = 1;
+globalThis.setInterval = (fn, ms) => { const id = nextId++; intervals.push({ id, fn, ms, cleared: false }); return id; };
+globalThis.clearInterval = (id) => { const it = intervals.find((x) => x.id === id); if (it) it.cleared = true; };
+globalThis.setTimeout = () => 0;
+globalThis.clearTimeout = () => {};
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.attrs = {};
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.classList = { toggle() {}, add() {}, remove() {}, contains() { return false; } };
+    this.className = "";
+    this.textContent = "";
+    this.id = "";
+    this.type = "";
+    this.parentElement = null;
+    this.playCalls = 0;
+    this.pauseCalls = 0;
+    this.paused = true;
+    this.muted = true;
+    this.readyState = 4;
+    this.videoWidth = 640;
+    this.videoHeight = 360;
+    this.currentTime = 1;
+  }
+  appendChild(c) {
+    if (c && typeof c === "object" && c.parentElement) {
+      const i = c.parentElement.children.indexOf(c);
+      if (i >= 0) c.parentElement.children.splice(i, 1);
+    }
+    if (c && typeof c === "object") c.parentElement = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...xs) { xs.forEach((x) => this.appendChild(typeof x === "string" ? { textContent: x } : x)); }
+  replaceChildren(...xs) { this.children = []; this.append(...xs); }
+  get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  fire(ev, arg) { (this.listeners[ev] || []).forEach((fn) => fn(arg || { stopPropagation() {}, preventDefault() {} })); }
+  play() { this.playCalls++; this.paused = false; return Promise.resolve(); }
+  pause() { this.pauseCalls++; this.paused = true; }
+  focus() {}
+  remove() {
+    if (this.parentElement) {
+      const i = this.parentElement.children.indexOf(this);
+      if (i >= 0) this.parentElement.children.splice(i, 1);
+      this.parentElement = null;
+    }
+  }
+}
+const docListeners = {};
+const docBody = new El("body");
+globalThis.document = {
+  body: docBody,
+  hidden: false,
+  fullscreenElement: null,
+  createElement: (t) => new El(t),
+  createTextNode: (t) => ({ textContent: String(t) }),
+  addEventListener: (ev, fn) => (docListeners[ev] ||= []).push(fn),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  exitFullscreen: () => { globalThis.document.fullscreenElement = null; return Promise.resolve(); },
+};
+globalThis.location = { protocol: "http:" };
+globalThis.CSS = { escape: (s) => String(s) };
+globalThis.window = {
+  matchMedia: () => ({ matches: false }),
+  addEventListener: () => {},
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+  speechSynthesis: { cancel() {} },
+};
+let lastPc = null;
+globalThis.RTCPeerConnection = class {
+  constructor() { lastPc = this; this.connectionState = "new"; this.iceConnectionState = "new"; this.iceGatheringState = "complete"; }
+  addTransceiver() {}
+  async createOffer() { return { sdp: "v=0", type: "offer" }; }
+  async setLocalDescription(d) { this.localDescription = d; }
+  async setRemoteDescription() {}
+  close() {}
+};
+globalThis.window.RTCPeerConnection = globalThis.RTCPeerConnection;
+globalThis.fetch = async () => ({ ok: true, status: 201, text: async () => "v=0", headers: { get: () => null } });
+"""
+            + body
+        )
+        files = {
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": "export const u = (p) => p;\n",
+            "families.js": "export const familyKeys = () => ['Grug', 'Zug'];\n",
+            "views/now/streams.js": (APP / "views" / "now" / "streams.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/whep.js": (APP / "views" / "now" / "whep.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/dark.js": (APP / "views" / "now" / "dark.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/chatvoice.js": (
+                APP / "views" / "now" / "chatvoice.js"
+            ).read_text(encoding="utf-8"),
+        }
+        return node_dir(files, harness)
+
+    def test_per_tile_pause_persists_across_redraws_audio_fullscreen_and_tracks(self):
+        got = self._run_streams(
+            r"""
+const S = await import("./views/now/streams.js");
+const ageEl = new El("span");
+ageEl.setAttribute("data-frame-age", "Grug");
+document.querySelectorAll = (sel) => (sel === "[data-frame-age]" ? [ageEl] : []);
+
+const slot = new El("div");
+slot.getAttribute = (k) => (k === "data-stream" ? "Grug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slot] : []) });
+S.connect("Grug", "/whep/grug");
+await Promise.resolve();
+
+const pic = slot.firstChild;
+const video = pic.children.find((c) => c.tagName === "VIDEO");
+const bar = pic.children.find((c) => c.className.includes("media-ctl-bar"));
+const pauseBtn = bar.children.find((c) => c.className.includes("st-pause"));
+const fullBtn = bar.children.find((c) => c.className.includes("st-full"));
+const badge = pic.children.find((c) => c.className === "st-badge");
+
+// Simulate live track arriving before pause.
+video.playCalls = 0;
+lastPc.ontrack({ streams: [{ id: "s1" }] });
+const playOnInitialTrack = video.playCalls;
+
+// Click per-tile pause.
+pauseBtn.fire("click");
+const pausedState = {
+  isPaused: S.isPaused("Grug"),
+  ariaPressed: pauseBtn.getAttribute("aria-pressed"),
+  ariaLabel: pauseBtn.getAttribute("aria-label"),
+  dataFocus: pauseBtn.getAttribute("data-focus"),
+  fullDataFocus: fullBtn.getAttribute("data-focus"),
+  dataPaused: pic.dataset.paused || null,
+  badgeText: badge.lastChild ? badge.lastChild.textContent : badge.textContent,
+  ageText: ageEl.textContent,
+  pauseCalls: video.pauseCalls,
+  darkIntervalsCleared: intervals.filter((it) => it.ms !== 1000).every((it) => it.cleared),
+};
+
+// Redraw (re-mount), audio toggle, fullscreen enter/exit, and late ontrack must NOT call video.play().
+video.playCalls = 0;
+const slot2 = new El("div");
+slot2.getAttribute = slot.getAttribute;
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slot2] : []) });
+S.toggleHear("Grug");
+pic.requestFullscreen = () => { document.fullscreenElement = pic; return Promise.resolve(); };
+fullBtn.fire("click");
+document.fullscreenElement = null;
+document.querySelector = (sel) => (sel === '[data-stream="Grug"]' ? slot2 : null);
+(docListeners.fullscreenchange || []).forEach((fn) => fn());
+lastPc.ontrack({ streams: [{ id: "s2" }] });
+const playsWhilePaused = video.playCalls;
+const stillPausedAfterOps = S.isPaused("Grug") && pic.dataset.paused === "1" && pauseBtn.getAttribute("aria-pressed") === "true";
+
+// Resume via pause button.
+pauseBtn.fire("click");
+const resumedState = {
+  isPaused: S.isPaused("Grug"),
+  ariaPressed: pauseBtn.getAttribute("aria-pressed"),
+  ariaLabel: pauseBtn.getAttribute("aria-label"),
+  dataPaused: pic.dataset.paused || null,
+  playCallsOnResume: video.playCalls,
+};
+
+console.log(JSON.stringify({ playOnInitialTrack, pausedState, playsWhilePaused, stillPausedAfterOps, resumedState }));
+"""
+        )
+        self.assertEqual(got["playOnInitialTrack"], 1)
+        self.assertEqual(
+            got["pausedState"],
+            {
+                "isPaused": True,
+                "ariaPressed": "true",
+                "ariaLabel": "Resume Grug's stream",
+                "dataFocus": "st-pause-Grug",
+                "fullDataFocus": "st-full-Grug",
+                "dataPaused": "1",
+                "badgeText": "PAUSED",
+                "ageText": "paused",
+                "pauseCalls": 1,
+                "darkIntervalsCleared": True,
+            },
+        )
+        self.assertEqual(got["playsWhilePaused"], 0)
+        self.assertTrue(got["stillPausedAfterOps"])
+        self.assertEqual(
+            got["resumedState"],
+            {
+                "isPaused": False,
+                "ariaPressed": "false",
+                "ariaLabel": "Pause Grug's stream",
+                "dataPaused": None,
+                "playCallsOnResume": 1,
+            },
+        )
+
+    def test_pause_all_streams_toggles_existing_and_newly_mounted_tiles(self):
+        got = self._run_streams(
+            r"""
+const S = await import("./views/now/streams.js");
+const slotA = new El("div");
+slotA.getAttribute = (k) => (k === "data-stream" ? "Grug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slotA] : []) });
+
+const pausedOn = S.togglePauseAll();
+// Mount a second stream while pause-all is active.
+const slotB = new El("div");
+slotB.getAttribute = (k) => (k === "data-stream" ? "Zug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slotA, slotB] : []) });
+const bothPaused = S.isPaused("Grug") && S.isPaused("Zug") && S.isAllPaused();
+
+const pausedOff = S.togglePauseAll();
+const bothResumed = !S.isPaused("Grug") && !S.isPaused("Zug") && !S.isAllPaused();
+console.log(JSON.stringify({ pausedOn, bothPaused, pausedOff, bothResumed }));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "pausedOn": True,
+                "bothPaused": True,
+                "pausedOff": False,
+                "bothResumed": True,
+            },
+        )
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class ModelStageControls(unittest.TestCase):
+    def _run_model(self, body, reduced_motion=False):
+        script = (
+            r"""
+let rafQueue = [];
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.performance = { now: () => 1000 };
+globalThis.window = {
+  matchMedia: (q) => ({ matches: %s && q.includes("reduced-motion") }),
+  ZamModelViewer: null,
+};
+class FakeEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = { ...attrs };
+    this.dataset = {};
+    this.children = [];
+    this.listeners = {};
+    this.classList = {
+      _set: new Set((attrs.class || "").split(/\s+/).filter(Boolean)),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      contains(c) { return this._set.has(c); },
+    };
+    this.textContent = "";
+    this.parentElement = null;
+    this.isConnected = true;
+    this.clientWidth = 280;
+    this.clientHeight = 320;
+  }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  fire(ev, detail = {}) {
+    let prevented = false;
+    const e = { ...detail, preventDefault() { prevented = true; } };
+    (this.listeners[ev] || []).forEach((fn) => fn(e));
+    return prevented;
+  }
+  closest(sel) {
+    if (sel === "[data-model-ctl]" && "data-model-ctl" in this.attrs) return this;
+    return this.parentElement ? this.parentElement.closest(sel) : null;
+  }
+  querySelector(sel) {
+    if (sel === "canvas") return this.find((n) => n.tagName === "CANVAS");
+    if (sel === ".pd-portrait") return this.find((n) => n.classList.contains("pd-portrait"));
+    if (sel === "[data-model-status]") return this.find((n) => "data-model-status" in n.attrs);
+    if (sel === '[data-model-ctl="spin"]') return this.find((n) => n.attrs["data-model-ctl"] === "spin");
+    if (sel === ".pd-stage") return this.find((n) => n.classList.contains("pd-stage"));
+    if (sel === ".pd-model") return this.find((n) => n.classList.contains("pd-model"));
+    if (sel === "i") return this.find((n) => n.tagName === "I");
+    return null;
+  }
+  querySelectorAll(sel) {
+    if (sel === ".pd-model") return this.findAll((n) => n.classList.contains("pd-model"));
+    return [];
+  }
+  find(pred) {
+    for (const c of this.children) {
+      if (pred(c)) return c;
+      const got = c.find(pred);
+      if (got) return got;
+    }
+    return null;
+  }
+  findAll(pred, out = []) {
+    for (const c of this.children) {
+      if (pred(c)) out.push(c);
+      c.findAll(pred, out);
+    }
+    return out;
+  }
+}
+globalThis.document = {
+  hidden: false,
+  head: new FakeEl("head"),
+  createElement: (t) => new FakeEl(t),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+"""
+            % ("true" if reduced_motion else "false")
+            + body
+        )
+        files = {
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": "export const u = (p) => p;\n",
+            "views/_model.js": (APP / "views" / "_model.js").read_text(
+                encoding="utf-8"
+            ),
+        }
+        return node_dir(files, script)
+
+    def test_model_stage_markup_has_toolbar_live_region_and_updated_fallback(self):
+        got = self._run_model(
+            r"""
+const M = await import("./views/_model.js");
+const htmlStr = String(M.modelStage({
+  name: "Grug",
+  model: { race: 2, gender: 0, face: 1, skin: 2, hairStyle: 3, hairColor: 4, facialStyle: 5, items: [[1, 100]] },
+}));
+console.log(JSON.stringify(htmlStr));
+"""
+        )
+        self.assertIn('tabindex="0"', got)
+        self.assertIn('role="region"', got)
+        self.assertIn('data-focus="model-stage-Grug"', got)
+        self.assertIn('class="media-ctl-bar pd-ctls"', got)
+        self.assertIn('data-model-ctl="left"', got)
+        self.assertIn('data-model-ctl="right"', got)
+        self.assertIn('data-model-ctl="spin"', got)
+        self.assertIn('data-model-ctl="reset"', got)
+        self.assertIn('data-focus="model-left-Grug"', got)
+        self.assertIn('data-focus="model-right-Grug"', got)
+        self.assertIn('data-focus="model-spin-Grug"', got)
+        self.assertIn('data-focus="model-reset-Grug"', got)
+        self.assertIn('role="status" aria-live="polite"', got)
+        self.assertIn("3D model, use drag or controls to turn", got)
+
+    def test_model_controls_keyboard_canvas_naming_and_reduced_motion(self):
+        got = self._run_model(
+            r"""
+const M = await import("./views/_model.js");
+let viewerInst = null;
+const stage = new FakeEl("div", { class: "pd-stage", "data-model": "Grug" });
+const portrait = new FakeEl("div", { class: "pd-portrait" });
+const spinBtn = new FakeEl("button", { "data-model-ctl": "spin", "aria-pressed": "false", "aria-label": "Pause spin, Grug" });
+spinBtn.appendChild(new FakeEl("i", { class: "ph ph-pause" }));
+const leftBtn = new FakeEl("button", { "data-model-ctl": "left" });
+const rightBtn = new FakeEl("button", { "data-model-ctl": "right" });
+const resetBtn = new FakeEl("button", { "data-model-ctl": "reset" });
+const status = new FakeEl("span", { "data-model-status": "" });
+stage.appendChild(portrait);
+stage.appendChild(leftBtn);
+stage.appendChild(rightBtn);
+stage.appendChild(spinBtn);
+stage.appendChild(resetBtn);
+stage.appendChild(status);
+
+const ctrl = M.createModelController({
+  stillMotion: () => true,
+  createPane: () => new FakeEl("div", { class: "pd-pane" }),
+  buildViewer: (_name, _stage, _model, entry) => {
+    const canvas = new FakeEl("canvas");
+    entry.pane.appendChild(canvas);
+    viewerInst = {
+      canvas,
+      renderer: {
+        azimuth: 0, zenith: 0, distance: 6,
+        actors: [{ loaded: true }],
+        setSize() {},
+        onResize() {},
+      },
+      destroy() {},
+    };
+    entry.viewer = viewerInst;
+  },
+});
+ctrl.models.set("Grug", { race: 2, gender: 0, items: [] });
+ctrl.bindStage(stage, "Grug");
+ctrl.place(stage, "Grug");
+await Promise.resolve();
+// Run one rAF frame so startLoop marks the model loaded and labels canvas.
+if (rafQueue.length) rafQueue.shift()(1016);
+ctrl.syncSpinButton(stage, "Grug");
+
+const initial = {
+  live: stage.classList.contains("live"),
+  portraitHidden: portrait.getAttribute("aria-hidden"),
+  canvasRole: viewerInst.canvas.getAttribute("role"),
+  canvasLabel: viewerInst.canvas.getAttribute("aria-label"),
+  spinPressedReducedMotion: spinBtn.getAttribute("aria-pressed"),
+  spinLabelReducedMotion: spinBtn.getAttribute("aria-label"),
+};
+
+// Keyboard ArrowRight rotates +22.5 deg (Math.PI / 8), ArrowLeft rotates back to 0.
+const rightPrevented = stage.fire("keydown", { key: "ArrowRight", target: stage });
+const azAfterRight = viewerInst.renderer.azimuth;
+const statusAfterRight = status.textContent;
+stage.fire("keydown", { key: "ArrowLeft", target: stage });
+const azAfterLeft = viewerInst.renderer.azimuth;
+
+// Button click turns and Home resets.
+stage.fire("click", { target: rightBtn });
+const azAfterBtnRight = viewerInst.renderer.azimuth;
+stage.fire("keydown", { key: "Home", target: stage });
+const azAfterHome = viewerInst.renderer.azimuth;
+const statusAfterHome = status.textContent;
+
+// Space toggles spin from paused -> spinning -> paused.
+const spacePrevented = stage.fire("keydown", { key: " ", target: stage });
+const spinAfterSpace1 = { pressed: spinBtn.getAttribute("aria-pressed"), label: spinBtn.getAttribute("aria-label"), status: status.textContent };
+stage.fire("click", { target: spinBtn });
+const spinAfterClick = { pressed: spinBtn.getAttribute("aria-pressed"), label: spinBtn.getAttribute("aria-label"), status: status.textContent };
+
+console.log(JSON.stringify({
+  initial, rightPrevented, azAfterRight, statusAfterRight, azAfterLeft,
+  azAfterBtnRight, azAfterHome, statusAfterHome, spacePrevented, spinAfterSpace1, spinAfterClick,
+}));
+""",
+            reduced_motion=True,
+        )
+        self.assertEqual(
+            got["initial"],
+            {
+                "live": True,
+                "portraitHidden": "true",
+                "canvasRole": "img",
+                "canvasLabel": "Grug, 3D character model",
+                "spinPressedReducedMotion": "true",
+                "spinLabelReducedMotion": "Resume spin, Grug",
+            },
+        )
+        self.assertTrue(got["rightPrevented"])
+        self.assertAlmostEqual(got["azAfterRight"], math.pi / 8, places=6)
+        self.assertIn("right", got["statusAfterRight"])
+        self.assertAlmostEqual(got["azAfterLeft"], 0.0, places=6)
+        self.assertAlmostEqual(got["azAfterBtnRight"], math.pi / 8, places=6)
+        self.assertAlmostEqual(got["azAfterHome"], 0.0, places=6)
+        self.assertIn("reset", got["statusAfterHome"].lower())
+        self.assertTrue(got["spacePrevented"])
+        self.assertEqual(got["spinAfterSpace1"]["pressed"], "false")
+        self.assertEqual(got["spinAfterSpace1"]["label"], "Pause spin, Grug")
+        self.assertEqual(got["spinAfterClick"]["pressed"], "true")
+        self.assertEqual(got["spinAfterClick"]["label"], "Resume spin, Grug")
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class SemanticRailSwitcherCards(unittest.TestCase):
+    def test_rail_cards_are_articles_with_no_nested_interactive_controls(self):
+        from test_app_now_families import Tree, agenda, render, wall_read
+
+        wall = wall_read(("Grug", True), ("Zug", True))
+        html_out = render(
+            ["Grug", "Zug"],
+            {
+                "Grug": agenda("Grug"),
+                "Zug": agenda("Zug", stalled=True),
+            },
+            wall=wall,
+        )
+        tree = Tree(html_out)
+        cards = tree.find("fam-rail-card")
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card.tag, "article")
+
+        # No button inside button, and no video or data-stream slot inside a button.
+        for node in card.walk():
+            if node.tag == "button":
+                descendants = list(node.walk())[1:]
+                self.assertFalse(
+                    any(d.tag == "button" for d in descendants),
+                    "button must not nest another button",
+                )
+                self.assertFalse(
+                    any(
+                        d.tag == "video" or "data-stream" in d.attrs
+                        for d in descendants
+                    ),
+                    "button must not wrap video or stream slot",
+                )
+
+        # Thumb and meta are siblings; stage button is non-nested with stable data-focus.
+        direct_classes = [c.classes for c in card.children]
+        self.assertTrue(any("rail-thumb" in cs for cs in direct_classes))
+        self.assertTrue(any("rail-meta" in cs for cs in direct_classes))
+        (stage_btn,) = [n for n in card.walk() if "rail-stage-btn" in n.classes]
+        self.assertEqual(stage_btn.tag, "button")
+        self.assertEqual(stage_btn.attrs.get("data-stage-fam"), "Zug")
+        self.assertEqual(stage_btn.attrs.get("data-focus"), "stage-fam-Zug")
+        # Pause-all button is present in the header with stable data-focus.
+        pause_all = [n for n in tree.root.walk() if "data-pause-all" in n.attrs]
+        self.assertEqual(len(pause_all), 1)
+        self.assertEqual(pause_all[0].attrs.get("data-focus"), "pause-all-streams")
 
 
 if __name__ == "__main__":

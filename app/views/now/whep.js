@@ -32,7 +32,9 @@ export function whepFailure(status) {
 }
 
 // `note(text, kind)` is told what is happening: kind is "live", "warn" or "".
-export function makePlayer(video, note) {
+// Optional `isPaused()` returns true when the operator paused the tile, so
+// incoming tracks stay paused instead of autoplaying.
+export function makePlayer(video, note, isPaused = null) {
   const player = { url: null, pc: null, session: null };
 
   async function exchange(pc, url) {
@@ -68,9 +70,14 @@ export function makePlayer(video, note) {
       // restart loading and abort the play() below.
       if (video.srcObject !== e.streams[0]) video.srcObject = e.streams[0];
       note("Live from " + name + "'s screen.", "live");
+      if (typeof isPaused === "function" && isPaused()) {
+        if (typeof video.pause === "function" && !video.paused) video.pause();
+        return;
+      }
       // The autoplay attribute is not enough for a stream handed over after
       // load; a rejected play() is checked before it is believed.
       video.play().catch(() => {
+        if (typeof isPaused === "function" && isPaused()) return;
         if (!video.paused) return;
         note("The video is connected but this browser would not start it on its own. Press play on the picture.", "warn");
       });
