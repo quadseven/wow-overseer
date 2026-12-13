@@ -23,6 +23,7 @@ const CONTESTED = {
 };
 export const GHOST = "#9aa4b8";
 export const MATE = "#d9c79c";
+export const STUCK = "#f59e0b";
 const MEMBER_LABEL_STROKE = 3;
 const ZONE_LABEL_STROKE = 2.4;
 
@@ -161,13 +162,18 @@ function fitLabels(zones, dots, vb, px) {
   return shown;
 }
 
+function stuckText(d) {
+  if (!d.stuck) return "";
+  return d.stuckFor ? " (stuck " + d.stuckFor + ")" : " (stuck)";
+}
+
 function dotRows(dots, ppu, px) {
   return dots.map((d) => {
     const r = px(d.family ? 5.5 : 3.2);
-    const label = d.name + (d.ghost ? " (ghost)" : "") + (d.fallback ? " (zone centre, position not read)" : "");
+    const label = d.name + stuckText(d) + (d.ghost ? " (ghost)" : "") + (d.fallback ? " (zone centre, position not read)" : "");
     return Object.assign({}, d, {
       r, label, fs: px(12), lx: d.x - px(10), ly: d.y - r - px(5),
-      labeled: d.head || d.fallback || (d.family && ppu > 0.9),
+      labeled: d.head || d.stuck || d.fallback || (d.family && ppu > 0.9),
     });
   });
 }
@@ -177,9 +183,13 @@ function dotSvg(d, px, linked) {
   const ring = d.fallback
     ? `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r)}" fill="none" stroke="${c}" stroke-width="${f1(px(2))}" stroke-dasharray="${f1(px(2))} ${f1(px(2))}"></circle>`
     : `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r * 2.2)}" fill="${c}" fill-opacity=".25"></circle><circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r)}" fill="${c}" stroke="#1a1208" stroke-width="${f1(px(1.5))}"></circle>`;
+  const stuckRing = d.stuck
+    ? `<circle class="wm-stuck-ring" cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r + px(4.5))}" fill="none" stroke="${STUCK}" stroke-width="${f1(px(2.5))}" stroke-opacity=".9"></circle>`
+    : "";
   const hit = `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(px(22))}" fill="transparent"></circle>`;
-  if (!linked) return `<g class="wm-dot">${ring}</g>`;
-  return `<a class="wm-dot" href="#/m/${encodeURIComponent(d.name)}" aria-label="${esc(d.label)}">${hit}${ring}</a>`;
+  const cls = d.stuck ? "wm-dot is-stuck" : "wm-dot";
+  if (!linked) return `<g class="${cls}">${stuckRing}${ring}</g>`;
+  return `<a class="${cls}" href="#/m/${encodeURIComponent(d.name)}" aria-label="${esc(d.label)}">${hit}${stuckRing}${ring}</a>`;
 }
 
 function labelSvg(zones, shown, dots, px) {
@@ -194,9 +204,13 @@ function labelSvg(zones, shown, dots, px) {
 // count, drawn at the members' centre. The badge's index is its place in
 // the draw's cluster list, which the tap handler zooms to.
 function clusterSvg(c, i, px) {
-  const badge = `<circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(13))}" fill="#2a1f0e" stroke="#e8d9b0" stroke-width="${f1(px(1.5))}"></circle>`
+  const hasStuck = c.stuck > 0;
+  const stroke = hasStuck ? STUCK : "#e8d9b0";
+  const strokeWidth = hasStuck ? px(2.5) : px(1.5);
+  const badge = `<circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(13))}" fill="#2a1f0e" stroke="${stroke}" stroke-width="${f1(strokeWidth)}"></circle>`
     + `<text x="${f1(c.x)}" y="${f1(c.y)}" text-anchor="middle" dominant-baseline="central" class="wm-cluster-n" font-size="${f1(px(12))}">${c.names.length}</text>`;
-  return `<g class="wm-cluster" data-cluster="${i}" role="button" tabindex="0" aria-label="${c.names.length} characters here: ${esc(c.names.join(", "))}"><circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(22))}" fill="transparent"></circle>${badge}</g>`;
+  const stuckNote = hasStuck ? ` (${c.stuck} stuck)` : "";
+  return `<g class="wm-cluster${hasStuck ? " is-stuck" : ""}" data-cluster="${i}" role="button" tabindex="0" aria-label="${c.names.length} characters here${stuckNote}: ${esc(c.names.join(", "))}"><circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(22))}" fill="transparent"></circle>${badge}</g>`;
 }
 
 function observerSvg(observer, px) {
@@ -258,7 +272,7 @@ function chromeControls() {
 }
 
 function chromeLegend() {
-  return `<div class="wm-legend" aria-hidden="true"><span><span class="wm-key fam"></span>family</span><span><span class="wm-key mate"></span>guildmate</span><span><span class="wm-key fall"></span>position not read</span><span>dashed: contested</span></div>`;
+  return `<div class="wm-legend" aria-hidden="true"><span><span class="wm-key fam"></span>family</span><span><span class="wm-key mate"></span>guildmate</span><span><span class="wm-key stuck"></span>stuck</span><span><span class="wm-key fall"></span>position not read</span><span>dashed: contested</span></div>`;
 }
 
 function mountMarkup(o, svg, statusText) {
@@ -270,7 +284,7 @@ function mountMarkup(o, svg, statusText) {
 }
 
 function mapSignature(o, vb, ppu) {
-  const dots = (o.dots || []).map((d) => [d.name, f1(d.x), f1(d.y), d.color, d.ghost ? 1 : 0, d.fallback ? 1 : 0]);
+  const dots = (o.dots || []).map((d) => [d.name, f1(d.x), f1(d.y), d.color, d.ghost ? 1 : 0, d.fallback ? 1 : 0, d.stuck ? 1 : 0, d.stuckFor || ""]);
   const observers = (o.observers || []).map((d) => [d.name, f1(d.x), f1(d.y)]);
   return JSON.stringify([o.key, o.shape && o.shape.name, !!o.compact, vb.map(f1), f1(ppu), o.summary || "", dots, observers]);
 }
@@ -640,6 +654,7 @@ export function clusterDots(dots, ppu, limitPx) {
     const xs = members.map((d) => d.x), ys = members.map((d) => d.y);
     clusters.push({
       names: members.map((d) => d.name),
+      stuck: members.filter((d) => d.stuck).length,
       x: xs.reduce((sum, x) => sum + x, 0) / members.length,
       y: ys.reduce((sum, y) => sum + y, 0) / members.length,
       x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys),
@@ -649,12 +664,12 @@ export function clusterDots(dots, ppu, limitPx) {
 }
 
 // The dots for one continent: every member named in `people` (name ->
-// {family, color, ghost, head}) that /api/map places there.
+// {family, color, ghost, stuck, stuckFor, head}) that /api/map places there.
 export function dotsFor(shape, cont, mapDots, people) {
   return (mapDots || []).filter((d) => d.continent === cont && people.has(d.name)).map((d) => {
     const p = people.get(d.name);
     const xy = place(shape, d);
-    return { name: d.name, x: xy.x, y: xy.y, zone: d.zone, family: p.family, head: p.head, ghost: p.ghost, instance: !!d.instance, color: p.ghost ? GHOST : p.family ? p.color : MATE };
+    return { name: d.name, x: xy.x, y: xy.y, zone: d.zone, family: p.family, head: p.head, ghost: p.ghost, stuck: !!p.stuck, stuckFor: p.stuckFor || null, instance: !!d.instance, color: p.ghost ? GHOST : p.family ? p.color : MATE };
   });
 }
 
@@ -665,6 +680,6 @@ export function fallbackDots(shape, placedNames, members) {
   return members.filter((m) => !placedNames.has(m.name) && m.present && m.zone).map((m) => {
     const z = find(m.zone);
     if (!z) return null;
-    return { name: m.name, x: n(z.cx), y: n(z.cy), zone: z.name, family: true, head: false, ghost: false, fallback: true, color: m.class_colour || MATE };
+    return { name: m.name, x: n(z.cx), y: n(z.cy), zone: z.name, family: true, head: false, ghost: false, stuck: !!m.stuck, stuckFor: m.stuckFor || null, fallback: true, color: m.class_colour || MATE };
   }).filter(Boolean);
 }

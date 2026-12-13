@@ -1285,7 +1285,7 @@ function parseSvgInto(stage, html, w, h) {
   svg._w = w; svg._h = h;
   for (const m of html.matchAll(/<path\s+([^>]*class="wm-zone"[^>]*)>/g)) svg.appendChild(new MapNode("path", parseAttrs(m[1])));
   for (const m of html.matchAll(/<a\s+([^>]*class="wm-dot"[^>]*)>/g)) svg.appendChild(new MapNode("a", parseAttrs(m[1])));
-  for (const m of html.matchAll(/<g\s+([^>]*class="wm-cluster"[^>]*)>/g)) svg.appendChild(new MapNode("g", parseAttrs(m[1])));
+  for (const m of html.matchAll(/<g\s+([^>]*class="wm-cluster[^"]*"[^>]*)>/g)) svg.appendChild(new MapNode("g", parseAttrs(m[1])));
   stage.appendChild(svg);
 }
 function stageBox(w, h) {
@@ -1636,6 +1636,419 @@ console.log(JSON.stringify({
                 "miniZoneInteractive": False,
             },
         )
+
+
+@needs_node
+class StuckIndicators(unittest.TestCase):
+    def test_roster_stuck_and_stuck_names_distinguish_unmeasured_from_zero(self):
+        got = run_app_node(
+            r"""
+const { roster } = await import("./app/models/roster.js");
+const notReady = roster({ data: null, at: 0 });
+const failed = roster({ error: "HTTP 503" });
+const healthy = roster({
+  data: { checked_at: 1000, members: [{ name: "Grug", stuck: false }] },
+  at: 1,
+});
+const withStuck = roster({
+  data: {
+    checked_at: 1000,
+    members: [
+      { name: "Grug", stuck: false },
+      { name: "Ugga", stuck: true, since: 1000 - 18 * 60 },
+      { name: "Zug", stuck: true, since: null },
+    ],
+  },
+  at: 1,
+});
+console.log(JSON.stringify({
+  notReady: [notReady.stuck(), notReady.stuckNames().size],
+  failed: [failed.stuck(), failed.stuckNames().size],
+  healthy: [healthy.stuck(), [...healthy.stuckNames()]],
+  withStuck: [withStuck.stuck().map((m) => m.name), [...withStuck.stuckNames()]],
+}));
+"""
+        )
+        self.assertEqual(got["notReady"], [None, 0])
+        self.assertEqual(got["failed"], [None, 0])
+        self.assertEqual(got["healthy"], [[], []])
+        self.assertEqual(got["withStuck"], [["Ugga", "Zug"], ["Ugga", "Zug"]])
+
+    def test_dots_for_propagates_stuck_and_preserves_ghost_color(self):
+        got = run_node(
+            WM_FILES,
+            r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Eastern Kingdoms", aspect: 1, zones: [] };
+const people = new Map([
+  ["Ugga", { family: true, color: "#c69b6d", ghost: false, stuck: true, stuckFor: "18m", head: false }],
+  ["Spooky", { family: true, color: "#c69b6d", ghost: true, stuck: true, stuckFor: "5m", head: false }],
+  ["Fine", { family: false, color: "#d9c79c", ghost: false, stuck: false, stuckFor: null, head: false }],
+]);
+const dots = wm.dotsFor(shape, "0", [
+  { name: "Ugga", continent: "0", u: 0.2, v: 0.2, zone: "StormwindCity" },
+  { name: "Spooky", continent: "0", u: 0.4, v: 0.4, zone: "StormwindCity" },
+  { name: "Fine", continent: "0", u: 0.6, v: 0.6, zone: "StormwindCity" },
+], people);
+console.log(JSON.stringify(dots.map((d) => ({
+  name: d.name, stuck: d.stuck, stuckFor: d.stuckFor, ghost: d.ghost, color: d.color,
+}))));
+""",
+        )
+        self.assertEqual(
+            got,
+            [
+                {
+                    "name": "Ugga",
+                    "stuck": True,
+                    "stuckFor": "18m",
+                    "ghost": False,
+                    "color": "#c69b6d",
+                },
+                {
+                    "name": "Spooky",
+                    "stuck": True,
+                    "stuckFor": "5m",
+                    "ghost": True,
+                    "color": "#9aa4b8",
+                },
+                {
+                    "name": "Fine",
+                    "stuck": False,
+                    "stuckFor": None,
+                    "ghost": False,
+                    "color": "#d9c79c",
+                },
+            ],
+        )
+
+    def test_stuck_dot_svg_ring_labels_aria_legend_and_signature(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Eastern Kingdoms", aspect: 1, coast: [], zones: [] };
+const box = fakeBox(1000, 1000);
+const dots = [
+  { name: "Ugga", x: 200, y: 200, color: "#c69b6d", family: true, head: false, ghost: false, stuck: true, stuckFor: "18m" },
+  { name: "Spooky", x: 500, y: 500, color: "#9aa4b8", family: true, head: false, ghost: true, stuck: true, stuckFor: null },
+  { name: "Fine", x: 800, y: 800, color: "#d9c79c", family: false, head: false, ghost: false, stuck: false, stuckFor: null },
+];
+wm.draw(box, { key: "stuck-svg", shape, compact: false, focus: null, summary: "", dots });
+const html1 = box.innerHTML;
+const sig1 = box.getAttribute("data-map-sig");
+const texts1 = labels(html1).map((l) => l.text);
+
+// Update duration only: signature must invalidate and label must update.
+dots[0] = { ...dots[0], stuckFor: "19m" };
+wm.draw(box, { key: "stuck-svg", shape, compact: false, focus: null, summary: "", dots });
+const html2 = box.innerHTML;
+const sig2 = box.getAttribute("data-map-sig");
+
+// Recover from stuck: signature must invalidate and ring must disappear.
+dots[0] = { ...dots[0], stuck: false, stuckFor: null };
+wm.draw(box, { key: "stuck-svg", shape, compact: false, focus: null, summary: "", dots });
+const html3 = box.innerHTML;
+const sig3 = box.getAttribute("data-map-sig");
+
+console.log(JSON.stringify({
+  stuckRings1: (html1.match(/class="wm-stuck-ring"/g) || []).length,
+  amberRings1: (html1.match(/class="wm-stuck-ring"[^>]*stroke="#f59e0b"/g) || []).length,
+  uggaAria1: html1.includes('aria-label="Ugga (stuck 18m)"'),
+  spookyAria1: html1.includes('aria-label="Spooky (stuck) (ghost)"'),
+  spookyGhostFill: html1.includes('fill="#9aa4b8"'),
+  fineAria1: html1.includes('aria-label="Fine"'),
+  texts1,
+  legendStuck: html1.includes('<span class="wm-key stuck"></span>stuck'),
+  sigChangedOnDuration: sig1 !== sig2,
+  uggaUpdatedLabel: html2.includes("Ugga (stuck 19m)"),
+  sigChangedOnRecover: sig2 !== sig3,
+  stuckRingsAfterRecover: (html3.match(/class="wm-stuck-ring"/g) || []).length,
+}));
+""",
+        )
+        self.assertEqual(got["stuckRings1"], 2)
+        self.assertEqual(got["amberRings1"], 2)
+        self.assertTrue(got["uggaAria1"])
+        self.assertTrue(got["spookyAria1"])
+        self.assertTrue(got["spookyGhostFill"])
+        self.assertTrue(got["fineAria1"])
+        self.assertIn("Ugga (stuck 18m)", got["texts1"])
+        self.assertIn("Spooky (stuck) (ghost)", got["texts1"])
+        self.assertTrue(got["legendStuck"])
+        self.assertTrue(got["sigChangedOnDuration"])
+        self.assertTrue(got["uggaUpdatedLabel"])
+        self.assertTrue(got["sigChangedOnRecover"])
+        self.assertEqual(got["stuckRingsAfterRecover"], 1)
+
+    def test_cluster_badge_highlights_stuck_members_in_amber_and_aria(self):
+        got = run_node(
+            WM_FILES,
+            FAKE_BOX
+            + r"""
+const wm = await import("./views/now/worldmap.js");
+const shape = { name: "Eastern Kingdoms", aspect: 1, coast: [], zones: [] };
+const dots = [
+  { name: "Zug", x: 100, y: 100, color: "#c69b6d", family: true, head: true, stuck: true, stuckFor: "14m" },
+  { name: "SG01", x: 105, y: 100, color: "#d9c79c", family: false, head: false, stuck: false },
+  { name: "SG02", x: 110, y: 100, color: "#d9c79c", family: false, head: false, stuck: true, stuckFor: "4m" },
+  { name: "OkA", x: 800, y: 800, color: "#d9c79c", family: false, head: false, stuck: false },
+  { name: "OkB", x: 805, y: 800, color: "#d9c79c", family: false, head: false, stuck: false },
+];
+const grouped = wm.clusterDots(dots, 0.36);
+const box = fakeBox(360, 360);
+wm.draw(box, { key: "clu-stuck", shape, compact: false, focus: null, summary: "", dots });
+const html = box.innerHTML;
+console.log(JSON.stringify({
+  clusterCounts: grouped.clusters.map((c) => ({ names: c.names, stuck: c.stuck })),
+  stuckClusterClass: html.includes('class="wm-cluster is-stuck"'),
+  stuckClusterStroke: /class="wm-cluster is-stuck"[^>]*>[\s\S]*?stroke="#f59e0b"/.test(html),
+  stuckClusterAria: html.includes('aria-label="3 characters here (2 stuck): Zug, SG01, SG02"'),
+  healthyClusterAria: html.includes('aria-label="2 characters here: OkA, OkB"'),
+  healthyClusterStroke: /aria-label="2 characters here: OkA, OkB"[^>]*>[\s\S]*?stroke="#e8d9b0"/.test(html),
+}));
+""",
+        )
+        self.assertEqual(
+            got["clusterCounts"],
+            [
+                {"names": ["Zug", "SG01", "SG02"], "stuck": 2},
+                {"names": ["OkA", "OkB"], "stuck": 0},
+            ],
+        )
+        self.assertTrue(got["stuckClusterClass"])
+        self.assertTrue(got["stuckClusterStroke"])
+        self.assertTrue(got["stuckClusterAria"])
+        self.assertTrue(got["healthyClusterAria"])
+        self.assertTrue(got["healthyClusterStroke"])
+
+    def test_map_page_sorts_stuck_first_in_zone_cards_and_marks_who_in(self):
+        got = run_app_node(
+            MAP_FIXTURE
+            + FAKE_BOX
+            + r"""
+const now = 1700000000;
+reads["/shapes.json"].data["0"] = {
+  ...shape,
+  zones: [
+    { name: "StormwindCity", label: "Stormwind City", d: "M0 0 L5 5 Z", cx: 300, cy: 300, room: 40 },
+    { name: "SearingGorge", label: "Searing Gorge", d: "M0 0 L5 5 Z", cx: 500, cy: 500, room: 40 },
+  ],
+};
+reads["/api/v2/roster"].data = {
+  checked_at: now,
+  members: [
+    { name: "Grug", family: "Grug", class: "warrior", lead: true, stuck: false },
+    { name: "Ugga", family: "Grug", class: "priest", stuck: true, since: now - 18 * 60 },
+    { name: "Fally", family: "Grug", class: "mage", stuck: true, since: null },
+    { name: "Zug", family: "Zug", class: "warrior", lead: true, stuck: false },
+    { name: "Insto", guild: "Cave", class: "rogue", stuck: false },
+    { name: "Offy", guild: "Cave", class: "mage", stuck: false },
+    ...sg.map((d, i) => ({
+      name: d.name,
+      guild: "Cave",
+      class: "warrior",
+      stuck: d.name === "SG10",
+      since: d.name === "SG10" ? now - 14 * 60 : null,
+    })),
+  ],
+};
+const page = mapView.render(ctx).s;
+const where = page.slice(page.indexOf('class="where"'));
+const swCard = where.slice(where.indexOf("Stormwind City"), where.indexOf("BlackrockDepths"));
+const sgCard = where.slice(where.indexOf("Searing Gorge"), where.indexOf("Stormwind City"));
+
+// Drive after() with a hover-capable fake box to check whoIn readout.
+const listeners = {};
+const hoverLine = { textContent: "" };
+const box = fakeBox(1000, 1000);
+box._svg.addEventListener = (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); };
+const origQs = box.querySelector.bind(box);
+box.querySelector = (sel) => (sel === "[data-hover]" ? hoverLine : origQs(sel));
+mapView.after({ querySelector: () => box, querySelectorAll: () => [] }, ctx);
+const fireOver = (zone) => (listeners.pointerover || []).forEach((fn) => fn({
+  target: { closest: (sel) => (sel === "[data-zone]" ? { getAttribute: () => zone } : null) },
+}));
+fireOver("StormwindCity");
+const swHover = hoverLine.textContent;
+fireOver("SearingGorge");
+const sgHover = hoverLine.textContent;
+
+const countLine = page.split("\n").find((r) => r.includes("Of ours on this continent")) || "";
+console.log(JSON.stringify({
+  continentCounts: countLine.match(/\d+/g)?.map(Number),
+  uggaBeforeGrug: swCard.indexOf("Ugga") >= 0 && swCard.indexOf("Ugga") < swCard.indexOf("Grug"),
+  fallyBeforeGrug: swCard.indexOf("Fally") >= 0 && swCard.indexOf("Fally") < swCard.indexOf("Grug"),
+  uggaStuckTag: swCard.includes('<span class="where-stuck">(stuck 18m)</span>'),
+  fallyStuckTag: swCard.includes('<span class="where-stuck">(stuck)</span>'),
+  sg10PromotedFirst: sgCard.indexOf("SG10") >= 0 && sgCard.indexOf("SG10") < sgCard.indexOf("SG01"),
+  sg10StuckTag: sgCard.includes('<span class="where-stuck">(stuck 14m)</span>'),
+  sgStillCappedAt8: sgCard.includes("Show all 10") && !sgCard.includes("SG09"),
+  swHover,
+  sgHover,
+  fallbackHasStuckRing: /aria-label="Fally \(stuck\) \(zone centre, position not read\)"[^>]*>[\s\S]*?class="wm-stuck-ring"/.test(box.innerHTML),
+}));
+"""
+        )
+        self.assertEqual(got["continentCounts"], [12, 1, 1])
+        self.assertTrue(got["uggaBeforeGrug"])
+        self.assertTrue(got["fallyBeforeGrug"])
+        self.assertTrue(got["uggaStuckTag"])
+        self.assertTrue(got["fallyStuckTag"])
+        self.assertTrue(got["sg10PromotedFirst"])
+        self.assertTrue(got["sg10StuckTag"])
+        self.assertTrue(got["sgStillCappedAt8"])
+        self.assertEqual(
+            got["swHover"], "Stormwind City: Ugga (stuck 18m), Fally (stuck), Grug"
+        )
+        self.assertTrue(
+            got["sgHover"].startswith("Searing Gorge: SG10 (stuck 14m), SG01")
+        )
+        self.assertTrue(got["fallbackHasStuckRing"])
+
+    def test_now_minimap_surfaces_stuck_bots_and_invalidates_stamp(self):
+        got = run_app_node(
+            FAKE_BOX
+            + r"""
+globalThis.window = {
+  addEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  dispatchEvent() {},
+  setInterval() { return 0; },
+  clearInterval() {},
+};
+globalThis.document = {
+  addEventListener() {},
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => {
+    const node = {
+      className: "",
+      style: {},
+      dataset: {},
+      children: [],
+      get firstChild() { return this.children[0]; },
+      get lastChild() { return this.children[this.children.length - 1]; },
+      setAttribute() {},
+      getAttribute: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+      append(...xs) { this.children.push(...xs); },
+      appendChild(x) { this.children.push(x); return x; },
+      remove() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      classList: { add() {}, remove() {}, toggle() {} },
+    };
+    return node;
+  },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const nowView = (await import("./app/views/now.js")).default;
+const fams = await import("./app/families.js");
+fams.learn({
+  families: [{ key: "Grug", names: ["Grug", "Ugga"] }],
+  guilds: [{ slug: "cave", name: "Cave" }],
+});
+const shape = {
+  name: "Eastern Kingdoms", aspect: 1, coast: [],
+  zones: [{ name: "StormwindCity", label: "Stormwind City", d: "M0 0 L5 5 Z", cx: 100, cy: 100, room: 40 }],
+};
+const now = 1700000000;
+const reads = {
+  "/shapes.json": { data: { "0": shape }, at: 1 },
+  "/api/map": {
+    data: {
+      dots: [
+        { name: "Grug", continent: "0", u: 0.35, v: 0.5, zone: "StormwindCity" },
+        { name: "Ugga", continent: "0", u: 0.45, v: 0.5, zone: "StormwindCity" },
+      ],
+    },
+    at: 1,
+  },
+  "/api/wall": {
+    data: {
+      members: [
+        { name: "Grug", family: "Grug", class: "warrior", class_colour: "#c79c6e", leader: true },
+        { name: "Ugga", family: "Grug", class: "priest", class_colour: "#fff" },
+      ],
+    },
+    at: 1,
+  },
+  "/api/v2/roster": {
+    data: {
+      checked_at: now,
+      members: [
+        { name: "Grug", family: "Grug", stuck: false },
+        { name: "Ugga", family: "Grug", stuck: false },
+      ],
+    },
+    at: 1,
+  },
+  "/api/v2/achievements": { data: { items: [] }, at: 1 },
+};
+const ctx = { get: (p) => reads[p] || { data: null, at: 0 } };
+const box = fakeBox(420, 294);
+const link = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+const main = {
+  querySelector: (sel) => {
+    if (sel === '[data-map-box="Grug"]') return box;
+    if (sel === '[data-minimap="Grug"]') return link;
+    return null;
+  },
+  querySelectorAll: () => [],
+};
+
+const stampHealthy = nowView.stamp(ctx);
+nowView.after(main, ctx);
+const htmlHealthy = box.innerHTML;
+
+reads["/api/v2/roster"] = {
+  data: {
+    checked_at: now,
+    members: [
+      { name: "Grug", family: "Grug", stuck: false },
+      { name: "Ugga", family: "Grug", stuck: true, since: now - 18 * 60 },
+    ],
+  },
+  at: 2,
+};
+const stampStuck = nowView.stamp(ctx);
+nowView.after(main, ctx);
+const htmlStuck = box.innerHTML;
+
+reads["/api/v2/roster"] = {
+  data: {
+    checked_at: now + 60,
+    members: [
+      { name: "Grug", family: "Grug", stuck: false },
+      { name: "Ugga", family: "Grug", stuck: true, since: now - 18 * 60 },
+    ],
+  },
+  at: 3,
+};
+const stampLater = nowView.stamp(ctx);
+
+console.log(JSON.stringify({
+  stampChangedOnStuck: stampHealthy !== stampStuck,
+  stampChangedOnDuration: stampStuck !== stampLater,
+  healthyHasRing: htmlHealthy.includes("wm-stuck-ring"),
+  healthySummaryHasStuck: htmlHealthy.includes("stuck"),
+  stuckHasRing: htmlStuck.includes('class="wm-stuck-ring"'),
+  stuckSummary: htmlStuck.includes("2 of 2 here; Grug in Stormwind City; 1 stuck"),
+  stuckDotLabel: htmlStuck.includes("Ugga (stuck 18m)"),
+}));
+"""
+        )
+        self.assertTrue(got["stampChangedOnStuck"])
+        self.assertTrue(got["stampChangedOnDuration"])
+        self.assertFalse(got["healthyHasRing"])
+        self.assertFalse(got["healthySummaryHasStuck"])
+        self.assertTrue(got["stuckHasRing"])
+        self.assertTrue(got["stuckSummary"])
+        self.assertTrue(got["stuckDotLabel"])
 
 
 if __name__ == "__main__":

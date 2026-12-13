@@ -42,7 +42,7 @@ export function roster(read) {
     if (!ok || !members.some((m) => typeof m.life === "string")) return null;
     return members.filter((m) => m.life === "ghost" || m.life === "dead");
   };
-  const stuck = () => (ok ? members.filter((m) => m && m.stuck) : null);
+  const stuck = () => (ok ? members.filter((m) => Boolean(m && m.stuck)) : null);
   return {
     ready: ok,
     members,
@@ -52,6 +52,7 @@ export function roster(read) {
     ghosts,
     ghostNames: () => new Set((ghosts() || []).map((m) => m.name)),
     stuck,
+    stuckNames: () => new Set((stuck() || []).map((m) => m.name)),
     inGuild: (guild) => (ok ? members.filter((m) => m.guild === guild) : null),
   };
 }

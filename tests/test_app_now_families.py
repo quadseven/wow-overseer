@@ -377,8 +377,7 @@ class AStalledFamilySaysWhyOnce(unittest.TestCase):
         (row,) = tree.find("families")
         zug_rail, mok_rail = rail_cards(row)
         self.assertEqual(zug_rail.all_text().count("STALLED"), 1)
-        (stage_btn,) = [n for n in zug_rail.walk() if "rail-stage" in n.classes]
-        self.assertIn("is-stalled", stage_btn.classes)
+        self.assertIn("is-stalled", zug_rail.classes)
         (stall,) = [n for n in zug_rail.walk() if "rail-stall" in n.classes]
         self.assertIn("warn", stall.classes)
         self.assertEqual(
@@ -416,7 +415,7 @@ class CardsStaySiblingsInEveryState(unittest.TestCase):
         self.assertIn(sneaky, cards[0].all_text())
         (card,) = rail_cards(row)
         self.assertIn(sneaky, card.all_text())
-        self.assertEqual(len(tree.find("rail-stage")), 1)
+        self.assertEqual(len(tree.find("rail-stage-btn")), 1)
 
 
 class TheRowFitsAPhone(unittest.TestCase):
@@ -486,9 +485,9 @@ class ThePlayerLayout(unittest.TestCase):
 
     def test_the_rail_is_a_column_of_whole_card_buttons(self):
         self.assertIn("flex-direction: column", self.rule(".fam-rail"))
-        body = self.rule(".rail-stage")
-        self.assertIn("cursor: pointer", body)
-        self.assertIn("width: 100%", body)
+        self.assertIn("width: 100%", self.rule(".fam-rail-card"))
+        self.assertIn("cursor: pointer", self.rule(".rail-meta"))
+        self.assertIn("cursor: pointer", self.rule(".rail-stage-btn"))
 
     def test_rail_thumbs_hide_the_fullscreen_button(self):
         self.assertIn("display: none", self.rule(".rail-thumb .st-full"))
@@ -598,7 +597,7 @@ class ThePlayerWall(unittest.TestCase):
         )
         (row,) = tree.find("families")
         (card,) = rail_cards(row)
-        (button,) = [n for n in card.walk() if "rail-stage" in n.classes]
+        (button,) = [n for n in card.walk() if "rail-stage-btn" in n.classes]
         self.assertEqual(button.tag, "button")
         self.assertEqual(button.attrs.get("data-stage-fam"), "Zug")
         self.assertEqual(
