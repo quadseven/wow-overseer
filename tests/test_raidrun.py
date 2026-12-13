@@ -18,6 +18,7 @@ import types
 import unittest
 import unittest.mock
 
+from _ast_cache import function_source, get_function, read_text
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
 import campaignqueue  # noqa: E402
@@ -27,7 +28,8 @@ import raidlineup  # noqa: E402
 import raidrun  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+BRIDGE_PATH = HERE / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 
 ALLIANCE = [
     {"name": n, "level": 60, "race": 1, "map_id": 0}
@@ -354,11 +356,7 @@ class TheSeatsNeedCurrentEligibility(unittest.TestCase):
 
 
 def _function(name):
-    tree = ast.parse(BRIDGE)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError("no %s in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 def _cyclomatic(fn):
@@ -406,7 +404,7 @@ def _load_drive_raid(
 ):
     """bridge._drive_raid, run for real against fakes that record order."""
     source = "\n\n".join(
-        ast.get_source_segment(BRIDGE, _function(name))
+        function_source(BRIDGE_PATH, name)
         for name in (
             "_withheld",
             "_seat_current_rows",
@@ -576,7 +574,7 @@ class TheBridgeWritesSeatsThenTheJob(unittest.TestCase):
         """_apply_queue_move sends `moltencore` to _drive_raid with the
         family's key, and never to the dungeon writer."""
         calls = []
-        source = ast.get_source_segment(BRIDGE, _function("_apply_queue_move"))
+        source = function_source(BRIDGE_PATH, "_apply_queue_move")
         namespace = {
             "raidrun": raidrun,
             "jobs": jobs,
@@ -608,7 +606,7 @@ class TheBridgeWritesSeatsThenTheJob(unittest.TestCase):
         """_apply_queue_move with move.quest does not overwrite a member whose
         current job is an active raid order (#3743)."""
         calls = []
-        source = ast.get_source_segment(BRIDGE, _function("_apply_queue_move"))
+        source = function_source(BRIDGE_PATH, "_apply_queue_move")
         namespace = {
             "raidrun": raidrun,
             "jobs": jobs,
@@ -644,7 +642,7 @@ if __name__ == "__main__":
 
 def _load_write_specs(events, members, guild="Cave", missing_table=False):
     """bridge._write_raid_specs, run for real against a recording fake."""
-    source = ast.get_source_segment(BRIDGE, _function("_write_raid_specs"))
+    source = function_source(BRIDGE_PATH, "_write_raid_specs")
 
     class MissingTable(Exception):
         pass

@@ -7,12 +7,12 @@ its own rows only, and a campaign queue that owns its job is never stomped.
 Every test here runs on fakes; none touches a database.
 """
 
-import ast
 import asyncio
 import pathlib
 import types
 import unittest
 
+from _ast_cache import function_source, get_function, load_functions, read_text
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
 import bag_pressure  # noqa: E402
@@ -25,7 +25,8 @@ import materials  # noqa: E402
 import townslot  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+BRIDGE_PATH = HERE / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 
 HORDE = townslot.Cohort(
     key="Zug", leader="Zug", names=("Oz", "Uzza", "Zork", "Zrog", "Zug")
@@ -34,20 +35,11 @@ BOLT, LINEN, THREAD = 2996, 2589, 2320
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 def _load(names, namespace):
-    module = ast.Module(body=[_function(n) for n in names], type_ignores=[])
-    code = compile(module, "bridge.py", "exec")
-    exec(code, namespace)  # noqa: S102 - bridge.py's own source
-    return namespace
+    return load_functions(BRIDGE_PATH, names, namespace)
 
 
 class _Log:
@@ -380,7 +372,7 @@ class EveryOtherFamilyGetsItsTurn(unittest.TestCase):
             ("_craft_rhythm_loop", "craft_rhythm", "_craft_rhythm_once"),
             ("_move_materials_loop", "materials", "_move_materials_once"),
         ):
-            body = ast.get_source_segment(BRIDGE, _function(loop))
+            body = function_source(BRIDGE_PATH, loop)
             with self.subTest(loop=loop):
                 self.assertIn(
                     'await self._for_other_families("%s", self.%s)' % (what, once), body
@@ -432,26 +424,26 @@ class AnotherFamilysMaterialsReachItsCrafter(unittest.TestCase):
 
 class TheWalksUseTheFamilysOwnLeaderAndSlot(unittest.TestCase):
     def test_the_supply_walk_asks_the_familys_slot_and_waits_for_its_queue(self):
-        supply = ast.get_source_segment(BRIDGE, _function("_walk_for_reagents"))
+        supply = function_source(BRIDGE_PATH, "_walk_for_reagents")
         self.assertIn("_queue_owns_job, cohort.key", supply)
-        aim = ast.get_source_segment(BRIDGE, _function("_aim_at_reagent_vendor"))
+        aim = function_source(BRIDGE_PATH, "_aim_at_reagent_vendor")
         self.assertIn("_cohort_leader, cohort.key", aim)
         self.assertIn('cohort=getattr(cohort, "key", None)', aim)
 
     def test_the_family_job_writer_asks_what_set_job_asks(self):
         """`_set_job` asks `jobs.why_not` and stands down for a queue; the
         other family's writer asks both, before any row is written."""
-        body = ast.get_source_segment(BRIDGE, _function("_set_family_job"))
+        body = function_source(BRIDGE_PATH, "_set_family_job")
         self.assertLess(body.index("jobs.why_not(mode)"), body.index("_insert_job"))
         self.assertLess(
             body.index("_queue_owns_job, cohort.key"), body.index("_insert_job")
         )
 
     def test_the_gather_walk_asks_the_familys_slot(self):
-        walk = ast.get_source_segment(BRIDGE, _function("_walk_to_gather_field"))
+        walk = function_source(BRIDGE_PATH, "_walk_to_gather_field")
         self.assertIn("_family_leader, cohort", walk)
         self.assertIn('cohort=getattr(cohort, "key", None)', walk)
-        yielded = ast.get_source_segment(BRIDGE, _function("_yield_gather_aim"))
+        yielded = function_source(BRIDGE_PATH, "_yield_gather_aim")
         self.assertIn("self._cohort_town_slot(cohort).holder", yielded)
 
 

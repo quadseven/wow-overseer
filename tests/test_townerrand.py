@@ -14,6 +14,8 @@ import pathlib
 import types
 import unittest
 
+from _ast_cache import get_functions, read_text
+
 import bag_pressure
 import claims
 import gearup
@@ -29,9 +31,8 @@ import townerrand as te
 import towntrip
 import townslot
 
-BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
-    encoding="utf-8"
-)
+BRIDGE_PATH = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 HUB = {"map_id": 0, "x": 100.0, "y": 100.0, "z": 10.0, "auctioneer": "Auctioneer"}
 HOME = {"map_id": 1, "x": -1035.1, "y": -3676.0, "z": 23.1, "bind": True}
 FACTS = {
@@ -468,15 +469,7 @@ class TheRoomTheCampaignWaitsFor(unittest.TestCase):
 
 
 def _functions(*names):
-    out = []
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in names
-        ):
-            out.append(node)
-    assert len(out) == len(names), [n.name for n in out]
-    return out
+    return get_functions(BRIDGE_PATH, *names)
 
 
 class Slot:

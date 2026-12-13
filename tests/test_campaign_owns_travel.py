@@ -34,6 +34,14 @@ import pathlib
 import types
 import unittest
 
+from _ast_cache import (
+    function_source,
+    get_function,
+    load_functions,
+    module_node_index,
+    read_text,
+)
+
 import bag_pressure
 import campaignqueue
 import claims
@@ -44,9 +52,8 @@ import townslot
 import tradechoice as real_tradechoice
 import travel
 
-BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
-    encoding="utf-8"
-)
+BRIDGE_PATH = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 
 MAILBOX = "at:1:-443.7,-2649.1,95.8"
 # The free slots after the 05:08 bag purchase: nobody is withheld.
@@ -69,19 +76,11 @@ def retaskable(aim):
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 def _load(names, namespace):
-    module = ast.Module(body=[_function(n) for n in names], type_ignores=[])
-    exec(compile(module, "bridge.py", "exec"), namespace)  # noqa: S102
-    return namespace
+    return load_functions(BRIDGE_PATH, names, namespace)
 
 
 class _Log:
@@ -991,22 +990,22 @@ class TheLearnTripsWait(unittest.TestCase):
 
 class TheWiring(unittest.TestCase):
     def test_the_queue_pass_runs_it_before_any_early_return(self):
-        body = ast.get_source_segment(BRIDGE, _function("_campaign_queue_once"))
+        body = function_source(BRIDGE_PATH, "_campaign_queue_once")
         self.assertLess(
             body.index("self._campaign_owns_travel(pending, fams)"),
             body.index("if not pending:"),
         )
 
     def test_the_sell_rows_follow_the_vendor_aim(self):
-        body = ast.get_source_segment(BRIDGE, _function("_vendor_once"))
+        body = function_source(BRIDGE_PATH, "_vendor_once")
         self.assertIn("_queue_vendor_sales(", body)
         self.assertIn("candidates, leader, aimed, mode, attempts", body)
-        queue = ast.get_source_segment(BRIDGE, _function("_queue_vendor_sales"))
+        queue = function_source(BRIDGE_PATH, "_queue_vendor_sales")
         self.assertIn("leader_walking=aimed", queue)
 
     def test_the_own_familys_learn_writers_are_gated(self):
         for name in ("_reconcile_learn_aims", "_send_trade_errand"):
-            body = ast.get_source_segment(BRIDGE, _function(name))
+            body = function_source(BRIDGE_PATH, name)
             self.assertIn("self._town_slot.learn_waits", body, name)
 
 
@@ -1048,12 +1047,10 @@ class _Conn:
 
 def _constants(*names):
     out = {}
-    for node in ast.parse(BRIDGE).body:
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in names
-        ):
+    nodes = module_node_index(BRIDGE_PATH)
+    for name in names:
+        node = nodes.get(name)
+        if isinstance(node, ast.Assign):
             exec(compile(ast.Module(body=[node], type_ignores=[]), "b", "exec"), out)  # noqa: S102
     return out
 

@@ -41,9 +41,12 @@ clothes.
 """
 
 import ast
+import functools
 import pathlib
 import re
 import unittest
+
+from _ast_cache import parse_file
 
 PACKAGE = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = PACKAGE / "bridge.py"
@@ -506,7 +509,8 @@ def _sources() -> list:
     return [p for p in sorted(PACKAGE.rglob("*.py")) if "tests" not in p.parts]
 
 
-def _statements() -> list:
+@functools.lru_cache(maxsize=1)
+def _statements() -> tuple:
     """(path, lineno, sql) for every SQL string literal the scripts execute.
 
     Implicitly concatenated literals arrive already joined - `ast` folds them
@@ -515,7 +519,7 @@ def _statements() -> list:
     """
     out = []
     for path in _sources():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = parse_file(path)
         skip = _docstring_ids(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Constant):
@@ -525,7 +529,7 @@ def _statements() -> list:
             text = " ".join(node.value.split())
             if _LOOKS_LIKE_SQL.search(text) or " JOIN " in text.upper():
                 out.append((path, node.lineno, text))
-    return out
+    return tuple(out)
 
 
 def _aliases(sql: str) -> dict:

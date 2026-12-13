@@ -21,6 +21,7 @@ import types
 import unittest
 
 import claims
+from _ast_cache import read_text
 from test_family_economy_parity import (  # noqa: F401
     ALLIANCE,
     FAKE_ASYNCIO,
@@ -33,9 +34,7 @@ from test_family_economy_parity import (  # noqa: F401
 
 import townslot  # noqa: E402
 
-BRIDGE = (pathlib.Path(__file__).resolve().parent.parent / "bridge.py").read_text(
-    encoding="utf-8"
-)
+BRIDGE = read_text(pathlib.Path(__file__).resolve().parent.parent / "bridge.py")
 
 
 class _Take:

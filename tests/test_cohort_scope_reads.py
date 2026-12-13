@@ -64,11 +64,12 @@ import re
 import sqlite3
 import unittest
 
+from _ast_cache import module_node_index
 from test_cohort_scope import (
+    BRIDGE,
     CAVE,
     OTHER,
     _assigned,
-    _bridge_source,
     _evaluate,
     _function_code,
     _sqlite,
@@ -125,11 +126,9 @@ def _module_constant(name: str):
     one. Same principle though: read it rather than restate it, so a change to
     the constant reaches these tests instead of being shadowed by a copy.
     """
-    for node in ast.parse(_bridge_source()).body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", "") == name for t in node.targets
-        ):
-            return _evaluate(node.value, {})
+    node = module_node_index(BRIDGE).get(name)
+    if isinstance(node, ast.Assign):
+        return _evaluate(node.value, {})
     raise AssertionError("%s is not a module-level constant in bridge.py" % name)
 
 

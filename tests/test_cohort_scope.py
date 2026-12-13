@@ -56,6 +56,8 @@ import re
 import sqlite3
 import unittest
 
+from _ast_cache import get_function, read_text
+
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
 
 
@@ -78,14 +80,11 @@ HISTORIC_CLEAR_ALL = "UPDATE overseer_roster SET drive_quest = 0 WHERE drive_que
 
 
 def _bridge_source() -> str:
-    return BRIDGE.read_text(encoding="utf-8")
+    return read_text(BRIDGE)
 
 
 def _function(name: str) -> ast.FunctionDef:
-    for node in ast.walk(ast.parse(_bridge_source())):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE, name)
 
 
 def _function_code(name: str) -> str:

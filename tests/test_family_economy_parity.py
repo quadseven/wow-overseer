@@ -22,6 +22,7 @@ import pathlib
 import types
 import unittest
 
+from _ast_cache import function_source, get_function, load_functions, read_text
 from test_decree_order import FakeConn, FakeCursor  # noqa: F401
 
 import claims  # noqa: E402
@@ -32,7 +33,8 @@ import natural  # noqa: E402
 import townslot  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
+BRIDGE_PATH = HERE / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 
 ALLIANCE = ["Bork", "Grog", "Grug", "Og", "Ugga"]
 HORDE = townslot.Cohort(
@@ -41,23 +43,15 @@ HORDE = townslot.Cohort(
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 def _load(names, namespace):
-    module = ast.Module(body=[_function(n) for n in names], type_ignores=[])
-    exec(compile(module, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
-    return namespace
+    return load_functions(BRIDGE_PATH, names, namespace)
 
 
 def _source(name):
-    return ast.get_source_segment(BRIDGE, _function(name))
+    return function_source(BRIDGE_PATH, name)
 
 
 class _Log:

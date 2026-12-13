@@ -24,6 +24,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import recipemanual  # noqa: E402
+from _ast_cache import module_node_index  # noqa: E402
 
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
 
@@ -92,15 +93,9 @@ class _Conn(_Cursor):
 
 def _module_node(name):
     """The module-level def or assignment `name`, lifted out of bridge.py."""
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-        if (
-            isinstance(node, ast.Assign)
-            and getattr(node.targets[0], "id", None) == name
-        ):
-            return node
+    node = module_node_index(BRIDGE).get(name)
+    if isinstance(node, (ast.FunctionDef, ast.Assign)):
+        return node
     raise AssertionError("bridge.py has no module-level def or assign " + name)
 
 
@@ -529,10 +524,7 @@ def _reconcile_ns(rows_fault):
     read replaced by one that raises `rows_fault`."""
     import asyncio
 
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-    bridge_cls = next(
-        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Bridge"
-    )
+    bridge_cls = module_node_index(BRIDGE)["Bridge"]
     method = next(
         n
         for n in bridge_cls.body

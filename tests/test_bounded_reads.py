@@ -28,12 +28,14 @@ import ast
 import asyncio
 import concurrent.futures
 import datetime
+import functools
 import pathlib
 import re
 import threading
 import unittest
 from unittest import mock
 
+from _ast_cache import parse_file
 from _stub_modules import PYMYSQL, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
@@ -77,7 +79,7 @@ def _flat(node):
 
 def _statements(path: pathlib.Path):
     """(line, text) of each whole string expression in the file."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = parse_file(path)
     parent = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -95,7 +97,8 @@ def _statements(path: pathlib.Path):
             yield node.lineno, " ".join(text.split())
 
 
-def inventory() -> list:
+@functools.lru_cache(maxsize=1)
+def inventory() -> tuple:
     """(where, table, clause) for every read of the two tables."""
     files = sorted(HERE.glob("*.py")) + sorted((HERE / "apiv2").glob("*.py"))
     out = []
@@ -110,7 +113,7 @@ def inventory() -> list:
                     clause = rest if stop is None else rest[: stop.start() + 4]
                     where = "%s:%d" % (path.relative_to(HERE), line)
                     out.append((where, table, clause))
-    return out
+    return tuple(out)
 
 
 _COL = r"\b(?:\w+\.)?"
@@ -510,7 +513,7 @@ class ModelCallsHaveTheirOwnThreads(unittest.TestCase):
         # (`to_thread(` then `_ask_llm, ...` on the next) slipped past a
         # substring check, and three such calls still held default threads
         # after #1150.
-        tree = ast.parse((HERE / "bridge.py").read_text(encoding="utf-8"))
+        tree = parse_file(HERE / "bridge.py")
         off_pool, on_pool = [], 0
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and node.args):

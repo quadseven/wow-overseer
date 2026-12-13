@@ -14,6 +14,7 @@ import pathlib
 import types
 import unittest
 
+from _ast_cache import function_source, get_function, read_text
 from test_campaign_queue import FakeWorld, _q, _queue_pass
 
 import campaignqueue  # noqa: E402
@@ -26,8 +27,9 @@ import townslot  # noqa: E402
 from test_jev_items import FakeJev  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-BRIDGE = (HERE / "bridge.py").read_text(encoding="utf-8")
-SERVER = (HERE / "map_server.py").read_text(encoding="utf-8")
+BRIDGE_PATH = HERE / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
+SERVER = read_text(HERE / "map_server.py")
 
 ROOMY = {"Zug": 20, "Oz": 20, "Uzza": 20, "Zork": 20, "Zrog": 20}
 # Room to loot, and too little to go fishing with (jev_activity.fishing_members).
@@ -456,17 +458,11 @@ class JevChooses(unittest.TestCase):
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ):
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 def _body(name):
-    return ast.get_source_segment(BRIDGE, _function(name))
+    return function_source(BRIDGE_PATH, name)
 
 
 class _Log:

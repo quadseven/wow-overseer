@@ -25,12 +25,13 @@ import contextlib
 import pathlib
 import unittest
 
+from _ast_cache import function_source, get_function, read_text
+
 import bag_pressure
 import jobs
 
-BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
-    encoding="utf-8"
-)
+BRIDGE_PATH = pathlib.Path(__file__).resolve().parents[1] / "bridge.py"
+BRIDGE = read_text(BRIDGE_PATH)
 
 NAMES = ["Grug", "Bork", "Og", "Grog", "Ugga"]
 ZF = "dungeon:zulfarrak"
@@ -39,12 +40,7 @@ MEASURED = {"Grug": 9, "Bork": 3, "Og": 11, "Grog": 6, "Ugga": 2}
 
 
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
-            node.name == name
-        ):
-            return node
-    raise AssertionError("%s not found in bridge.py" % name)
+    return get_function(BRIDGE_PATH, name)
 
 
 class Clock:
@@ -367,7 +363,7 @@ class TheFamilyLeavesTownWhenNothingWaits(unittest.TestCase):
         self.assertNotIn("Og", [n for n, _, _ in world.inserted])
 
     def test_the_queue_pass_asks_for_the_release(self):
-        body = ast.get_source_segment(BRIDGE, _function("_campaign_queue_once"))
+        body = function_source(BRIDGE_PATH, "_campaign_queue_once")
         self.assertIn("await self._leave_town_when_done(fams)", body)
         self.assertLess(
             body.index("_campaign_owns_travel("), body.index("_leave_town_when_done(")
