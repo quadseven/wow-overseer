@@ -74,8 +74,11 @@
    they jump to when it starts folded. Sections 02 to 06 are folds whose
    summary carries the section head's shape. */
 .eco-anchors {
-  position: sticky; top: 44px; z-index: 3; background: var(--color-bg);
+  position: sticky; top: var(--tabs-h); z-index: 3; background: var(--color-bg);
   display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 0;
+}
+@media (max-width: 759.98px) {
+  .eco-anchors { top: calc(var(--header-h) + env(safe-area-inset-top) + var(--tabs-h)); }
 }
 .eco-jump { min-height: 44px; padding: 0 12px; font: inherit; cursor: pointer; }
 .eco-sectitle { display: inline-flex; gap: 10px; align-items: baseline; font-size: var(--fs-3); font-weight: 500; color: var(--color-text); margin-right: auto; }

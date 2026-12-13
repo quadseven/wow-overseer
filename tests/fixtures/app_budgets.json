@@ -9,7 +9,7 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 82000,
+      "boot_sent_bytes": 84000,
       "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
@@ -80,6 +80,11 @@
         "name": "boot_sent_bytes",
         "limit": 82000,
         "reason": "Structured pageHead and mediaCtlBar primitives (#4294, #4297) plus Now summaryTone and 44px touch width on .page-head-back in app/app.css; 80,259 bytes sent with headroom."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 84000,
+        "reason": "Added token-driven scroll-padding :has() rules, restored inset :focus-visible outlines, and dismissible update toast in app/tokens.css, app/app.css, and app/update.js for WCAG 2.2 SC 2.4.11 and 2.4.7."
       }
     ]
   }

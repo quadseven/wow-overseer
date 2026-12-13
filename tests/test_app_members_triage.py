@@ -480,7 +480,7 @@ class TheTriageCss(unittest.TestCase):
     def test_the_triage_bar_is_sticky(self):
         rule = self._rule(".ro-triage")
         self.assertIn("position: sticky", rule)
-        self.assertIn("top: 44px", rule)
+        self.assertIn("top: var(--tabs-h)", rule)
 
     def test_the_card_blocker_clamps_to_two_lines(self):
         self.assertIn("-webkit-line-clamp: 2", self._rule(".ro-blocker"))

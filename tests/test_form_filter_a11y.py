@@ -772,10 +772,14 @@ class OperatorPersistentFormAndFocus(unittest.TestCase):
 
 
 class FocusRingAndCssRules(unittest.TestCase):
-    def test_op_answer_focus_visible_overrides_global_tabindex_suppression(self):
+    def test_op_answer_and_tabindex_targets_show_focus_visible_outline(self):
         app_css = (APP / "app.css").read_text(encoding="utf-8")
         op_css = (APP / "views" / "operator.css").read_text(encoding="utf-8")
-        self.assertIn('[tabindex="-1"]:focus-visible { outline: none; }', app_css)
+        self.assertNotIn('[tabindex="-1"]:focus-visible { outline: none; }', app_css)
+        self.assertRegex(
+            app_css,
+            r'\[tabindex="-1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)',
+        )
         self.assertRegex(
             op_css,
             r'\.op-answer\[tabindex="-1"\]:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--color-accent\)',

@@ -43,6 +43,8 @@ export function routePath(hash) { return String(hash || "").split("?")[0]; }
 let served = "";
 let pending = false;
 let toast = null;
+let priorFocus = null;
+let toastKeydown = null;
 
 export function pendingUpdate() { return pending; }
 
@@ -58,15 +60,50 @@ export function check() {
   return load(REALM).then(examine);
 }
 
+export function dismissToast() {
+  if (!toast) return;
+  const currentToast = toast;
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const focusInToast = !!(active && currentToast.contains && currentToast.contains(active));
+  toast = null;
+  if (toastKeydown && typeof document !== "undefined" && document.removeEventListener) {
+    document.removeEventListener("keydown", toastKeydown);
+  }
+  toastKeydown = null;
+  if (currentToast.remove) currentToast.remove();
+  else if (currentToast.parentNode && currentToast.parentNode.removeChild) currentToast.parentNode.removeChild(currentToast);
+  if (focusInToast) {
+    const target = (priorFocus && priorFocus.isConnected !== false && typeof priorFocus.focus === "function")
+      ? priorFocus
+      : (typeof document !== "undefined" && document.getElementById ? document.getElementById("main") : null);
+    if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+  }
+  priorFocus = null;
+}
+
 function showToast() {
   if (toast || typeof document === "undefined") return;
   toast = document.createElement("div");
   toast.className = "update-toast";
   toast.setAttribute("role", "status");
-  toast.innerHTML = html`<button type="button" class="update-btn" data-update="reload"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i><span>Updated, tap to refresh</span></button>`.s;
-  toast.addEventListener("click", (e) => {
-    if (e.target.closest('[data-update="reload"]')) reloadHere();
+  // nosemgrep: elder-js-unescaped-html-sink -- static markup escaped via ui.js html tag
+  toast.innerHTML = html`<button type="button" class="update-btn" data-update="reload"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i><span>Updated, tap to refresh</span></button><button type="button" class="update-dismiss" data-update="dismiss" aria-label="Dismiss update notice"><i class="ph ph-x" aria-hidden="true"></i></button>`.s;
+  toast.addEventListener("focusin", (e) => {
+    if (e && e.relatedTarget && (!toast.contains || !toast.contains(e.relatedTarget))) {
+      priorFocus = e.relatedTarget;
+    }
   });
+  toast.addEventListener("click", (e) => {
+    if (!e || !e.target || !e.target.closest) return;
+    if (e.target.closest('[data-update="reload"]')) reloadHere();
+    else if (e.target.closest('[data-update="dismiss"]')) dismissToast();
+  });
+  toastKeydown = (e) => {
+    if (!toast || !e || e.key !== "Escape") return;
+    if (e.preventDefault) e.preventDefault();
+    dismissToast();
+  };
+  document.addEventListener("keydown", toastKeydown);
   document.body.appendChild(toast);
 }
 
