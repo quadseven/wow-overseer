@@ -696,6 +696,34 @@ class ABossCreditIsMovement(unittest.TestCase):
         self.assertIn("kind = %s", sql)
         self.assertEqual("boss", params[-1])
 
+    def test_moved_sql_groups_by_character_and_kind_and_folds_newest_per_member(self):
+        rules = roster_rules() + [
+            (
+                ("FROM overseer_event",),
+                [
+                    {"name": "Grug", "kind": "quest_done", "at": NOW - 7200},
+                    {"name": "Grug", "kind": "level", "at": NOW - 1800},
+                    {"name": "Grug", "kind": "equip", "at": NOW - 3600},
+                ],
+            )
+        ]
+        ctx, log = ctx_for(rules, server())
+        code, payload = members.stuck({}, ctx)
+        self.assertEqual(200, code)
+        grug = {m["name"]: m for m in payload["members"]}["Grug"]
+        # Newest of the three kinds is NOW - 1800 (30 min ago), not the last row.
+        self.assertEqual(("stall", NOW - 1800), (grug["kind"], grug["since"]))
+        sql = next(q for q, _ in log if "FROM overseer_event" in q)
+        self.assertIn("GROUP BY character_name, kind", sql)
+        self.assertNotIn("last_seen >", sql)
+
+    def test_boss_sql_uses_derived_table_join_grouped_by_leader_and_kind(self):
+        self.assertIn("JOIN (", members.BOSS_SQL)
+        self.assertIn("GROUP BY leader_name, kind", members.BOSS_SQL)
+        self.assertIn("ON e.id = latest.id", members.BOSS_SQL)
+        self.assertNotIn("WHERE id IN (", members.BOSS_SQL)
+        self.assertNotIn("created_at >", members.BOSS_SQL)
+
 
 # ---- upgrades now --------------------------------------------------------------------
 

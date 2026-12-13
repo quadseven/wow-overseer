@@ -243,6 +243,24 @@ class TheAudit(unittest.TestCase):
         code, payload, log = run(roster={}, guildmates=())
         self.assertEqual((code, payload["members"], log), (200, [], []))
 
+    def test_multi_kind_moved_rows_fold_to_newest_timestamp(self):
+        rules = [
+            (
+                ("overseer_event",),
+                [
+                    {"name": "Grug", "kind": "quest_done", "at": NOW - 7200},
+                    {"name": "Grug", "kind": "level", "at": NOW - 300},
+                    {"name": "Grug", "kind": "equip", "at": NOW - 3600},
+                ],
+            ),
+            *[r for r in RULES if r[0] != ("overseer_event",)],
+        ]
+        _code, payload, _log = run(rules=rules)
+        by = {m["name"]: m for m in payload["members"]}
+        self.assertEqual(by["Grug"]["since_moved_s"], 300)
+        self.assertEqual(by["Ugga"]["since_moved_s"], 300)
+        self.assertNotIn("Grug", payload["stalled"])
+
 
 if __name__ == "__main__":
     unittest.main()

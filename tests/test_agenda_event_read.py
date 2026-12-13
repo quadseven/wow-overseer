@@ -128,8 +128,20 @@ class TheReadIsIndexBacked(unittest.TestCase):
                 (
                     "ALTER TABLE overseer_event ADD KEY idx_character_kind_last_seen "
                     "(character_name, kind, last_seen)"
-                )
+                ),
+                (
+                    "ALTER TABLE overseer_event ADD KEY idx_character_kind_subject_first "
+                    "(character_name, kind, subject_id, first_seen)"
+                ),
             ],
+        )
+
+    def test_the_bridge_ensures_chronicle_first_kill_index(self):
+        alters = _index_columns()
+        self.assertIn(
+            "ALTER TABLE overseer_event ADD KEY idx_character_kind_subject_first "
+            "(character_name, kind, subject_id, first_seen)",
+            alters,
         )
 
     def test_the_statement_is_a_loose_index_scan_of_that_index(self):

@@ -128,21 +128,27 @@ LEVELED_SQL = (
 LEVEL_DAYS = 30
 # When each family member last made progress: the Now page's STALLED reading
 # (agenda.MOVEMENT_KINDS, a quest, level or gear change; deaths are not).
+# Grouped by (character_name, kind) to match idx_character_kind_last_seen
+# for a loose index scan; newest_moved() folds per-kind rows to {name: max(at)}.
 MOVED_SQL = (
-    "SELECT character_name AS name, UNIX_TIMESTAMP(MAX(last_seen)) AS at "
+    "SELECT character_name AS name, kind, UNIX_TIMESTAMP(MAX(last_seen)) AS at "
     "FROM overseer_event WHERE character_name IN ({holes}) "
-    "AND kind IN ({kinds}) GROUP BY character_name"
+    "AND kind IN ({kinds}) GROUP BY character_name, kind"
 )
 # Each family leader's newest boss credit (#1314). A campaign repeating one
 # dungeon writes no quest, level or equip to overseer_event, and the encounter
 # credit in the run's event log is its only progress: Zug's family was called
 # stuck 33 minutes on its ninth Blackfathom run while two bosses fell. Only
 # `boss` rows are read, so phase changes, dc_on and deaths cannot reset a stall.
+# Joined against a (leader_name, kind) derived table so InnoDB resolves MAX(id)
+# via idx_leader_kind (leader_name, kind, id) with one seek per leader.
 BOSS_SQL = (
-    "SELECT leader_name AS name, UNIX_TIMESTAMP(created_at) AS at, detail "
-    "FROM overseer_dungeon_run_event WHERE id IN ("
-    "SELECT MAX(id) FROM overseer_dungeon_run_event "
-    "WHERE leader_name IN ({holes}) AND kind = %s GROUP BY leader_name)"
+    "SELECT e.leader_name AS name, UNIX_TIMESTAMP(e.created_at) AS at, e.detail "
+    "FROM overseer_dungeon_run_event e "
+    "JOIN ("
+    "SELECT leader_name, MAX(id) AS id FROM overseer_dungeon_run_event "
+    "WHERE leader_name IN ({holes}) AND kind = %s GROUP BY leader_name, kind"
+    ") latest ON e.id = latest.id"
 )
 # The asker key is named because MySQL drops both keys for a long asker list
 # (every guild member) and reads the whole, never-pruned table: EXPLAIN type
@@ -365,7 +371,7 @@ def _read(ctx, names: list) -> dict:
         "snaps": snaps,
         "asks": asks,
         "jobs": jobs,
-        "moved": {r["name"]: int(r["at"]) for r in moved or () if r.get("at")},
+        "moved": newest_moved(moved),
         "credits": {
             r["name"]: {"at": int(r["at"]), "detail": str(r.get("detail") or "")}
             for r in credits or ()
@@ -377,6 +383,19 @@ def _read(ctx, names: list) -> dict:
         "leveled": {r["name"]: int(r["at"]) for r in leveled or () if r.get("at")},
         "now_at": now_at,
     }
+
+
+def newest_moved(rows) -> dict[str, int]:
+    """Fold per-(name, kind) MOVED_SQL rows to {name: max(at)}."""
+    out: dict[str, int] = {}
+    for r in rows or ():
+        at = r.get("at")
+        if at:
+            name = r["name"]
+            val = int(at)
+            if name not in out or val > out[name]:
+                out[name] = val
+    return out
 
 
 # --------------------------------------------------------------------- words --
