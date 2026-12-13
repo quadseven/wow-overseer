@@ -85,7 +85,7 @@ def render(module, script, hash_="#/m/Grug", phone=False):
     return json.loads(out.stdout)
 
 
-def member(blocker=""):
+def member(blocker="", stuck=False, step="Questing"):
     return {
         "name": "Grug",
         "guild": "Cave",
@@ -96,8 +96,8 @@ def member(blocker=""):
         "zone": "Eastern Plaguelands",
         "online": True,
         "life": "alive",
-        "stuck": False,
-        "step": "Questing",
+        "stuck": stuck,
+        "step": step,
         "blocker": blocker,
         "since": None,
     }
@@ -106,8 +106,14 @@ def member(blocker=""):
 ROSTER = {"members": [member()], "checked_at": 1_800_000_000, "basis": ""}
 
 
-def render_member(tab, reads, hash_=None, phone=False, blocker=""):
-    roster = {"members": [member(blocker)], "checked_at": 1_800_000_000, "basis": ""}
+def render_member(
+    tab, reads, hash_=None, phone=False, blocker="", stuck=False, step="Questing"
+):
+    roster = {
+        "members": [member(blocker=blocker, stuck=stuck, step=step)],
+        "checked_at": 1_800_000_000,
+        "basis": "",
+    }
     all_reads = {"/api/v2/roster": roster}
     all_reads.update(reads)
     return render(
@@ -674,6 +680,136 @@ class ThePhoneStylesheet(unittest.TestCase):
         self.assertIn(".inv-dim", CSS)
         self.assertIn("opacity: .18", CSS)
         self.assertIn(".pf-cmd[hidden]", CSS)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheMemberHeaderAndGearSummary(unittest.TestCase):
+    def _armory(self, ilvl=50, weakest=None):
+        return {
+            "member": {
+                "present": True,
+                "name": "Grug",
+                "level": 60,
+                "race": "Human",
+                "class": "Warrior",
+                "guild": "Cave",
+                "online": True,
+                "faction": "alliance",
+                "portrait": {},
+                "gear": {
+                    "average_item_level": ilvl,
+                    "worn": 16,
+                    "slots": 17,
+                    "empty_slots": [],
+                },
+                "weakest": weakest,
+                "slots": [],
+                "stats": {"rows": [], "gloss": ""},
+                "spec": None,
+            },
+            "doll": {"left": [], "right": []},
+        }
+
+    def _training(self, trainable_count=2):
+        return {
+            "line": "2 spells waiting",
+            "cap": 60,
+            "basis": "",
+            "spells": {
+                "learned": [],
+                "trainable": [
+                    {"spell": 100 + i, "level": 40, "cost": 1000}
+                    for i in range(trainable_count)
+                ],
+                "trainable_cost": 2000,
+                "needs": [],
+                "above": [],
+            },
+            "trades": [],
+        }
+
+    def test_header_status_stays_visible_across_tabs_when_stuck(self):
+        for tab in ("overview", "gear", "quests", "bags", "activity"):
+            with self.subTest(tab=tab):
+                out = render_member(
+                    tab,
+                    {},
+                    stuck=True,
+                    step="Walking to vendor",
+                    blocker="bags full",
+                )
+                self.assertIn(
+                    '<p class="pf-status" data-tone="warn">Stuck on Walking to vendor: bags full</p>',
+                    out,
+                )
+
+    def test_header_status_reports_current_step_when_not_stuck(self):
+        out = render_member("gear", {}, stuck=False, step="Questing in Westfall")
+        self.assertIn(
+            '<p class="pf-status">Current step: Questing in Westfall</p>', out
+        )
+
+    def test_header_status_reports_missing_stuck_fields_as_not_measured(self):
+        out = render_member("quests", {}, stuck=True, step="", blocker="")
+        self.assertIn("step not measured", out)
+        self.assertIn("blocker not measured", out)
+
+    def test_gear_tab_leads_with_ilvl_weakest_slot_and_trainable_spells(self):
+        out = render_member(
+            "gear",
+            {
+                "/api/armory/member?name=Grug": self._armory(
+                    ilvl=48,
+                    weakest={
+                        "slot": "feet",
+                        "said": "feet, item level 22 at level 60",
+                        "flagged": True,
+                    },
+                ),
+                "/api/v2/training?name=Grug": self._training(trainable_count=2),
+            },
+        )
+        start = out.index('<p class="muted pf-gear-summary">')
+        end = out.index("</p>", start)
+        line = out[start:end]
+        self.assertIn("Average item level 48", line)
+        self.assertIn("weakest slot feet, item level 22 at level 60", line)
+        self.assertIn("2 trainable spells", line)
+        self.assertLess(start, out.index('<div class="pf-gear">'))
+
+    def test_gear_tab_summary_omits_unflagged_weakest_and_handles_zero_trainable(self):
+        out = render_member(
+            "gear",
+            {
+                "/api/armory/member?name=Grug": self._armory(
+                    ilvl=55,
+                    weakest={
+                        "slot": "feet",
+                        "said": "feet, item level 45 at level 60",
+                        "flagged": False,
+                    },
+                ),
+                "/api/v2/training?name=Grug": self._training(trainable_count=0),
+            },
+        )
+        start = out.index('<p class="muted pf-gear-summary">')
+        end = out.index("</p>", start)
+        line = out[start:end]
+        self.assertIn("Average item level 55", line)
+        self.assertNotIn("weakest slot", line)
+        self.assertIn("no trainable spells", line)
+
+    def test_gear_tab_summary_reports_loading_reads_as_not_measured(self):
+        out = render_member("gear", {})
+        start = out.index('<p class="muted pf-gear-summary">')
+        end = out.index("</p>", start)
+        line = out[start:end]
+        self.assertIn(
+            'Average item level <span class="unmeasured">not measured</span>', line
+        )
+        self.assertIn(
+            'trainable spells <span class="unmeasured">not measured</span>', line
+        )
 
 
 if __name__ == "__main__":
