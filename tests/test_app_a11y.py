@@ -359,6 +359,40 @@ class TheTouchTargets(unittest.TestCase):
         res = self._run_touch_audit("economy", markup)
         self.assertEqual(res["offenders"], [], res["offenders"])
 
+    def test_gaming_links_are_44px_on_touch(self):
+        markup = (
+            '<div class="grid">'
+            '<article class="card"><div class="row"><span class="card-title">Grug</span>'
+            '<a href="#/now/family/grug">Family board</a></div></article>'
+            '<article class="card"><div class="row"><span class="card-title">Zug</span>'
+            '<a href="#/now/family/zug">Family board</a></div></article>'
+            "</div>"
+            '<div class="grid">'
+            '<article class="card"><div class="row">'
+            '<a class="card-title" href="#/guilds/cave">Cave</a>'
+            '<span class="tag tag-neutral">Grug</span></div>'
+            "<span>3 of 40 raid-ready (level 60)</span></article>"
+            '<article class="card"><div class="row">'
+            '<a class="card-title" href="#/guilds/bonkers">Bonkers</a>'
+            '<span class="tag tag-neutral">Zug</span></div>'
+            "<span>1 of 40 raid-ready (level 60)</span></article>"
+            "</div>"
+            '<article class="card"><div class="row">'
+            '<span class="card-title">Blackrock Depths clear</span>'
+            '<span class="tag tag-accent">Live</span></div>'
+            '<div class="row"><span>Blackrock Depths</span>'
+            '<span class="muted">2026-12-12T23:00:00.000Z</span>'
+            '<a href="#/runs/42">Open the overseer story</a></div></article>'
+            '<div class="grid"><article class="card"><div class="row">'
+            '<button class="item q4" type="button"><span class="nm">Epic Helm</span></button>'
+            '<span class="tag tag-neutral">Epic</span></div>'
+            '<a href="#/guilds/cave/chronicle?kind=loot">Won Epic Helm</a>'
+            '<span class="muted">Cave Chronicle</span></article></div>'
+        )
+        res = self._run_touch_audit("gaming", markup)
+        self.assertEqual(res["total"], 7)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
     def test_short_shared_controls_are_44px_wide_on_touch(self):
         markup = (
             '<button class="chip" type="button">All</button>'
