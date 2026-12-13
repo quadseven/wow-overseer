@@ -290,6 +290,7 @@ console.log(JSON.stringify({ markup, readText: read.textContent }));
         self.assertIn(
             '<div class="histo-scroll" data-no-swipe><div class="histo"', got["markup"]
         )
+        # Expected value: the bar aria-label is the announcement text the PR (Refs #748, WCAG 2.2 SC 4.1.3 status messages) requires the histogram live region to repeat verbatim.
         self.assertEqual(got["readText"], "10-11: 2 members")
 
 
@@ -318,6 +319,7 @@ console.log(JSON.stringify({
             'role="status" aria-live="polite" data-slot="clipboard-status"', got["html"]
         )
         # Sidebar footer, mobile stage strip, mobile topbar = 3 refresh triggers.
+        # Expected value 3: the three places the PR body (Refs #748) lists for the Refresh control; each is a separate mount in app/shell.js.
         self.assertEqual(got["refreshCount"], 3)
         self.assertIn(
             'data-action="slash-shortcut" data-slot="slash-toggle"', got["html"]

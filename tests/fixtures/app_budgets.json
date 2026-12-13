@@ -89,7 +89,7 @@
       {
         "name": "boot_sent_bytes",
         "limit": 86000,
-        "reason": "Added shared copyButton primitive, scrollable 24px histogram targets, single-pointer Refresh controls, and disableable slash shortcut toggle across app/ui.js, app/shell.js, app/search.js, app/store.js, app/main.js, and app/app.css for WCAG 2.2 SC 2.1.1, 2.1.4, 2.5.7, and 2.5.8 (85,130 bytes sent with headroom)."
+        "reason": "Added shared copyButton primitive, scrollable 24px histogram targets, single-pointer Refresh controls, and disableable slash shortcut toggle across app/ui.js, app/shell.js, app/search.js, app/store.js, app/main.js, and app/app.css for WCAG 2.2 SC 2.1.1, 2.1.4, 2.5.7, and 2.5.8 (measured 85,130 bytes sent by scripts/app_budget.py measure() on this head, 870 bytes under the limit)."
       }
     ]
   }
