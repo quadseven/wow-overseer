@@ -29,9 +29,21 @@ def tearDownModule():
     pass
 
 
-def story(at, entry=1000, name="A test sword", quality=4, guild="Bonkers", line="Alpha looted it"):
+def story(
+    at,
+    entry=1000,
+    name="A test sword",
+    quality=4,
+    guild="Bonkers",
+    line="Alpha looted it",
+):
     return {
-        "item": {"entry": entry, "name": name, "quality": quality, "quality_name": "epic"},
+        "item": {
+            "entry": entry,
+            "name": name,
+            "quality": quality,
+            "quality_name": "epic",
+        },
         "guild": guild,
         "line": line,
         "at": at,
@@ -39,8 +51,16 @@ def story(at, entry=1000, name="A test sword", quality=4, guild="Bonkers", line=
     }
 
 
-def loot_payload(stories, empty="No rare, epic or legendary item has been looted, handed over or equipped yet."):
-    return {"stories": stories, "more": max(0, len(stories) - 30), "empty": empty, "basis": "basis"}
+def loot_payload(
+    stories,
+    empty="No rare, epic or legendary item has been looted, handed over or equipped yet.",
+):
+    return {
+        "stories": stories,
+        "more": max(0, len(stories) - 30),
+        "empty": empty,
+        "basis": "basis",
+    }
 
 
 def context(payload=None, error=None):
@@ -74,7 +94,9 @@ class TheLootPage(unittest.TestCase):
         # A newer story landing at the head moves no page already being read.
         code, second = get(
             {"limit": ["2"], "cursor": [page["next_cursor"]]},
-            loot_payload([story("2026-12-02T12:00:00", entry=4, name="D sword"), *rows]),
+            loot_payload(
+                [story("2026-12-02T12:00:00", entry=4, name="D sword"), *rows]
+            ),
         )
         self.assertEqual(code, 200)
         self.assertEqual([s["item"]["entry"] for s in second["data"]["stories"]], [1])
@@ -103,7 +125,10 @@ class TheLootPage(unittest.TestCase):
     def test_an_empty_loot_read_keeps_its_own_words(self):
         _code, got = get({}, loot_payload([]))
         self.assertEqual(got["data"]["stories"], [])
-        self.assertEqual(got["data"]["empty"], "No rare, epic or legendary item has been looted, handed over or equipped yet.")
+        self.assertEqual(
+            got["data"]["empty"],
+            "No rare, epic or legendary item has been looted, handed over or equipped yet.",
+        )
         self.assertFalse(got["data"]["page"]["more_in_window"])
 
     def test_cursor_filters_to_stories_older_than_the_mark(self):
@@ -118,7 +143,9 @@ class TheLootPage(unittest.TestCase):
         cursor = first["data"]["page"]["next_cursor"]
         code, second = get({"limit": ["2"], "cursor": [cursor]}, loot_payload(rows))
         self.assertEqual(code, 200)
-        self.assertEqual([s["item"]["entry"] for s in second["data"]["stories"]], [2, 1])
+        self.assertEqual(
+            [s["item"]["entry"] for s in second["data"]["stories"]], [2, 1]
+        )
 
     def test_a_missing_or_wrong_shaped_empty_is_named_partial(self):
         for payload in ({"stories": []}, {"stories": [], "empty": 7}):
@@ -133,7 +160,12 @@ class TheLootPage(unittest.TestCase):
 
         def read(_ctx):
             calls.append(1)
-            return loot_payload([story("2026-12-01T12:00:00", entry=2), story("2026-12-01T11:00:00", entry=1)])
+            return loot_payload(
+                [
+                    story("2026-12-01T12:00:00", entry=2),
+                    story("2026-12-01T11:00:00", entry=1),
+                ]
+            )
 
         shared = __import__("readcache").ReadCache(
             5.0, open_reader=lambda: contextlib.nullcontext(None)
@@ -156,7 +188,9 @@ class TheLootPage(unittest.TestCase):
             {"cursor": ["x", "y"]},
         ):
             with self.subTest(query=query):
-                code, _payload = get(query, loot_payload([story("2026-12-01T12:00:00", entry=1)]))
+                code, _payload = get(
+                    query, loot_payload([story("2026-12-01T12:00:00", entry=1)])
+                )
                 self.assertEqual(code, 400)
 
 

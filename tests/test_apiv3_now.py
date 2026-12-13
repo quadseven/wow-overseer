@@ -349,7 +349,9 @@ class TheRoute(unittest.TestCase):
         self.assertIn("/api/v3/now", apiv3.ROUTES)
         code, payload = apiv3.handle("/api/v3/nope", {}, context())
         self.assertEqual(code, 404)
-        self.assertEqual(payload["endpoints"], ["/api/v3/clips", "/api/v3/loot", "/api/v3/now"])
+        self.assertEqual(
+            payload["endpoints"], ["/api/v3/clips", "/api/v3/loot", "/api/v3/now"]
+        )
 
     def test_a_healthy_now_is_one_envelope_with_shell_facts(self):
         reader = FakeReader(
