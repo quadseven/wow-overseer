@@ -1,12 +1,46 @@
 /* The world map page (#/now/map). The map itself is styled in now.css. */
 
-.wm-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.wm-status {
+  font-size: var(--fs-2); color: var(--color-text); line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.wm-warn {
+  border: 1px solid var(--warn-line); border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warn) 10%, var(--color-surface));
+  overflow: hidden;
+}
+.wm-warn > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 10px 14px;
+  cursor: pointer; list-style: none; color: var(--warn); font-weight: 500; font-size: var(--fs-2);
+}
+.wm-warn > summary::-webkit-details-marker { display: none; }
+.wm-warn > summary:hover { background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.wm-warn > summary:focus-visible {
+  outline: 2px solid var(--color-accent); outline-offset: -2px; border-radius: var(--radius-md);
+}
+.wm-warn-caret { flex-shrink: 0; font-size: 16px; transition: transform .15s; }
+.wm-warn[open] > summary .wm-warn-caret { transform: rotate(90deg); }
+.wm-warn-title { min-width: 0; overflow-wrap: anywhere; }
+.wm-warn-body {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 12px 38px;
+  border-top: 1px solid color-mix(in srgb, var(--warn-line) 50%, transparent);
+  font-size: var(--fs-1); color: var(--color-neutral-200);
+}
+.wm-warn-item { overflow-wrap: anywhere; }
+
+.wm-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 0; }
 .wm-chip {
-  min-height: 44px; padding: 8px 14px; border-radius: 999px; cursor: pointer; text-align: left;
+  min-height: 44px; max-width: 100%; padding: 8px 14px; border-radius: 999px; cursor: pointer;
+  text-align: left; overflow-wrap: anywhere;
   border: 1px solid var(--color-divider); background: var(--color-surface); color: var(--color-text); font-size: var(--fs-2);
 }
 .wm-chip:disabled { opacity: .55; cursor: default; }
-.wm-hint { margin-top: 8px; }
+.wm[data-map-box="full"] { height: clamp(360px, 58vh, 640px); }
+@media (max-width: 759.98px) {
+  .wm[data-map-box="full"] { height: clamp(300px, 50vh, 460px); }
+  .wm-warn-body { padding-left: 14px; }
+}
+.wm-hint { margin-top: 0; }
 .where-more { margin-top: 6px; min-height: 44px; }
 
 .where { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; }

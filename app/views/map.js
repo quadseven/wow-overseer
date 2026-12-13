@@ -2,7 +2,7 @@
 // with both families and their guildmates placed from /api/map. Drag to pan,
 // wheel or the buttons to zoom, a dot opens the member.
 
-import { html, raw, plural, state, classVar } from "../ui.js";
+import { html, raw, plural, state, classVar, notMeasured } from "../ui.js";
 import * as D from "./now/data.js";
 import * as wm from "./now/worldmap.js";
 import { stopPicture } from "./_spectate.js";
@@ -144,6 +144,44 @@ function familyChips(m) {
 // its show-all is tapped.
 const shownZones = new Set();
 
+// Whether the operator opened the attention disclosure above the map, kept
+// across periodic redraws.
+let warnOpen = false;
+
+function statusSummary(m) {
+  const roster = m.rosterReady ? html`Roster total: ${m.who.size}.` : html`Roster: ${notMeasured()}.`;
+  return html`<p class="wm-status num">Of ours on this continent: ${m.counts.placed} placed, ${m.counts.instanced} in an instance, ${m.counts.unread} position not read.
+${roster}</p>`;
+}
+
+function warningBar(m) {
+  const tags = [];
+  const items = [];
+  if (!m.rosterReady) {
+    tags.push("roster unavailable");
+    items.push("The roster did not answer. Counts cover the members the map knows about.");
+  }
+  if (m.offMap.length) {
+    tags.push(m.offMap.length + " off-map");
+    items.push("Not on a map this page draws: " + offMapText(m.offMap) + ".");
+  }
+  if (m.unread.length) {
+    tags.push(plural(m.unread.length, "unread position"));
+    items.push("Position not read on either map (" + m.unread.length + "): " + m.unread.join(", ") + ".");
+  }
+  if (m.map.unplaced > 0) {
+    tags.push(m.map.unplaced + " unplaced in world");
+    items.push(plural(m.map.unplaced, "character") + " in the world could not be placed on any map.");
+  }
+  if (!items.length) return "";
+  const headline = plural(items.length, "item") + (items.length === 1 ? " needs" : " need") + " attention: " + tags.join(", ");
+  return html`<details class="wm-warn" data-map-warn${warnOpen ? raw(" open") : ""}>
+<summary><i class="ph ph-caret-right wm-warn-caret" aria-hidden="true"></i><span class="wm-warn-title num">${headline}</span></summary>
+<div class="wm-warn-body">
+${items.map((text) => html`<p class="wm-warn-item">${text}</p>\n`)}</div>
+</details>`;
+}
+
 function whereList(m) {
   const byZone = new Map();
   m.dots.forEach((d) => {
@@ -179,21 +217,21 @@ export default {
       return html`${head}${failed ? state("error", "The world did not answer", "Positions come from /api/map, which did not answer, so no dot is drawn.") : html`<div class="wm"><div class="wm-wait">Unrolling the map...</div></div>`}`;
     }
     if (m.missing) return html`${head}${state("unmeasured", "This continent is not drawn", "shapes.json has no shape for it, so no position can be placed on it.")}`;
-    return html`${head}${familyChips(m)}
+    return html`${head}
+${statusSummary(m)}
+${warningBar(m)}
+${familyChips(m)}
 <div class="wm" data-map-box="full"></div>
 <p class="dim small wm-hint">Drag to pan. Pinch or use the buttons to zoom. Tap a dot for the member, tap a zone to see who is in it.</p>
-${m.rosterReady ? "" : html`<p class="dim small">The roster did not answer. Counts cover the members the map knows about.</p>`}
-<p class="dim small">Of ours on this continent: ${m.counts.placed} placed${SEP}${m.counts.instanced} in an instance${SEP}${m.counts.unread} position not read.</p>
-${m.offMap.length ? html`<p class="dim small">Not on a map this page draws: ${offMapText(m.offMap)}.</p>` : ""}
-${m.unread.length ? html`<p class="dim small">Position not read on either map (${m.unread.length}): ${m.unread.join(", ")}.</p>` : ""}
-${m.rosterReady ? html`<p class="dim small">Roster total: ${m.who.size}.</p>` : ""}
-${m.map.unplaced ? html`<p class="dim small">${plural(m.map.unplaced, "character")} in the world could not be placed on any map.</p>` : ""}
 ${whereList(m)}`;
   },
   after(main, ctx) {
     stopPicture();
     const m = model(ctx);
     if (!m || m.missing) return;
+    main.querySelectorAll("[data-map-warn]").forEach((el) => el.addEventListener("toggle", () => {
+      warnOpen = !!el.open;
+    }));
     main.querySelectorAll("[data-showall]").forEach((b) => b.addEventListener("click", () => {
       shownZones.add(b.getAttribute("data-showall"));
       window.dispatchEvent(new Event("overseer:redraw"));
