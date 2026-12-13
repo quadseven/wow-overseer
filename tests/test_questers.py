@@ -3304,6 +3304,104 @@ class ASummonedObjectEnder(unittest.TestCase):
         self.assertNotEqual(p.move.kind, classquest.ABANDON)
 
 
+class AQuestOnlyAChestHolds(unittest.TestCase):
+    """A required item no creature drops that a spawned chest holds: the
+    no-creature diagnostic does not call the quest unsourceable, the nearest
+    reachable chest is the move, and a stall of it is plain STALLED
+    (quest 808 Minshina's Skull, #3679; quest 947 Cave Mushrooms above)."""
+
+    def test_minshinas_skull_chest_source_is_not_unsourced(self):
+        # Quest 808, Minshina's Skull (#3679): requires 1x Minshina's Skull
+        # (4864), which no creature drops. The catalogue reads it as a chest
+        # row: gameobject loot entry 2424 holds the item in the Imprisoned
+        # Darkspear (gameobject 3237), three spawns on map 1 in Durotar. The
+        # stale rows that read the loot entry as a creature and broke the
+        # quest as unsourceable predate the chest pass; with the object
+        # spawned the pass selects the reachable chest instead.
+        skull = quest(808, DUROTAR, 9, min_level=4, title="Minshina's Skull")
+        skull.update(npc_count1=0, item1=4864, item_count1=1)
+        cat = world(
+            extra_quests=[skull],
+            extra_givers=[
+                giver(808, role, 8080, 880, 0, 0, map_id=1, name="Minshina")
+                for role in ("start", "end")
+            ],
+            extra_objects=[
+                {
+                    "guid": 8081 + i,
+                    "entry": 3237,
+                    "map_id": 1,
+                    "x": 100.0 + 10.0 * i,
+                    "y": 0.0,
+                    "name": "Imprisoned Darkspear",
+                    "creature": False,
+                }
+                for i in range(3)
+            ],
+            extra_chests=[{"item": 4864, "entry": 3237}],
+        )
+        q = cat.quest(808)
+        # The ticket's own premise: the skull is a required item and no
+        # creature drops it.
+        self.assertEqual(q.items, ((4864, 1),))
+        self.assertEqual(q.drops, ())
+        # The no-creature diagnostic: the chest holds the skull, so nothing
+        # of the quest is unsourced and the quest has a chest to open.
+        self.assertEqual(classquest.unsourced_items(q), ())
+        self.assertTrue(questers._chested(q))
+        self.assertEqual(
+            {(u.verb, u.item, u.targets) for u in q.uses},
+            {(classquest.USE_OBJECT, 4864, (3237,))},
+        )
+
+        member = mirra(
+            level=9,
+            race=ORC,
+            map_id=1,
+            zone_id=DUROTAR,
+            x=110.0,
+            quest_log={808: questers.STATUS_INCOMPLETE},
+            quest_progress={808: 0},
+            quest_item_objectives={808: {4864: 0}},
+        )
+
+        # All three spawns are openable chest spots, and the quest is
+        # workable: no stall clock runs for it on its own.
+        self.assertEqual(
+            sorted(spot.guid for _use, spot in questers.chest_spots(member, 808, q)),
+            [8081, 8082, 8083],
+        )
+        self.assertFalse(questers._unhuntable(cat, member, 808))
+        # The reachable chest is selected: of the three spawns, the one
+        # nearest the quester standing at x=110 (guid 8082).
+        chest = questers._nearest_chest(member, 808, q)
+        self.assertIsNotNone(chest)
+        use, spot = chest
+        self.assertEqual(
+            (use.verb, use.item, use.targets),
+            (classquest.USE_OBJECT, 4864, (3237,)),
+        )
+        self.assertEqual((spot.guid, spot.map_id, spot.entry), (8082, 1, 3237))
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+        self.assertEqual(
+            (plan.move.kind, plan.move.quest, plan.move.spot.guid),
+            (classquest.USE, 808, 8082),
+        )
+        step = questers.step_for(member, plan.move, 0, q)
+        self.assertEqual([row.command for row in step.rows], ["use-gameobject 3237"])
+
+        # Two hours of play without progress break the held quest as plain
+        # STALLED, never as STALLED_UNSOURCED: a chest source is a source.
+        clock = questers.Clock()
+        found = []
+        for minute in range(0, 135, 5):
+            plan = questers.plan(cat, member, clock, minute * 60.0, last_quest=808)
+            found += [b.reason for b in plan.broken if b.quest == 808]
+        self.assertEqual(found[:1], [questers.STALLED])
+        self.assertNotIn(questers.STALLED_UNSOURCED, found)
+
+
 class SpellFocusUseItem(unittest.TestCase):
     """A USE_HERE use makes a required item beside a spell-focus gameobject:
     the quester hunts the source item when it does not carry it, and uses the
