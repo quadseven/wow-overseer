@@ -43,17 +43,25 @@ const listeners = new Set();
 // these keys at any depth, so a poll whose only news is a ticking clock
 // redraws nothing. The data itself is still served whole and fresh; only
 // the changed judgement ignores the clock.
-const VOLATILE_KEYS = new Set(["uptime_seconds", "when_seconds", "generated_at"]);
+const VOLATILE_KEYS = new Set([
+  "uptime_seconds",
+  "when_seconds",
+  "generated_at",
+  "freshest_seconds",
+  "checked_at",
+]);
 
-function stableValue(v) {
-  if (Array.isArray(v)) return v.map(stableValue);
+function stableValue(v, depth = 0) {
+  if (Array.isArray(v)) return v.map((item) => stableValue(item, depth + 1));
   if (v && typeof v === "object") {
     // No prototype: a payload key like "__proto__" is data to carry, not a
     // prototype to set (assigning it to a plain object would lose the key
     // and let different answers share one projection).
     const out = Object.create(null);
     Object.keys(v).sort().forEach((k) => {
-      if (!VOLATILE_KEYS.has(k)) out[k] = stableValue(v[k]);
+      if (VOLATILE_KEYS.has(k)) return;
+      if (depth === 0 && k === "now" && typeof v[k] === "number") return;
+      out[k] = stableValue(v[k], depth + 1);
     });
     return out;
   }
@@ -110,6 +118,12 @@ export function load(path) {
     .then(async (r) => {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const text = await r.text();
+      if (e.data !== undefined && text === e.text) {
+        const wasSaved = e.saved;
+        e.at = Date.now(); e.error = null; e.failures = 0; e.saved = false;
+        if (wasSaved) save(path, e);
+        return wasSaved;
+      }
       let data;
       try { data = JSON.parse(text); } catch (err) { throw new Error("not JSON from " + path); }
       const projection = stableProjectionData(data);
@@ -245,11 +259,30 @@ const SAVE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SAVE_MOUNT_PREFIX = SAVE_PREFIX + encodeURIComponent(BASE || "/") + ":";
 const SAVE_NAMESPACE = SAVE_MOUNT_PREFIX + (BUILD || "unversioned") + ":";
 let storagePruned = false;
+// In-memory index of SAVE_NAMESPACE entries: key -> { key, size, at }.
+let savedIndex = null;
 
 function saveKey(path) { return SAVE_NAMESPACE + path; }
 
 function removeSaved(key) {
+  if (savedIndex) savedIndex.delete(key);
   try { window.localStorage.removeItem(key); } catch (err) { /* storage off */ }
+}
+
+function rebuildSavedIndex(storage) {
+  const index = new Map();
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key || !key.startsWith(SAVE_NAMESPACE)) continue;
+    const raw = storage.getItem(key);
+    if (typeof raw !== "string") continue;
+    let kept = null;
+    try { kept = JSON.parse(raw); } catch (err) { continue; }
+    if (!kept || !Number.isFinite(kept.at)) continue;
+    index.set(key, { key, size: key.length + raw.length, at: kept.at });
+  }
+  savedIndex = index;
+  return index;
 }
 
 // Remove stale versions and expired or malformed entries for this mount.
@@ -258,32 +291,36 @@ function pruneSavedCopies() {
   if (storagePruned) return;
   try {
     const storage = window.localStorage;
+    const index = new Map();
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
       if (!key || !key.startsWith(SAVE_MOUNT_PREFIX)) continue;
       let remove = !key.startsWith(SAVE_NAMESPACE);
+      let raw = null;
+      let kept = null;
       if (!remove) {
-        let kept = null;
-        try { kept = JSON.parse(storage.getItem(key)); } catch (err) { remove = true; }
+        raw = storage.getItem(key);
+        try { kept = JSON.parse(raw); } catch (err) { remove = true; }
         if (!kept || typeof kept.text !== "string" || !Number.isFinite(kept.at) ||
           kept.at <= 0 || Date.now() - kept.at > SAVE_MAX_AGE_MS) remove = true;
       }
       if (remove) { storage.removeItem(key); i--; }
+      else index.set(key, { key, size: key.length + raw.length, at: kept.at });
     }
+    savedIndex = index;
     storagePruned = true;
-  } catch (err) { storagePruned = true; }
+  } catch (err) {
+    savedIndex = null;
+    storagePruned = true;
+  }
 }
 
-function currentSavedEntries(storage, replacingKey) {
+function currentSavedEntries(storage, replacingKey, forceScan = false) {
+  const index = (!forceScan && savedIndex) ? savedIndex : rebuildSavedIndex(storage);
   const entries = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
-    if (!key || key === replacingKey || !key.startsWith(SAVE_NAMESPACE)) continue;
-    const raw = storage.getItem(key);
-    let kept = null;
-    try { kept = JSON.parse(raw); } catch (err) { continue; }
-    entries.push({ key, raw, at: kept.at });
-  }
+  index.forEach((item, key) => {
+    if (key !== replacingKey) entries.push(item);
+  });
   return entries;
 }
 
@@ -291,21 +328,42 @@ function save(path, e) {
   const key = saveKey(path);
   try {
     const storage = window.localStorage;
-    if (e.text.length > SAVE_MAX_CHARS) { storage.removeItem(key); return; }
+    if (e.text.length > SAVE_MAX_CHARS) { removeSaved(key); return; }
     pruneSavedCopies();
     const value = JSON.stringify({ at: e.at, text: e.text });
     const needed = key.length + value.length;
-    if (needed > SAVE_MAX_TOTAL_CHARS) { storage.removeItem(key); return; }
+    if (needed > SAVE_MAX_TOTAL_CHARS) { removeSaved(key); return; }
     const entries = currentSavedEntries(storage, key);
-    let total = entries.reduce((size, entry) => size + entry.key.length + entry.raw.length, 0);
+    let total = entries.reduce((size, item) => size + item.size, 0);
     entries.sort((a, b) => a.at - b.at);
     while (total + needed > SAVE_MAX_TOTAL_CHARS && entries.length) {
       const oldest = entries.shift();
       storage.removeItem(oldest.key);
-      total -= oldest.key.length + oldest.raw.length;
+      if (savedIndex) savedIndex.delete(oldest.key);
+      total -= oldest.size;
     }
-    if (total + needed > SAVE_MAX_TOTAL_CHARS) { storage.removeItem(key); return; }
-    storage.setItem(key, value);
+    if (total + needed > SAVE_MAX_TOTAL_CHARS) { removeSaved(key); return; }
+    try {
+      storage.setItem(key, value);
+    } catch (quotaErr) {
+      // Quota error or external storage change: rebuild index from a full scan
+      // and evict oldest entries until setItem succeeds.
+      const fresh = currentSavedEntries(storage, key, true);
+      fresh.sort((a, b) => a.at - b.at);
+      let wrote = false;
+      while (fresh.length) {
+        const oldest = fresh.shift();
+        storage.removeItem(oldest.key);
+        if (savedIndex) savedIndex.delete(oldest.key);
+        try {
+          storage.setItem(key, value);
+          wrote = true;
+          break;
+        } catch (retryErr) { /* continue evicting */ }
+      }
+      if (!wrote) throw quotaErr;
+    }
+    if (savedIndex) savedIndex.set(key, { key, size: needed, at: e.at });
   } catch (err) { removeSaved(key); }
 }
 

@@ -5607,6 +5607,159 @@ def _will_gzip(handler, ctype: str, body: bytes) -> bool:
     )
 
 
+_SEMANTIC_VOLATILE_KEYS = frozenset((
+    "uptime_seconds",
+    "when_seconds",
+    "generated_at",
+    "freshest_seconds",
+    "checked_at",
+))
+_SEMANTIC_HINTS = (
+    b'"uptime_seconds"',
+    b'"when_seconds"',
+    b'"generated_at"',
+    b'"freshest_seconds"',
+    b'"checked_at"',
+    b'"now"',
+    b'"xp_per_hour"',
+    b'"level_60_projection"',
+)
+
+
+def _is_json_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_series_point(pt) -> bool:
+    return isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
+
+
+def _is_series_payload(data: dict) -> bool:
+    return (
+        "basis" in data
+        and isinstance(data.get("level"), list)
+        and isinstance(data.get("xp_per_hour"), list)
+        and ("guild" in data or "xp_per_hour_24h" in data)
+    )
+
+
+def _series_anchor_ts(level: list, xp_per_hour: list):
+    for series in (level, xp_per_hour):
+        if series and _is_series_point(series[-1]):
+            return series[-1][0]
+    return None
+
+
+def _shift_series_points(
+    points: list, anchor_ts, *, endpoints_only: bool = False
+) -> list:
+    if not points:
+        return []
+    if not endpoints_only:
+        return [
+            [pt[0] - anchor_ts, *pt[1:]] if _is_series_point(pt) else pt
+            for pt in points
+        ]
+    shifted = [list(pt) if isinstance(pt, list) else pt for pt in points]
+    for idx in {0, len(shifted) - 1}:
+        pt = shifted[idx]
+        if _is_series_point(pt):
+            pt[0] = pt[0] - anchor_ts
+    return shifted
+
+
+def _normalize_series_projection(proj, anchor_ts) -> tuple[object, bool]:
+    if not (isinstance(proj, dict) and _is_json_number(proj.get("at"))):
+        return proj, False
+    if anchor_ts is not None:
+        return {**proj, "at": proj["at"] - anchor_ts}, True
+    if proj.get("remaining_xp") == 0:
+        return {**proj, "at": 0}, True
+    return proj, False
+
+
+def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
+    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
+    if not _is_series_payload(data):
+        return data, False
+    level = data["level"]
+    xp_per_hour = data["xp_per_hour"]
+    anchor_ts = _series_anchor_ts(level, xp_per_hour)
+    out = dict(data)
+    changed = False
+    if anchor_ts is not None:
+        if xp_per_hour:
+            out["xp_per_hour"] = _shift_series_points(xp_per_hour, anchor_ts)
+            changed = True
+        if level:
+            out["level"] = _shift_series_points(
+                level, anchor_ts, endpoints_only="guild" not in data
+            )
+            changed = True
+    proj, proj_changed = _normalize_series_projection(
+        data.get("level_60_projection"), anchor_ts
+    )
+    if proj_changed:
+        out["level_60_projection"] = proj
+        changed = True
+    return out, changed
+
+
+def _strip_volatile_json(val, depth: int = 0) -> tuple[object, bool]:
+    if isinstance(val, dict):
+        changed = False
+        out = {}
+        for k, v in val.items():
+            if k in _SEMANTIC_VOLATILE_KEYS:
+                changed = True
+                continue
+            if depth == 0 and k == "now" and _is_json_number(v):
+                changed = True
+                continue
+            cleaned, sub_changed = _strip_volatile_json(v, depth + 1)
+            if sub_changed:
+                changed = True
+            out[k] = cleaned
+        return out, changed
+    if isinstance(val, list):
+        changed = False
+        out_list = []
+        for item in val:
+            cleaned, sub_changed = _strip_volatile_json(item, depth + 1)
+            if sub_changed:
+                changed = True
+            out_list.append(cleaned)
+        return out_list, changed
+    return val, False
+
+
+def _json_semantic_digest(body: bytes) -> tuple[bytes, bool]:
+    """Return (sha256_digest, is_semantic) for a JSON body.
+
+    Ignores volatile clock fields and normalizes rolling /api/v2/series
+    timestamps so clock-only rebuilds share a weak ETag and gzip cache entry.
+    Bodies with no volatile fields hash raw bytes directly in one pass.
+    """
+    if not any(hint in body for hint in _SEMANTIC_HINTS):
+        return hashlib.sha256(body).digest(), False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return hashlib.sha256(body).digest(), False
+    semantic = False
+    if isinstance(data, dict):
+        data, series_changed = _normalize_series_payload(data)
+        if series_changed:
+            semantic = True
+    cleaned, stripped = _strip_volatile_json(data, 0)
+    if stripped:
+        semantic = True
+    if not semantic:
+        return hashlib.sha256(body).digest(), False
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).digest(), True
+
+
 def _gzipped(
     handler,
     ctype: str,
@@ -5621,8 +5774,12 @@ def _gzipped(
     is_json = kind == _GZIP_JSON
     cache = _GZIP_JSON_KEPT if is_json else _GZIP_KEPT
     limit = GZIP_JSON_KEPT_MAX if is_json else GZIP_KEPT_MAX
-    body_digest = digest if digest is not None else hashlib.sha256(body).digest()
-    key = (kind, len(body), body_digest)
+    if is_json:
+        body_digest = digest if digest is not None else _json_semantic_digest(body)[0]
+        key = (kind, body_digest)
+    else:
+        body_digest = digest if digest is not None else hashlib.sha256(body).digest()
+        key = (kind, len(body), body_digest)
     with _GZIP_KEPT_LOCK:
         kept = cache.get(key)
         if kept is not None:
@@ -5639,9 +5796,30 @@ def _gzipped(
     return packed
 
 
-def _etag_from_digest(digest: bytes) -> str:
-    """A strong validator from a SHA-256 digest: same bytes, same tag."""
-    return '"' + digest.hex()[:24] + '"'
+def _etag_from_digest(digest: bytes, *, weak: bool = False, gz: bool = False) -> str:
+    """A strong or weak validator from a SHA-256 digest."""
+    suffix = "-gz" if gz else ""
+    prefix = "W/" if weak else ""
+    return f'{prefix}"{digest.hex()[:24]}{suffix}"'
+
+
+def _opaque_etag(tag: str) -> str:
+    t = tag.strip()
+    return t[2:] if t.startswith("W/") else t
+
+
+def _etag_matches(asked: str, tag: str) -> bool:
+    """RFC 9110 weak comparison for If-None-Match."""
+    if not asked or not tag:
+        return False
+    target = _opaque_etag(tag)
+    for part in asked.split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if candidate == "*" or _opaque_etag(candidate) == target:
+            return True
+    return False
 
 
 def _etag(body: bytes) -> str:
@@ -8137,17 +8315,18 @@ class Handler(BaseHTTPRequestHandler):
         # "-gz" tag, so the two representations never share a validator.
         tag = ""
         digest: bytes | None = None
+        will_gz = _will_gzip(self, ctype, body)
         if (revalidate and code == 200 and cache_control == "no-store"
                 and getattr(self, "command", "") == "GET"):
             cache_control = "no-cache"
-            digest = hashlib.sha256(body).digest()
-            tag = _etag_from_digest(digest)
-        will_gz = _will_gzip(self, ctype, body)
+            if ctype.split(";")[0].strip() == _GZIP_JSON:
+                digest, weak_tag = _json_semantic_digest(body)
+            else:
+                digest, weak_tag = hashlib.sha256(body).digest(), False
+            tag = _etag_from_digest(digest, weak=weak_tag, gz=will_gz)
         if tag:
-            if will_gz:
-                tag = tag[:-1] + '-gz"'
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
-            if tag in [t.strip() for t in asked.split(",")]:
+            if _etag_matches(asked, tag):
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", cache_control)
