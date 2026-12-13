@@ -72,6 +72,15 @@ export default {
 The `ctx` passed to every method is `{view, section, params, query, hash, get, isPhone, previousVisit}`.
 
 - `render` is called again whenever one of its reads answers with new data. The scroll position and the focused input are kept across the redraw.
+- Every view opens with `pageHead` from `ui.js`, which renders one `<header class="page-head">` with an `<h1>` title and a one-line plain-language status summary (`<p class="summary">`) above tabs, charts, and detail tables. Pass positional `pageHead(title, summary, extra, cls)` or a structured options object:
+  - `title`: page heading rendered in `<h1>`.
+  - `summary`: plain-language status sentence derived from server reads, or `notMeasured()` when the server cannot report status yet.
+  - `tone`: optional subtle status accent on `<p class="summary">` (`"ok"`, `"warn"`, or `"bad"`; omitted or unrecognized values stay neutral).
+  - `back`: optional back link above the title row, either `{href, label}` (rendered with a left arrow) or pre-built `html` markup.
+  - `aside`: optional inline facts or counts beside `<h1>` (for example `"40 seats"`).
+  - `actions`: optional right-aligned controls or segmented switcher (`.seg`) on the title row; wraps cleanly on phone viewports with 44px minimum tap height.
+  - `extra`: optional markup rendered below `<p class="summary">`.
+  - `cls`: optional extra class name on `<header class="page-head">`.
 - Keep filter and sort state in the URL query (`#/members?stuck=1&sort=level&dir=asc`), so every view state can be linked. A sortable table header is `sortHead` from `views/_members.js`: clicking the column already sorted reverses it (`flipSort`).
 - Polling stops while the page is hidden, and every read is asked again at once when the page comes back on screen or the network comes back.
 

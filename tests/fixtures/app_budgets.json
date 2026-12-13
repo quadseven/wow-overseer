@@ -9,7 +9,7 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 78000,
+      "boot_sent_bytes": 79000,
       "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
@@ -70,6 +70,11 @@
         "name": "boot_requests",
         "limit": 31,
         "reason": "Added app/modal.js (1 additional boot module request)."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 79000,
+        "reason": "Extended pageHead in app/ui.js with structured header slots and added shared .page-head slot and summary tone styles in app/app.css."
       }
     ]
   }
