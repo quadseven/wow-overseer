@@ -943,5 +943,5 @@ console.log(JSON.stringify(String(out)));
 """,
         )
         info = validate_surface_header(markup, "#/missing", require_summary=False)
-        # Acceptance criterion: notfound.js uses pageHead("Not found").
+        # Oracle source: app/views/notfound.js passes "Not found" as the first (title) argument of pageHead, which renders the h1.
         self.assertEqual(info["h1"], "Not found")
