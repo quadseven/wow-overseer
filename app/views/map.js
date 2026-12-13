@@ -6,7 +6,7 @@ import { html, raw, plural, state, classVar, notMeasured } from "../ui.js";
 import * as D from "./now/data.js";
 import * as wm from "./now/worldmap.js";
 import { stopPicture } from "./_spectate.js";
-import { roster as rosterModel } from "../models/roster.js";
+import { roster as rosterModel, stuckFor } from "../models/roster.js";
 import { wall as wallModel } from "../models/wall.js";
 
 const READS = ["/shapes.json", "/api/map", "/api/wall", "/api/guildgear", "/api/v2/roster"];
@@ -20,20 +20,38 @@ const pickOf = (ctx) => (ctx.params.continent === "ek" ? "ek" : "kal");
 function people(roster, gear, wall) {
   const out = new Map();
   const ghosts = roster.ghostNames();
+  const stuck = roster.stuckNames();
   if (roster.ready) {
     roster.members.forEach((m) => {
       const cls = classVar(m["class"]);
-      out.set(m.name, { family: !!m.family, color: m.family ? cls : wm.MATE, ghost: ghosts.has(m.name), head: !!m.lead, cls });
+      out.set(m.name, {
+        family: !!m.family,
+        color: m.family ? cls : wm.MATE,
+        ghost: ghosts.has(m.name),
+        stuck: stuck.has(m.name),
+        stuckFor: stuckFor(m, roster.checkedAt),
+        head: !!m.lead,
+        cls,
+      });
     });
   } else if (D.ok(gear)) {
     (gear.data.guilds || []).forEach((g) => (g.members || []).forEach((m) => {
-      out.set(m.name, { family: false, color: wm.MATE, ghost: false, head: false, cls: classVar(m["class"]) });
+      out.set(m.name, { family: false, color: wm.MATE, ghost: false, stuck: false, stuckFor: null, head: false, cls: classVar(m["class"]) });
     }));
   }
   wall.members.forEach((m) => {
     if (!m.family || (roster.ready && !out.has(m.name))) return;
-    const head = m.role === "father" || m.role === "chief" || m.leader === true || !!out.get(m.name)?.head;
-    out.set(m.name, { family: true, color: m.class_colour || wm.MATE, ghost: ghosts.has(m.name), head, cls: classVar(m["class"]) });
+    const prev = out.get(m.name);
+    const head = m.role === "father" || m.role === "chief" || m.leader === true || !!prev?.head;
+    out.set(m.name, {
+      family: true,
+      color: m.class_colour || wm.MATE,
+      ghost: ghosts.has(m.name),
+      stuck: !!prev?.stuck,
+      stuckFor: prev?.stuckFor || null,
+      head,
+      cls: classVar(m["class"]),
+    });
   });
   return out;
 }
@@ -73,6 +91,13 @@ function model(ctx) {
       const candidate = shapes.data[continent];
       if (!candidate) continue;
       for (const dot of wm.fallbackDots(candidate, placed, family)) {
+        const p = who.get(dot.name);
+        if (p) {
+          dot.stuck = !!p.stuck;
+          dot.stuckFor = p.stuckFor || null;
+          dot.ghost = !!p.ghost;
+          if (p.ghost) dot.color = wm.GHOST;
+        }
         // A zone name found on both maps does not locate the member.
         fallbackByName.set(dot.name, fallbackByName.has(dot.name) ? null : { continent, dot });
       }
@@ -192,12 +217,13 @@ function whereList(m) {
   const zones = [...byZone.entries()].sort((a, b) => b[1].length - a[1].length);
   if (!zones.length) return state("empty", "None of ours is on this continent right now.");
   return html`<div class="where">${zones.map(([zone, ds]) => {
-    const sorted = ds.sort((a, b) => Number(b.family) - Number(a.family));
+    const sorted = ds.sort((a, b) => (Number(!!b.stuck) - Number(!!a.stuck)) || (Number(b.family) - Number(a.family)));
     const open = shownZones.has(zone);
     const shown = open ? sorted : sorted.slice(0, 8);
     return html`<div class="card where-card"><span class="b">${zone}</span><span class="dim small">${ds.length} here</span><span class="where-who">${shown.map((d) => {
       const p = m.who.get(d.name) || {};
-      return html`<span class="where-one"><a href="#/m/${encodeURIComponent(d.name)}" style="color:${p.cls || "var(--color-text)"}"${d.family ? raw(' class="b"') : ""}>${d.name}${d.ghost ? " (ghost)" : ""}${d.fallback ? " (zone centre, position not read)" : ""}</a></span>`;
+      const stuckTag = d.stuck ? html` <span class="where-stuck">${d.stuckFor ? "(stuck " + d.stuckFor + ")" : "(stuck)"}</span>` : "";
+      return html`<span class="where-one"><a href="#/m/${encodeURIComponent(d.name)}" style="color:${p.cls || "var(--color-text)"}"${d.family ? raw(' class="b"') : ""}>${d.name}${stuckTag}${d.ghost ? " (ghost)" : ""}${d.fallback ? " (zone centre, position not read)" : ""}</a></span>`;
     })}</span>${!open && sorted.length > 8 ? html`<button type="button" class="btn btn-secondary where-more" data-showall="${zone}">Show all ${sorted.length}</button>` : ""}</div>`;
   })}</div>`;
 }
@@ -245,13 +271,18 @@ ${whereList(m)}`;
         list = [];
         counts.set(d.zone, list);
       }
-      list.push(d.name);
+      list.push(d);
     });
+    const whoText = (list) => list
+      .slice()
+      .sort((a, b) => Number(!!b.stuck) - Number(!!a.stuck))
+      .map((d) => d.name + (d.stuck ? (d.stuckFor ? " (stuck " + d.stuckFor + ")" : " (stuck)") : ""))
+      .join(", ");
     const summary = "Of ours here: " + m.counts.placed + " placed, " + m.counts.instanced + " in an instance, " + m.counts.unread + " position not read";
     const key = "full-" + m.cont;
     const paint = () => wm.draw(box, {
       key, shape: m.shape, dots: m.dots, observers: m.observers, compact: false, focus: null, summary,
-      whoIn: (zone) => wm.zoneLabel(m.shape, zone) + (counts.get(zone) ? ": " + counts.get(zone).join(", ") : ""),
+      whoIn: (zone) => wm.zoneLabel(m.shape, zone) + (counts.get(zone) ? ": " + whoText(counts.get(zone)) : ""),
     });
     main.querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () => {
       const names = new Set((m.wall.families().get(b.getAttribute("data-fam")) || []).map((x) => x.name));
