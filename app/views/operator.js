@@ -16,7 +16,7 @@
 // /api/frame is the one POST route with no form: it is how the stream agent
 // uploads a picture, not something a person does.
 
-import { html, raw, esc, pageHead, sectionHead, state, skeletons, plural, notMeasured, ready } from "../ui.js";
+import { html, raw, esc, pageHead, readState, sectionHead, state, skeletons, plural, notMeasured, ready } from "../ui.js";
 import { post, refreshNow } from "../api.js";
 
 // What each action sends. `fixed` is merged into every body; `fields` are the
@@ -559,12 +559,23 @@ function watcherSummaryPart(dirRead) {
 
 function operatorSummary(on, dec, dirRead, agendaRead) {
   if (!on) {
-    return html`${decreeSummaryPart(dec)}.`;
+    const st = readState(dec);
+    return {
+      summary: html`${decreeSummaryPart(dec)}.`,
+      tone: st === "failed" || st === "refused" ? "bad" : "",
+    };
   }
   const agendaPart = ready(agendaRead) && agendaRead.data.headline
     ? String(agendaRead.data.headline).replace(/\.$/, "")
     : html`Agenda ${notMeasured()}`;
-  return html`${joinParts([agendaPart, decreeSummaryPart(dec), watcherSummaryPart(dirRead)], ". ")}.`;
+  const states = [readState(agendaRead), readState(dec), readState(dirRead)];
+  const anyFailed = states.some((s) => s === "failed" || s === "refused");
+  const allReady = states.every((s) => s === "ready");
+  const tone = anyFailed ? (states.every((s) => s !== "ready") ? "bad" : "warn") : allReady ? "ok" : "";
+  return {
+    summary: html`${joinParts([agendaPart, decreeSummaryPart(dec), watcherSummaryPart(dirRead)], ". ")}.`,
+    tone,
+  };
 }
 
 function lockedView(op, dec) {
@@ -574,7 +585,8 @@ function lockedView(op, dec) {
     const lines = (d.families || []).map((f) => f[c.key] && f[c.key].line).filter(Boolean);
     return html`<div class="card op-locked-card"><span class="card-title">${c.title}</span>${lines.length ? lines.map((l) => html`<span class="muted">${l}</span>`) : html`<span class="unmeasured">Current state not measured</span>`}<span class="op-hint">${sectionDoes(d, c.key)}</span><button type="button" class="btn btn-primary" disabled><i class="ph ph-lock-simple" aria-hidden="true"></i>${c.send}</button></div>`;
   })}</div>`;
-  return html`${pageHead("Operator actions", operatorSummary(false, dec))}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
+  const aside = op.data === undefined && !op.error ? "" : "Read-only";
+  return html`${pageHead({ title: "Operator actions", aside, ...operatorSummary(false, dec) })}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
 }
 
 function onView(dec, dirRead, agendaRead) {
@@ -583,7 +595,7 @@ function onView(dec, dirRead, agendaRead) {
   const willReady = audience(d).length > 0;
   // Sections run in the order a phone reaches for them: Talk and Travel
   // first, the decree console behind them, the Watcher last.
-  return html`${pageHead("Operator actions", operatorSummary(true, dec, dirRead, agendaRead))}
+  return html`${pageHead({ title: "Operator actions", aside: "Controls enabled", ...operatorSummary(true, dec, dirRead, agendaRead) })}
 <div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple-open" aria-hidden="true"></i>On for this deployment</span><span class="muted">The operator setting is on, so these controls send orders to the realm. Every action asks you to confirm before it sends. The server checks each order and its answer is shown as it was given.</span></div>
 <section class="op-sec" aria-labelledby="op-h-talk">${sectionHead("01", html`<span id="op-h-talk">Talk to a character</span>`)}<div class="op-grid"><div class="card op-card">${formOf("chat", "One character", "Your words are kept even if the character does not answer.", d)}</div></div></section>
 <section class="op-sec" aria-labelledby="op-h-travel">${sectionHead("02", html`<span id="op-h-travel">Travel</span>`)}<div class="op-grid"><div class="card op-card">${formOf("aim", "Send them somewhere", (d && d.travel && d.travel.caveat) || sectionDoes(d, "travel"), d)}${formOf("standdown", "Stand them down", "", d)}</div></div></section>

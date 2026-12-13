@@ -14,7 +14,7 @@
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
-import { html, raw, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
 import {
   liveQuery, setQuery, stateLabel, seg, paperdoll, bindTrees, cell, emptyCell,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, coins,
@@ -69,16 +69,28 @@ function headerStatus(m) {
   if (m.stuck) {
     const step = m.step || notMeasured("step not measured");
     const blocker = m.blocker || notMeasured("blocker not measured");
-    return html`<p class="pf-status" data-tone="warn">Stuck on ${step}: ${blocker}</p>`;
+    return { summary: html`Stuck on ${step}: ${blocker}`, tone: "warn" };
   }
   const step = m.step || notMeasured();
-  return html`<p class="pf-status">Current step: ${step}${m.blocker ? " | " + m.blocker : ""}</p>`;
+  const tone = m.life === "dead" || m.life === "ghost" ? "bad" : m.online ? "ok" : "";
+  return { summary: html`Current step: ${step}${m.blocker ? " | " + m.blocker : ""}`, tone };
 }
 
 function header(m, checkedAt, cam) {
   const icon = raceIcon(m);
-  return html`<a class="mb-back" href="#/members"><i class="ph ph-caret-left" aria-hidden="true"></i>Members</a>
-<div class="pf-head">${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<div class="pf-id"><h1 style="color:${classVar(m.class)}">${m.name}</h1><span class="row muted"><span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}</span></div>${cam ? charButton(m.name, cam.sp, cam.op) : ""}</div>${headerStatus(m)}${cam ? watchNotice() : ""}`;
+  const { summary, tone } = headerStatus(m);
+  const title = html`${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<span style="color:${classVar(m.class)}">${m.name}</span>`;
+  const aside = html`<span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}`;
+  return pageHead({
+    back: { href: "#/members", label: "Members" },
+    title,
+    aside,
+    actions: cam ? charButton(m.name, cam.sp, cam.op) : "",
+    summary,
+    tone,
+    extra: cam ? watchNotice() : "",
+    cls: "pf-page-head",
+  });
 }
 
 function tabRow(name, tab) {
@@ -478,9 +490,26 @@ export default {
   render(ctx) {
     const roster = ctx.get("/api/v2/roster");
     const wait = pendingRead(roster, 3);
-    if (wait) return html`<a class="mb-back" href="#/members">Members</a><h1>${ctx.params.name}</h1>${wait}`;
+    if (wait) {
+      const loading = readState(roster) === "loading";
+      const head = pageHead({
+        back: { href: "#/members", label: "Members" },
+        title: ctx.params.name,
+        summary: loading ? "Reading member status..." : html`Member status is ${notMeasured()}: the world did not answer.`,
+        tone: loading ? "" : "bad",
+      });
+      return html`${head}${wait}`;
+    }
     const m = byName(roster.data.members).get(ctx.params.name);
-    if (!m) return html`<a class="mb-back" href="#/members"><i class="ph ph-caret-left" aria-hidden="true"></i>Members</a><h1>${ctx.params.name}</h1>${state("empty", "No member is called " + ctx.params.name, "Names come from the roster the server reports: the families and the guilds they are in.")}`;
+    if (!m) {
+      const head = pageHead({
+        back: { href: "#/members", label: "Members" },
+        title: ctx.params.name,
+        summary: "No member named " + ctx.params.name + " was found in the roster.",
+        tone: "warn",
+      });
+      return html`${head}${state("empty", "No member is called " + ctx.params.name, "Names come from the roster the server reports: the families and the guilds they are in.")}`;
+    }
     return html`${header(m, roster.data.checked_at, { sp: ctx.get(WATCH_READ), op: ctx.get(WATCH_OPERATOR) })}${tabRow(m.name, ctx.params.tab)}${body(ctx, m, roster.data)}`;
   },
   after(main, ctx) {

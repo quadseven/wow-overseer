@@ -7,8 +7,8 @@
 // written with replaceState so typing never loses the caret; a poll redraw
 // reads them back from the address bar.
 
-import { html, raw, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
-import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
+import { html, raw, pageHead, readState, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
+import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
@@ -233,6 +233,16 @@ function xpNote(roster, xp) {
     measured + " of " + names.length + " members have a level change on record to measure it from; the rest are not measured.";
 }
 
+function pageSummary(roster) {
+  const stuck = (roster.members || []).filter((m) => m.stuck);
+  return { summary: pageLine(roster), tone: stuck.length ? "warn" : "ok" };
+}
+
+function pendingSummary(roster) {
+  if (readState(roster) === "loading") return { summary: "Reading roster status...", tone: "" };
+  return { summary: html`Roster status is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+}
+
 function camOf(ctx) { return { sp: ctx.get(WATCH_READ), op: ctx.get(WATCH_OPERATOR) }; }
 
 export default {
@@ -244,13 +254,17 @@ export default {
     const roster = ctx.get("/api/v2/roster");
     const gg = ctx.get("/api/guildgear");
     const wait = pendingRead(roster, 4);
-    if (wait) return html`${head("Members")}${sectionTabs("roster")}${wait}`;
+    if (wait) {
+      const { summary, tone } = pendingSummary(roster);
+      return html`${pageHead({ title: "Members", summary, tone })}${sectionTabs("roster")}${wait}`;
+    }
     const q = liveQuery();
     const f = filters(q);
     const all = roster.data.members || [];
     const matched = all.filter((m) => keep(m, f, gearRows(gg.data)));
     const xp = xpRates(ctx.get);
-    return html`${head("Members", matched.length + " of " + all.length, pageLine(roster.data))}${sectionTabs("roster")}${watchNotice()}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
+    const { summary, tone } = pageSummary(roster.data);
+    return html`${pageHead({ title: "Members", aside: matched.length + " of " + all.length, summary, tone })}${sectionTabs("roster")}${watchNotice()}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
   },
   after(main, ctx) {
     const roster = ctx.get("/api/v2/roster").data;
@@ -274,7 +288,7 @@ export default {
       });
       const total = (roster.members || []).length;
       const shown = (roster.members || []).filter((m) => keep(m, f, gearRows(gg))).length;
-      const aside = main.querySelector(".mb-aside");
+      const aside = main.querySelector(".page-head-aside");
       if (aside) aside.textContent = shown + " of " + total;
     };
     bindWatch(main);

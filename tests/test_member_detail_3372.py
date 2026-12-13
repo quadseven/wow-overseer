@@ -738,21 +738,67 @@ class TheMemberHeaderAndGearSummary(unittest.TestCase):
                     step="Walking to vendor",
                     blocker="bags full",
                 )
+                self.assertIn('<header class="page-head pf-page-head">', out)
+                self.assertIn('<a class="page-head-back" href="#/members">', out)
                 self.assertIn(
-                    '<p class="pf-status" data-tone="warn">Stuck on Walking to vendor: bags full</p>',
+                    '<p class="summary summary-warn" data-tone="warn">Stuck on Walking to vendor: bags full</p>',
                     out,
                 )
 
     def test_header_status_reports_current_step_when_not_stuck(self):
         out = render_member("gear", {}, stuck=False, step="Questing in Westfall")
         self.assertIn(
-            '<p class="pf-status">Current step: Questing in Westfall</p>', out
+            '<p class="summary summary-ok" data-tone="ok">Current step: Questing in Westfall</p>',
+            out,
         )
 
     def test_header_status_reports_missing_stuck_fields_as_not_measured(self):
         out = render_member("quests", {}, stuck=True, step="", blocker="")
         self.assertIn("step not measured", out)
         self.assertIn("blocker not measured", out)
+
+    def test_member_loading_failed_and_missing_states_render_structured_page_head(self):
+        loading = render(
+            "views/member.js",
+            "const c = {view: 'member', section: 'members', params: {name: 'Grug', tab: 'overview'}, query: {}, hash: '#/m/Grug', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: null, loading: true})};\n"
+            "console.log(JSON.stringify(M.default.render(c).s));",
+            "#/m/Grug",
+        )
+        self.assertIn('<header class="page-head">', loading)
+        self.assertIn('<a class="page-head-back" href="#/members">', loading)
+        self.assertIn('<p class="summary">Reading member status...</p>', loading)
+
+        failed = render(
+            "views/member.js",
+            "const c = {view: 'member', section: 'members', params: {name: 'Grug', tab: 'overview'}, query: {}, hash: '#/m/Grug', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})};\n"
+            "console.log(JSON.stringify(M.default.render(c).s));",
+            "#/m/Grug",
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Member status is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            failed,
+        )
+
+        missing = render(
+            "views/member.js",
+            "const c = {view: 'member', section: 'members', params: {name: 'Nobody', tab: 'overview'}, query: {}, hash: '#/m/Nobody', isPhone: false,\n"
+            "  get: () => ({data: {checked_at: 1, members: []}, at: 1, error: null})};\n"
+            "console.log(JSON.stringify(M.default.render(c).s));",
+            "#/m/Nobody",
+        )
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">No member named Nobody was found in the roster.</p>',
+            missing,
+        )
+
+    def test_members_helper_no_longer_exports_private_head(self):
+        has_head = render(
+            "views/_members.js",
+            "console.log(JSON.stringify('head' in M));",
+        )
+        self.assertFalse(has_head)
 
     def test_gear_tab_leads_with_ilvl_weakest_slot_and_trainable_spells(self):
         out = render_member(

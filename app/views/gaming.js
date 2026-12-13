@@ -39,9 +39,9 @@ function syncLine(sync) {
 }
 
 function summary(data, sync) {
-  if (sync.state === "loading") return "";
+  if (sync.state === "loading") return { summary: "Reading gaming status...", tone: "" };
   const lead = sync.state === "error"
-    ? "Refresh failed, no gaming data available"
+    ? html`Refresh failed, gaming status is ${notMeasured()}`
     : sync.stale
       ? (sync.failed ? "Refresh failed, showing stale data" : "Daily refresh is overdue, showing stale data")
       : "";
@@ -64,10 +64,10 @@ function summary(data, sync) {
   if (counts.length) parts.push(counts.join(", "));
   if (lead) {
     const tail = parts.length ? ". " + parts.join(". ") : "";
-    return lead + tail + ".";
+    return { summary: html`${lead}${tail}.`, tone: sync.state === "error" ? "bad" : "warn" };
   }
-  if (!parts.length) return "No live runs or major moments reported.";
-  return parts.join(". ") + ".";
+  if (!parts.length) return { summary: "No live runs or major moments reported.", tone: "" };
+  return { summary: parts.join(". ") + ".", tone: "ok" };
 }
 
 function familySection(reads, families) {
@@ -118,6 +118,6 @@ export default {
       recap: G.recap(recap, realm),
     };
     const sync = G.syncState(reads);
-    return html`${pageHead("Gaming", summary(data, sync))}<p class="muted">${syncLine(sync)}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
+    return html`${pageHead({ title: "Gaming", ...summary(data, sync) })}<p class="muted">${syncLine(sync)}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
   },
 };

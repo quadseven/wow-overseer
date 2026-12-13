@@ -1,6 +1,5 @@
 /* Operator actions: the lock, the console state and one form per action. */
 
-.page-head .summary { overflow-wrap: anywhere; }
 .op-lock { max-width: 720px; }
 .op-lock-title { display: flex; gap: 8px; align-items: center; }
 .op-lock .muted { text-wrap: pretty; }

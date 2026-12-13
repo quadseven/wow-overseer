@@ -252,8 +252,9 @@ class TheTriageControls(unittest.TestCase):
 
     def test_table_header_summarizes_flagged_members_and_worst_off(self):
         got = render("table", reads(MEMBERS), "#/members/gear/table")
+        self.assertIn('<header class="page-head">', got)
         self.assertIn(
-            '<p class="mb-line">2 of 3 members are flagged across all guilds. '
+            '<p class="summary summary-bad" data-tone="bad">2 of 3 members are flagged across all guilds. '
             "1 has no weapon and 13 slots are empty. "
             "Fleshless needs attention first: no weapon, 3 empty, item level 47.</p>",
             got,
@@ -263,9 +264,24 @@ class TheTriageControls(unittest.TestCase):
         clean = gear("Grug", empty=0, weapon=True, flags=[])
         got = render("table", reads([clean]), "#/members/gear/table")
         self.assertIn(
-            '<p class="mb-line">No members are flagged across all guilds. '
+            '<p class="summary summary-ok" data-tone="ok">No members are flagged across all guilds. '
             "Every member has a weapon and no empty slots.</p>",
             got,
+        )
+
+    def test_table_header_reports_loading_and_failed_as_not_measured(self):
+        loading = render("table", {}, "#/members/gear/table")
+        self.assertIn('<header class="page-head">', loading)
+        self.assertIn('<p class="summary">Reading guild gear...</p>', loading)
+        failed = run(
+            "#/members/gear/table",
+            "const c = {view: 'gear', section: 'members', params: {tab: 'table'}, query: {}, hash: '#/members/gear/table', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Guild gear is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            failed,
         )
 
     def test_problem_chips_show_live_counts_and_update_on_guild_switch(self):
@@ -302,11 +318,12 @@ class TheTriageControls(unittest.TestCase):
             "V.after(main, c);\n"
             "click('.gt-wrap', {'data-guild': 'bonkers'});\n"
             "const counts = Object.fromEntries(probEls.map((p) => [p.k, p.cnt.textContent]));\n"
-            "console.log(JSON.stringify({first, line: main.querySelector('.mb-line').textContent, counts}));"
+            "const summaryEl = main.querySelector('.page-head .summary');\n"
+            "console.log(JSON.stringify({first, line: summaryEl.textContent, cls: summaryEl.className, counts}));"
         ) % json.dumps(two_guilds)
         got = run("#/members/gear/table", script)
         self.assertIn(
-            '<p class="mb-line">2 of 3 members are flagged across both guilds.',
+            '<p class="summary summary-bad" data-tone="bad">2 of 3 members are flagged across both guilds.',
             got["first"],
         )
         for key, count in (
@@ -325,6 +342,7 @@ class TheTriageControls(unittest.TestCase):
             got["line"],
             "No members are flagged in Bonkers. 3 slots are empty across 1 member.",
         )
+        self.assertEqual(got["cls"], "summary summary-warn")
         self.assertEqual(
             got["counts"],
             {"": "1", "empty": "1", "weapon": "0", "grey": "0", "flagged": "0"},
@@ -373,7 +391,7 @@ class TheUpgradesWalk(unittest.TestCase):
             "#/members/gear/upgrades?name=Fleshless",
             {"name": "Fleshless"},
         )
-        self.assertIn('<p class="mb-line">', got)
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', got)
         self.assertIn("Fleshless has 2 upgrades at level 60.", got)
         self.assertIn("Pre-raid readiness: 65%.", got)
         self.assertIn("2 of 3 guild members are flagged.", got)
@@ -389,7 +407,7 @@ class TheUpgradesWalk(unittest.TestCase):
             "#/members/gear/upgrades?name=Fleshless",
             {"name": "Fleshless"},
         )
-        line = got.split('<p class="mb-line">', 1)[1].split("</p>", 1)[0]
+        line = re.search(r'<p class="summary[^"]*"[^>]*>(.*?)</p>', got).group(1)
         self.assertIn(
             'Pre-raid readiness: <span class="unmeasured">not measured</span>.', line
         )
@@ -471,6 +489,22 @@ class ThePaperdollHubJumpBar(unittest.TestCase):
         got = render("armory", r, "#/members/gear")
         self.assertIn('data-jump="Og"', got)
         self.assertIn('id="armory-Og"', got)
+        self.assertIn('<header class="page-head">', got)
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', got)
+
+    def test_armory_header_reports_loading_and_failed_as_not_measured(self):
+        loading = render("armory", {}, "#/members/gear")
+        self.assertIn('<p class="summary">Reading family gear...</p>', loading)
+        failed = run(
+            "#/members/gear",
+            "const c = {view: 'gear', section: 'members', params: {tab: 'armory'}, query: {}, hash: '#/members/gear', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Family gear is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            failed,
+        )
 
 
 class ThePaperdollHubOnAPhone(unittest.TestCase):
