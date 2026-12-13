@@ -22,6 +22,7 @@ empty list means no zone met the routing threshold on the sampled member's map.
 | `models/<payload>.js` | One read model per payload the views share: `roster.js` (/api/v2/roster), `guildruns.js` (/api/guildruns), `wall.js` (/api/wall), `guild.js` (/api/v2/guild). Each turns a read into named accessors, and answers null (not measured) until the read is ready. Tested under node in `tests/test_app_models.py`. |
 | `models/gaming.js` | The Gaming aggregate: family state, guild readiness, Major Moments, the latest recap and the section's refresh state. |
 | `tooltip.js` | The one item tooltip, for any element with `data-item="<entry>"`. It reads `/api/item`. |
+| `modal.js` | Shared modal controller: stacked `inert` containment, `Tab`/`Shift+Tab` focus trap, `Escape` dismissal, and `hashchange` cleanup. |
 | `search.js` | The search dialog and `addProvider(fn)`. |
 | `tabstrip.js` | A view's tab strip on a phone: a new page scrolls its lit tab into view, and a redraw keeps where the reader scrolled the strip. |
 | `scrollanchor.js` | Keeping the reader's place across a redraw by content, not pixels: the element at the reader's line, named as a child-index path plus offset before the swap and found again after it. Pure functions, tested under node. |
