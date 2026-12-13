@@ -60,6 +60,7 @@ class FakeResolver(resolve.Resolver):
             ]
         }
         self.used = {2: {23, 24}}
+        self.worn = {}
         self.flags = {}
         self.disabled = set()
 
@@ -119,6 +120,9 @@ class FakeResolver(resolve.Resolver):
             for slot in sorted(self.used.get(guid, set()))
             if 23 <= slot <= 38
         ]
+
+    def worn_general_bags(self, guid):
+        return self.worn.get(guid, [])
 
     def max_item_guid(self):
         return 1000
@@ -915,6 +919,21 @@ class ResolverQueriesTest(unittest.TestCase):
                 dbschema.check_select(sql.replace("%s", "'x'"), SCHEMA), [], name
             )
 
+    def test_worn_general_bags_keeps_an_empty_bag_and_its_used_slots(self):
+        rows = [(5001, 4, 0), (5001, 4, 2), (5002, 3, None)]
+
+        class Guarded:
+            def query(self, sql, params):
+                self.seen = (sql, params)
+                return rows
+
+        guarded = Guarded()
+        self.assertEqual(
+            resolve.SqlResolver(guarded).worn_general_bags(7),
+            [(5001, 4, {0, 2}), (5002, 3, set())],
+        )
+        self.assertEqual(guarded.seen, (resolve.QUERIES["worn_general_bags"], (7,)))
+
 
 class CompileTest(unittest.TestCase):
     def test_family_at_each_maps_points_in_resolver_order(self):
@@ -1417,6 +1436,114 @@ class CompileTest(unittest.TestCase):
             ]
         )
 
+    def _free_slots_world(self):
+        r = FakeResolver()
+        r.items_by_name["Tarnished Silver Necklace"] = [
+            {
+                "entry": 999001,
+                "stackable": 1,
+                "max_durability": 0,
+                "quality": 0,
+                "sell_price": 25,
+                "max_count": 0,
+            }
+        ]
+        return r
+
+    def _inventory_inserts(self, sql):
+        out = []
+        for s in sql:
+            m = re.search(
+                r"character_inventory` \(`guid`, `bag`, `slot`, `item`\) "
+                r"VALUES \((\d+), (\d+), (\d+), (\d+)\)",
+                s,
+            )
+            if m:
+                out.append(tuple(int(x) for x in m.groups()))
+        return out
+
+    def test_free_slots_fills_a_partly_empty_backpack_and_worn_bags_to_exactly_n(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 2
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        r = self._free_slots_world()
+        r.used[1] = set(range(23, 35))  # 12 of 16 backpack slots used
+        r.worn[1] = [(5001, 4, {0, 2}), (5002, 3, set())]  # 2 + 3 free
+        sql = sql_of(compile_(d, r))
+        # 9 free general slots, 2 asked for: 7 one-count filler stacks, the
+        # backpack first, then the worn bags in position order, each in a
+        # slot that was empty (bag contents are slots 0..ContainerSlots-1).
+        self.assertEqual(
+            [(bag, slot) for _guid, bag, slot, _item in self._inventory_inserts(sql)],
+            [(0, 35), (0, 36), (0, 37), (0, 38), (5001, 1), (5001, 3), (5002, 0)],
+        )
+        instances = [s for s in sql if "item_instance" in s and s.startswith("INSERT")]
+        self.assertEqual(len(instances), 7)
+        self.assertTrue(all(", 999001, 1, 0, 0, 1," in s for s in instances))
+
+    def test_free_slots_already_at_the_target_grants_no_filler(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 3
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        r = FakeResolver()  # no filler template at all: none may be read
+        r.used[1] = set(range(23, 38))  # 1 backpack slot free
+        r.worn[1] = [(5001, 4, {0, 1})]  # 2 more
+        sql = sql_of(compile_(d, r))
+        self.assertEqual(self._inventory_inserts(sql), [])
+
+    def test_free_slots_above_the_room_there_is_is_refused(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 4
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        r = self._free_slots_world()
+        r.used[1] = set(range(23, 38))
+        r.worn[1] = [(5001, 4, {0, 1})]  # 3 free in all; filling cannot make 4
+        with self.assertRaises(SeedError):
+            compile_(d, r)
+
+    def test_free_slots_counts_the_grants_and_the_freed_slots_before_it(self):
+        # The bag-floor decree shape: a full backpack, two slots freed for two
+        # named grants, worn bags partly empty, then no free slot anywhere.
+        d = doc()
+        d["cast"][0]["set"]["free_backpack_slots"] = 2
+        d["cast"][0]["set"]["items"] = [
+            {"name": "Copper Bar", "count": 1},
+            {"name": "Tarnished Silver Necklace", "count": 1},
+        ]
+        d["cast"][0]["set"]["free_slots"] = 0
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        r = self._free_slots_world()
+        r.used[1] = set(range(23, 39))
+        r.worn[1] = [(5001, 4, {1}), (5002, 2, {0, 1})]
+        sql = sql_of(compile_(d, r))
+        self.assertEqual(
+            [(bag, slot) for _guid, bag, slot, _item in self._inventory_inserts(sql)],
+            [(0, 37), (0, 38), (5001, 0), (5001, 2), (5001, 3)],
+        )
+
+    def test_free_slots_refuses_a_filler_a_vendor_would_not_buy_twice(self):
+        for change in ({"quality": 1}, {"sell_price": 0}, {"max_count": 1}):
+            with self.subTest(change=change):
+                d = doc()
+                d["cast"][0]["set"]["free_slots"] = 0
+                d["cast"][0]["ceiling"] = (
+                    "grey vendor-junk filler in the throwaway copy"
+                )
+                r = self._free_slots_world()
+                r.items_by_name["Tarnished Silver Necklace"][0].update(change)
+                r.used[1] = set(range(23, 38))
+                with self.assertRaises(SeedError):
+                    compile_(d, r)
+
+    def test_free_slots_refuses_a_worn_bag_whose_room_cannot_be_read(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 0
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        r = self._free_slots_world()
+        r.worn[1] = [(5001, 4, {4})]  # a used slot past ContainerSlots
+        with self.assertRaises(SeedError):
+            compile_(d, r)
+
     def test_unknown_item_is_invalid(self):
         d = doc()
         d["cast"][0]["set"]["items"] = [{"name": "Nothing Real", "count": 1}]
@@ -1848,7 +1975,7 @@ class SeedRunTest(unittest.TestCase):
 
 class NoDeploymentNamesTest(unittest.TestCase):
     def test_no_internal_hostname_in_the_package_example_or_tests(self):
-        words = ["wow" + "-dev", "\." + "svc\b", "e" + "humps", "cluster" + "\.local"]
+        words = ["wow" + "-dev", r"\." + "svc\b", "e" + "humps", "cluster" + r"\.local"]
         bad = re.compile("|".join(words))
         files = [
             *(ROOT / "ephemeral").glob("*.py"),

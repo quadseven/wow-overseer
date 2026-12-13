@@ -46,6 +46,7 @@ Tickets: infra#3096 (the tab), infra#3139 (the profile).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from dataclasses import dataclass, field
@@ -841,9 +842,17 @@ def parse_enchantments(text: str | None) -> list[int]:
     The column is a space-separated run of (id, duration, charges) triples.
     Anything malformed reads as no enchantments, which is what a row the
     core has not written yet also reads as.
+
+    Kept by text (#3992): the gear planners read the same worn pieces again
+    and again, and this parse was a quarter of the bridge's core.
     """
     if not text:
         return [0] * ENCHANT_SLOTS
+    return list(_parse_enchantments(text))
+
+
+@functools.lru_cache(maxsize=16384)
+def _parse_enchantments(text) -> list[int]:
     try:
         values = [int(v) for v in text.split()]
     except ValueError:

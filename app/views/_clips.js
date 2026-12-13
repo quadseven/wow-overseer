@@ -11,6 +11,7 @@
 import { html, raw, state, pendingRead, plural, item } from "../ui.js";
 import { u } from "../api.js";
 import { clock, toSeconds } from "../models/time.js";
+import { handoffFocus } from "../focus.js";
 
 export const CSS = "views/clips.css";
 export const READ = "/api/clips";
@@ -103,7 +104,7 @@ function earlier(c) {
 function card(c) {
   const stage = kept.has(c.url)
     ? html`<div class="clip-slot" data-clip-slot="${c.url}"></div>`
-    : html`<button type="button" class="clip-stage" data-clip="${c.url}" aria-label="Play the clip: ${c.subject || kindWord(c.kind)}"><i class="ph-fill ph-play" aria-hidden="true"></i></button>`;
+    : html`<button type="button" class="clip-stage" data-clip="${c.url}" aria-label="Play the clip: ${c.subject || kindWord(c.kind)}">${c.poster ? html`<img class="clip-poster" src="${u(c.poster)}" alt="" loading="lazy">` : ""}<i class="ph-fill ph-play" aria-hidden="true"></i></button>`;
   return html`<article class="card clip-card">${stage}${title(c)}${c.context ? html`<div class="clip-context">${c.context}</div>` : ""}<div class="clip-meta">${metaLine(c)}</div>${earlier(c)}</article>`;
 }
 
@@ -206,6 +207,7 @@ export function bindShelf(main) {
       v.preload = "metadata";
       v.src = u(url);
       b.replaceWith(v);
+      handoffFocus(v, main);
       const started = v.play();
       if (started && started.catch) started.catch(() => {});
     });

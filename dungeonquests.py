@@ -21,13 +21,38 @@ STATUS_NONE, STATUS_COMPLETE, STATUS_INCOMPLETE = 0, 1, 3
 TAKE, TURN_IN = "take", "turnin"
 WAIT, GO, DONE = "wait", "go", "done"
 
+# Dire Maul's libram hand-ins (#2422). Each quest asks for a libram plus its
+# reagents, and the worldserver only completes it for a member carrying them.
+# The libram is a held trinket the run does not create, so the quest is only
+# worth taking for the member who already carries it; otherwise a member with
+# no libram takes a hand-in they can never finish. The reagents are checked by
+# the worldserver's own completion status, not here.
+LIBRAM_ITEMS = frozenset(
+    {
+        18332,  # Libram of Rapidity
+        18333,  # Libram of Focus
+        18334,  # Libram of Protection
+        11732,  # Libram of Rumination
+        11733,  # Libram of Constitution
+        11734,  # Libram of Tenacity
+        11736,  # Libram of Resilience
+        11737,  # Libram of Voracity
+    }
+)
+
 QUEST_SQL = (
     "SELECT q.ID AS quest, q.QuestSortID AS zone, q.MinLevel AS min_level, "
     "q.AllowableRaces AS races, a.PrevQuestID AS prev_quest, "
     "COALESCE((SELECT id FROM acore_world.creature_queststarter s "
     "WHERE s.quest = q.ID LIMIT 1), 0) AS starter, "
     "COALESCE((SELECT id FROM acore_world.creature_questender e "
-    "WHERE e.quest = q.ID LIMIT 1), 0) AS ender "
+    "WHERE e.quest = q.ID LIMIT 1), 0) AS ender, "
+    "q.RequiredItemId1 AS req_item1, q.RequiredItemCount1 AS req_count1, "
+    "q.RequiredItemId2 AS req_item2, q.RequiredItemCount2 AS req_count2, "
+    "q.RequiredItemId3 AS req_item3, q.RequiredItemCount3 AS req_count3, "
+    "q.RequiredItemId4 AS req_item4, q.RequiredItemCount4 AS req_count4, "
+    "q.RequiredItemId5 AS req_item5, q.RequiredItemCount5 AS req_count5, "
+    "q.RequiredItemId6 AS req_item6, q.RequiredItemCount6 AS req_count6 "
     "FROM acore_world.quest_template q "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE q.QuestSortID IN ({zones}) AND q.LogTitle NOT LIKE '<%%' "
@@ -72,6 +97,7 @@ class Quest:
     prev_quest_id: int
     starter: int
     ender: int
+    required_items: tuple = ()  # ((item entry, count), ...)
 
 
 @dataclass(frozen=True)
@@ -98,6 +124,7 @@ class Facts:
     recent: frozenset = frozenset()
     due: bool = False
     mid_run: bool = False
+    held: dict = None  # name -> {item entry: count} for the holder checks
 
     def with_status(self, name: str, quest_id: int, status: int) -> "Facts":
         statuses = {n: dict(rows) for n, rows in (self.statuses or {}).items()}
@@ -135,6 +162,28 @@ def eligible(quest: Quest, member: Member, rewarded) -> bool:
         and (not previous or abs(previous) in done)
         and int(quest.quest_id) not in done
     )
+
+
+def libram_items(quest: Quest) -> tuple:
+    """The required items of `quest` that are Dire Maul librams."""
+    return tuple(
+        (int(entry), int(count))
+        for entry, count in quest.required_items
+        if int(entry) in LIBRAM_ITEMS
+    )
+
+
+def holds_libram(quest: Quest, held) -> bool:
+    """Whether a member carrying `held` has every libram `quest` asks for.
+
+    A quest with no libram among its required items is never gated here, so
+    ordinary dungeon quests keep taking for any eligible member.
+    """
+    items = libram_items(quest)
+    if not items:
+        return True
+    counts = held or {}
+    return all(int(counts.get(entry, 0)) >= need for entry, need in items)
 
 
 def open_quests(rows: list, rewarded, members) -> dict:
@@ -176,10 +225,13 @@ def _giver(facts: Facts, entry: int):
 def _actions(facts: Facts):
     rewarded = facts.rewarded or {}
     statuses = facts.statuses or {}
+    held = facts.held or {}
     actions = []
     for quest in sorted(facts.quests, key=lambda q: q.quest_id):
         for member in facts.members:
             if int(quest.quest_id) in _done(rewarded, member.name):
+                continue
+            if not holds_libram(quest, held.get(member.name, {})):
                 continue
             status = int(statuses.get(member.name, {}).get(quest.quest_id, STATUS_NONE))
             if status == STATUS_COMPLETE:
@@ -280,6 +332,7 @@ def facts_from_rows(
     *,
     due=False,
     mid_run=False,
+    held=None,
 ):
     names = tuple(str(row.get("name")) for row in members or ())
     chars = {str(row.get("name")): row for row in members or ()}
@@ -301,6 +354,7 @@ def facts_from_rows(
         recent=frozenset(recent),
         due=due,
         mid_run=mid_run,
+        held=held or {},
     )
 
 
@@ -320,6 +374,22 @@ def _statuses(names, rows):
     return out
 
 
+def _required_items(row):
+    items = []
+    for index in range(1, 7):
+        entry = int(
+            row.get("req_item%d" % index) or row.get("RequiredItemId%d" % index) or 0
+        )
+        count = int(
+            row.get("req_count%d" % index)
+            or row.get("RequiredItemCount%d" % index)
+            or 0
+        )
+        if entry > 0 and count > 0:
+            items.append((entry, count))
+    return tuple(items)
+
+
 def _quest_rows(rows):
     return tuple(
         Quest(
@@ -330,6 +400,7 @@ def _quest_rows(rows):
             int(row.get("prev_quest") or 0),
             int(row.get("starter") or 0),
             int(row.get("ender") or 0),
+            _required_items(row),
         )
         for row in rows or ()
     )

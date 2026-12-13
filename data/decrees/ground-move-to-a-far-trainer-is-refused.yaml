@@ -24,13 +24,18 @@
 # Fresh id (issue 3279): `eph due` keys results by decree id, and batch 2bfe5f of the old id
 # ground-move-past-the-point-limit-is-refused was decided non-discriminating (a control run PASSed), so
 # the improved 3000-yard act never came due again under that id. This id is fresh so the rewritten decree
-# runs once; numeric proves and box let `eph report` tick the box on issue 2937.
+# runs once; the first proves entry carries the 2937 box that asks for a failing-then-passing test or decree.
+# Second proves entry (issue 3279): that ticket's open box is this decree's own pair, control FAIL and
+# treatment PASS, posted on 2937. The collector posts on every proves entry, so a discriminating batch
+# posts on 2937 through the first entry and ticks the 3279 box through the second, whose criterion is
+# that box's exact text. `eph report` takes a single proves entry, so the collector is the path.
 # Fix: mod-overseer pull 1630, named by its squash merge on main: fix presence asks whether the commit is an
 # ancestor of each image's pin, and the branch commit of the pull is an ancestor of neither.
 decree: v1
 id: ground-move-to-a-far-trainer-is-refused
-proves: 2937
-box: "The fix is proven in a test world, control FAIL and treatment PASS"
+proves:
+  - {repo: quadseven/wow-overseer, issue: 2937, criterion: "A test (decision test or decree) fails on the old code (character flies) and passes on the fix (move refused or split)"}
+  - {repo: quadseven/wow-overseer, issue: 3279, criterion: "One pair shows control FAIL and treatment PASS, posted on #2937."}
 fix: {repo: quadseven/mod-overseer, commit: "b4f28d4f4fb1b7e55f335f3586d11684e22e7d90"}
 world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}

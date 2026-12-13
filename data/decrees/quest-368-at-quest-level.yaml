@@ -1,0 +1,48 @@
+# Quest 368 "A New Plague": Grakk, held at the quest's level (9) with the
+# quest in its log, starts beside Apothecary Johaan and works it to a hand-in. Written
+# by `python3 -m ephemeral questdecree` for #3147: no live quester is in
+# this quest's band, so only a proving world can show the live box.
+decree: v1
+id: quest-368-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3147, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "673fdca84378b26d826a725df71059ab4f7597e2"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Grakk
+    set: {alive: true, level: 9, quests: {368: incomplete}, at: {creature: "Apothecary Johaan"}, free_backpack_slots: 2}
+    ceiling: "level 9 to 9, quest 368 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Grakk, quest: 368}
+  - at: 0s
+    roster: {who: Grakk, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-368-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Grakk AND quest = 368 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grakk' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-368-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 368 AND guid = @Grakk AND state = 'completed'
+    expect: {scalar: ">= 1"}

@@ -444,6 +444,7 @@ class TheServer(unittest.TestCase):
                 "/api/director",
                 "/api/frame",
                 "/api/spectate",
+                "/api/streamclient",
                 "/api/watch",
             ],
         )

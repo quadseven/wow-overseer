@@ -2,6 +2,11 @@
 
 This command is intentionally separate from collection: it can add a comment
 and tick one uniquely matched checkbox, but it never changes issue state.
+
+A batch that meets the standard opens its comment with a `## Ticket evidence`
+section quoting the box and the verdict, so the shared ticket evidence
+workflow ticks it and closes the ticket once no box is left. A batch that
+falls short posts the table alone, and the ticket stays open.
 """
 
 import datetime as dt
@@ -94,10 +99,11 @@ def _result_verdict(record, run, results):
 
 
 def _checkbox_result(body, target, standard_met, timestamps_complete):
+    """(new body, status, the matched box's own text or None)."""
     if not standard_met:
-        return body, "standard not met"
+        return body, "standard not met", None
     if not timestamps_complete:
-        return body, "missing UTC start time"
+        return body, "missing UTC start time", None
     target = " ".join(str(target).casefold().split())
     matches = []
     lines = body.split("\n")
@@ -110,14 +116,28 @@ def _checkbox_result(body, target, standard_met, timestamps_complete):
         if text.startswith(target) and not text[len(target) :][:1].isalnum():
             matches.append((index, m))
     if not matches:
-        return body, "no matching checkbox"
+        return body, "no matching checkbox", None
     if len(matches) != 1:
-        return body, "ambiguous checkbox prefix"
+        return body, "ambiguous checkbox prefix", None
     index, match = matches[0]
+    box_text = match.group(3)[1:].strip()
     if match.group(2).casefold() == "x":
-        return body, "already checked"
+        return body, "already checked", box_text
     lines[index] = match.group(1) + "x" + match.group(3)
-    return "\n".join(lines), "ticked"
+    return "\n".join(lines), "ticked", box_text
+
+
+def _evidence_section(box_text, decree_id, batch_label, pair_count):
+    """The shared `## Ticket evidence` section for a proven box."""
+    return [
+        "## Ticket evidence",
+        "",
+        f"- [x] {box_text}",
+        f"  Evidence: decree `{decree_id}` (batch {batch_label}) met its standard: "
+        f"every one of {pair_count} control run(s) FAIL and every treatment run PASS, "
+        "with UTC start times; the per-run table follows.",
+        "",
+    ]
 
 
 def build_report(record, results, job_starts, issue_body, private_names=()):
@@ -193,7 +213,7 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
         row["verdict"] == "MISSING" or row["started_at_utc"] != "not recorded"
         for row in rows
     )
-    updated_body, checkbox_status = _checkbox_result(
+    updated_body, checkbox_status, box_text = _checkbox_result(
         issue_body, box, standard_met, timestamps_complete
     )
     stable_box_state = (
@@ -219,7 +239,12 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
         f"<!-- eph-report:v1 {record['decree_id']} {record['decree_sha256']} "
         f"{batch_label} {report_sha} -->"
     )
-    lines = [
+    lines = (
+        _evidence_section(box_text, record["decree_id"], batch_label, pair_count)
+        if box_text
+        else []
+    )
+    lines += [
         marker,
         "Ephemeral decree batch evidence",
         f"decree_id: {record['decree_id']}",
@@ -289,6 +314,18 @@ class Reporter:
                 raise ReportError("batch decree id is not label-safe")
             if not _SHA256.fullmatch(record.get("decree_sha256", "")):
                 raise ReportError("batch decree hash is invalid")
+            proves = record.get("proves")
+            if isinstance(proves, list):
+                if len(proves) != 1 or not isinstance(proves[0], dict):
+                    raise ReportError("decree must name exactly one issue proof")
+                target = proves[0]
+                if target.get("repo") != self.cfg.decree_repo:
+                    raise ReportError("report target must be in the decree repository")
+                record = {
+                    **record,
+                    "proves": target.get("issue"),
+                    "box": target.get("criterion"),
+                }
             records.append(record)
             paths[batch] = matches[0]
         first = records[0]
@@ -374,7 +411,7 @@ class Reporter:
 
         issue_number = first.get("proves")
         if not isinstance(issue_number, int) or isinstance(issue_number, bool):
-            raise ReportError("decree must name one issue with numeric proves")
+            raise ReportError("decree must name one issue by number")
         issue = self.gh.issue(self.cfg.decree_repo, issue_number)
         private_names = tuple(getattr(self.cfg, "nodes", {}).keys()) + tuple(
             job.get("metadata", {}).get("name", "") for job in jobs
@@ -390,7 +427,11 @@ class Reporter:
         target = self.cfg.decree_repo
         if preview["updated_issue_body"] != (issue.get("body") or ""):
             self.gh.edit_body(target, issue_number, preview["updated_issue_body"])
-        marker = preview["body"].splitlines()[0]
+        marker = next(
+            line
+            for line in preview["body"].splitlines()
+            if line.startswith("<!-- eph-report:v1 ")
+        )
         already_posted = any(
             marker in (comment.get("body") or "")
             for comment in self.gh.comments(target, issue_number)

@@ -57,7 +57,12 @@ the travel manager, the other raid actions.
   tank, assist tank on the Core Ragers, boss marking, magma splash back off and
   healer position; core hound marking; move out of lava. The source carries a
   TODO for Magmadar's fear. What each trigger's code does was read only for
-  the Molten Core folder.
+  the Molten Core folder. Each resistance trigger fires only for the first
+  living paladin in the raid who knows that aura, and its action adds the
+  matching paladin resistance-aura strategy and casts the aura
+  (`BossAuraTriggers.cpp`, `BossAuraActions.cpp`). Nothing in that path reads
+  a resistance gear set; gear planning for the raid lives in this repo's
+  `fireplan.py` and `raidsupply.py`.
 - **Other raids, by boss.** Onyxia: tail, deep breath, whelps, eggs. BWL:
   Razorgore, Vaelastrasz, Broodlord, the three drakes, Chromaggus, Nefarian.
   Naxx: every wing boss. Kara, Gruul, Magtheridon, SSC, TK, Hyjal, BT, ZA,
@@ -86,7 +91,8 @@ from what they gathered, crafted or looted. The auction house bot module is
 installed and its seller and buyer are off by default and not configured on the
 dev realm, so an empty house is expected. Do not enable it or propose generated
 listings. The playerbots module has no live auction posting strategy; its one
-auction function is inside a comment block.
+auction-posting function (`StoreLootAction::AuctionItem`) has no caller and no
+header declaration at the pin, so no bot posts.
 
 ## The other modules
 

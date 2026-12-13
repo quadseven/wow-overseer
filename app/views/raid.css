@@ -4,7 +4,7 @@
 .raid-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .raid-title .muted { flex: 1 1 160px; min-width: 0; }
 .raid-pick { margin-left: auto; }
-.raid-pick > a { min-height: 36px; }
+@media (pointer: fine) { .raid-pick > a { min-height: 36px; } }
 @media (max-width: 759.98px) { .raid-pick { display: none; } }
 
 .raid-h2 {

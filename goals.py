@@ -764,6 +764,7 @@ def strategy_for(goal: Mapping) -> str:
 # `new rpg` travels, takes quests and visits vendors, and the two coexist:
 # Bork had both and was the only character in the family with a quest log.
 LIFE_STRATEGY = "nc +new rpg"
+NEGATE_LIFE_STRATEGY = "nc -new rpg"
 
 # Self-preservation in combat. This was `co +flee` until #1298, and from roll
 # 65 on that command did nothing: upstream #2825 ("Clean up fleeing v1")
@@ -872,6 +873,8 @@ def life_strategies(
     gathering: bool = False,
     in_town: bool = False,
     campaign: bool = False,
+    avoided_zones: frozenset = frozenset(),
+    zone_id: int = 0,
 ) -> list:
     """What keeps this character playing, given whether it leads the party.
 
@@ -960,6 +963,16 @@ def life_strategies(
     # or combat defense supplied by the branches above.
     if campaign and GRIND_OFF not in base:
         base.append(GRIND_OFF)
+    # A member standing in a zone the death loop leaves avoided must not be
+    # granted `new rpg`: the bot would keep wandering or grinding there.
+    # Withhold it so the escape (hearth or level walk) can get the member out
+    # before normal idle travel resumes (#4062).
+    if zone_id and zone_id in avoided_zones:
+        take_off = NEGATE_LIFE_STRATEGY
+        if LIFE_STRATEGY in base:
+            base[base.index(LIFE_STRATEGY)] = take_off
+        elif take_off not in base:
+            base.insert(0, take_off)
     return base
 
 

@@ -13,6 +13,7 @@
 import { html } from "../ui.js";
 import { load, post } from "../api.js";
 import { makePlayer } from "./now/whep.js";
+import { jumpToTarget } from "../focus.js";
 
 export const CSS = "views/spectate.css";
 export const READ = "/api/spectate";
@@ -47,6 +48,51 @@ function onWords(sp) {
 function wait(sp) {
   const n = Number(sp.switch_in) || 0;
   return n > 0 ? " It can be switched in " + n + " seconds." : "";
+}
+
+function minutes(seconds) {
+  const n = Number(seconds);
+  if (!isFinite(n) || n < 0) return "";
+  if (n < 30) return "less than a minute";
+  const m = Math.max(1, Math.round(n / 60));
+  return m + " minute" + (m === 1 ? "" : "s");
+}
+
+function watchName(w) {
+  const name = String((w && w.target) || "");
+  const guild = String((w && w.target_guild) || "");
+  return guild ? name + " (" + guild + ")" : name;
+}
+
+function watchPlace(w) {
+  const parts = [w && w.zone, w && w.subzone].filter(Boolean).map(String);
+  if (parts.length) return parts.join(", ");
+  const map = w && w.map ? "map " + w.map : "";
+  const instance = w && w.instance ? "instance " + w.instance : "";
+  return [map, instance].filter(Boolean).join(", ");
+}
+
+// The camera's confirmed state, in the words the card and caption share. Only
+// the module's attached row produces this line: a queued target or the Watcher
+// standing nearby is not proof of a viewpoint.
+function watchLine(sp) {
+  const w = sp && sp.watch;
+  if (!w || !w.attached) return "";
+  let line = "Watching " + watchName(w);
+  const place = watchPlace(w);
+  if (place) line += ", " + place;
+  const since = Number(w.attached_since);
+  if (isFinite(since) && since > 0) line += ", for " + minutes(Date.now() / 1000 - since);
+  const lapse = Number(sp.expires_in) || 0;
+  if (lapse > 0) line += "; lapses in " + minutes(lapse);
+  return line + ".";
+}
+
+function refusalLine(sp) {
+  const w = sp && sp.watch;
+  if (sp.state !== "refused" || !sp.reason) return "";
+  const who = w && w.target ? " " + watchName(w) : "";
+  return "Could not watch" + who + ": " + sp.reason + ".";
 }
 
 // The control on one run card. `spRead` and `opRead` are peek() results.
@@ -166,11 +212,18 @@ export function stage(spRead, runs, opRead, idle, liveRead) {
   const who = sp.target && sp.target !== sp.character ? html` Following ${sp.target}.` : "";
   const arrived = !!sp.arrived;
   const head = sp.state === "held" ? "Waiting to move to" : onWords(sp);
+  const confirmed = watchLine(sp);
+  const refused = refusalLine(sp);
   const way = !arrived && sp.character && sp.target && sp.state === "moving" ? html`<p class="muted sp-note">The Watcher is on its way to ${sp.target}. Until it arrives the picture shows wherever it is now.</p>` : "";
   // The director's latest word, which is the reason when the Watcher is not
   // moving (no target yet, or its moves are held).
-  const reach = !arrived && (sp.state === "failed" || sp.state === "refused") && sp.reason ? html`<p class="muted sp-note">Could not reach ${on}: ${sp.reason}</p>` : "";
+  const reach = refused
+    ? html`<p class="muted sp-note" data-spectate-refusal>${refused}</p>`
+    : !arrived && (sp.state === "failed" || sp.state === "refused") && sp.reason
+      ? html`<p class="muted sp-note">Could not reach ${on}: ${sp.reason}</p>`
+      : "";
   const why = !sp.note ? "" : !sp.target ? html`<p class="muted sp-note">Waiting: ${sp.note}</p>` : html`<p class="muted sp-note">Latest from the camera: ${sp.note}</p>`;
+  const confirmedLine = confirmed ? html`<p class="sp-watch" data-spectate-watch>${confirmed}</p>` : "";
   const noteLine = reach || way || why;
   const stop = operatorOn(opRead) ? html`<button type="button" class="btn btn-secondary sp-btn sp-stop" data-spectate-stop><i class="ph ph-stop" aria-hidden="true"></i>Stop watching</button>` : "";
   const dwell = wait(sp);
@@ -181,7 +234,7 @@ export function stage(spRead, runs, opRead, idle, liveRead) {
     : html`<p class="muted sp-note">The camera has no stream address yet.</p>`;
   return html`<div class="sp-region">${status}<div class="card sp-stage" aria-live="polite">
 <span class="g-name"><i class="ph-fill ph-video-camera" aria-hidden="true"></i> ${head} ${on}.${arrived ? who : ""}</span>
-${noteLine}${picture}${stop}${dwell ? html`<span class="muted sp-note">${dwell.trim()}</span>` : ""}
+${confirmedLine}${noteLine}${picture}${stop}${dwell ? html`<span class="muted sp-note">${dwell.trim()}</span>` : ""}
 <details class="sp-about"><summary>About the Watcher</summary><p class="muted sp-note">This is the camera's view, an invisible observer that follows the target. The interface on screen belongs to the camera, not to any of them.</p></details>
 </div></div>`;
 }
@@ -220,8 +273,7 @@ export function bind(main) {
   main.querySelectorAll("[data-scroll-live]").forEach((b) => {
     b.addEventListener("click", () => {
       const target = typeof document.getElementById === "function" ? document.getElementById("live-now") : null;
-      const still = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (target && typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: still ? "auto" : "smooth" });
+      if (target) jumpToTarget(target, { smooth: true });
     });
   });
   const slot = main.querySelector("[data-spectate-slot]");
@@ -259,4 +311,3 @@ export function stopPicture() {
   if (kept.player && kept.url) kept.player.stop();
   kept.url = "";
 }
-

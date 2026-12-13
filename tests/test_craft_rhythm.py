@@ -120,7 +120,7 @@ class TheGatheredTableIsAProjectionOfTheRecipeNotes(unittest.TestCase):
     tests are what make the three a partition rather than three opinions."""
 
     def test_every_spell_is_a_real_crafting_recipe(self):
-        known = {r.spell_id for recipes in craft.RECIPES.values() for r in recipes}
+        known = {r.spell_id for r in craft.known_recipes()}
         for spell in sorted(craft_rhythm.GATHERED):
             with self.subTest(spell=spell):
                 self.assertIn(spell, known)
@@ -132,9 +132,7 @@ class TheGatheredTableIsAProjectionOfTheRecipeNotes(unittest.TestCase):
         "<per_cast>x <label>" string in the note means a quantity changed in
         one place and not the other fails on the pull request, and an entry
         invented here for a reagent the recipe does not use cannot be added."""
-        notes = {
-            r.spell_id: r.note for recipes in craft.RECIPES.values() for r in recipes
-        }
+        notes = {r.spell_id: r.note for r in craft.known_recipes()}
         for spell, reagents in sorted(craft_rhythm.GATHERED.items()):
             for reagent in reagents:
                 with self.subTest(spell=spell, reagent=reagent.label):
@@ -727,6 +725,76 @@ class SpendOrSmelt(unittest.TestCase):
         self.assertTrue(chosen.smelting)
         self.assertIn("no gathering trip produces", chosen.why)
 
+    def test_tin_is_smelted_before_the_bronze_it_feeds(self):
+        """#2415: Smelt Bronze (2659) is the Mining 65-114 rung and eats a
+        Tin Bar (3576) no rung produced, so a miner holding Tin Ore (2771)
+        and a Copper Bar (2840) got no smelt at all. Smelt Tin (3304) is
+        the supply cast first."""
+        chosen = craft_rhythm.errand(
+            "Grog",
+            {"mining": 70, "engineering": 31},
+            {2771: 5, 2840: 1},
+            known=frozenset({3922, 2659, 3304}),
+        )
+        self.assertEqual(chosen.spell, 3304)
+        self.assertTrue(chosen.smelting)
+        self.assertIn("Tin Bar", chosen.why)
+
+    def test_bronze_is_cast_once_both_bars_are_in_hand(self):
+        """The other half of #2415: no GATHERED entry judged Smelt Bronze,
+        so even a miner holding both bars was read as ore for 0 casts."""
+        chosen = craft_rhythm.errand(
+            "Grog",
+            {"mining": 70, "engineering": 31},
+            {2840: 2, 3576: 1},
+            known=frozenset({3922, 2659, 3304}),
+        )
+        self.assertEqual(chosen.spell, 2659)
+        self.assertTrue(chosen.smelting)
+
+    def test_a_missing_copper_bar_is_smelted_from_copper_ore(self):
+        chosen = craft_rhythm.errand(
+            "Grog",
+            {"mining": 70, "engineering": 31},
+            {2770: 5, 3576: 1},
+            known=frozenset({3922, 2659, 3304}),
+        )
+        self.assertEqual(chosen.spell, 2657)
+        self.assertIn("Copper Bar", chosen.why)
+
+    def test_the_tin_supply_cast_follows_the_bronze_rung_past_its_grey(self):
+        """A miner who gathered to 100 never stood in Smelt Tin's 65-74
+        band, and still needs its bar: the supply cast is the rung's, not
+        a bracket's."""
+        chosen = craft_rhythm.errand(
+            "Grog",
+            {"mining": 100, "engineering": 31},
+            {2771: 5, 2840: 1},
+            known=frozenset({3922, 2659, 3304}),
+        )
+        self.assertEqual(chosen.spell, 3304)
+
+    def test_an_unbought_smelt_tin_is_never_named(self):
+        chosen = craft_rhythm.errand(
+            "Grog",
+            {"mining": 70, "engineering": 31},
+            {2771: 5, 2840: 1},
+            known=frozenset({3922, 2659}),
+        )
+        self.assertNotEqual(chosen.spell, 3304)
+        self.assertFalse(chosen.smelting)
+        self.assertIn("Smelt Tin", chosen.why)
+
+    def test_a_craft_that_can_run_still_wins_over_the_supply_cast(self):
+        chosen = craft_rhythm.errand(
+            "Grug",
+            {"mining": 70, "blacksmithing": 1},
+            {2771: 5, 2835: 20},
+            known=frozenset({2659, 3304}),
+        )
+        self.assertEqual(chosen.spell, 2660)  # Rough Sharpening Stone
+        self.assertFalse(chosen.smelting)
+
     def test_a_miner_with_no_ore_keeps_its_craft_errand(self):
         """AND THIS IS WHAT KEEPS THE ORE ENTRY SAFE. infra#3747 refused to add
         Copper Ore to GATHERED because a character short of it would read as
@@ -779,6 +847,26 @@ class SpendOrSmelt(unittest.TestCase):
             "Grug", {"mining": 8, "blacksmithing": 1}
         )
         self.assertEqual(wanted, {2770, 2835})  # Copper Ore AND Rough Stone
+
+    def test_the_bronze_sequence_is_counted_before_it_is_chosen(self):
+        """Choosing between Tin, Copper and Bronze needs both ores and both
+        bars, so the count asked for first carries all four (#2415)."""
+        wanted = craft_rhythm.reagents_to_count(
+            "Grog", {"mining": 70, "engineering": 31}
+        )
+        self.assertTrue({2770, 2771, 2840, 3576} <= wanted)
+
+    def test_a_stocked_bronze_smelt_sits_the_family_down(self):
+        stand = craft_rhythm.stand("Grog", 2659, {2840: 12, 3576: 12})
+        self.assertEqual(stand.verdict, craft_rhythm.STOCKED)
+        self.assertEqual(stand.casts, 12)
+
+    def test_a_bronze_smelt_short_of_a_bar_sends_nobody_gathering(self):
+        """No gathering trip returns with a bar, so a short smelt argues
+        for neither mode, the Enchanting reading (#2411)."""
+        stand = craft_rhythm.stand("Grog", 2659, {2840: 12})
+        self.assertEqual(stand.verdict, craft_rhythm.UNJUDGED)
+        self.assertEqual(stand.thinnest, "Tin Bar")
 
     def test_a_character_with_nothing_to_count_asks_for_nothing(self):
         self.assertEqual(craft_rhythm.reagents_to_count("Og", {}), set())

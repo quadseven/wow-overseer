@@ -97,6 +97,18 @@ class NothingChangedVisits(unittest.TestCase):
             ns["_note_vendor_visits"](["Zrog"])
         self.assertEqual(2, ns["_VISITS_UNCHANGED"]["Zrog"])
 
+    def test_a_members_visit_history_is_one_visit_not_one_per_row(self):
+        # wow-overseer#3731: the event table keeps one row per trip, so the
+        # first read after a restart returned Grog's 198 rows since
+        # 2026-11-27 and each counted, "199 vendor visits changed nothing".
+        history = [{"name": "Grog", "last_seen": stamp} for stamp in range(198)]
+        ns, log = load([list(history), list(history)])
+        free = {"Grog": 0, "Grug": 9}
+        self.assertEqual(free, ns["_floor_release"](["Grog", "Grug"], free))
+        self.assertEqual(free, ns["_floor_release"](["Grog", "Grug"], free))
+        self.assertEqual(1, ns["_VISITS_UNCHANGED"]["Grog"])
+        self.assertEqual([], log.lines)
+
     def test_repeats_are_bounded_per_member(self):
         stamps = [self.visit(i) for i in range(bag_pressure.VENDOR_VISIT_LIMIT)]
         ns, log = load(stamps)

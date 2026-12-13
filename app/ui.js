@@ -177,8 +177,8 @@ export function pendingRead(read, rows) {
 
 // ---- page furniture ------------------------------------------------------
 
-export function pageHead(title, summary, extra) {
-  return html`<header class="page-head"><h1>${title}</h1>${summary ? html`<p class="summary">${summary}</p>` : ""}${extra || ""}</header>`;
+export function pageHead(title, summary, extra, cls) {
+  return html`<header class="${cls ? "page-head " + cls : "page-head"}"><h1>${title}</h1>${summary ? html`<p class="summary">${summary}</p>` : ""}${extra || ""}</header>`;
 }
 
 export function sectionHead(idx, title, aside) {

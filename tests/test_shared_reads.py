@@ -29,6 +29,7 @@ with stub_modules(pymysql=PYMYSQL):
 # The slow reads #2319 names, by route: raid goals, level route, auras, meter,
 # needs, wealth, the guild reads and the agenda.
 SLOW_READS = {
+    "/api/decree",
     "/api/raidgoals",
     "/api/levelroute",
     "/api/auras",
@@ -86,9 +87,12 @@ class TheSlowReadsAreShared(unittest.TestCase):
                 self.assertIn(path, map_server.SHARED_GET_PATHS)
                 self.assertNotIn(path, map_server.SHARED_READ_WINDOWS)
 
-    def test_the_decree_council_and_health_routes_are_not_added(self):
-        for path in ("/api/decree", "/api/council", "/healthz"):
+    def test_the_council_and_health_routes_are_not_added(self):
+        for path in ("/api/council", "/healthz"):
             self.assertNotIn(path, map_server.SHARED_READ_WINDOWS)
+
+    def test_the_decree_read_is_added(self):
+        self.assertIn("/api/decree", map_server.SHARED_READ_WINDOWS)
 
 
 class EverySharedPathIsAPlainRead(unittest.TestCase):
@@ -96,6 +100,13 @@ class EverySharedPathIsAPlainRead(unittest.TestCase):
         for path in sorted(map_server.SHARED_GET_PATHS):
             with self.subTest(path):
                 self.assertIn(path, map_server.Handler.GET_ROUTES)
+                if path == "/api/decree":
+                    # The console's GET is a plain read and is shared; the
+                    # same path's POST gives an order, is never shared, and
+                    # stays behind the operator switch (OPERATOR_ROUTES gates
+                    # POST only). An accepted order drops the cached GET.
+                    self.assertIn(path, map_server.Handler.POST_ROUTES)
+                    continue
                 self.assertNotIn(path, map_server.Handler.POST_ROUTES)
                 self.assertNotIn(path, map_server.OPERATOR_ROUTES)
 

@@ -1615,8 +1615,9 @@ class SpellFocusTests(unittest.TestCase):
         WARN.         Bronze and Steel are absent for a different reason again: both
         consume two smelted bars and a character holds one craft_spell, so
         neither can ever be stocked. Smelt Bronze (2659) is the exception:
-        it ships so the 145-174 Engineering rung can consume Bronze Bars;
-        the family still needs a Mining trainer visit to hold the spell."""
+        it ships so the 145-174 Engineering rung can consume Bronze Bars.
+        Smelt Tin (3304) stays out of RECIPES too (#2415): its band overlaps
+        Bronze's, so it is that rung's supply cast, bought with it."""
         named = {
             recipe.spell_id for recipes in craft.RECIPES.values() for recipe in recipes
         }
@@ -1625,6 +1626,9 @@ class SpellFocusTests(unittest.TestCase):
                 self.assertNotIn(spell, named)
         self.assertIn(2657, named)
         self.assertIn(2659, named)
+        self.assertEqual([r.spell_id for r in craft.RUNG_SUPPLY[2659]], [3304])
+        self.assertEqual(craft.focus_for(3304), 3)  # Forge, like every smelt
+        self.assertEqual(craft.TRAINER_RECIPES[3304], (65, 50))
 
     def test_craft_errand_never_answers_with_a_smelt(self):
         """The two readers stay separate.

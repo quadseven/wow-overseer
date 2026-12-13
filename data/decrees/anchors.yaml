@@ -130,3 +130,12 @@ anchors:
     z: 420.643
     o: 2.14675
     provenance: {source: acore_world.gameobject, ref: "guid 65918 (entry 190557, Runeforge)", observed: "2026-12-01", note: "the Acherus Runeforge a death knight's class step walked to on 2026-11-28; the zone is the one the knights' own character rows carry"}
+  # Copied from a game-written row on 2026-12-09; provenance on the entry.
+  bluk-darnassus:
+    map: 1
+    zone: 1657
+    x: 9728.86
+    y: 2263.83
+    z: 1327.52
+    o: -1.07685
+    provenance: {source: acore_characters.characters, ref: "guid 1403 (Bluk)", observed: "2026-12-09", note: "where the ticket's own idle level 53 draenei shaman stood in Darnassus when quadseven/mod-overseer#1813 was filed"}

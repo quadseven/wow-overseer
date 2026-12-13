@@ -397,9 +397,34 @@ class WhatsLiveStyledAndToned(unittest.TestCase):
 
     def test_the_section_classes_are_styled(self):
         css = (HERE / "app" / "views" / "server.css").read_text(encoding="utf-8")
-        for selector in (".panel", ".kpis", ".tag-ok", ".verdict-band"):
+        for selector in (
+            ".panel",
+            ".kpis",
+            ".tag-ok",
+            ".verdict-band",
+            ".upstream-rows",
+            ".upstream-row",
+            ".upstream-tags",
+            ".upstream-link",
+        ):
             self.assertIn(selector, css)
         self.assertIn("views/server.css", app_file("views/server.js"))
+
+        tier_summary = re.search(r"\.tier-detail\s*>\s*summary\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(tier_summary, ".tier-detail > summary rule missing")
+        tier_body = tier_summary.group(1)
+        self.assertRegex(tier_body, r"min-height\s*:\s*44px\b")
+        self.assertRegex(tier_body, r"padding-top\s*:\s*10px\b")
+        self.assertRegex(tier_body, r"box-sizing\s*:\s*border-box\b")
+        self.assertNotRegex(tier_body, r"padding-bottom\s*:")
+
+        upstream_link = re.search(r"\.upstream-link\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(upstream_link, ".upstream-link rule missing")
+        link_body = upstream_link.group(1)
+        self.assertRegex(link_body, r"display\s*:\s*inline-flex\b")
+        self.assertRegex(link_body, r"align-items\s*:\s*center\b")
+        self.assertRegex(link_body, r"min-height\s*:\s*44px\b")
+        self.assertRegex(link_body, r"overflow-wrap\s*:\s*anywhere\b")
 
 
 def upstream_row(label, status, behind=None, counts=None, **over):

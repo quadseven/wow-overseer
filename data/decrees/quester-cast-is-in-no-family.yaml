@@ -1,0 +1,58 @@
+# A quester cast in a proving world is run by the questers' pass only, not by the family passes
+# (wow-overseer issue 3839, fix pull 3843). The seed logs an off-roster cast member in through a roster row
+# of its own (sqlgen roster_login, family set to its own name), and before the fix townslot.other_cohorts
+# read that row as a family: the bridge started guild jobs for "family Saelis", gave it a town errand and
+# held its class and quest steps ("Saelis held: the member is on a town errand"). Live, a quester has no
+# roster row, so none of that happens to it.
+# Start: the same quester and state as the-rescue-quest-498-at-quest-level, the batch the ticket quotes
+# (Saelis at level 22 beside Krusk with quest 498 incomplete, aimed at it and set to job quest).
+# Scope: the box names "the next quest decree batch"; this decree is a dedicated batch of that shape, so
+# its criterion is worded narrower and ticks nothing. The forbidden lines are bridge log lines, read
+# because the decree turns the bridge on; a count of zero needs no pinned emitter. The quest job reaching
+# the character is the end witness, so a world that never drove Saelis is INVALID, not a pass.
+decree: v1
+id: quester-cast-is-in-no-family
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3839, criterion: "a quester cast in a proving world gets no town errand, no guild jobs for a family of its own name and no town-errand hold in the bridge log"}
+fix: {repo: quadseven/wow-overseer, commit: "023f00b10ed3b1e900d73ab7cea6a0b9a2bc143c"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 30m
+cast:
+  - who: Saelis
+    set: {alive: true, level: 22, quests: {498: incomplete}, at: {creature: "Krusk"}}
+    ceiling: "level 22 to 22, quest 498 status, and position at the quest giver; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Saelis, quest: 498}
+  - at: 0s
+    roster: {who: Saelis, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-498-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Saelis AND quest = 498 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Saelis' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: no-guild-jobs-for-a-family-saelis
+    role: check
+    log: {pattern: "guild jobs: started [0-9]+ step\\(s\\) for family Saelis", expect: {count: 0}}
+  - name: no-town-errand-for-a-family-saelis
+    role: check
+    log: {pattern: "town errand: .*family Saelis", expect: {count: 0}}
+  - name: no-town-errand-hold-on-saelis
+    role: check
+    log: {pattern: "Saelis held: the member is on a town errand", expect: {count: 0}}

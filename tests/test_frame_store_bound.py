@@ -24,7 +24,10 @@ class FakeHandler(map_server.Handler):
     def __init__(self, name, body=JPEG):
         self.path = f"/api/frame?name={name}&status=ok"
         self.rfile = io.BytesIO(body)
-        self.headers = {"Content-Length": str(len(body))}
+        self.headers = {
+            "Content-Length": str(len(body)),
+            "Content-Type": "image/jpeg",
+        }
         self.sent = []
 
     def _send(self, code, ctype, body):

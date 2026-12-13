@@ -10,6 +10,7 @@ import datetime
 import json
 import pathlib
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -278,6 +279,49 @@ class TheGuildReadsAreHandlers(unittest.TestCase):
             got = map_server.Handler._guild_seats.__wrapped__({}, ctx)
         self.assertEqual(got, (200, {"p": 1}))
         page.assert_called_once_with(rows)
+
+    def test_the_family_handler_carries_the_craft_phase(self):
+        cr = map_server.craft_rhythm
+        planned = cr.plan_craft_window(
+            cr.CraftWindow("Grug", "Grug"),
+            cr.CraftWindowFacts(roster=frozenset({"Grug", "Og"})),
+            time.time(),
+        )
+        rows = [
+            {
+                "subject": "Grug",
+                "value": json.dumps(cr.craft_window_encode(planned.state)),
+                "since": time.time(),
+            },
+        ]
+        ctx = types.SimpleNamespace(
+            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: rows}),
+        )
+        with (
+            mock.patch.object(
+                map_server,
+                "_family_scope",
+                return_value=(["Grug"], "Grug", ["Grug"]),
+            ),
+            mock.patch.object(map_server, "_fetch_family", return_value=[]),
+            mock.patch.object(map_server, "_fetch_profiles", return_value={}),
+            mock.patch.object(map_server.family, "build_family", return_value={}),
+            mock.patch.object(map_server.family, "build_observers", return_value=[]),
+        ):
+            status, payload = map_server.Handler._family.__wrapped__({}, ctx)
+        self.assertEqual(200, status)
+        self.assertEqual("craft", payload["craft_phase"][0]["phase"])
+        self.assertEqual(planned.state.ends, payload["craft_phase"][0]["ends"])
+        self.assertEqual(planned.row, payload["craft_phase"][0]["log"][-1])
+
+    def test_the_family_craft_phase_reads_as_no_windows_without_the_store(self):
+        cr = map_server.craft_rhythm
+        ctx = types.SimpleNamespace(
+            read=realmread.Memory({cr.CRAFT_WINDOW_READ_SQL: realmread.MISSING_TABLE}),
+        )
+        self.assertEqual([], map_server._craft_phase_rows(ctx, "Grug"))
+        self.assertEqual([], map_server._craft_phase_rows(None, "Grug"))
+        self.assertEqual([], map_server._craft_phase_rows(ctx, "Zug"))
 
     def test_a_database_value_still_encodes_as_text(self):
         when = datetime.datetime(2026, 1, 2, 3, 4, 5)
@@ -678,6 +722,10 @@ class TheStateReadsAreHandlers(unittest.TestCase):
         self.families.families.return_value = {"a": ["Grug"]}
         self.families.names.return_value = ["Grug"]
         self.addCleanup(families.stop)
+        # /api/decree keeps a shared build now (#3624); another module's answer
+        # must not stand in for this one's.
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
 
     def test_a_failed_read_leaves_the_handler(self):
         for path, name, fetch, _what in STATE_READS:
@@ -727,6 +775,7 @@ class TheStateReadsAreHandlers(unittest.TestCase):
     def test_no_order_is_an_inactive_director(self):
         with (
             mock.patch.object(map_server, "_read_watch_order", return_value=None),
+            mock.patch.object(map_server, "_read_watch_state", return_value=None),
             mock.patch.object(
                 map_server.director, "mandate_active", return_value=False
             ),

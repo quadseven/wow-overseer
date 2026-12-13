@@ -185,7 +185,8 @@ class TheReadIsIndexBacked(unittest.TestCase):
         self.assertRegex(
             src,
             r"if ensure in \(\s+_ensure_dungeon_run_event_store,\s+"
-            r"_ensure_event_store,\s+_ensure_command_store,\s+\):",
+            r"_ensure_event_store,\s+_ensure_command_store,\s+"
+            r"_ensure_jev_agree_index,\s+\):",
         )
 
 

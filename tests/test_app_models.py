@@ -168,14 +168,25 @@ ROSTER = {
 
 @NODE
 class TheRoster(unittest.TestCase):
-    def test_a_member_is_ghost_stuck_online_or_offline(self):
+    def test_a_member_is_stuck_ghost_online_or_offline(self):
         got = run(
             "roster.js",
-            "[M.stateOf(null), M.stateOf({life: 'dead', stuck: true}), M.stateOf({life: 'ghost'}),"
+            "[M.stateOf(null), M.stateOf({life: 'dead', stuck: true}), M.stateOf({life: 'ghost', stuck: true}),"
+            " M.stateOf({life: 'dead'}), M.stateOf({life: 'ghost'}),"
             " M.stateOf({stuck: true, online: true}), M.stateOf({online: true}), M.stateOf({online: false})]",
         )
         self.assertEqual(
-            got, ["offline", "ghost", "ghost", "stuck", "online", "offline"]
+            got,
+            [
+                "offline",
+                "stuck",
+                "stuck",
+                "ghost",
+                "ghost",
+                "stuck",
+                "online",
+                "offline",
+            ],
         )
 
     def test_stuck_for_counts_from_the_rosters_own_clock(self):

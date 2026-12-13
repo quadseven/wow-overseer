@@ -76,6 +76,65 @@ class Pick(unittest.TestCase):
         self.assertEqual(got["bridge_commit"], SHA("8"))
 
 
+class DungeonClearFix(unittest.TestCase):
+    """A mod-dungeon-clear fix is judged by the entry's dungeon_clear_commit, not the overseer pin."""
+
+    DC_NEW, DC_OLD = SHA("e"), SHA("f")
+
+    def hist(self, *, dc_new=DC_NEW, dc_old=DC_OLD):
+        newest = entry("1", "new")
+        older = entry("2", "old")
+        if dc_new is not None:
+            newest["dungeon_clear_commit"] = dc_new
+        if dc_old is not None:
+            older["dungeon_clear_commit"] = dc_old
+        return [newest, older]
+
+    def key(self):
+        return controlauto.commit_key("quadseven/mod-dungeon-clear")
+
+    def pick(self, h, states, key=None):
+        return controlauto.pick_control(
+            h, lambda sha: states.get(sha, "absent"), lambda r: True,
+            commit_key=key or self.key(),
+        )  # fmt: skip
+
+    def test_commit_key_names_the_field_for_each_fix_repo(self):
+        self.assertEqual(self.key(), "dungeon_clear_commit")
+        self.assertEqual(
+            controlauto.commit_key("quadseven/wow-overseer"), "bridge_commit"
+        )
+        self.assertEqual(controlauto.commit_key("quadseven/mod-overseer"), "pin")
+
+    def test_newest_set_without_the_dungeon_clear_fix_wins_over_the_pin(self):
+        # The newest overseer pin reads absent, but its dungeon-clear commit holds the fix:
+        # judging by pin would pick "new". The pick must be the older set.
+        h = self.hist()
+        h[0]["pin"] = SHA("9")
+        states = {self.DC_NEW: "present", self.DC_OLD: "absent", SHA("9"): "absent"}
+        self.assertEqual(self.pick(h, states)["pin"], SHA("2"))
+
+    def test_refuses_when_every_set_has_the_dungeon_clear_fix(self):
+        with self.assertRaises(controlauto.NoControlError):
+            self.pick(self.hist(), {self.DC_NEW: "present", self.DC_OLD: "present"})
+
+    def test_a_set_without_the_field_is_skipped_not_proof_of_absence(self):
+        h = self.hist(dc_new=None)
+        self.assertEqual(self.pick(h, {self.DC_OLD: "absent"})["pin"], SHA("2"))
+
+    def test_only_unknown_sets_refuse_without_claiming_no_control(self):
+        h = self.hist(dc_new=None, dc_old=None)
+        with self.assertRaises(controlauto.AutoError) as caught:
+            self.pick(h, {})
+        self.assertNotIsInstance(caught.exception, controlauto.NoControlError)
+        self.assertIn("could not be checked", str(caught.exception))
+
+    def test_a_malformed_field_is_unknown_not_absent(self):
+        h = self.hist(dc_new="not-a-sha", dc_old=None)
+        with self.assertRaisesRegex(controlauto.AutoError, "could not be checked"):
+            self.pick(h, {"not-a-sha": "absent"})
+
+
 class Dropped(unittest.TestCase):
     DIST = (
         "Overseer.Old = 1\n# Overseer.Commented = 0\n#    Overseer.DocOnly\nOther = 2\n"

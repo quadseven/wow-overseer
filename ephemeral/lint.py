@@ -31,8 +31,15 @@ REQUIRED_TOP = (
 SET_KEYS = {
     "level", "alive", "health_pct", "money", "skills", "spells_add", "spells_remove",
     "items", "quests", "homebind", "at", "at_each", "corpse_at", "free_backpack_slots",
+    "free_slots",
 }  # fmt: skip
-GRANT_KEYS = ("money", "skills", "spells_add", "items")  # level has its own range check
+GRANT_KEYS = (
+    "money",
+    "skills",
+    "spells_add",
+    "items",
+    "free_slots",
+)  # level has its own range check
 ANCHOR_KINDS = (
     "creature",
     "gameobject",
@@ -65,7 +72,25 @@ _AUCTION_WORD = re.compile(r"auction", re.I)
 _CEILING_RANGE = re.compile(r"levels?\s+(\d+)\s+to\s+(\d+)", re.I)
 _EXPECT_SCALAR = re.compile(r"^(=|!=|<>|<=|>=|<|>) -?\d+(\.\d+)?$")
 _EXPECT_ROWS = re.compile(r"^(>=|<=|>|<|=)?\s*\d+$")
-_JOB = re.compile(r"^[a-z ]+(:[a-z0-9_-]+)?$")
+# The bridge's job modes (jobs.MODES, kept equal to mod-overseer's JobModes by
+# tests/test_job_mode.py). Mirrored rather than imported because ephemeral is
+# standard-library only and runs from checkouts that hold this package alone;
+# tests/test_eph_lint.py keeps the two from drifting.
+_JOB_MODES = frozenset(
+    {
+        "quest", "raid prep", "farm", "dungeon", "fish", "grind", "gear hunt",
+        "craft", "town run", "train", "rest", "bank", "reputation",
+        "guild business",
+    }
+)  # fmt: skip
+# A job may name what to do after one of these prefixes instead of being a bare
+# mode: `dungeon:<keyword>`, `raid:<keyword>`, `farm:<item entry|skill>`. The
+# suffix shape is the one DoJob stores in the job column, which is VARCHAR(32)
+# since 2026_09_12_00_overseer_job_width.sql in mod-overseer (it was 20 before
+# the dungeon keywords outgrew it). The regex sets the character shape only;
+# _job_ok caps the whole job at _JOB_WIDTH characters.
+_JOB_WIDTH = 32
+_JOB_PREFIX = re.compile(r"^(dungeon|raid|farm):[a-z0-9_-]+$")
 _ALIAS = re.compile(r"^[a-z][a-z0-9_]*$")
 _ACT_KINDS = ("roster", "command", TRAVEL_GUARD, RAID_ORDER, QUEST_AIM)
 
@@ -367,6 +392,30 @@ def _who_ok(w):
     )
 
 
+def _bare_names(selectors):
+    """The bare character names `selectors` can name without a roster read.
+
+    An explicit selector is itself. A family selector is named after its head
+    (bonds.py), so `family:grug` names the member `Grug`; the rest of that
+    family's members are not in the decree and are not knowable here.
+    """
+    names = set()
+    for selector in selectors:
+        if isinstance(selector, str) and _NAME.match(selector):
+            names.add(selector)
+        elif isinstance(selector, str) and selector.startswith("family:"):
+            family = selector.split(":", 1)[1]
+            names.add(family[:1].upper() + family[1:])
+    return names
+
+
+def _job_ok(job):
+    """Whether `job` is a name the bridge will accept for a roster row."""
+    if not isinstance(job, str) or len(job) > _JOB_WIDTH:
+        return False
+    return job in _JOB_MODES or bool(_JOB_PREFIX.match(job))
+
+
 def _cast(lint, doc):
     cast = doc.get("cast")
     whos = []
@@ -450,6 +499,13 @@ def _cast_set(lint, path, entry, s):
         f"{sp}.free_backpack_slots",
         "schema",
         "must be an integer from 1 to 16",
+    )
+    lint.ensure(
+        "free_slots" not in s or (_is_int(s["free_slots"]) and s["free_slots"] >= 0),
+        f"{sp}.free_slots",
+        "schema",
+        "must be an integer of 0 or more; the seed refuses a count the "
+        "character's general bags cannot be filled down to",
     )
     _set_quests(lint, sp, s.get("quests"))
     _set_places(lint, sp, s, entry.get("who"))
@@ -620,7 +676,7 @@ def _set_ceiling(lint, path, entry, s):
         lint.err(
             f"{path}.ceiling",
             "ceiling",
-            "required whenever set grants anything (level, money, skills, spells, items)",
+            "required whenever set grants anything (level, money, skills, spells, items, free_slots filler)",
         )
     if not has_text:
         return
@@ -835,6 +891,12 @@ def _arrange_group(lint, path, v, whos):
         "schema",
         "must be a character name",
     )
+    lint.ensure(
+        _has(_bare_names(selectors), v["leader"]),
+        f"{path}.leader",
+        "schema",
+        "must be a member of group.members",
+    )
 
 
 def _arrange_creature(lint, path, v, aliases):
@@ -1010,12 +1072,12 @@ def _act_raid_order(lint, path, order, whos, bridge_on):
 
 def _act_roster(lint, path, r, whos):
     if lint.keys(path, r, ("who", "job"), ("who", "job")):
-        _act_who(lint, f"{path}.who", r["who"], whos)
+        _act_who(lint, f"{path}.who", r["who"], whos, roster=True)
         lint.ensure(
-            isinstance(r["job"], str) and bool(_JOB.match(r["job"])),
+            _job_ok(r["job"]),
             f"{path}.job",
             "schema",
-            "must be a job such as quest or dungeon:blackrockdepths",
+            "must be a bridge job mode such as quest or dungeon:blackrockdepths",
         )
 
 
@@ -1044,11 +1106,18 @@ def _act_command(lint, path, c, whos):
     )
 
 
-def _act_who(lint, path, who, whos):
+def _act_who(lint, path, who, whos, roster=False):
     m = _CAST_REF.match(who) if isinstance(who, str) else None
     if m:
         lint.ensure(
             int(m.group(1)) < len(whos), path, "schema", "cast index out of range"
+        )
+    elif roster and isinstance(who, str) and _NAME.match(who):
+        lint.ensure(
+            who in _bare_names(whos),
+            path,
+            "schema",
+            "must name a cast member, cast[N], or a member of a cast family",
         )
     else:
         lint.ensure(

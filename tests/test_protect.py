@@ -209,7 +209,7 @@ class RosterWiringTest(unittest.TestCase):
 
 
 # RosterManifestTest removed here: its one test read quadseven/infra's
-# production/oke/manifests/wow/70-overseer.yaml (OVERSEER_NOTABLE_NAMES) to
+# path/to/wow/70-overseer.yaml (OVERSEER_NOTABLE_NAMES) to
 # check every bonds.FAMILY member is on the notable list. This repo does not
 # carry the k8s manifests; an equivalent check should live in infra's own
 # wow/ render-test suite instead - see the tracking issue for this split.

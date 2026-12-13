@@ -37,6 +37,18 @@ The exclusions are recomputed on every call and a hold ends the moment the
 aura drops, so a bot never stays on single-target damage for longer than the
 aura lasts and cannot go idle because of this patch.
 
+The area checks also write their own line, at most one per hold per three
+seconds for the whole raid, so a run can tell an area hold from the direct
+damage-target hold of patch 0017:
+
+    [MC] majordomo: area-target hold, caster magic reflection on <add>
+    [MC] majordomo: area-target hold, melee damage shield on <add>
+
+Each line is written only when that branch excluded an add on an Aoe check:
+the caster line keys on the reflecting add patch 0017 already records, and
+the melee branch now records the shielded add it excluded the same way. The
+recording and the lines change no exclusion and no target selection.
+
 KNOWN COST
 
 Ground-targeted or persistent area spells (Blizzard, Hurricane, Mind Sear)
@@ -46,8 +58,9 @@ that half is right.
 
 WHAT THIS PATCH DELIBERATELY DOES NOT DO
 
-It does not touch the kill order, the tank retake, the log line or the aura
-ids, and it does not change how the fork picks targets. Nothing here was
+It does not touch the kill order, the tank retake, the holding line of
+patch 0017 or the aura ids, and it does not change how the fork picks
+targets. Nothing here was
 compiled or run: the fork build is not available where this was written, and
 a live Majordomo run confirms it.
 
@@ -57,10 +70,9 @@ When the fork's Molten Core strategy applies the reflect hold and the Damage
 Shield step-off to its AoE checks itself.
 
 diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
-index e23dc68..8d7fd21 100644
 --- a/src/Ai/Raid/MC/MCStrategy.cpp
 +++ b/src/Ai/Raid/MC/MCStrategy.cpp
-@@ -111,121 +111,127 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+@@ -111,121 +111,155 @@ void RaidMcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
  void RaidMcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
  {
      if (type == TargetValueExclusionType::Aoe && PlayerbotAI::IsTank(botAI->GetBot()))
@@ -132,6 +144,7 @@ index e23dc68..8d7fd21 100644
 +    bool const meleeStepsOff =
 +        (type == TargetValueExclusionType::DpsTarget || type == TargetValueExclusionType::Aoe) &&
 +        PlayerbotAI::IsMelee(bot);
++    Unit* shielded = nullptr;
      for (ObjectGuid const guid : AI_VALUE(GuidVector, "attackers"))
      {
          Unit* unit = botAI->GetUnit(guid);
@@ -148,8 +161,36 @@ index e23dc68..8d7fd21 100644
          }
          else if (meleeStepsOff && unit->HasAura(SPELL_DAMAGE_REFLECTION) &&
                   (unit->GetEntry() == NPC_FLAMEWAKER_HEALER || unit->GetEntry() == NPC_FLAMEWAKER_ELITE))
-             exclusions.insert(guid);
+-            exclusions.insert(guid);
++        {
++            exclusions.insert(guid);
++            shielded = unit;
++        }
      }
++
++    // The area checks write their own line, so a run can tell them from
++    // the direct damage-target hold. One line per hold per three seconds
++    // for the whole raid, not one per bot per tick.
++    if (TargetValueExclusionType::Aoe == type && (reflecting || shielded))
++    {
++        static std::mutex areaHoldMutex;
++        static uint32 lastCasterAreaLogMs = getMSTime() - 3000;
++        static uint32 lastMeleeAreaLogMs = getMSTime() - 3000;
++        uint32 const areaNowMs = getMSTime();
++        std::lock_guard<std::mutex> guard(areaHoldMutex);
++        if (reflecting && getMSTimeDiff(lastCasterAreaLogMs, areaNowMs) >= 3000)
++        {
++            lastCasterAreaLogMs = areaNowMs;
++            LOG_INFO("playerbots", "[MC] majordomo: area-target hold, caster magic reflection on {}",
++                     reflecting->GetName());
++        }
++        if (shielded && getMSTimeDiff(lastMeleeAreaLogMs, areaNowMs) >= 3000)
++        {
++            lastMeleeAreaLogMs = areaNowMs;
++            LOG_INFO("playerbots", "[MC] majordomo: area-target hold, melee damage shield on {}",
++                     shielded->GetName());
++        }
++    }
  
      // Kill order: the Flamewaker Healers die first, the Elites after. While a
      // healer is alive, this bot can see it, and it is not itself excluded

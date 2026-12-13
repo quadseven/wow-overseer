@@ -604,6 +604,31 @@ class TheBridgeWritesSeatsThenTheJob(unittest.TestCase):
         self.assertIn(("mark", 7), calls)
         self.assertEqual(move.why, said)
 
+    def test_the_queue_quest_move_leaves_raid_jobs_alone(self):
+        """_apply_queue_move with move.quest does not overwrite a member whose
+        current job is an active raid order (#3743)."""
+        calls = []
+        source = ast.get_source_segment(BRIDGE, _function("_apply_queue_move"))
+        namespace = {
+            "raidrun": raidrun,
+            "jobs": jobs,
+            "campaignqueue": campaignqueue,
+            "log": types.SimpleNamespace(exception=lambda *a, **k: None),
+            "_mark_queue": lambda sql, qid: calls.append(("mark", qid)),
+            "_reset_campaign_done": lambda names: calls.append(("reset",)),
+            "_insert_job": lambda *a: calls.append(("job",) + a),
+            "_drive_dungeon": lambda *a, **k: calls.append(("dungeon",)) or (0, 0),
+            "_drive_raid": lambda keyword, family, names, source, withheld=None, first_kill=False: (
+                calls.append(("raid", keyword, family, tuple(names))) or len(names)
+            ),
+            "_jobs_of": lambda names: {"Grug": "raid:moltencore", "Ugga": ""},
+        }
+        exec(compile(source, str(BRIDGE), "exec"), namespace)  # noqa: S102 - bridge.py's own source
+        move = campaignqueue.Move(quest=True, why="the queue is empty; back to quest")
+        said = namespace["_apply_queue_move"](move, ["Grug", "Ugga"], "Grug")
+        self.assertEqual([("job", "Ugga", "quest", "overseer:queue")], calls)
+        self.assertEqual(move.why, said)
+
 
 class NothingAutomaticWritesARaid(unittest.TestCase):
     def test_the_planner_and_council_modules_never_name_the_raid(self):
