@@ -84,8 +84,8 @@ main:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--col
 .btn-primary { color: var(--color-accent-300); border-color: var(--color-accent); }
 .btn-primary:hover { background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
 .btn-primary:active { background: color-mix(in srgb, var(--color-accent) 22%, transparent); }
-.btn-secondary { border-color: var(--color-divider); }
-.btn-secondary:hover { background: color-mix(in srgb, var(--color-text) 7%, transparent); }
+.btn-secondary { border-color: var(--color-control-border); }
+.btn-secondary:hover { background: color-mix(in srgb, var(--color-text) 7%, transparent); border-color: var(--color-control-border-hover); }
 .btn-secondary:active { background: color-mix(in srgb, var(--color-text) 14%, transparent); }
 .btn-ghost { color: var(--color-accent-300); padding-inline: 6px; }
 .btn-ghost:hover { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
@@ -112,9 +112,9 @@ main:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--col
 .input {
   width: 100%; min-height: 44px; padding: 8px 10px; font: inherit; font-size: var(--fs-2);
   color: var(--color-text); caret-color: var(--color-accent); background: var(--color-surface);
-  border: 1px solid var(--color-divider); border-radius: var(--radius-md);
+  border: 1px solid var(--color-control-border); border-radius: var(--radius-md);
 }
-.input:hover { border-color: color-mix(in srgb, var(--color-text) 45%, transparent); }
+.input:hover { border-color: var(--color-control-border-hover); }
 .input:focus-visible { border-color: var(--color-accent); outline-offset: 0; }
 .input[aria-invalid="true"] { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
 .input[aria-invalid="true"]:focus-visible { border-color: var(--bad); outline: 2px solid var(--bad); outline-offset: 2px; }
@@ -128,7 +128,7 @@ select.input { appearance: none; padding-right: 28px; background-image: linear-g
 .filter-field-wrap { position: relative; display: flex; align-items: center; width: 100%; min-width: 0; }
 .filter-field-wrap i { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--color-neutral-500); pointer-events: none; }
 .filter-field-wrap.has-icon .input { padding-left: 32px; }
-.seg { display: inline-flex; overflow: hidden; border: 1px solid var(--color-divider); border-radius: var(--radius-md); }
+.seg { display: inline-flex; overflow: hidden; border: 1px solid var(--color-control-border); border-radius: var(--radius-md); }
 .seg > a, .seg > button {
   display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; min-height: 44px;
   font-size: var(--fs-2); color: var(--color-neutral-400); text-decoration: none;
@@ -182,10 +182,10 @@ a.card:hover { box-shadow: var(--shadow-sm); }
 .brand:hover { color: var(--color-text); }
 .search-btn {
   display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 12px;
-  border-radius: 8px; border: 1px solid var(--color-divider); background: transparent;
+  border-radius: 8px; border: 1px solid var(--color-control-border); background: transparent;
   color: var(--color-neutral-400); cursor: pointer; text-align: left; min-height: 44px;
 }
-.search-btn:hover { border-color: var(--color-neutral-600); }
+.search-btn:hover { border-color: var(--color-control-border-hover); }
 .kbd { font-size: var(--fs-1); padding: 0 5px; border-radius: 4px; box-shadow: 0 0 0 1px var(--color-neutral-700); }
 .kbd[hidden] { display: none; }
 .navlink {
@@ -287,10 +287,10 @@ main.main {
 .stage-strip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-neutral-500); flex: none; margin-right: 4px; }
 .stage-msg { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-retry {
-  flex: none; min-height: 44px; padding: 0 12px; border: 1px solid var(--color-divider); border-radius: 8px;
+  flex: none; min-height: 44px; padding: 0 12px; border: 1px solid var(--color-control-border); border-radius: 8px;
   background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--fs-1); font-weight: 500; cursor: pointer;
 }
-.stage-retry:hover { background: var(--color-neutral-900); }
+.stage-retry:hover { background: var(--color-neutral-900); border-color: var(--color-control-border-hover); }
 .stage[data-compact] .stage-slot, .stage[data-compact] .stage-switch { display: none; }
 .stage:not([data-compact]) .stage-strip { display: none; }
 @media (max-width: 759.98px) {
@@ -372,10 +372,10 @@ a.kpi:hover { box-shadow: var(--shadow-sm); color: inherit; }
 .state-life { padding: 1px 6px; font-weight: 500; line-height: 1.3; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; min-height: 36px;
-  border-radius: 999px; box-shadow: inset 0 0 0 1px var(--color-divider); color: var(--color-text);
+  border-radius: 999px; box-shadow: inset 0 0 0 1px var(--color-control-border); color: var(--color-text);
   text-decoration: none; font-size: var(--fs-2); white-space: nowrap;
 }
-a.chip:hover { box-shadow: inset 0 0 0 1px var(--color-neutral-600); color: var(--color-text); }
+a.chip:hover, button.chip:hover { box-shadow: inset 0 0 0 1px var(--color-control-border-hover); color: var(--color-text); }
 .chip[data-tone="warn"] { box-shadow: inset 0 0 0 1px var(--warn-line); }
 .chip[data-tone="bad"] { box-shadow: inset 0 0 0 1px var(--bad-line); }
 .chip[data-tone="accent"] { box-shadow: inset 0 0 0 1px var(--color-accent-700); }
@@ -392,10 +392,10 @@ a.member { min-height: 24px; min-width: 24px; }
 .copy-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
 .copy-btn {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px; min-width: 24px;
-  padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--color-divider);
+  padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--color-control-border);
   background: var(--color-bg); color: var(--color-text); cursor: pointer; font: inherit; max-width: 100%;
 }
-.copy-btn:hover { border-color: var(--color-neutral-600); background: var(--color-neutral-900); }
+.copy-btn:hover { border-color: var(--color-control-border-hover); background: var(--color-neutral-900); }
 .copy-btn:active { transform: scale(0.97); }
 .copy-btn code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; text-align: left; }
 .copy-btn .copy-ic { width: 14px; height: 14px; flex-shrink: 0; color: var(--color-neutral-400); }
@@ -553,18 +553,21 @@ a.member { min-height: 24px; min-width: 24px; }
 .histo-scroll { overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain; padding: 4px 2px; }
 .histo { display: flex; align-items: flex-end; gap: 4px; height: 96px; }
 .histo a, .histo span.bar {
-  flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--color-neutral-700);
+  flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--color-chart-bar);
   display: block; position: relative; min-height: 2px;
 }
-.histo a:hover { background: var(--color-neutral-600); }
-.histo .median { background: var(--color-accent-500); }
+.histo a:hover { background: var(--color-chart-bar-hover); }
+.histo .median, .histo span.bar.median { background: var(--color-chart-fill); }
 /* A histogram bar that links takes its whole column, so the short bars are
    as easy to hit as the tall ones. */
 .histo a.hit { flex: 1 0 24px; min-width: 24px; min-height: 24px; align-self: stretch; display: flex; align-items: flex-end; background: none; border-radius: 3px; }
 .histo a.hit:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .histo a.hit .bar { flex: 1; }
 .histo a.hit:hover { background: none; }
-.histo a.hit:hover .bar:not(.median) { background: var(--color-neutral-600); }
+.histo a.hit:hover .bar:not(.median) { background: var(--color-chart-bar-hover); }
+@media (forced-colors: active) {
+  .histo a:not(.hit), .histo span.bar { border: 1px solid ButtonText; }
+}
 .histo-axis { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-0); color: var(--color-neutral-500); }
 .histo-read { color: var(--color-neutral-200); font-weight: 500; text-align: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .histo a.hit[data-active="true"] .bar:not(.median) { background: var(--color-neutral-400); }
