@@ -33,27 +33,43 @@ APP = HERE / "app"
 APP_FILES = sorted(p for p in APP.rglob("*") if p.suffix in (".js", ".css"))
 
 
-def node_module(module, script, realm=None):
+def node_module(module, script, realm=None, setup=""):
     """Run `script` (ES module code) with `module` (a file in app/) imported
     as M. The app is copied whole beside a package.json saying it is ES
     modules, so a module's own imports resolve whatever node's version.
-    `realm`, when given, is an /api/realm payload families.js learns first."""
+    `realm`, when given, is an /api/realm payload families.js learns first.
+    `setup`, when given, runs before importing families.js and `module`."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "app"
         shutil.copytree(APP, root)
         (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
-        learn = ""
-        if realm is not None:
-            learn = "import * as F from %s;\nF.learn(%s);\n" % (
-                json.dumps((root / "families.js").as_uri()),
-                json.dumps(realm),
-            )
         dst = root / module
-        code = "%simport * as M from %s;\n%s" % (
-            learn,
-            json.dumps(dst.as_uri()),
-            script,
-        )
+        if setup:
+            learn = ""
+            if realm is not None:
+                learn = "const F = await import(%s);\nF.learn(%s);\n" % (
+                    json.dumps((root / "families.js").as_uri()),
+                    json.dumps(realm),
+                )
+            code = "const APP_ROOT = %s;\n%s\n%sconst M = await import(%s);\n%s" % (
+                json.dumps(root.as_uri() + "/"),
+                setup,
+                learn,
+                json.dumps(dst.as_uri()),
+                script,
+            )
+        else:
+            learn = ""
+            if realm is not None:
+                learn = "import * as F from %s;\nF.learn(%s);\n" % (
+                    json.dumps((root / "families.js").as_uri()),
+                    json.dumps(realm),
+                )
+            code = "%simport * as M from %s;\n%s" % (
+                learn,
+                json.dumps(dst.as_uri()),
+                script,
+            )
         out = subprocess.run(
             [shutil.which("node"), "--input-type=module", "-e", code],
             capture_output=True,
