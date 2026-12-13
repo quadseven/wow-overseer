@@ -3808,6 +3808,13 @@ READINESS_REPORT_MEMO_SECONDS = 2 * 24 * 3600
 STUCK_REPORT_CYCLE_SECONDS = 5 * 60.0
 
 
+def _restore_guild_standstill(mono_now: float, wall_now: float) -> dict:
+    """Restore unexpired guild standstill anchors from overseer_bridge_memo."""
+    return standstill.restore_memos(
+        _memo_read(standstill.MEMO_KIND), mono_now, wall_now
+    )
+
+
 def _persist_guild_standstill(
     anchors, members, previous_names, mono_now: float, wall_now: float
 ) -> None:
@@ -11291,9 +11298,10 @@ class Bridge(discord.Client):
         self._situation_trail = situation.Tracker()
         # THE GUILD MEMBERS' STANDS (standstill.py): where each member was first
         # read standing and since when, on the monotonic clock, kept across the
-        # guild jobs passes of both guilds. In memory; a restart counts every
-        # stand again from its first pass.
+        # guild jobs passes of both guilds and persisted in overseer_bridge_memo
+        # across restarts.
         self._guild_still: dict = {}
+        self._guild_still_restored: bool = False
         # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
         # #2614): the same anchors for the bots on map 530 outside the managed
         # guilds. In memory; a restart counts every stand again.
@@ -24338,6 +24346,13 @@ class Bridge(discord.Client):
         for guild, (online, total) in sorted(_world_counts(members).items()):
             log.info("guild jobs: %s: %d of %d members in the world", guild, online, total)
         now = time.monotonic()
+        if not getattr(self, "_guild_still_restored", False):
+            restored = await asyncio.to_thread(
+                _restore_guild_standstill, now, time.time()
+            )
+            if restored:
+                self._guild_still = {**restored, **self._guild_still}
+            self._guild_still_restored = True
         self._job_steps = guildroute.live_runs(
             self._job_steps, now, guildroute.GUILD_STEP_SECONDS)
         busy = self._claims.guild_busy(self)

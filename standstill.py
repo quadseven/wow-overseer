@@ -181,6 +181,63 @@ def memo_drops(previous_names, active_names, pass_names) -> list[str]:
     return sorted(n for n in candidates - active if n)
 
 
+def restore_memos(
+    memos: dict | None,
+    mono_now: float,
+    wall_now: float,
+) -> dict:
+    """Convert persisted wall-clock standstill memos back into monotonic Anchors.
+
+    Accepts `_memo_read(MEMO_KIND)` rows (`name -> (payload, since)`) or plain
+    `name -> payload` dicts. Invalid or stale (older than FORGET_SECONDS)
+    entries are ignored.
+    """
+    mono_now = float(mono_now)
+    wall_now = float(wall_now)
+    out = {}
+    for name, raw in (memos or {}).items():
+        if isinstance(raw, tuple) and len(raw) == 2:
+            payload, fallback_since = raw
+        elif isinstance(raw, dict):
+            payload, fallback_since = raw, None
+        else:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        try:
+            map_id = int(payload["map_id"])
+            x = float(payload["x"])
+            y = float(payload["y"])
+            level = int(payload["level"])
+            since_raw = payload.get("since", fallback_since)
+            if since_raw is None:
+                continue
+            since_wall = float(since_raw)
+            seen_wall = float(payload.get("seen", since_wall))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (
+            math.isfinite(x)
+            and math.isfinite(y)
+            and math.isfinite(since_wall)
+            and math.isfinite(seen_wall)
+        ):
+            continue
+        seen_age = max(0.0, wall_now - seen_wall)
+        if seen_age > FORGET_SECONDS:
+            continue
+        since_age = max(seen_age, wall_now - since_wall)
+        out[str(name)] = Anchor(
+            map_id=map_id,
+            x=x,
+            y=y,
+            level=level,
+            since=mono_now - since_age,
+            seen=mono_now - seen_age,
+        )
+    return out
+
+
 # -- the starting lands' random bots (#2614) ----------------------------------
 #
 # WHY. Random bots on map 530 stand still far more often than bots elsewhere,
