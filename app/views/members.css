@@ -34,8 +34,9 @@
 .ro-card, .gm-card, .gt-card { gap: 3px; }
 .ro-card:hover, .gm-card:hover, .gt-card:hover { box-shadow: 0 0 0 1px var(--color-neutral-700); }
 .ro-top, .gm-top { justify-content: space-between; flex-wrap: nowrap; align-items: baseline; }
+.ro-top .mname, .gm-top .mname { min-width: 0; }
 .ro-top .mname { font-size: var(--fs-3); }
-.ro-top .status, .gm-top .status { flex-shrink: 0; }
+.ro-top .status, .gm-top .status, .ro-top .state-pair, .gm-top .state-pair { flex-shrink: 0; }
 .ro-table, .gt-table { padding: 0; gap: 0; overflow: hidden; display: none; }
 .ro-table .table td, .gt-table .table td { vertical-align: baseline; }
 .ro-table .table td:nth-child(6) { white-space: nowrap; }

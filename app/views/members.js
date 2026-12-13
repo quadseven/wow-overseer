@@ -8,7 +8,7 @@
 // reads them back from the address bar.
 
 import { html, raw, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
-import { liveQuery, setQuery, gearRows, stateLabel, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
+import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
@@ -50,9 +50,11 @@ function filters(q) {
 // (no weapon, too many empty slots), printed on the card as badges.
 function flagged(g) { return !!g && (g.flags || []).length > 0; }
 
+function isGhost(m) { return !!m && (m.life === "ghost" || m.life === "dead"); }
+
 function keep(m, f, gear) {
   if (f.stuck && !m.stuck) return false;
-  if (f.ghost && stateOf(m) !== "ghost") return false;
+  if (f.ghost && !isGhost(m)) return false;
   if (f.family && !m.family) return false;
   if (f.gear && !flagged(gear && gear.get(m.name))) return false;
   if (f.guild && (m.guild || "").toLowerCase() !== f.guild) return false;
@@ -66,7 +68,7 @@ function sorter(sort, dir, ilvl, xp) {
   const il = (m) => { const g = ilvl.get(m.name); return g ? g.avg_item_level : -1; };
   const rate = (m) => { const v = xpValue(xp.get(m.name)); return v === null ? -1 : v; };
   const waited = (m) => (m.stuck ? (m.since === null || m.since === undefined ? 0 : Number.MAX_SAFE_INTEGER - m.since) : -1);
-  const ghost = (m) => Number(stateOf(m) === "ghost");
+  const ghost = (m) => Number(isGhost(m));
   let by = (a, b) => (a.stuck - b.stuck) || (waited(a) - waited(b)) || (ghost(a) - ghost(b)) || a.level - b.level;
   if (sort === "level") by = (a, b) => a.level - b.level;
   else if (sort === "ilvl") by = (a, b) => il(a) - il(b);
@@ -104,7 +106,11 @@ function table(rows, ilvl, xp, at, f, cam, groups = null) {
   const tr = (m, grouped) => {
     const d = stuckFor(m, at);
     const k = stateOf(m);
-    const tail = m.stuck ? (d ? html`<span class="warn">${d}</span>` : html`<span class="dim">since not measured</span>`) : k === "ghost" ? html`<span class="bad">${m.life === "dead" ? "dead" : "ghost"}</span>` : "";
+    const stuckSpan = d ? html`<span class="warn">${d}</span>` : html`<span class="dim">since not measured</span>`;
+    const tag = lifeTag(m);
+    const tail = m.stuck
+      ? (tag ? html`<span class="state-pair">${stuckSpan}${tag}</span>` : stuckSpan)
+      : k === "ghost" ? html`<span class="bad">${m.life === "dead" ? "dead" : "ghost"}</span>` : "";
     return html`<tr><td>${charButton(m.name, cam.sp, cam.op)}</td><td>${memberLink(m)}</td><td class="num">${m.level}</td><td>${m.class}</td><td>${m.guild}</td><td class="num">${ilvlText(ilvl.get(m.name))}</td><td class="num">${xpText(xp.get(m.name))}</td><td>${m.step || notMeasured()}</td><td class="muted">${grouped ? "" : m.blocker}</td><td>${tail}</td></tr>`;
   };
   const bodyRows = groups
@@ -189,7 +195,7 @@ function controls(roster, gg, q) {
   const all = roster.members || [];
   const gear = gearRows(gg);
   const stuck = all.filter((m) => m.stuck).length;
-  const ghosts = all.filter((m) => stateOf(m) === "ghost").length;
+  const ghosts = all.filter(isGhost).length;
   const fam = all.filter((m) => m.family).length;
   const prob = all.filter((m) => flagged(gear.get(m.name))).length;
   const emptyFlagged = all.filter((m) => (gear.get(m.name)?.flags || []).some((x) => /^\d+ empty$/.test(x))).length;
