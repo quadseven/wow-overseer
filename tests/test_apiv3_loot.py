@@ -92,6 +92,8 @@ class TheLootPage(unittest.TestCase):
         self.assertEqual(page["returned"], 2)
         self.assertTrue(page["more_in_window"])
         # A newer story landing at the head moves no page already being read.
+        # Newest-first order of {3, 2, 1} is [3, 2, 1]; page 1 (limit=2) takes
+        # [3, 2], the cursor marks after entry 2, so page 2 takes [1].
         code, second = get(
             {"limit": ["2"], "cursor": [page["next_cursor"]]},
             loot_payload(

@@ -153,7 +153,7 @@ def loot(query: dict, ctx) -> tuple[int, dict]:
             ttl=TTL_SECONDS,
             stale=STALE_SECONDS,
         )
-    except Exception:  # noqa: BLE001 - one source down is a partial answer
+    except (OSError, RuntimeError, ValueError, KeyError):  # noqa: BLE001 - one source down is a partial answer
         log.exception("v3 loot: the loot read failed")
         return 200, _failed(int(time.time()), limit)
     return 200, _answer(now_at, limit, after, payload)

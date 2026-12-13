@@ -75,6 +75,9 @@ class AmetharanHasSpawnedCreatures(unittest.TestCase):
 
     def test_kills_are_met_by_spawns(self):
         cat = ametharan_world()
+        # _unmet is the source of truth: it checks every kill entry has a spawn
+        # (line 1963) and no unsourced items (line 1965). The spawns 9981/9982
+        # are counted against npc_count1/npc_count2, so _unmet must be False.
         self.assertFalse(classquest._unmet(cat.quest(FALL_OF_AMETHARAN)))
 
 
