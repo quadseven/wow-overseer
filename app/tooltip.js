@@ -6,6 +6,7 @@
 
 import { load, peek } from "./api.js";
 import { html, wowheadItemUrl } from "./ui.js";
+import { openModal } from "./modal.js";
 
 const QNAME = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact", "Heirloom"];
 const SOURCE_KIND = {
@@ -16,6 +17,7 @@ const SOURCE_KIND = {
 
 let tip = null;     // the hover card
 let scrim = null;   // the phone sheet
+let sheetModal = null;
 let current = 0;    // entry shown
 let anchor = null;
 
@@ -193,8 +195,17 @@ export function show(el) {
   const art = phone ? artOf(el) : null;
   fill(body, entry, name, art);
   if (phone) {
-    scrim.hidden = false;
-    scrim.querySelector(".close").focus({ preventScroll: true });
+    if (scrim.hidden) {
+      scrim.hidden = false;
+      sheetModal = openModal({
+        scrim,
+        dialog: scrim.querySelector(".item-sheet") || scrim,
+        onClose: (opts) => hide(opts && opts.quiet),
+        returnFocus: () => anchor,
+      });
+    }
+    const closeBtn = scrim.querySelector(".close");
+    if (closeBtn) closeBtn.focus({ preventScroll: true });
   } else {
     tip.hidden = false;
     el.setAttribute("aria-describedby", "item-tip");
@@ -209,11 +220,15 @@ export function show(el) {
   }
 }
 
-export function hide() {
+export function hide(quiet) {
   if (tip) tip.hidden = true;
   if (scrim && !scrim.hidden) {
     scrim.hidden = true;
-    if (anchor && document.contains(anchor)) anchor.focus({ preventScroll: true });
+  }
+  if (sheetModal) {
+    const m = sheetModal;
+    sheetModal = null;
+    m.close({ quiet: !!quiet });
   }
   if (anchor) anchor.removeAttribute("aria-describedby");
   current = 0;
@@ -246,8 +261,13 @@ export function install() {
     if (scrim && !scrim.hidden && anchor === el) hide();
     else show(el);
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
-  window.addEventListener("hashchange", hide);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && tip && !tip.hidden) {
+      e.preventDefault();
+      hide();
+    }
+  });
+  window.addEventListener("hashchange", () => hide(true));
   window.addEventListener("scroll", () => { if (tip && !tip.hidden) hide(); }, { passive: true });
 }
 

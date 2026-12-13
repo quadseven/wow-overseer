@@ -215,6 +215,82 @@ class TheStaleWindow(unittest.TestCase):
         self.clock.now += 5.0
         self.assertEqual(cache.get("/a", build), "built 2")
 
+    def test_build_context_scopes_foreground_and_worker_refreshes_on_success_and_error(
+        self,
+    ):
+        events = []
+
+        @contextlib.contextmanager
+        def scope():
+            name = threading.current_thread().name
+            events.append(("enter", name))
+            try:
+                yield
+            finally:
+                events.append(("exit", name))
+
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, build_context=scope
+        )
+        self.addCleanup(cache.close)
+
+        state = {"fail": False, "calls": 0}
+
+        def build():
+            state["calls"] += 1
+            if state["fail"]:
+                raise OSError("refresh failed")
+            return "v%d" % state["calls"]
+
+        # Foreground build enters and exits the context.
+        self.assertEqual(cache.get("/a", build), "v1")
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+
+        # Background refresh on success enters and exits on a worker thread.
+        events.clear()
+        self.clock.now += 10.0
+        self.assertEqual(cache.get("/a", build), "v1")
+        flight = cache._flights.get("/a")
+        if flight is not None:
+            self.assertTrue(flight.done.wait(5))
+        for _ in range(500):
+            if "/a" not in cache._flights:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+        self.assertTrue(events[0][1].startswith("readcache-refresh"))
+        self.assertEqual(events[0][1], events[1][1])
+        self.assertEqual(cache.get("/a", build), "v2")
+
+        # Background refresh on exception still exits cleanly on the worker thread.
+        events.clear()
+        state["fail"] = True
+        self.clock.now += 10.0
+        self.assertEqual(cache.get("/a", build), "v2")
+        flight = cache._flights.get("/a")
+        if flight is not None:
+            self.assertTrue(flight.done.wait(5))
+        for _ in range(500):
+            if "/a" not in cache._flights:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+        self.assertTrue(events[0][1].startswith("readcache-refresh"))
+        self.assertEqual(events[0][1], events[1][1])
+        # Old value is preserved after the failed refresh.
+        self.assertEqual(cache.peek("/a"), "v2")
+
+        # Foreground build on exception also exits cleanly.
+        events.clear()
+        with self.assertRaises(OSError):
+            cache.get("/boom", build)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+
+    def test_shared_reads_is_scoped_with_families_request(self):
+        self.assertEqual(
+            map_server.SHARED_READS._build_context, map_server.FAMILIES.request
+        )
+
 
 class OneFlight(unittest.TestCase):
     """Callers that arrive while a build runs wait for it instead of building."""

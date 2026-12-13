@@ -10,6 +10,7 @@ import * as D from "./now/data.js";
 import { READ as UPSTREAM, upstreamSection } from "./upstream.js";
 import { READ as WHATS_LIVE, whatsLiveSection } from "./whatslive.js";
 import { ageOf, nowSeconds } from "../models/time.js";
+import { jumpToTarget } from "../focus.js";
 
 const HUE = { green: "var(--ok)", amber: "var(--warn)", vermilion: "var(--bad)" };
 const WORD = { ON: "Up", PARTIAL: "Partial", OFF: "Off" };
@@ -122,7 +123,7 @@ export default {
   after(main) {
     main.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => {
       const el = document.getElementById(b.getAttribute("data-goto"));
-      if (el) el.scrollIntoView({ block: "start" });
+      if (el) jumpToTarget(el);
     }));
     main.querySelectorAll("[data-copy]").forEach((el) => el.addEventListener("click", () => {
       if (navigator.clipboard) navigator.clipboard.writeText(el.getAttribute("data-copy"));

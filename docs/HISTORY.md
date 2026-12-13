@@ -39,6 +39,8 @@ build here reads any of them (`.dockerignore` drops the directory):
 - `0024`: retired (#4210). It was a second Shazzrah threat retake (#2107).
   The realm tree already carries the Shazzrah Gate retake as its patch
   `0055`, and the two conflict.
+- `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
+  Impending Doom first (#2107). Not yet in the realm tree.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

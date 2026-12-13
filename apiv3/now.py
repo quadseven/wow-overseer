@@ -56,7 +56,7 @@ ATTENTION_SHOWN = 12
 
 _TIER_TONES = {"OFF": "bad", "PARTIAL": "warn", "ON": "ok"}
 _TIER_RANK = {"OFF": 0, "PARTIAL": 1, "ON": 2}
-_KIND_RANK = {"run": 0, "stalled_family": 1, "ghost": 2, "dead": 2, "stuck": 3}
+_KIND_RANK = {"run": 0, "stalled_family": 1, "stuck": 2, "ghost": 3, "dead": 3}
 
 
 def _read(label: str, fetch):
@@ -290,12 +290,12 @@ def _family_verdict(stalled: bool, names: list, rows: list) -> dict:
         return {"tone": "bad", "label": "Stalled"}
     if not rows:
         return {"tone": "unknown", "label": "Not measured"}
+    if any(row.get("stuck") for row in rows):
+        return {"tone": "warn", "label": "A member is stuck"}
     if any(row.get("life") == "ghost" for row in rows):
         return {"tone": "warn", "label": "A member is a ghost"}
     if any(row.get("life") == "dead" for row in rows):
         return {"tone": "warn", "label": "A member is dead"}
-    if any(row.get("stuck") for row in rows):
-        return {"tone": "warn", "label": "A member is stuck"}
     if len(rows) < len(names) or any(row.get("life") is None for row in rows):
         # A member the roster does not hold (the leader included), or a life
         # nothing measured: the rest moving is not the family moving.
@@ -329,8 +329,10 @@ def _families(roster: dict) -> list:
     return out
 
 
-def _item(kind, severity, subject, problem, since, guild, family, to) -> dict:
-    return {
+def _item(
+    kind, severity, subject, problem, since, guild, family, to, life=None
+) -> dict:
+    row = {
         "id": "%s:%s" % (kind, to["id"]),
         "kind": kind,
         "severity": severity,
@@ -342,6 +344,9 @@ def _item(kind, severity, subject, problem, since, guild, family, to) -> dict:
         "family": family or "",
         "to": to,
     }
+    if life is not None:
+        row["life"] = life
+    return row
 
 
 def _family_key(roster: dict, leader: str) -> str:
@@ -377,9 +382,29 @@ def _roster_attention(roster: dict) -> list:
                 {"type": "family", "id": key or leader},
             )
         )
+    # Stuck members lead ordinary dead or ghost rows so death-looping and
+    # run-wiping bots keep their blocker and wait duration; life rides along
+    # when the stuck member is dead or a released spirit. One inside a stalled
+    # family is that family's row already.
+    stuck = [row for row in rows if row.get("stuck") and row.get("name") not in covered]
+    covered.update(row.get("name") for row in stuck)
+    items += [
+        _item(
+            "stuck",
+            2,
+            row.get("name") or "",
+            row.get("blocker") or row.get("step") or "Stuck",
+            row.get("since"),
+            row.get("guild"),
+            row.get("family"),
+            {"type": "member", "id": row.get("name") or ""},
+            life=row["life"] if row.get("life") in ("ghost", "dead") else None,
+        )
+        for row in stuck
+    ]
     # A ghost or a corpse is a measured life and nothing else: a member the
     # save says nothing about is unknown, never dead by absence. One inside
-    # a stalled family is that family's row already.
+    # a stalled family or already emitted as stuck is covered already.
     down = [
         row
         for row in rows
@@ -398,20 +423,6 @@ def _roster_attention(roster: dict) -> list:
             {"type": "member", "id": row.get("name") or ""},
         )
         for row in down
-    ]
-    items += [
-        _item(
-            "stuck",
-            2,
-            row.get("name") or "",
-            row.get("blocker") or row.get("step") or "Stuck",
-            row.get("since"),
-            row.get("guild"),
-            row.get("family"),
-            {"type": "member", "id": row.get("name") or ""},
-        )
-        for row in rows
-        if row.get("stuck") and row.get("name") not in covered
     ]
     return items
 
@@ -521,7 +532,7 @@ def build_now(ctx, now_at: int) -> dict:
     # Bind presence to the reader this build owns.
     ctx = replace(ctx, presence=lambda names: presence.of(ctx.read, names))
     shell, _shell_err = _read("shell", lambda: _shell(ctx))
-    eye, eye_err = _read("eye", lambda: ctx.server.eye_reading())
+    eye, eye_err = _read("eye", lambda: ctx.server.eye_reading(rd=ctx.read))
     roster, roster_err = _read("roster", lambda: members.roster({}, ctx)[1])
     if eye_err is not None and roster_err is not None:
         # No rollup and no roster is a realm this read cannot describe: the

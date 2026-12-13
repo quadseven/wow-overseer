@@ -91,7 +91,7 @@ def server(families=None, guildmates=(), **extra):
         _NAME_RE=__import__("re").compile(r"^[A-Za-z]{2,12}$"),
         FAMILIES=realm_of(fams, guildmates),
         LINEUP_GUILD="SELECT lineup guild ({holes})",
-        fetch_now_facts=lambda names: {},
+        fetch_now_facts=lambda names, rd=None: {},
         family=types.SimpleNamespace(roster=lambda: []),
     )
     for k, v in extra.items():

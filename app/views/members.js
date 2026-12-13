@@ -8,10 +8,11 @@
 // reads them back from the address bar.
 
 import { html, raw, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
-import { liveQuery, setQuery, gearRows, stateLabel, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
+import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
+import { redrawWithFocus } from "../focus.js";
 
 // One series read per family guild, as the realm reports them.
 const series = () => guildSlugs().map((g) => "/api/v2/series?guild=" + g);
@@ -50,9 +51,11 @@ function filters(q) {
 // (no weapon, too many empty slots), printed on the card as badges.
 function flagged(g) { return !!g && (g.flags || []).length > 0; }
 
+function isGhost(m) { return !!m && (m.life === "ghost" || m.life === "dead"); }
+
 function keep(m, f, gear) {
   if (f.stuck && !m.stuck) return false;
-  if (f.ghost && stateOf(m) !== "ghost") return false;
+  if (f.ghost && !isGhost(m)) return false;
   if (f.family && !m.family) return false;
   if (f.gear && !flagged(gear && gear.get(m.name))) return false;
   if (f.guild && (m.guild || "").toLowerCase() !== f.guild) return false;
@@ -66,7 +69,7 @@ function sorter(sort, dir, ilvl, xp) {
   const il = (m) => { const g = ilvl.get(m.name); return g ? g.avg_item_level : -1; };
   const rate = (m) => { const v = xpValue(xp.get(m.name)); return v === null ? -1 : v; };
   const waited = (m) => (m.stuck ? (m.since === null || m.since === undefined ? 0 : Number.MAX_SAFE_INTEGER - m.since) : -1);
-  const ghost = (m) => Number(stateOf(m) === "ghost");
+  const ghost = (m) => Number(isGhost(m));
   let by = (a, b) => (a.stuck - b.stuck) || (waited(a) - waited(b)) || (ghost(a) - ghost(b)) || a.level - b.level;
   if (sort === "level") by = (a, b) => a.level - b.level;
   else if (sort === "ilvl") by = (a, b) => il(a) - il(b);
@@ -96,19 +99,23 @@ function cards(rows, ilvl, at, cam, hideBlocker = false) {
   return html`<div class="ro-cards">${rows.map((m) => html`<div class="card ro-card stretch-card"><a class="stretch-link ro-link" href="${"#/m/" + encodeURIComponent(m.name)}"><span class="row ro-top"><span class="mname" style="color:${classVar(m.class)}">${m.name}</span>${stateLabel(m, at)}</span><span class="ro-meta">L${m.level} ${m.class} \u00b7 ${m.guild || "no guild"} \u00b7 ${m.zone || "zone not measured"}</span><span>${m.step || notMeasured("step not measured")}</span>${badges(m, ilvl.get(m.name))}${!hideBlocker && m.stuck && m.blocker ? html`<span class="muted ro-blocker">${m.blocker}</span>` : ""}</a>${charButton(m.name, cam.sp, cam.op)}</div>`)}</div>`;
 }
 
-const HEADS = [["Watch"], ["Name", "name"], ["Lvl", "level"], ["Class"], ["Guild"], ["iLvl", "ilvl"], ["XP/h", "xp"], ["Current step"], ["Blocker"], ["Stuck for", "stuck"]];
+const HEADS = [["Watch"], ["Name", "name"], ["Lvl", "level"], ["Class"], ["Guild"], ["Zone"], ["iLvl", "ilvl"], ["XP/h", "xp"], ["Current step"], ["Blocker"], ["Stuck for", "stuck"]];
 
 function table(rows, ilvl, xp, at, f, cam, groups = null) {
   const cur = { key: f.sort, dir: f.dir };
   const th = HEADS.map(([label, key]) => (key ? sortHead(label, key, cur, "data-sort") : html`<th scope="col">${label}</th>`));
-  const tr = (m, grouped) => {
+  const tr = (m, hideBlocker) => {
     const d = stuckFor(m, at);
     const k = stateOf(m);
-    const tail = m.stuck ? (d ? html`<span class="warn">${d}</span>` : html`<span class="dim">since not measured</span>`) : k === "ghost" ? html`<span class="bad">${m.life === "dead" ? "dead" : "ghost"}</span>` : "";
-    return html`<tr><td>${charButton(m.name, cam.sp, cam.op)}</td><td>${memberLink(m)}</td><td class="num">${m.level}</td><td>${m.class}</td><td>${m.guild}</td><td class="num">${ilvlText(ilvl.get(m.name))}</td><td class="num">${xpText(xp.get(m.name))}</td><td>${m.step || notMeasured()}</td><td class="muted">${grouped ? "" : m.blocker}</td><td>${tail}</td></tr>`;
+    const stuckSpan = d ? html`<span class="warn">${d}</span>` : html`<span class="dim">since not measured</span>`;
+    const tag = lifeTag(m);
+    const tail = m.stuck
+      ? (tag ? html`<span class="state-pair">${stuckSpan}${tag}</span>` : stuckSpan)
+      : k === "ghost" ? html`<span class="bad">${m.life === "dead" ? "dead" : "ghost"}</span>` : "";
+    return html`<tr><td>${charButton(m.name, cam.sp, cam.op)}</td><td>${memberLink(m)}</td><td class="num">${m.level}</td><td>${m.class}</td><td>${m.guild}</td><td>${m.zone || notMeasured()}</td><td class="num">${ilvlText(ilvl.get(m.name))}</td><td class="num">${xpText(xp.get(m.name))}</td><td>${m.step || notMeasured()}</td><td class="muted">${hideBlocker ? "" : m.blocker}</td><td>${tail}</td></tr>`;
   };
   const bodyRows = groups
-    ? groups.flatMap((g) => [html`<tr class="ro-famrow"><td colspan="${HEADS.length}">${g.head}</td></tr>`, ...g.members.map((m) => tr(m, true))])
+    ? groups.flatMap((g) => [html`<tr class="ro-famrow"><td colspan="${HEADS.length}">${g.head}</td></tr>`, ...g.members.map((m) => tr(m, g.sharedBlocker))])
     : rows.map((m) => tr(m, false));
   return html`<div class="card ro-table"><table class="table"><thead><tr>${th}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
 }
@@ -130,18 +137,22 @@ function groupByFamily(list) {
 // the family has been stalled when the roster's stalled list knows it, and
 // the blocker the family shares, stated here once instead of on every card.
 // The stalled list is the roster's own word for the shared blocker; when it
-// has no entry, the blocker counts as shared only if every member states
-// the same one.
+// has no entry, a named family's blocker counts as shared only if every member
+// states the same non-empty one. Solo members under "Not in a family" never
+// lift a shared blocker.
 function familyHead(roster, group) {
   const stalled = group.key ? (roster.stalled_families || []).find((s) => s.leader === group.key) : null;
   let blocker = stalled && stalled.blocker ? stalled.blocker : "";
-  if (!blocker) {
+  if (group.key && !blocker) {
     const first = group.members[0] && group.members[0].blocker;
     if (first && group.members.every((m) => m.blocker === first)) blocker = first;
   }
   const waited = stalled && stalled.since !== null && stalled.since !== undefined ? duration(roster.checked_at - stalled.since) : null;
   const name = group.key ? group.key + "'s family" : "Not in a family";
-  return html`<span class="ro-famname">${name}</span> <span class="dim">${group.members.length} stuck</span>${waited ? html` <span class="tag tag-warn">Stalled ${waited}</span>` : ""}${blocker ? html`<span class="ro-famblock">Shared blocker, stated once: ${blocker}</span>` : ""}`;
+  return {
+    head: html`<span class="ro-famname">${name}</span> <span class="dim">${group.members.length} stuck</span>${waited ? html` <span class="tag tag-warn">Stalled ${waited}</span>` : ""}${blocker ? html`<span class="ro-famblock">Shared blocker, stated once: ${blocker}</span>` : ""}`,
+    sharedBlocker: Boolean(blocker),
+  };
 }
 
 function body(roster, gg, xp, q, cam, f = filters(q), rows = null) {
@@ -155,8 +166,8 @@ function body(roster, gg, xp, q, cam, f = filters(q), rows = null) {
     return html`${cards(list, ilvl, roster.checked_at, cam)}${table(list, ilvl, xp, roster.checked_at, f, cam)}`;
   }
   const groups = groupByFamily(list);
-  groups.forEach((g) => { g.head = familyHead(roster, g); });
-  return html`${groups.map((g) => html`<div class="ro-famhead">${g.head}</div>${cards(g.members, ilvl, roster.checked_at, cam, true)}`)}${table(list, ilvl, xp, roster.checked_at, f, cam, groups)}`;
+  groups.forEach((g) => { Object.assign(g, familyHead(roster, g)); });
+  return html`${groups.map((g) => html`<div class="ro-famhead">${g.head}</div>${cards(g.members, ilvl, roster.checked_at, cam, g.sharedBlocker)}`)}${table(list, ilvl, xp, roster.checked_at, f, cam, groups)}`;
 }
 
 // The guilds the chips offer: the family guilds in their order, then any
@@ -189,7 +200,7 @@ function controls(roster, gg, q) {
   const all = roster.members || [];
   const gear = gearRows(gg);
   const stuck = all.filter((m) => m.stuck).length;
-  const ghosts = all.filter((m) => stateOf(m) === "ghost").length;
+  const ghosts = all.filter(isGhost).length;
   const fam = all.filter((m) => m.family).length;
   const prob = all.filter((m) => flagged(gear.get(m.name))).length;
   const emptyFlagged = all.filter((m) => (gear.get(m.name)?.flags || []).some((x) => /^\d+ empty$/.test(x))).length;
@@ -204,10 +215,11 @@ function pageLine(roster) {
   const stuck = (roster.members || []).filter((m) => m.stuck);
   if (!stuck.length) return "Nobody is stuck right now.";
   const known = stuck.filter((m) => m.since !== null && m.since !== undefined).sort((a, b) => a.since - b.since);
-  const first = known[0] || stuck[0];
-  const d = known.length ? duration(roster.checked_at - first.since) : null;
   const n = stuck.length === 1 ? "1 member is stuck." : stuck.length + " members are stuck.";
-  return n + " " + first.name + " has waited " + (d ? "longest, " + d : "longest; since not measured") + ": " + first.blocker;
+  if (!known.length) return n + " Wait time is not measured.";
+  const first = known[0];
+  const d = duration(roster.checked_at - first.since);
+  return n + " " + first.name + " has waited longest" + (d ? ", " + d : "; duration not measured") + ": " + first.blocker;
 }
 
 // The footnote under the table: how XP per hour is counted and how many of
@@ -286,17 +298,21 @@ export default {
       } else if (c.hasAttribute("data-sort")) {
         const f = filters(q);
         const n = flipSort({ key: f.sort, dir: f.dir }, c.getAttribute("data-sort"), FIRST[c.getAttribute("data-sort")]);
-        redraw(setQuery({ sort: n.key, dir: n.dir }));
-        if (sel) sel.value = n.key;
-        const again = region.querySelector('[data-sort="' + n.key + '"]');
-        if (again) again.focus({ preventScroll: true });
+        redrawWithFocus(region, () => {
+          redraw(setQuery({ sort: n.key, dir: n.dir }));
+          if (sel) sel.value = n.key;
+        });
       } else if (c.hasAttribute("data-clear-lvl")) {
-        setQuery({ lvl: "" });
-        c.parentElement.remove();
-        redraw(liveQuery());
+        redrawWithFocus(wrap, () => {
+          setQuery({ lvl: "" });
+          c.parentElement.remove();
+          redraw(liveQuery());
+        }, { target: () => main.querySelector("#ro-filter") || wrap.querySelector("[data-chip]") || wrap });
       } else {
-        if (input) input.value = "";
-        redraw(setQuery({ stuck: "", ghost: "", family: "", gear: "", guild: "", q: "", lvl: "" }));
+        redrawWithFocus(wrap, () => {
+          if (input) input.value = "";
+          redraw(setQuery({ stuck: "", ghost: "", family: "", gear: "", guild: "", q: "", lvl: "" }));
+        }, { target: () => main.querySelector("#ro-filter") || wrap.querySelector("[data-chip]") || wrap });
       }
     });
   },

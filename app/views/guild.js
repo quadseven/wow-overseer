@@ -23,6 +23,7 @@ import { guild as guildModel } from "../models/guild.js";
 import { roster as rosterModel } from "../models/roster.js";
 import { items as achItems, notable } from "../models/achievements.js";
 import { feedRow as achRow, CSS as ACH_CSS } from "./_achievements.js";
+import { jumpToTarget, redrawWithFocus } from "../focus.js";
 import { clipLink, clipLinks, shelf as clipShelf, bindShelf as bindClips, CSS as CLIPS_CSS, READ as CLIPS_READ } from "./_clips.js";
 import { control as watchControl, stage as watchStage, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { section as journeysSection, bind as bindJourneys, read as journeysRead, CSS as JOURNEYS_CSS } from "./_journeys.js";
@@ -624,7 +625,7 @@ export default {
     bindHistogram(main);
     main.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => {
       const el = main.querySelector("#" + b.getAttribute("data-jump"));
-      if (el) el.scrollIntoView({ block: "start" });
+      if (el) jumpToTarget(el);
     }));
     const redrawCq = () => {
       const card = main.querySelector(".g-cq-card");
@@ -664,16 +665,28 @@ export default {
     };
     const bindFeed = () => {
       main.querySelectorAll(".g-filter").forEach((b) => b.addEventListener("click", () => {
+        const box = main.querySelector("#g-feed");
+        const wrap = box && box.parentElement;
         view.kind = b.getAttribute("data-kind");
         view.shown = FEED_PAGE;
         const q = view.kind === "all" ? "" : "?kind=" + view.kind;
         history.replaceState(null, "", view.hash + q);
-        redrawFeed();
-        const now = main.querySelector('.g-filter[data-kind="' + view.kind + '"]');
-        if (now) now.focus({ preventScroll: true });
+        redrawWithFocus(wrap || main, redrawFeed);
       }));
       const more = main.querySelector('[data-more="feed"]');
-      if (more) more.addEventListener("click", () => { view.shown += FEED_PAGE; redrawFeed(); });
+      if (more) more.addEventListener("click", () => {
+        const box = main.querySelector("#g-feed");
+        const wrap = box && box.parentElement;
+        const prevShown = view.shown;
+        view.shown += FEED_PAGE;
+        redrawWithFocus(wrap || main, redrawFeed, {
+          target: () => {
+            const rows = main.querySelectorAll("#g-feed > .g-row");
+            const row = rows[prevShown];
+            return (row && (row.querySelector("a, button") || row)) || main.querySelector('[data-more="feed"]') || main.querySelector("#g-feed");
+          },
+        });
+      });
     };
     bindFeed();
   },

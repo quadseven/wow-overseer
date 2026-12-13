@@ -318,6 +318,21 @@ class UnreadBodyClosesConnectionTests(unittest.TestCase):
         self.assertTrue(raw.startswith(b"HTTP/1.1 400"), raw[:80])
         self._assert_not_smuggled(raw)
 
+    def test_frame_simple_content_type_415_closes_connection(self):
+        raw = self._post(
+            b"/api/frame?name=Ugga&status=failed", _SMUGGLED, b"text/plain"
+        )
+        self.assertTrue(raw.startswith(b"HTTP/1.1 415"), raw[:80])
+        self._assert_not_smuggled(raw)
+
+    def test_frame_bad_token_401_closes_connection(self):
+        with mock.patch.object(map_server, "_FRAME_TOKEN", "frame-secret"):
+            raw = self._post(
+                b"/api/frame?name=Ugga&status=ok", _SMUGGLED, b"image/jpeg"
+            )
+        self.assertTrue(raw.startswith(b"HTTP/1.1 401"), raw[:80])
+        self._assert_not_smuggled(raw)
+
     def test_body_read_in_full_keeps_connection(self):
         # A frame with a good name whose body is read and then refused: the
         # socket is clean, so the honest GET after it is answered.

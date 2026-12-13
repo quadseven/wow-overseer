@@ -18,7 +18,7 @@
 
 import { html, memberHref, duration, classVar } from "../../ui.js";
 import { makePlayer, hasSound } from "./whep.js";
-import { darkSampler, darkReason, frameStalled, badgeWord } from "./dark.js";
+import { darkSampler, darkReason, frameStalled, badgeWord, clientDownText } from "./dark.js";
 import { makeReader } from "./chatvoice.js";
 import { u } from "../../api.js";
 import { familyKeys } from "../../families.js";
@@ -38,7 +38,7 @@ function setState(t, state, text) {
   t.state = state;
   t.pic.dataset.state = state;
   t.badge.lastChild.textContent =
-    state === "live" ? "LIVE" :
+    state === "live" ? badgeWord(state, false, t.client) :
     state === "connecting" ? "CONNECTING" :
     state === "dark" ? "DARK" : "OFF";
   t.offT.textContent =
@@ -93,7 +93,7 @@ function tile(name) {
     if (dark && (t.state === "live" || t.state === "dark")) setState(t, "dark", darkReason());
     else if (!dark && t.state === "dark") setState(t, "live", "");
   });
-  t = { name, pic, video, off, offT, offB, badge, full, sampler, isFull: false, state: "off", started: false, lastAttempt: 0, lastFrame: 0, url: "" };
+  t = { name, pic, video, off, offT, offB, badge, full, sampler, isFull: false, state: "off", started: false, lastAttempt: 0, lastFrame: 0, url: "", client: null };
   full.addEventListener("click", () => toggleFullscreen(t));
   video.addEventListener("webkitendfullscreen", () => leftFullscreen(t));
   fullLabel(t);
@@ -126,6 +126,17 @@ export function connect(name, url) {
     t.player.stop();
     t.player.start(name, url);
   }
+}
+
+// What the card says about `name`'s game client (the wall member's `client`,
+// null when unknown). A live tile's badge then says "client disconnected
+// since HH:MM" in place of LIVE (dark.js clientDownText). A tile never made
+// is left alone.
+export function setClient(name, client) {
+  const t = tiles.get(name);
+  if (!t) return;
+  t.client = client || null;
+  applyBadge(t);
 }
 
 // Let a picture go: its connection stops and it reads as off. A tile never
@@ -378,8 +389,15 @@ function applyStall(t) {
   if (stalled === marked) return;
   if (stalled) t.pic.dataset.stalled = "1";
   else delete t.pic.dataset.stalled;
-  const word = badgeWord(t.state, stalled);
-  if (word !== null) t.badge.lastChild.textContent = word;
+  applyBadge(t);
+}
+
+// A live tile's badge word from its stall mark and its client (dark.js).
+function applyBadge(t) {
+  const word = badgeWord(t.state, t.pic.dataset.stalled === "1", t.client);
+  if (word !== null && t.badge.lastChild.textContent !== word) t.badge.lastChild.textContent = word;
+  if (clientDownText(t.client)) t.pic.dataset.client = "down";
+  else delete t.pic.dataset.client;
 }
 
 function ageTick() {

@@ -180,7 +180,7 @@ BASIS = (
 
 
 def fetch(ctx) -> dict:
-    """Every row build() reads, on one connection plus the now-step reads."""
+    """Every row build() reads, on the request's reader."""
     server = ctx.server
     families = ctx.families.families()
     names = ctx.families.names()
@@ -199,7 +199,7 @@ def fetch(ctx) -> dict:
     if names:
         rows = _read(ctx, names)
     everyone = sorted(set(names) | {r["name"] for r in rows["guild"]})
-    facts = server.fetch_now_facts(everyone) if everyone else {}
+    facts = server.fetch_now_facts(everyone, rd=ctx.read) if everyone else {}
     return dict(rows, families=families, facts=facts or {})
 
 

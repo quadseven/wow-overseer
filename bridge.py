@@ -1634,34 +1634,32 @@ def _member_zones(names: list) -> dict:
     Read so _give_them_a_life can tell whether a member stands inside one of
     its avoided zones and withhold `new rpg` until the escape gets it out.
 
-    THE COLUMN CAN LEGITIMATELY BE ABSENT: characters arrives with
-    mod-overseer's SQL, applied by the worldserver at startup, and this bridge
-    is a separate deployment with its own restarts. Returning an empty dict on
-    1054 degrades to the old behaviour - every member gets `new rpg` as before
-    - which is the safe direction. Warned, because a silently empty zone map
-    would grant `new rpg` to every looper and hide the real fault.
+    THE COLUMN IS `zone`, THE REALM'S OWN (#4062). The first cut of this read
+    asked for `zone_id`, a column characters does not have, and the
+    missing-column fallback under it answered every real lookup with an empty
+    map - so every looper was granted `new rpg` as before and the contract
+    never fired, with only a warning to say so. The corps read one query over
+    (_CORPS_MEMBERS_SQL) already aliases the truth: `c.zone AS zone_id`.
+
+    NO MISSING-COLUMN FALLBACK HERE, unlike the drive_quest and travel_npc
+    reads below. Those guard columns mod-overseer's own SQL adds, where a
+    bridge can legitimately boot beside a worldserver that has not applied
+    them yet. `zone` is part of the characters schema the worldserver itself
+    runs on: a read that cannot see it is a fault to name, not a policy to
+    quietly reverse. The unknown-zone fail-open that matters lives at the
+    strategy seam - goals.life_strategies grants `new rpg` when zone_id is 0,
+    so an unreadable row still degrades to the old behaviour, one member at a
+    time, instead of disabling the contract wholesale.
     """
     if not names:
         return {}
     placeholders = ",".join(["%s"] * len(names))
-    try:
-        with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, zone_id FROM characters WHERE name IN (%s)"
-                % placeholders,
-                names,
-            )
-            return {str(row["name"]): int(row.get("zone_id") or 0) for row in cur.fetchall()}
-    except pymysql.err.OperationalError as exc:
-        # 1054 is ER_BAD_FIELD_ERROR. Matched on the code, not the message
-        # text, which is localised.
-        if exc.args and exc.args[0] == 1054:
-            log.warning(
-                "characters has no zone_id column - no member's zone is "
-                "known, so `new rpg` is granted as before"
-            )
-            return {}
-        raise
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, zone FROM characters WHERE name IN (%s)" % placeholders,
+            names,
+        )
+        return {str(row["name"]): int(row.get("zone") or 0) for row in cur.fetchall()}
 
 
 def _aimed_names() -> set:
@@ -14814,7 +14812,8 @@ class Bridge(discord.Client):
                                    "the only candidates are the head or a "
                                    "member on a raid job")
             return None
-        found = self._craft_trip_step(subject, trades.get(subject, 0))
+        found = await asyncio.to_thread(
+            self._craft_trip_step, subject, trades.get(subject, 0))
         if found is None:
             if live:
                 return dataclasses.replace(facts, kind="", aim=""), None
@@ -22691,14 +22690,17 @@ class Bridge(discord.Client):
             self._quester_judged[m.name] = questers.judged_stalls(
                 judged, retry_stalls, plan.broken, held, m.quest_log)
             # Leftovers are destroyed first: no walk, and a slot back at once.
-            sale = (questers.destroy_step(m, carried.get(m.name, ()), kept, cat, sold,
-                                          tried, _quester_destroy_guard(m.name))
+            sale = (await asyncio.to_thread(
+                        questers.destroy_step, m, carried.get(m.name, ()),
+                        kept, cat, sold, tried,
+                        _quester_destroy_guard(m.name))
                     if m.name in full else None)
             if sale is None and m.name in full and await self._quester_may_sell(
                     m.name, mono):
                 guard = _quester_sale_guard(m.name)
-                sale = questers.sell_step(m, carried.get(m.name, ()), worn.get(m.name),
-                                          kept, cat, sold, cap, tried, guard)
+                sale = await asyncio.to_thread(
+                    questers.sell_step, m, carried.get(m.name, ()),
+                    worn.get(m.name), kept, cat, sold, cap, tried, guard)
                 if sale is None and guard.refused:
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
@@ -29971,6 +29973,12 @@ class Bridge(discord.Client):
         # stall breaker's silence clock restarts from it (#2210). Looked up:
         # the queue tests load this method in isolation.
         off_job = globals().get("_note_heads_off_job", lambda rows, keys: None)
+        # WHERE THE MINUTES WENT (#4095): passes of 332s to 913s were read
+        # on the dev realm on 2026-12-11, and the wait lines named only the
+        # line one sample stopped at. One checkpoint after each stage below
+        # and each family's step, one timing line at the end; the order and
+        # the decisions are the ones that were already here.
+        timer = passwatch.StageTimer()
 
         # WHAT THE MODULE CAN CROSS, read before any door is judged, so a
         # queued or planned door on the other continent is refused or allowed
@@ -29981,13 +29989,16 @@ class Bridge(discord.Client):
                      "on the other continent is %s", crosses or "",
                      "reachable by its boats" if crossing.module_boards()
                      else "refused until it can cross")
+        timer.stage("crossing")
         notices = getattr(self, "_send_queue_item_notices", None)
         if notices is not None:
             await notices()
+        timer.stage("notices")
         pending = campaignqueue.pending_by_family(
             await asyncio.to_thread(_fetch_queue_rows))
         fams = campaignqueue.families(await asyncio.to_thread(_fetch_queue_roster))
         _prune_bag_hold_stuck(fams)
+        timer.stage("queue and roster")
         # THE OPERATOR HOLD BEFORE ANYTHING BELOW (operatorhold.py, #2403): a
         # held family is absent from this pass, so no planner, attunement,
         # spire, trade turn, dungeon quest, town first or step writes for it,
@@ -30002,12 +30013,14 @@ class Bridge(discord.Client):
             say_held = getattr(self, "_say_spire_held", None)
             if say_held is not None:
                 say_held(stood)
+        timer.stage("operator hold")
         # THE STAND-IN BEFORE ANYTHING DRIVES THE FAMILY (standin.py): a member
         # sitting out to craft leaves every family's names here, so no hold,
         # gate or job write below reaches it.
         standin_pass = getattr(self, "_standin_pass", None)
         if standin_pass is not None:
             fams = await standin_pass(pending, fams)
+        timer.stage("stand-in")
         # THE MOLTEN CORE HOLD BEFORE THE PLANNER (mcorder.standing, #3805): a
         # self-order whose raid cannot enter is parked, and a started one goes
         # back to queued, so the planner and every pass below see the family
@@ -30015,6 +30028,7 @@ class Bridge(discord.Client):
         mc_hold = getattr(self, "_mc_hold", None)
         if mc_hold is not None:
             pending = await mc_hold(fams, stood)
+        timer.stage("Molten Core hold")
         # THE PLANNER BEFORE THE STEP: a family whose queue is empty or on its
         # last finished entry gets its next dungeon appended here, so the step
         # below moves on to it instead of sending the family back to quest.
@@ -30022,6 +30036,7 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("planner")
         # A LEVEL-60 FAMILY ON JOB=QUEST WITH NO QUEST TARGET (#3829) must not
         # stand idle when the planner queued no dungeon.
         idle_quest = getattr(self, "_idle_quest_pass", None)
@@ -30029,6 +30044,7 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("idle quest")
         # THE UPPER SPIRE RUN ORDERS AND ENDS ITSELF (spirerun.py). After the
         # planner, so the order sits among the entries it just wrote.
         spire_pass = getattr(self, "_spire_pass", None)
@@ -30036,7 +30052,9 @@ class Bridge(discord.Client):
             pending = campaignqueue.pending_by_family(
                 await asyncio.to_thread(_fetch_queue_rows))
             pending = {k: v for k, v in pending.items() if k not in stood}
+        timer.stage("spire")
         pending = await _mc_requeue(self, pending, fams, stood)
+        timer.stage("Molten Core requeue")
         # THE TRADE TURN (tradeturn.py, #2262), after the planner and the spire
         # pass so neither sees a queue it must not extend. A family in a turn
         # is an empty queue to everything below: no step, no travel claim.
@@ -30045,20 +30063,28 @@ class Bridge(discord.Client):
             before = pending
             pending = await trade_turn(pending, fams)
             off_job(before, set(before) - set(pending))
+        timer.stage("trade turn")
         # THE TRAVEL COLUMN FIRST, AND FOR EVERY FAMILY (#227): a family whose
         # queue emptied must get its town errands back this pass too.
         note_stalls = getattr(self, "_note_stalls", None)
         if note_stalls is not None:
             await note_stalls(pending, fams)
+        timer.stage("stalls")
         await self._campaign_owns_travel(pending, fams)
+        timer.stage("travel")
         dungeonquest_pass = getattr(self, "_dungeonquest_pass", None)
         held = (await dungeonquest_pass(pending, fams)
                 if dungeonquest_pass is not None else set())
+        timer.stage("dungeon quests")
         await self._leave_town_when_done(fams)
+        timer.stage("leave town")
         if not pending:
+            log.info("queue: timing %s", timer.summary())
             return
         for key, rows in pending.items():
             await self._campaign_queue_family_once(key, rows, fams, held)
+            timer.family(key)
+        log.info("queue: timing %s", timer.summary())
 
     async def _trade_turn_pass(self, pending: dict, fams: dict) -> dict:
         """Give each family a trade turn after a finished run (tradeturn.py).
@@ -44159,9 +44185,25 @@ def _family_class_state(facts) -> tuple:
     holds = familyclass.not_idle_holds(
         roster, live, inside, errand, members=members, roster_read=bool(roster))
     idle = familyclass.idle_names(roster, live, inside)
+    jobs_by_family = {}
+    for row in roster:
+        name = str(row.get("name") or "")
+        if name:
+            family = str(row.get("family") or "")
+            jobs_by_family.setdefault(family, {})[name] = row.get("job")
+    individual_walkers = {
+        name
+        for family, standing in jobs_by_family.items()
+        if individual.active(standing, family)
+        for name in standing
+    }
+    candidates = [
+        dataclasses.replace(m, individual_class_walk=m.name in individual_walkers)
+        for m in members if m.name in idle
+    ]
     # A member on a town errand is busy though the claims table does not say so
     # (#2338): its bag-room walks and aims are the errand's.
-    return familyclass.errand_free([m for m in members if m.name in idle], errand), holds
+    return familyclass.errand_free(candidates, errand), holds
 
 
 def _family_danger(members, book, recent) -> dict:

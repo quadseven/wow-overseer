@@ -299,7 +299,9 @@ def context(reader=None, eye=None, families=None, shared=None):
     return Context(
         read=reader if reader is not None else FakeReader(),
         server=SimpleNamespace(
-            eye_reading=eye if callable(eye) else (lambda: eye or eye_payload())
+            eye_reading=(
+                eye if callable(eye) else (lambda rd=None: eye or eye_payload())
+            )
         ),
         families=families if families is not None else FakeFamilies(),
         shared=shared,
@@ -536,6 +538,95 @@ class Attention(unittest.TestCase):
         self.assertEqual(got["data"]["attention_total"], 1)
         self.assertEqual(got["data"]["attention"][0]["kind"], "stalled_family")
 
+    def test_a_dead_or_ghost_stuck_member_emits_stuck_with_life_context(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead",
+            stuck=True,
+            blocker="Died 6 times in 18m",
+            step="Dying in Stranglethorn Vale",
+            since=NOW - 5400,
+        )
+        members[5].update(
+            life="ghost",
+            stuck=True,
+            blocker="4 wipes in 22m on Herod",
+            step="Run wipe in Scarlet Monastery",
+            since=NOW - 2520,
+        )
+        members[6].update(
+            life="alive",
+            stuck=True,
+            blocker="Trainer refused spell",
+            step="Waiting on class quest",
+            since=NOW - 1500,
+        )
+        got = build(roster=roster_payload(members))
+        by_subject = {r["subject"]: r for r in got["data"]["attention"]}
+        self.assertEqual(got["data"]["attention_total"], 3)
+
+        dead_stuck = by_subject["Alphab"]
+        self.assertEqual(dead_stuck["kind"], "stuck")
+        self.assertEqual(dead_stuck["problem"], "Died 6 times in 18m")
+        self.assertEqual(dead_stuck["since"], NOW - 5400)
+        self.assertEqual(dead_stuck["life"], "dead")
+
+        ghost_stuck = by_subject["Beta"]
+        self.assertEqual(ghost_stuck["kind"], "stuck")
+        self.assertEqual(ghost_stuck["problem"], "4 wipes in 22m on Herod")
+        self.assertEqual(ghost_stuck["since"], NOW - 2520)
+        self.assertEqual(ghost_stuck["life"], "ghost")
+
+        alive_stuck = by_subject["Betab"]
+        self.assertEqual(alive_stuck["kind"], "stuck")
+        self.assertEqual(alive_stuck["problem"], "Trainer refused spell")
+        self.assertNotIn("life", alive_stuck)
+
+    def test_stuck_attention_ranks_ahead_of_ordinary_dead_or_ghost(self):
+        members = roster_payload()["members"]
+        members[1].update(life="dead")
+        members[5].update(life="ghost")
+        members[6].update(stuck=True, blocker="held", since=NOW - 1200)
+        got = build(roster=roster_payload(members))
+        kinds = [r["kind"] for r in got["data"]["attention"]]
+        self.assertEqual(kinds[0], "stuck")
+        self.assertEqual(set(kinds[1:]), {"dead", "ghost"})
+
+    def test_family_verdict_prioritizes_stuck_over_dead_or_ghost(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead", stuck=True, blocker="Death loop", since=NOW - 1800
+        )
+        members[5].update(life="ghost")
+        members[6].update(stuck=True, blocker="Held", since=NOW - 900)
+        got = build(roster=roster_payload(members))
+        self.assertEqual(
+            got["data"]["families"][0]["verdict"],
+            {"tone": "warn", "label": "A member is stuck"},
+        )
+        self.assertEqual(
+            got["data"]["families"][1]["verdict"],
+            {"tone": "warn", "label": "A member is stuck"},
+        )
+
+    def test_a_dead_and_stuck_member_in_a_stalled_family_is_still_subsumed(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead", stuck=True, blocker="Death loop", since=NOW - 1800
+        )
+        members[2].update(
+            life="ghost", stuck=True, blocker="Run wipe", since=NOW - 1200
+        )
+        stall = {
+            "leader": "Alpha",
+            "members": FAMILIES["Alpha"],
+            "since": NOW - 7200,
+            "blocker": "No quest, level or gear change for the family.",
+        }
+        got = build(roster=roster_payload(members, stalls=[stall]))
+        self.assertEqual(got["data"]["attention_total"], 1)
+        self.assertEqual(got["data"]["attention"][0]["kind"], "stalled_family")
+
     def test_a_total_one_failed_source_could_grow_is_null(self):
         members = roster_payload()["members"]
         members[5].update(stuck=True, blocker="held", since=NOW - 3600)
@@ -755,7 +846,7 @@ class Runs(unittest.TestCase):
 
 class Partial(unittest.TestCase):
     def test_one_failed_source_nulls_its_section_and_says_no_more(self):
-        def down():
+        def down(rd=None):
             raise OSError("synthetic secret detail")
 
         got = build(context(eye=down))
@@ -818,7 +909,7 @@ class Partial(unittest.TestCase):
         self.assertIsNone(family["members"][0]["zone"])
 
     def test_the_eye_and_the_roster_down_together_raise_for_the_shared_503(self):
-        def down():
+        def down(rd=None):
             raise OSError("down")
 
         with self.assertRaises(OSError):
@@ -959,7 +1050,7 @@ class ThePayload(unittest.TestCase):
     def test_callers_inside_the_window_share_one_build_and_its_bytes(self):
         calls = []
 
-        def eye():
+        def eye(rd=None):
             calls.append(1)
             return eye_payload()
 
@@ -1038,6 +1129,245 @@ class Dispatch(unittest.TestCase):
         second._send(200, "application/json", body)
         self.assertEqual(second.codes, [304])
         self.assertEqual(second.chunks, [])
+
+
+class BackgroundRefreshConnections(unittest.TestCase):
+    """A stale /api/v3/now refresh scopes FAMILIES and shares realmread sessions."""
+
+    def _fixture(self, guild_count=2):
+        fams = {}
+        guild_rows = []
+        roster_rows = []
+        char_rows = []
+        approved = {}
+        for i in range(guild_count):
+            fam = "Fam%s" % chr(ord("A") + i)
+            gname = "Guild%s" % chr(ord("A") + i)
+            member_name = fam
+            fams[fam] = [member_name]
+            approved[gname] = ()
+            roster_rows.append(
+                {
+                    "name": member_name,
+                    "family": fam,
+                    "lead": 1,
+                    "enabled": 1,
+                    "job": "",
+                    "travel_npc": "",
+                    "learn_skill": "",
+                    "dungeon_runs_wanted": 0,
+                    "dungeon_runs_done": 0,
+                }
+            )
+            guild_rows.append({"guildid": i + 1, "name": gname, "member": member_name})
+            char_rows.append(
+                {
+                    "guid": i + 1,
+                    "name": member_name,
+                    "level": 60,
+                    "class": 8,
+                    "race": 1,
+                    "gender": 0,
+                    "zone": 12,
+                    "map": 0,
+                    "online": 1,
+                    "health": 100,
+                    "extra_flags": 0,
+                }
+            )
+        db_now = datetime.datetime(2026, 1, 1, 12, 0, 0)
+        rules = [
+            (
+                ("SELECT name, family, `lead` FROM overseer_roster",),
+                roster_rows,
+            ),
+            (("FROM overseer_roster",), roster_rows),
+            (("FROM guild g", "guild_member"), guild_rows),
+            (("COUNT(*) AS guilds FROM guild",), [{"guilds": guild_count}]),
+            (
+                ("COUNT(*) AS characters FROM characters",),
+                [{"characters": guild_count}],
+            ),
+            (("FROM characters",), char_rows),
+            (("FROM overseer_snapshot",), []),
+            (("FROM overseer_family_intent",), []),
+            (("overseer_steps",), []),
+            (("FROM overseer_guild_run",), []),
+            (("FROM overseer_level",), []),
+            (("FROM overseer_command",), []),
+            (("FROM overseer_bridge_memo",), []),
+            (("FROM overseer_death",), []),
+            (("SELECT NOW() AS db_now",), [{"db_now": db_now}]),
+            (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+        ]
+        return approved, rules
+
+    def _run_refresh(
+        self, guild_count=2, warm_roster=True, warm_ragnaros=True, scoped=True
+    ):
+        import families as families_mod
+        import raidteams
+        import realmread
+        import threading
+        from apiv2 import ragnaros as ragnaros_mod
+        from test_members_v2 import FakeConn
+
+        approved, rules = self._fixture(guild_count=guild_count)
+        clock = [100.0]
+        connects = []
+        sql_log = []
+
+        def connect():
+            connects.append(1)
+            return FakeConn(rules, sql_log)
+
+        fams = families_mod.Families(
+            families_mod.SqlStore(connect), fallback=lambda: []
+        )
+        shared = readcache.ReadCache(
+            map_server.SHARED_READ_SECONDS,
+            clock=lambda: clock[0],
+            open_reader=lambda: realmread.Session(connect),
+            build_context=fams.request if scoped else None,
+        )
+        self.addCleanup(shared.close)
+
+        def fake_ragnaros_build(ctx, guild):
+            # Exercise _scope.guild (as goal_read.goal does) and ctx.read.
+            from apiv2 import _scope
+
+            _scope.guild(ctx, guild)
+            ctx.read.must("SELECT UNIX_TIMESTAMP() AS now_at")
+            return readiness_payload(guild)
+
+        ragnaros_cache = readcache.ReadCache(60.0, clock=lambda: clock[0])
+
+        with (
+            mock.patch.object(map_server, "_connect", connect),
+            mock.patch.object(map_server, "FAMILIES", fams),
+            mock.patch.object(raidteams, "GROUPS", approved),
+            mock.patch.object(ragnaros_mod, "build", fake_ragnaros_build),
+            mock.patch.object(ragnaros_mod, "_CACHE", ragnaros_cache),
+            mock.patch.object(now_api.time, "time", lambda: NOW),
+        ):
+            # Seed the initial /api/v3/now entry (foreground).
+            with fams.request():
+                with realmread.Session(connect) as rd:
+                    ctx = Context(
+                        read=rd, server=map_server, families=fams, shared=shared
+                    )
+                    code, first = now_api.now({}, ctx)
+            self.assertEqual(code, 200)
+
+            if warm_roster:
+                # Re-warm /api/v2/roster shortly before /api/v3/now goes stale.
+                clock[0] += 4.0
+                shared.discard("/api/v2/roster")
+                with fams.request():
+                    with realmread.Session(connect) as rd:
+                        ctx = Context(
+                            read=rd,
+                            server=map_server,
+                            families=fams,
+                            presence=lambda names, reader=rd: map_server.v2_presence.of(
+                                reader, names
+                            ),
+                            shared=shared,
+                        )
+                        from apiv2 import members as members_mod
+
+                        members_mod.roster({}, ctx)
+                clock[0] += 2.0
+            else:
+                shared.discard("/api/v2/roster")
+                clock[0] += 6.0
+            if not warm_ragnaros:
+                ragnaros_cache.clear()
+
+            # Now /api/v3/now is inside its stale window; trigger one background refresh.
+            connects.clear()
+            sql_log.clear()
+            with realmread.Session(connect) as rd:
+                ctx = Context(read=rd, server=map_server, families=fams, shared=shared)
+                code, stale_resp = now_api.now({}, ctx)
+            self.assertEqual(code, 200)
+            self.assertEqual(stale_resp, first)
+
+            flight = shared._flights.get("/api/v3/now")
+            if flight is not None:
+                self.assertTrue(flight.done.wait(5))
+            for _ in range(500):
+                if "/api/v3/now" not in shared._flights:
+                    break
+                threading.Event().wait(0.01)
+
+            refreshed = shared.peek("/api/v3/now")
+            self.assertIsNotNone(refreshed)
+            return len(connects), list(sql_log), refreshed
+
+    def test_stale_refresh_scopes_families_and_bounds_connections(self):
+        warm_count, warm_sql, warm_payload = self._run_refresh(
+            guild_count=2, warm_roster=True, warm_ragnaros=True, scoped=True
+        )
+        cold_count, cold_sql, cold_payload = self._run_refresh(
+            guild_count=2, warm_roster=False, warm_ragnaros=False, scoped=True
+        )
+        # FAMILIES queries run at most once each per refresh.
+        self.assertLessEqual(
+            sum(
+                "SELECT name, family, `lead` FROM overseer_roster" in s
+                for s, _ in warm_sql
+            ),
+            1,
+        )
+        self.assertLessEqual(
+            sum(
+                "SELECT g.guildid, g.name, c.name AS member FROM guild g" in s
+                for s, _ in warm_sql
+            ),
+            1,
+        )
+        self.assertLessEqual(
+            sum(
+                "SELECT name, family, `lead` FROM overseer_roster" in s
+                for s, _ in cold_sql
+            ),
+            1,
+        )
+        self.assertLessEqual(
+            sum(
+                "SELECT g.guildid, g.name, c.name AS member FROM guild g" in s
+                for s, _ in cold_sql
+            ),
+            1,
+        )
+        # Bounded connections: <= 3 when roster is warm, <= 4 when cold.
+        self.assertLessEqual(warm_count, 3)
+        self.assertLessEqual(cold_count, 4)
+
+        # Scaling to G = 4 approved raid guilds keeps connection count flat.
+        four_warm, _, _ = self._run_refresh(
+            guild_count=4, warm_roster=True, warm_ragnaros=True, scoped=True
+        )
+        four_cold, _, _ = self._run_refresh(
+            guild_count=4, warm_roster=False, warm_ragnaros=False, scoped=True
+        )
+        self.assertLessEqual(four_warm, 3)
+        self.assertLessEqual(four_cold, 4)
+
+        # Unscoped baseline opens strictly more connections, and returns identical JSON.
+        unscoped_count, _, unscoped_payload = self._run_refresh(
+            guild_count=2, warm_roster=True, warm_ragnaros=True, scoped=False
+        )
+        self.assertGreater(unscoped_count, warm_count)
+        self.assertEqual(
+            json.dumps(warm_payload, sort_keys=True),
+            json.dumps(unscoped_payload, sort_keys=True),
+        )
+        self.assertEqual(
+            json.dumps(warm_payload, sort_keys=True),
+            json.dumps(cold_payload, sort_keys=True),
+        )
 
 
 if __name__ == "__main__":

@@ -243,6 +243,7 @@ console.log(JSON.stringify(out));
         )
         files = {
             "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
             "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
             "api.js": API_STUB,
         }
@@ -300,6 +301,11 @@ class TheTouchTargets(unittest.TestCase):
         self.assertIn("a.member", m.group(1))
         self.assertIn(".chip", m.group(1))
         self.assertIn("min-height: 44px", m.group(2))
+        self.assertIn("min-width: 44px", m.group(2))
+        self.assertNotIn("justify-content: center", m.group(2))
+        start = self.CSS.index("@media (pointer: coarse) {")
+        block = self.CSS[start : self.CSS.index("\n}", start)]
+        self.assertRegex(block, r"(?m)^\s*\.chip\s*\{[^}]*justify-content:\s*center")
 
     def test_sortable_headers_are_44px_on_a_touch_screen(self):
         start = self.CSS.index("@media (pointer: coarse) {")
@@ -311,22 +317,23 @@ class TheTouchTargets(unittest.TestCase):
         self.assertIn("width: 44px; height: 44px;", family)
         self.assertNotIn(".qwho { width: 40px; }", family)
 
-    def _run_touch_audit(self, route, markup):
-        audit_js = (HERE / "tests" / "touch_audit.mjs").read_text(encoding="utf-8")
-        files = {
-            "touch_audit.mjs": audit_js,
-            "app.css": (APP / "app.css").read_text(encoding="utf-8"),
-        }
-        for name in ("quests.css", "economy.css", "map.css", "now.css", "guild.css"):
-            files[name] = (APP / "views" / name).read_text(encoding="utf-8")
+    def _run_touch_audit(self, route, markup, profile=None):
+        audit_uri = (HERE / "tests" / "touch_audit.mjs").as_uri()
+        prof_arg = "" if profile is None else ", " + json.dumps(profile)
         script = (
-            'import { loadAppRules, auditHtml } from "./touch_audit.mjs";\n'
-            "const rules = loadAppRules(import.meta.dirname);\n"
+            "import { loadAppRules, auditHtml } from %s;\n"
+            "const rules = loadAppRules(%s%s);\n"
             "const res = auditHtml(%s, rules, %s);\n"
             "console.log(JSON.stringify(res));\n"
-            % (json.dumps(markup), json.dumps(route))
+            % (
+                json.dumps(audit_uri),
+                json.dumps(str(APP)),
+                prof_arg,
+                json.dumps(markup),
+                json.dumps(route),
+            )
         )
-        return node_dir(files, script)
+        return node_dir({}, script)
 
     def test_quests_links_are_44px_on_touch(self):
         markup = (
@@ -352,6 +359,93 @@ class TheTouchTargets(unittest.TestCase):
             '<p class="eco-note"><a href="https://github.com/org/repo/issues/2">Ticket #2</a></p>'
         )
         res = self._run_touch_audit("economy", markup)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_gaming_links_are_44px_on_touch(self):
+        markup = (
+            '<div class="grid">'
+            '<article class="card"><div class="row"><span class="card-title">Grug</span>'
+            '<a href="#/now/family/grug">Family board</a></div></article>'
+            '<article class="card"><div class="row"><span class="card-title">Zug</span>'
+            '<a href="#/now/family/zug">Family board</a></div></article>'
+            "</div>"
+            '<div class="grid">'
+            '<article class="card"><div class="row">'
+            '<a class="card-title" href="#/guilds/cave">Cave</a>'
+            '<span class="tag tag-neutral">Grug</span></div>'
+            "<span>3 of 40 raid-ready (level 60)</span></article>"
+            '<article class="card"><div class="row">'
+            '<a class="card-title" href="#/guilds/bonkers">Bonkers</a>'
+            '<span class="tag tag-neutral">Zug</span></div>'
+            "<span>1 of 40 raid-ready (level 60)</span></article>"
+            "</div>"
+            '<article class="card"><div class="row">'
+            '<span class="card-title">Blackrock Depths clear</span>'
+            '<span class="tag tag-accent">Live</span></div>'
+            '<div class="row"><span>Blackrock Depths</span>'
+            '<span class="muted">2026-12-12T23:00:00.000Z</span>'
+            '<a href="#/runs/42">Open the overseer story</a></div></article>'
+            '<div class="grid"><article class="card"><div class="row">'
+            '<button class="item q4" type="button"><span class="nm">Epic Helm</span></button>'
+            '<span class="tag tag-neutral">Epic</span></div>'
+            '<a href="#/guilds/cave/chronicle?kind=loot">Won Epic Helm</a>'
+            '<span class="muted">Cave Chronicle</span></article></div>'
+        )
+        res = self._run_touch_audit("gaming", markup)
+        self.assertEqual(res["total"], 7)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_now_guild_card_links_are_44px_on_touch(self):
+        markup = (
+            '<section class="nr"><div class="nr-grid">'
+            '<article class="card nr-guild">'
+            '<div class="nr-head"><h3>Cave</h3>'
+            '<a class="lad-path" href="#/guilds/cave">Guild page'
+            '<i class="ph ph-caret-right" aria-hidden="true"></i></a></div>'
+            "</article></div></section>"
+        )
+        res = self._run_touch_audit("now", markup)
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_guild_secondary_links_are_44px_on_touch(self):
+        markup = (
+            '<div class="card g-card g-ready">'
+            '<div class="g-card-head"><span class="g-card-title">Raid readiness</span>'
+            '<a class="g-ready-link" href="#/raid/mc/cave">Full raid page</a></div>'
+            "</div>"
+            '<div class="card g-list g-bank">'
+            '<div class="g-list-head"><span class="g-card-title">Guild bank, Cave vault</span></div>'
+            '<div class="g-row"><span class="g-grow">10g</span></div>'
+            '<div class="g-row"><a href="#/economy/bank?guild=cave">Open the guild bank</a></div>'
+            "</div>"
+            '<div class="card g-list g-bank">'
+            '<div class="g-list-head"><span class="g-card-title">Guild bank, Bonkers vault</span></div>'
+            '<div class="g-row muted">The guild has not bought a bank tab yet.</div>'
+            '<div class="g-row"><a href="#/economy/bank?guild=bonkers">Open the guild bank</a></div>'
+            "</div>"
+            '<div class="g-ups-list"><div class="g-up">'
+            '<button class="item q3" type="button"><span class="nm">Iron Helm</span></button>'
+            '<span class="muted">Boss</span>'
+            '<a href="#/m/Zug?tab=upgrades" class="g-up-who">Zug, Head at 55</a>'
+            '<span class="g-up-gain">+4 iLvl</span>'
+            "</div></div>"
+        )
+        res = self._run_touch_audit("guild", markup)
+        self.assertEqual(res["total"], 5)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_short_shared_controls_are_44px_wide_on_touch(self):
+        markup = (
+            '<button class="chip" type="button">All</button>'
+            '<a class="member" href="#/m/Zul">Zul</a>'
+            '<button class="item" type="button"><span class="nm">Ore</span></button>'
+            '<ul class="seat-chips"><li>'
+            '<a class="seat-chip" href="#/m/Zul"><span class="seat-pill"><span>Zul</span></span></a>'
+            "</li></ul>"
+        )
+        res = self._run_touch_audit("shared", markup)
+        self.assertEqual(res["total"], 4)
         self.assertEqual(res["offenders"], [], res["offenders"])
 
     def test_map_pins_and_links_are_44px_on_touch(self):
@@ -406,6 +500,461 @@ class TheTouchTargets(unittest.TestCase):
         self.assertTrue(res["nearest"])
         self.assertEqual(res["picked"], "12-13: 5 members")
 
+    def test_load_app_rules_discovers_all_view_stylesheets(self):
+        audit_uri = (HERE / "tests" / "touch_audit.mjs").as_uri()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            views = root / "views"
+            views.mkdir()
+            (root / "app.css").write_text(
+                ".base-a { min-height: 44px; }", encoding="utf-8"
+            )
+            (views / "alpha.css").write_text(
+                ".alpha-btn { min-height: 44px; }", encoding="utf-8"
+            )
+            (views / "zeta.css").write_text(
+                ".zeta-btn { min-width: 44px; }", encoding="utf-8"
+            )
+            (views / "ignored.txt").write_text(
+                ".nope { min-height: 10px; }", encoding="utf-8"
+            )
+            script = (
+                "import { loadAppRules } from %s;\n"
+                "const tmpRules = loadAppRules(%s).map((r) => r.sel);\n"
+                "const appRules = loadAppRules(%s).map((r) => r.sel);\n"
+                "console.log(JSON.stringify({ tmpRules, appRules }));\n"
+                % (json.dumps(audit_uri), json.dumps(str(root)), json.dumps(str(APP)))
+            )
+            got = node_dir({}, script)
+        self.assertEqual(got["tmpRules"], [".base-a", ".alpha-btn", ".zeta-btn"])
+        # Confirm stylesheets outside the old 5-file hardcoded list are loaded.
+        for sel in (".raid-pick", ".tier-detail > summary", ".pd-name", ".qwhos"):
+            self.assertIn(sel, got["appRules"])
+
+    def test_parse_css_rules_evaluates_media_queries_at_390_and_844(self):
+        audit_uri = (HERE / "tests" / "touch_audit.mjs").as_uri()
+        css = (
+            ".always { min-height: 44px; }\n"
+            "@media (max-width: 759.98px) { .narrow-only { display: block; } }\n"
+            "@media (min-width: 760px) { .wide-only { display: flex; } }\n"
+            "@media (pointer: coarse) { .coarse-only { min-height: 44px; } }\n"
+            "@media (pointer: fine) { .fine-only { min-height: 36px; } }\n"
+            "@media (min-width: 760px) and (pointer: coarse) { .wide-coarse { min-width: 44px; } }\n"
+        )
+        script = (
+            "import { parseCssRules, PORTRAIT_TOUCH, LANDSCAPE_TOUCH } from %s;\n"
+            "const css = %s;\n"
+            "const sels = (p) => parseCssRules(css, p).map((r) => r.sel);\n"
+            "console.log(JSON.stringify({\n"
+            "  p390: sels(PORTRAIT_TOUCH),\n"
+            "  p844: sels(LANDSCAPE_TOUCH),\n"
+            '  fine844: sels({ width: 844, height: 390, pointer: "fine" }),\n'
+            "}));\n" % (json.dumps(audit_uri), json.dumps(css))
+        )
+        got = node_dir({}, script)
+        self.assertEqual(got["p390"], [".always", ".narrow-only", ".coarse-only"])
+        self.assertEqual(
+            got["p844"], [".always", ".wide-only", ".coarse-only", ".wide-coarse"]
+        )
+        self.assertEqual(got["fine844"], [".always", ".wide-only", ".fine-only"])
+
+    def test_audit_html_checks_all_interactive_tags_and_hidden_media_queries(self):
+        audit_uri = (HERE / "tests" / "touch_audit.mjs").as_uri()
+        css = (
+            ".ok-h { min-height: 44px; min-width: 44px; }\n"
+            ".short-h { min-height: 30px; min-width: 60px; }\n"
+            ".narrow-w { min-height: 44px; min-width: 24px; }\n"
+            "@media (max-width: 759.98px) { .only-wide { display: none; } }\n"
+            "@media (min-width: 760px) { .only-narrow { display: none; } }\n"
+        )
+        markup = (
+            '<a class="short-h" href="#/a">Link</a>'
+            '<button class="narrow-w" type="button">X</button>'
+            '<details><summary class="short-h">More</summary></details>'
+            '<input class="short-h" type="text">'
+            '<input type="hidden" name="csrf" value="1">'
+            '<select class="short-h"><option>A</option></select>'
+            '<div class="only-wide"><a class="short-h" href="#/wide">Wide</a></div>'
+            '<div class="only-narrow"><a class="short-h" href="#/narrow">Narrow</a></div>'
+            '<div hidden><button class="short-h" type="button">Hidden</button></div>'
+            '<a class="ok-h" href="#/ok">OK</a>'
+        )
+        script = (
+            "import { parseCssRules, auditHtml, PORTRAIT_TOUCH, LANDSCAPE_TOUCH } from %s;\n"
+            "const css = %s;\n"
+            "const html = %s;\n"
+            "const r390 = auditHtml(html, parseCssRules(css, PORTRAIT_TOUCH), 'test');\n"
+            "const r844 = auditHtml(html, parseCssRules(css, LANDSCAPE_TOUCH), 'test');\n"
+            "console.log(JSON.stringify({ r390, r844 }));\n"
+            % (json.dumps(audit_uri), json.dumps(css), json.dumps(markup))
+        )
+        got = node_dir({}, script)
+        tags390 = [
+            (o["tag"], o["href"] or o["class"]) for o in got["r390"]["offenders"]
+        ]
+        tags844 = [
+            (o["tag"], o["href"] or o["class"]) for o in got["r844"]["offenders"]
+        ]
+        self.assertEqual(
+            tags390,
+            [
+                ("a", "#/a"),
+                ("button", "narrow-w"),
+                ("summary", "short-h"),
+                ("input", "short-h"),
+                ("select", "short-h"),
+                ("a", "#/narrow"),
+            ],
+        )
+        self.assertEqual(
+            tags844,
+            [
+                ("a", "#/a"),
+                ("button", "narrow-w"),
+                ("summary", "short-h"),
+                ("input", "short-h"),
+                ("select", "short-h"),
+                ("a", "#/wide"),
+            ],
+        )
+
+    def test_all_routed_views_meet_44px_touch_targets_in_portrait_and_landscape(self):
+        audit_uri = (HERE / "tests" / "touch_audit.mjs").as_uri()
+        routes = [
+            "#/now",
+            "#/now/family/grug",
+            "#/now/family/zug",
+            "#/now/map",
+            "#/now/map?c=kal",
+            "#/now/map?c=ek",
+            "#/now/server",
+            "#/guilds/cave",
+            "#/guilds/cave/runs",
+            "#/guilds/cave/chronicle",
+            "#/guilds/bonkers",
+            "#/runs/42",
+            "#/members",
+            "#/members/gear",
+            "#/members/gear/upgrades",
+            "#/members/gear/table",
+            "#/m/Tanker",
+            "#/m/Tanker/gear",
+            "#/m/Tanker/upgrades",
+            "#/m/Tanker/quests",
+            "#/m/Tanker/bags",
+            "#/m/Tanker/bank",
+            "#/m/Tanker/activity",
+            "#/quests",
+            "#/quests/101",
+            "#/gear-changes",
+            "#/raid/mc/cave",
+            "#/raid/mc/bonkers",
+            "#/economy",
+            "#/economy/auction",
+            "#/economy/trades",
+            "#/economy/professions",
+            "#/economy/bank",
+            "#/gaming",
+            "#/operator",
+            "#/not-a-route",
+        ]
+        # Unrelated portrait-only content target tracked outside this PR:
+        # .eco-auc-card a in app/views/economy.css has min-height: 44px but no min-width: 44px.
+        known_portrait_offenders = {
+            ("#/economy/auction", "a", "", "#/m/Tanker"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            shutil.copytree(APP, root)
+            (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            script = r"""
+globalThis.window = {
+  innerWidth: 390, innerHeight: 844,
+  matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  addEventListener() {}, removeEventListener() {},
+  setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  location: { hash: "#/now", origin: "http://example.com", pathname: "/" },
+};
+globalThis.document = {
+  documentElement: { getAttribute: () => null, setAttribute() {}, removeAttribute() {} },
+  body: { appendChild() {}, children: [] }, head: { appendChild() {} },
+  createElement: () => ({ setAttribute() {}, getAttribute: () => null, appendChild() {}, addEventListener() {}, style: {} }),
+  querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, addEventListener() {},
+};
+globalThis.location = globalThis.window.location;
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+
+const { loadAppRules, auditHtml, PORTRAIT_TOUCH, LANDSCAPE_TOUCH } = await import(AUDIT_URI);
+const { learn } = await import(APP_URI + "/families.js");
+const { parse, resolve } = await import(APP_URI + "/router.js");
+const shell = await import(APP_URI + "/shell.js");
+
+const REALM = {
+  families: [
+    { key: "Grug", names: ["Tanker", "Healer", "Caster", "Scout", "Ranger"] },
+    { key: "Zug", names: ["Shield", "Cleric"] },
+  ],
+  guilds: [
+    { name: "Cave", family: "Grug" },
+    { name: "Bonkers", family: "Zug" },
+  ],
+};
+learn(REALM);
+
+function renderShell(section, hash, thumbOpts, mainHtml) {
+  const slots = {};
+  const makeSlot = (name, classes = []) => ({
+    name, attrs: {}, hidden: false, innerHTML: "", textContent: "",
+    classList: { contains: (c) => classes.includes(c) },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+  });
+  const root = {
+    innerHTML: "",
+    querySelector(sel) {
+      const m = sel.match(/data-slot="([^"]+)"/);
+      return m ? (slots[m[1]] = slots[m[1]] || makeSlot(m[1])) : null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("theme")) {
+        slots._themeSide = slots._themeSide || makeSlot("theme-side", ["btn", "btn-secondary", "theme-btn"]);
+        slots._themeIcon = slots._themeIcon || makeSlot("theme-icon", ["btn", "btn-icon"]);
+        return [slots._themeSide, slots._themeIcon];
+      }
+      const m = sel.match(/data-slot="([^"]+)"/);
+      return m ? [(slots[m[1]] = slots[m[1]] || makeSlot(m[1]))] : [];
+    },
+  };
+  shell.mount(root);
+  shell.update(root, { section, hash, health: { state: "fresh", at: Date.now() }, theme: "dark" });
+  shell.setThumb(root, thumbOpts || null);
+
+  let out = root.innerHTML;
+  out = out.replace(/<nav aria-label="Sections" data-slot="sidenav"><\/nav>/, `<nav aria-label="Sections" data-slot="sidenav">${slots.sidenav?.innerHTML || ""}</nav>`);
+  out = out.replace(/<nav class="tabbar" aria-label="Sections" data-slot="tabbar"><\/nav>/, `<nav class="tabbar" aria-label="Sections" data-slot="tabbar">${slots.tabbar?.innerHTML || ""}</nav>`);
+  out = out.replace(/<a class="op-link" href="#\/operator" data-slot="op"><\/a>/, `<a class="op-link" href="#/operator" data-slot="op">${slots.op?.innerHTML || ""}</a>`);
+  out = out.replace(/<button type="button" class="btn btn-secondary theme-btn" data-action="theme"><\/button>/, `<button type="button" class="btn btn-secondary theme-btn" data-action="theme">${slots._themeSide?.innerHTML || ""}</button>`);
+  out = out.replace(/<button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon"><\/button>/g, `<button type="button" class="btn btn-icon" data-action="theme" data-slot="theme-icon" aria-label="${slots._themeIcon?.attrs["aria-label"] || "Light theme"}">${slots._themeIcon?.innerHTML || ""}</button>`);
+  if (thumbOpts && slots.thumb) {
+    out = out.replace(/<nav data-slot="thumb" aria-label="Switch guild" hidden><\/nav>/, `<nav data-slot="thumb" aria-label="Switch guild">${slots.thumb.innerHTML}</nav>`);
+  }
+  out = out.replace(/<main class="main" id="main" tabindex="-1"><\/main>/, `<main class="main" id="main" tabindex="-1">${mainHtml}</main>`);
+  return out;
+}
+
+const ITEM = { entry: 2042, name: "Iron Helm", quality: 3, ilvl: 55, slot: "Head", icon: "inv_helmet_01" };
+const MEMBERS = [
+  { name: "Tanker", level: 60, class: "Warrior", guild: "Cave", family: "Grug", online: true, zone: "Ironforge", doing: "Standing in town", ilvl: 62, role: "tank", stuck: false, money: 120000, bags_used: 40, bags_total: 64 },
+  { name: "Healer", level: 60, class: "Priest", guild: "Cave", family: "Grug", online: true, zone: "Ironforge", doing: "Following Tanker", ilvl: 60, role: "healer", stuck: false, money: 85000, bags_used: 32, bags_total: 64 },
+  { name: "Caster", level: 58, class: "Mage", guild: "Cave", family: "Grug", online: false, zone: "Stormwind", doing: "", ilvl: 55, role: "dps", stuck: false, money: 50000, bags_used: 20, bags_total: 64 },
+  { name: "Shield", level: 60, class: "Paladin", guild: "Bonkers", family: "Zug", online: true, zone: "Westfall", doing: "Questing", ilvl: 59, role: "tank", stuck: false, money: 95000, bags_used: 30, bags_total: 64 },
+];
+const RAGNAROS = { milestones: [], blockers: [], total: { percent: 40, measured: 4, total: 8 }, attempts: 0 };
+const FIXTURES = {
+  "/api/realm": REALM,
+  "/api/v2/operator": { enabled: false },
+  "/api/v2/roster": { checked_at: 1700000000, members: MEMBERS },
+  "/api/armory": { members: [{ name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM } }] },
+  "/api/armory/member?name=Tanker": { name: "Tanker", level: 60, class: "Warrior", race: "Dwarf", guild: "Cave", ilvl: 62, slots: { head: ITEM }, talents: [] },
+  "/api/v2/training?name=Tanker": { spells: [] },
+  "/api/v2/classchain?name=Tanker": { chains: [] },
+  "/api/client/quests?name=Tanker": { quests: [{ id: 101, name: "The Defias Brotherhood", status: "active" }] },
+  "/api/client/bags?name=Tanker": { used: 1, total: 16, money: { gold: 12, silver: 0, copper: 0 }, bags: [{ name: "Backpack", size: 16, items: [ITEM] }] },
+  "/api/client/bank?name=Tanker": { used: 1, total: 24, bags: [{ name: "Bank", size: 24, items: [ITEM] }] },
+  "/api/v2/activity?name=Tanker": { days: [] },
+  "/api/v2/series?name=Tanker": { points: [] },
+  "/api/v2/achievements?name=Tanker": { items: [] },
+  "/api/guildgear": { members: [{ name: "Tanker", level: 60, class: "Warrior", guild: "Cave", ilvl: 62, upgrades: [{ slot: "Head", item: ITEM, source: "Boss", gain: 4 }] }] },
+  "/api/eye": { status: "ok", uptime: 3600, tiers: [{ name: "Realm", status: "ok", summary: "Running", details: ["All checks ok"] }], watchers: [] },
+  "/api/v2/upstream": { repos: [{ name: "mod-overseer", url: "https://example.com/repo", behind: 0 }] },
+  "/api/v2/whats-live": { items: [] },
+  "/api/v2/roll": { active: false },
+  "/api/wall": { streams: [] },
+  "/api/guildruns": { active: [], recent: [{ id: 42, dungeon: "Blackrock Depths", guild: "Cave", status: "cleared", at: "2026-12-12T10:00:00Z", seats: [{ name: "Tanker", class: "Warrior", role: "tank" }] }] },
+  "/api/v2/run?id=42": { id: 42, dungeon: "Blackrock Depths", guild: "Cave", status: "cleared", at: "2026-12-12T10:00:00Z", seats: [{ name: "Tanker", class: "Warrior", role: "tank" }], events: [] },
+  "/api/v2/stuck": { members: [] },
+  "/api/map": { players: [{ name: "Tanker", class: "Warrior", level: 60, map: 0, x: 100, y: 100, zone: "Ironforge", online: true }] },
+  "/shapes.json": { ek: { viewBox: [0, 0, 1000, 1000], zones: [] }, kal: { viewBox: [0, 0, 1000, 1000], zones: [] } },
+  "/api/v2/achievements": { items: [] },
+  "/api/v2/achievements?guild=cave": { items: [] },
+  "/api/live": { online: 3 },
+  "/api/spectate": { active: null },
+  "/api/family?family=Grug": { family: "Grug", members: [{ name: "Tanker", level: 60, class: "Warrior", present: true, zone: "Ironforge", condition: "ok" }] },
+  "/api/family?family=Zug": { family: "Zug", members: [{ name: "Shield", level: 60, class: "Paladin", present: true, zone: "Westfall", condition: "ok" }] },
+  "/api/agenda?family=Grug": { items: [] },
+  "/api/agenda?family=Zug": { items: [] },
+  "/api/levelroute?family=Grug": { steps: [] },
+  "/api/levelroute?family=Zug": { steps: [] },
+  "/api/needs?family=Grug": { items: [] },
+  "/api/needs?family=Zug": { items: [] },
+  "/api/questlog?family=Grug": { quests: [] },
+  "/api/questlog?family=Zug": { quests: [] },
+  "/api/auras": { members: [] },
+  "/api/meter": { members: [] },
+  "/api/v2/zone-danger": { zones: [] },
+  "/api/v2/guild?guild=cave": { guild: "Cave", family: "Grug", members: MEMBERS.slice(0, 3), ready: 2, level_bins: [{ label: "50-60", n: 3 }] },
+  "/api/v2/guild?guild=bonkers": { guild: "Bonkers", family: "Zug", members: MEMBERS.slice(3), ready: 1, level_bins: [{ label: "50-60", n: 1 }] },
+  "/api/v2/series?guild=cave": { points: [] },
+  "/api/v2/series?guild=bonkers": { points: [] },
+  "/api/v2/dungeonups?family=grug": { items: [] },
+  "/api/runtimeline": { items: [] },
+  "/api/guildseats": { seats: [] },
+  "/api/v2/chronicle": { items: [{ kind: "clear", at: 1700000000, guild: "Cave", text: "Cave cleared Blackrock Depths." }] },
+  "/api/v2/chronicle?guild=cave": { items: [{ kind: "clear", at: 1700000000, guild: "Cave", text: "Cave cleared Blackrock Depths." }] },
+  "/api/v2/journeys?guild=cave": { items: [] },
+  "/api/loot": { stories: [{ item: ITEM, guild: "Cave", line: "Tanker looted Iron Helm.", at: "2026-12-12T10:00:00Z" }] },
+  "/api/clips": { clips: [] },
+  "/api/recap": { summary: "A quiet day." },
+  "/api/council": { scenes: [] },
+  "/api/guildchat?guild=Cave": { messages: [] },
+  "/api/client/guildbank?name=Grug": { guild: "Cave", money: 100000, tabs: [{ name: "Vault", items: [ITEM] }] },
+  "/api/client/guildbank?name=Zug": { guild: "Bonkers", money: 0, tabs: [] },
+  "/api/v2/questers": { questers: [{ name: "Tanker", class: "Warrior", level: 60, quest: { id: 101, name: "The Defias Brotherhood" } }] },
+  "/api/v2/quests": { quests: [{ id: 101, name: "The Defias Brotherhood", zone: "Westfall", holders: ["Tanker"] }] },
+  "/api/v2/quests/101": { id: 101, name: "The Defias Brotherhood", zone: "Westfall", holders: ["Tanker"], attempts: [{ name: "Tanker", status: "active" }] },
+  "/api/v2/upgrades?name=Tanker": { ready: { count: 0, items: [] }, items: [], groups: [], slots: [] },
+  "/api/raidgoals": {
+    guilds: [
+      {
+        guild: "Cave", headline: "Cave is preparing for Molten Core.",
+        tiles: [{ label: "raiders placed", value: "3 / 40", tone: "up" }],
+        gates: { min_level: 50, gear_share: 0.5 },
+        blockers: [{ tone: "hard", text: "Need more attuned raiders." }],
+        attunement: { line: "1 of 3 attuned.", members: [{ name: "Tanker", status: "yes", line: "Tanker attuned" }], steps: ["Speak with Lothos."] },
+        raiders: [{ name: "Tanker", group: 1, role: "tank", ready: true, gear: 0.9, cells: ["1", "Tanker", "yes"] }],
+        consumables: [],
+      },
+      {
+        guild: "Bonkers", headline: "Bonkers is preparing for Molten Core.",
+        tiles: [], gates: { min_level: 50, gear_share: 0.5 }, blockers: [],
+        attunement: { line: "0 of 1 attuned.", members: [], steps: [] }, raiders: [], consumables: [],
+      },
+    ],
+  },
+  "/api/v2/raidteams?guild=cave": {
+    gaps: { tanks: 0, healers: 0, damage: 1 },
+    seats: [[{ name: "Tanker", approved: "Tanker", seat: "tank", class: "Warrior" }]],
+    members: { Tanker: { level: 60, class: "Warrior", attuned: true, fire_resistance: 200 } },
+  },
+  "/api/v2/raidteams?guild=bonkers": {
+    gaps: { tanks: 0, healers: 1, damage: 0 },
+    seats: [[{ name: "Shield", approved: "Shield", seat: "tank", class: "Paladin" }]],
+    members: { Shield: { level: 60, class: "Paladin", attuned: false, fire_resistance: 50 } },
+  },
+  "/api/v2/ragnaros?guild=cave": RAGNAROS,
+  "/api/v2/ragnaros?guild=bonkers": RAGNAROS,
+  "/api/wealth": {
+    members: [{ name: "Tanker", class: "Warrior", present: true, money: 120000, bags_used: 10, bags_total: 16 }],
+    family: { Grug: { total: 255000, members: [{ name: "Tanker", class: "Warrior", present: true, money: 120000 }] } },
+    auctions: { listings: [{ item: ITEM, owner: "Tanker", has_bid: false, start: { total: 150 }, bid: { total: 0 }, buyout_label: null, buyout: { total: 0 }, expires_at: null }], any: true, tracked: false, caveat: "Live only." },
+  },
+  "/api/trades": { trades: [], professions: [{ name: "Blacksmithing", crafters: [{ name: "Tanker", skill: 300, max: 300 }] }] },
+  "/api/decree": { decrees: [] },
+};
+
+const rules390 = loadAppRules(APP_DIR, PORTRAIT_TOUCH);
+const rules844 = loadAppRules(APP_DIR, LANDSCAPE_TOUCH);
+const views = new Set();
+const portrait = {};
+const landscape = {};
+
+for (const hash of ROUTES) {
+  const parsed = parse(hash);
+  const r = resolve(parsed);
+  if (r.redirect) throw new Error("unexpected redirect for " + hash);
+  views.add(r.view);
+  const mod = (await import(APP_URI + "/views/" + r.view + ".js")).default;
+  for (const [bucket, rules, isPhone] of [[portrait, rules390, true], [landscape, rules844, false]]) {
+    const ctx = {
+      view: r.view, section: r.section, params: r.params, query: parsed.query, hash, isPhone, previousVisit: 0,
+      get: (p) => {
+        if (p in FIXTURES) return { data: FIXTURES[p], at: 1, error: null };
+        if (p.startsWith("/api/v2/gear/changes")) return { data: { changes: [] }, at: 1, error: null };
+        return { data: undefined, at: 0, error: null, loading: true };
+      },
+    };
+    const body = String(mod.render(ctx));
+    const thumb = mod.thumb ? mod.thumb(ctx) : null;
+    const full = renderShell(r.section, hash, thumb, body);
+    const res = auditHtml(full, rules, hash);
+    bucket[hash] = { total: res.total, offenders: res.offenders };
+  }
+}
+console.log(JSON.stringify({ views: [...views].sort(), portrait, landscape }));
+"""
+            prelude = (
+                "const AUDIT_URI = %s;\n"
+                "const APP_URI = %s;\n"
+                "const APP_DIR = %s;\n"
+                "const ROUTES = %s;\n"
+                % (
+                    json.dumps(audit_uri),
+                    json.dumps(root.as_uri()),
+                    json.dumps(str(APP)),
+                    json.dumps(routes),
+                )
+            )
+            out = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e", prelude + script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        if out.returncode != 0:
+            raise AssertionError(out.stderr)
+        got = json.loads(out.stdout.strip().splitlines()[-1])
+
+        expected_views = sorted(
+            [
+                "economy",
+                "family",
+                "gaming",
+                "gear",
+                "gearchanges",
+                "guild",
+                "map",
+                "member",
+                "members",
+                "notfound",
+                "now",
+                "operator",
+                "quests",
+                "raid",
+                "run",
+                "server",
+            ]
+        )
+        self.assertEqual(got["views"], expected_views)
+
+        portrait_failures = {}
+        landscape_failures = {}
+        for hash_route in routes:
+            p_res = got["portrait"][hash_route]
+            l_res = got["landscape"][hash_route]
+            self.assertGreater(
+                p_res["total"], 0, f"no targets audited on {hash_route} at 390px"
+            )
+            self.assertGreater(
+                l_res["total"], 0, f"no targets audited on {hash_route} at 844px"
+            )
+            p_off = [
+                o
+                for o in p_res["offenders"]
+                if (hash_route, o["tag"], o["class"], o["href"])
+                not in known_portrait_offenders
+            ]
+            if p_off:
+                portrait_failures[hash_route] = p_off
+            if l_res["offenders"]:
+                landscape_failures[hash_route] = l_res["offenders"]
+
+        self.assertEqual(
+            portrait_failures, {}, f"portrait 390px offenders: {portrait_failures}"
+        )
+        self.assertEqual(
+            landscape_failures, {}, f"landscape 844px offenders: {landscape_failures}"
+        )
+
 
 # A two-handed staff as /api/item answers it, with every kind of line.
 STAFF = {
@@ -455,6 +1004,7 @@ def card_lines(payload, art=None):
     )
     files = {
         "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+        "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
         "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
         "api.js": API_STUB,
     }
@@ -588,6 +1138,399 @@ class TheReducedMotion(unittest.TestCase):
                 with self.subTest(path=path.name):
                     self.assertIn("prefers-reduced-motion: reduce", text)
                     self.assertNotIn('behavior: "smooth"', text)
+
+
+MODAL_DOM = r"""
+class NodeEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.className = "";
+    this.id = "";
+    this.value = "";
+    this.textContent = "";
+    this.isConnected = true;
+    this._markup = "";
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === "id") this.id = ""; }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (matchesSel(cur, sel)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (matchesSel(c, sel)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  getClientRects() { return this.hidden ? [] : [{ width: 10, height: 10 }]; }
+  focus() { globalThis.document.activeElement = this; }
+  scrollIntoView() {}
+}
+function matchesOne(el, part) {
+  part = part.trim();
+  if (!part) return false;
+  if (part === '[hidden]') return el.hidden || el.hasAttribute("hidden");
+  if (part === '[inert]') return el.hasAttribute("inert");
+  if (part === '[role="dialog"]') return el.getAttribute("role") === "dialog";
+  if (part === '[data-close]') return el.hasAttribute("data-close");
+  if (part === 'a[href]') return el.tagName === "A" && el.hasAttribute("href");
+  if (part === 'button:not([disabled])') return el.tagName === "BUTTON" && !el.disabled && !el.hasAttribute("disabled");
+  if (part === 'summary') return el.tagName === "SUMMARY";
+  if (part.startsWith('input:')) return el.tagName === "INPUT" && !el.disabled && el.getAttribute("type") !== "hidden";
+  if (part.startsWith('select:')) return el.tagName === "SELECT" && !el.disabled;
+  if (part.startsWith('textarea:')) return el.tagName === "TEXTAREA" && !el.disabled;
+  if (part === '[tabindex]:not([tabindex="-1"])') return el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1";
+  if (part === 'input') return el.tagName === "INPUT";
+  if (part.startsWith(".")) return (el.className || "").split(/\s+/).includes(part.slice(1));
+  if (part.startsWith("#")) return el.id === part.slice(1);
+  return el.tagName === part.toUpperCase();
+}
+function matchesSel(el, sel) {
+  return sel.split(",").some((p) => matchesOne(el, p));
+}
+const docListeners = {};
+const winListeners = {};
+const appRoot = new NodeEl("div", { id: "app" });
+const skipLink = new NodeEl("button", { class: "skip" });
+const itemTip = new NodeEl("div", { id: "item-tip" });
+itemTip.hidden = true;
+const body = new NodeEl("body");
+body.appendChild(skipLink);
+body.appendChild(appRoot);
+body.appendChild(itemTip);
+globalThis.document = {
+  body,
+  activeElement: null,
+  createElement: (t) => new NodeEl(t),
+  addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
+  querySelectorAll: (sel) => {
+    if (sel === "body > #app, body > .skip") return [appRoot, skipLink];
+    return body.querySelectorAll(sel);
+  },
+  getElementById: (id) => (id === "item-tip" ? itemTip : id === "app" ? appRoot : null),
+  contains: (el) => !!el && el.isConnected !== false,
+};
+globalThis.window = {
+  addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
+};
+function dispatchKey(key, shiftKey = false) {
+  const ev = { key, shiftKey, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  (docListeners.keydown || []).forEach((fn) => fn(ev));
+  return ev;
+}
+function dispatchHashChange() {
+  (winListeners.hashchange || []).forEach((fn) => fn({}));
+}
+"""
+
+
+class TheModalController(unittest.TestCase):
+    def test_tab_and_shift_tab_wrap_inside_active_modal_and_fallback_to_dialog(self):
+        script = (
+            MODAL_DOM
+            + r"""
+const { openModal } = await import("./modal.js");
+const scrim = new NodeEl("div", { class: "scrim" });
+const dialog = new NodeEl("div", { role: "dialog" });
+const first = new NodeEl("input", { id: "first" });
+const mid = new NodeEl("a", { id: "mid", href: "#/now" });
+const last = new NodeEl("button", { id: "last" });
+dialog.appendChild(first);
+dialog.appendChild(mid);
+dialog.appendChild(last);
+scrim.appendChild(dialog);
+document.body.appendChild(scrim);
+
+const handle = openModal({ scrim, dialog, onClose: () => handle.close() });
+const out = {};
+last.focus();
+const tabFromLast = dispatchKey("Tab", false);
+out.tab_wraps_to_first = document.activeElement === first && tabFromLast.defaultPrevented;
+
+first.focus();
+const shiftFromFirst = dispatchKey("Tab", true);
+out.shift_tab_wraps_to_last = document.activeElement === last && shiftFromFirst.defaultPrevented;
+
+dialog.focus();
+const shiftFromDialog = dispatchKey("Tab", true);
+out.shift_tab_from_dialog_wraps_to_last = document.activeElement === last && shiftFromDialog.defaultPrevented;
+
+mid.focus();
+const tabFromMid = dispatchKey("Tab", false);
+out.tab_from_mid_not_prevented = !tabFromMid.defaultPrevented;
+
+skipLink.focus();
+const tabFromOutside = dispatchKey("Tab", false);
+out.outside_focus_pulled_inside = document.activeElement === first && tabFromOutside.defaultPrevented;
+handle.close();
+
+// Dialog with no focusable descendants keeps focus on dialog container with tabindex="-1".
+const emptyScrim = new NodeEl("div", { class: "scrim" });
+const emptyDialog = new NodeEl("div", { role: "dialog" });
+emptyScrim.appendChild(emptyDialog);
+document.body.appendChild(emptyScrim);
+const emptyHandle = openModal({ scrim: emptyScrim, dialog: emptyDialog, onClose: () => emptyHandle.close() });
+const tabEmpty = dispatchKey("Tab", false);
+out.empty_dialog_tabindex = emptyDialog.getAttribute("tabindex");
+out.empty_dialog_keeps_focus = document.activeElement === emptyDialog && tabEmpty.defaultPrevented;
+emptyHandle.close();
+
+console.log(JSON.stringify(out));
+"""
+        )
+        got = node_dir(
+            {"modal.js": (APP / "modal.js").read_text(encoding="utf-8")}, script
+        )
+        self.assertEqual(
+            got,
+            {
+                "tab_wraps_to_first": True,
+                "shift_tab_wraps_to_last": True,
+                "shift_tab_from_dialog_wraps_to_last": True,
+                "tab_from_mid_not_prevented": True,
+                "outside_focus_pulled_inside": True,
+                "empty_dialog_tabindex": "-1",
+                "empty_dialog_keeps_focus": True,
+            },
+        )
+
+    def test_stacked_inert_toggling_escape_priority_and_hashchange_cleanup(self):
+        script = (
+            MODAL_DOM
+            + r"""
+const { openModal, stackDepth } = await import("./modal.js");
+const trigger1 = new NodeEl("button", { id: "t1" });
+const trigger2 = new NodeEl("button", { id: "t2" });
+const scrim1 = new NodeEl("div", { class: "scrim" });
+const dialog1 = new NodeEl("div", { role: "dialog" });
+dialog1.appendChild(trigger2);
+scrim1.appendChild(dialog1);
+const scrim2 = new NodeEl("div", { class: "scrim" });
+const dialog2 = new NodeEl("div", { role: "dialog" });
+scrim2.appendChild(dialog2);
+
+const out = {};
+let closed1 = 0, closed2 = 0;
+trigger1.focus();
+const m1 = openModal({ scrim: scrim1, dialog: dialog1, onClose: (o) => { closed1++; m1.close(o); } });
+out.m1_sets_bg_inert = appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert") && !scrim1.hasAttribute("inert");
+
+trigger2.focus();
+const m2 = openModal({ scrim: scrim2, dialog: dialog2, onClose: (o) => { closed2++; m2.close(o); } });
+out.m2_sets_lower_scrim_inert = scrim1.hasAttribute("inert") && !scrim2.hasAttribute("inert") && appRoot.hasAttribute("inert");
+
+// #item-tip visible: Escape must not close top modal.
+itemTip.hidden = false;
+dispatchKey("Escape");
+out.escape_skipped_when_tip_visible = stackDepth() === 2 && closed2 === 0;
+
+// #item-tip hidden: Escape closes only top modal, restores lower scrim, keeps bg inert.
+itemTip.hidden = true;
+dispatchKey("Escape");
+out.escape_closes_top = stackDepth() === 1 && closed2 === 1 && closed1 === 0;
+out.lower_scrim_restored_bg_still_inert = !scrim1.hasAttribute("inert") && appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert");
+out.focus_restored_to_trigger2 = document.activeElement === trigger2;
+
+// Closing m2 again is idempotent.
+m2.close();
+out.idempotent_close = stackDepth() === 1 && appRoot.hasAttribute("inert");
+
+// hashchange closes remaining modals and clears inert on #app and .skip.
+dispatchHashChange();
+out.hashchange_clears_stack_and_inert = stackDepth() === 0 && !appRoot.hasAttribute("inert") && !skipLink.hasAttribute("inert");
+
+console.log(JSON.stringify(out));
+"""
+        )
+        got = node_dir(
+            {"modal.js": (APP / "modal.js").read_text(encoding="utf-8")}, script
+        )
+        self.assertEqual(
+            got,
+            {
+                "m1_sets_bg_inert": True,
+                "m2_sets_lower_scrim_inert": True,
+                "escape_skipped_when_tip_visible": True,
+                "escape_closes_top": True,
+                "lower_scrim_restored_bg_still_inert": True,
+                "focus_restored_to_trigger2": True,
+                "idempotent_close": True,
+                "hashchange_clears_stack_and_inert": True,
+            },
+        )
+
+
+class TheSearchCombobox(unittest.TestCase):
+    def test_combobox_semantics_activedescendant_and_empty_status(self):
+        script = (
+            MODAL_DOM
+            + r"""
+// Minimal HTML parser for search.js scrim/list innerHTML assignments.
+function parseSearchHtml(parent, htmlStr) {
+  parent.children = [];
+  const makeFromTag = (tag, attrStr) => {
+    const el = new NodeEl(tag);
+    for (const m of attrStr.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      el.setAttribute(m[1], m[2] ?? "");
+    }
+    return el;
+  };
+  if (htmlStr.includes('class="search-box"')) {
+    const box = new NodeEl("div", { class: "search-box", role: "dialog", "aria-modal": "true", "aria-label": "Search" });
+    const row = new NodeEl("div", { class: "search-row" });
+    const inpMatch = htmlStr.match(/<input\s+([^>]+)>/);
+    const inp = makeFromTag("input", inpMatch ? inpMatch[1] : "");
+    const closeBtn = new NodeEl("button", { type: "button", class: "btn btn-ghost", "data-close": "" });
+    row.appendChild(inp);
+    row.appendChild(closeBtn);
+    box.appendChild(row);
+    const statusMatch = htmlStr.match(/<div\s+([^>]*search-status[^>]*)>/);
+    if (statusMatch) box.appendChild(makeFromTag("div", statusMatch[1]));
+    const resMatch = htmlStr.match(/<div\s+([^>]*id="search-results"[^>]*)>/);
+    const results = makeFromTag("div", resMatch ? resMatch[1] : 'id="search-results" class="search-results"');
+    box.appendChild(results);
+    parent.appendChild(box);
+    return;
+  }
+  for (const m of htmlStr.matchAll(/<a\s+([^>]*class="search-hit"[^>]*)>/g)) {
+    parent.appendChild(makeFromTag("a", m[1]));
+  }
+}
+Object.defineProperty(NodeEl.prototype, "innerHTML", {
+  get() { return this._markup; },
+  set(v) { this._markup = String(v); parseSearchHtml(this, this._markup); },
+});
+
+const S = await import("./search.js");
+const trigger = new NodeEl("button", { id: "open-search" });
+trigger.focus();
+S.open();
+
+const scrim = document.body.children.find((c) => (c.className || "").includes("search-scrim"));
+const box = scrim.querySelector(".search-box");
+const input = scrim.querySelector("input");
+const results = scrim.querySelector(".search-results");
+const status = scrim.querySelector(".search-status");
+const initialHits = results.querySelectorAll(".search-hit");
+
+const out = {
+  bg_inert_on_open: appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert"),
+  input_focused_sync: document.activeElement === input,
+  role: input.getAttribute("role"),
+  autocomplete: input.getAttribute("aria-autocomplete"),
+  controls: input.getAttribute("aria-controls"),
+  expanded_on_open: input.getAttribute("aria-expanded"),
+  hit_ids: initialHits.map((h) => h.id),
+  active_on_open: input.getAttribute("aria-activedescendant"),
+  status_role: status && status.getAttribute("role"),
+  status_live: status && status.getAttribute("aria-live"),
+  status_outside_results: !!status && box.contains(status) && !results.contains(status),
+  status_initial_empty: status && status.textContent === "",
+};
+
+const fireScrimKey = (key) => {
+  const ev = { key, preventDefault() {} };
+  (scrim.listeners.keydown || []).forEach((fn) => fn(ev));
+};
+fireScrimKey("ArrowDown");
+out.active_after_down = input.getAttribute("aria-activedescendant");
+out.selected_after_down = initialHits.map((h) => h.getAttribute("aria-selected"));
+fireScrimKey("ArrowUp");
+out.active_after_up = input.getAttribute("aria-activedescendant");
+
+input.value = "zzzz_no_match";
+(input.listeners.input || []).forEach((fn) => fn({ target: input }));
+await new Promise((r) => setTimeout(r, 0));
+out.expanded_when_empty = input.getAttribute("aria-expanded");
+out.active_when_empty = input.getAttribute("aria-activedescendant");
+out.status_when_empty = status.textContent;
+out.focus_stays_on_input = document.activeElement === input;
+
+dispatchKey("Escape");
+out.closed_on_escape = !S.isOpen();
+out.bg_restored_on_escape = !appRoot.hasAttribute("inert") && !skipLink.hasAttribute("inert");
+out.focus_restored_to_trigger = document.activeElement === trigger;
+out.expanded_after_close = input.getAttribute("aria-expanded");
+
+console.log(JSON.stringify(out));
+"""
+        )
+        files = {
+            "search.js": (APP / "search.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "families.js": "export const families = () => []; export const guilds = () => [];\n",
+        }
+        got = node_dir(files, script)
+        self.assertEqual(
+            got,
+            {
+                "bg_inert_on_open": True,
+                "input_focused_sync": True,
+                "role": "combobox",
+                "autocomplete": "list",
+                "controls": "search-results",
+                "expanded_on_open": "true",
+                "hit_ids": ["search-hit-0", "search-hit-1", "search-hit-2"],
+                "active_on_open": "search-hit-0",
+                "status_role": "status",
+                "status_live": "polite",
+                "status_outside_results": True,
+                "status_initial_empty": True,
+                "active_after_down": "search-hit-1",
+                "selected_after_down": ["false", "true", "false"],
+                "active_after_up": "search-hit-0",
+                "expanded_when_empty": "false",
+                "active_when_empty": None,
+                "status_when_empty": 'Nothing matches "zzzz_no_match".',
+                "focus_stays_on_input": True,
+                "closed_on_escape": True,
+                "bg_restored_on_escape": True,
+                "focus_restored_to_trigger": True,
+                "expanded_after_close": "false",
+            },
+        )
+
+    def test_search_input_has_visible_inset_focus_ring(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        base = re.search(r"\.search-row input\s*\{([^}]*)\}", css)
+        focus = re.search(r"\.search-row input:focus-visible\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(base)
+        self.assertIsNotNone(focus)
+        self.assertNotIn("outline: none", base.group(1))
+        self.assertIn("outline: 2px solid var(--color-accent)", focus.group(1))
+        self.assertRegex(focus.group(1), r"outline-offset:\s*-\d+px")
 
 
 if __name__ == "__main__":
