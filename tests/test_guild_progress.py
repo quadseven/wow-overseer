@@ -518,9 +518,9 @@ class TheStuckAndBlockersCard(unittest.TestCase):
             ],
         )
         out = render(seed)
-        # Summary appends stuck count when >= 1 guild member is stuck.
+        # Summary reports stuck count when >= 1 guild member is stuck.
         summary = out[out.index('class="summary g-summary"') : out.index("</header>")]
-        self.assertIn("2 stuck.", summary)
+        self.assertIn("2 stuck members", summary)
         # Card shows top blocker and only Cave's members, sorted longest-waiting first.
         card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
         self.assertIn("Top blocker: Bag room full (2 members, 4.0h)", card)
@@ -534,7 +534,7 @@ class TheStuckAndBlockersCard(unittest.TestCase):
         self.assertIn("1h 0m", card)
         self.assertIn("Note: vendor refused sale walk", card)
 
-    def test_zero_stuck_guild_members_shows_quiet_empty_row_and_omits_summary_count(
+    def test_zero_stuck_guild_members_shows_quiet_empty_row_and_summary(
         self,
     ):
         seed = self._seed_with_stuck(
@@ -554,7 +554,7 @@ class TheStuckAndBlockersCard(unittest.TestCase):
         )
         out = render(seed)
         summary = out[out.index('class="summary g-summary"') : out.index("</header>")]
-        self.assertNotIn("stuck", summary)
+        self.assertIn("no stuck members", summary)
         card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
         self.assertIn("0 stuck now", card)
         self.assertIn("Nobody in Cave is stuck right now.", card)

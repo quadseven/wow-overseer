@@ -26,6 +26,7 @@ import { roster as rosterModel } from "../../models/roster.js";
 import { mountModels } from "../_model.js";
 import { ACTIONS } from "./streams.js";
 import * as compare from "./compare.js";
+import { openModal, focusables } from "../../modal.js";
 
 const POLL_MS = 30000;
 const DISMISS_PX = 110;
@@ -145,11 +146,6 @@ function drawBody() {
   restoreFocus(o.body, focusAt);
 }
 
-function focusables(root) {
-  return Array.from(root.querySelectorAll('a[href], button:not([disabled]), summary, input, select, textarea, [tabindex]:not([tabindex="-1"])'))
-    .filter((n) => !n.closest("[hidden]") && n.getClientRects().length);
-}
-
 function focusIndex(root) {
   const a = document.activeElement;
   return a && root.contains(a) && a !== root ? focusables(root).indexOf(a) : -1;
@@ -191,14 +187,21 @@ export function openPanel(name, kind, back) {
   closePanel(true);
   const parts = build();
   const tile = back && back.closest ? back.closest(".st") : null;
+  const backKey = back && back.getAttribute ? back.getAttribute("data-focus") || "" : "";
   open = Object.assign(parts, {
     name, kind, query: {}, pair: null,
     cls: tile ? tile.getAttribute("data-class") || "" : "",
-    backKey: back && back.getAttribute ? back.getAttribute("data-focus") || "" : "",
+    backKey,
+    modal: null,
   });
   wire(open);
   document.body.appendChild(parts.scrim);
-  setInert(true);
+  open.modal = openModal({
+    scrim: parts.scrim,
+    dialog: parts.sheet,
+    onClose: (opts) => closePanel(opts && opts.quiet),
+    returnFocus: () => (backKey ? document.querySelector('[data-focus="' + CSS.escape(backKey) + '"]') : null),
+  });
   drawHead();
   drawBody();
   fetchAll();
@@ -230,16 +233,13 @@ export function closePanel(quiet) {
   open = null;
   window.clearInterval(o.timer);
   if (o.off) o.off();
-  setInert(false);
   pressed();
   o.scrim.removeAttribute("data-open");
   o.sheet.style.transform = "";
   const gone = () => o.scrim.remove();
   if (quiet || reduced()) gone();
   else window.setTimeout(gone, 360);
-  if (quiet) return;
-  const back = o.backKey ? document.querySelector('[data-focus="' + CSS.escape(o.backKey) + '"]') : null;
-  if (back) back.focus({ preventScroll: true });
+  if (o.modal) o.modal.close({ quiet: !!quiet });
 }
 
 export function isOpen() { return !!open; }
@@ -291,13 +291,6 @@ export function closePaneOf(side) {
   if (b) b.focus({ preventScroll: true });
 }
 
-// The page behind is out of reach while the panel is up.
-function setInert(on) {
-  document.querySelectorAll("body > #app, body > .skip").forEach((n) => {
-    if (on) n.setAttribute("inert", ""); else n.removeAttribute("inert");
-  });
-}
-
 // The tile button whose panel is open says so (again after every redraw of Now).
 export function pressed() {
   document.querySelectorAll("[data-panel]").forEach((b) => {
@@ -332,32 +325,9 @@ function onClick(e) {
   if (to) { e.preventDefault(); switchTo(to.kind, to.query); }
 }
 
-function itemTipShowing() {
-  const tip = document.getElementById("item-tip");
-  return !!(tip && !tip.hidden);
-}
-
 function onPick(e) {
   const sel = open && e.target.closest ? e.target.closest("[data-pick]") : null;
   if (sel) pickPane(sel.getAttribute("data-pick"), sel.value);
-}
-
-function onKey(e) {
-  if (!open) return;
-  if (e.key === "Escape") {
-    // An item's hover card closes first; the tooltip's own Escape does that.
-    if (itemTipShowing()) return;
-    e.preventDefault();
-    closePanel();
-    return;
-  }
-  if (e.key !== "Tab") return;
-  const list = focusables(open.sheet);
-  if (!list.length) { e.preventDefault(); return; }
-  const first = list[0], last = list[list.length - 1];
-  const at = document.activeElement;
-  if (e.shiftKey && (at === first || at === open.sheet)) { e.preventDefault(); last.focus(); }
-  else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
 }
 
 // Drag down to close, on phone: from the grab and the header always, from the
@@ -365,7 +335,6 @@ function onKey(e) {
 // flick) it springs back.
 function wire(o) {
   o.scrim.addEventListener("click", onClick);
-  o.scrim.addEventListener("keydown", onKey);
   o.scrim.addEventListener("change", onPick);
   let y0 = 0, t0 = 0, dy = 0, drag = false;
   o.sheet.addEventListener("touchstart", (e) => {

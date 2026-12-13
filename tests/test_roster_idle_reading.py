@@ -72,7 +72,8 @@ def rules(runs=(), levelled=(), jobs=(), notes=()):
 
 def roster(*, facts=None, **kw):
     ctx, _log = ctx_for(
-        rules(**kw), server(guildmates=NAMES, fetch_now_facts=lambda _: facts or {})
+        rules(**kw),
+        server(guildmates=NAMES, fetch_now_facts=lambda _, rd=None: facts or {}),
     )
     _code, payload = members.roster({}, ctx)
     return {m["name"]: m for m in payload["members"]}, ctx

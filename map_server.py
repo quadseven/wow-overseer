@@ -637,7 +637,7 @@ def _live_meter_payload(rosters: dict) -> dict:
     return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
-def _fetch_profiles(names) -> dict:
+def _fetch_profiles(names, rd: realmread.Reader | None = None) -> dict:
     """{name: {"class": id, "race": id}} for a family, from `characters`.
 
     WHY THIS EXISTS AT ALL. A card for a logged-out member has no snapshot row
@@ -655,16 +655,20 @@ def _fetch_profiles(names) -> dict:
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is placeholders only, one per roster name; every
+    # value is bound by the driver.
+    sql = (
+        "SELECT name, class, race FROM characters "  # noqa: S608
+        f"WHERE name IN ({holes})"
+    )
+    if rd is not None:
+        rows = rd.must(sql, tuple(names))
+        return {r["name"]: {"class": r["class"], "race": r["race"]}
+                for r in rows}
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is placeholders only, one per roster name; every
-            # value is bound by the driver.
-            cur.execute(
-                "SELECT name, class, race FROM characters "  # noqa: S608
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return {r["name"]: {"class": r["class"], "race": r["race"]}
                     for r in cur.fetchall()}
     finally:
@@ -756,7 +760,7 @@ def _creature_names(fetch, entries) -> dict:
     return {e: dict(_CREATURE_NAMES[e]) for e in wanted if e in _CREATURE_NAMES}
 
 
-def fetch_now_facts(names):
+def fetch_now_facts(names, rd: realmread.Reader | None = None):
     """name -> the facts nowstatus composes a tile's sentence from.
 
     Three small reads: the roster rows (job, aim), the module's intent book
@@ -769,24 +773,37 @@ def fetch_now_facts(names):
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    roster_sql = (
+        "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
+        "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
+        f"WHERE name IN ({holes})"
+    )
+    intent_sql = (
+        "SELECT leader_name, family, current_kind, current_owner, "
+        "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
+        "AS current_for, members_state, "
+        "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
+        "FROM overseer_family_intent"
+    )
+    if rd is not None:
+        roster = rd.must(roster_sql, tuple(names))
+        intents = rd.rows(intent_sql, what="overseer_family_intent")
+        steps = rd.rows(nowstatus.READ_SQL, (nowstatus.KEEP_HOURS,), what="overseer_steps")
+        now_at = int(rd.must("SELECT UNIX_TIMESTAMP() AS now_at")[0]["now_at"])
+        creatures = _creature_names(
+            lambda sql, params: [
+                dict(row) for row in rd.rows(sql, params, what="creature_template")
+            ],
+            [r.get("current_target") for r in intents],
+        )
+        return nowstatus.build_facts(names, roster, intents, steps, now_at, creatures)
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
-                "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(roster_sql, tuple(names))
             roster = list(cur.fetchall())
             try:
-                cur.execute(
-                    "SELECT leader_name, family, current_kind, current_owner, "
-                    "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
-                    "AS current_for, members_state, "
-                    "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
-                    "FROM overseer_family_intent"
-                )
+                cur.execute(intent_sql)
                 intents = list(cur.fetchall())
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -822,7 +839,7 @@ def fetch_now_facts(names):
         conn.close()
 
 
-def _fetch_family(names=None) -> list[dict]:
+def _fetch_family(names=None, rd: realmread.Reader | None = None) -> list[dict]:
     """The family's fresh snapshot rows, in one query.
 
     Deliberately the same 60s freshness rule as /api/map:
@@ -837,24 +854,26 @@ def _fetch_family(names=None) -> list[dict]:
     if not names:
         return []
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is a run of "%s" placeholders whose only input is
+    # the LENGTH of the roster - five per family, from the database.
+    # Every VALUE is still bound by the driver on the line below,
+    # nothing from the request reaches this string, and this endpoint
+    # takes no name parameter at all. Hard-coding five placeholders
+    # to dodge the f-string would silently query the wrong number of
+    # characters the day the family gains or loses somebody.
+    sql = (
+        "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
+        "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
+        "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
+        "FROM overseer_snapshot "
+        f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND"
+    )
+    if rd is not None:
+        return rd.must(sql, tuple(names))
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is a run of "%s" placeholders whose only input is
-            # the LENGTH of the roster - five per family, from the database.
-            # Every VALUE is still bound by the driver on the line below,
-            # nothing from the request reaches this string, and this endpoint
-            # takes no name parameter at all. Hard-coding five placeholders
-            # to dodge the f-string would silently query the wrong number of
-            # characters the day the family gains or loses somebody.
-            cur.execute(
-                "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
-                "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
-                "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
-                "FROM overseer_snapshot "
-                f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return list(cur.fetchall())
     finally:
         conn.close()
@@ -2501,7 +2520,7 @@ def _cards_for_council() -> list:
     )
 
 
-def _fetch_eye() -> dict:
+def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
     """The four counts the rollup is built from.
 
     THE GUILD COUNT IS A REAL READ. The Eye reports no guild because the guild
@@ -2515,37 +2534,40 @@ def _fetch_eye() -> dict:
     family_of = {n: key for key, group in groups for n in group}
     names = list(family_of)
     holes = ", ".join(["%s"] * len(names))
-    with realmread.Session(_connect) as rd:
+    reader_cm = (
+        contextlib.nullcontext(rd) if rd is not None else realmread.Session(_connect)
+    )
+    with reader_cm as reader:
         # Same 60s freshness rule as /api/map: the two surfaces must not
         # disagree about who is in the world.
-        snapshot_rows = rd.rows(
+        snapshot_rows = reader.rows(
             "SELECT name, is_bot, group_leader FROM overseer_snapshot "
             "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
             (), what="overseer_snapshot")
-        family_rows = rd.rows(
+        family_rows = reader.rows(
             f"SELECT name FROM characters WHERE name IN ({holes})",  # noqa: S608
             tuple(names), what="characters")
-        realm_rows = rd.rows(
+        realm_rows = reader.rows(
             "SELECT COUNT(*) AS characters FROM characters",
             (), what="characters")
-        guild_rows = rd.rows(
+        guild_rows = reader.rows(
             "SELECT COUNT(*) AS guilds FROM guild",
             (), what="guild")
-        db_now = rd.db_now()
+        db_now = reader.db_now()
     for row in family_rows:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
 
 
-def eye_reading() -> dict:
+def eye_reading(rd: realmread.Reader | None = None) -> dict:
     """The eye's rollup, for a read that composes it in process (apiv3).
 
     The tiers and the strip /api/eye serves, without that route's watch
     tiles: a composed page asks what the realm is, not whose picture moved.
     Public, so no handler reads a private name off this module.
     """
-    return eye.build_eye(**_fetch_eye())
+    return eye.build_eye(**_fetch_eye(rd=rd))
 
 
 # --- what the guild still needs before it can raid (infra#3508) --------------
@@ -4612,10 +4634,9 @@ def _cleared_run_cards(f: dict) -> list:
     events = [e for e in f["event_rows"] if e["kind"] != "death"]
     first_worn = recap.first_equips(f["event_rows"])
     cards = []
-    for run in f["run_rows"]:
-        card = achievements.assemble_run(
-            run, events, f["death_rows"], f["items"], f["icons"],
-            f["boss_drops"], f["roster"], f["now"], first_worn, f["book"])
+    for card in achievements.assemble_runs(
+        f["run_rows"], events, f["death_rows"], f["items"], f["icons"],
+        f["boss_drops"], f["roster"], f["now"], first_worn, f["book"]):
         if card["cleared"] and card["at"]:
             cards.append({
                 "map_id": card["map_id"], "dungeon": card["dungeon"],
@@ -5439,7 +5460,10 @@ SHARED_READ_WINDOWS = {p: (m.ttl, m.stale) for p, m in ROUTE_META.items() if m.s
 # Every builder on the shared cache opens its own realm reader (readcache.share),
 # so a background refresh never reads through a request's closed session.
 SHARED_READS = readcache.ReadCache(
-    SHARED_READ_SECONDS, open_reader=lambda: realmread.Session(_connect))
+    SHARED_READ_SECONDS,
+    open_reader=lambda: realmread.Session(_connect),
+    build_context=FAMILIES.request,
+)
 
 
 class _Captured:
@@ -5583,6 +5607,159 @@ def _will_gzip(handler, ctype: str, body: bytes) -> bool:
     )
 
 
+_SEMANTIC_VOLATILE_KEYS = frozenset((
+    "uptime_seconds",
+    "when_seconds",
+    "generated_at",
+    "freshest_seconds",
+    "checked_at",
+))
+_SEMANTIC_HINTS = (
+    b'"uptime_seconds"',
+    b'"when_seconds"',
+    b'"generated_at"',
+    b'"freshest_seconds"',
+    b'"checked_at"',
+    b'"now"',
+    b'"xp_per_hour"',
+    b'"level_60_projection"',
+)
+
+
+def _is_json_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_series_point(pt) -> bool:
+    return isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
+
+
+def _is_series_payload(data: dict) -> bool:
+    return (
+        "basis" in data
+        and isinstance(data.get("level"), list)
+        and isinstance(data.get("xp_per_hour"), list)
+        and ("guild" in data or "xp_per_hour_24h" in data)
+    )
+
+
+def _series_anchor_ts(level: list, xp_per_hour: list):
+    for series in (level, xp_per_hour):
+        if series and _is_series_point(series[-1]):
+            return series[-1][0]
+    return None
+
+
+def _shift_series_points(
+    points: list, anchor_ts, *, endpoints_only: bool = False
+) -> list:
+    if not points:
+        return []
+    if not endpoints_only:
+        return [
+            [pt[0] - anchor_ts, *pt[1:]] if _is_series_point(pt) else pt
+            for pt in points
+        ]
+    shifted = [list(pt) if isinstance(pt, list) else pt for pt in points]
+    for idx in {0, len(shifted) - 1}:
+        pt = shifted[idx]
+        if _is_series_point(pt):
+            pt[0] = pt[0] - anchor_ts
+    return shifted
+
+
+def _normalize_series_projection(proj, anchor_ts) -> tuple[object, bool]:
+    if not (isinstance(proj, dict) and _is_json_number(proj.get("at"))):
+        return proj, False
+    if anchor_ts is not None:
+        return {**proj, "at": proj["at"] - anchor_ts}, True
+    if proj.get("remaining_xp") == 0:
+        return {**proj, "at": 0}, True
+    return proj, False
+
+
+def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
+    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
+    if not _is_series_payload(data):
+        return data, False
+    level = data["level"]
+    xp_per_hour = data["xp_per_hour"]
+    anchor_ts = _series_anchor_ts(level, xp_per_hour)
+    out = dict(data)
+    changed = False
+    if anchor_ts is not None:
+        if xp_per_hour:
+            out["xp_per_hour"] = _shift_series_points(xp_per_hour, anchor_ts)
+            changed = True
+        if level:
+            out["level"] = _shift_series_points(
+                level, anchor_ts, endpoints_only="guild" not in data
+            )
+            changed = True
+    proj, proj_changed = _normalize_series_projection(
+        data.get("level_60_projection"), anchor_ts
+    )
+    if proj_changed:
+        out["level_60_projection"] = proj
+        changed = True
+    return out, changed
+
+
+def _strip_volatile_json(val, depth: int = 0) -> tuple[object, bool]:
+    if isinstance(val, dict):
+        changed = False
+        out = {}
+        for k, v in val.items():
+            if k in _SEMANTIC_VOLATILE_KEYS:
+                changed = True
+                continue
+            if depth == 0 and k == "now" and _is_json_number(v):
+                changed = True
+                continue
+            cleaned, sub_changed = _strip_volatile_json(v, depth + 1)
+            if sub_changed:
+                changed = True
+            out[k] = cleaned
+        return out, changed
+    if isinstance(val, list):
+        changed = False
+        out_list = []
+        for item in val:
+            cleaned, sub_changed = _strip_volatile_json(item, depth + 1)
+            if sub_changed:
+                changed = True
+            out_list.append(cleaned)
+        return out_list, changed
+    return val, False
+
+
+def _json_semantic_digest(body: bytes) -> tuple[bytes, bool]:
+    """Return (sha256_digest, is_semantic) for a JSON body.
+
+    Ignores volatile clock fields and normalizes rolling /api/v2/series
+    timestamps so clock-only rebuilds share a weak ETag and gzip cache entry.
+    Bodies with no volatile fields hash raw bytes directly in one pass.
+    """
+    if not any(hint in body for hint in _SEMANTIC_HINTS):
+        return hashlib.sha256(body).digest(), False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return hashlib.sha256(body).digest(), False
+    semantic = False
+    if isinstance(data, dict):
+        data, series_changed = _normalize_series_payload(data)
+        if series_changed:
+            semantic = True
+    cleaned, stripped = _strip_volatile_json(data, 0)
+    if stripped:
+        semantic = True
+    if not semantic:
+        return hashlib.sha256(body).digest(), False
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).digest(), True
+
+
 def _gzipped(
     handler,
     ctype: str,
@@ -5597,8 +5774,12 @@ def _gzipped(
     is_json = kind == _GZIP_JSON
     cache = _GZIP_JSON_KEPT if is_json else _GZIP_KEPT
     limit = GZIP_JSON_KEPT_MAX if is_json else GZIP_KEPT_MAX
-    body_digest = digest if digest is not None else hashlib.sha256(body).digest()
-    key = (kind, len(body), body_digest)
+    if is_json:
+        body_digest = digest if digest is not None else _json_semantic_digest(body)[0]
+        key = (kind, body_digest)
+    else:
+        body_digest = digest if digest is not None else hashlib.sha256(body).digest()
+        key = (kind, len(body), body_digest)
     with _GZIP_KEPT_LOCK:
         kept = cache.get(key)
         if kept is not None:
@@ -5615,9 +5796,30 @@ def _gzipped(
     return packed
 
 
-def _etag_from_digest(digest: bytes) -> str:
-    """A strong validator from a SHA-256 digest: same bytes, same tag."""
-    return '"' + digest.hex()[:24] + '"'
+def _etag_from_digest(digest: bytes, *, weak: bool = False, gz: bool = False) -> str:
+    """A strong or weak validator from a SHA-256 digest."""
+    suffix = "-gz" if gz else ""
+    prefix = "W/" if weak else ""
+    return f'{prefix}"{digest.hex()[:24]}{suffix}"'
+
+
+def _opaque_etag(tag: str) -> str:
+    t = tag.strip()
+    return t[2:] if t.startswith("W/") else t
+
+
+def _etag_matches(asked: str, tag: str) -> bool:
+    """RFC 9110 weak comparison for If-None-Match."""
+    if not asked or not tag:
+        return False
+    target = _opaque_etag(tag)
+    for part in asked.split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if candidate == "*" or _opaque_etag(candidate) == target:
+            return True
+    return False
 
 
 def _etag(body: bytes) -> str:
@@ -6525,8 +6727,9 @@ class Handler(BaseHTTPRequestHandler):
         # may be stale.
         rosters = FAMILIES.families()
         everyone = FAMILIES.names()
-        rows = _fetch_family(everyone)
-        profiles = _fetch_profiles(everyone)
+        rd = getattr(ctx, "read", None)
+        rows = _fetch_family(everyone, rd=rd)
+        profiles = _fetch_profiles(everyone, rd=rd)
         built = []
         for key, names in rosters.items():
             mine = [r for r in rows if r["name"] in names]
@@ -6534,13 +6737,13 @@ class Handler(BaseHTTPRequestHandler):
                 mine, GEO, names, {n: profiles[n] for n in names if n in profiles})))
         all_names = everyone + [director.WATCHER_NAME]
         try:
-            facts = fetch_now_facts(all_names)
-        except (pymysql.err.MySQLError, OSError):
+            facts = fetch_now_facts(all_names, rd=rd)
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             # The tiles still draw; each says its sentence is unavailable.
             log.exception("wall status feed failed")
             facts = False
         observers = family.build_observers(
-            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+            _fetch_family([director.WATCHER_NAME], rd=rd), GEO, (director.WATCHER_NAME,))
         # The client state rides on each streamed card into the wall's members,
         # where the Now page reads it (clientstate.py).
         for _key, built_payload in built:
@@ -6549,16 +6752,16 @@ class Handler(BaseHTTPRequestHandler):
         # The roster's re-read of an Idle member (#2192): batched once across
         # every Idle tile on the wall, reusing the request's realm reader.
         try:
-            if ctx is not None and getattr(ctx, "read", None) is not None:
-                reread = v2_members.idle_rereader(ctx.read, all_names)
+            if rd is not None:
+                reread = v2_members.idle_rereader(rd, all_names)
                 payload = watchwall.build_heads(
                     built, observers, facts=facts, reread=reread)
             else:
-                with realmread.Session(_connect) as rd:
-                    reread = v2_members.idle_rereader(rd, all_names)
+                with realmread.Session(_connect) as fallback_rd:
+                    reread = v2_members.idle_rereader(fallback_rd, all_names)
                     payload = watchwall.build_heads(
                         built, observers, facts=facts, reread=reread)
-        except (pymysql.err.MySQLError, OSError):
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             log.exception("wall idle re-read failed")
             payload = watchwall.build_heads(built, observers, facts=facts)
         return 200, payload
@@ -7500,7 +7703,13 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > frames.MAX_FRAME_BYTES:
             self._send(413, "application/json", b'{"error": "frame too large"}')
             return
-        body = self.rfile.read(length) if length else b""
+        body = self._read_body_within_deadline(length)
+        if body is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return
+        if len(body) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return
         why = frames.refusal(name, status, body, detail)
         if why:
             # A sentence, not a bare 400: the agent posting these runs on
@@ -8009,8 +8218,15 @@ class Handler(BaseHTTPRequestHandler):
             # app (app/api.js) and the seer (vision.py) already send it.
             self._send(415, "application/json", b'{"error": "send application/json"}')
             return None
+        raw = self._read_body_within_deadline(length)
+        if raw is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return None
+        if len(raw) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return None
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(raw)
         except ValueError:
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
@@ -8018,6 +8234,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
         return body
+
+    def _read_body_within_deadline(self, length: int) -> bytes | None:
+        """Read up to `length` body bytes within `self.timeout` seconds total, or None.
+
+        The deadline starts when the body read starts, so a client that
+        trickles one byte at a time cannot hold a server thread past it. A peer
+        that closes early returns the short bytes so the caller can answer 400.
+        """
+        if length <= 0:
+            return b""
+        deadline = time.monotonic() + self.timeout
+        settimeout = getattr(getattr(self, "connection", None), "settimeout", None)
+        pull = getattr(self.rfile, "read1", self.rfile.read)
+        chunks = []
+        remaining = length
+        try:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                if settimeout is not None:
+                    settimeout(left)
+                chunk = pull(min(remaining, 65536))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except TimeoutError:
+            return None
+        finally:
+            if settimeout is not None:
+                settimeout(self.timeout)
+        return b"".join(chunks)
 
     def _send_file(self, name: str, ctype: str, transform=None, path: str = "",
                    cache_control: str = "no-store", *,
@@ -8066,17 +8315,18 @@ class Handler(BaseHTTPRequestHandler):
         # "-gz" tag, so the two representations never share a validator.
         tag = ""
         digest: bytes | None = None
+        will_gz = _will_gzip(self, ctype, body)
         if (revalidate and code == 200 and cache_control == "no-store"
                 and getattr(self, "command", "") == "GET"):
             cache_control = "no-cache"
-            digest = hashlib.sha256(body).digest()
-            tag = _etag_from_digest(digest)
-        will_gz = _will_gzip(self, ctype, body)
+            if ctype.split(";")[0].strip() == _GZIP_JSON:
+                digest, weak_tag = _json_semantic_digest(body)
+            else:
+                digest, weak_tag = hashlib.sha256(body).digest(), False
+            tag = _etag_from_digest(digest, weak=weak_tag, gz=will_gz)
         if tag:
-            if will_gz:
-                tag = tag[:-1] + '-gz"'
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
-            if tag in [t.strip() for t in asked.split(",")]:
+            if _etag_matches(asked, tag):
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", cache_control)
@@ -8153,9 +8403,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self) -> None:
         # Every response, however it was built, says not to leak the page's
-        # address and not to be indexed (basepath.PRIVACY_HEADERS): the one
-        # place all of them pass through, so a new response cannot forget.
-        for name, value in basepath.PRIVACY_HEADERS:
+        # address and not to be indexed (basepath.PRIVACY_HEADERS), and carries
+        # the baseline browser security headers (basepath.SECURITY_HEADERS):
+        # the one place all of them pass through, so a new response cannot forget.
+        for name, value in (*basepath.PRIVACY_HEADERS, *basepath.SECURITY_HEADERS):
             self.send_header(name, value)
         # The same one place closes a kept-alive connection whose request
         # body is still (partly) on the socket. send_header sets

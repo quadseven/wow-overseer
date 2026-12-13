@@ -312,6 +312,7 @@
 .lad-axis { display: flex; justify-content: space-between; align-items: center; flex-wrap: nowrap; white-space: nowrap; gap: 10px; font-size: var(--fs-0); color: var(--color-neutral-500); padding-top: 2px; }
 .lad-next { margin: 0; font-size: var(--fs-1); color: var(--color-neutral-200); text-wrap: pretty; }
 .lad-path { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; font-size: var(--fs-1); text-decoration: none; white-space: nowrap; }
+@media (pointer: coarse) { .lad-path { min-width: 44px; min-height: 44px; } }
 
 /* ---- tile panels (now/panel.js): a sheet on phone, a side panel on desktop ---- */
 :root:has(.np-scrim[data-open]) { overflow: hidden; }

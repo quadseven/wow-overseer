@@ -22,7 +22,7 @@
   .g-pick { margin-left: 0; flex: 1 1 100%; }
   .g-pick > a { min-height: 44px; display: flex; align-items: center; justify-content: center; flex: 1; }
 }
-.g-summary { font-size: var(--fs-3); color: var(--color-neutral-200); max-width: 820px; }
+.g-summary { font-size: var(--fs-3); color: var(--color-neutral-200); max-width: 820px; text-wrap: pretty; overflow-wrap: anywhere; }
 
 /* ---- progress ---------------------------------------------------------------- */
 .g-kpis { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
@@ -190,6 +190,9 @@ a.g-row:hover { background: var(--color-neutral-900); color: var(--color-text); 
 @media (pointer: coarse) {
   .g-feed-link { display: block; padding-block: 4px; }
   .g-answers > a:not([class]) { min-height: 44px; display: flex; align-items: center; }
+  .g-ready > .g-card-head { align-items: center; }
+  .g-ready-link, .g-bank .g-row > a, .g-up-who { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
+  .g-up-who { max-width: 100%; overflow-wrap: anywhere; }
 }
 .g-feed-link:hover { text-decoration: underline; }
 .g-loot { flex-direction: column; align-items: stretch; gap: 2px; }

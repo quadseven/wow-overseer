@@ -12,6 +12,7 @@ of 2026-09-02 (overseer_dungeon_run id 18392), its loot, and its deaths.
 Tickets: mod-overseer#88, mod-overseer#152.
 """
 
+import time
 import unittest
 from datetime import datetime, timedelta
 
@@ -994,6 +995,270 @@ class TheChapters(unittest.TestCase):
         self.assertEqual(ch["strip"], built["strip"])
         self.assertEqual(ch["empty"], "")
         self.assertTrue(ach.chapter(build(), "Zug", ach.HORDE)["empty"])
+
+
+class PreIndexedChronicleParityAndScaling(unittest.TestCase):
+    """Pre-indexed run/quest lookups must match linear scans and avoid O(N^2) blowup."""
+
+    @staticmethod
+    def _reference_linear_build(
+        runs, event_rows, deaths, quest_rewards, now=NOW, items=ITEMS
+    ):
+        events = [e for e in event_rows if e["kind"] != "death"]
+        first_worn = ach.first_equips(event_rows)
+        assembled_runs = [
+            ach.assemble_run(
+                r, events, deaths, items, ICONS, DROPS, ROSTER, now, first_worn
+            )
+            for r in runs
+        ]
+        undressed_runs = [dict(r) for r in assembled_runs]
+        active_runs = [r for r in assembled_runs if r["active_from"]]
+        rewarded = {
+            (e["character_name"], int(e["subject_id"]))
+            for e in events
+            if e["kind"] == ach.QUEST_REWARD
+        }
+        quests = []
+        for e in events:
+            if e["kind"] == ach.QUEST_REWARD or (
+                e["kind"] == ach.QUEST_COMPLETE
+                and (e["character_name"], int(e["subject_id"])) not in rewarded
+            ):
+                quests.append(
+                    ach.assemble_quest(
+                        e, events, quest_rewards, items, ICONS, _event_index=None
+                    )
+                )
+        every_level = ach.level_cards(events)
+        levels = [c for c in every_level if c["milestone"]]
+        firsts = ach.first_cards(active_runs, events, items, ROSTER)
+        cards = [
+            ach.dress(c) for c in ach.timeline(active_runs + quests + levels + firsts)
+        ]
+        told = ach.story(
+            [ach.dress(r) for r in active_runs],
+            quests,
+            every_level,
+            [ach.dress(f) for f in firsts],
+            list(ROSTER),
+        )
+        return {
+            "assembled_runs": undressed_runs,
+            "quests": quests,
+            "cards": cards,
+            "story": told,
+        }
+
+    def test_indexed_build_matches_linear_reference_on_mixed_dataset(self):
+        closed_run = dict(RUN)
+        open_run = {
+            "id": 18393,
+            "leader_name": "Grug",
+            "map_id": 36,
+            "state": "active",
+            "started_at": NOW - timedelta(minutes=20),
+            "last_progress_at": NOW - timedelta(minutes=5),
+            "ended_at": None,
+            "ended_reason": "",
+        }
+        inverted_run = {
+            "id": 18394,
+            "leader_name": "Bork",
+            "map_id": 36,
+            "state": "ended",
+            "started_at": T + timedelta(minutes=30),
+            "last_progress_at": T + timedelta(minutes=10),
+            "ended_at": T + timedelta(minutes=5),
+            "ended_reason": "clock skew",
+        }
+        other_map_run = {
+            "id": 18395,
+            "leader_name": "Ugga",
+            "map_id": 43,
+            "state": "ended",
+            "started_at": T,
+            "last_progress_at": T + timedelta(minutes=10),
+            "ended_at": T + timedelta(minutes=15),
+            "ended_reason": "ended",
+        }
+        runs = [closed_run, open_run, inverted_run, other_map_run]
+        quest_rewards = {
+            501: {"items": [(3663, 1)], "choices": [1200, 1201]},
+            502: {"items": [], "choices": [1200, 1201]},
+        }
+        tied_choice_at = T + timedelta(minutes=40)
+        sorted_events = [
+            equip(7230, "Grog", closed_run["started_at"], map_id=36),
+            equip(2169, "Ugga", T + timedelta(minutes=10), map_id=36),
+            equip(5199, "Og", T + timedelta(minutes=10), map_id=36),
+            equip(5191, "Ugga", T + timedelta(minutes=12), map_id=43),
+            ev(ach.QUEST_COMPLETE, "Og", 501, "VanCleef", at=T + timedelta(minutes=35)),
+            ev(ach.QUEST_REWARD, "Og", 501, "VanCleef", at=T + timedelta(minutes=39)),
+            # Tied timestamps: Choice B appears before Choice A in input order.
+            equip(1201, "Og", tied_choice_at, map_id=36),
+            equip(1200, "Og", tied_choice_at, map_id=36),
+            ev(
+                ach.LEVEL_UP,
+                "Og",
+                level=21,
+                at=T + timedelta(minutes=39) + ach.LEVEL_WINDOW,
+            ),
+            # Unrewarded QUEST_COMPLETE with choice equip at exact boundary.
+            ev(
+                ach.QUEST_COMPLETE,
+                "Bork",
+                502,
+                "Unfinished",
+                at=T + timedelta(minutes=50),
+            ),
+            equip(
+                1200,
+                "Bork",
+                T + timedelta(minutes=50) + ach.CHOICE_WINDOW,
+                map_id=36,
+            ),
+            # Open run catches an equip landing right at NOW.
+            equip(9000, "Grug", NOW, map_id=36),
+        ]
+        sorted_deaths = [
+            death("Grug", T + timedelta(minutes=10), map_id=36, killer="Miner"),
+            death("Bork", T + timedelta(minutes=10), map_id=36, killer="Smite"),
+            death("Ugga", T + timedelta(minutes=12), map_id=43, killer="Fang"),
+            death("Og", NOW, map_id=36, killer="Guard"),
+        ]
+        # Deliberately unsorted order with reversed tied items to exercise the
+        # unsorted-bucket restoration path.
+        unsorted_events = list(reversed(sorted_events))
+        unsorted_deaths = list(reversed(sorted_deaths))
+
+        for label, evs, dths, expected_choice in (
+            ("sorted", sorted_events, sorted_deaths, 1201),
+            ("unsorted", unsorted_events, unsorted_deaths, 1200),
+        ):
+            with self.subTest(order=label):
+                actual = build(runs, evs, dths, quest_rewards=quest_rewards, now=NOW)
+                ref = self._reference_linear_build(
+                    runs, evs, dths, quest_rewards, now=NOW
+                )
+                self.assertEqual(actual["cards"], ref["cards"])
+                self.assertEqual(actual["story"], ref["story"])
+                self.assertEqual(
+                    ach.assemble_runs(
+                        runs,
+                        evs,
+                        dths,
+                        ITEMS,
+                        ICONS,
+                        DROPS,
+                        ROSTER,
+                        NOW,
+                        ach.first_equips(evs),
+                    ),
+                    ref["assembled_runs"],
+                )
+                # Inverted window produces no activity.
+                inv = next(r for r in ref["assembled_runs"] if r["id"] == 18394)
+                self.assertIsNone(inv["active_from"])
+                # Open run includes the equip at NOW.
+                op = run_card(actual, 18393)
+                self.assertEqual([x["entry"] for x in op["loot"]], [9000])
+                # Tied quest choice preserves input order.
+                q501 = next(
+                    c
+                    for c in actual["cards"]
+                    if c["kind"] == ach.QUEST and c["quest"] == 501
+                )
+                chosen = [r["entry"] for r in q501["rewards"] if r["chosen"]]
+                self.assertEqual(chosen, [expected_choice])
+                self.assertEqual(q501["level_gained"], 21)
+                # Unrewarded QUEST_COMPLETE is kept with turned_in=False.
+                q502 = next(
+                    c
+                    for c in actual["cards"]
+                    if c["kind"] == ach.QUEST and c["quest"] == 502
+                )
+                self.assertFalse(q502["turned_in"])
+
+    def test_build_achievements_scales_subquadratically_at_10k_events(self):
+        base = datetime(2026, 9, 2, 0, 0, 0)
+        now = base + timedelta(days=30)
+        n_events = 10_000
+        n_runs = 250
+        runs = [
+            {
+                "id": i + 1,
+                "leader_name": ROSTER[i % len(ROSTER)],
+                "map_id": 36 if i % 2 == 0 else 43,
+                "state": "ended",
+                "started_at": base + timedelta(minutes=i * 30),
+                "last_progress_at": base + timedelta(minutes=i * 30 + 20),
+                "ended_at": base + timedelta(minutes=i * 30 + 25),
+                "ended_reason": "ended",
+            }
+            for i in range(n_runs)
+        ]
+        quest_rewards = {
+            i: {"items": [], "choices": [1200, 1201]} for i in range(1, 1500)
+        }
+        events = []
+        for i in range(n_events):
+            at = base + timedelta(seconds=i * 45)
+            who = ROSTER[i % len(ROSTER)]
+            map_id = 36 if i % 2 == 0 else 43
+            mod = i % 10
+            if mod == 0:
+                qid = (i // 10) + 1
+                events.append(
+                    ev(
+                        ach.QUEST_REWARD,
+                        who,
+                        qid,
+                        f"Quest {qid}",
+                        level=20 + (i % 40),
+                        map_id=map_id,
+                        at=at,
+                    )
+                )
+            elif mod == 1:
+                events.append(
+                    equip(
+                        1200 if i % 20 == 1 else 7230,
+                        who,
+                        at=at,
+                        map_id=map_id,
+                        level=20 + (i % 40),
+                    )
+                )
+            elif mod == 2:
+                events.append(
+                    ev(ach.LEVEL_UP, who, level=20 + (i % 40), map_id=map_id, at=at)
+                )
+            else:
+                events.append(
+                    equip(7230, who, at=at, map_id=map_id, level=20 + (i % 40))
+                )
+        deaths = [
+            death(
+                ROSTER[i % len(ROSTER)],
+                at=base + timedelta(seconds=i * 45),
+                map_id=36 if i % 2 == 0 else 43,
+                killer="Mob",
+            )
+            for i in range(n_events)
+        ]
+
+        t0 = time.perf_counter()
+        result = build(runs, events, deaths, quest_rewards=quest_rewards, now=now)
+        elapsed = time.perf_counter() - t0
+
+        self.assertEqual(result["visits"], n_runs)
+        self.assertEqual(len(result["cards"]), ach.MAX_CARDS)
+        self.assertLess(
+            elapsed,
+            1.0,
+            f"build_achievements took {elapsed:.3f}s on {n_events} events (expected < 1.0s)",
+        )
 
 
 if __name__ == "__main__":

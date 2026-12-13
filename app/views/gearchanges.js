@@ -2,7 +2,8 @@ import { html, pendingRead, state, item, plural, memberHref } from "../ui.js";
 import { load, peek } from "../api.js";
 import { CHANGE_LIMIT, changeTime, changesPath, markSeen, observedMarker, pageKey, since, unreadChanges } from "../models/gearchanges.js";
 import { toSeconds, since as timeSince } from "../models/time.js";
-import { liveQuery, setQuery } from "./_members.js";
+import { liveQuery, setQuery, head, sectionTabs } from "./_members.js";
+import { redrawWithFocus } from "../focus.js";
 
 const SEP = " \u00b7 ";
 
@@ -80,16 +81,18 @@ function fillComparisons(main) {
 
 // The head's one computed line: what the fetched feed holds, counted over
 // every change in it, whichever filter is on. Equips are the worn changes,
-// upgrades the worn ones that gained item level, looted the rest.
+// upgrades the worn ones that gained item level, downgrades the worn ones
+// that lost item level, looted the rest.
 export function summarize(changes) {
   const rows = changes || [];
-  const out = { equips: 0, upgrades: 0, looted: 0, members: 0 };
+  const out = { equips: 0, upgrades: 0, downgrades: 0, looted: 0, members: 0 };
   const seen = new Set();
   for (const row of rows) {
     seen.add(row.character);
     if (row.kind === "worn") {
       out.equips += 1;
       if (row.item_level_change > 0) out.upgrades += 1;
+      else if (row.item_level_change < 0) out.downgrades += 1;
     } else {
       out.looted += 1;
     }
@@ -108,7 +111,12 @@ function sinceLabel(iso) {
 
 function summaryLine(data, key) {
   const counts = summarize(data && data.changes);
-  return "Since " + sinceLabel(since(key)) + SEP + plural(counts.equips, "equip") + ", " + plural(counts.upgrades, "upgrade") + ", " + counts.looted + " looted, " + plural(counts.members, "member");
+  const label = sinceLabel(since(key));
+  const lead = counts.downgrades > 0
+    ? html`<span class="bad">${plural(counts.downgrades, "downgrade")}</span> ${counts.downgrades === 1 ? "needs" : "need"} review since ${label}.`
+    : `No downgrades since ${label}.`;
+  const rest = `${plural(counts.equips, "equip")}, ${plural(counts.upgrades, "upgrade")}, ${counts.looted} looted across ${plural(counts.members, "member")}.`;
+  return html`${lead} ${rest}`;
 }
 
 // A member's header over their changes: their name links to their page, and
@@ -120,10 +128,15 @@ function memberHead(name, rows) {
 }
 
 // The feed's filters, living in the URL query like the rest of the section:
-// `kind` is worn (the default), upgrades or looted, and `guild` narrows to
-// one guild's changes. An unknown kind reads as the default, never as an
-// empty feed.
-const KINDS = [["worn", "Worn"], ["upgrades", "Upgrades only"], ["looted", "Looted"]];
+// `kind` is worn (the default), upgrades, downgrades or looted, and `guild`
+// narrows to one guild's changes. An unknown kind reads as the default, never
+// as an empty feed.
+const KINDS = [
+  ["worn", "Worn"],
+  ["upgrades", "Upgrades only"],
+  ["downgrades", "Downgrades"],
+  ["looted", "Looted"],
+];
 
 export function filterFromQuery(query) {
   const q = query || {};
@@ -137,16 +150,32 @@ export function visible(changes, filter) {
   const rows = changes || [];
   const byKind = filter.kind === "upgrades"
     ? rows.filter((row) => row.kind === "worn" && row.item_level_change > 0)
-    : rows.filter((row) => (filter.kind === "looted" ? row.kind !== "worn" : row.kind === "worn"));
+    : filter.kind === "downgrades"
+      ? rows.filter((row) => row.kind === "worn" && row.item_level_change < 0)
+      : rows.filter((row) => (filter.kind === "looted" ? row.kind !== "worn" : row.kind === "worn"));
   return filter.guild ? byKind.filter((row) => row.guild === filter.guild) : byKind;
 }
 
 function filterBar(data, filter) {
-  const guilds = [...new Set(((data && data.changes) || []).map((row) => row.guild).filter(Boolean))];
-  return html`<div class="gc-bar"><div class="gc-chips" role="group" aria-label="Show">${KINDS.map(([kind, label]) => html`<button type="button" class="chip" data-gc-kind="${kind}" aria-pressed="${filter.kind === kind ? "true" : "false"}">${label}</button>`)}${guilds.map((g) => html`<button type="button" class="chip" data-gc-guild="${g}" aria-pressed="${filter.guild === g ? "true" : "false"}">${g}</button>`)}</div></div>`;
+  const changes = (data && data.changes) || [];
+  const guilds = [...new Set(changes.map((row) => row.guild).filter(Boolean))];
+  const scoped = filter.guild ? changes.filter((row) => row.guild === filter.guild) : changes;
+  const counts = summarize(scoped);
+  const kindCount = {
+    worn: counts.equips,
+    upgrades: counts.upgrades,
+    downgrades: counts.downgrades,
+    looted: counts.looted,
+  };
+  return html`<div class="gc-bar"><div class="gc-chips" role="group" aria-label="Show">${KINDS.map(([kind, label]) => html`<button type="button" class="chip" data-gc-kind="${kind}" aria-pressed="${filter.kind === kind ? "true" : "false"}">${label}<span class="dim num" data-gc-count>${kindCount[kind]}</span></button>`)}${guilds.map((g) => html`<button type="button" class="chip" data-gc-guild="${g}" aria-pressed="${filter.guild === g ? "true" : "false"}">${g}</button>`)}</div></div>`;
 }
 
-const NO_MATCH = { worn: "No equips since then", upgrades: "No upgrades since then", looted: "No loot since then" };
+const NO_MATCH = {
+  worn: "No equips since then",
+  upgrades: "No upgrades since then",
+  downgrades: "No downgrades since then",
+  looted: "No loot since then",
+};
 
 export function bindMarkSeen(main, redraw = () => window.dispatchEvent(new Event("overseer:redraw"))) {
   main.querySelectorAll("[data-mark-seen]").forEach((button) => button.addEventListener("click", () => {
@@ -170,22 +199,23 @@ export function renderFeed(data, key, member = "", filter = null) {
   const notice = limited ? html`<p class="dim">${marker
     ? "More gear changes follow. Mark the complete part of this batch seen to continue."
     : `This batch cannot be marked seen. The read covers up to ${CHANGE_LIMIT} changes at one timestamp.`}</p>` : "";
-  const action = marker ? html`<button type="button" data-mark-seen="${key}" data-seen-marker="${marker}">${limited ? "Mark batch seen" : "Mark all seen"}</button>` : "";
+  const action = marker ? html`<button type="button" class="btn btn-secondary" data-mark-seen="${key}" data-seen-marker="${marker}">${limited ? "Mark batch seen" : "Mark all seen"}</button>` : "";
   const unread = { changes };
-  return html`<div class="gc-head"><p class="dim">${summaryLine(unread, key)}</p>${action}</div>${notice}${filter ? filterBar(unread, filter) : ""}${body}`;
+  return html`<div class="gc-head"><p class="gc-summary">${summaryLine(unread, key)}</p>${action}</div>${notice}${filter ? filterBar(unread, filter) : ""}${body}`;
 }
 
 export default {
-  css: ["views/gearchanges.css"],
+  css: ["views/members.css", "views/gearchanges.css"],
   reads: () => [changesPath(pageKey())],
   every: 30000,
   title: () => "Gear changes",
   render(ctx) {
     const key = pageKey();
     const read = ctx.get(changesPath(key));
+    const top = html`${head("Gear changes", "worn gear and loot since your last visit")}${sectionTabs("gear")}`;
     const wait = pendingRead(read, 1);
-    if (wait) return html`<h1>Gear changes</h1>${wait}`;
-    return html`<h1>Gear changes</h1><div data-region="gc-feed">${renderFeed(read.data, key, "", filterFromQuery(liveQuery()))}</div>`;
+    if (wait) return html`${top}${wait}`;
+    return html`${top}<div data-region="gc-feed">${renderFeed(read.data, key, "", filterFromQuery(liveQuery()))}</div>`;
   },
   after(main, ctx) {
     const region = main.querySelectorAll("[data-region=gc-feed]")[0] || null;
@@ -204,8 +234,11 @@ export default {
       const q = setQuery(patch);
       const key = pageKey();
       const read = ctx.get(changesPath(key));
-      region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
-      bind();
+      redrawWithFocus(region, () => {
+        // nosemgrep: elder-js-unescaped-html-sink -- the ui.js html tag escapes every value renderFeed interpolates
+        region.innerHTML = html`${renderFeed(read && read.data, key, "", filterFromQuery(q))}`.s;
+        bind();
+      });
     });
   },
 };

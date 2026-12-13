@@ -46,6 +46,7 @@ import { html, raw, isHttps, notMeasured, pendingRead, pageHead, sectionHead, st
 import { liveQuery, setQuery } from "./_members.js";
 import { build } from "../router.js";
 import { since } from "../models/time.js";
+import { redrawWithFocus } from "../focus.js";
 
 const QUESTERS = "/api/v2/questers";
 const QUESTS = "/api/v2/quests";
@@ -445,8 +446,16 @@ export default {
     on("qs-faction", "change", () => redrawAll(setQuery({ faction: val("qs-faction"), zone: "" }), "qs-faction"));
     region.addEventListener("click", (e) => {
       if (e.target.closest("[data-more]")) {
+        const prevShown = shown.n;
         shown.n += step();
-        redraw(liveQuery());
+        redrawWithFocus(region, () => redraw(liveQuery()), {
+          target: () => {
+            const items = narrow
+              ? region.querySelectorAll(".qs-qcards > a.qs-qcard")
+              : region.querySelectorAll(".qs-table tbody tr a");
+            return items[prevShown] || region.querySelector("[data-more]") || region;
+          },
+        });
       } else if (e.target.closest("[data-clear]")) {
         redrawAll(setQuery({ faction: "", zone: "", lvl: "", status: "", q: "" }), "qs-q");
       }
