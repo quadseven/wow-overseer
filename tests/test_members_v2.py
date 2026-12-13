@@ -462,6 +462,13 @@ class TheRosterAndStuckReads(unittest.TestCase):
                     "since": NOW - 7200,
                     "kind": "class quest",
                     "follows": "",
+                    "zone": "Stormwind",
+                    "guild": "Cave",
+                    "family": "",
+                    "online": False,
+                    "life": None,
+                    "job": "Guild job: class quest walk",
+                    "job_answer": "refused",
                 }
             ],
         )
@@ -589,8 +596,18 @@ class AStalledFamilyIsStuck(unittest.TestCase):
         self.assertEqual(200, code)
         grug = {m["name"]: m for m in payload["members"]}["Grug"]
         self.assertEqual(("stall", NOW - 3600), (grug["kind"], grug["since"]))
+        self.assertEqual("Stormwind", grug["zone"])
+        (stall,) = payload["stalled_families"]
+        self.assertEqual("Grug", stall["leader"])
+        self.assertEqual("Stormwind", stall["zone"])
         sql = next(q for q, _ in log if "FROM overseer_event" in q)
         self.assertNotIn("death", str([p for q, p in log if q == sql]))
+
+    def test_stalled_family_zone_is_none_when_leader_has_no_zone(self):
+        _, view = self.stuck({"Zug": NOW - 1500})
+        (stall,) = view["stalled_families"]
+        self.assertEqual("Zug", stall["leader"])
+        self.assertIsNone(stall["zone"])
 
 
 class ABossCreditIsMovement(unittest.TestCase):

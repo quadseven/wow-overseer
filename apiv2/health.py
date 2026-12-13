@@ -255,6 +255,17 @@ def _step_key(step: str) -> str:
     return " ".join(_PAREN.sub("", step).split()) or step
 
 
+def _unique_zones(values) -> list[str]:
+    return sorted({str(z).strip() for z in values if z and str(z).strip()})
+
+
+def _zone_evidence(prefix: str, zones: list[str], body: str) -> str:
+    parts = [
+        p for p in (prefix, "in %s" % ", ".join(zones) if zones else "", body) if p
+    ]
+    return "; ".join(parts)
+
+
 def stuck_findings(stuck: dict, now_at: int) -> list:
     """One finding per step that members are stuck on STUCK_HOURS or more
     (members.stuck_view), not one per member: five members held on the same
@@ -283,7 +294,8 @@ def stuck_findings(stuck: dict, now_at: int) -> list:
             if len(names) == 1
             else "%d members are stuck: %s" % (len(names), step)
         )
-        who = "" if len(names) == 1 else "%s; " % ", ".join(names)
+        who = "" if len(names) == 1 else ", ".join(names)
+        zones = _unique_zones(m.get("zone") for m, _ in rows)
         out.append(
             finding(
                 "stuck:%s" % step,
@@ -291,7 +303,9 @@ def stuck_findings(stuck: dict, now_at: int) -> list:
                 STUCK_AREAS.get(kind, "members"),
                 len(names),
                 longest,
-                who + (first.get("blocker") or "stuck with no reason on record"),
+                _zone_evidence(
+                    who, zones, first.get("blocker") or "stuck with no reason on record"
+                ),
                 min(m.get("since") for m, _ in rows),
                 impact=sum(h for _, h in rows),
             )
@@ -322,6 +336,7 @@ def short_stuck_findings(stuck: dict, now_at: int) -> list:
         names = [m["name"] for m, _ in rows]
         first, longest = rows[0]
         started = [m["since"] for m, _ in rows if m.get("since")]
+        zones = _unique_zones(m.get("zone") for m, _ in rows)
         out.append(
             finding(
                 "stuck-short:%s" % step,
@@ -331,9 +346,9 @@ def short_stuck_findings(stuck: dict, now_at: int) -> list:
                 STUCK_AREAS.get(kind, "members"),
                 len(names),
                 longest,
-                "%s; %s"
-                % (
+                _zone_evidence(
                     ", ".join(names),
+                    zones,
                     first.get("blocker") or "stuck with no reason on record",
                 ),
                 min(started) if started else None,
@@ -348,11 +363,13 @@ def stalled_family_findings(stuck: dict, now_at: int) -> list:
     gear change or boss credit for agenda.STALL_AFTER), read from the same
     build as the stuck list. A leader with a hold of its own is listed there
     under the hold and not the stall, so the family is named here (#2246)."""
+    member_zones = {m.get("name"): m.get("zone") for m in stuck.get("members") or ()}
     out = []
     for fam in stuck.get("stalled_families") or ():
         at = fam.get("since")
         hours = hours_since(at, now_at)
         names = list(fam.get("members") or ())
+        zones = _unique_zones([fam.get("zone"), *(member_zones.get(n) for n in names)])
         out.append(
             finding(
                 "family-stalled:%s" % fam.get("leader"),
@@ -361,8 +378,11 @@ def stalled_family_findings(stuck: dict, now_at: int) -> list:
                 "family",
                 max(1, len(names)),
                 hours,
-                "%s; %s"
-                % (", ".join(names), fam.get("blocker") or "no reason on record"),
+                _zone_evidence(
+                    ", ".join(names),
+                    zones,
+                    fam.get("blocker") or "no reason on record",
+                ),
                 at,
             )
         )
