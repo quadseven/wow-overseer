@@ -267,3 +267,32 @@ class Route(unittest.TestCase):
             sorted(params),
             sorted([clipledger.boss_key(5, "Grug"), clipledger.level_key("Bonk")]),
         )
+
+    def test_kills_sql_aggregates_without_filesort_or_pre_group_window(self):
+        sql = chronicle._KILLS_SQL
+        self.assertIn("GROUP BY character_name, kind, subject_id", sql)
+        self.assertIn("MIN(first_seen)", sql)
+        self.assertNotIn("ORDER BY first_seen ASC", sql)
+        self.assertNotIn("LIMIT", sql)
+        self.assertNotIn("INTERVAL", sql)
+
+    def test_repeat_kill_within_window_does_not_become_a_new_first_kill(self):
+        old_kill = dict(kill("Grug", NOW - 30 * DAY, boss=5), now=NOW)
+        repeat_kill = dict(kill("Og", NOW - 3600, boss=5), now=NOW)
+        fresh_kill = dict(
+            kill("Grug", NOW - 600, boss=6, name="Edwin VanCleef"),
+            now=NOW,
+        )
+        answers = self.answers([])
+        answers[chronicle._KILLS_SQL] = [old_kill, repeat_kill, fresh_kill]
+        ctx = Ctx(answers, self.Server)
+        code, body = chronicle.chronicle({"guild": ["Cave"]}, ctx)
+        self.assertEqual(code, 200)
+        firsts = [i for i in body["items"] if i["kind"] == "first_kill"]
+        self.assertEqual(len(firsts), 1)
+        self.assertIn("Edwin VanCleef", firsts[0]["text"])
+        # Clip lookup should only request the in-window boss (boss=6),
+        # not the 30-day-old boss (boss=5).
+        (clip_params,) = [p for sql, p in ctx.read.asked if "overseer_clip" in sql]
+        self.assertIn(clipledger.boss_key(6, "Grug"), clip_params)
+        self.assertNotIn(clipledger.boss_key(5, "Grug"), clip_params)

@@ -4,7 +4,7 @@
 // /api/client/guildbank for the vaults. Which family, character, trade and
 // guild is shown lives in the URL query, so every state can be linked.
 
-import { html, raw, isHttps, pageHead, sectionHead, tabs, item, notMeasured, gold, plural, duration, pendingRead, readState, state, classVar, memberHref, member } from "../ui.js";
+import { html, raw, isHttps, pageHead, sectionHead, tabs, item, notMeasured, gold, plural, duration, pendingRead, readState, state, classVar, memberHref, member, filterField } from "../ui.js";
 import { build } from "../router.js";
 import { familyKeys } from "../families.js";
 import { since, fromClock } from "../models/time.js";
@@ -495,7 +495,7 @@ export function bankTab(ctx, get) {
   const cells = rawCells.filter(Boolean);
   const empties = Math.max(0, (at.total || rawCells.length) - cells.length);
   const marks = bankMarks(cells);
-  const tools = onPage && cells.length ? html`<div class="eco-bank-tools"><div class="seg" role="group" aria-label="Bank view"><button type="button" data-bank-mode="grid" aria-pressed="${bankUI.mode === "grid" ? "true" : "false"}">Grid</button><button type="button" data-bank-mode="list" aria-pressed="${bankUI.mode === "list" ? "true" : "false"}">List</button></div><label class="eco-bank-filter"><i class="ph ph-funnel" aria-hidden="true"></i><input class="input" type="search" data-bank-q placeholder="Filter by item name" value="${bankUI.q}"></label></div>` : "";
+  const tools = onPage && cells.length ? html`<div class="eco-bank-tools"><div class="seg" role="group" aria-label="Bank view"><button type="button" data-bank-mode="grid" aria-pressed="${bankUI.mode === "grid" ? "true" : "false"}">Grid</button><button type="button" data-bank-mode="list" aria-pressed="${bankUI.mode === "list" ? "true" : "false"}">List</button></div>${filterField({ id: "eco-bank-filter", label: "Filter items", value: bankUI.q, placeholder: "Filter by item name", icon: "ph ph-funnel", cls: "eco-bank-filter", attrs: { "data-bank-q": true } })}</div>` : "";
   const drawn = !cells.length
     ? state("empty", "This tab is empty.")
     : onPage

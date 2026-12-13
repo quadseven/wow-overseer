@@ -14,7 +14,7 @@
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
-import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField } from "../ui.js";
 import {
   liveQuery, setQuery, stateLabel, seg, paperdoll, bindTrees, cell, emptyCell,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, coins,
@@ -351,7 +351,7 @@ export function inventoryTab(ctx, m, tab) {
   // the cells and the money. The hint follows the pointer, not the width:
   // a touch screen is not told to hover, whatever size it is.
   const hint = coarsePointer() ? "tap an item" : "hover or tap an item";
-  return html`${s}<div class="inv-head"><span class="mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</span><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><label class="ro-filter inv-filter"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input class="input" type="search" data-bag-filter data-focus="bag-filter" placeholder="Filter items by name" aria-label="Filter items by name" value="${lq.bagq || ""}"></label>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
+  return html`${s}<div class="inv-head"><span class="mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</span><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div>${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
 }
 
 // The bag name filter (#3372): what does not match dims in place, and the

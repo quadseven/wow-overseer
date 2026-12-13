@@ -73,14 +73,17 @@ _DEATHS_SQL = (
 )
 
 
-# Boss kills of the family's characters over the whole record, oldest first:
-# a first is a fact about the whole history, and the feed window is applied to
-# the first afterwards. `now` is the database clock, in the same unit as `at`.
+# Earliest boss kill per character and boss over the whole record: a first is
+# a fact about the whole history, and the feed window is applied afterwards so
+# a repeat kill never masquerades as a new first kill. `now` is the database
+# clock, in the same unit as `at`.
 _KILLS_SQL = (
-    "SELECT character_name, kind, subject_id, subject_name, "  # noqa: S608
-    "UNIX_TIMESTAMP(first_seen) AS first_seen, UNIX_TIMESTAMP() AS now "
+    "SELECT character_name, kind, subject_id, "  # noqa: S608
+    "MIN(subject_name) AS subject_name, "
+    "UNIX_TIMESTAMP(MIN(first_seen)) AS first_seen, UNIX_TIMESTAMP() AS now "
     "FROM overseer_event WHERE kind = 'boss_kill' "
-    "AND character_name IN ({names}) ORDER BY first_seen ASC LIMIT %s"
+    "AND character_name IN ({names}) "
+    "GROUP BY character_name, kind, subject_id"
 )
 # The clip ledger's rows for these event keys: only the states a feed item
 # says something about. A realm without the table answers with no rows.
@@ -109,6 +112,35 @@ def _clip_of(clips: dict | None, key: str) -> dict:
     return clipledger.link(row) if row else {}
 
 
+def _windowed_first_kills(kills: list, kin: list, now: int, days: int = DAYS) -> list:
+    """Each family's first kills that fell inside the `days` feed window."""
+    cutoff = now - days * 24 * HOUR
+    out = []
+    for guild, family, names in kin:
+        for row in clipledger.first_kills(kills, names, lambda _n: ""):
+            if int(row["first_seen"]) >= cutoff:
+                out.append((guild, family, row))
+    return out
+
+
+def _first_kill_items_from(windowed: list, clips: dict) -> list:
+    items = []
+    for guild, family, row in windowed:
+        who = row["character_name"]
+        boss = row.get("subject_name") or "a boss"
+        items.append(
+            {
+                "kind": "first_kill",
+                "at": int(row["first_seen"]),
+                "guild": guild,
+                "who": [who],
+                "text": "%s landed the family's first kill of %s." % (who, boss),
+                **_clip_of(clips, clipledger.boss_key(row["subject_id"], family)),
+            }
+        )
+    return items
+
+
 def first_kill_items(
     kills: list, kin: list, clips: dict, now: int, days: int = DAYS
 ) -> list:
@@ -118,25 +150,7 @@ def first_kill_items(
     `kin` is [(guild, family, member names)], one entry per family shown.
     `now` is the database clock in Unix seconds.
     """
-    items = []
-    for guild, family, names in kin:
-        for row in clipledger.first_kills(kills, names, lambda _n: ""):
-            at = int(row["first_seen"])
-            if at < now - days * 24 * HOUR:
-                continue
-            who = row["character_name"]
-            boss = row.get("subject_name") or "a boss"
-            items.append(
-                {
-                    "kind": "first_kill",
-                    "at": at,
-                    "guild": guild,
-                    "who": [who],
-                    "text": "%s landed the family's first kill of %s." % (who, boss),
-                    **_clip_of(clips, clipledger.boss_key(row["subject_id"], family)),
-                }
-            )
-    return items
+    return _first_kill_items_from(_windowed_first_kills(kills, kin, now, days), clips)
 
 
 def level_items(rows: list, guild_of: dict, clips: dict | None = None) -> list:
@@ -330,18 +344,21 @@ def build(
         kills = (
             rd.rows(
                 _KILLS_SQL.format(names=_holes(len(who))),  # noqa: S608 - placeholders from a COUNT, values bound
-                (*who, MAX_ROWS),
+                tuple(who),
                 what="the Chronicle boss kills",
             )
             if who
             else []
         )
+        windowed_kills = (
+            _windowed_first_kills(kills, kin or [], int(kills[0]["now"]), days)
+            if kills
+            else []
+        )
         keys = sorted(
             {
-                clipledger.boss_key(k["subject_id"], family)
-                for _g, family, members in kin or []
-                for k in kills
-                if k["character_name"] in members
+                clipledger.boss_key(row["subject_id"], family)
+                for _g, family, row in windowed_kills
             }
             | {
                 clipledger.level_key(r["name"])
@@ -350,8 +367,8 @@ def build(
             }
         )
         clips = _clip_rows(rd, keys)
-        if kills:
-            items += first_kill_items(kills, kin, clips, int(kills[0]["now"]), days)
+        if windowed_kills:
+            items += _first_kill_items_from(windowed_kills, clips)
         items += level_items(level_rows, guild_of, clips)
         came_back = guildrun.came_back(rd, names, days, MAX_ROWS)
         items += run_items([dict(r, at=r["ended_unix"]) for r in came_back])
