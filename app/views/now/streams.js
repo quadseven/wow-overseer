@@ -25,6 +25,7 @@ import { familyKeys } from "../../families.js";
 
 const tiles = new Map(); // name -> tile
 let heard = null;        // the one tile heard; off on every load (autoplay policy)
+let allPaused = false;   // global pause state across all live stream tiles
 const RETRY_MS = 20000;
 
 function el(tag, cls) {
@@ -38,6 +39,7 @@ function setState(t, state, text) {
   t.state = state;
   t.pic.dataset.state = state;
   t.badge.lastChild.textContent =
+    t.userPaused ? "PAUSED" :
     state === "live" ? badgeWord(state, false, t.client) :
     state === "connecting" ? "CONNECTING" :
     state === "dark" ? "DARK" : "OFF";
@@ -45,9 +47,9 @@ function setState(t, state, text) {
     state === "connecting" ? "Connecting to the stream" :
     state === "dark" ? "Picture is dark" : "No picture";
   t.offB.textContent = text || "";
-  if (state === "live") {
+  if (state === "live" && !t.userPaused) {
     t.sampler.start();
-  } else if (state !== "dark") {
+  } else if (state !== "dark" || t.userPaused) {
     t.sampler.stop();
   }
   if (prev !== state && typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
@@ -83,29 +85,120 @@ function tile(name) {
   off.append(icon, offT, offB);
   const badge = el("span", "st-badge");
   badge.append(el("span", "st-badge-dot"), el("span"));
-  // An id, so a redraw that moves the picture gives the control its focus back.
-  const full = el("button", "st-full");
+  const ctls = el("div", "media-ctl-bar st-ctls");
+  ctls.setAttribute("role", "group");
+  ctls.setAttribute("aria-label", name + "'s stream controls");
+  // Stable ids and data-focus attributes so poll redraws keep focus.
+  const pause = el("button", "btn btn-icon st-pause");
+  pause.type = "button";
+  pause.id = "st-pause-" + name;
+  pause.setAttribute("data-focus", "st-pause-" + name);
+  pause.append(el("i"));
+  const full = el("button", "btn btn-icon st-full");
   full.type = "button";
   full.id = "st-full-" + name;
+  full.setAttribute("data-focus", "st-full-" + name);
   full.append(el("i"));
-  pic.append(video, off, badge, full);
+  ctls.append(pause, full);
+  pic.append(video, off, badge, ctls);
   const sampler = darkSampler(video, (dark) => {
+    if (t.userPaused) return;
     if (dark && (t.state === "live" || t.state === "dark")) setState(t, "dark", darkReason());
     else if (!dark && t.state === "dark") setState(t, "live", "");
   });
-  t = { name, pic, video, off, offT, offB, badge, full, sampler, isFull: false, state: "off", started: false, lastAttempt: 0, lastFrame: 0, url: "", client: null };
+  t = { name, pic, video, off, offT, offB, badge, pause, full, sampler, isFull: false, userPaused: allPaused, state: "off", started: false, lastAttempt: 0, lastFrame: 0, url: "", client: null };
+  if (t.userPaused) video.autoplay = false;
+  pause.addEventListener("click", () => togglePause(t.name));
   full.addEventListener("click", () => toggleFullscreen(t));
   video.addEventListener("webkitendfullscreen", () => leftFullscreen(t));
+  pauseLabel(t);
   fullLabel(t);
   t.player = makePlayer(video, (text, kind) => {
     if (kind === "live") setState(t, "live", "");
     else if (kind === "warn") setState(t, "off", text);
     else setState(t, "connecting", text);
-  });
+  }, () => t.userPaused);
   trackFrames(t);
   setState(t, "off", "");
   tiles.set(name, t);
   return t;
+}
+
+// ---- pause: per-tile and global stream pause --------------------------------
+function pauseLabel(t) {
+  const on = Boolean(t.userPaused);
+  t.pause.setAttribute("aria-pressed", String(on));
+  t.pause.setAttribute("aria-label", (on ? "Resume " : "Pause ") + t.name + "'s stream");
+  t.pause.title = on ? "Resume stream" : "Pause stream";
+  t.pause.firstChild.className = on ? "ph-fill ph-play" : "ph-fill ph-pause-circle";
+  t.pause.firstChild.setAttribute("aria-hidden", "true");
+  if (on) t.pic.dataset.paused = "1";
+  else delete t.pic.dataset.paused;
+}
+
+function syncPauseAllButtons() {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  const on = isAllPaused();
+  document.querySelectorAll("button[data-pause-all]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(on));
+    const icon = typeof b.querySelector === "function" ? b.querySelector("i") : null;
+    if (icon) icon.className = on ? "ph-fill ph-play-circle" : "ph-fill ph-pause-circle";
+    const word = typeof b.querySelector === "function" ? b.querySelector("span") : null;
+    if (word) word.textContent = on ? "Resume all streams" : "Pause all streams";
+  });
+}
+
+function setPaused(t, paused) {
+  const on = Boolean(paused);
+  t.userPaused = on;
+  pauseLabel(t);
+  if (on) {
+    if (typeof t.video.pause === "function") t.video.pause();
+    t.sampler.stop();
+    delete t.pic.dataset.stalled;
+  } else {
+    if (t.state === "live") {
+      t.lastFrame = Date.now();
+      t.sampler.start();
+    }
+    if (t.video.srcObject && t.video.paused && typeof t.video.play === "function") {
+      t.video.play().catch(() => {});
+    }
+  }
+  applyBadge(t);
+  ageTick();
+}
+
+export function togglePause(name) {
+  const t = tiles.get(name);
+  if (!t) return false;
+  const next = !t.userPaused;
+  if (!next) allPaused = false;
+  setPaused(t, next);
+  syncPauseAllButtons();
+  return next;
+}
+
+export function isPaused(name) {
+  const t = tiles.get(name);
+  return Boolean(t && t.userPaused);
+}
+
+export function isAllPaused() {
+  if (allPaused) return true;
+  if (!tiles.size) return false;
+  for (const t of tiles.values()) {
+    if (!t.userPaused) return false;
+  }
+  return true;
+}
+
+export function togglePauseAll() {
+  const next = !isAllPaused();
+  allPaused = next;
+  tiles.forEach((t) => setPaused(t, next));
+  syncPauseAllButtons();
+  return next;
 }
 
 // Start (or retry) the picture for `name` at `url`. A tile with no URL is
@@ -209,7 +302,7 @@ export function mount(root) {
     const t = tile(slot.getAttribute("data-stream"));
     if (t.isFull) return;
     if (t.pic.parentElement !== slot) slot.appendChild(t.pic);
-    if (t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
+    if (!t.userPaused && t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
   });
   applyAudio();
   ageTick();
@@ -218,7 +311,10 @@ export function mount(root) {
 export function stopAll() {
   if (fullscreenElement(document)) exitFullscreen(document);
   if (reader && reader.on()) reader.stop();
+  allPaused = false;
   tiles.forEach((t) => {
+    t.userPaused = false;
+    pauseLabel(t);
     t.player.stop();
     t.started = false;
     setState(t, "off", "");
@@ -271,7 +367,7 @@ export function toggleFullscreen(t) {
   const how = enterFullscreen(t.pic, t.video, () => { if (t.isFull) leftFullscreen(t); });
   if (!how) { leftFullscreen(t); return ""; }
   fullLabel(t);
-  if (t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
+  if (!t.userPaused && t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
   return how;
 }
 
@@ -282,7 +378,7 @@ function leftFullscreen(t) {
   const slot = document.querySelector('[data-stream="' + CSS.escape(t.name) + '"]');
   if (slot) { slot.appendChild(t.pic); t.full.focus({ preventScroll: true }); }
   else t.pic.remove();
-  if (t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
+  if (!t.userPaused && t.video.srcObject && t.video.paused) t.video.play().catch(() => {});
 }
 
 function onFullscreenChange() {
@@ -297,7 +393,7 @@ function applyAudio() {
   tiles.forEach((t) => {
     const on = t.name === heard;
     if (t.video.muted === on) t.video.muted = !on;
-    if (on && t.video.paused && t.video.srcObject) t.video.play().catch(() => {});
+    if (on && !t.userPaused && t.video.paused && t.video.srcObject) t.video.play().catch(() => {});
   });
   document.querySelectorAll("[data-hear]").forEach((b) => {
     const name = b.getAttribute("data-hear");
@@ -373,6 +469,7 @@ export function toggleReadAloud() {
 // ---- frame age ------------------------------------------------------------
 function ageText(t) {
   if (!t) return "no frame";
+  if (t.userPaused) return "paused";
   if (t.state === "dark") return "picture is dark";
   if (t.state !== "live") return "no frame";
   if (!t.lastFrame) return "frame age not measured";
@@ -384,6 +481,11 @@ function ageText(t) {
 // paints again; the state itself stays "live" (the connection is not the
 // problem), only the claim on the badge changes.
 function applyStall(t) {
+  if (t.userPaused) {
+    if (t.pic.dataset.stalled === "1") delete t.pic.dataset.stalled;
+    applyBadge(t);
+    return;
+  }
   const stalled = frameStalled(t.state, t.lastFrame, Date.now());
   const marked = t.pic.dataset.stalled === "1";
   if (stalled === marked) return;
@@ -394,8 +496,13 @@ function applyStall(t) {
 
 // A live tile's badge word from its stall mark and its client (dark.js).
 function applyBadge(t) {
-  const word = badgeWord(t.state, t.pic.dataset.stalled === "1", t.client);
-  if (word !== null && t.badge.lastChild.textContent !== word) t.badge.lastChild.textContent = word;
+  if (t.userPaused) {
+    if (t.badge.lastChild.textContent !== "PAUSED") t.badge.lastChild.textContent = "PAUSED";
+    return;
+  }
+  const word = badgeWord(t.state, t.pic.dataset.stalled === "1", t.client)
+    ?? (t.state === "connecting" ? "CONNECTING" : t.state === "dark" ? "DARK" : "OFF");
+  if (t.badge.lastChild.textContent !== word) t.badge.lastChild.textContent = word;
   if (clientDownText(t.client)) t.pic.dataset.client = "down";
   else delete t.pic.dataset.client;
 }

@@ -167,3 +167,84 @@ class ChangeDetection(unittest.TestCase):
         )
         got = run(script, answers=roll(json.dumps(ROLL_A)))
         self.assertEqual(got["uptime_seconds"], ROLL_B["uptime_seconds"])
+
+    def test_freshest_seconds_checked_at_and_top_level_numeric_now_are_ignored(self):
+        cases = [
+            (
+                {"dots": [{"name": "A"}], "freshest_seconds": 3},
+                {"dots": [{"name": "A"}], "freshest_seconds": 18},
+            ),
+            (
+                {"members": [{"name": "A"}], "checked_at": 1700000000},
+                {"members": [{"name": "A"}], "checked_at": 1700000005},
+            ),
+            (
+                {"guild": "Cave", "now": 1700000000},
+                {"guild": "Cave", "now": 1700000005},
+            ),
+        ]
+        exprs = [
+            f"M.stableProjection({json.dumps(json.dumps(a))}) === M.stableProjection({json.dumps(json.dumps(b))})"
+            for a, b in cases
+        ]
+        got = run("console.log(JSON.stringify([" + ", ".join(exprs) + "]));")
+        self.assertEqual(got, [True, True, True])
+
+    def test_non_clock_now_fields_are_preserved(self):
+        cases = [
+            # Top-level string now (app/views/family.js)
+            ({"now": "Questing in Barrens"}, {"now": "At the level cap"}),
+            # Nested object now (app/views/_members.js)
+            (
+                {"slots": [{"now": {"entry": 100, "gain": 5}}]},
+                {"slots": [{"now": {"entry": 101, "gain": 8}}]},
+            ),
+            # Nested numeric now inside an array or object
+            ({"items": [{"now": 1}]}, {"items": [{"now": 2}]}),
+        ]
+        exprs = [
+            f"M.stableProjection({json.dumps(json.dumps(a))}) === M.stableProjection({json.dumps(json.dumps(b))})"
+            for a, b in cases
+        ]
+        got = run("console.log(JSON.stringify([" + ", ".join(exprs) + "]));")
+        self.assertEqual(got, [False, False, False])
+
+    def test_identical_text_fast_path_skips_json_parse_and_clears_errors(self):
+        text = json.dumps({"members": [{"name": "A"}], "checked_at": 1700000000})
+        script = (
+            "let parses = 0;"
+            "const origParse = JSON.parse;"
+            "JSON.parse = function (...args) { parses++; return origParse.apply(this, args); };"
+            "const seen = [];"
+            "M.onChange((path, changed) => { if (path === '/api/v2/roster') seen.push(changed); });"
+            "await M.load('/api/v2/roster');"
+            "const firstAt = M.peek('/api/v2/roster').at;"
+            # Trigger one failure, then recover with identical text.
+            "globalThis.__answers['/dev/api/v2/roster'] = 'throw';"
+            "await M.load('/api/v2/roster');"
+            "const failed = M.peek('/api/v2/roster');"
+            f"globalThis.__answers['/dev/api/v2/roster'] = {{status: 200, text: {json.dumps(text)}}};"
+            "parses = 0;"
+            "await new Promise((r) => setTimeout(r, 5));"
+            "await M.load('/api/v2/roster');"
+            "await M.load('/api/v2/roster');"
+            "const after = M.peek('/api/v2/roster');"
+            "console.log(JSON.stringify({"
+            "  parses,"
+            "  seen,"
+            "  failedCount: failed.failures,"
+            "  afterFailures: after.failures,"
+            "  afterError: after.error,"
+            "  atAdvanced: after.at >= firstAt,"
+            "}));"
+        )
+        got = run(
+            script,
+            answers={"/dev/api/v2/roster": {"status": 200, "text": text}},
+        )
+        self.assertEqual(got["parses"], 0)
+        self.assertEqual(got["seen"], [True, True, False, False])
+        self.assertEqual(got["failedCount"], 1)
+        self.assertEqual(got["afterFailures"], 0)
+        self.assertIsNone(got["afterError"])
+        self.assertTrue(got["atAdvanced"])

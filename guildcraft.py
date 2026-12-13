@@ -1478,7 +1478,7 @@ def build_guildcraft(
 
     `roster_read` is False when `overseer_roster.professions` could not be
     read, which is a real state on a world whose db-import image predates that
-    column (infra#2757). No trade is then reported as assigned, and the basis
+    column (tracker-5145ad67). No trade is then reported as assigned, and the basis
     says the column was missing rather than letting a silent absence read as a
     family that has decided nothing.
 

@@ -9,7 +9,7 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 78000,
+      "boot_sent_bytes": 84000,
       "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
@@ -70,6 +70,21 @@
         "name": "boot_requests",
         "limit": 31,
         "reason": "Added app/modal.js (1 additional boot module request)."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 80000,
+        "reason": "Added mobile More bottom sheet in app/shell.js and app/app.css on top of desktop tooltip accessibility changes (#4275); 78,595 bytes sent with headroom."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 82000,
+        "reason": "Structured pageHead and mediaCtlBar primitives (#4294, #4297) plus Now summaryTone and 44px touch width on .page-head-back in app/app.css; 80,259 bytes sent with headroom."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 84000,
+        "reason": "Added token-driven scroll-padding :has() rules, restored inset :focus-visible outlines, and dismissible update toast in app/tokens.css, app/app.css, and app/update.js for WCAG 2.2 SC 2.4.11 and 2.4.7."
       }
     ]
   }

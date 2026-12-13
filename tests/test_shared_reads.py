@@ -40,6 +40,7 @@ SLOW_READS = {
     "/api/guildprofessions",
     "/api/guildrouting",
     "/api/guildruns",
+    "/api/loot",
     "/api/agenda",
 }
 

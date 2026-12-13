@@ -13,7 +13,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 APP = HERE / "app"
-NOW = 1700000000000
+NOW = 1793530800000  # 2026-11-01T11:00:00Z, 1h after fixture timestamps
 STORY = (
     "Avenah looted Staff from Boss in Blackrock Depths and gave it to Grog "
     "by overseer command, then Grog equipped it."
@@ -173,9 +173,26 @@ def run(module, script):
     return json.loads(out.stdout)
 
 
-def render(error_path=None, ats=None, saved_path=None, missing_path=None):
+def render(
+    error_path=None,
+    ats=None,
+    saved_path=None,
+    missing_path=None,
+    overrides=None,
+    loading_paths=None,
+):
     reads = {}
+    loading_set = set(loading_paths or [])
     for path, data in READS.items():
+        if path in loading_set:
+            reads[path] = {
+                "at": 0,
+                "error": None,
+                "failures": 0,
+                "saved": False,
+                "loading": True,
+            }
+            continue
         entry = {
             "at": (ats or {}).get(path, NOW),
             "error": None,
@@ -184,7 +201,7 @@ def render(error_path=None, ats=None, saved_path=None, missing_path=None):
             "loading": False,
         }
         if path != missing_path:
-            entry["data"] = data
+            entry["data"] = (overrides or {}).get(path, data)
         if path == error_path:
             entry["error"] = "no answer"
             entry["failures"] = 1
@@ -228,7 +245,8 @@ class GamingView(unittest.TestCase):
     def test_major_moments_render_the_full_story_source_time_and_chronicle_link(self):
         html = render()["html"]
         self.assertIn(STORY, html)
-        self.assertIn("2026-11-01T10:00:00.000Z", html)
+        self.assertIn("Cave Chronicle 1h ago", html)
+        self.assertNotIn("2026-11-01T10:00:00", html)
         self.assertIn("#/guilds/cave/chronicle?kind=loot", html)
         self.assertNotIn("Rare", html)
 
@@ -249,11 +267,15 @@ class GamingView(unittest.TestCase):
         self.assertIn("Grug is in Blackrock Depths", html)
         self.assertIn("2 of 6 bosses down", html)
         self.assertIn("#/runs/42", html)
+        self.assertIn(">Open run recap</a>", html)
+        self.assertNotIn("Open the overseer story", html)
+        self.assertIn('<span class="muted">1h ago</span>', html)
 
     def test_last_sync_is_the_oldest_read_not_the_newest_answer(self):
         html = render(ats={"/api/loot": NOW - 5000})["html"]
-        self.assertIn("Last sync 2023-11-14T22:13:15.000Z", html)
-        self.assertNotIn("Last sync 2023-11-14T22:13:20.000Z", html)
+        self.assertIn("Last sync 5s ago", html)
+        self.assertNotIn("Last sync 0s ago", html)
+        self.assertNotIn("2026-11-01T", html)
         self.assertNotIn("stale", html.lower())
 
     def test_failed_read_keeps_the_last_good_data_and_marks_it_stale(self):
@@ -262,7 +284,8 @@ class GamingView(unittest.TestCase):
             "stale: showing the last good data because a daily refresh failed", html
         )
         self.assertIn(STORY, html)
-        self.assertIn("Last sync 2023-11-14T22:13:20.000Z", html)
+        self.assertIn("Last sync 0s ago", html)
+        self.assertNotIn("2026-11-01T", html)
 
     def test_saved_data_is_labelled_until_the_world_confirms_it(self):
         html = render(saved_path="/api/loot")["html"]
@@ -281,6 +304,71 @@ class GamingView(unittest.TestCase):
         self.assertIn("stale: showing available data after a failed read", html)
         self.assertIn("Grug landed the family&#39;s first kill of Hogger.", html)
         self.assertIn("Bonkers cleared Blackrock Depths, 6 of 6 bosses down.", html)
+
+    def test_header_summary_shows_live_plain_language_status_in_normal_state(self):
+        html = render()["html"]
+        self.assertIn(
+            '<p class="summary summary-ok" data-tone="ok">Grug is in Blackrock Depths. '
+            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            html,
+        )
+        self.assertNotIn("from the overseer reads", html)
+        self.assertNotIn("\u2014", html)
+
+    def test_header_summary_leads_with_warning_when_stale_or_failed(self):
+        failed_html = render(error_path="/api/loot")["html"]
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">Refresh failed, showing stale data. '
+            "Grug is in Blackrock Depths. "
+            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            failed_html,
+        )
+        overdue_html = render(ats={"/api/loot": NOW - 86400000})["html"]
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">Daily refresh is overdue, showing stale data. '
+            "Grug is in Blackrock Depths. "
+            "4 raid-ready members across 2 guilds, 4 major moments.</p>",
+            overdue_html,
+        )
+
+    def test_header_summary_shows_loading_status_while_initial_reads_load(self):
+        html = render(loading_paths=["/api/loot"])["html"]
+        self.assertIn('<p class="summary">Reading gaming status...</p>', html)
+
+    def test_header_summary_skips_unmeasured_guild_readiness(self):
+        html = render(error_path="/api/v2/roster", missing_path="/api/v2/roster")[
+            "html"
+        ]
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">Refresh failed, showing stale data. '
+            "Grug is in Blackrock Depths. 4 major moments.</p>",
+            html,
+        )
+        self.assertNotIn("0 raid-ready", html)
+
+    def test_header_summary_shows_not_measured_when_all_reads_fail(self):
+        got = run(
+            "views/gaming.js",
+            "const err = {data: undefined, at: 0, error: 'HTTP 503', failures: 1, loading: false};\n"
+            "const c = {view: 'gaming', section: 'gaming', params: {}, query: {}, hash: '#/gaming',\n"
+            "  isPhone: false, get: () => err};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', got)
+        self.assertIn("not measured", got)
+
+    def test_missing_source_time_renders_not_measured(self):
+        recap_no_time = {
+            **READS["/api/recap"],
+            "run": {
+                "id": 42,
+                "dungeon": "Blackrock Depths",
+                "leader": "Grug",
+                "started_at": "",
+            },
+        }
+        html = render(overrides={"/api/recap": recap_no_time})["html"]
+        self.assertIn('<span class="unmeasured">source time not measured</span>', html)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed")

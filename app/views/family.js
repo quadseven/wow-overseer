@@ -3,7 +3,7 @@
 // is one existing read; a block whose read fails says so on its own and the
 // rest still draw.
 
-import { html, raw, plural, notMeasured, state, skeletons, memberHref, classVar, ago, duration } from "../ui.js";
+import { html, raw, plural, notMeasured, pageHead, readState, state, skeletons, memberHref, classVar, ago, duration } from "../ui.js";
 import * as D from "./now/data.js";
 import { since } from "../models/time.js";
 import { roster as rosterModel, stuckFor } from "../models/roster.js";
@@ -81,7 +81,8 @@ function verdict(read) {
 // <head>", so a family held by one stuck member says so on every held
 // row; a follower of a moving head keeps his own doing line. A member
 // the roster has as stuck wears the tag and the warn ring, with the
-// wait timed by the roster's own clock.
+// wait timed by the roster's own clock (or "since not measured" when
+// the clock is missing), plus its stuck kind and individual blocker line.
 function rosterLine(m, rm, ros) {
   if (!m.present) return "not in the world";
   const parts = [`L${m.level} ${m["class"]}`, m.zone || ""];
@@ -105,10 +106,12 @@ function memberStrip(ctx, p) {
   const ros = rosterModel(ctx.get(p.roster));
   return html`<div class="fam-members">${(fam.data.members || []).map((m) => {
     const rm = ros.member(m.name);
-    const stuck = rm && rm.stuck ? stuckFor(rm, ros.checkedAt) : null;
+    const isStuck = Boolean(rm && rm.stuck);
+    const stuck = isStuck ? stuckFor(rm, ros.checkedAt) : null;
+    const stuckLabel = stuck ? "Stuck " + stuck : "Stuck, since not measured";
     const hp = m.present && typeof m.health_pct === "number" ? m.health_pct : null;
     const tone = m.condition === "dead" ? "var(--bad)" : m.condition === "hurt" ? "var(--warn)" : "var(--ok)";
-    return html`<div class="fam-member stretch-card${stuck ? " is-stuck" : ""}"><a class="stretch-link fam-link" href="${memberHref(m.name)}"><span class="fam-name"><span class="b" style="color:${classVar(m["class"])}">${m.name}</span>${m.leader ? html`<span class="tag">Head</span>` : ""}${stuck ? html`<span class="tag tag-warn">Stuck ${stuck}</span>` : ""}</span><span class="small muted">${rosterLine(m, rm, ros)}</span>${hp !== null ? html`<span class="fam-hp"><span class="mbar"><span class="mfill" style="width:${hp}%;background:${tone}"></span></span><span class="num small">${hp}%</span></span>` : ""}</a>${charButton(m.name, ctx.get(p.camera), ctx.get(p.operator))}</div>`;
+    return html`<div class="fam-member stretch-card${isStuck ? " is-stuck" : ""}"><a class="stretch-link fam-link" href="${memberHref(m.name)}"><span class="fam-name"><span class="b" style="color:${classVar(m["class"])}">${m.name}</span>${m.leader ? html`<span class="tag">Head</span>` : ""}${isStuck ? html`<span class="tag tag-warn">${stuckLabel}</span>` : ""}${isStuck && rm.stuck_kind ? html`<span class="tag tag-neutral">${rm.stuck_kind}</span>` : ""}</span><span class="small muted">${rosterLine(m, rm, ros)}</span>${isStuck && rm.blocker ? html`<span class="small warn fam-blocker">${rm.blocker}</span>` : ""}${hp !== null ? html`<span class="fam-hp"><span class="mbar"><span class="mfill" style="width:${hp}%;background:${tone}"></span></span><span class="num small">${hp}%</span></span>` : ""}</a>${charButton(m.name, ctx.get(p.camera), ctx.get(p.operator))}</div>`;
   })}</div>`;
 }
 
@@ -278,6 +281,27 @@ function route(ctx, p) {
 <div class="bands">${(r.route || []).map(band)}</div>`;
 }
 
+function familySummary(ctx, p, fam, agenda) {
+  if (D.ok(agenda)) {
+    const a = agenda.data;
+    const lead = [a.headline, a.queue && a.queue.line].filter(Boolean).join(". ").replace(/\.\./g, ".");
+    const famRead = ctx.get(p.family);
+    const ros = rosterModel(ctx.get(p.roster));
+    const anyStuck = D.ok(famRead) && (famRead.data.members || []).some((m) => {
+      const rm = ros.member(m.name);
+      return Boolean(rm && rm.stuck);
+    });
+    const tone = a.stalled || anyStuck ? "warn" : "ok";
+    if (lead) return { summary: lead, tone };
+    const fallback = a.stalled
+      ? (D.stallText(a) || fam + "'s family is stalled.")
+      : fam + "'s family is moving.";
+    return { summary: fallback, tone };
+  }
+  if (readState(agenda) === "loading") return { summary: "Reading family agenda...", tone: "" };
+  return { summary: notMeasured("The agenda is not measured."), tone: "warn" };
+}
+
 export default {
   css: ["views/now.css", "views/family.css", WATCH_CSS],
   reads: (ctx) => Object.values(paths(famKey(ctx))),
@@ -287,11 +311,17 @@ export default {
     const fam = famKey(ctx);
     const p = paths(fam);
     const agenda = ctx.get(p.agenda);
-    const lead = D.ok(agenda) ? [agenda.data.headline, agenda.data.queue && agenda.data.queue.line].filter(Boolean).join(". ").replace(/\.\./g, ".") : "";
+    const { summary, tone } = familySummary(ctx, p, fam, agenda);
     const pick = D.familyKeys().map((f) => html`<a href="#/now/family/${f.toLowerCase()}"${f === fam ? raw(' aria-current="page"') : ""}>${f}</a>`);
-    return html`<a class="back" href="#/now"><i class="ph ph-caret-left" aria-hidden="true"></i>Now</a>
-<div class="head-row"><h1>Family board</h1><nav class="seg fam-pick" aria-label="Family">${pick}</nav></div>
-${lead ? html`<p class="lead">${lead}</p>` : D.ok(agenda) ? "" : html`<p class="lead">${notMeasured("The agenda is not measured.")}</p>`}
+    const head = pageHead({
+      title: "Family board",
+      aside: fam + "'s family",
+      back: { href: "#/now", label: "Now" },
+      actions: html`<nav class="seg fam-pick" aria-label="Family">${pick}</nav>`,
+      summary,
+      tone,
+    });
+    return html`${head}
 ${verdict(agenda)}
 ${watchNotice()}${memberStrip(ctx, p)}
 ${needsBlocks(ctx, p)}

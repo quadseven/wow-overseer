@@ -30,7 +30,9 @@ COMMANDS_SQL = (
 )
 LATEST_REFUSAL_SQL = (
     "SELECT status, detail, result FROM overseer_command WHERE target_name = %s "
-    "AND kind <> 'probe' AND source <> 'api:auras' AND status = 'error' "
+    "AND kind <> 'probe' AND source <> 'api:auras' "
+    "AND (status = 'error' OR (status = 'unchanged' AND JSON_VALID(result) "
+    "AND JSON_UNQUOTE(JSON_EXTRACT(result, '$.outcome')) = 'refused')) "
     "ORDER BY id DESC LIMIT 1"
 )
 LEVELS_SQL = (
@@ -71,11 +73,40 @@ def source_words(source: str) -> str:
 _WHY_IN_RESULT = re.compile(r'"(?:why|reason)":\s*"((?:[^"\\]|\\.)*)"')
 
 
+def _result_dict(result) -> dict:
+    """Decode a command's JSON `result` into a dict, or {} when not a JSON object."""
+    if isinstance(result, dict):
+        return result
+    if isinstance(result, (bytes, bytearray)):
+        result = result.decode("utf-8", "replace")
+    if isinstance(result, str):
+        try:
+            parsed = json.loads(result) if result else None
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _is_refusal(row) -> bool:
+    """Whether a command row is a refusal: status 'error', or 'unchanged' with
+    result.outcome == 'refused' (matching apiv2/health.refused_invite)."""
+    status = str(row.get("status") or "")
+    if status == "error":
+        return True
+    return (
+        status == "unchanged"
+        and _result_dict(row.get("result")).get("outcome") == "refused"
+    )
+
+
 def _result_why(result) -> str:
     """The reason a command's JSON `result` gives (its `why`, else `reason`),
     from the whole object or, for a read cut short, the first such field."""
     # str() of bytes would be "b'...'": a BLOB result is decoded first, so
     # json.loads always gets text and only a ValueError can come back.
+    if isinstance(result, dict):
+        return str(result.get("why") or result.get("reason") or "")
     if isinstance(result, (bytes, bytearray)):
         result = result.decode("utf-8", "replace")
     text = str(result or "")
@@ -118,9 +149,23 @@ def answer_words(status: str, detail: str, result=None) -> str:
 def latest_refusal_reason(commands) -> str:
     """The reason on the newest refused command in an id-descending read."""
     for row in commands or ():
-        if str(row.get("status") or "") != "error":
+        if not _is_refusal(row):
             continue
-        answer = answer_words(row.get("status"), row.get("detail"), row.get("result"))
+        status = str(row.get("status") or "")
+        if status == "unchanged":
+            reason = _result_why(row.get("result")).strip()
+            if reason:
+                return reason
+            detail = str(row.get("detail") or "").strip()
+            if detail.endswith("see result"):
+                detail = ""
+            for prefix in ("refused: ", "changed nothing: "):
+                if detail.startswith(prefix):
+                    detail = detail[len(prefix) :].strip()
+            if detail and detail not in ("refused", "changed nothing"):
+                return detail
+            return "no refusal reason recorded"
+        answer = answer_words(status, row.get("detail"), row.get("result"))
         if answer == "refused":
             return "no refusal reason recorded"
         if answer.startswith("refused: "):

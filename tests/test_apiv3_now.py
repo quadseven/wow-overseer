@@ -474,17 +474,19 @@ class Attention(unittest.TestCase):
         row = got["data"]["attention"][0]
         self.assertEqual(row["kind"], "stalled_family")
         self.assertEqual(row["subject"], "Alpha")
+        self.assertEqual(row["zone"], "Test Zone")
         family = got["data"]["families"][0]
         self.assertTrue(family["stalled"])
         self.assertEqual(family["verdict"]["tone"], "bad")
 
     def test_a_ghost_needs_a_measured_life(self):
         members = roster_payload()["members"]
-        members[5].update(life="ghost")
+        members[5].update(life="ghost", zone="Dusk Hollow")
         members[6].update(life=None, online=False)
         got = build(roster=roster_payload(members))
         ghosts = [r for r in got["data"]["attention"] if r["kind"] == "ghost"]
         self.assertEqual([r["subject"] for r in ghosts], ["Beta"])
+        self.assertEqual(ghosts[0]["zone"], "Dusk Hollow")
         self.assertEqual(got["data"]["guilds"][1]["ghosts"], 1)
 
     def test_attention_is_ranked_deduped_and_capped(self):
@@ -507,11 +509,12 @@ class Attention(unittest.TestCase):
 
     def test_a_dead_member_warns_its_family_and_gets_a_row(self):
         members = roster_payload()["members"]
-        members[1].update(life="dead")
+        members[1].update(life="dead", zone="Ashen Vale")
         got = build(roster=roster_payload(members))
         self.assertEqual(got["data"]["families"][0]["verdict"]["tone"], "warn")
         rows = [r for r in got["data"]["attention"] if r["subject"] == "Alphab"]
         self.assertEqual([r["kind"] for r in rows], ["dead"])
+        self.assertEqual(rows[0]["zone"], "Ashen Vale")
 
     def test_a_family_missing_its_leader_is_not_moving(self):
         members = roster_payload()["members"][1:]
@@ -544,21 +547,27 @@ class Attention(unittest.TestCase):
         members = roster_payload()["members"]
         members[1].update(
             life="dead",
+            zone="Stranglethorn Vale",
             stuck=True,
+            stuck_kind="death-loop",
             blocker="Died 6 times in 18m",
             step="Dying in Stranglethorn Vale",
             since=NOW - 5400,
         )
         members[5].update(
             life="ghost",
+            zone="Scarlet Monastery",
             stuck=True,
+            stuck_kind="run-wipe",
             blocker="4 wipes in 22m on Herod",
             step="Run wipe in Scarlet Monastery",
             since=NOW - 2520,
         )
         members[6].update(
             life="alive",
+            zone="",
             stuck=True,
+            stuck_kind="class quest",
             blocker="Trainer refused spell",
             step="Waiting on class quest",
             since=NOW - 1500,
@@ -569,20 +578,63 @@ class Attention(unittest.TestCase):
 
         dead_stuck = by_subject["Alphab"]
         self.assertEqual(dead_stuck["kind"], "stuck")
+        self.assertEqual(dead_stuck["stuck_kind"], "death-loop")
+        self.assertEqual(dead_stuck["zone"], "Stranglethorn Vale")
         self.assertEqual(dead_stuck["problem"], "Died 6 times in 18m")
         self.assertEqual(dead_stuck["since"], NOW - 5400)
         self.assertEqual(dead_stuck["life"], "dead")
 
         ghost_stuck = by_subject["Beta"]
         self.assertEqual(ghost_stuck["kind"], "stuck")
+        self.assertEqual(ghost_stuck["stuck_kind"], "run-wipe")
+        self.assertEqual(ghost_stuck["zone"], "Scarlet Monastery")
         self.assertEqual(ghost_stuck["problem"], "4 wipes in 22m on Herod")
         self.assertEqual(ghost_stuck["since"], NOW - 2520)
         self.assertEqual(ghost_stuck["life"], "ghost")
 
         alive_stuck = by_subject["Betab"]
         self.assertEqual(alive_stuck["kind"], "stuck")
+        self.assertEqual(alive_stuck["stuck_kind"], "class quest")
+        self.assertIsNone(alive_stuck["zone"])
         self.assertEqual(alive_stuck["problem"], "Trainer refused spell")
         self.assertNotIn("life", alive_stuck)
+
+    def test_family_members_carry_sparse_stuck_metadata_only_when_stuck(self):
+        members = roster_payload()["members"]
+        members[0].update(
+            stuck=True,
+            stuck_kind="hold",
+            blocker="Waiting for a vendor",
+            since=NOW - 3600,
+            follows="",
+        )
+        members[1].update(
+            stuck=True,
+            stuck_kind="hold",
+            blocker="Waiting for Alpha",
+            since=NOW - 3600,
+            follows="Alpha",
+        )
+        got = build(roster=roster_payload(members))
+        fam_members = {
+            row["name"]: row for row in got["data"]["families"][0]["members"]
+        }
+
+        lead = fam_members["Alpha"]
+        self.assertTrue(lead["stuck"])
+        self.assertEqual(lead["stuck_kind"], "hold")
+        self.assertEqual(lead["since"], NOW - 3600)
+        self.assertNotIn("follows", lead)
+
+        follower = fam_members["Alphab"]
+        self.assertTrue(follower["stuck"])
+        self.assertEqual(follower["stuck_kind"], "hold")
+        self.assertEqual(follower["since"], NOW - 3600)
+        self.assertEqual(follower["follows"], "Alpha")
+
+        healthy = fam_members["Alphac"]
+        for key in ("stuck", "stuck_kind", "since", "follows"):
+            self.assertNotIn(key, healthy)
 
     def test_stuck_attention_ranks_ahead_of_ordinary_dead_or_ghost(self):
         members = roster_payload()["members"]

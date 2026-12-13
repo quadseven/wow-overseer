@@ -246,6 +246,92 @@ class ASavedCopy(unittest.TestCase):
         self.assertTrue(got["before"])
         self.assertEqual(got["after"], {"n": 1})
 
+    def test_save_uses_in_memory_index_without_scanning_unrelated_entries(self):
+        store = {}
+        for i in range(5):
+            store.update(kept(f"/api/other{i}", {"i": i, "pad": "x" * 100}, at=100 + i))
+        script = (
+            "await M.load('/api/live');"
+            "let keyCalls = 0; let getItemCalls = 0;"
+            "const ls = window.localStorage;"
+            "const origKey = ls.key; const origGet = ls.getItem;"
+            "ls.key = (i) => { keyCalls++; return origKey(i); };"
+            "ls.getItem = (k) => { getItemCalls++; return origGet(k); };"
+            "globalThis.__now = 3000;"
+            "globalThis.__answers['/dev/api/live'] = {status: 200, text: '{\"n\": 2}'};"
+            "await M.load('/api/live');"
+            "globalThis.__now = 4000;"
+            "globalThis.__answers['/dev/api/live'] = {status: 200, text: '{\"n\": 3}'};"
+            "await M.load('/api/live');"
+            "console.log(JSON.stringify({keyCalls, getItemCalls, saved: JSON.parse(globalThis.__dump()["
+            f"{json.dumps(save_key('/api/live'))}]).text}}));"
+        )
+        got = run(
+            script,
+            store=store,
+            answers={"/dev/api/live": {"status": 200, "text": '{"n": 1}'}},
+        )
+        self.assertEqual(got["keyCalls"], 0)
+        self.assertEqual(got["getItemCalls"], 0)
+        self.assertEqual(got["saved"], '{"n": 3}')
+
+    def test_saved_copy_fast_path_skips_parse_clears_saved_and_updates_storage(self):
+        text = json.dumps({"realm": "dev"})
+        script = (
+            "M.peek('/api/realm');"
+            "let parses = 0;"
+            "const origParse = JSON.parse;"
+            "JSON.parse = function (...args) { parses++; return origParse.apply(this, args); };"
+            "const seen = []; M.onChange((p, changed) => seen.push(changed));"
+            "globalThis.__now = 5000;"
+            "await M.load('/api/realm');"
+            "const dumped = globalThis.__dump();"
+            "JSON.parse = origParse;"
+            "console.log(JSON.stringify({"
+            "  parses,"
+            "  seen,"
+            "  saved: M.peek('/api/realm').saved,"
+            f"  storedAt: JSON.parse(dumped[{json.dumps(save_key('/api/realm'))}]).at,"
+            "}));"
+        )
+        got = run(
+            script,
+            store=kept("/api/realm", {"realm": "dev"}, at=1000),
+            answers={"/dev/api/realm": {"status": 200, "text": text}},
+        )
+        self.assertEqual(got["parses"], 0)
+        self.assertEqual(got["seen"], [True])
+        self.assertFalse(got["saved"])
+        self.assertEqual(got["storedAt"], 5000)
+
+    def test_quota_error_falls_back_to_full_scan_and_evicts_oldest(self):
+        older = save_key("/api/older")
+        newer = save_key("/api/newer")
+        script = (
+            "await M.load('/api/seed');"
+            # Inject entries externally after initial prune and simulate quota error on first setItem.
+            f"globalThis.__storeMap.set({json.dumps(older)}, JSON.stringify({{at: 100, text: '{{\"a\":1}}'}}));"
+            f"globalThis.__storeMap.set({json.dumps(newer)}, JSON.stringify({{at: 200, text: '{{\"b\":2}}'}}));"
+            "const origSet = window.localStorage.setItem;"
+            "let threw = false;"
+            "window.localStorage.setItem = (k, v) => {"
+            "  if (!threw && k.endsWith('/api/new')) { threw = true; throw new Error('QuotaExceededError'); }"
+            "  return origSet(k, v);"
+            "};"
+            "await M.load('/api/new');"
+            "console.log(JSON.stringify({keys: Object.keys(globalThis.__dump())}));"
+        )
+        got = run(
+            script,
+            answers={
+                "/dev/api/seed": {"status": 200, "text": '{"s": 1}'},
+                "/dev/api/new": {"status": 200, "text": '{"n": 1}'},
+            },
+        )
+        self.assertNotIn(older, got["keys"])
+        self.assertIn(newer, got["keys"])
+        self.assertIn(save_key("/api/new"), got["keys"])
+
 
 class ThePageSaysSo(unittest.TestCase):
     def test_the_saved_state_draws_its_own_banner(self):

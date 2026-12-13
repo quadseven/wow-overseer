@@ -12,18 +12,6 @@
 :root[data-theme="light"] [data-gt="gold"] { color: #8a6400; }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) [data-gt="gold"] { color: #8a6400; } }
 
-/* ---- header ---------------------------------------------------------------- */
-.g-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.g-facts { flex: 1 1 200px; min-width: 0; color: var(--color-neutral-400); }
-.g-pick { margin-left: auto; }
-@media (max-width: 759.98px) {
-  /* The switcher stays on a phone: it is the only way across guilds there.
-     It takes its own full-width row under the title, links at tap size. */
-  .g-pick { margin-left: 0; flex: 1 1 100%; }
-  .g-pick > a { min-height: 44px; display: flex; align-items: center; justify-content: center; flex: 1; }
-}
-.g-summary { font-size: var(--fs-3); color: var(--color-neutral-200); max-width: 820px; }
-
 /* ---- progress ---------------------------------------------------------------- */
 .g-kpis { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
 @media (max-width: 759.98px) { .g-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -87,6 +75,12 @@ a.g-row:hover { background: var(--color-neutral-900); color: var(--color-text); 
 .g-last { font-size: var(--fs-1); text-align: right; color: var(--color-neutral-400); }
 .g-last[data-gt="accent"] { color: var(--color-accent-300); }
 .g-death > i { color: var(--bad); }
+.g-stuck { align-items: flex-start; }
+.g-stuck > i { margin-top: 2px; color: var(--warn); }
+.g-stuck-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.g-stuck-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.g-stuck-reason { font-size: var(--fs-1); color: var(--color-neutral-200); overflow-wrap: anywhere; }
+.g-stuck-note { font-size: var(--fs-1); overflow-wrap: anywhere; }
 
 /* ---- runs -------------------------------------------------------------------- */
 .g-cards { display: flex; flex-direction: column; gap: 10px; }
@@ -206,9 +200,6 @@ a.g-row:hover { background: var(--color-neutral-900); color: var(--color-text); 
 }
 
 /* ---- run page and sheet -------------------------------------------------------- */
-.g-r-back { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: var(--color-neutral-400); text-decoration: none; align-self: flex-start; }
-.g-r-back:hover { color: var(--color-text); }
-.g-r-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .g-r-grid { display: grid; gap: 12px; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .g-r-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .g-r-timeline { gap: 0; }

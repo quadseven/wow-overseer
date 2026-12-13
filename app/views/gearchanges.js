@@ -1,8 +1,8 @@
-import { html, pendingRead, state, item, plural, memberHref } from "../ui.js";
+import { html, pageHead, readState, notMeasured, pendingRead, state, item, plural, memberHref } from "../ui.js";
 import { load, peek } from "../api.js";
 import { CHANGE_LIMIT, changeTime, changesPath, markSeen, observedMarker, pageKey, since, unreadChanges } from "../models/gearchanges.js";
 import { toSeconds, since as timeSince } from "../models/time.js";
-import { liveQuery, setQuery, head, sectionTabs } from "./_members.js";
+import { liveQuery, setQuery, sectionTabs } from "./_members.js";
 import { redrawWithFocus } from "../focus.js";
 
 const SEP = " \u00b7 ";
@@ -212,9 +212,25 @@ export default {
   render(ctx) {
     const key = pageKey();
     const read = ctx.get(changesPath(key));
-    const top = html`${head("Gear changes", "worn gear and loot since your last visit")}${sectionTabs("gear")}`;
     const wait = pendingRead(read, 1);
-    if (wait) return html`${top}${wait}`;
+    if (wait) {
+      const loading = readState(read) === "loading";
+      const top = html`${pageHead({
+        title: "Gear changes",
+        aside: "worn gear and loot since your last visit",
+        summary: loading ? "Reading gear changes..." : html`Gear changes are ${notMeasured()}: the world did not answer.`,
+        tone: loading ? "" : "bad",
+      })}${sectionTabs("gear")}`;
+      return html`${top}${wait}`;
+    }
+    const unread = { changes: unreadChanges(read.data, key) };
+    const counts = summarize(unread.changes);
+    const top = html`${pageHead({
+      title: "Gear changes",
+      aside: "worn gear and loot since your last visit",
+      summary: summaryLine(unread, key),
+      tone: counts.downgrades > 0 ? "bad" : "ok",
+    })}${sectionTabs("gear")}`;
     return html`${top}<div data-region="gc-feed">${renderFeed(read.data, key, "", filterFromQuery(liveQuery()))}</div>`;
   },
   after(main, ctx) {

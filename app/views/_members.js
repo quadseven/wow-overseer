@@ -78,10 +78,6 @@ export function gearSeg(tab) {
   ]);
 }
 
-export function head(title, aside, line) {
-  return html`<header class="mb-head"><div class="mb-title"><h1>${title}</h1>${aside ? html`<span class="mb-aside">${aside}</span>` : ""}</div>${line ? html`<p class="mb-line">${line}</p>` : ""}</header>`;
-}
-
 // ---- items in cells ------------------------------------------------------------------
 
 // A square item cell (the paperdoll's 48px slot, the inventory's 44px bag

@@ -23,6 +23,21 @@ SCRUBBED = (
     "dungeonstall.py",
     "docs/OPERATIONS.md",
     "docs/design/guild-rank-motd.md",
+    # Chunk 2: the craft family. Every reference in these became a
+    # `tracker-<sha256[:8]>` provenance token, so the same private ticket
+    # reads as the same token wherever two files discussed it.
+    "craft.py",
+    "craft_rhythm.py",
+    "craft_supply.py",
+    "craftpleas.py",
+    "raidcraft.py",
+    "guildcraft.py",
+    "tools/craftbook_from_dbc.py",
+    "tests/test_craft.py",
+    "tests/test_craft_rhythm.py",
+    "tests/test_craft_supply.py",
+    "tests/test_craftpleas.py",
+    "tests/test_guildcraft.py",
 )
 
 # The scanner's repo_ref_pattern with an allow-list of this repo alone: not

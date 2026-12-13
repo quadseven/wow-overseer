@@ -136,14 +136,20 @@ function hideStage() {
   document.documentElement.removeAttribute("data-stage");
 }
 
+function onceReads(module, ctx) {
+  return (typeof module.once === "function" ? module.once(ctx) : module.once) || [];
+}
+
 // A view may widen its reads once its first data is in (a member page reads
 // the roster first, then that member's own reads), so they are asked again
 // after every draw and polling follows when they change.
 function widenReads(module, ctx) {
   const next = module.reads(ctx) || [];
-  if (next.join("\n") !== current.reads.join("\n")) {
+  const nextOnce = onceReads(module, ctx);
+  if (next.join("\n") !== current.reads.join("\n") || nextOnce.join("\n") !== current.once.join("\n")) {
     current.reads = next;
-    api.watch(next, module.every || 15000, module.quick);
+    current.once = nextOnce;
+    api.watch(next, module.every || 15000, module.quick, nextOnce);
   }
 }
 
@@ -215,7 +221,10 @@ window.addEventListener("touchstart", (e) => {
   endOnce(e.target, () => hold.touchEnd());
 }, { passive: true });
 // Turning the screen across the breakpoint redraws the current view once.
-onCross(() => draw(true));
+onCross(() => {
+  if (!isPhone()) shell.closeMore(true);
+  draw(true);
+});
 window.addEventListener("scroll", () => hold.scrolled(), { passive: true });
 window.addEventListener("scrollend", () => hold.scrollEnd(), { passive: true });
 window.addEventListener("overseer:redraw", () => draw(true));
@@ -247,8 +256,9 @@ async function route() {
     get: api.peek, isPhone: isPhone(), previousVisit: previousVisit(),
   };
   const reads = module.reads(ctx) || [];
+  const once = onceReads(module, ctx);
   const fresh = !current || current.hash !== hash;
-  current = { view: r.view, section: r.section, module, ctx, reads, hash };
+  current = { view: r.view, section: r.section, module, ctx, reads, once, hash };
   document.title = (module.title ? module.title(ctx) : "Overseer") + " | Overseer";
   draw(!fresh);
   if (fresh) {
@@ -256,19 +266,24 @@ async function route() {
     main.focus({ preventScroll: true });
     easeIn();
   }
-  api.watch(current.reads, module.every || 15000, module.quick);
+  api.watch(current.reads, module.every || 15000, module.quick, current.once);
   startBadges();
 }
 
 api.onChange((path, changed) => {
   if (!current) return;
-  if (changed && current.reads.includes(path)) hold.request();
+  if (path === "/api/v2/roster" && current.reads.includes("/api/v2/roster")) {
+    const membersBadge = badgeProviders.find((b) => b.section === "members");
+    if (membersBadge) shell.setBadge(membersBadge.section, membersBadge.compute(api.peek, badgeCtx()));
+  }
+  if (changed && (current.reads.includes(path) || current.once.includes(path))) hold.request();
   else drawShell();
 });
 
 window.addEventListener("hashchange", () => {
   if (update.reloadIfPending()) return;
   search.close(true);
+  shell.closeMore(true);
   route();
 });
 
@@ -278,6 +293,7 @@ document.addEventListener("click", (e) => {
   if (!a) return;
   const what = a.getAttribute("data-action");
   if (what === "search") { e.preventDefault(); search.open(); }
+  else if (what === "more") { e.preventDefault(); shell.toggleMore(root); }
   else if (what === "theme") { e.preventDefault(); toggleTheme(); }
   else if (what === "retry") { e.preventDefault(); api.refreshNow(); }
   else if (what === "skip") { e.preventDefault(); main.focus(); }
@@ -337,11 +353,21 @@ refreshRealmState();
 window.setInterval(refreshRealmState, 30000);
 
 // ---- nav badges (badges.js): refreshed every minute, whatever is on screen --
+function badgeCtx() {
+  return {
+    previousVisit: previousVisit(),
+    viewReads: current ? current.reads : [],
+  };
+}
+
 function refreshBadges() {
   if (document.hidden) return;
+  const bctx = badgeCtx();
   badgeProviders.forEach((b) => {
-    api.loadAll(b.reads).then(() => {
-      shell.setBadge(b.section, b.compute(api.peek, { previousVisit: previousVisit() }));
+    const paths = (typeof b.reads === "function" ? b.reads(bctx) : b.reads) || [];
+    const run = paths.length ? api.loadAll(paths) : Promise.resolve();
+    run.then(() => {
+      shell.setBadge(b.section, b.compute(api.peek, bctx));
       drawShell();
     });
   });

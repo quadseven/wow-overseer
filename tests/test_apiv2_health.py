@@ -141,6 +141,136 @@ class Stuck(unittest.TestCase):
             "Grug, Grog; Waiting for a vendor within reach.", f["evidence"]
         )
 
+    def test_stuck_findings_include_sorted_unique_zones_and_keep_ascii_bound(self):
+        stuck = {
+            "members": [
+                {
+                    "name": "Og",
+                    "step": "Carrying things to sell",
+                    "blocker": "waiting for a vendor",
+                    "since": NOW - 5 * HOUR,
+                    "kind": "hold",
+                    "zone": "Westfall",
+                },
+                {
+                    "name": "Ugga",
+                    "step": "Carrying things to sell",
+                    "blocker": "waiting for a vendor",
+                    "since": NOW - 4 * HOUR,
+                    "kind": "hold",
+                    "zone": "Elwynn Forest",
+                },
+                {
+                    "name": "Bork",
+                    "step": "Carrying things to sell",
+                    "blocker": "waiting for a vendor",
+                    "since": NOW - 3 * HOUR,
+                    "kind": "hold",
+                    "zone": "Westfall",
+                },
+            ]
+        }
+        (f,) = health.stuck_findings(stuck, NOW)
+        self.assertEqual("stuck:Carrying things to sell", f["key"])
+        self.assertEqual("3 members are stuck: Carrying things to sell", f["title"])
+        self.assertEqual(
+            "Og, Ugga, Bork; in Elwynn Forest, Westfall; waiting for a vendor",
+            f["evidence"],
+        )
+
+        solo = {
+            "members": [
+                {
+                    "name": "Grassfed",
+                    "step": "Class quest: Call of Fire",
+                    "blocker": "x" * 500,
+                    "since": NOW - 3 * HOUR,
+                    "kind": "class quest",
+                    "zone": "Durotar\u2014North",
+                }
+            ]
+        }
+        (sf,) = health.stuck_findings(solo, NOW)
+        self.assertEqual("stuck:Class quest: Call of Fire", sf["key"])
+        self.assertTrue(sf["evidence"].startswith("in Durotar-North; "))
+        self.assertLessEqual(len(sf["evidence"]), health.EVIDENCE_MAX)
+        self.assertTrue(sf["evidence"].isascii())
+
+    def test_short_stuck_and_stalled_family_findings_include_zones_when_present(self):
+        short_with_zone = {
+            "members": [
+                {
+                    "name": "Cronk",
+                    "step": "wear",
+                    "blocker": "bags full",
+                    "since": NOW - 600,
+                    "kind": "hold",
+                    "zone": "Orgrimmar",
+                },
+                {
+                    "name": "Ghosty",
+                    "step": "wear",
+                    "blocker": "bags full",
+                    "since": None,
+                    "kind": "hold",
+                    "zone": "Durotar",
+                },
+            ]
+        }
+        (sf,) = health.short_stuck_findings(short_with_zone, NOW)
+        self.assertEqual("stuck-short:wear", sf["key"])
+        self.assertEqual(
+            "Cronk, Ghosty; in Durotar, Orgrimmar; bags full", sf["evidence"]
+        )
+
+        short_no_zone = {
+            "members": [
+                {
+                    "name": "Cronk",
+                    "step": "wear",
+                    "blocker": "bags full",
+                    "since": NOW - 600,
+                    "kind": "hold",
+                }
+            ]
+        }
+        (sf_plain,) = health.short_stuck_findings(short_no_zone, NOW)
+        self.assertEqual("Cronk; bags full", sf_plain["evidence"])
+
+        stalled_with_zone = {
+            "stalled_families": [
+                {
+                    "leader": "Zug",
+                    "members": ["Zug", "Oz"],
+                    "since": NOW - 3 * HOUR,
+                    "blocker": "No quest, level or gear change.",
+                    "zone": "The Barrens",
+                }
+            ]
+        }
+        (fam,) = health.stalled_family_findings(stalled_with_zone, NOW)
+        self.assertEqual("family-stalled:Zug", fam["key"])
+        self.assertEqual(
+            "Zug, Oz; in The Barrens; No quest, level or gear change.",
+            fam["evidence"],
+        )
+
+        stalled_no_zone = {
+            "stalled_families": [
+                {
+                    "leader": "Zug",
+                    "members": ["Zug", "Oz"],
+                    "since": NOW - 3 * HOUR,
+                    "blocker": "No quest, level or gear change.",
+                    "zone": None,
+                }
+            ]
+        }
+        (fam_plain,) = health.stalled_family_findings(stalled_no_zone, NOW)
+        self.assertEqual(
+            "Zug, Oz; No quest, level or gear change.", fam_plain["evidence"]
+        )
+
 
 class Dungeons(unittest.TestCase):
     def test_a_dungeon_clearing_under_thirty_percent_of_eight_runs_is_a_finding(self):

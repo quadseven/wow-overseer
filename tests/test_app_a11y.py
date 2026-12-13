@@ -163,7 +163,9 @@ def node_dir(files, script):
         root = pathlib.Path(tmp)
         (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
         for name, text in files.items():
-            (root / name).write_text(text, encoding="utf-8")
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
         (root / "run.js").write_text(script, encoding="utf-8")
         out = subprocess.run(
             [shutil.which("node"), str(root / "run.js")],
@@ -261,6 +263,378 @@ console.log(JSON.stringify(out));
                 "tap_outside_closes": True,
                 "close_button_closes": True,
                 "opens_again": True,
+            },
+        )
+
+
+DESKTOP_TIP_DOM = r"""
+class TipEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.hidden = false;
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.style = {};
+    this.id = "";
+    this.className = "";
+    this.isConnected = true;
+    this._markup = "";
+    this._rect = { left: 10, top: 300, right: 200, bottom: 321 };
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === "id") this.id = ""; }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === "[data-item]" && "data-item" in cur.attrs) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  set innerHTML(v) {
+    this._markup = String(v);
+    this.children = [];
+    const m = this._markup.match(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]*)<\/a>/);
+    if (m) {
+      const a = new TipEl("a", { href: m[1] });
+      a._text = m[2];
+      this.appendChild(a);
+    }
+    if (this._markup.includes("tip-body")) {
+      const body = new TipEl("div", { class: "tip-body tipcard" });
+      const close = new TipEl("button", { class: "close" });
+      this.appendChild(body);
+      this.appendChild(close);
+    }
+  }
+  get innerHTML() { return this._markup; }
+  querySelector(sel) {
+    for (const c of this.children) {
+      if (sel === "a[href]" && c.tagName === "A" && c.hasAttribute("href")) return c;
+      if (sel === ".tip-body" && (c.className || "").includes("tip-body")) return c;
+      if (sel === ".close" && (c.className || "").includes("close")) return c;
+      const hit = c.querySelector(sel);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  focus() {
+    globalThis.document.activeElement = this;
+    (docListeners.focusin || []).forEach((fn) => fn({ target: this }));
+  }
+  get textContent() { return this._text || this.attrs["data-name"] || ""; }
+  get offsetHeight() { return 200; }
+  getBoundingClientRect() { return this._rect; }
+}
+const docListeners = {};
+const winListeners = {};
+const timers = new Map();
+let nextTimer = 1;
+const rafQueue = [];
+globalThis.setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; };
+globalThis.clearTimeout = (id) => { timers.delete(id); };
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+const flushTimers = () => {
+  const entries = [...timers.entries()];
+  timers.clear();
+  for (const [, t] of entries) t.fn();
+};
+const flushRaf = () => {
+  while (rafQueue.length) rafQueue.shift()();
+};
+const body = new TipEl("body");
+globalThis.document = {
+  body,
+  activeElement: null,
+  createElement: (t) => new TipEl(t),
+  addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
+  getElementById: (id) => body.children.find((c) => c.id === id) || null,
+  contains: (el) => !!el && el.isConnected !== false,
+};
+globalThis.window = {
+  innerWidth: 1280,
+  innerHeight: 800,
+  matchMedia: () => ({ matches: false }),
+  addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
+};
+const emit = (map, type, ev = {}) => {
+  const e = { pointerType: "mouse", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...ev };
+  (map[type] || []).forEach((fn) => fn(e));
+  return e;
+};
+"""
+
+
+class TheDesktopItemTooltip(unittest.TestCase):
+    def _run(self, body_script, api_stub=API_STUB):
+        files = {
+            "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": api_stub,
+        }
+        return node_dir(files, DESKTOP_TIP_DOM + body_script)
+
+    def test_hover_grace_timer_allows_moving_onto_tip_and_dismisses_on_leave(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item = new TipEl("a", { "data-item": "2042", "data-name": "Staff of Westfall", href: "https://example.com" });
+document.body.appendChild(item);
+
+emit(docListeners, "pointerover", { target: item });
+const tip = document.getElementById("item-tip");
+const out = {
+  shown_on_hover: !tip.hidden,
+  role_tooltip: tip.getAttribute("role"),
+  tabindex: tip.getAttribute("tabindex"),
+  describedby: item.getAttribute("aria-describedby"),
+  expanded_unpinned: item.getAttribute("aria-expanded"),
+};
+
+// Leaving trigger across the 6px gap schedules a grace timer without hiding immediately.
+emit(docListeners, "pointerout", { target: item, relatedTarget: document.body });
+out.stays_open_during_grace = !tip.hidden && timers.size === 1;
+
+// Moving onto #item-tip cancels the close timer and keeps the card open.
+emit(tip.listeners, "pointerover", { target: tip });
+out.timer_cleared_on_tip_enter = timers.size === 0;
+flushTimers();
+out.stays_open_on_tip = !tip.hidden;
+
+// Leaving #item-tip schedules dismissal and hides after the grace timer fires.
+emit(tip.listeners, "pointerout", { target: tip, relatedTarget: document.body });
+out.scheduled_on_tip_leave = !tip.hidden && timers.size === 1;
+flushTimers();
+out.hidden_after_grace = tip.hidden && item.getAttribute("aria-describedby") === null;
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "shown_on_hover": True,
+                "role_tooltip": "tooltip",
+                "tabindex": "-1",
+                "describedby": "item-tip",
+                "expanded_unpinned": None,
+                "stays_open_during_grace": True,
+                "timer_cleared_on_tip_enter": True,
+                "stays_open_on_tip": True,
+                "scheduled_on_tip_leave": True,
+                "hidden_after_grace": True,
+            },
+        )
+
+    def test_escape_pinning_focus_transfer_and_outside_click_restoration(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item = new TipEl("a", { "data-item": "2042", "data-name": "Staff of Westfall", href: "https://example.com" });
+const other = new TipEl("button", { id: "other" });
+document.body.appendChild(item);
+document.body.appendChild(other);
+
+// Unpinned Escape dismisses without moving focus.
+other.focus();
+emit(docListeners, "pointerover", { target: item });
+const tip = document.getElementById("item-tip");
+const escUnpinned = emit(docListeners, "keydown", { key: "Escape" });
+const out = {
+  unpinned_escape_hides: tip.hidden && escUnpinned.defaultPrevented,
+  unpinned_escape_keeps_focus: document.activeElement === other,
+};
+
+// Desktop click / Enter pins card, switches role to dialog, sets aria-expanded, focuses Wowhead link.
+item.focus();
+const clickEv = emit(docListeners, "click", { target: item });
+const link = tip.querySelector("a[href]");
+out.click_prevented = clickEv.defaultPrevented;
+out.pinned_open = !tip.hidden;
+out.pinned_role = tip.getAttribute("role");
+out.pinned_label = tip.getAttribute("aria-label");
+out.pinned_expanded = item.getAttribute("aria-expanded");
+out.focused_wowhead_link = !!link && document.activeElement === link;
+
+// Escape on pinned card hides it, resets semantics, and restores focus to anchor.
+emit(docListeners, "keydown", { key: "Escape" });
+out.pinned_escape_hides = tip.hidden;
+out.role_reset = tip.getAttribute("role");
+out.label_cleared = tip.getAttribute("aria-label");
+out.expanded_cleared = item.getAttribute("aria-expanded");
+out.escape_restores_focus = document.activeElement === item;
+
+// Outside click closes pinned card and restores focus to anchor.
+emit(docListeners, "click", { target: item });
+emit(docListeners, "click", { target: other });
+out.outside_click_closes_and_restores = tip.hidden && document.activeElement === item;
+
+// Second click on anchor toggles pinned card closed and restores focus.
+emit(docListeners, "click", { target: item });
+emit(docListeners, "click", { target: item });
+out.second_click_toggles_off = tip.hidden && document.activeElement === item;
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "unpinned_escape_hides": True,
+                "unpinned_escape_keeps_focus": True,
+                "click_prevented": True,
+                "pinned_open": True,
+                "pinned_role": "dialog",
+                "pinned_label": "Staff of Westfall",
+                "pinned_expanded": "true",
+                "focused_wowhead_link": True,
+                "pinned_escape_hides": True,
+                "role_reset": "tooltip",
+                "label_cleared": None,
+                "expanded_cleared": None,
+                "escape_restores_focus": True,
+                "outside_click_closes_and_restores": True,
+                "second_click_toggles_off": True,
+            },
+        )
+
+    def test_async_load_while_pinned_focuses_tip_then_moves_focus_to_link(self):
+        async_api = r"""
+const cache = {};
+const waiters = {};
+export const peek = (p) => (p in cache ? { data: cache[p] } : { data: undefined });
+export const load = (p) => new Promise((resolve) => { waiters[p] = resolve; });
+export const __resolve = (p, data) => { cache[p] = data; const fn = waiters[p]; delete waiters[p]; if (fn) fn(); };
+"""
+        got = self._run(
+            r"""
+const api = await import("./api.js");
+const T = await import("./tooltip.js");
+T.install();
+const item1 = new TipEl("a", { "data-item": "100", "data-name": "Pending Blade", href: "https://example.com" });
+const item2 = new TipEl("a", { "data-item": "200", "data-name": "Other Blade", href: "https://example.com" });
+document.body.appendChild(item1);
+document.body.appendChild(item2);
+
+// Pin before /api/item resolves: focus lands on #item-tip.
+emit(docListeners, "click", { target: item1 });
+const tip = document.getElementById("item-tip");
+const out = { focused_tip_while_loading: document.activeElement === tip };
+
+// Resolve load while focus is still on #item-tip: focus moves to Open on Wowhead link.
+api.__resolve("/api/item?entry=100", { entry: 100, name: "Pending Blade", tooltip: { name: "Pending Blade", quality: 3 } });
+await Promise.resolve();
+await Promise.resolve();
+const link1 = tip.querySelector("a[href]");
+out.moved_focus_to_link = !!link1 && document.activeElement === link1;
+
+// If focus moved off #item-tip before load resolves, do not steal focus.
+emit(docListeners, "click", { target: item2 });
+item2.focus();
+api.__resolve("/api/item?entry=200", { entry: 200, name: "Other Blade", tooltip: { name: "Other Blade", quality: 3 } });
+await Promise.resolve();
+await Promise.resolve();
+out.did_not_steal_focus = document.activeElement === item2;
+
+console.log(JSON.stringify(out));
+""",
+            api_stub=async_api,
+        )
+        self.assertEqual(
+            got,
+            {
+                "focused_tip_while_loading": True,
+                "moved_focus_to_link": True,
+                "did_not_steal_focus": True,
+            },
+        )
+
+    def test_focusout_persistence_scroll_guard_and_rapid_trigger_switching(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item1 = new TipEl("a", { "data-item": "101", "data-name": "First Item", href: "https://example.com" });
+const item2 = new TipEl("a", { "data-item": "102", "data-name": "Second Item", href: "https://example.com" });
+const outside = new TipEl("button", { id: "outside" });
+document.body.appendChild(item1);
+document.body.appendChild(item2);
+document.body.appendChild(outside);
+
+// focusin shows tooltip; focusout into #item-tip (direct relatedTarget or null+rAF) keeps it open.
+item1.focus();
+emit(docListeners, "focusin", { target: item1 });
+const tip = document.getElementById("item-tip");
+const link = tip.querySelector("a[href]");
+emit(docListeners, "focusout", { target: item1, relatedTarget: link });
+const out = { stays_open_on_focus_into_tip: !tip.hidden };
+
+tip.focus();
+emit(docListeners, "focusout", { target: item1, relatedTarget: null });
+flushRaf();
+out.stays_open_on_null_related_target_when_active_in_tip = !tip.hidden;
+
+// Moving focus outside both anchor and #item-tip hides it.
+outside.focus();
+emit(docListeners, "focusout", { target: tip, relatedTarget: outside });
+out.hides_on_focusout_outside = tip.hidden;
+
+// Scroll hides unpinned tooltip, but keeps pinned card open and repositions it.
+emit(docListeners, "pointerover", { target: item1 });
+emit(winListeners, "scroll");
+out.scroll_hides_unpinned = tip.hidden;
+
+emit(docListeners, "click", { target: item1 });
+item1._rect = { left: 40, top: 120, right: 200, bottom: 140 };
+emit(winListeners, "scroll");
+out.scroll_keeps_pinned_and_repositions = !tip.hidden && tip.style.left === "40px";
+
+// Rapid trigger switching unpins previous card, clears aria-expanded, cancels close timer, shows new item.
+emit(docListeners, "pointerover", { target: item2 });
+out.switch_clears_prev_expanded = item1.getAttribute("aria-expanded") === null;
+out.switch_unpins_role = tip.getAttribute("role") === "tooltip";
+out.switch_shows_second = !tip.hidden && item2.getAttribute("aria-describedby") === "item-tip";
+
+// Pending close timer from item2 is canceled when switching back to item1.
+emit(docListeners, "pointerout", { target: item2, relatedTarget: document.body });
+emit(docListeners, "pointerover", { target: item1 });
+flushTimers();
+out.switch_cancels_pending_close = !tip.hidden && item1.getAttribute("aria-describedby") === "item-tip";
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "stays_open_on_focus_into_tip": True,
+                "stays_open_on_null_related_target_when_active_in_tip": True,
+                "hides_on_focusout_outside": True,
+                "scroll_hides_unpinned": True,
+                "scroll_keeps_pinned_and_repositions": True,
+                "switch_clears_prev_expanded": True,
+                "switch_unpins_role": True,
+                "switch_shows_second": True,
+                "switch_cancels_pending_close": True,
             },
         )
 
@@ -476,9 +850,45 @@ class TheTouchTargets(unittest.TestCase):
             rendered["dot"]
             + '<div class="where-who"><a href="#/m/Zug">Zug</a></div>'
             + '<a class="back" href="#/now">Now</a>'
+            + '<div class="wm-controls">'
+            + '<div class="wm-zoom">'
+            + '<button type="button" class="wm-btn" data-zoom="in" aria-label="Zoom in"><i class="ph ph-plus" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn" data-zoom="out" aria-label="Zoom out"><i class="ph ph-minus" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn" data-zoom="reset" aria-label="Reset view"><i class="ph ph-arrows-in" aria-hidden="true"></i></button>'
+            + "</div>"
+            + '<div class="wm-pan" role="group" aria-label="Pan map">'
+            + '<button type="button" class="wm-btn wm-pan-up" data-pan="up" aria-label="Pan up"><i class="ph ph-caret-up" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-left" data-pan="left" aria-label="Pan left"><i class="ph ph-caret-left" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-right" data-pan="right" aria-label="Pan right"><i class="ph ph-caret-right" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-down" data-pan="down" aria-label="Pan down"><i class="ph ph-caret-down" aria-hidden="true"></i></button>'
+            + "</div></div>"
         )
         res = self._run_touch_audit("map", markup)
         self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_world_map_focus_visible_styles_cover_interactive_controls(self):
+        css = (APP / "views" / "now.css").read_text(encoding="utf-8")
+        focus_rule = next(
+            (line for line in css.splitlines() if ".wm-cluster:focus-visible" in line),
+            None,
+        )
+        self.assertIsNotNone(focus_rule)
+        for sel in (
+            ".wm-dot:focus-visible",
+            ".wm-observer:focus-visible",
+            ".wm-cluster:focus-visible",
+            ".wm-zone:focus-visible",
+            ".wm-btn:focus-visible",
+            ".wm-svg:focus-visible",
+        ):
+            self.assertIn(sel, focus_rule)
+        self.assertIn("outline: 2px solid var(--color-accent)", focus_rule)
+        self.assertRegex(
+            css, r"\.wm-svg:focus-visible\s*\{[^}]*outline-offset:\s*-\d+px"
+        )
+        self.assertRegex(
+            css, r"\.wm-zone:hover,\s*\.wm-zone:focus-visible\s*\{[^}]*fill:"
+        )
 
     def test_histogram_tap_shows_nearest_point_value(self):
         script = (
@@ -1084,21 +1494,31 @@ class TheItemCardLines(unittest.TestCase):
         self.assertIn("justify-content: space-between", rules[".tipcard .ln"])
 
     def test_every_card_colour_reads_at_4_5_on_the_card(self):
-        dark = themes()["dark"]
-        ground = dark["--tip-bg"]
-        colours = []
-        for sel, body in tipcard_rules().items():
-            for value in re.findall(r"(?<![\w-])color:\s*([^;]+);", body):
-                value = value.strip()
-                if value.startswith("var("):
-                    value = dark[value[4:-1]]
-                if value == "currentColor":
-                    continue
-                colours.append((sel, value))
-        self.assertGreaterEqual(len(colours), 12)
-        for sel, value in colours:
-            with self.subTest(sel=sel, colour=value):
-                self.assertGreaterEqual(contrast(value, ground), 4.5)
+        rules = tipcard_rules()
+        self.assertIn(".tipcard a", rules)
+        self.assertIn(".tipcard a:hover", rules)
+        self.assertIn(".tipcard a:focus-visible", rules)
+        css = re.sub(
+            r"/\*.*?\*/", "", (APP / "app.css").read_text(encoding="utf-8"), flags=re.S
+        )
+        tip_block = re.search(r"(?m)^\.tip\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(tip_block)
+        self.assertNotIn("pointer-events: none", tip_block.group(1))
+        for theme_name, palette in themes().items():
+            ground = palette["--tip-bg"]
+            colours = []
+            for sel, body in rules.items():
+                for value in re.findall(r"(?<![\w-])color:\s*([^;]+);", body):
+                    value = value.strip()
+                    if value.startswith("var("):
+                        value = palette[value[4:-1]]
+                    if value == "currentColor":
+                        continue
+                    colours.append((sel, value))
+            self.assertGreaterEqual(len(colours), 14)
+            for sel, value in colours:
+                with self.subTest(theme=theme_name, sel=sel, colour=value):
+                    self.assertGreaterEqual(contrast(value, ground), 4.5)
 
     def test_a_long_line_wraps_inside_a_375px_phone(self):
         # A flex child will not shrink below its longest word unless its
@@ -1531,6 +1951,780 @@ console.log(JSON.stringify(out));
         self.assertNotIn("outline: none", base.group(1))
         self.assertIn("outline: 2px solid var(--color-accent)", focus.group(1))
         self.assertRegex(focus.group(1), r"outline-offset:\s*-\d+px")
+
+
+class MediaControlBar(unittest.TestCase):
+    def test_shared_media_ctl_bar_styles_enforce_44px_scrim_pressed_and_focus(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        bar = re.search(r"\.media-ctl-bar\s*\{([^}]*)\}", css)
+        btn = re.search(r"\.media-ctl-bar \.btn-icon\s*\{([^}]*)\}", css)
+        pressed = re.search(
+            r'\.media-ctl-bar \.btn-icon\[aria-pressed="true"\]\s*\{([^}]*)\}', css
+        )
+        focus = re.search(
+            r"\.media-ctl-bar \.btn-icon:focus-visible\s*\{([^}]*)\}", css
+        )
+        self.assertIsNotNone(bar)
+        self.assertIsNotNone(btn)
+        self.assertIsNotNone(pressed)
+        self.assertIsNotNone(focus)
+        self.assertIn("min-width: 44px", btn.group(1))
+        self.assertIn("min-height: 44px", btn.group(1))
+        self.assertIn("rgba(", btn.group(1))
+        self.assertIn("var(--color-accent)", pressed.group(1))
+        self.assertIn("outline: 2px solid var(--color-accent-400)", focus.group(1))
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+    def test_media_ctl_bar_helper_renders_accessible_group_and_escapes_inputs(self):
+        script = r"""
+import { mediaCtlBar } from "./ui.js";
+const markup = String(mediaCtlBar('Model "Grug" controls', [
+  { icon: "ph-arrow-counter-clockwise", label: "Turn <left>", focus: "m-left", data: { "model-ctl": "left" } },
+  { icon: "ph-pause", label: "Pause spin", pressed: true, cls: "extra", data: { "model-ctl": "spin" } },
+], "pd-ctls"));
+console.log(JSON.stringify(markup));
+"""
+        out = node_dir({"ui.js": (APP / "ui.js").read_text(encoding="utf-8")}, script)
+        self.assertIn('class="media-ctl-bar pd-ctls"', out)
+        self.assertIn('role="group"', out)
+        self.assertIn('aria-label="Model &quot;Grug&quot; controls"', out)
+        self.assertIn('aria-label="Turn &lt;left&gt;"', out)
+        self.assertIn('data-focus="m-left"', out)
+        self.assertIn('aria-pressed="true"', out)
+        self.assertIn('class="btn btn-icon extra"', out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class StreamPauseControls(unittest.TestCase):
+    def _run_streams(self, body):
+        harness = (
+            r"""
+const intervals = [];
+let nextId = 1;
+globalThis.setInterval = (fn, ms) => { const id = nextId++; intervals.push({ id, fn, ms, cleared: false }); return id; };
+globalThis.clearInterval = (id) => { const it = intervals.find((x) => x.id === id); if (it) it.cleared = true; };
+globalThis.setTimeout = () => 0;
+globalThis.clearTimeout = () => {};
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.attrs = {};
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.classList = { toggle() {}, add() {}, remove() {}, contains() { return false; } };
+    this.className = "";
+    this.textContent = "";
+    this.id = "";
+    this.type = "";
+    this.parentElement = null;
+    this.playCalls = 0;
+    this.pauseCalls = 0;
+    this.paused = true;
+    this.muted = true;
+    this.readyState = 4;
+    this.videoWidth = 640;
+    this.videoHeight = 360;
+    this.currentTime = 1;
+  }
+  appendChild(c) {
+    if (c && typeof c === "object" && c.parentElement) {
+      const i = c.parentElement.children.indexOf(c);
+      if (i >= 0) c.parentElement.children.splice(i, 1);
+    }
+    if (c && typeof c === "object") c.parentElement = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...xs) { xs.forEach((x) => this.appendChild(typeof x === "string" ? { textContent: x } : x)); }
+  replaceChildren(...xs) { this.children = []; this.append(...xs); }
+  get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  fire(ev, arg) { (this.listeners[ev] || []).forEach((fn) => fn(arg || { stopPropagation() {}, preventDefault() {} })); }
+  play() { this.playCalls++; this.paused = false; return Promise.resolve(); }
+  pause() { this.pauseCalls++; this.paused = true; }
+  focus() {}
+  remove() {
+    if (this.parentElement) {
+      const i = this.parentElement.children.indexOf(this);
+      if (i >= 0) this.parentElement.children.splice(i, 1);
+      this.parentElement = null;
+    }
+  }
+}
+const docListeners = {};
+const docBody = new El("body");
+globalThis.document = {
+  body: docBody,
+  hidden: false,
+  fullscreenElement: null,
+  createElement: (t) => new El(t),
+  createTextNode: (t) => ({ textContent: String(t) }),
+  addEventListener: (ev, fn) => (docListeners[ev] ||= []).push(fn),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  exitFullscreen: () => { globalThis.document.fullscreenElement = null; return Promise.resolve(); },
+};
+globalThis.location = { protocol: "http:" };
+globalThis.CSS = { escape: (s) => String(s) };
+globalThis.window = {
+  matchMedia: () => ({ matches: false }),
+  addEventListener: () => {},
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+  speechSynthesis: { cancel() {} },
+};
+let lastPc = null;
+globalThis.RTCPeerConnection = class {
+  constructor() { lastPc = this; this.connectionState = "new"; this.iceConnectionState = "new"; this.iceGatheringState = "complete"; }
+  addTransceiver() {}
+  async createOffer() { return { sdp: "v=0", type: "offer" }; }
+  async setLocalDescription(d) { this.localDescription = d; }
+  async setRemoteDescription() {}
+  close() {}
+};
+globalThis.window.RTCPeerConnection = globalThis.RTCPeerConnection;
+globalThis.fetch = async () => ({ ok: true, status: 201, text: async () => "v=0", headers: { get: () => null } });
+"""
+            + body
+        )
+        files = {
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": "export const u = (p) => p;\n",
+            "families.js": "export const familyKeys = () => ['Grug', 'Zug'];\n",
+            "views/now/streams.js": (APP / "views" / "now" / "streams.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/whep.js": (APP / "views" / "now" / "whep.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/dark.js": (APP / "views" / "now" / "dark.js").read_text(
+                encoding="utf-8"
+            ),
+            "views/now/chatvoice.js": (
+                APP / "views" / "now" / "chatvoice.js"
+            ).read_text(encoding="utf-8"),
+        }
+        return node_dir(files, harness)
+
+    def test_per_tile_pause_persists_across_redraws_audio_fullscreen_and_tracks(self):
+        got = self._run_streams(
+            r"""
+const S = await import("./views/now/streams.js");
+const ageEl = new El("span");
+ageEl.setAttribute("data-frame-age", "Grug");
+document.querySelectorAll = (sel) => (sel === "[data-frame-age]" ? [ageEl] : []);
+
+const slot = new El("div");
+slot.getAttribute = (k) => (k === "data-stream" ? "Grug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slot] : []) });
+S.connect("Grug", "/whep/grug");
+await Promise.resolve();
+
+const pic = slot.firstChild;
+const video = pic.children.find((c) => c.tagName === "VIDEO");
+const bar = pic.children.find((c) => c.className.includes("media-ctl-bar"));
+const pauseBtn = bar.children.find((c) => c.className.includes("st-pause"));
+const fullBtn = bar.children.find((c) => c.className.includes("st-full"));
+const badge = pic.children.find((c) => c.className === "st-badge");
+
+// Simulate live track arriving before pause.
+video.playCalls = 0;
+lastPc.ontrack({ streams: [{ id: "s1" }] });
+const playOnInitialTrack = video.playCalls;
+
+// Click per-tile pause.
+pauseBtn.fire("click");
+const pausedState = {
+  isPaused: S.isPaused("Grug"),
+  ariaPressed: pauseBtn.getAttribute("aria-pressed"),
+  ariaLabel: pauseBtn.getAttribute("aria-label"),
+  dataFocus: pauseBtn.getAttribute("data-focus"),
+  fullDataFocus: fullBtn.getAttribute("data-focus"),
+  dataPaused: pic.dataset.paused || null,
+  badgeText: badge.lastChild ? badge.lastChild.textContent : badge.textContent,
+  ageText: ageEl.textContent,
+  pauseCalls: video.pauseCalls,
+  darkIntervalsCleared: intervals.filter((it) => it.ms !== 1000).every((it) => it.cleared),
+};
+
+// Redraw (re-mount), audio toggle, fullscreen enter/exit, and late ontrack must NOT call video.play().
+video.playCalls = 0;
+const slot2 = new El("div");
+slot2.getAttribute = slot.getAttribute;
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slot2] : []) });
+S.toggleHear("Grug");
+pic.requestFullscreen = () => { document.fullscreenElement = pic; return Promise.resolve(); };
+fullBtn.fire("click");
+document.fullscreenElement = null;
+document.querySelector = (sel) => (sel === '[data-stream="Grug"]' ? slot2 : null);
+(docListeners.fullscreenchange || []).forEach((fn) => fn());
+lastPc.ontrack({ streams: [{ id: "s2" }] });
+const playsWhilePaused = video.playCalls;
+const stillPausedAfterOps = S.isPaused("Grug") && pic.dataset.paused === "1" && pauseBtn.getAttribute("aria-pressed") === "true";
+
+// Resume via pause button.
+pauseBtn.fire("click");
+const resumedState = {
+  isPaused: S.isPaused("Grug"),
+  ariaPressed: pauseBtn.getAttribute("aria-pressed"),
+  ariaLabel: pauseBtn.getAttribute("aria-label"),
+  dataPaused: pic.dataset.paused || null,
+  playCallsOnResume: video.playCalls,
+};
+
+console.log(JSON.stringify({ playOnInitialTrack, pausedState, playsWhilePaused, stillPausedAfterOps, resumedState }));
+"""
+        )
+        self.assertEqual(got["playOnInitialTrack"], 1)
+        self.assertEqual(
+            got["pausedState"],
+            {
+                "isPaused": True,
+                "ariaPressed": "true",
+                "ariaLabel": "Resume Grug's stream",
+                "dataFocus": "st-pause-Grug",
+                "fullDataFocus": "st-full-Grug",
+                "dataPaused": "1",
+                "badgeText": "PAUSED",
+                "ageText": "paused",
+                "pauseCalls": 1,
+                "darkIntervalsCleared": True,
+            },
+        )
+        self.assertEqual(got["playsWhilePaused"], 0)
+        self.assertTrue(got["stillPausedAfterOps"])
+        self.assertEqual(
+            got["resumedState"],
+            {
+                "isPaused": False,
+                "ariaPressed": "false",
+                "ariaLabel": "Pause Grug's stream",
+                "dataPaused": None,
+                "playCallsOnResume": 1,
+            },
+        )
+
+    def test_pause_all_streams_toggles_existing_and_newly_mounted_tiles(self):
+        got = self._run_streams(
+            r"""
+const S = await import("./views/now/streams.js");
+const slotA = new El("div");
+slotA.getAttribute = (k) => (k === "data-stream" ? "Grug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slotA] : []) });
+
+const pausedOn = S.togglePauseAll();
+// Mount a second stream while pause-all is active.
+const slotB = new El("div");
+slotB.getAttribute = (k) => (k === "data-stream" ? "Zug" : null);
+S.mount({ querySelectorAll: (sel) => (sel === "[data-stream]" ? [slotA, slotB] : []) });
+const bothPaused = S.isPaused("Grug") && S.isPaused("Zug") && S.isAllPaused();
+
+const pausedOff = S.togglePauseAll();
+const bothResumed = !S.isPaused("Grug") && !S.isPaused("Zug") && !S.isAllPaused();
+console.log(JSON.stringify({ pausedOn, bothPaused, pausedOff, bothResumed }));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "pausedOn": True,
+                "bothPaused": True,
+                "pausedOff": False,
+                "bothResumed": True,
+            },
+        )
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class ModelStageControls(unittest.TestCase):
+    def _run_model(self, body, reduced_motion=False):
+        script = (
+            r"""
+let rafQueue = [];
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.performance = { now: () => 1000 };
+globalThis.window = {
+  matchMedia: (q) => ({ matches: %s && q.includes("reduced-motion") }),
+  ZamModelViewer: null,
+};
+class FakeEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = { ...attrs };
+    this.dataset = {};
+    this.children = [];
+    this.listeners = {};
+    this.classList = {
+      _set: new Set((attrs.class || "").split(/\s+/).filter(Boolean)),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      contains(c) { return this._set.has(c); },
+    };
+    this.textContent = "";
+    this.parentElement = null;
+    this.isConnected = true;
+    this.clientWidth = 280;
+    this.clientHeight = 320;
+  }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  fire(ev, detail = {}) {
+    let prevented = false;
+    const e = { ...detail, preventDefault() { prevented = true; } };
+    (this.listeners[ev] || []).forEach((fn) => fn(e));
+    return prevented;
+  }
+  closest(sel) {
+    if (sel === "[data-model-ctl]" && "data-model-ctl" in this.attrs) return this;
+    return this.parentElement ? this.parentElement.closest(sel) : null;
+  }
+  querySelector(sel) {
+    if (sel === "canvas") return this.find((n) => n.tagName === "CANVAS");
+    if (sel === ".pd-portrait") return this.find((n) => n.classList.contains("pd-portrait"));
+    if (sel === "[data-model-status]") return this.find((n) => "data-model-status" in n.attrs);
+    if (sel === '[data-model-ctl="spin"]') return this.find((n) => n.attrs["data-model-ctl"] === "spin");
+    if (sel === ".pd-stage") return this.find((n) => n.classList.contains("pd-stage"));
+    if (sel === ".pd-model") return this.find((n) => n.classList.contains("pd-model"));
+    if (sel === "i") return this.find((n) => n.tagName === "I");
+    return null;
+  }
+  querySelectorAll(sel) {
+    if (sel === ".pd-model") return this.findAll((n) => n.classList.contains("pd-model"));
+    return [];
+  }
+  find(pred) {
+    for (const c of this.children) {
+      if (pred(c)) return c;
+      const got = c.find(pred);
+      if (got) return got;
+    }
+    return null;
+  }
+  findAll(pred, out = []) {
+    for (const c of this.children) {
+      if (pred(c)) out.push(c);
+      c.findAll(pred, out);
+    }
+    return out;
+  }
+}
+globalThis.document = {
+  hidden: false,
+  head: new FakeEl("head"),
+  createElement: (t) => new FakeEl(t),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+"""
+            % ("true" if reduced_motion else "false")
+            + body
+        )
+        files = {
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": "export const u = (p) => p;\n",
+            "views/_model.js": (APP / "views" / "_model.js").read_text(
+                encoding="utf-8"
+            ),
+        }
+        return node_dir(files, script)
+
+    def test_model_stage_markup_has_toolbar_live_region_and_updated_fallback(self):
+        got = self._run_model(
+            r"""
+const M = await import("./views/_model.js");
+const htmlStr = String(M.modelStage({
+  name: "Grug",
+  model: { race: 2, gender: 0, face: 1, skin: 2, hairStyle: 3, hairColor: 4, facialStyle: 5, items: [[1, 100]] },
+}));
+console.log(JSON.stringify(htmlStr));
+"""
+        )
+        self.assertIn('tabindex="0"', got)
+        self.assertIn('role="region"', got)
+        self.assertIn('data-focus="model-stage-Grug"', got)
+        self.assertIn('class="media-ctl-bar pd-ctls"', got)
+        self.assertIn('data-model-ctl="left"', got)
+        self.assertIn('data-model-ctl="right"', got)
+        self.assertIn('data-model-ctl="spin"', got)
+        self.assertIn('data-model-ctl="reset"', got)
+        self.assertIn('data-focus="model-left-Grug"', got)
+        self.assertIn('data-focus="model-right-Grug"', got)
+        self.assertIn('data-focus="model-spin-Grug"', got)
+        self.assertIn('data-focus="model-reset-Grug"', got)
+        self.assertIn('role="status" aria-live="polite"', got)
+        self.assertIn("3D model, use drag or controls to turn", got)
+
+    def test_model_controls_keyboard_canvas_naming_and_reduced_motion(self):
+        got = self._run_model(
+            r"""
+const M = await import("./views/_model.js");
+let viewerInst = null;
+const stage = new FakeEl("div", { class: "pd-stage", "data-model": "Grug" });
+const portrait = new FakeEl("div", { class: "pd-portrait" });
+const spinBtn = new FakeEl("button", { "data-model-ctl": "spin", "aria-pressed": "false", "aria-label": "Pause spin, Grug" });
+spinBtn.appendChild(new FakeEl("i", { class: "ph ph-pause" }));
+const leftBtn = new FakeEl("button", { "data-model-ctl": "left" });
+const rightBtn = new FakeEl("button", { "data-model-ctl": "right" });
+const resetBtn = new FakeEl("button", { "data-model-ctl": "reset" });
+const status = new FakeEl("span", { "data-model-status": "" });
+stage.appendChild(portrait);
+stage.appendChild(leftBtn);
+stage.appendChild(rightBtn);
+stage.appendChild(spinBtn);
+stage.appendChild(resetBtn);
+stage.appendChild(status);
+
+const ctrl = M.createModelController({
+  stillMotion: () => true,
+  createPane: () => new FakeEl("div", { class: "pd-pane" }),
+  buildViewer: (_name, _stage, _model, entry) => {
+    const canvas = new FakeEl("canvas");
+    entry.pane.appendChild(canvas);
+    viewerInst = {
+      canvas,
+      renderer: {
+        azimuth: 0, zenith: 0, distance: 6,
+        actors: [{ loaded: true }],
+        setSize() {},
+        onResize() {},
+      },
+      destroy() {},
+    };
+    entry.viewer = viewerInst;
+  },
+});
+ctrl.models.set("Grug", { race: 2, gender: 0, items: [] });
+ctrl.bindStage(stage, "Grug");
+ctrl.place(stage, "Grug");
+await Promise.resolve();
+// Run one rAF frame so startLoop marks the model loaded and labels canvas.
+if (rafQueue.length) rafQueue.shift()(1016);
+ctrl.syncSpinButton(stage, "Grug");
+
+const initial = {
+  live: stage.classList.contains("live"),
+  portraitHidden: portrait.getAttribute("aria-hidden"),
+  canvasRole: viewerInst.canvas.getAttribute("role"),
+  canvasLabel: viewerInst.canvas.getAttribute("aria-label"),
+  spinPressedReducedMotion: spinBtn.getAttribute("aria-pressed"),
+  spinLabelReducedMotion: spinBtn.getAttribute("aria-label"),
+};
+
+// Keyboard ArrowRight rotates +22.5 deg (Math.PI / 8), ArrowLeft rotates back to 0.
+const rightPrevented = stage.fire("keydown", { key: "ArrowRight", target: stage });
+const azAfterRight = viewerInst.renderer.azimuth;
+const statusAfterRight = status.textContent;
+stage.fire("keydown", { key: "ArrowLeft", target: stage });
+const azAfterLeft = viewerInst.renderer.azimuth;
+
+// Button click turns and Home resets.
+stage.fire("click", { target: rightBtn });
+const azAfterBtnRight = viewerInst.renderer.azimuth;
+stage.fire("keydown", { key: "Home", target: stage });
+const azAfterHome = viewerInst.renderer.azimuth;
+const statusAfterHome = status.textContent;
+
+// Space toggles spin from paused -> spinning -> paused.
+const spacePrevented = stage.fire("keydown", { key: " ", target: stage });
+const spinAfterSpace1 = { pressed: spinBtn.getAttribute("aria-pressed"), label: spinBtn.getAttribute("aria-label"), status: status.textContent };
+stage.fire("click", { target: spinBtn });
+const spinAfterClick = { pressed: spinBtn.getAttribute("aria-pressed"), label: spinBtn.getAttribute("aria-label"), status: status.textContent };
+
+console.log(JSON.stringify({
+  initial, rightPrevented, azAfterRight, statusAfterRight, azAfterLeft,
+  azAfterBtnRight, azAfterHome, statusAfterHome, spacePrevented, spinAfterSpace1, spinAfterClick,
+}));
+""",
+            reduced_motion=True,
+        )
+        self.assertEqual(
+            got["initial"],
+            {
+                "live": True,
+                "portraitHidden": "true",
+                "canvasRole": "img",
+                "canvasLabel": "Grug, 3D character model",
+                "spinPressedReducedMotion": "true",
+                "spinLabelReducedMotion": "Resume spin, Grug",
+            },
+        )
+        self.assertTrue(got["rightPrevented"])
+        self.assertAlmostEqual(got["azAfterRight"], math.pi / 8, places=6)
+        self.assertIn("right", got["statusAfterRight"])
+        self.assertAlmostEqual(got["azAfterLeft"], 0.0, places=6)
+        self.assertAlmostEqual(got["azAfterBtnRight"], math.pi / 8, places=6)
+        self.assertAlmostEqual(got["azAfterHome"], 0.0, places=6)
+        self.assertIn("reset", got["statusAfterHome"].lower())
+        self.assertTrue(got["spacePrevented"])
+        self.assertEqual(got["spinAfterSpace1"]["pressed"], "false")
+        self.assertEqual(got["spinAfterSpace1"]["label"], "Pause spin, Grug")
+        self.assertEqual(got["spinAfterClick"]["pressed"], "true")
+        self.assertEqual(got["spinAfterClick"]["label"], "Resume spin, Grug")
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+class SemanticRailSwitcherCards(unittest.TestCase):
+    def test_rail_cards_are_articles_with_no_nested_interactive_controls(self):
+        from test_app_now_families import Tree, agenda, render, wall_read
+
+        wall = wall_read(("Grug", True), ("Zug", True))
+        html_out = render(
+            ["Grug", "Zug"],
+            {
+                "Grug": agenda("Grug"),
+                "Zug": agenda("Zug", stalled=True),
+            },
+            wall=wall,
+        )
+        tree = Tree(html_out)
+        cards = tree.find("fam-rail-card")
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card.tag, "article")
+
+        # No button inside button, and no video or data-stream slot inside a button.
+        for node in card.walk():
+            if node.tag == "button":
+                descendants = list(node.walk())[1:]
+                self.assertFalse(
+                    any(d.tag == "button" for d in descendants),
+                    "button must not nest another button",
+                )
+                self.assertFalse(
+                    any(
+                        d.tag == "video" or "data-stream" in d.attrs
+                        for d in descendants
+                    ),
+                    "button must not wrap video or stream slot",
+                )
+
+        # Thumb and meta are siblings; stage button is non-nested with stable data-focus.
+        direct_classes = [c.classes for c in card.children]
+        self.assertTrue(any("rail-thumb" in cs for cs in direct_classes))
+        self.assertTrue(any("rail-meta" in cs for cs in direct_classes))
+        (stage_btn,) = [n for n in card.walk() if "rail-stage-btn" in n.classes]
+        self.assertEqual(stage_btn.tag, "button")
+        self.assertEqual(stage_btn.attrs.get("data-stage-fam"), "Zug")
+        self.assertEqual(stage_btn.attrs.get("data-focus"), "stage-fam-Zug")
+        # Pause-all button is present in the header with stable data-focus.
+        pause_all = [n for n in tree.root.walk() if "data-pause-all" in n.attrs]
+        self.assertEqual(len(pause_all), 1)
+        self.assertEqual(pause_all[0].attrs.get("data-focus"), "pause-all-streams")
+
+
+class StickyScrollPaddingAndFocusOutlines(unittest.TestCase):
+    APP_CSS = (APP / "app.css").read_text(encoding="utf-8")
+
+    def test_tokens_define_shared_sticky_geometry_in_root(self):
+        root = block(":root {")
+        for token in ("--tabs-h", "--thumb-h", "--view-bar-h", "--scroll-pad-gap"):
+            with self.subTest(token=token):
+                self.assertIn(token, root)
+
+    def test_root_scroll_padding_and_has_selectors_cover_sticky_chrome(self):
+        self.assertIn("scroll-padding-top:", self.APP_CSS)
+        self.assertIn("scroll-padding-bottom:", self.APP_CSS)
+        for selector in (
+            "html:has(.tabs)",
+            "html:has(.pd-jump)",
+            "html:has(.eco-anchors)",
+            "html:has(.qs-sticky)",
+            "html:has(.gc-bar)",
+            "html:has(.gc-bar):has(.gc-member-head)",
+            "html:has(.ro-triage)",
+            "html:has(.stage:not([hidden]):not([data-compact]))",
+            'html:has([data-slot="thumb"]:not([hidden]))',
+            "html:has(.update-toast)",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.APP_CSS)
+
+    def test_main_and_tabindex_targets_render_inset_focus_outline(self):
+        self.assertNotIn(
+            'main:focus-visible, [tabindex="-1"]:focus-visible { outline: none; }',
+            self.APP_CSS,
+        )
+        self.assertRegex(
+            self.APP_CSS,
+            r'main:focus-visible,\s*\[tabindex="-1"\]:focus-visible\s*\{[^}]*'
+            r"outline:\s*2px solid var\(--color-accent\);\s*outline-offset:\s*-2px;",
+        )
+
+    def test_view_sticky_offsets_reuse_shared_tokens_and_clear_mobile_topbar(self):
+        members = (APP / "views" / "members.css").read_text(encoding="utf-8")
+        gearchanges = (APP / "views" / "gearchanges.css").read_text(encoding="utf-8")
+        economy = (APP / "views" / "economy.css").read_text(encoding="utf-8")
+        quests = (APP / "views" / "quests.css").read_text(encoding="utf-8")
+
+        self.assertIn("top: var(--tabs-h);", members)
+        self.assertIn("var(--tabs-h)", members[members.index(".pd {") :])
+        self.assertIn("top: var(--view-bar-h);", gearchanges)
+        self.assertRegex(
+            gearchanges,
+            r"@media \(max-width: 759\.98px\)\s*\{[^}]*\.gc-bar\s*\{[^}]*var\(--header-h\)",
+        )
+        self.assertIn("top: var(--tabs-h);", economy)
+        self.assertRegex(
+            economy,
+            r"@media \(max-width: 759\.98px\)\s*\{[^}]*\.eco-anchors\s*\{[^}]*var\(--header-h\)",
+        )
+        self.assertIn("top: var(--tabs-h);", quests)
+        self.assertIn("var(--header-h)", quests)
+
+    def test_stale_cache_banner_stays_in_normal_flow(self):
+        m = re.search(r"\.banner\[data-stale-cache\]\s*\{([^}]*)\}", self.APP_CSS)
+        self.assertIsNotNone(m)
+        self.assertNotIn("position: fixed", m.group(1))
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run app modules")
+    def test_update_toast_dismisses_on_escape_and_close_button_without_losing_focus(
+        self,
+    ):
+        script = r"""
+const docListeners = {};
+class Node {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.className = "";
+    this.isConnected = true;
+    this._markup = "";
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; c.isConnected = false; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === '[data-update="dismiss"]' && cur.attrs["data-update"] === "dismiss") return cur;
+      if (sel === '[data-update="reload"]' && cur.attrs["data-update"] === "reload") return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  set innerHTML(v) {
+    this._markup = String(v);
+    this.children = [];
+    if (this._markup.includes('data-update="reload"')) {
+      this.appendChild(new Node("button", { "data-update": "reload" }));
+    }
+    if (this._markup.includes('data-update="dismiss"')) {
+      this.appendChild(new Node("button", { "data-update": "dismiss" }));
+    }
+  }
+  get innerHTML() { return this._markup; }
+  focus() { globalThis.document.activeElement = this; }
+}
+function runCase(mode) {
+  Object.keys(docListeners).forEach((k) => { delete docListeners[k]; });
+  const body = new Node("body");
+  const mainEl = new Node("main", { id: "main" });
+  const linkEl = new Node("a", { id: "row-link" });
+  body.appendChild(mainEl);
+  mainEl.appendChild(linkEl);
+  globalThis.location = { hash: "#/members", reload() {} };
+  globalThis.window = {
+    scrollY: 0,
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener() {},
+    setInterval() {},
+    requestAnimationFrame(fn) { fn(); },
+    scrollTo() {},
+  };
+  globalThis.document = {
+    hidden: false,
+    body,
+    activeElement: linkEl,
+    createElement: (t) => new Node(t),
+    getElementById: (id) => (id === "main" ? mainEl : null),
+    querySelector: (s) => (s === 'meta[name="overseer-build"]' ? { getAttribute: () => "0123456789ab" } : null),
+    addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { docListeners[type] = (docListeners[type] || []).filter((x) => x !== fn); },
+  };
+  let realm = { app_build: "0123456789ab" };
+  globalThis.__realm = () => realm;
+  return import("./update.js?case=" + mode).then(async (U) => {
+    U.install();
+    await new Promise((r) => setTimeout(r, 0));
+    realm = { app_build: "ba9876543210" };
+    await U.check();
+    const toast = body.children.find((c) => c.className === "update-toast");
+    const dismissBtn = toast && toast.children.find((c) => c.attrs["data-update"] === "dismiss");
+    if (mode === "escape") {
+      let prevented = false;
+      (docListeners.keydown || []).slice().forEach((fn) => fn({ key: "Escape", preventDefault() { prevented = true; } }));
+      return {
+        hasDismissBtn: !!dismissBtn,
+        prevented,
+        removed: !body.children.some((c) => c.className === "update-toast"),
+        keptFocus: document.activeElement === linkEl,
+        keydownCleaned: (docListeners.keydown || []).length === 0,
+      };
+    }
+    (toast.listeners.focusin || []).forEach((fn) => fn({ target: dismissBtn, relatedTarget: linkEl }));
+    dismissBtn.focus();
+    (toast.listeners.click || []).forEach((fn) => fn({ target: dismissBtn }));
+    return {
+      removed: !body.children.some((c) => c.className === "update-toast"),
+      restoredFocus: document.activeElement === linkEl,
+      keydownCleaned: (docListeners.keydown || []).length === 0,
+    };
+  });
+}
+const escapeRes = await runCase("escape");
+const clickRes = await runCase("click");
+console.log(JSON.stringify({ escapeRes, clickRes }));
+"""
+        files = {
+            "update.js": (APP / "update.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": (
+                "export const load = () => Promise.resolve({ data: globalThis.__realm() });\n"
+                "export const peek = () => ({ data: globalThis.__realm() });\n"
+                "export const onChange = () => {};\n"
+            ),
+        }
+        got = node_dir(files, script)
+        self.assertEqual(
+            got,
+            {
+                "escapeRes": {
+                    "hasDismissBtn": True,
+                    "prevented": True,
+                    "removed": True,
+                    "keptFocus": True,
+                    "keydownCleaned": True,
+                },
+                "clickRes": {
+                    "removed": True,
+                    "restoredFocus": True,
+                    "keydownCleaned": True,
+                },
+            },
+        )
 
 
 if __name__ == "__main__":

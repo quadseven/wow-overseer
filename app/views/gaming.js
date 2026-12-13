@@ -3,7 +3,7 @@ import {
   readState, plural,
 } from "../ui.js";
 import { familyKeys } from "../families.js";
-import { toSeconds } from "../models/time.js";
+import { fromClock, since, toSeconds } from "../models/time.js";
 import * as G from "../models/gaming.js";
 
 const REALM = "/api/realm";
@@ -19,7 +19,7 @@ function paths() {
 
 function stamp(value) {
   const seconds = toSeconds(value);
-  return seconds === null ? notMeasured("source time not measured") : new Date(seconds * 1000).toISOString();
+  return seconds === null ? notMeasured("source time not measured") : since(seconds);
 }
 
 function syncLine(sync) {
@@ -29,13 +29,45 @@ function syncLine(sync) {
       ? "Last sync not yet completed (stale: showing available data after a failed read)"
       : "Last sync not yet completed (the world did not answer for every read)";
   }
-  let line = "Last sync " + new Date(sync.lastSync).toISOString();
+  let line = "Last sync " + since(fromClock(sync.lastSync));
   if (sync.stale) {
     line += sync.failed
       ? " (stale: showing the last good data because a daily refresh failed)"
       : " (stale: the daily refresh is overdue)";
   } else if (sync.saved) line += " (showing the copy saved on this device while it refreshes)";
   return line;
+}
+
+function summary(data, sync) {
+  if (sync.state === "loading") return { summary: "Reading gaming status...", tone: "" };
+  const lead = sync.state === "error"
+    ? html`Refresh failed, gaming status is ${notMeasured()}`
+    : sync.stale
+      ? (sync.failed ? "Refresh failed, showing stale data" : "Daily refresh is overdue, showing stale data")
+      : "";
+  const parts = [];
+  if (data.recap && data.recap.live && data.recap.headline) {
+    parts.push(String(data.recap.headline).replace(/\.+$/, ""));
+  }
+  const counts = [];
+  const measured = (data.guilds || []).filter((g) => g && g.at60 !== null && g.at60 !== undefined);
+  if (measured.length) {
+    const ready = measured.reduce((n, g) => n + g.at60, 0);
+    counts.push(plural(ready, "raid-ready member") + " across " + plural(measured.length, "guild"));
+  }
+  const moments = (data.moments || []).length;
+  if (moments) {
+    counts.push(plural(moments, "major moment"));
+  } else if (!lead && !parts.length && !counts.length && (data.families || []).length) {
+    counts.push(plural(data.families.length, "family", "families") + " reported, no major moments");
+  }
+  if (counts.length) parts.push(counts.join(", "));
+  if (lead) {
+    const tail = parts.length ? ". " + parts.join(". ") : "";
+    return { summary: html`${lead}${tail}.`, tone: sync.state === "error" ? "bad" : "warn" };
+  }
+  if (!parts.length) return { summary: "No live runs or major moments reported.", tone: "" };
+  return { summary: parts.join(". ") + ".", tone: "ok" };
 }
 
 function familySection(reads, families) {
@@ -64,7 +96,7 @@ function recapSection(read, recap) {
   const wait = pendingRead(read, 1);
   if (wait) return wait;
   if (!recap) return state("empty", "No run recap", "The recap read has no live or last run to show.");
-  return html`<article class="card"><div class="row"><span class="card-title">${recap.headline}</span>${recap.live ? html`<span class="tag tag-accent">Live</span>` : ""}</div><span class="muted">${[recap.partyLine, recap.progressLine].filter(Boolean).join(" | ")}</span><div class="row"><span>${recap.dungeon}</span><span class="muted">${stamp(recap.at)}</span>${recap.href ? html`<a href="${recap.href}">Open the overseer story</a>` : ""}</div></article>`;
+  return html`<article class="card"><div class="row"><span class="card-title">${recap.headline}</span>${recap.live ? html`<span class="tag tag-accent">Live</span>` : ""}</div><span class="muted">${[recap.partyLine, recap.progressLine].filter(Boolean).join(" | ")}</span><div class="row"><span>${recap.dungeon}</span><span class="muted">${stamp(recap.at)}</span>${recap.href ? html`<a href="${recap.href}">Open run recap</a>` : ""}</div></article>`;
 }
 
 export default {
@@ -85,6 +117,7 @@ export default {
       moments: G.moments(loot, chronicle),
       recap: G.recap(recap, realm),
     };
-    return html`${pageHead("Gaming", "Both families, both guilds, and the major moments, from the overseer reads.")}<p class="muted">${syncLine(G.syncState(reads))}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
+    const sync = G.syncState(reads);
+    return html`${pageHead({ title: "Gaming", ...summary(data, sync) })}<p class="muted">${syncLine(sync)}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
   },
 };
