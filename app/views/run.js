@@ -6,7 +6,7 @@
 // it came back) with what each seat said while the run lasted, from
 // /api/thoughts, read once per visit after the run itself is known.
 
-import { html, raw, state, pendingRead, plural, member, item, readState, duration, ago } from "../ui.js";
+import { html, raw, pageHead, notMeasured, state, pendingRead, plural, member, item, readState, duration, ago } from "../ui.js";
 import { load, peek } from "../api.js";
 import {
   findRun, stateTag, runState, pips, seatRows, steps, isInside,
@@ -342,6 +342,35 @@ export function bossRows(r) {
   return html`<div class="g-r-bosses">${bosses.map((b) => html`<div class="g-r-boss ${b.killed ? "killed" : ""}"><span class="g-r-boss-name">${b.name}</span>${b.killed ? html`<span class="muted">${clock(toSeconds(b.at))}${b.by ? " - " + member({ name: b.by }) : ""}</span>` : html`<span class="muted">no kill recorded</span>`}</div>`)}</div>`;
 }
 
+// Plain-language one-line header summary and tone for a loaded run.
+export function runSummary(r, now) {
+  const unv = unverified(r);
+  if (unv) return { summary: unv, tone: "bad" };
+  const s = runState(r);
+  const total = Number(r.bosses_total) || 0;
+  const secs = insideSeconds(r, now);
+  const stall = stallLine(r, now);
+  const short = shortfall(r);
+  const deaths = Number(r.deaths) || 0;
+  const parts = [stateSentence(r)];
+  if (!total) parts.push(html`boss count ${notMeasured()}`);
+  if (secs !== null) parts.push((duration(secs) || "0m") + " inside");
+  parts.push(deaths ? plural(deaths, "death") : "no deaths");
+  const joined = [];
+  parts.forEach((p, i) => {
+    if (i) joined.push(", ");
+    joined.push(p);
+  });
+  let tail = "";
+  if (stall) tail = " " + stall.text + ".";
+  else if (short) tail = " " + short;
+  let tone = "";
+  if (s.tone === "bad" || (stall && stall.tone === "bad")) tone = "bad";
+  else if (short || (stall && stall.tone === "warn") || s.tone === "warn") tone = "warn";
+  else if (s.tone === "ok") tone = "ok";
+  return { summary: html`${joined}.${tail}`, tone };
+}
+
 export default {
   css: ["views/guild.css"],
   every: 15000,
@@ -352,16 +381,34 @@ export default {
   render(ctx) {
     const gr = peek("/api/guildruns");
     const wait = pendingRead(gr, 2);
-    if (wait) return html`<header class="page-head"><h1>Run ${ctx.params.id}</h1></header>${wait}`;
+    if (wait) {
+      const loading = readState(gr) === "loading";
+      const head = pageHead({
+        title: "Run " + ctx.params.id,
+        summary: loading ? "Reading run status..." : html`Run status is ${notMeasured()}: the world did not answer.`,
+        tone: loading ? "" : "bad",
+      });
+      return html`${head}${wait}`;
+    }
     const one = ctx.get(runPath(ctx.params.id));
     const r = theRun(ctx);
     const reading = byIdPending(ctx);
     // A failed read says nothing about the run, so it is not told as a missing one.
     if (!r && (reading || readFailed(one))) {
-      return html`<header class="page-head"><h1>Run ${ctx.params.id}</h1></header>${pendingRead(one, 2)}`;
+      const head = pageHead({
+        title: "Run " + ctx.params.id,
+        summary: reading ? "Reading run details..." : html`Run status is ${notMeasured()}: the world did not answer.`,
+        tone: reading ? "" : "bad",
+      });
+      return html`${head}${pendingRead(one, 2)}`;
     }
     if (!r) {
-      return html`<header class="page-head"><h1>Not found</h1></header>
+      const head = pageHead({
+        title: "Not found",
+        summary: "Run #" + ctx.params.id + " was not found in recorded guild runs.",
+        tone: "warn",
+      });
+      return html`${head}
 ${state("empty", "No run #" + ctx.params.id + " in the guild runs the realm has recorded.", raw(guilds().map((g) => html`<a href="${"#/guilds/" + g.slug + "/runs"}">${g.name} runs</a>`.s).join(" | ")))}`;
     }
     if (tlRun !== String(ctx.params.id)) { tlRun = String(ctx.params.id); tlFilter = "all"; }
@@ -369,8 +416,16 @@ ${state("empty", "No run #" + ctx.params.id + " in the guild runs the realm has 
     const when = r.state === "inside" ? "started " + since(formedAt(r)) : since(lastAt(r));
     const upd = Math.max(one.at || 0, gr.at || 0);
     const fresh = upd ? " | updated " + clock(fromClock(upd)) + " | refreshes every 15 seconds" : "";
-    return html`<a class="g-r-back" href="${"#/guilds/" + g + "/runs"}"><i class="ph ph-caret-left" aria-hidden="true"></i>${r.guild} runs</a>
-<header class="g-r-head"><h1>${r.place || "A dungeon"}</h1><span class="muted">run #${r.id} | ${r.guild} | ${when}${fresh}</span>${leadTag(r)}</header>
+    const { summary, tone } = runSummary(r);
+    const head = pageHead({
+      title: r.place || "A dungeon",
+      back: { href: "#/guilds/" + g + "/runs", label: (r.guild || g) + " runs" },
+      aside: html`run #${r.id} | ${r.guild} | ${when}${fresh}`,
+      actions: leadTag(r),
+      summary,
+      tone,
+    });
+    return html`${head}
 <div class="g-r-grid">
 <div class="g-r-col">
 ${leadCard(r)}${runNotes(r)}

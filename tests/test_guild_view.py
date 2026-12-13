@@ -167,7 +167,7 @@ def render(seed=None, tab="chronicle", failed=None):
 
 
 def summary_of(out):
-    start = out.index('<p class="summary g-summary">')
+    start = out.index('<p class="summary')
     end = out.index("</p>", start)
     return out[start:end]
 
@@ -419,6 +419,39 @@ class TheGuildTabSummaries(unittest.TestCase):
         self.assertIn('loot <span class="unmeasured">not measured</span>', line)
         self.assertIn(
             'guild chat asks <span class="unmeasured">not measured</span>', line
+        )
+
+    def test_structured_page_head_slots_and_tones_across_tabs(self):
+        # Progress with ghosts -> bad tone, structured pageHead slots
+        seed_bad = {
+            "/api/v2/guild?guild=cave": self._guild_payload(blocked=0, ghosts=1),
+            "/api/v2/roster": {"members": []},
+        }
+        out_bad = render(seed=seed_bad, tab="progress")
+        self.assertIn('<header class="page-head g-head">', out_bad)
+        self.assertIn('<div class="page-head-row">', out_bad)
+        self.assertIn('<span class="page-head-aside">', out_bad)
+        self.assertIn('<div class="page-head-actions">', out_bad)
+        self.assertIn('data-tone="bad"', summary_of(out_bad))
+
+        # Progress with zero stuck, zero blocked, zero ghosts -> ok tone
+        seed_ok = {
+            "/api/v2/guild?guild=cave": self._guild_payload(blocked=0, ghosts=0),
+            "/api/v2/roster": {"members": []},
+        }
+        out_ok = render(seed=seed_ok, tab="progress")
+        self.assertIn('data-tone="ok"', summary_of(out_ok))
+
+        # Chronicle with open asks -> warn tone
+        out_chron = render(seed=SEED, tab="chronicle")
+        self.assertIn('data-tone="warn"', summary_of(out_chron))
+
+    def test_failed_guild_read_renders_not_measured_summary(self):
+        out = render(seed={}, tab="progress", failed={"/api/v2/guild?guild=cave"})
+        line = summary_of(out)
+        self.assertIn('data-tone="bad"', line)
+        self.assertIn(
+            'Guild status is <span class="unmeasured">not measured</span>', line
         )
 
 

@@ -15,7 +15,7 @@
 //
 // View state lives in the URL: ?view=group|gate&gate=<key>.
 
-import { html, raw, item, member, memberHref, notMeasured, pendingRead, state, plural, classVar } from "../ui.js";
+import { html, raw, pageHead, item, member, memberHref, notMeasured, pendingRead, readState, state, plural, classVar } from "../ui.js";
 import { guildSlugs, guildName } from "../families.js";
 
 const TEAMS = (g) => "/api/v2/raidteams?guild=" + encodeURIComponent(g);
@@ -586,9 +586,81 @@ function roadCard(ctx, read, gates) {
 
 // ---- the page --------------------------------------------------------------------
 
-function header(ctx, line, seats) {
-  const pick = guildSlugs().map((g) => html`<a href="#/raid/mc/${g}"${g === ctx.params.guild ? raw(' aria-current="page"') : ""}>${guildName(g)}</a>`);
-  return html`<header class="page-head"><div class="raid-title"><h1>Molten Core</h1>${seats ? html`<span class="muted">${seats}</span>` : ""}<div class="seg raid-pick" role="group" aria-label="Guild">${pick}</div></div>${line ? html`<p class="summary">${line}</p>` : ""}</header>`;
+function gateShortfallPhrase(key, n) {
+  if (key === "seat") return n === 1 ? "1 seat is open" : n + " seats are open";
+  if (key === "level") return n === 1 ? "1 is below level" : n + " are below level";
+  if (key === "attune") return n === 1 ? "1 is not attuned" : n + " are not attuned";
+  if (key === "fr") return n === 1 ? "1 falls short on fire resistance" : n + " fall short on fire resistance";
+  if (key === "supply") return n === 1 ? "1 falls short on supplies" : n + " fall short on supplies";
+  if (key === "gear") return n === 1 ? "1 falls short on pre-raid gear" : n + " fall short on pre-raid gear";
+  return n === 1 ? "1 falls short" : n + " fall short";
+}
+
+export function raidSummary(ctx, goalsRead, card, teamsRead, raiders, gates) {
+  const name = guildName(ctx.params.guild) || cap(ctx.params.guild);
+  const gState = readState(goalsRead);
+  if (gState === "loading") return { summary: "Reading Molten Core readiness...", tone: "" };
+  if (gState === "failed") {
+    return { summary: html`Molten Core readiness is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+  }
+  if (!card) {
+    return { summary: "No Molten Core readiness record for " + name + ".", tone: "warn" };
+  }
+  const tState = readState(teamsRead);
+  if (tState === "loading") return { summary: "Reading " + name + " raid lineup...", tone: "" };
+  if (tState === "failed" || !teamsRead.data) {
+    return { summary: html`${name} raid seats are ${notMeasured()}: the lineup read did not answer.`, tone: "bad" };
+  }
+  const teams = teamsRead.data;
+  const total = (teams.seats || []).flat().length;
+  if (!total) {
+    return { summary: html`${name} raid seats are ${notMeasured()}.`, tone: "warn" };
+  }
+  const seatedList = seatedOf(teams);
+  const seated = seatedList.length;
+  if (!seated) {
+    return { summary: "0 of " + total + " seats are filled for Molten Core.", tone: "bad" };
+  }
+  const readyCount = seatedList.filter((s) => {
+    const r = raiders.get(s.name);
+    return Boolean(r && r.ready);
+  }).length;
+  if (seated === total && readyCount >= total) {
+    return {
+      summary: readyCount + " of " + total + " seated raiders are ready for Molten Core.",
+      tone: "ok",
+    };
+  }
+  const gaps = [];
+  const openSeats = total - seated;
+  if (openSeats > 0) gaps.push({ key: "seat", count: openSeats });
+  (gates || []).forEach((g) => {
+    if (g.key === "seat") return;
+    const c = gateCount(g, teams, raiders);
+    if (c.fail > 0) gaps.push({ key: g.key, count: c.fail });
+  });
+  gaps.sort((a, b) => b.count - a.count);
+  const topGaps = gaps.slice(0, 2).map((g) => gateShortfallPhrase(g.key, g.count));
+  const detail = topGaps.length
+    ? " " + topGaps.join(" and ") + "."
+    : seated > readyCount
+      ? " " + plural(seated - readyCount, "raider") + " still not ready."
+      : "";
+  return {
+    summary: readyCount + " of " + seated + " seated raiders are ready for Molten Core." + detail,
+    tone: readyCount === 0 ? "bad" : "warn",
+  };
+}
+
+function header(ctx, summary, tone, seats) {
+  const pick = html`<div class="seg raid-pick" role="group" aria-label="Guild">${guildSlugs().map((g) => html`<a href="#/raid/mc/${g}"${g === ctx.params.guild ? raw(' aria-current="page"') : ""}>${guildName(g)}</a>`)}</div>`;
+  return pageHead({
+    title: "Molten Core",
+    aside: seats || "",
+    actions: pick,
+    summary,
+    tone,
+  });
 }
 
 function lineupSection(ctx, card, teamsRead, raiders, gates) {
@@ -618,15 +690,22 @@ export default {
     const goalsRead = ctx.get(GOALS);
     const teamsRead = ctx.get(TEAMS(ctx.params.guild));
     const wait = pendingRead(goalsRead, 4);
-    if (wait) return html`${header(ctx, "", "")}${wait}`;
+    if (wait) {
+      const { summary, tone } = raidSummary(ctx, goalsRead, null, teamsRead, new Map(), []);
+      return html`${header(ctx, summary, tone, "")}${wait}`;
+    }
     const card = guildCard(goalsRead.data, ctx.params.guild);
-    if (!card) return html`${header(ctx, "", "")}${state("empty", "The raid read has no guild named " + cap(ctx.params.guild) + ".", goalsRead.data.line)}`;
+    if (!card) {
+      const { summary, tone } = raidSummary(ctx, goalsRead, null, teamsRead, new Map(), []);
+      return html`${header(ctx, summary, tone, "")}${state("empty", "The raid read has no guild named " + cap(ctx.params.guild) + ".", goalsRead.data.line)}`;
+    }
     const teams = teamsRead.data;
     const raiders = new Map((card.raiders || []).map((r) => [r.name, r]));
     const gates = gateList(card);
     const roadRead = ctx.get(ROAD(ctx.params.guild));
     const seats = teams ? plural((teams.seats || []).flat().length, "seat") : "";
-    return html`${header(ctx, "", seats)}
+    const { summary, tone } = raidSummary(ctx, goalsRead, card, teamsRead, raiders, gates);
+    return html`${header(ctx, summary, tone, seats)}
 ${verdictCard(ctx, card, teams, raiders, gates, roadRead)}
 ${roadCard(ctx, roadRead, gates)}
 ${card.encounter_line ? html`<section class="card raid-block"><h2 class="raid-h2">Encounter capabilities</h2><p class="muted">${card.encounter_line}</p></section>` : ""}
