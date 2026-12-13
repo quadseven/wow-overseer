@@ -14802,7 +14802,8 @@ class Bridge(discord.Client):
                                    "the only candidates are the head or a "
                                    "member on a raid job")
             return None
-        found = self._craft_trip_step(subject, trades.get(subject, 0))
+        found = await asyncio.to_thread(
+            self._craft_trip_step, subject, trades.get(subject, 0))
         if found is None:
             if live:
                 return dataclasses.replace(facts, kind="", aim=""), None
@@ -22679,14 +22680,17 @@ class Bridge(discord.Client):
             self._quester_judged[m.name] = questers.judged_stalls(
                 judged, retry_stalls, plan.broken, held, m.quest_log)
             # Leftovers are destroyed first: no walk, and a slot back at once.
-            sale = (questers.destroy_step(m, carried.get(m.name, ()), kept, cat, sold,
-                                          tried, _quester_destroy_guard(m.name))
+            sale = (await asyncio.to_thread(
+                        questers.destroy_step, m, carried.get(m.name, ()),
+                        kept, cat, sold, tried,
+                        _quester_destroy_guard(m.name))
                     if m.name in full else None)
             if sale is None and m.name in full and await self._quester_may_sell(
                     m.name, mono):
                 guard = _quester_sale_guard(m.name)
-                sale = questers.sell_step(m, carried.get(m.name, ()), worn.get(m.name),
-                                          kept, cat, sold, cap, tried, guard)
+                sale = await asyncio.to_thread(
+                    questers.sell_step, m, carried.get(m.name, ()),
+                    worn.get(m.name), kept, cat, sold, cap, tried, guard)
                 if sale is None and guard.refused:
                     # Nothing the loot policy lets go: judged again after the
                     # sale's cooldown, not every pass (#1813).
