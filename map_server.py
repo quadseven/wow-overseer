@@ -261,6 +261,11 @@ _DIRECTOR_TOKEN = os.environ.get("OVERSEER_DIRECTOR_TOKEN", "").strip()
 # closed. The value comes from the deployment's secret store, never the repo.
 CUTTER_TOKEN = os.environ.get("CUTTER_TOKEN", "").strip()
 
+# Optional bearer secret for POST /api/frame. Unset, the route relies on the
+# non-simple Content-Type check and the private network; set, every frame POST
+# must carry Authorization: Bearer <token> (compared in constant time).
+_FRAME_TOKEN = os.environ.get("OVERSEER_FRAME_TOKEN", "").strip()
+
 # What the inner voice is told the character IS. panel.py has its own copy
 # for the panel's own labels; importing it here would couple the prompt's
 # wording to the panel's rendering choices.
@@ -7457,6 +7462,13 @@ class Handler(BaseHTTPRequestHandler):
         picture and then its status separately is two chances for the panel to
         show an image with the wrong status attached.
         """
+        if _FRAME_TOKEN:
+            scheme, _, secret = (self.headers.get("Authorization") or "").partition(" ")
+            if scheme.lower() != "bearer" or not hmac.compare_digest(
+                secret.strip().encode(), _FRAME_TOKEN.encode()
+            ):
+                self._send(401, "application/json", b'{"error": "frame token required"}')
+                return
         query = parse_qs(urlsplit(self.path).query)
         name = query.get("name", [""])[0]
         if not _NAME_RE.fullmatch(name):
@@ -7464,6 +7476,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         status = query.get("status", [frames.OK])[0]
         detail = query.get("detail", [""])[0]
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        allowed = (
+            ("image/jpeg", "application/json")
+            if status in (frames.BLACK, frames.FAILED)
+            else ("image/jpeg",)
+        )
+        if ctype not in allowed:
+            # A page on another origin can POST without a CORS preflight only
+            # with a simple Content-Type (text/plain, form data). Refusing
+            # simple types before reading the body blocks browser CSRF and lets
+            # end_headers() close the connection when a body is unread.
+            self._send(
+                415,
+                "application/json",
+                b'{"error": "send image/jpeg or application/json"}',
+            )
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
