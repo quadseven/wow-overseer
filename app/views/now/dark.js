@@ -68,11 +68,33 @@ export function frameStalled(state, lastFrame, nowMs) {
   return state === "live" && lastFrame > 0 && nowMs - lastFrame > STALL_MS;
 }
 
-// The word on a live tile's badge: STALLED while its frames are stalled,
-// LIVE once they paint again. Only a live tile's badge is decided here;
-// every other state's word belongs to the tile's own state changes.
-export function badgeWord(state, stalled) {
+// HH:MM of a unix time, on the viewer's clock (or UTC when asked, for tests).
+export function hhmm(seconds, utc = false) {
+  const d = new Date(seconds * 1000);
+  const h = utc ? d.getUTCHours() : d.getHours();
+  const m = utc ? d.getUTCMinutes() : d.getMinutes();
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+}
+
+// A STREAM CAN BE LIVE WITH NO CLIENT IN THE WORLD (infra#10400). After a
+// worldserver roll the world holds a head headless: the card stays present
+// and the encoder keeps sending the login screen, so the badge said LIVE for
+// 4 days 18 hours while nobody played. The client host reports the client's
+// own world connection (the card's `client`); when it says disconnected, the
+// badge says so and since when. Unknown (null) changes nothing.
+export function clientDownText(client, utc = false) {
+  if (!client || client.connected !== false || typeof client.since !== "number") return "";
+  return "client disconnected since " + hhmm(client.since, utc);
+}
+
+// The word on a live tile's badge: the client's absence first, STALLED while
+// its frames are stalled, LIVE once they paint again. Only a live tile's
+// badge is decided here; every other state's word belongs to the tile's own
+// state changes.
+export function badgeWord(state, stalled, client = null) {
   if (state !== "live") return null;
+  const down = clientDownText(client);
+  if (down) return down;
   return stalled ? "STALLED" : "LIVE";
 }
 

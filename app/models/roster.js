@@ -15,11 +15,11 @@ export function byName(list) {
   return out;
 }
 
-// "ghost", "stuck", "online" or "offline", in that order of weight.
+// "stuck", "ghost", "online" or "offline", in that order of weight.
 export function stateOf(m) {
   if (!m) return "offline";
-  if (m.life === "ghost" || m.life === "dead") return "ghost";
   if (m.stuck) return "stuck";
+  if (m.life === "ghost" || m.life === "dead") return "ghost";
   return m.online ? "online" : "offline";
 }
 

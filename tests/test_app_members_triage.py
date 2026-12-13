@@ -486,5 +486,182 @@ class TheTriageCss(unittest.TestCase):
         self.assertIn("-webkit-line-clamp: 2", self._rule(".ro-blocker"))
 
 
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheDualStateBadges(unittest.TestCase):
+    """Dead-and-stuck and ghost-and-stuck members show both stuck duration and
+    their Dead/Ghost tag across cards, desktop rows, profile headers and gear
+    views, while staying counted and matched by the Ghosts chip."""
+
+    DUAL_ROSTER = {
+        "checked_at": 100000,
+        "basis": "",
+        "families": {},
+        "stalled_families": [],
+        "members": [
+            member(
+                "Grug",
+                38,
+                "Warrior",
+                "Cave",
+                "Stranglethorn Vale",
+                stuck=True,
+                since=94600,
+                blocker="Died 6 times in 18m",
+                step="Dying in Stranglethorn Vale",
+                life="dead",
+                online=True,
+            ),
+            member(
+                "Vex",
+                40,
+                "Death Knight",
+                "Cave",
+                "Scarlet Monastery",
+                stuck=True,
+                since=None,
+                blocker="4 wipes in 22m on Herod",
+                step="Run wipe in Scarlet Monastery",
+                life="ghost",
+                online=True,
+            ),
+            member(
+                "Bork",
+                35,
+                "Warrior",
+                "Bonkers",
+                "Arathi Highlands",
+                stuck=True,
+                since=98500,
+                blocker="Trainer refused spell",
+                step="Waiting on class quest",
+                life="alive",
+                online=True,
+            ),
+            member(
+                "Ugga",
+                36,
+                "Priest",
+                "Bonkers",
+                "Desolace",
+                stuck=False,
+                life="ghost",
+                online=True,
+                step="Running back to corpse",
+            ),
+        ],
+    }
+
+    DUAL_GEAR = {
+        "empty_warn": 6,
+        "empty_warn_level": 20,
+        "slots": 17,
+        "guilds": [
+            {
+                "name": "Cave",
+                "members": [
+                    gear("Grug", 38, "Warrior", "Cave", 34, 17, 0, True, None, []),
+                    gear("Vex", 40, "Death Knight", "Cave", 38, 17, 0, True, None, []),
+                ],
+            },
+            {
+                "name": "Bonkers",
+                "members": [
+                    gear("Bork", 35, "Warrior", "Bonkers", 30, 17, 0, True, None, []),
+                    gear("Ugga", 36, "Priest", "Bonkers", 32, 17, 0, True, None, []),
+                ],
+            },
+        ],
+    }
+
+    def _render_dual(self, start="#/members"):
+        reads = {"/api/v2/roster": self.DUAL_ROSTER, "/api/guildgear": self.DUAL_GEAR}
+        script = (
+            "const c = ctx(undefined, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+        ) % (json.dumps(reads),)
+        return run(start, script)
+
+    def test_cards_and_table_rows_render_dual_state_badges(self):
+        out = self._render_dual()
+        cards_part, table_part = region(out).split('<div class="card ro-table">', 1)
+
+        grug_card = card_of(cards_part, "Grug")
+        self.assertIn('class="state-pair"', grug_card)
+        self.assertIn("Stuck 1h 30m", grug_card)
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', grug_card)
+
+        vex_card = card_of(cards_part, "Vex")
+        self.assertIn('class="state-pair"', vex_card)
+        self.assertIn("Stuck, since not measured", vex_card)
+        self.assertIn('class="tag tag-bad state-life">Ghost</span>', vex_card)
+
+        bork_card = card_of(cards_part, "Bork")
+        self.assertIn("Stuck 25m", bork_card)
+        self.assertNotIn("state-pair", bork_card)
+        self.assertNotIn("state-life", bork_card)
+
+        ugga_card = card_of(cards_part, "Ugga")
+        self.assertIn("Ghost", ugga_card)
+        self.assertNotIn("Stuck", ugga_card)
+
+        # Desktop table tail matches mobile cards for dead/ghost stuck members.
+        self.assertIn(
+            '<span class="state-pair"><span class="warn">1h 30m</span><span class="tag tag-bad state-life">Dead</span></span>',
+            table_part,
+        )
+        self.assertIn(
+            '<span class="state-pair"><span class="dim">since not measured</span><span class="tag tag-bad state-life">Ghost</span></span>',
+            table_part,
+        )
+
+    def test_ghosts_chip_and_count_include_dead_and_ghost_stuck_members(self):
+        out = self._render_dual("#/members?ghost=1")
+        # 3 dead/ghost total: Grug (dead+stuck), Vex (ghost+stuck), Ugga (ghost)
+        self.assertIn("<b>3</b> dead or ghost", out)
+        body = region(out)
+        self.assertIn('href="#/m/Grug"', body)
+        self.assertIn('href="#/m/Vex"', body)
+        self.assertIn('href="#/m/Ugga"', body)
+        self.assertNotIn('href="#/m/Bork"', body)
+
+    def test_profile_header_and_gear_table_render_dual_state(self):
+        reads = {"/api/v2/roster": self.DUAL_ROSTER, "/api/guildgear": self.DUAL_GEAR}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            shutil.copytree(APP, root)
+            (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            code = (
+                "const START = '#/m/Grug';\n%s\n"
+                "const Member = (await import(%s)).default;\n"
+                "const Gear = (await import(%s)).default;\n"
+                "const reads = %s;\n"
+                "const mc = {view: 'member', section: 'members', params: {name: 'Grug'}, query: {}, hash: '#/m/Grug', isPhone: false,"
+                " get: (p) => (p in reads ? {data: reads[p], at: 1, error: null} : {data: undefined, at: 0, error: null, loading: true})};\n"
+                "const gc = {view: 'gear', section: 'members', params: {tab: 'table'}, query: {}, hash: '#/members/gear/table', isPhone: false,"
+                " get: (p) => (p in reads ? {data: reads[p], at: 1, error: null} : {data: undefined, at: 0, error: null, loading: true})};\n"
+                "console.log(JSON.stringify({member: Member.render(mc).s, gear: Gear.render(gc).s}));"
+            ) % (
+                PAGE,
+                json.dumps((root / "views" / "member.js").as_uri()),
+                json.dumps((root / "views" / "gear.js").as_uri()),
+                json.dumps(reads),
+            )
+            proc = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e", code],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertIn('class="state-pair"', got["member"])
+        self.assertIn("Stuck 1h 30m", got["member"])
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', got["member"])
+        self.assertIn('class="state-pair"', got["gear"])
+        self.assertIn("Stuck 1h 30m", got["gear"])
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', got["gear"])
+
+
 if __name__ == "__main__":
     unittest.main()

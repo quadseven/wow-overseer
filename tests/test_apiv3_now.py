@@ -536,6 +536,95 @@ class Attention(unittest.TestCase):
         self.assertEqual(got["data"]["attention_total"], 1)
         self.assertEqual(got["data"]["attention"][0]["kind"], "stalled_family")
 
+    def test_a_dead_or_ghost_stuck_member_emits_stuck_with_life_context(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead",
+            stuck=True,
+            blocker="Died 6 times in 18m",
+            step="Dying in Stranglethorn Vale",
+            since=NOW - 5400,
+        )
+        members[5].update(
+            life="ghost",
+            stuck=True,
+            blocker="4 wipes in 22m on Herod",
+            step="Run wipe in Scarlet Monastery",
+            since=NOW - 2520,
+        )
+        members[6].update(
+            life="alive",
+            stuck=True,
+            blocker="Trainer refused spell",
+            step="Waiting on class quest",
+            since=NOW - 1500,
+        )
+        got = build(roster=roster_payload(members))
+        by_subject = {r["subject"]: r for r in got["data"]["attention"]}
+        self.assertEqual(got["data"]["attention_total"], 3)
+
+        dead_stuck = by_subject["Alphab"]
+        self.assertEqual(dead_stuck["kind"], "stuck")
+        self.assertEqual(dead_stuck["problem"], "Died 6 times in 18m")
+        self.assertEqual(dead_stuck["since"], NOW - 5400)
+        self.assertEqual(dead_stuck["life"], "dead")
+
+        ghost_stuck = by_subject["Beta"]
+        self.assertEqual(ghost_stuck["kind"], "stuck")
+        self.assertEqual(ghost_stuck["problem"], "4 wipes in 22m on Herod")
+        self.assertEqual(ghost_stuck["since"], NOW - 2520)
+        self.assertEqual(ghost_stuck["life"], "ghost")
+
+        alive_stuck = by_subject["Betab"]
+        self.assertEqual(alive_stuck["kind"], "stuck")
+        self.assertEqual(alive_stuck["problem"], "Trainer refused spell")
+        self.assertNotIn("life", alive_stuck)
+
+    def test_stuck_attention_ranks_ahead_of_ordinary_dead_or_ghost(self):
+        members = roster_payload()["members"]
+        members[1].update(life="dead")
+        members[5].update(life="ghost")
+        members[6].update(stuck=True, blocker="held", since=NOW - 1200)
+        got = build(roster=roster_payload(members))
+        kinds = [r["kind"] for r in got["data"]["attention"]]
+        self.assertEqual(kinds[0], "stuck")
+        self.assertEqual(set(kinds[1:]), {"dead", "ghost"})
+
+    def test_family_verdict_prioritizes_stuck_over_dead_or_ghost(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead", stuck=True, blocker="Death loop", since=NOW - 1800
+        )
+        members[5].update(life="ghost")
+        members[6].update(stuck=True, blocker="Held", since=NOW - 900)
+        got = build(roster=roster_payload(members))
+        self.assertEqual(
+            got["data"]["families"][0]["verdict"],
+            {"tone": "warn", "label": "A member is stuck"},
+        )
+        self.assertEqual(
+            got["data"]["families"][1]["verdict"],
+            {"tone": "warn", "label": "A member is stuck"},
+        )
+
+    def test_a_dead_and_stuck_member_in_a_stalled_family_is_still_subsumed(self):
+        members = roster_payload()["members"]
+        members[1].update(
+            life="dead", stuck=True, blocker="Death loop", since=NOW - 1800
+        )
+        members[2].update(
+            life="ghost", stuck=True, blocker="Run wipe", since=NOW - 1200
+        )
+        stall = {
+            "leader": "Alpha",
+            "members": FAMILIES["Alpha"],
+            "since": NOW - 7200,
+            "blocker": "No quest, level or gear change for the family.",
+        }
+        got = build(roster=roster_payload(members, stalls=[stall]))
+        self.assertEqual(got["data"]["attention_total"], 1)
+        self.assertEqual(got["data"]["attention"][0]["kind"], "stalled_family")
+
     def test_a_total_one_failed_source_could_grow_is_null(self):
         members = roster_payload()["members"]
         members[5].update(stuck=True, blocker="held", since=NOW - 3600)

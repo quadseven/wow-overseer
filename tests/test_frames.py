@@ -5,10 +5,18 @@ identical on a panel otherwise: a bot that is genuinely standing still, a
 capture that came back black, and a capture that never happened.
 """
 
+import io
+import json
 import pathlib
 import unittest
+from unittest import mock
+
+from _stub_modules import PYMYSQL, stub_modules
 
 import frames
+
+with stub_modules(pymysql=PYMYSQL):
+    import map_server
 
 JPEG = b"\xff\xd8\xff" + b"body"
 
@@ -127,3 +135,137 @@ class TheEndpointIsWired(unittest.TestCase):
         # The name check admits any 2-12 letters, so the "one per
         # character" bound needs a ceiling of its own (test_frame_store_bound).
         self.assertIn("MAX_FRAMES = 4 * stream.MAX_CHANNELS", self.server)
+
+
+class _FakeFrameHandler(map_server.Handler):
+    def __init__(self, path, body=b"", ctype="image/jpeg", auth=None):
+        self.path = path
+        self.rfile = io.BytesIO(body)
+        self.headers = {"Content-Length": str(len(body))}
+        if ctype is not None:
+            self.headers["Content-Type"] = ctype
+        if auth is not None:
+            self.headers["Authorization"] = auth
+        self.sent = []
+
+    def _send(self, code, ctype, body):
+        self.sent.append((code, ctype, body))
+
+    @property
+    def code(self):
+        return self.sent[-1][0]
+
+    @property
+    def payload(self):
+        return json.loads(self.sent[-1][2])
+
+
+class FramePostGuards(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(map_server._FRAMES)
+        map_server._FRAMES.clear()
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        map_server._FRAMES.clear()
+        map_server._FRAMES.update(self.saved)
+
+    def test_simple_and_missing_content_types_return_415_unread(self):
+        bad_types = (
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data",
+            "multipart/form-data; boundary=----abc",
+            "",
+            None,
+        )
+        for status in (frames.OK, frames.BLACK, frames.FAILED):
+            for ctype in bad_types:
+                with self.subTest(status=status, ctype=ctype):
+                    body = JPEG if status == frames.OK else b"probe"
+                    handler = _FakeFrameHandler(
+                        f"/api/frame?name=Grug&status={status}&detail=csrf-probe",
+                        body=body,
+                        ctype=ctype,
+                    )
+                    handler.do_POST()
+                    self.assertEqual(handler.code, 415)
+                    self.assertEqual(
+                        handler.payload,
+                        {"error": "send image/jpeg or application/json"},
+                    )
+                    self.assertEqual(handler.rfile.tell(), 0)
+                    self.assertEqual(map_server._FRAMES, {})
+
+    def test_ok_requires_image_jpeg_and_refuses_application_json(self):
+        handler = _FakeFrameHandler(
+            "/api/frame?name=Grug&status=ok",
+            body=JPEG,
+            ctype="application/json",
+        )
+        handler.do_POST()
+        self.assertEqual(handler.code, 415)
+        self.assertEqual(handler.rfile.tell(), 0)
+        self.assertEqual(map_server._FRAMES, {})
+
+    def test_non_simple_content_types_are_accepted(self):
+        cases = (
+            (frames.OK, JPEG, "image/jpeg"),
+            (frames.OK, JPEG, "IMAGE/JPEG; charset=binary"),
+            (frames.BLACK, b"", "image/jpeg"),
+            (frames.BLACK, b"", "application/json"),
+            (frames.FAILED, b"", "application/json; charset=utf-8"),
+            (frames.FAILED, b"", "image/jpeg"),
+        )
+        for status, body, ctype in cases:
+            with self.subTest(status=status, ctype=ctype):
+                map_server._FRAMES.clear()
+                handler = _FakeFrameHandler(
+                    f"/api/frame?name=Grug&status={status}&detail=note",
+                    body=body,
+                    ctype=ctype,
+                )
+                handler.do_POST()
+                self.assertEqual(handler.code, 200)
+                self.assertIn("Grug", map_server._FRAMES)
+                self.assertEqual(map_server._FRAMES["Grug"]["status"], status)
+
+    def test_optional_frame_token_refuses_missing_or_wrong_bearer_unread(self):
+        bad_auths = (
+            None,
+            "",
+            "Bearer",
+            "Bearer ",
+            "Bearer wrong-token",
+            "Basic frame-secret",
+            "frame-secret",
+        )
+        with mock.patch.object(map_server, "_FRAME_TOKEN", "frame-secret"):
+            for auth in bad_auths:
+                with self.subTest(auth=auth):
+                    handler = _FakeFrameHandler(
+                        "/api/frame?name=Grug&status=ok",
+                        body=JPEG,
+                        ctype="image/jpeg",
+                        auth=auth,
+                    )
+                    handler.do_POST()
+                    self.assertEqual(handler.code, 401)
+                    self.assertEqual(handler.rfile.tell(), 0)
+                    self.assertEqual(map_server._FRAMES, {})
+
+    def test_optional_frame_token_accepts_matching_bearer(self):
+        with mock.patch.object(map_server, "_FRAME_TOKEN", "frame-secret"):
+            for auth in ("Bearer frame-secret", "bearer frame-secret"):
+                with self.subTest(auth=auth):
+                    map_server._FRAMES.clear()
+                    handler = _FakeFrameHandler(
+                        "/api/frame?name=Grug&status=ok",
+                        body=JPEG,
+                        ctype="image/jpeg",
+                        auth=auth,
+                    )
+                    handler.do_POST()
+                    self.assertEqual(handler.code, 200)
+                    self.assertIn("Grug", map_server._FRAMES)
