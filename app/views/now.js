@@ -227,9 +227,10 @@ function railCard(fam, i, agendas, w, wall) {
     const a = read.data;
     const detail = D.detailLines(a);
     const moved = a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds);
-    meta = html`<span class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}</span><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
+    meta = html`<span class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}</span><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}${a.stalled ? html`<span class="rail-stall warn">${D.stallText(a)}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
   }
-  return html`<div class="fam fam-rail-card" data-family="${fam}"><button type="button" class="rail-stage" data-stage-fam="${fam}" aria-label="Put ${fam}'s family on the main player"><span class="rail-thumb">${thumb}</span><span class="rail-meta">${meta}</span></button></div>`;
+  const stalledCls = D.ok(read) && read.data.stalled ? " is-stalled" : "";
+  return html`<div class="fam fam-rail-card" data-family="${fam}"><button type="button" class="rail-stage${stalledCls}" data-stage-fam="${fam}" aria-label="Put ${fam}'s family on the main player"><span class="rail-thumb">${thumb}</span><span class="rail-meta">${meta}</span></button></div>`;
 }
 
 function familiesSection(ctx, agendas) {
@@ -372,7 +373,7 @@ export default {
     const runsRead = ctx.get("/api/guildruns");
     const gr = guildRuns(runsRead);
     const runs = gr.insideNow();
-    const summary = buildSummary({ eye: ctx.get("/api/eye"), agendas, need, runs });
+    const summary = buildSummary({ eye: ctx.get("/api/eye"), agendas, need, runs, roster: ctx.get("/api/v2/roster") });
     const head = html`${pageHead("Now", summary, realmLine(ctx), "now-head")}
 ${chips(ctx, agendas, need, gr, runs)}`;
     const fams = familiesSection(ctx, agendas);

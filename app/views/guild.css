@@ -87,6 +87,12 @@ a.g-row:hover { background: var(--color-neutral-900); color: var(--color-text); 
 .g-last { font-size: var(--fs-1); text-align: right; color: var(--color-neutral-400); }
 .g-last[data-gt="accent"] { color: var(--color-accent-300); }
 .g-death > i { color: var(--bad); }
+.g-stuck { align-items: flex-start; }
+.g-stuck > i { margin-top: 2px; color: var(--warn); }
+.g-stuck-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.g-stuck-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.g-stuck-reason { font-size: var(--fs-1); color: var(--color-neutral-200); overflow-wrap: anywhere; }
+.g-stuck-note { font-size: var(--fs-1); overflow-wrap: anywhere; }
 
 /* ---- runs -------------------------------------------------------------------- */
 .g-cards { display: flex; flex-direction: column; gap: 10px; }
