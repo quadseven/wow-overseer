@@ -143,7 +143,7 @@ function horizontalPaddingPx(decls, vars = {}) {
   let left = 0;
   let right = 0;
   if (decls.padding) {
-    const parts = decls.padding.trim().split(/\s+/).map((v) => parsePx(v, vars));
+    const parts = decls.padding.trim().split(/\s+/).map((p) => parsePx(p, vars));
     if (parts.length === 1 && parts[0] !== null) {
       left = right = parts[0];
     } else if (parts.length === 2 || parts.length === 3) {
@@ -154,7 +154,7 @@ function horizontalPaddingPx(decls, vars = {}) {
     }
   }
   if (decls["padding-inline"]) {
-    const parts = decls["padding-inline"].trim().split(/\s+/).map((v) => parsePx(v, vars));
+    const parts = decls["padding-inline"].trim().split(/\s+/).map((p) => parsePx(p, vars));
     if (parts.length === 1 && parts[0] !== null) {
       left = right = parts[0];
     } else if (parts.length >= 2) {

@@ -15,11 +15,16 @@ const SOURCE_KIND = {
   pickpocket: "Pickpocket", world: "World drop", starting: "Starting gear",
 };
 
+const CLOSE_DELAY = 180;
+
 let tip = null;     // the hover card
 let scrim = null;   // the phone sheet
 let sheetModal = null;
 let current = 0;    // entry shown
 let anchor = null;
+let pinned = false;
+let closeTimer = 0;
+let suppressFocus = false;
 
 const touchFirst = () => window.matchMedia("(hover: none), (max-width: 759.98px)").matches;
 
@@ -147,13 +152,81 @@ export function lines(payload, fallbackName, art, entry) {
   return L.concat(sourceLines(payload.sources)).concat(wowheadRow(payload.entry || entry || 0));
 }
 
+function clearCloseTimer() {
+  if (!closeTimer) return;
+  clearTimeout(closeTimer);
+  closeTimer = 0;
+}
+
+function isInsideTipOrAnchor(node) {
+  if (!node) return false;
+  if (tip && (node === tip || (typeof tip.contains === "function" && tip.contains(node)))) return true;
+  if (anchor && (node === anchor || (typeof anchor.contains === "function" && anchor.contains(node)))) return true;
+  return false;
+}
+
+function setPinnedState(on, name) {
+  pinned = !!on;
+  if (tip) {
+    if (pinned) {
+      tip.setAttribute("role", "dialog");
+      tip.setAttribute("aria-label", name || "Item");
+    } else {
+      tip.setAttribute("role", "tooltip");
+      tip.removeAttribute("aria-label");
+    }
+  }
+  if (anchor) {
+    if (pinned) anchor.setAttribute("aria-expanded", "true");
+    else anchor.removeAttribute("aria-expanded");
+  }
+}
+
+function scheduleClose() {
+  if (pinned) return;
+  clearCloseTimer();
+  closeTimer = setTimeout(() => {
+    closeTimer = 0;
+    if (!pinned) hide();
+  }, CLOSE_DELAY);
+}
+
+function focusTipLink() {
+  if (!tip || tip.hidden) return;
+  const link = tip.querySelector && tip.querySelector("a[href]");
+  if (link && typeof link.focus === "function") link.focus({ preventScroll: true });
+  else if (typeof tip.focus === "function") tip.focus({ preventScroll: true });
+}
+
+function restoreFocus(el) {
+  if (!el || typeof el.focus !== "function") return;
+  if (el.isConnected === false) return;
+  if (typeof document.contains === "function" && !document.contains(el)) return;
+  suppressFocus = true;
+  try {
+    el.focus({ preventScroll: true });
+  } finally {
+    suppressFocus = false;
+  }
+}
+
 function ensure() {
   if (tip) return;
   tip = document.createElement("div");
   tip.className = "tip tipcard";
   tip.setAttribute("role", "tooltip");
+  tip.setAttribute("tabindex", "-1");
   tip.id = "item-tip";
   tip.hidden = true;
+  tip.addEventListener("pointerover", (e) => {
+    if (e.pointerType !== "mouse") return;
+    clearCloseTimer();
+  });
+  tip.addEventListener("pointerout", (e) => {
+    if (e.pointerType !== "mouse" || pinned) return;
+    if (isInsideTipOrAnchor(e.relatedTarget)) return;
+    scheduleClose();
+  });
   document.body.appendChild(tip);
   scrim = document.createElement("div");
   scrim.className = "scrim";
@@ -185,12 +258,22 @@ function place(el) {
   tip.style.top = (below ? r.bottom + 6 : Math.max(8, r.top - h - 6)) + "px";
 }
 
-export function show(el) {
+export function show(el, opts) {
   ensure();
+  clearCloseTimer();
+  const pin = !!(opts && opts.pin);
+  const phone = touchFirst();
+  if (!phone && anchor && anchor !== el) {
+    anchor.removeAttribute("aria-describedby");
+    anchor.removeAttribute("aria-expanded");
+    setPinnedState(false);
+  }
   const entry = Number(el.getAttribute("data-item")) || 0;
   const name = el.getAttribute("data-name") || el.textContent.trim();
+  if (!phone && !pin && pinned && anchor === el && current === entry && !tip.hidden) {
+    return;
+  }
   current = entry; anchor = el;
-  const phone = touchFirst();
   const body = phone ? scrim.querySelector(".tip-body") : tip;
   const art = phone ? artOf(el) : null;
   fill(body, entry, name, art);
@@ -200,7 +283,7 @@ export function show(el) {
       sheetModal = openModal({
         scrim,
         dialog: scrim.querySelector(".item-sheet") || scrim,
-        onClose: (opts) => hide(opts && opts.quiet),
+        onClose: (o) => hide(o && o.quiet),
         returnFocus: () => anchor,
       });
     }
@@ -209,18 +292,25 @@ export function show(el) {
   } else {
     tip.hidden = false;
     el.setAttribute("aria-describedby", "item-tip");
+    setPinnedState(pin, name);
     place(el);
+    if (pin) focusTipLink();
   }
   if (entry > 0 && peek(path(entry)).data === undefined) {
     load(path(entry)).then(() => {
       if (current !== entry) return;
       fill(phone ? scrim.querySelector(".tip-body") : tip, entry, name, art);
-      if (!phone && anchor) place(anchor);
+      if (!phone && anchor) {
+        place(anchor);
+        if (pinned && document.activeElement === tip) focusTipLink();
+      }
     });
   }
 }
 
 export function hide(quiet) {
+  clearCloseTimer();
+  setPinnedState(false);
   if (tip) tip.hidden = true;
   if (scrim && !scrim.hidden) {
     scrim.hidden = true;
@@ -230,44 +320,87 @@ export function hide(quiet) {
     sheetModal = null;
     m.close({ quiet: !!quiet });
   }
-  if (anchor) anchor.removeAttribute("aria-describedby");
+  if (anchor) {
+    anchor.removeAttribute("aria-describedby");
+    anchor.removeAttribute("aria-expanded");
+  }
   current = 0;
+  anchor = null;
 }
 
 export function install() {
   document.addEventListener("pointerover", (e) => {
     if (e.pointerType !== "mouse") return;
-    const el = e.target.closest("[data-item]");
-    if (el) show(el);
+    const el = e.target && e.target.closest && e.target.closest("[data-item]");
+    if (!el) return;
+    clearCloseTimer();
+    if (anchor === el && tip && !tip.hidden) return;
+    show(el);
   });
   document.addEventListener("pointerout", (e) => {
-    if (e.pointerType !== "mouse") return;
-    const el = e.target.closest("[data-item]");
-    if (el && !el.contains(e.relatedTarget)) hide();
+    if (e.pointerType !== "mouse" || pinned) return;
+    const el = e.target && e.target.closest && e.target.closest("[data-item]");
+    if (el && anchor === el && !isInsideTipOrAnchor(e.relatedTarget)) scheduleClose();
   });
   document.addEventListener("focusin", (e) => {
-    const el = e.target.closest && e.target.closest("[data-item]");
+    if (suppressFocus) return;
+    const el = e.target && e.target.closest && e.target.closest("[data-item]");
     if (el && !touchFirst()) show(el);
   });
   document.addEventListener("focusout", (e) => {
-    const el = e.target.closest && e.target.closest("[data-item]");
-    if (el && !touchFirst()) hide();
+    if (touchFirst() || !tip || tip.hidden) return;
+    const fromTrigger = e.target && e.target.closest && e.target.closest("[data-item]");
+    const fromTip = e.target === tip || (typeof tip.contains === "function" && tip.contains(e.target));
+    if (!fromTrigger && !fromTip) return;
+    if (e.relatedTarget) {
+      if (!isInsideTipOrAnchor(e.relatedTarget)) hide();
+      return;
+    }
+    const check = () => {
+      if (!tip || tip.hidden) return;
+      if (!isInsideTipOrAnchor(document.activeElement)) hide();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(check);
+    else check();
   });
   document.addEventListener("click", (e) => {
-    const el = e.target.closest("[data-item]");
-    if (!el) return;
-    e.preventDefault();
-    if (!touchFirst()) return;
-    if (scrim && !scrim.hidden && anchor === el) hide();
-    else show(el);
+    const el = e.target && e.target.closest && e.target.closest("[data-item]");
+    if (el) {
+      e.preventDefault();
+      if (touchFirst()) {
+        if (scrim && !scrim.hidden && anchor === el) hide();
+        else show(el);
+      } else if (pinned && anchor === el && tip && !tip.hidden) {
+        hide();
+        restoreFocus(el);
+      } else {
+        show(el, { pin: true });
+      }
+      return;
+    }
+    if (!touchFirst() && pinned && tip && !tip.hidden && !isInsideTipOrAnchor(e.target)) {
+      const prev = anchor;
+      hide();
+      restoreFocus(prev);
+    }
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && tip && !tip.hidden) {
       e.preventDefault();
+      const wasPinned = pinned;
+      const prev = anchor;
       hide();
+      if (wasPinned) restoreFocus(prev);
     }
   });
   window.addEventListener("hashchange", () => hide(true));
-  window.addEventListener("scroll", () => { if (tip && !tip.hidden) hide(); }, { passive: true });
+  window.addEventListener("scroll", () => {
+    if (!tip || tip.hidden) return;
+    if (pinned) {
+      if (anchor) place(anchor);
+    } else {
+      hide();
+    }
+  }, { passive: true });
 }
 
