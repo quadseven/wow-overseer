@@ -848,9 +848,45 @@ class TheTouchTargets(unittest.TestCase):
             rendered["dot"]
             + '<div class="where-who"><a href="#/m/Zug">Zug</a></div>'
             + '<a class="back" href="#/now">Now</a>'
+            + '<div class="wm-controls">'
+            + '<div class="wm-zoom">'
+            + '<button type="button" class="wm-btn" data-zoom="in" aria-label="Zoom in"><i class="ph ph-plus" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn" data-zoom="out" aria-label="Zoom out"><i class="ph ph-minus" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn" data-zoom="reset" aria-label="Reset view"><i class="ph ph-arrows-in" aria-hidden="true"></i></button>'
+            + "</div>"
+            + '<div class="wm-pan" role="group" aria-label="Pan map">'
+            + '<button type="button" class="wm-btn wm-pan-up" data-pan="up" aria-label="Pan up"><i class="ph ph-caret-up" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-left" data-pan="left" aria-label="Pan left"><i class="ph ph-caret-left" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-right" data-pan="right" aria-label="Pan right"><i class="ph ph-caret-right" aria-hidden="true"></i></button>'
+            + '<button type="button" class="wm-btn wm-pan-down" data-pan="down" aria-label="Pan down"><i class="ph ph-caret-down" aria-hidden="true"></i></button>'
+            + "</div></div>"
         )
         res = self._run_touch_audit("map", markup)
         self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_world_map_focus_visible_styles_cover_interactive_controls(self):
+        css = (APP / "views" / "now.css").read_text(encoding="utf-8")
+        focus_rule = next(
+            (line for line in css.splitlines() if ".wm-cluster:focus-visible" in line),
+            None,
+        )
+        self.assertIsNotNone(focus_rule)
+        for sel in (
+            ".wm-dot:focus-visible",
+            ".wm-observer:focus-visible",
+            ".wm-cluster:focus-visible",
+            ".wm-zone:focus-visible",
+            ".wm-btn:focus-visible",
+            ".wm-svg:focus-visible",
+        ):
+            self.assertIn(sel, focus_rule)
+        self.assertIn("outline: 2px solid var(--color-accent)", focus_rule)
+        self.assertRegex(
+            css, r"\.wm-svg:focus-visible\s*\{[^}]*outline-offset:\s*-\d+px"
+        )
+        self.assertRegex(
+            css, r"\.wm-zone:hover,\s*\.wm-zone:focus-visible\s*\{[^}]*fill:"
+        )
 
     def test_histogram_tap_shows_nearest_point_value(self):
         script = (

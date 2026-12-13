@@ -221,7 +221,10 @@ window.addEventListener("touchstart", (e) => {
   endOnce(e.target, () => hold.touchEnd());
 }, { passive: true });
 // Turning the screen across the breakpoint redraws the current view once.
-onCross(() => draw(true));
+onCross(() => {
+  if (!isPhone()) shell.closeMore(true);
+  draw(true);
+});
 window.addEventListener("scroll", () => hold.scrolled(), { passive: true });
 window.addEventListener("scrollend", () => hold.scrollEnd(), { passive: true });
 window.addEventListener("overseer:redraw", () => draw(true));
@@ -280,6 +283,7 @@ api.onChange((path, changed) => {
 window.addEventListener("hashchange", () => {
   if (update.reloadIfPending()) return;
   search.close(true);
+  shell.closeMore(true);
   route();
 });
 
@@ -289,6 +293,7 @@ document.addEventListener("click", (e) => {
   if (!a) return;
   const what = a.getAttribute("data-action");
   if (what === "search") { e.preventDefault(); search.open(); }
+  else if (what === "more") { e.preventDefault(); shell.toggleMore(root); }
   else if (what === "theme") { e.preventDefault(); toggleTheme(); }
   else if (what === "retry") { e.preventDefault(); api.refreshNow(); }
   else if (what === "skip") { e.preventDefault(); main.focus(); }
