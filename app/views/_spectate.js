@@ -429,7 +429,7 @@ export function bind(main) {
     kept.recAttempt = document.createElement("span");
     kept.recAttempt.className = "muted sp-rec-attempt";
     kept.recAttempt.setAttribute("data-spectate-rec-attempt", "");
-    kept.recRow.append(kept.recText, kept.recAttempt);
+    if (typeof kept.recRow.append === "function") kept.recRow.append(kept.recText, kept.recAttempt);
     kept.recBar = document.createElement("div");
     kept.recBar.className = "sp-rec-bar";
     kept.recBar.setAttribute("role", "progressbar");
@@ -440,7 +440,7 @@ export function bind(main) {
     kept.recBar.hidden = true;
     kept.recFill = document.createElement("div");
     kept.recFill.className = "sp-rec-fill";
-    kept.recBar.append(kept.recFill);
+    if (typeof kept.recBar.append === "function") kept.recBar.append(kept.recFill);
     kept.retryBtn = document.createElement("button");
     kept.retryBtn.type = "button";
     kept.retryBtn.className = "btn btn-secondary sp-btn sp-retry";
@@ -450,7 +450,7 @@ export function bind(main) {
     if (typeof kept.retryBtn.addEventListener === "function") {
       kept.retryBtn.addEventListener("click", retryStreamNow);
     }
-    kept.recovery.append(kept.recRow, kept.recBar, kept.retryBtn);
+    if (typeof kept.recovery.append === "function") kept.recovery.append(kept.recRow, kept.recBar, kept.retryBtn);
     kept.status = document.createElement("p");
     kept.status.className = "muted sp-note";
     kept.player = makePlayer(kept.video, (text, kind, detail) => {
