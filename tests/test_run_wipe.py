@@ -426,7 +426,10 @@ class _WipeCursor:
                     self.rowcount = 1
             return
         if "overseer_death" in lower:
-            self.rows = list(self.deaths)
+            # The deaths read asks for the members by name, one batch at a
+            # time: a batch sees only the deaths of the names it asked for.
+            asked = {str(p) for p in params[:-1]}
+            self.rows = [d for d in self.deaths if str(d.get("name")) in asked]
             return
         if "from characters" in lower:
             self.rows = [
@@ -461,6 +464,50 @@ class _BrokenCursor:
 
     def fetchall(self):
         return []
+
+
+class _LevelReads:
+    """A cursor that answers the characters read one execute at a time and
+    counts the reads, so a test sees the batches the helper asks for."""
+
+    def __init__(self, levels, fault_on=0):
+        self.levels = dict(levels)
+        self.fault_on = fault_on
+        self.reads = []
+        self.rows = []
+        self.rowcount = 0
+
+    def execute(self, sql, params=()):
+        self.reads.append(tuple(params))
+        if len(self.reads) == self.fault_on:
+            raise PYMYSQL.err.MySQLError(2006, "the read failed")
+        self.rows = [{"name": str(p), "level": self.levels.get(str(p))} for p in params]
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _DeathReads:
+    """A cursor that answers the deaths read the way the realm answers one
+    IN (...): a batch sees only the deaths of the names it asked for."""
+
+    def __init__(self, deaths, fault_on=0):
+        self.deaths = list(deaths)
+        self.fault_on = fault_on
+        self.reads = []
+        self.rows = []
+        self.rowcount = 0
+
+    def execute(self, sql, params=()):
+        # The read's last parameter is the window's seconds, not a name.
+        self.reads.append(tuple(params[:-1]))
+        if len(self.reads) == self.fault_on:
+            raise PYMYSQL.err.MySQLError(2006, "the read failed")
+        asked = set(self.reads[-1])
+        self.rows = [dict(d) for d in self.deaths if str(d.get("name")) in asked]
+
+    def fetchall(self):
+        return list(self.rows)
 
 
 class TheRunWipePass(unittest.TestCase):
@@ -762,6 +809,97 @@ class TheRunWipePassReadsInSteps(unittest.TestCase):
             _BrokenCursor(), downs, {RUN: ["Clunk", "Brann"]}
         )
         self.assertEqual((ended, released), (0, []))
+
+
+class TheRunWipeReadsStayBounded(unittest.TestCase):
+    """The Elder's unbounded-growth findings on the reads the pass judges
+    with: the characters levels and the run's own deaths are asked in
+    batches of _RUN_WIPE_NAME_BATCH names, so each IN (...) clause is
+    bounded however many members the realm's inside runs hold, every member
+    is still read, and a batch that faults judges nothing - the same
+    fail-safe the pass had when it read whole."""
+
+    def test_the_level_read_asks_in_batches_and_loses_no_name(self):
+        names = [f"Member{i:02d}" for i in range(5)]
+        levels = {n: 60 - i for i, n in enumerate(names)}
+        cur = _LevelReads(levels)
+        with mock.patch.object(bridge, "_RUN_WIPE_NAME_BATCH", 2):
+            got = bridge._run_wipe_char_levels(cur, names, {})
+        self.assertEqual(got, levels)
+        self.assertEqual(
+            [list(r) for r in cur.reads], [names[:2], names[2:4], names[4:]]
+        )
+
+    def test_a_level_batch_fault_judges_nothing(self):
+        cur = _LevelReads({"A": 60}, fault_on=2)
+        with mock.patch.object(bridge, "_RUN_WIPE_NAME_BATCH", 2):
+            self.assertIsNone(bridge._run_wipe_char_levels(cur, ["A", "B", "C"], {}))
+        # The first batch read, then the fault: the pass judges nothing.
+        self.assertEqual(len(cur.reads), 2)
+
+    def test_the_deaths_read_asks_in_batches_and_loses_no_death(self):
+        rows = [death(10 + i, "Brann") for i in range(5)] + [
+            death(120, "Clunk", map_id=1)
+        ]
+        cur = _DeathReads(rows)
+        with mock.patch.object(bridge, "_RUN_WIPE_NAME_BATCH", 2):
+            run_deaths, run_levels = bridge._run_wipe_run_deaths(
+                cur,
+                ["Brann", "Clunk", "Hurk"],
+                NOW,
+                {"Brann": RUN, "Clunk": RUN, "Hurk": RUN},
+                {RUN: NOW - 3600},
+                {RUN: MAP},
+                {"Brann": 60, "Clunk": 60, "Hurk": 60},
+            )
+        # Clunk's death is in another map and two hours old, Hurk's batch
+        # holds none of its own: only Brann's deaths are the run's business.
+        self.assertEqual([d["name"] for d in run_deaths], ["Brann"] * 5)
+        self.assertEqual(run_levels, {"Brann": 60})
+        self.assertEqual([list(r) for r in cur.reads], [["Brann", "Clunk"], ["Hurk"]])
+
+    def test_a_deaths_batch_fault_judges_nothing(self):
+        cur = _DeathReads(two_wipe_deaths(), fault_on=2)
+        with mock.patch.object(bridge, "_RUN_WIPE_NAME_BATCH", 2):
+            self.assertIsNone(
+                bridge._run_wipe_run_deaths(
+                    cur,
+                    ["Clunk", "Brann", "Hurk"],
+                    NOW,
+                    {"Clunk": RUN, "Brann": RUN, "Hurk": RUN},
+                    {RUN: NOW - 3600},
+                    {RUN: MAP},
+                    {"Clunk": 60, "Brann": 60, "Hurk": 60},
+                )
+            )
+        self.assertEqual(len(cur.reads), 2)
+
+    def test_the_pass_judges_the_same_way_through_batched_reads(self):
+        # A run of three judged with a batch smaller than its member list:
+        # the reads chunk, the judgment and the ending are what they were.
+        cur = _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60,Hurk:healer:priest:60",
+                )
+            ],
+            two_wipe_deaths(),
+        )
+        with mock.patch.object(bridge, "_RUN_WIPE_NAME_BATCH", 2):
+            with mock.patch.object(bridge.log, "info") as info:
+                ended, released = bridge._run_wipe_pass(cur)
+        self.assertEqual(ended, 1)
+        self.assertEqual(sorted(released), ["Brann", "Clunk", "Hurk"])
+        char_reads = [p for sql, p in cur.calls if "from characters" in sql.lower()]
+        self.assertEqual([len(p) for p in char_reads], [2, 1])
+        death_reads = [p for sql, p in cur.calls if "overseer_death" in sql.lower()]
+        self.assertEqual([len(p) - 1 for p in death_reads], [2, 1])
+        self.assertTrue(info.call_args_list)
+
+    def test_the_batch_bound_is_a_constant_the_reads_share(self):
+        self.assertEqual(bridge._RUN_WIPE_NAME_BATCH, 500)
 
 
 if __name__ == "__main__":

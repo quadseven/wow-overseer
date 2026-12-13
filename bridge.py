@@ -36912,6 +36912,12 @@ def _follow_guild_runs() -> int:
     return changed
 
 
+# The members' reads (the characters levels, the run's own deaths) ask in
+# batches of this many names, so each IN (...) clause is bounded however
+# many members the realm's inside runs hold.
+_RUN_WIPE_NAME_BATCH = 500
+
+
 def _run_wipe_pass(cur) -> tuple:
     """End an inside guild run once, as abandoned, when two or more of its
     members keep dying inside that run's instance (the run-wipe kind).
@@ -37025,43 +37031,53 @@ def _run_wipe_index(runs) -> tuple:
 
 
 def _run_wipe_char_levels(cur, names, levels) -> dict | None:
-    """Each member's level now, read off characters into levels; None when
-    the read fails, so the caller aborts the pass without judging."""
-    marks = ",".join(["%s"] * len(names))
-    try:
-        cur.execute(
-            "SELECT name, level FROM characters WHERE name IN (" + marks + ")",
-            tuple(names),
+    """Each member's level now, read off characters into levels in batches of
+    _RUN_WIPE_NAME_BATCH names, so the read stays bounded however many members
+    the runs hold; None when the read fails, so the caller aborts the pass
+    without judging."""
+    for start in range(0, len(names), _RUN_WIPE_NAME_BATCH):
+        batch = names[start:start + _RUN_WIPE_NAME_BATCH]
+        try:
+            cur.execute(
+                "SELECT name, level FROM characters WHERE name IN ("
+                + ",".join(["%s"] * len(batch)) + ")",
+                tuple(batch),
+            )
+        except pymysql.err.MySQLError:
+            log.exception(
+                "run wipe: the members' levels could not be read; no run is judged"
+            )
+            return None
+        levels.update(
+            {
+                str(r["name"]): int(r.get("level") or 0)
+                for r in cur.fetchall()
+                if r.get("name") and r.get("level") is not None
+            }
         )
-    except pymysql.err.MySQLError:
-        log.exception(
-            "run wipe: the members' levels could not be read; no run is judged"
-        )
-        return None
-    levels.update(
-        {
-            str(r["name"]): int(r.get("level") or 0)
-            for r in cur.fetchall()
-            if r.get("name") and r.get("level") is not None
-        }
-    )
     return levels
 
 
 def _run_wipe_run_deaths(cur, names, now, run_of, run_started, run_map, levels):
     """The deaths that are this pass's business - each is a member's own
     run, in that run's instance map, after the run entered - with the level
-    each dying member is judged at; None when the read fails, so the caller
-    aborts the pass without judging."""
-    try:
-        cur.execute(
-            deathloop.SQL.format(holes=",".join(["%s"] * len(names))),
-            (*names, deathloop.SLOW_READ_SECONDS),
-        )
-    except pymysql.err.MySQLError:
-        log.exception("run wipe: the deaths could not be read; no run is judged")
-        return None
-    deaths = list(cur.fetchall())
+    each dying member is judged at. The read asks in batches of
+    _RUN_WIPE_NAME_BATCH names, so it stays bounded however many members the
+    runs hold, and each member's deaths come whole from its own batch's
+    ORDER BY id. None when the read fails, so the caller aborts the pass
+    without judging."""
+    deaths: list[dict] = []
+    for start in range(0, len(names), _RUN_WIPE_NAME_BATCH):
+        batch = names[start:start + _RUN_WIPE_NAME_BATCH]
+        try:
+            cur.execute(
+                deathloop.SQL.format(holes=",".join(["%s"] * len(batch))),
+                (*batch, deathloop.SLOW_READ_SECONDS),
+            )
+        except pymysql.err.MySQLError:
+            log.exception("run wipe: the deaths could not be read; no run is judged")
+            return None
+        deaths += list(cur.fetchall())
     # A death counts for a run only when it is that member's run, in that run's
     # instance map, and after the run entered.
     run_deaths: list[dict] = []
