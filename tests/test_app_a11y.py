@@ -265,6 +265,378 @@ console.log(JSON.stringify(out));
         )
 
 
+DESKTOP_TIP_DOM = r"""
+class TipEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.hidden = false;
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.style = {};
+    this.id = "";
+    this.className = "";
+    this.isConnected = true;
+    this._markup = "";
+    this._rect = { left: 10, top: 300, right: 200, bottom: 321 };
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === "id") this.id = ""; }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === "[data-item]" && "data-item" in cur.attrs) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  set innerHTML(v) {
+    this._markup = String(v);
+    this.children = [];
+    const m = this._markup.match(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]*)<\/a>/);
+    if (m) {
+      const a = new TipEl("a", { href: m[1] });
+      a._text = m[2];
+      this.appendChild(a);
+    }
+    if (this._markup.includes("tip-body")) {
+      const body = new TipEl("div", { class: "tip-body tipcard" });
+      const close = new TipEl("button", { class: "close" });
+      this.appendChild(body);
+      this.appendChild(close);
+    }
+  }
+  get innerHTML() { return this._markup; }
+  querySelector(sel) {
+    for (const c of this.children) {
+      if (sel === "a[href]" && c.tagName === "A" && c.hasAttribute("href")) return c;
+      if (sel === ".tip-body" && (c.className || "").includes("tip-body")) return c;
+      if (sel === ".close" && (c.className || "").includes("close")) return c;
+      const hit = c.querySelector(sel);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  focus() {
+    globalThis.document.activeElement = this;
+    (docListeners.focusin || []).forEach((fn) => fn({ target: this }));
+  }
+  get textContent() { return this._text || this.attrs["data-name"] || ""; }
+  get offsetHeight() { return 200; }
+  getBoundingClientRect() { return this._rect; }
+}
+const docListeners = {};
+const winListeners = {};
+const timers = new Map();
+let nextTimer = 1;
+const rafQueue = [];
+globalThis.setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; };
+globalThis.clearTimeout = (id) => { timers.delete(id); };
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+const flushTimers = () => {
+  const entries = [...timers.entries()];
+  timers.clear();
+  for (const [, t] of entries) t.fn();
+};
+const flushRaf = () => {
+  while (rafQueue.length) rafQueue.shift()();
+};
+const body = new TipEl("body");
+globalThis.document = {
+  body,
+  activeElement: null,
+  createElement: (t) => new TipEl(t),
+  addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
+  getElementById: (id) => body.children.find((c) => c.id === id) || null,
+  contains: (el) => !!el && el.isConnected !== false,
+};
+globalThis.window = {
+  innerWidth: 1280,
+  innerHeight: 800,
+  matchMedia: () => ({ matches: false }),
+  addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
+};
+const emit = (map, type, ev = {}) => {
+  const e = { pointerType: "mouse", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...ev };
+  (map[type] || []).forEach((fn) => fn(e));
+  return e;
+};
+"""
+
+
+class TheDesktopItemTooltip(unittest.TestCase):
+    def _run(self, body_script, api_stub=API_STUB):
+        files = {
+            "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "api.js": api_stub,
+        }
+        return node_dir(files, DESKTOP_TIP_DOM + body_script)
+
+    def test_hover_grace_timer_allows_moving_onto_tip_and_dismisses_on_leave(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item = new TipEl("a", { "data-item": "2042", "data-name": "Staff of Westfall", href: "https://example.com" });
+document.body.appendChild(item);
+
+emit(docListeners, "pointerover", { target: item });
+const tip = document.getElementById("item-tip");
+const out = {
+  shown_on_hover: !tip.hidden,
+  role_tooltip: tip.getAttribute("role"),
+  tabindex: tip.getAttribute("tabindex"),
+  describedby: item.getAttribute("aria-describedby"),
+  expanded_unpinned: item.getAttribute("aria-expanded"),
+};
+
+// Leaving trigger across the 6px gap schedules a grace timer without hiding immediately.
+emit(docListeners, "pointerout", { target: item, relatedTarget: document.body });
+out.stays_open_during_grace = !tip.hidden && timers.size === 1;
+
+// Moving onto #item-tip cancels the close timer and keeps the card open.
+emit(tip.listeners, "pointerover", { target: tip });
+out.timer_cleared_on_tip_enter = timers.size === 0;
+flushTimers();
+out.stays_open_on_tip = !tip.hidden;
+
+// Leaving #item-tip schedules dismissal and hides after the grace timer fires.
+emit(tip.listeners, "pointerout", { target: tip, relatedTarget: document.body });
+out.scheduled_on_tip_leave = !tip.hidden && timers.size === 1;
+flushTimers();
+out.hidden_after_grace = tip.hidden && item.getAttribute("aria-describedby") === null;
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "shown_on_hover": True,
+                "role_tooltip": "tooltip",
+                "tabindex": "-1",
+                "describedby": "item-tip",
+                "expanded_unpinned": None,
+                "stays_open_during_grace": True,
+                "timer_cleared_on_tip_enter": True,
+                "stays_open_on_tip": True,
+                "scheduled_on_tip_leave": True,
+                "hidden_after_grace": True,
+            },
+        )
+
+    def test_escape_pinning_focus_transfer_and_outside_click_restoration(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item = new TipEl("a", { "data-item": "2042", "data-name": "Staff of Westfall", href: "https://example.com" });
+const other = new TipEl("button", { id: "other" });
+document.body.appendChild(item);
+document.body.appendChild(other);
+
+// Unpinned Escape dismisses without moving focus.
+other.focus();
+emit(docListeners, "pointerover", { target: item });
+const tip = document.getElementById("item-tip");
+const escUnpinned = emit(docListeners, "keydown", { key: "Escape" });
+const out = {
+  unpinned_escape_hides: tip.hidden && escUnpinned.defaultPrevented,
+  unpinned_escape_keeps_focus: document.activeElement === other,
+};
+
+// Desktop click / Enter pins card, switches role to dialog, sets aria-expanded, focuses Wowhead link.
+item.focus();
+const clickEv = emit(docListeners, "click", { target: item });
+const link = tip.querySelector("a[href]");
+out.click_prevented = clickEv.defaultPrevented;
+out.pinned_open = !tip.hidden;
+out.pinned_role = tip.getAttribute("role");
+out.pinned_label = tip.getAttribute("aria-label");
+out.pinned_expanded = item.getAttribute("aria-expanded");
+out.focused_wowhead_link = !!link && document.activeElement === link;
+
+// Escape on pinned card hides it, resets semantics, and restores focus to anchor.
+emit(docListeners, "keydown", { key: "Escape" });
+out.pinned_escape_hides = tip.hidden;
+out.role_reset = tip.getAttribute("role");
+out.label_cleared = tip.getAttribute("aria-label");
+out.expanded_cleared = item.getAttribute("aria-expanded");
+out.escape_restores_focus = document.activeElement === item;
+
+// Outside click closes pinned card and restores focus to anchor.
+emit(docListeners, "click", { target: item });
+emit(docListeners, "click", { target: other });
+out.outside_click_closes_and_restores = tip.hidden && document.activeElement === item;
+
+// Second click on anchor toggles pinned card closed and restores focus.
+emit(docListeners, "click", { target: item });
+emit(docListeners, "click", { target: item });
+out.second_click_toggles_off = tip.hidden && document.activeElement === item;
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "unpinned_escape_hides": True,
+                "unpinned_escape_keeps_focus": True,
+                "click_prevented": True,
+                "pinned_open": True,
+                "pinned_role": "dialog",
+                "pinned_label": "Staff of Westfall",
+                "pinned_expanded": "true",
+                "focused_wowhead_link": True,
+                "pinned_escape_hides": True,
+                "role_reset": "tooltip",
+                "label_cleared": None,
+                "expanded_cleared": None,
+                "escape_restores_focus": True,
+                "outside_click_closes_and_restores": True,
+                "second_click_toggles_off": True,
+            },
+        )
+
+    def test_async_load_while_pinned_focuses_tip_then_moves_focus_to_link(self):
+        async_api = r"""
+const cache = {};
+const waiters = {};
+export const peek = (p) => (p in cache ? { data: cache[p] } : { data: undefined });
+export const load = (p) => new Promise((resolve) => { waiters[p] = resolve; });
+export const __resolve = (p, data) => { cache[p] = data; const fn = waiters[p]; delete waiters[p]; if (fn) fn(); };
+"""
+        got = self._run(
+            r"""
+const api = await import("./api.js");
+const T = await import("./tooltip.js");
+T.install();
+const item1 = new TipEl("a", { "data-item": "100", "data-name": "Pending Blade", href: "https://example.com" });
+const item2 = new TipEl("a", { "data-item": "200", "data-name": "Other Blade", href: "https://example.com" });
+document.body.appendChild(item1);
+document.body.appendChild(item2);
+
+// Pin before /api/item resolves: focus lands on #item-tip.
+emit(docListeners, "click", { target: item1 });
+const tip = document.getElementById("item-tip");
+const out = { focused_tip_while_loading: document.activeElement === tip };
+
+// Resolve load while focus is still on #item-tip: focus moves to Open on Wowhead link.
+api.__resolve("/api/item?entry=100", { entry: 100, name: "Pending Blade", tooltip: { name: "Pending Blade", quality: 3 } });
+await Promise.resolve();
+await Promise.resolve();
+const link1 = tip.querySelector("a[href]");
+out.moved_focus_to_link = !!link1 && document.activeElement === link1;
+
+// If focus moved off #item-tip before load resolves, do not steal focus.
+emit(docListeners, "click", { target: item2 });
+item2.focus();
+api.__resolve("/api/item?entry=200", { entry: 200, name: "Other Blade", tooltip: { name: "Other Blade", quality: 3 } });
+await Promise.resolve();
+await Promise.resolve();
+out.did_not_steal_focus = document.activeElement === item2;
+
+console.log(JSON.stringify(out));
+""",
+            api_stub=async_api,
+        )
+        self.assertEqual(
+            got,
+            {
+                "focused_tip_while_loading": True,
+                "moved_focus_to_link": True,
+                "did_not_steal_focus": True,
+            },
+        )
+
+    def test_focusout_persistence_scroll_guard_and_rapid_trigger_switching(self):
+        got = self._run(
+            r"""
+const T = await import("./tooltip.js");
+T.install();
+const item1 = new TipEl("a", { "data-item": "101", "data-name": "First Item", href: "https://example.com" });
+const item2 = new TipEl("a", { "data-item": "102", "data-name": "Second Item", href: "https://example.com" });
+const outside = new TipEl("button", { id: "outside" });
+document.body.appendChild(item1);
+document.body.appendChild(item2);
+document.body.appendChild(outside);
+
+// focusin shows tooltip; focusout into #item-tip (direct relatedTarget or null+rAF) keeps it open.
+item1.focus();
+emit(docListeners, "focusin", { target: item1 });
+const tip = document.getElementById("item-tip");
+const link = tip.querySelector("a[href]");
+emit(docListeners, "focusout", { target: item1, relatedTarget: link });
+const out = { stays_open_on_focus_into_tip: !tip.hidden };
+
+tip.focus();
+emit(docListeners, "focusout", { target: item1, relatedTarget: null });
+flushRaf();
+out.stays_open_on_null_related_target_when_active_in_tip = !tip.hidden;
+
+// Moving focus outside both anchor and #item-tip hides it.
+outside.focus();
+emit(docListeners, "focusout", { target: tip, relatedTarget: outside });
+out.hides_on_focusout_outside = tip.hidden;
+
+// Scroll hides unpinned tooltip, but keeps pinned card open and repositions it.
+emit(docListeners, "pointerover", { target: item1 });
+emit(winListeners, "scroll");
+out.scroll_hides_unpinned = tip.hidden;
+
+emit(docListeners, "click", { target: item1 });
+item1._rect = { left: 40, top: 120, right: 200, bottom: 140 };
+emit(winListeners, "scroll");
+out.scroll_keeps_pinned_and_repositions = !tip.hidden && tip.style.left === "40px";
+
+// Rapid trigger switching unpins previous card, clears aria-expanded, cancels close timer, shows new item.
+emit(docListeners, "pointerover", { target: item2 });
+out.switch_clears_prev_expanded = item1.getAttribute("aria-expanded") === null;
+out.switch_unpins_role = tip.getAttribute("role") === "tooltip";
+out.switch_shows_second = !tip.hidden && item2.getAttribute("aria-describedby") === "item-tip";
+
+// Pending close timer from item2 is canceled when switching back to item1.
+emit(docListeners, "pointerout", { target: item2, relatedTarget: document.body });
+emit(docListeners, "pointerover", { target: item1 });
+flushTimers();
+out.switch_cancels_pending_close = !tip.hidden && item1.getAttribute("aria-describedby") === "item-tip";
+
+console.log(JSON.stringify(out));
+"""
+        )
+        self.assertEqual(
+            got,
+            {
+                "stays_open_on_focus_into_tip": True,
+                "stays_open_on_null_related_target_when_active_in_tip": True,
+                "hides_on_focusout_outside": True,
+                "scroll_hides_unpinned": True,
+                "scroll_keeps_pinned_and_repositions": True,
+                "switch_clears_prev_expanded": True,
+                "switch_unpins_role": True,
+                "switch_shows_second": True,
+                "switch_cancels_pending_close": True,
+            },
+        )
+
+
 class TheHistogram(unittest.TestCase):
     def draw(self, bins):
         script = (
@@ -1084,21 +1456,31 @@ class TheItemCardLines(unittest.TestCase):
         self.assertIn("justify-content: space-between", rules[".tipcard .ln"])
 
     def test_every_card_colour_reads_at_4_5_on_the_card(self):
-        dark = themes()["dark"]
-        ground = dark["--tip-bg"]
-        colours = []
-        for sel, body in tipcard_rules().items():
-            for value in re.findall(r"(?<![\w-])color:\s*([^;]+);", body):
-                value = value.strip()
-                if value.startswith("var("):
-                    value = dark[value[4:-1]]
-                if value == "currentColor":
-                    continue
-                colours.append((sel, value))
-        self.assertGreaterEqual(len(colours), 12)
-        for sel, value in colours:
-            with self.subTest(sel=sel, colour=value):
-                self.assertGreaterEqual(contrast(value, ground), 4.5)
+        rules = tipcard_rules()
+        self.assertIn(".tipcard a", rules)
+        self.assertIn(".tipcard a:hover", rules)
+        self.assertIn(".tipcard a:focus-visible", rules)
+        css = re.sub(
+            r"/\*.*?\*/", "", (APP / "app.css").read_text(encoding="utf-8"), flags=re.S
+        )
+        tip_block = re.search(r"(?m)^\.tip\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(tip_block)
+        self.assertNotIn("pointer-events: none", tip_block.group(1))
+        for theme_name, palette in themes().items():
+            ground = palette["--tip-bg"]
+            colours = []
+            for sel, body in rules.items():
+                for value in re.findall(r"(?<![\w-])color:\s*([^;]+);", body):
+                    value = value.strip()
+                    if value.startswith("var("):
+                        value = palette[value[4:-1]]
+                    if value == "currentColor":
+                        continue
+                    colours.append((sel, value))
+            self.assertGreaterEqual(len(colours), 14)
+            for sel, value in colours:
+                with self.subTest(theme=theme_name, sel=sel, colour=value):
+                    self.assertGreaterEqual(contrast(value, ground), 4.5)
 
     def test_a_long_line_wraps_inside_a_375px_phone(self):
         # A flex child will not shrink below its longest word unless its

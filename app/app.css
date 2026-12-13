@@ -321,7 +321,7 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
   position: fixed; z-index: 40; width: 280px; background: var(--tip-bg); color: var(--tip-text);
   border-radius: 8px; box-shadow: 0 0 0 1px var(--tip-ring), 0 16px 40px rgba(0, 0, 0, .55);
   padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; font-size: 13px;
-  line-height: 1.45; pointer-events: none;
+  line-height: 1.45;
 }
 .tip[hidden] { display: none; }
 /* The card's lines, the same in the hover card and the phone sheet
@@ -349,6 +349,8 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
 .tipcard .ticon.noicon { display: inline-grid; place-items: center; font-size: 11px; color: var(--tip-dim); background: #292b31; box-shadow: 0 0 0 1px var(--tip-ring); }
 .tipcard .tq0 { color: #9d9d9d; } .tipcard .tq1 { color: #e9e9ed; } .tipcard .tq2 { color: #1eff00; }
 .tipcard .tq3 { color: #3d8ff0; } .tipcard .tq4 { color: #b16cf0; } .tipcard .tq5 { color: #ff8000; }
+.tipcard a { color: var(--tip-link); }
+.tipcard a:hover, .tipcard a:focus-visible { color: var(--tip-link-hover); outline-color: var(--tip-link); }
 
 /* ---- Sheets and dialogs --------------------------------------------------- */
 .scrim {
