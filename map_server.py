@@ -7500,7 +7500,13 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > frames.MAX_FRAME_BYTES:
             self._send(413, "application/json", b'{"error": "frame too large"}')
             return
-        body = self.rfile.read(length) if length else b""
+        body = self._read_body_within_deadline(length)
+        if body is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return
+        if len(body) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return
         why = frames.refusal(name, status, body, detail)
         if why:
             # A sentence, not a bare 400: the agent posting these runs on
@@ -8009,8 +8015,15 @@ class Handler(BaseHTTPRequestHandler):
             # app (app/api.js) and the seer (vision.py) already send it.
             self._send(415, "application/json", b'{"error": "send application/json"}')
             return None
+        raw = self._read_body_within_deadline(length)
+        if raw is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return None
+        if len(raw) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return None
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(raw)
         except ValueError:
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
@@ -8018,6 +8031,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
         return body
+
+    def _read_body_within_deadline(self, length: int) -> bytes | None:
+        """Read up to `length` body bytes within `self.timeout` seconds total, or None.
+
+        The deadline starts when the body read starts, so a client that
+        trickles one byte at a time cannot hold a server thread past it. A peer
+        that closes early returns the short bytes so the caller can answer 400.
+        """
+        if length <= 0:
+            return b""
+        deadline = time.monotonic() + self.timeout
+        settimeout = getattr(getattr(self, "connection", None), "settimeout", None)
+        pull = getattr(self.rfile, "read1", self.rfile.read)
+        chunks = []
+        remaining = length
+        try:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                if settimeout is not None:
+                    settimeout(left)
+                chunk = pull(min(remaining, 65536))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except TimeoutError:
+            return None
+        finally:
+            if settimeout is not None:
+                settimeout(self.timeout)
+        return b"".join(chunks)
 
     def _send_file(self, name: str, ctype: str, transform=None, path: str = "",
                    cache_control: str = "no-store", *,
