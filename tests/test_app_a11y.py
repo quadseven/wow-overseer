@@ -393,6 +393,46 @@ class TheTouchTargets(unittest.TestCase):
         self.assertEqual(res["total"], 7)
         self.assertEqual(res["offenders"], [], res["offenders"])
 
+    def test_now_guild_card_links_are_44px_on_touch(self):
+        markup = (
+            '<section class="nr"><div class="nr-grid">'
+            '<article class="card nr-guild">'
+            '<div class="nr-head"><h3>Cave</h3>'
+            '<a class="lad-path" href="#/guilds/cave">Guild page'
+            '<i class="ph ph-caret-right" aria-hidden="true"></i></a></div>'
+            "</article></div></section>"
+        )
+        res = self._run_touch_audit("now", markup)
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
+    def test_guild_secondary_links_are_44px_on_touch(self):
+        markup = (
+            '<div class="card g-card g-ready">'
+            '<div class="g-card-head"><span class="g-card-title">Raid readiness</span>'
+            '<a class="g-ready-link" href="#/raid/mc/cave">Full raid page</a></div>'
+            "</div>"
+            '<div class="card g-list g-bank">'
+            '<div class="g-list-head"><span class="g-card-title">Guild bank, Cave vault</span></div>'
+            '<div class="g-row"><span class="g-grow">10g</span></div>'
+            '<div class="g-row"><a href="#/economy/bank?guild=cave">Open the guild bank</a></div>'
+            "</div>"
+            '<div class="card g-list g-bank">'
+            '<div class="g-list-head"><span class="g-card-title">Guild bank, Bonkers vault</span></div>'
+            '<div class="g-row muted">The guild has not bought a bank tab yet.</div>'
+            '<div class="g-row"><a href="#/economy/bank?guild=bonkers">Open the guild bank</a></div>'
+            "</div>"
+            '<div class="g-ups-list"><div class="g-up">'
+            '<button class="item q3" type="button"><span class="nm">Iron Helm</span></button>'
+            '<span class="muted">Boss</span>'
+            '<a href="#/m/Zug?tab=upgrades" class="g-up-who">Zug, Head at 55</a>'
+            '<span class="g-up-gain">+4 iLvl</span>'
+            "</div></div>"
+        )
+        res = self._run_touch_audit("guild", markup)
+        self.assertEqual(res["total"], 5)
+        self.assertEqual(res["offenders"], [], res["offenders"])
+
     def test_short_shared_controls_are_44px_wide_on_touch(self):
         markup = (
             '<button class="chip" type="button">All</button>'
