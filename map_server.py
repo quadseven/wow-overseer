@@ -4612,10 +4612,9 @@ def _cleared_run_cards(f: dict) -> list:
     events = [e for e in f["event_rows"] if e["kind"] != "death"]
     first_worn = recap.first_equips(f["event_rows"])
     cards = []
-    for run in f["run_rows"]:
-        card = achievements.assemble_run(
-            run, events, f["death_rows"], f["items"], f["icons"],
-            f["boss_drops"], f["roster"], f["now"], first_worn, f["book"])
+    for card in achievements.assemble_runs(
+        f["run_rows"], events, f["death_rows"], f["items"], f["icons"],
+        f["boss_drops"], f["roster"], f["now"], first_worn, f["book"]):
         if card["cleared"] and card["at"]:
             cards.append({
                 "map_id": card["map_id"], "dungeon": card["dungeon"],

@@ -54,6 +54,7 @@ Tickets: mod-overseer#88 (the epic), mod-overseer#152, mod-overseer#159.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
 
 import places
@@ -624,6 +625,109 @@ def assemble_run(
     }
 
 
+def _index_by_map(
+    rows: list[dict], time_key: str
+) -> dict[int, tuple[list[datetime], list, bool]]:
+    """Group rows by int(map) into sorted (timestamps, items, was_sorted) buckets.
+
+    Already-sorted buckets store rows directly so `_slice_window` returns a
+    plain slice. Unsorted buckets sort `(ts, orig_idx, row)` and store
+    `(orig_idx, row)` so matched slices restore exact input order.
+    """
+    grouped: dict[int, list[tuple[datetime, int, dict]]] = {}
+    sorted_flags: dict[int, bool] = {}
+    last_ts: dict[int, datetime] = {}
+    for idx, row in enumerate(rows):
+        mid = int(row["map"])
+        ts = row[time_key]
+        bucket = grouped.get(mid)
+        if bucket is None:
+            grouped[mid] = [(ts, idx, row)]
+            sorted_flags[mid] = True
+            last_ts[mid] = ts
+        else:
+            if sorted_flags[mid] and ts < last_ts[mid]:
+                sorted_flags[mid] = False
+            last_ts[mid] = ts
+            bucket.append((ts, idx, row))
+    index: dict[int, tuple[list[datetime], list, bool]] = {}
+    for mid, entries in grouped.items():
+        if sorted_flags[mid]:
+            index[mid] = (
+                [ts for ts, _, _ in entries],
+                [row for _, _, row in entries],
+                True,
+            )
+        else:
+            entries.sort(key=lambda item: (item[0], item[1]))
+            index[mid] = (
+                [ts for ts, _, _ in entries],
+                [(orig_idx, row) for _, orig_idx, row in entries],
+                False,
+            )
+    return index
+
+
+def _slice_window(
+    bucket: tuple[list[datetime], list, bool] | None,
+    start: datetime,
+    end: datetime,
+) -> list[dict]:
+    """Return rows from a per-map bucket within inclusive `start <= ts <= end`."""
+    if not bucket or start > end:
+        return []
+    timestamps, items, was_sorted = bucket
+    lo = bisect_left(timestamps, start)
+    hi = bisect_right(timestamps, end, lo)
+    if lo >= hi:
+        return []
+    if was_sorted:
+        return items[lo:hi]
+    matched = sorted(items[lo:hi], key=lambda item: item[0])
+    return [row for _, row in matched]
+
+
+def assemble_runs(
+    run_rows: list[dict],
+    events: list[dict],
+    death_rows: list[dict],
+    items: dict,
+    icons: dict,
+    boss_drops: dict,
+    roster: list[str],
+    now: datetime,
+    first_worn: dict | None = None,
+    book: ItemBook | None = None,
+) -> list[dict]:
+    """Assemble every run card using pre-indexed per-map event and death windows."""
+    if not run_rows:
+        return []
+    worn = first_worn if first_worn is not None else first_equips(events)
+    events_by_map = _index_by_map(events, "first_seen")
+    deaths_by_map = _index_by_map(death_rows, "created_at")
+    runs = []
+    for run in run_rows:
+        start, end = run_window(run, now)
+        map_id = int(run["map_id"])
+        run_events = _slice_window(events_by_map.get(map_id), start, end)
+        run_deaths = _slice_window(deaths_by_map.get(map_id), start, end)
+        runs.append(
+            assemble_run(
+                run,
+                run_events,
+                run_deaths,
+                items,
+                icons,
+                boss_drops,
+                roster,
+                now,
+                worn,
+                book,
+            )
+        )
+    return runs
+
+
 # --- quests --------------------------------------------------------------------------
 
 
@@ -639,6 +743,44 @@ def _after(
     ]
 
 
+def _index_quest_events(
+    events: list[dict],
+) -> dict[tuple[str, str], tuple[list[datetime], list[dict]]]:
+    """Group ITEM_EQUIP and LEVEL_UP events by (character, kind), sorted by first_seen."""
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for e in events:
+        kind = e["kind"]
+        if kind != ITEM_EQUIP and kind != LEVEL_UP:
+            continue
+        key = (e["character_name"], kind)
+        bucket = grouped.get(key)
+        if bucket is None:
+            grouped[key] = [e]
+        else:
+            bucket.append(e)
+    index: dict[tuple[str, str], tuple[list[datetime], list[dict]]] = {}
+    for key, rows in grouped.items():
+        rows.sort(key=lambda e: e["first_seen"])
+        index[key] = ([e["first_seen"] for e in rows], rows)
+    return index
+
+
+def _after_indexed(
+    event_index: dict[tuple[str, str], tuple[list[datetime], list[dict]]],
+    who: str,
+    kind: str,
+    since: datetime,
+    window: timedelta,
+) -> list[dict]:
+    bucket = event_index.get((who, kind))
+    if not bucket:
+        return []
+    timestamps, rows = bucket
+    lo = bisect_left(timestamps, since)
+    hi = bisect_right(timestamps, since + window, lo)
+    return rows[lo:hi]
+
+
 def assemble_quest(
     event: dict,
     events: list[dict],
@@ -646,6 +788,9 @@ def assemble_quest(
     items: dict,
     icons: dict,
     book: ItemBook | None = None,
+    *,
+    _event_index: dict[tuple[str, str], tuple[list[datetime], list[dict]]]
+    | None = None,
 ) -> dict:
     """One turn-in: who, what it paid, and whether it was the level.
 
@@ -669,17 +814,26 @@ def assemble_quest(
     chosen = None
     if template["choices"]:
         choices = {int(c) for c in template["choices"]}
-        for equip in sorted(
-            _after(events, who, ITEM_EQUIP, at, CHOICE_WINDOW),
-            key=lambda e: e["first_seen"],
-        ):
+        equips = (
+            _after_indexed(_event_index, who, ITEM_EQUIP, at, CHOICE_WINDOW)
+            if _event_index is not None
+            else sorted(
+                _after(events, who, ITEM_EQUIP, at, CHOICE_WINDOW),
+                key=lambda e: e["first_seen"],
+            )
+        )
+        for equip in equips:
             if int(equip["subject_id"]) in choices:
                 chosen = item_payload(int(equip["subject_id"]), items, icons, book)
                 chosen["count"] = 1
                 chosen["chosen"] = True
                 rewards.append(chosen)
                 break
-    gained = _after(events, who, LEVEL_UP, at, LEVEL_WINDOW)
+    gained = (
+        _after_indexed(_event_index, who, LEVEL_UP, at, LEVEL_WINDOW)
+        if _event_index is not None
+        else _after(events, who, LEVEL_UP, at, LEVEL_WINDOW)
+    )
     turned_in = event["kind"] == QUEST_REWARD
     return {
         "kind": QUEST,
@@ -718,14 +872,33 @@ def quest_cards(
         for e in events
         if e["kind"] == QUEST_REWARD
     }
+    event_index = _index_quest_events(events)
     cards = []
     for e in events:
         if e["kind"] == QUEST_REWARD:
-            cards.append(assemble_quest(e, events, quest_rewards, items, icons, book))
+            cards.append(
+                assemble_quest(
+                    e,
+                    events,
+                    quest_rewards,
+                    items,
+                    icons,
+                    book,
+                    _event_index=event_index,
+                )
+            )
         elif e["kind"] == QUEST_COMPLETE:
             if (e["character_name"], int(e["subject_id"])) not in rewarded:
                 cards.append(
-                    assemble_quest(e, events, quest_rewards, items, icons, book)
+                    assemble_quest(
+                        e,
+                        events,
+                        quest_rewards,
+                        items,
+                        icons,
+                        book,
+                        _event_index=event_index,
+                    )
                 )
     return cards
 
@@ -1450,21 +1623,18 @@ def build_achievements(
     # equip of a pair is a fact about the record, not about any one visit, and
     # recomputing it inside assemble_run would be the same answer 200 times.
     first_worn = first_equips(event_rows)
-    runs = [
-        assemble_run(
-            r,
-            events,
-            death_rows,
-            items,
-            icons,
-            boss_drops,
-            roster,
-            now,
-            first_worn,
-            book,
-        )
-        for r in run_rows
-    ]
+    runs = assemble_runs(
+        run_rows,
+        events,
+        death_rows,
+        items,
+        icons,
+        boss_drops,
+        roster,
+        now,
+        first_worn,
+        book,
+    )
     # A visit in which nothing happened at all - opened by a heartbeat at the
     # door and closed by the next cold one - is not even an attempt. It is
     # still in the payload's count so the page can say how many there were.
