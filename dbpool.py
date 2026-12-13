@@ -208,6 +208,11 @@ class ConnectionPool:
                 f"(max_size={self._max_size}, wait_timeout={self._wait_timeout}s)"
             )
         try:
+            with self._lock:
+                if self._closed:
+                    raise pymysql.err.InterfaceError(
+                        f"MySQL pool '{self.database}' is closed"
+                    )
             raw = self._checkout_idle()
             if raw is None:
                 raw = self._factory()

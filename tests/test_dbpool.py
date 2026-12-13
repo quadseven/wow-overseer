@@ -297,6 +297,35 @@ class ConnectionPoolTests(unittest.TestCase):
         finally:
             held.close()
 
+    def test_waiter_woken_after_close_all_gets_no_connection(self) -> None:
+        created = []
+
+        def factory():
+            raw = _FakeRawConnection(len(created) + 1)
+            created.append(raw)
+            return raw
+
+        pool = dbpool.ConnectionPool(factory, max_size=1, wait_timeout=2.0)
+        held = pool.acquire()
+        outcome: list = []
+
+        def waiter():
+            try:
+                outcome.append(pool.acquire())
+            except dbpool.pymysql.err.InterfaceError as exc:
+                outcome.append(exc)
+
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        time.sleep(0.05)
+        pool.close_all()
+        held.close()
+        thread.join(timeout=2.0)
+
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], dbpool.pymysql.err.InterfaceError)
+        self.assertEqual(len(created), 1)
+
     def test_separate_pools_per_database_and_disable_switch(self) -> None:
         opened: list[str] = []
 
