@@ -464,5 +464,316 @@ console.log(JSON.stringify({
         )
 
 
+@NODE
+class SemanticResponsiveTables(unittest.TestCase):
+    def test_responsive_table_renders_native_table_and_semantic_mobile_cards(self):
+        got = run_node(
+            r"""
+import { responsiveTable } from "__APP__/ui.js";
+const markup = String(responsiveTable({
+  cls: "raid-table",
+  cardCls: "raid-cards",
+  caption: "Fire resistance",
+  columns: [{ label: "Raider" }, { label: "Fire" }, { label: "Short" }],
+  rows: [{ cells: ["Tankone", "180", "0"] }],
+}));
+console.log(JSON.stringify({ markup }));
+"""
+        )
+        m = got["markup"]
+        self.assertIn('<table class="table rt-table raid-table">', m)
+        self.assertIn('<caption class="sr-only">Fire resistance</caption>', m)
+        self.assertIn('<th scope="col">Raider</th>', m)
+        self.assertIn('<th scope="row">Tankone</th>', m)
+        self.assertIn("<td>180</td>", m)
+        self.assertIn('<ul class="rt-cards raid-cards">', m)
+        self.assertIn('<dl class="rt-dl">', m)
+        self.assertIn("<dt>Fire</dt><dd>180</dd>", m)
+
+    def test_upgrades_body_uses_native_table_and_semantic_mobile_list(self):
+        got = run_node(
+            r"""
+import { upgradesBody } from "__APP__/views/_members.js";
+const data = {
+  level: 60,
+  items: { "100": { quality: 3, icon: "inv_sword_01" } },
+  slots: [
+    {
+      label: "Head",
+      state: "upgrade",
+      worn: { entry: 100, name: "Iron Helm", score: 42 },
+      now: null,
+      targets: { preraid: [], raid: [] },
+      next: null,
+    },
+  ],
+};
+const markup = String(upgradesBody(data, "all", "slot"));
+console.log(JSON.stringify({ markup }));
+"""
+        )
+        m = got["markup"]
+        self.assertIn('<table class="table up-table">', m)
+        self.assertIn('<th scope="col">Slot</th>', m)
+        self.assertIn('<th scope="row"><span class="up-slot">', m)
+        self.assertIn('<ul class="up-cards">', m)
+        self.assertIn('<li class="card up-card">', m)
+        self.assertIn('<dl class="up-dl mb-s">', m)
+        self.assertIn("<dt>Wearing</dt>", m)
+        self.assertNotIn("up-headrow", m)
+
+    def test_raid_and_app_css_never_override_table_elements_to_block_or_grid(self):
+        for rel in ("app.css", "views/raid.css", "views/members.css"):
+            css = (APP / rel).read_text(encoding="utf-8")
+            self.assertNotRegex(
+                css,
+                r"(?<![a-z0-9_-])(?:table|tbody|tr|td)\s*\{[^}]*display:\s*(?:block|grid)",
+                f"{rel} must not strip native table roles with display: block/grid",
+            )
+
+
+@NODE
+class SemanticHeadingsAndContextLinks(unittest.TestCase):
+    def test_section_head_and_card_head_clamp_levels_and_apply_id(self):
+        got = run_node(
+            r"""
+import { sectionHead, cardHead, contextLink } from "__APP__/ui.js";
+console.log(JSON.stringify({
+  h2: String(sectionHead("01", "Overview", null, { id: "sec-overview" })),
+  h3: String(sectionHead("02", "Sub", "2 items", { level: 3 })),
+  clampedLow: String(sectionHead("", "Low", null, { level: 1 })),
+  clampedHigh: String(cardHead("Deep", 6, "extra")),
+  link: String(contextLink("Show the crafts", "for Alchemy", "#/economy/trades?open=171", { cls: "eco-shut" })),
+}));
+"""
+        )
+        self.assertIn('<h2 id="sec-overview">Overview</h2>', got["h2"])
+        self.assertIn("<h3>Sub</h3>", got["h3"])
+        self.assertIn("<h2>Low</h2>", got["clampedLow"])
+        self.assertIn('<h4 class="card-title extra">Deep</h4>', got["clampedHigh"])
+        self.assertIn(
+            '<a href="#/economy/trades?open=171" class="eco-shut">Show the crafts<span class="sr-only"> for Alchemy</span></a>',
+            got["link"],
+        )
+
+    def test_inventory_tab_has_h2_above_h3_bag_headings(self):
+        got = run_node(
+            r"""
+import { inventoryTab } from "__APP__/views/member.js";
+globalThis.location = { hash: "#/m/Testchar/bags" };
+const ctx = {
+  get: () => ({
+    data: {
+      used: 2,
+      total: 16,
+      containers: [
+        { name: "Backpack", cells: [{ entry: 1, name: "Hearthstone", quality: 1, count: 1 }] },
+      ],
+    },
+  }),
+};
+const markup = String(inventoryTab(ctx, { name: "Testchar" }, "bags"));
+console.log(JSON.stringify({ markup }));
+"""
+        )
+        m = got["markup"]
+        self.assertIn('<h2 class="inv-title mb-b">Bags: 2 of 16 slots used</h2>', m)
+        self.assertIn('<h3 class="inv-bag-head">', m)
+        self.assertIn("data-bag-count", m)
+        self.assertLess(m.index("<h2"), m.index("<h3"))
+
+    def test_economy_and_gaming_links_include_card_context(self):
+        got = run_node(
+            r"""
+import economy from "__APP__/views/economy.js";
+import gaming from "__APP__/views/gaming.js";
+import { learn } from "__APP__/families.js";
+globalThis.location = { hash: "#/economy/trades" };
+const ecoCtx = {
+  params: { tab: "trades" },
+  query: {},
+  isPhone: false,
+  get: (path) => {
+    if (path === "/api/trades") {
+      return {
+        data: {
+          families: [
+            {
+              family: "Cave",
+              line: "Trades summary",
+              guild_line: "Guild trades",
+              coverage: "100%",
+              goal: {
+                line: "Goal line",
+                people: [{ key: "", label: "Everyone" }],
+                professions: [
+                  { skill: 171, name: "alchemy", percent: 50, brief: "Half done", counts: { known: 10, learnable: 2, skill: 3 } },
+                  { skill: 164, name: "blacksmithing", percent: 25, brief: "Quarter done", counts: { known: 5, learnable: 1, skill: 4 } },
+                ],
+              },
+            },
+          ],
+        },
+      };
+    }
+    return { data: null };
+  },
+};
+const ecoHtml = String(economy.render(ecoCtx));
+learn({
+  families: [{ key: "cave", name: "Cave", guild: "Cave" }],
+  guilds: [{ slug: "cave", name: "Cave", family: "Cave" }],
+});
+const gamingCtx = {
+  get: (path) => {
+    if (path === "/api/realm") return { data: { guilds: [{ slug: "cave", name: "Cave", family: "Cave" }] } };
+    if (path.startsWith("/api/family")) return { data: { family: "Cave", key: "cave", members: [{ name: "Tankone", level: 60, class: "Warrior", activity: "Idle" }] } };
+    return { data: {} };
+  },
+};
+const gamingHtml = String(gaming.render(gamingCtx));
+console.log(JSON.stringify({ ecoHtml, gamingHtml }));
+"""
+        )
+        self.assertIn(
+            'Show the crafts<span class="sr-only"> for Alchemy</span>',
+            got["ecoHtml"],
+        )
+        self.assertIn(
+            'Show the crafts<span class="sr-only"> for Blacksmithing</span>',
+            got["ecoHtml"],
+        )
+        self.assertIn('<span class="sr-only"> in Alchemy</span>', got["ecoHtml"])
+        self.assertIn(
+            'Family board<span class="sr-only"> for Cave</span>',
+            got["gamingHtml"],
+        )
+
+
+@NODE
+class PersistentShellLiveAnnouncer(unittest.TestCase):
+    def test_shell_mounts_live_status_and_announce_debounces_and_clears(self):
+        got = run_node(
+            r"""
+import { mount } from "__APP__/shell.js";
+import { announceStatus, clearStatusAnnouncement } from "__APP__/ui.js";
+let shellHtml = "";
+const fakeRoot = {
+  set innerHTML(v) { shellHtml = String(v); },
+  get innerHTML() { return shellHtml; },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+};
+mount(fakeRoot);
+
+const liveEl = { textContent: "" };
+globalThis.document = {
+  querySelector: (sel) => (sel === '[data-slot="live-status"]' ? liveEl : null),
+};
+
+announceStatus("First message", { delay: 30 });
+announceStatus("Second message", { delay: 30 });
+const beforeTimer = liveEl.textContent;
+await new Promise((r) => setTimeout(r, 50));
+const afterDebounce = liveEl.textContent;
+
+announceStatus("Stale route message", { delay: 30 });
+clearStatusAnnouncement();
+await new Promise((r) => setTimeout(r, 50));
+const afterClear = liveEl.textContent;
+
+announceStatus("Immediate update", { immediate: true });
+const afterImmediate = liveEl.textContent;
+
+console.log(JSON.stringify({ shellHtml, beforeTimer, afterDebounce, afterClear, afterImmediate }));
+"""
+        )
+        self.assertIn(
+            '<div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-slot="live-status"></div>',
+            got["shellHtml"],
+        )
+        self.assertEqual(got["beforeTimer"], "")
+        self.assertEqual(got["afterDebounce"], "Second message")
+        self.assertEqual(got["afterClear"], "Second message")
+        self.assertEqual(got["afterImmediate"], "Immediate update")
+
+    def test_update_toast_announces_through_shell_live_region_without_role_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            (root / "update.js").write_text(
+                (APP / "update.js").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (root / "ui.js").write_text(
+                (APP / "ui.js").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (root / "api.js").write_text(
+                "export const load = () => Promise.resolve({ data: globalThis.__realm() });\n"
+                "export const peek = () => ({ data: globalThis.__realm() });\n"
+                "export const onChange = () => {};\n",
+                encoding="utf-8",
+            )
+            script = r"""
+const liveEl = { textContent: "" };
+const body = { children: [], appendChild(c) { this.children.push(c); } };
+class Node {
+  constructor(tag) { this.tagName = tag; this.attrs = {}; this.className = ""; this.listeners = {}; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  set innerHTML(v) { this._html = v; }
+  get innerHTML() { return this._html; }
+}
+globalThis.location = { hash: "#/members", reload() {} };
+globalThis.window = {
+  scrollY: 0,
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  addEventListener() {},
+  setInterval() {},
+  requestAnimationFrame(fn) { fn(); },
+};
+globalThis.document = {
+  hidden: false,
+  body,
+  createElement: (t) => new Node(t),
+  addEventListener() {},
+  removeEventListener() {},
+  querySelector: (s) => {
+    if (s === 'meta[name="overseer-build"]') return { getAttribute: () => "0123456789ab" };
+    if (s === '[data-slot="live-status"]') return liveEl;
+    return null;
+  },
+};
+let realm = { app_build: "0123456789ab" };
+globalThis.__realm = () => realm;
+const U = await import("__ROOT__/update.js");
+U.install();
+await new Promise((r) => setTimeout(r, 0));
+realm = { app_build: "ba9876543210" };
+await U.check();
+const toast = body.children.find((c) => c.className === "update-toast");
+console.log(JSON.stringify({
+  hasToast: !!toast,
+  toastRole: toast ? toast.attrs.role || null : null,
+  announced: liveEl.textContent,
+}));
+""".replace("__ROOT__", root.as_uri())
+            out = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if out.returncode != 0:
+                raise AssertionError(out.stderr)
+            got = json.loads(out.stdout)
+        self.assertTrue(got["hasToast"])
+        self.assertIsNone(got["toastRole"])
+        self.assertEqual(
+            got["announced"],
+            "Application updated. Activate refresh to load the new version.",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

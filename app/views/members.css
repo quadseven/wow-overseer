@@ -177,7 +177,10 @@
 /* The inventory header is two short lines (#3372), and the name filter
    under it dims the cells whose item is not the one being looked for. */
 .inv-head { display: flex; flex-direction: column; gap: 2px; }
+.inv-title { margin: 0; font-size: var(--fs-2); }
+.inv-filter-row { align-items: flex-end; }
 .inv-filter { flex: none; width: 100%; max-width: 640px; }
+.inv-count:empty { display: none; }
 .inv-grid .icell.inv-dim { opacity: .18; }
 
 /* ---- guildmates ------------------------------------------------------------------------------- */
@@ -208,22 +211,25 @@
 .up-controls .mb-kick { margin: 0; }
 .up-controls .seg { max-width: 100%; overflow-x: auto; }
 .up-controls .seg > button { font-size: var(--fs-1); padding: 8px 12px; white-space: nowrap; }
-.up-table { padding: 0; gap: 0; overflow: hidden; }
-.up-row {
-  display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 16px; padding: 10px 14px; align-items: start; box-shadow: 0 1px 0 var(--color-neutral-900);
-}
-.up-headrow { font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: var(--color-neutral-500); box-shadow: 0 1px 0 var(--color-divider); }
+.up-table-wrap { padding: 0; gap: 0; overflow-x: auto; }
+.up-table { width: 100%; table-layout: fixed; }
+.up-table thead th { font-size: var(--fs-1); color: var(--color-neutral-400); padding: 10px 14px; white-space: normal; }
+.up-table thead th:first-child { width: 120px; }
+.up-table tbody th, .up-table tbody td { padding: 10px 14px; vertical-align: top; }
 .up-c, .up-slot { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .up-state { font-size: var(--fs-0); font-weight: 500; letter-spacing: .08em; text-transform: uppercase; }
 .up-c .item { max-width: 100%; }
-.up-cards { display: none; flex-direction: column; gap: 8px; }
+.up-cards { display: none; list-style: none; margin: 0; padding: 0; flex-direction: column; gap: 8px; }
+.up-dl { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.up-pair { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.up-pair dt { color: var(--color-neutral-400); }
+.up-pair dd { margin: 0; min-width: 0; }
 .up-fold > summary { font-size: var(--fs-1); }
 .up-sum { justify-content: space-between; }
 .up-more { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; box-shadow: 0 -1px 0 var(--color-neutral-900); }
 .up-card .item { max-width: 100%; }
 @media (max-width: 899.98px) {
-  .up-table { display: none; }
+  .up-table-wrap { display: none; }
   .up-cards { display: flex; }
   .up-tiles { display: none; }
   .up-line { display: block; }

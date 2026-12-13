@@ -42,7 +42,7 @@
 // written with replaceState so typing never loses the caret, and a row's link
 // carries them, so the way back from a quest lands on the same list.
 
-import { html, raw, isHttps, notMeasured, pendingRead, pageHead, readState, sectionHead, state, memberHref, plural, ready } from "../ui.js";
+import { html, raw, isHttps, notMeasured, pendingRead, pageHead, readState, sectionHead, state, memberHref, plural, ready, announceStatus } from "../ui.js";
 import { liveQuery, setQuery } from "./_members.js";
 import { build } from "../router.js";
 import { since } from "../models/time.js";
@@ -442,9 +442,21 @@ export default {
     const data = ctx.get(QUESTS).data;
     const region = main.querySelector("[data-region=catalogue]");
     if (!data || !region) return;
+    const announceCount = (q) => {
+      const all = data.quests || [];
+      const match = all.filter((x) => keep(x, filters(q))).length;
+      announceStatus(
+        match
+          ? "Showing " + match.toLocaleString("en-US") + " of " + all.length.toLocaleString("en-US") + " quests"
+          : "No quests match the current filters",
+      );
+    };
     // Both redraws run whole on the browser's one thread, reading the URL that
     // setQuery has just written; limitFor() keys `shown` to those filters.
-    const redraw = (q) => { region.innerHTML = catalogueBody(data, q).s; };
+    const redraw = (q) => {
+      region.innerHTML = catalogueBody(data, q).s;
+      announceCount(q);
+    };
     const val = (id) => { const el = main.querySelector("#" + id); return el ? el.value : ""; };
     const levels = () => { const lo = val("qs-lo"), hi = val("qs-hi"); return lo || hi ? lo + "-" + hi : ""; };
     const on = (id, ev, fn) => { const el = main.querySelector("#" + id); if (el) el.addEventListener(ev, fn); };
@@ -470,6 +482,7 @@ export default {
     const redrawAll = (q, focus) => {
       main.querySelector(".qs-catalogue").innerHTML = html`${controls(data, q)}<div data-region="catalogue">${catalogueBody(data, q)}</div>`.s;
       this.after(main, ctx);
+      announceCount(q);
       const el = focus && main.querySelector("#" + focus);
       if (el) el.focus({ preventScroll: true });
     };

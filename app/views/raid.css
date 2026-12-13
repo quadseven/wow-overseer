@@ -11,7 +11,7 @@
 
 /* The verdict card: the page's one answer, first. */
 .raid-verdict { padding: 14px 16px; gap: 10px; }
-.verdict-line { font-size: var(--fs-4); font-weight: 600; text-wrap: pretty; }
+.verdict-line { margin: 0; font-size: var(--fs-4); font-weight: 600; text-wrap: pretty; }
 .verdict-reason { font-size: var(--fs-2); }
 .verdict-how { font-size: var(--fs-2); color: var(--color-neutral-300); }
 .verdict-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
@@ -59,7 +59,7 @@
 .role-line { font-size: var(--fs-2); }
 .raid-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 8px; }
 .raid-group { padding: 10px 12px; gap: 0; }
-.group-label { font-size: var(--fs-1); color: var(--color-neutral-500); padding-bottom: 4px; }
+.group-label { margin: 0; font-size: var(--fs-1); font-weight: 500; color: var(--color-neutral-500); padding-bottom: 4px; }
 .group-sub { font-size: var(--fs-1); color: var(--color-neutral-400); padding-bottom: 4px; }
 .seat {
   display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 44px;
@@ -126,19 +126,12 @@ a.seat:hover .seat-name { text-decoration: underline; text-underline-offset: 3px
   .raid-up-row > :nth-child(3) { grid-column: 1 / -1; order: 4; }
 }
 
-/* Tables: a table on desktop, one card per row on phone. */
+/* Tables: native table on desktop, semantic card list on phone. */
 .raid-table th { white-space: normal; }
-.raid-table td { font-size: var(--fs-2); }
+.raid-table td, .raid-table tbody th { font-size: var(--fs-2); }
 @media (max-width: 759.98px) {
-  .raid-table thead { display: none; }
-  .raid-table, .raid-table tbody, .raid-table tr, .raid-table td { display: block; width: 100%; box-sizing: border-box; }
-  .raid-table tr { padding: 8px 0; }
-  .raid-table td { padding: 2px 0; display: grid; grid-template-columns: minmax(96px, 38%) minmax(0, 1fr); gap: 8px; }
-  .raid-table td::before {
-    content: attr(data-label); font-size: var(--fs-0); letter-spacing: .08em; text-transform: uppercase;
-    color: var(--color-neutral-500); padding-top: 2px;
-  }
-  .raid-table tbody tr:hover { background-color: transparent; }
+  .raid-table-wrap > .rt-table { display: none; }
+  .raid-table-wrap > .rt-cards { display: flex; }
 }
 
 .il { display: inline-flex; align-items: center; flex-wrap: wrap; column-gap: 0; }

@@ -6,7 +6,7 @@
 // it came back) with what each seat said while the run lasted, from
 // /api/thoughts, read once per visit after the run itself is known.
 
-import { html, raw, pageHead, notMeasured, state, pendingRead, plural, member, item, readState, duration, ago } from "../ui.js";
+import { html, raw, pageHead, cardHead, notMeasured, state, pendingRead, plural, member, item, readState, duration, ago } from "../ui.js";
 import { load, peek } from "../api.js";
 import {
   findRun, stateTag, runState, pips, seatRows, steps, isInside,
@@ -137,11 +137,11 @@ export function timeline(r, filter) {
 
 function gearRows(r) {
   const rows = r.gear || [];
-  return html`<div class="card g-list"><div class="g-list-head"><span class="g-card-title">Gear</span></div>${rows.length ? rows.map((g) => html`<div class="g-row g-r-gear"><span>${member({ name: g.member })}</span><span class="g-grow">${item({ entry: g.entry, name: g.name, quality: g.quality })}</span><span class="muted">${g.source}</span></div>`) : html`<div class="g-row muted">No gear recorded for this run.</div>`}</div>`;
+  return html`<div class="card g-list"><div class="g-list-head">${cardHead("Gear", 2, "g-card-title")}</div>${rows.length ? rows.map((g) => html`<div class="g-row g-r-gear"><span>${member({ name: g.member })}</span><span class="g-grow">${item({ entry: g.entry, name: g.name, quality: g.quality })}</span><span class="muted">${g.source}</span></div>`) : html`<div class="g-row muted">No gear recorded for this run.</div>`}</div>`;
 }
 
 function gearReading() {
-  return html`<div class="card g-list"><div class="g-list-head"><span class="g-card-title">Gear</span></div><div class="g-row muted">Reading the gear...</div></div>`;
+  return html`<div class="card g-list"><div class="g-list-head">${cardHead("Gear", 2, "g-card-title")}</div><div class="g-row muted">Reading the gear...</div></div>`;
 }
 
 // The dungeon's bosses as named segments: killed bosses in color, the rest
@@ -429,10 +429,10 @@ ${state("empty", "No run #" + ctx.params.id + " in the guild runs the realm has 
 <div class="g-r-grid">
 <div class="g-r-col">
 ${leadCard(r)}${runNotes(r)}
-<div class="card g-list"><div class="g-list-head"><span class="g-card-title">Seats</span><span class="muted">${plural((r.members || []).length, "seat")}</span></div>${seatRows(r)}</div>
+<div class="card g-list"><div class="g-list-head">${cardHead("Seats", 2, "g-card-title")}<span class="muted">${plural((r.members || []).length, "seat")}</span></div>${seatRows(r)}</div>
 ${reading ? gearReading() : gearRows(r)}
 </div>
-<div class="card g-r-timeline"><div class="g-r-tl-head"><span class="g-card-title">Timeline</span><span class="muted">${isInside(r) ? "Newest first" : "Oldest first"}</span></div><div class="g-r-filters" role="group" aria-label="Timeline filter">${TL_FILTERS.map(([k, label]) => html`<button type="button" class="chip" data-tl-filter="${k}" aria-pressed="${tlFilter === k ? "true" : "false"}">${label}</button>`)}</div><div id="g-r-timeline">${timeline(r, tlFilter)}</div></div>
+<div class="card g-r-timeline"><div class="g-r-tl-head">${cardHead("Timeline", 2, "g-card-title")}<span class="muted">${isInside(r) ? "Newest first" : "Oldest first"}</span></div><div class="g-r-filters" role="group" aria-label="Timeline filter">${TL_FILTERS.map(([k, label]) => html`<button type="button" class="chip" data-tl-filter="${k}" aria-pressed="${tlFilter === k ? "true" : "false"}">${label}</button>`)}</div><div id="g-r-timeline">${timeline(r, tlFilter)}</div></div>
 </div>`;
   },
   after(main, ctx) {
