@@ -1482,7 +1482,8 @@ class TheMembersBadge(unittest.TestCase):
                 "import P from %s;\n"
                 "const p = P.find((b) => b.section === 'members');\n"
                 "const got = p.compute(() => ({data: %s}), {});\n"
-                "console.log(JSON.stringify({reads: p.reads, got}));"
+                "const reads = typeof p.reads === 'function' ? p.reads({}) : p.reads;\n"
+                "console.log(JSON.stringify({reads, got}));"
             ) % (json.dumps(dst.as_uri()), json.dumps(data))
             out = subprocess.run(
                 [shutil.which("node"), "--input-type=module", "-e", code],

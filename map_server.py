@@ -5460,6 +5460,7 @@ ROUTE_META = {
     "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/loot": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     # /api/runtimeline reads one post-run report per recent run id (#1603), so
@@ -6647,7 +6648,8 @@ class Handler(BaseHTTPRequestHandler):
         # The zone REGIONS, built from zones.json by tools/gen_shapes.py.
         # Served rather than inlined so the page and the dots keep reading
         # the same committed geometry.
-        self._send_file("shapes.json", "application/json")
+        self._send_file("shapes.json", "application/json",
+                        cache_control="public, max-age=86400")
 
     @_get_route("realm query failed")
     def _realm(_query: dict, _ctx) -> tuple[int, dict]:
@@ -8319,6 +8321,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
+    def _etag_for_get(self, code: int, ctype: str, body: bytes,
+                      cache_control: str, revalidate: bool,
+                      will_gz: bool) -> tuple[str, bytes | None, str]:
+        if not (revalidate and code == 200 and "immutable" not in cache_control
+                and getattr(self, "command", "") == "GET"):
+            return "", None, cache_control
+        if cache_control == "no-store":
+            cache_control = "no-cache"
+        if ctype.split(";")[0].strip() == _GZIP_JSON:
+            digest, weak_tag = _json_semantic_digest(body)
+        else:
+            digest, weak_tag = hashlib.sha256(body).digest(), False
+        return _etag_from_digest(digest, weak=weak_tag, gz=will_gz), digest, cache_control
+
     def _send(self, code: int, ctype: str, body: bytes,
               cache_control: str = "no-store", *,
               revalidate: bool = True,
@@ -8334,17 +8350,10 @@ class Handler(BaseHTTPRequestHandler):
         # front of the pod is configured outside this repo, and a cold load
         # was measured at several MB of plain JSON. The gzipped form gets a
         # "-gz" tag, so the two representations never share a validator.
-        tag = ""
-        digest: bytes | None = None
         will_gz = _will_gzip(self, ctype, body)
-        if (revalidate and code == 200 and cache_control == "no-store"
-                and getattr(self, "command", "") == "GET"):
-            cache_control = "no-cache"
-            if ctype.split(";")[0].strip() == _GZIP_JSON:
-                digest, weak_tag = _json_semantic_digest(body)
-            else:
-                digest, weak_tag = hashlib.sha256(body).digest(), False
-            tag = _etag_from_digest(digest, weak=weak_tag, gz=will_gz)
+        tag, digest, cache_control = self._etag_for_get(
+            code, ctype, body, cache_control, revalidate, will_gz
+        )
         if tag:
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
             if _etag_matches(asked, tag):

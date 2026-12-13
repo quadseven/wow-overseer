@@ -40,6 +40,7 @@ import clipledger
 import guildrun
 import council
 from apiv2 import _scope
+from apiv2._context import shared_build
 
 DAYS = 7
 HOUR = 3600
@@ -362,14 +363,30 @@ def build(
 def chronicle(query: dict, ctx) -> tuple[int, dict]:
     asked = (query.get("guild") or [""])[0].strip()
     # Only a family guild, refused before this read opens a connection.
-    if asked and _scope.guild(ctx, asked) is None:
+    guild_name = _scope.guild(ctx, asked) if asked else None
+    if asked and guild_name is None:
         return 404, _scope.no_such_guild(ctx)
-    guilds = [_scope.guild(ctx, asked)] if asked else list(_scope.guilds(ctx).values())
+    guilds = [guild_name] if asked else list(_scope.guilds(ctx).values())
     maps = ctx.server.achievements.MAP_NAMES
-    payload = build(ctx.read, guilds, maps, _kin(ctx, guilds))
-    if asked and not payload["guilds"]:
-        return 404, {"error": "no such guild", "guild": asked}
-    return 200, payload
+    cache_key = (
+        "/api/v2/chronicle?guild=" + guild_name if asked else "/api/v2/chronicle"
+    )
+    stale = getattr(ctx.server, "SLOW_READ_STALE_SECONDS", None)
+    not_found: list[tuple[int, dict]] = []
+
+    def _cached(c) -> dict:
+        payload = build(c.read, guilds, maps, _kin(c, guilds))
+        if asked and not payload["guilds"]:
+            not_found.append((404, {"error": "no such guild", "guild": asked}))
+            raise LookupError("not a cacheable chronicle answer")
+        return payload
+
+    try:
+        return 200, shared_build(ctx, cache_key, _cached, stale=stale)
+    except LookupError:
+        if not not_found:
+            raise
+        return not_found[0]
 
 
 ROUTES = {"/api/v2/chronicle": chronicle}

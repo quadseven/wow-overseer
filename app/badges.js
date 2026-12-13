@@ -1,20 +1,14 @@
-// Badges on the section nav: Members carries the stuck count, Guilds the
-// chronicle items new since this device's last visit. Each provider is
-//   { section, reads: [paths], compute(get, ctx) -> {n, tone, label, href} | null }
-// and is refreshed on its own clock, whatever view is on screen. Sections add
-// their provider here.
-
+// Section nav badges: Members (stuck count) and Guilds (new chronicle items).
+// Provider: { section, reads: [paths] | (ctx) -> [paths], compute(get, ctx) }
 import { toSeconds, fromClock } from "./models/time.js";
 
-// Guilds: what /api/v2/chronicle (levels, runs, dungeon deaths) and /api/loot
-// (notable loot) hold that is newer than the last visit, as the Chronicle tab
-// tags it New. No badge on a first visit: everything would be new.
 const guilds = {
   section: "guilds",
-  reads: ["/api/v2/chronicle", "/api/loot"],
+  reads: (ctx) => (ctx && ctx.previousVisit ? ["/api/v2/chronicle", "/api/loot"] : []),
   compute(get, ctx) {
+    if (!ctx || !ctx.previousVisit) return null;
     const c = get("/api/v2/chronicle").data;
-    if (!c || !ctx.previousVisit) return null;
+    if (!c) return null;
     const after = fromClock(ctx.previousVisit);
     const per = {};
     c.items.forEach((i) => { if (i.at > after) per[i.guild] = (per[i.guild] || 0) + 1; });
@@ -29,15 +23,20 @@ const guilds = {
   },
 };
 
+const usesRoster = (ctx) => Boolean(ctx && Array.isArray(ctx.viewReads) && ctx.viewReads.includes("/api/v2/roster"));
 
-// Members: a warn badge with the stuck count (/api/v2/stuck), and the tab
-// opens the roster filtered to them while anyone is stuck.
 const members = {
   section: "members",
-  reads: ["/api/v2/stuck"],
-  compute(get) {
-    const s = get("/api/v2/stuck");
-    const n = s.data && Array.isArray(s.data.members) ? s.data.members.length : 0;
+  reads: (ctx) => (usesRoster(ctx) ? [] : ["/api/v2/stuck"]),
+  compute(get, ctx) {
+    let n = 0;
+    if (usesRoster(ctx)) {
+      const r = get("/api/v2/roster");
+      n = r && r.data && !r.error && Array.isArray(r.data.members) ? r.data.members.filter((m) => m && m.stuck).length : 0;
+    } else {
+      const s = get("/api/v2/stuck");
+      n = s.data && Array.isArray(s.data.members) ? s.data.members.length : 0;
+    }
     return n ? { n, tone: "warn", label: n + " stuck", href: "#/members?stuck=1" } : null;
   },
 };

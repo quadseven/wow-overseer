@@ -42,10 +42,7 @@ export function roster(read) {
     if (!ok || !members.some((m) => typeof m.life === "string")) return null;
     return members.filter((m) => m.life === "ghost" || m.life === "dead");
   };
-  const stuck = () => {
-    if (!ok) return null;
-    return members.filter((m) => !!m.stuck);
-  };
+  const stuck = () => (ok ? members.filter((m) => Boolean(m && m.stuck)) : null);
   return {
     ready: ok,
     members,

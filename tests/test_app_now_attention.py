@@ -183,19 +183,22 @@ class GhostsAreOneCount(unittest.TestCase):
         # One read model per draw, shared by the chip and the summary: a second
         # roster read in the view could be handed a different answer.
         src = (APP / "views" / "now.js").read_text(encoding="utf-8")
-        self.assertEqual(
-            src.count('rosterModel(ctx.get("/api/v2/roster")).ghosts()'), 1
-        )
-        self.assertEqual(src.count('D.stuck(ctx.get("/api/v2/stuck"))'), 1)
+        self.assertEqual(src.count("D.stuckFromRoster(r)"), 1)
+        self.assertEqual(src.count("r.ghosts()"), 1)
+        self.assertNotIn("/api/v2/stuck", src)
 
 
-def stuck_row(name, kind, since=400):
+def stuck_row(name, kind, since=400, life="alive", guild="Cave"):
     return {
         "name": name,
+        "guild": guild,
+        "life": life,
+        "online": True,
+        "stuck": True,
         "step": "walking",
         "blocker": "a hold",
         "since": since,
-        "kind": kind,
+        "stuck_kind": kind,
         "follows": "",
     }
 
@@ -203,7 +206,7 @@ def stuck_row(name, kind, since=400):
 @needs_node
 class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_the_stall_counts_and_the_summary_says_it_leads_a_stalled_family(self):
-        stuck = {
+        roster = {
             "checked_at": 1000,
             "members": [
                 stuck_row("Grug", "stall", since=100),
@@ -211,19 +214,19 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
                 stuck_row("Pogg", "class quest"),
             ],
         }
-        markup = render({"/api/v2/stuck": stuck})["markup"]
-        # The Members badge counts every /api/v2/stuck row; the chip does too.
+        markup = render({"/api/v2/roster": roster})["markup"]
+        # The Members badge counts every stuck row; the chip does too.
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 3)
         text = summary_text(markup)
         self.assertIn("3 stuck", text)
         self.assertIn("1 leads a stalled family", text)
 
     def test_two_stalls_are_said_as_two(self):
-        stuck = {
+        roster = {
             "checked_at": 1000,
             "members": [stuck_row("Grug", "stall"), stuck_row("Zug", "stall")],
         }
-        markup = render({"/api/v2/stuck": stuck})["markup"]
+        markup = render({"/api/v2/roster": roster})["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 2)
         text = summary_text(markup)
         self.assertIn("2 stuck", text)
@@ -232,7 +235,10 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_no_stall_adds_nothing(self):
         reads = {
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/v2/stuck": {"checked_at": 1000, "members": [stuck_row("Og", "hold")]},
+            "/api/v2/roster": {
+                "checked_at": 1000,
+                "members": [stuck_row("Og", "hold")],
+            },
         }
         markup = render(reads)["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 1)
@@ -248,29 +254,24 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             "/api/v2/roster": {
                 "checked_at": now_s,
                 "members": [
-                    dict(member("Zug", "alive"), zone="Razorfen Kraul"),
-                    dict(member("Og", "alive"), zone="Westfall"),
-                ],
-            },
-            "/api/v2/stuck": {
-                "checked_at": now_s,
-                "members": [
-                    {
-                        "name": "Og",
-                        "step": "bags",
-                        "blocker": "bag room",
-                        "since": now_s - 600,
-                        "kind": "hold",
-                        "follows": "",
-                    },
-                    {
-                        "name": "Zug",
-                        "step": "walking",
-                        "blocker": "Waiting for the mage to catch up.",
-                        "since": now_s - 8100,
-                        "kind": "stall",
-                        "follows": "",
-                    },
+                    dict(
+                        member("Zug", "alive"),
+                        zone="Razorfen Kraul",
+                        stuck=True,
+                        step="walking",
+                        blocker="Waiting for the mage to catch up.",
+                        since=now_s - 8100,
+                        stuck_kind="stall",
+                    ),
+                    dict(
+                        member("Og", "alive"),
+                        zone="Westfall",
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=now_s - 600,
+                        stuck_kind="hold",
+                    ),
                 ],
             },
             "/api/guildruns": guildruns_read(inside=1),
@@ -288,19 +289,16 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [dict(member("Og", "alive"), zone=None)],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
                 "members": [
-                    {
-                        "name": "Og",
-                        "step": "bags",
-                        "blocker": "bag room",
-                        "since": 400,
-                        "kind": "hold",
-                        "follows": "",
-                    }
+                    dict(
+                        member("Og", "alive"),
+                        zone=None,
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=400,
+                        stuck_kind="hold",
+                    )
                 ],
             },
             "/api/guildruns": guildruns_read(inside=0),
@@ -322,7 +320,6 @@ class UnifiedStatusSummary(unittest.TestCase):
                 "checked_at": 1000,
                 "members": [member("Grug", "alive"), member("Og", "alive")],
             },
-            "/api/v2/stuck": {"checked_at": 1000, "members": []},
             "/api/guildruns": guildruns_read(inside=runs),
         }
 
@@ -358,13 +355,10 @@ class UnifiedStatusSummary(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [member("Grug", "ghost"), member("Og", "dead")],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
                 "members": [
-                    stuck_row("Grug", "stall", since=100),
-                    stuck_row("Pogg", "hold", since=400),
+                    stuck_row("Grug", "stall", since=100, life="ghost"),
+                    member("Og", "dead"),
+                    stuck_row("Pogg", "hold", since=400, life="alive"),
                 ],
             },
             "/api/guildruns": guildruns_read(inside=1),
@@ -392,11 +386,11 @@ class UnifiedStatusSummary(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [member("Og", "ghost"), member("Pogg", "alive")],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
-                "members": [stuck_row("Grug", "stall", since=None)],
+                "members": [
+                    member("Og", "ghost"),
+                    member("Pogg", "alive"),
+                    stuck_row("Grug", "stall", since=None, life="alive"),
+                ],
             },
             "/api/guildruns": guildruns_read(inside=1),
         }
