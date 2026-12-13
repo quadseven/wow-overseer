@@ -7,6 +7,7 @@
 }
 
 .eco { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.eco-summary-warn { color: var(--warn); font-weight: 500; }
 .eco .accent { color: var(--color-accent-300); }
 .eco-gold { color: var(--eco-gold); font-weight: 500; font-variant-numeric: tabular-nums; }
 .eco-name { font-weight: 500; }
