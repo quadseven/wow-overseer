@@ -5460,6 +5460,7 @@ ROUTE_META = {
     "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/loot": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     # /api/runtimeline reads one post-run report per recent run id (#1603), so
@@ -5870,6 +5871,13 @@ def _fetch_decree() -> dict:
     with realmread.Session(_connect) as rd:
         roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
                               what="overseer_roster")
+        # THE OUTCOME ROWS ARE INDEX-BACKED. `idx_source_id (source, id)`,
+        # shipped by the worldserver's own migrations and ensured in bridge.py
+        # (_ensure_command_source_index), answers this as a backward scan of
+        # this surface's own entries, newest first. With no key led by
+        # `source`, ORDER BY id DESC walks the primary key back through the
+        # whole table when this console's rows sit deep in it - the walk
+        # _fetch_guild_routes ordered out of its own read.
         command_rows = rd.rows(
             "SELECT id, target_name, command, kind, status, detail, "
             "source, created_at FROM overseer_command WHERE source = %s "
@@ -5878,13 +5886,27 @@ def _fetch_decree() -> dict:
         # THE NEWEST JOB ROW PER CHARACTER, FROM ANY SOURCE. The goal loop
         # and the Discord bridge write job rows too, and this is what lets
         # decree.py tell "a later order replaced it" from "it never took".
-        # Include the equality-constrained leading index key in GROUP BY so
-        # MySQL can use its loose index group-by path. `kind` is fixed to
-        # 'job', so grouping on it does not change the per-target result.
-        newest_job_rows = rd.rows(
-            "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY kind, target_name",
-            (), what="overseer_command")
+        # Scope to the targets and ID tail present in command_rows so
+        # idx_kind_target_id (kind, target_name, id) scans only active targets
+        # in the recent tail; skip the read when command_rows has no job rows.
+        job_rows = [
+            r for r in command_rows
+            if str(r.get("kind") or "") == decree.JOB_KIND and r.get("target_name")
+        ]
+        if job_rows:
+            job_targets = sorted({str(r["target_name"]) for r in job_rows})
+            min_job_id = min(int(r.get("id") or 0) for r in job_rows)
+            holes = ", ".join(["%s"] * len(job_targets))
+            newest_job_sql = (
+                "SELECT target_name, MAX(id) AS id FROM overseer_command "
+                "WHERE kind = 'job' AND target_name IN ({holes}) AND id >= %s "
+                "GROUP BY kind, target_name"
+            )
+            newest_job_rows = rd.rows(
+                newest_job_sql.format(holes=holes),  # noqa: S608 - placeholders only, values bound
+                (*job_targets, min_job_id), what="overseer_command")
+        else:
+            newest_job_rows = []
         _with_family(rd, roster_rows)
         # The campaign queue (#209). The bridge's table, so a realm whose
         # bridge predates it reads as nothing queued.
@@ -6647,7 +6669,8 @@ class Handler(BaseHTTPRequestHandler):
         # The zone REGIONS, built from zones.json by tools/gen_shapes.py.
         # Served rather than inlined so the page and the dots keep reading
         # the same committed geometry.
-        self._send_file("shapes.json", "application/json")
+        self._send_file("shapes.json", "application/json",
+                        cache_control="public, max-age=86400")
 
     @_get_route("realm query failed")
     def _realm(_query: dict, _ctx) -> tuple[int, dict]:
@@ -8319,6 +8342,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
+    def _etag_for_get(self, code: int, ctype: str, body: bytes,
+                      cache_control: str, revalidate: bool,
+                      will_gz: bool) -> tuple[str, bytes | None, str]:
+        if not (revalidate and code == 200 and "immutable" not in cache_control
+                and getattr(self, "command", "") == "GET"):
+            return "", None, cache_control
+        if cache_control == "no-store":
+            cache_control = "no-cache"
+        if ctype.split(";")[0].strip() == _GZIP_JSON:
+            digest, weak_tag = _json_semantic_digest(body)
+        else:
+            digest, weak_tag = hashlib.sha256(body).digest(), False
+        return _etag_from_digest(digest, weak=weak_tag, gz=will_gz), digest, cache_control
+
     def _send(self, code: int, ctype: str, body: bytes,
               cache_control: str = "no-store", *,
               revalidate: bool = True,
@@ -8334,17 +8371,10 @@ class Handler(BaseHTTPRequestHandler):
         # front of the pod is configured outside this repo, and a cold load
         # was measured at several MB of plain JSON. The gzipped form gets a
         # "-gz" tag, so the two representations never share a validator.
-        tag = ""
-        digest: bytes | None = None
         will_gz = _will_gzip(self, ctype, body)
-        if (revalidate and code == 200 and cache_control == "no-store"
-                and getattr(self, "command", "") == "GET"):
-            cache_control = "no-cache"
-            if ctype.split(";")[0].strip() == _GZIP_JSON:
-                digest, weak_tag = _json_semantic_digest(body)
-            else:
-                digest, weak_tag = hashlib.sha256(body).digest(), False
-            tag = _etag_from_digest(digest, weak=weak_tag, gz=will_gz)
+        tag, digest, cache_control = self._etag_for_get(
+            code, ctype, body, cache_control, revalidate, will_gz
+        )
         if tag:
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
             if _etag_matches(asked, tag):

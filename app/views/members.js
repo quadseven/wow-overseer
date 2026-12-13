@@ -7,7 +7,7 @@
 // written with replaceState so typing never loses the caret; a poll redraw
 // reads them back from the address bar.
 
-import { html, raw, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
+import { html, raw, notMeasured, pendingRead, state, duration, classVar, filterField } from "../ui.js";
 import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
@@ -206,7 +206,7 @@ function controls(roster, gg, q) {
   const emptyFlagged = all.filter((m) => (gear.get(m.name)?.flags || []).some((x) => /^\d+ empty$/.test(x))).length;
   return html`<div class="ro-triage"><p class="ro-summary"><b>${stuck} stuck</b> \u00b7 <b>${ghosts}</b> dead or ghost \u00b7 <b>${emptyFlagged}</b> flagged for empty slots \u00b7 of ${all.length}</p>
 <div class="ro-chips">${chip("Stuck", "stuck", f.stuck, stuck)}${chip("Ghosts", "ghost", f.ghost, ghosts)}${chip("Families", "family", f.family, fam)}${chip("Gear problems", "gear", f.gear, prob)}${rosterGuilds(all).map((g) => chip(g.name, g.slug, f.guild === g.slug))}${BANDS.map((b) => bandChip(b, f))}</div>
-<div class="row ro-controls"><label class="ro-filter"><i class="ph ph-funnel" aria-hidden="true"></i><input class="input" id="ro-filter" type="search" placeholder="Filter by name, class, zone" value="${q.q || ""}" aria-label="Filter members" autocomplete="off"></label>
+<div class="row ro-controls">${filterField({ id: "ro-filter", label: "Filter members", value: q.q || "", placeholder: "Filter by name, class, zone", icon: "ph ph-funnel", cls: "ro-filter", attrs: { autocomplete: "off" } })}
 <label class="ro-sort"><i class="ph ph-sort-descending" aria-hidden="true"></i><span class="sr-only">Sort members</span><select class="input" id="ro-sort" aria-label="Sort members">${SORTS.map(([k, label]) => html`<option value="${k}"${f.sort === k ? raw(" selected") : ""}>${label}</option>`)}</select></label></div>
 ${f.lvl ? html`<div class="row muted">Levels ${f.lvl[0]} to ${f.lvl[1]}<button type="button" class="btn btn-ghost" data-clear-lvl>clear</button></div>` : ""}</div>`;
 }

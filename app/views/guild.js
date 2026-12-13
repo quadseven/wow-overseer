@@ -12,7 +12,7 @@
 // button on a live group (_spectate.js), which posts a run id to /api/spectate.
 
 import {
-  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready,
+  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready, readState,
   state, pendingRead, item, member, memberHref, plural, duration, classVar, gold,
 } from "../ui.js";
 import { peek } from "../api.js";
@@ -152,7 +152,11 @@ function progressSummary(ctx, g) {
     blocked === null || blocked === undefined ? html`blocked class quests ${notMeasured()}` : blocked ? plural(blocked, "blocked class quest") : "no blocked class quests",
   ];
   if (ghosts.length) parts.push(plural(ghosts.length, "ghost") + " now");
-  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+  let tone = "";
+  if (ghosts.length > 0) tone = "bad";
+  else if ((stuck !== null && stuck > 0) || (blocked !== null && blocked !== undefined && blocked > 0)) tone = "warn";
+  else if (stuck === 0 && blocked === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
 }
 
 function runsSummary(ctx, g) {
@@ -163,32 +167,38 @@ function runsSummary(ctx, g) {
   if (activeText !== null) parts.push(activeText);
   else parts.push(html`runs ${notMeasured()}`);
 
+  let shortDoors = null;
   if (ready(sr)) {
     const mineSeats = (sr.data.guilds || []).find((x) => x.guild === gname(ctx));
     if (!mineSeats || !Array.isArray(mineSeats.doors) || !mineSeats.doors.length) {
       parts.push(html`dungeon seats ${notMeasured()}`);
     } else {
-      const shortDoors = mineSeats.doors.filter((d) => !d.tanks || !d.healers).length;
+      shortDoors = mineSeats.doors.filter((d) => !d.tanks || !d.healers).length;
       parts.push(shortDoors ? plural(shortDoors, "dungeon door") + " missing a tank or healer" : "no dungeon doors missing a tank or healer");
     }
   } else {
     parts.push(html`dungeon seats ${notMeasured()}`);
   }
 
+  let wiped = null;
   if (ready(gr)) {
     const back = mine(ctx, gr.data.recent);
     if (!back.length) {
+      wiped = 0;
       parts.push("no recent runs");
     } else {
       const cleared = back.filter((r) => runState(r).text === "cleared").length;
-      const wiped = back.filter((r) => runState(r).text === "wiped").length;
+      wiped = back.filter((r) => runState(r).text === "wiped").length;
       const details = [];
       if (cleared) details.push(cleared + " cleared");
       if (wiped) details.push(wiped + " wiped");
       parts.push(plural(back.length, "recent run") + (details.length ? " (" + details.join(", ") + ")" : ""));
     }
   }
-  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+  let tone = "";
+  if ((shortDoors !== null && shortDoors > 0) || (wiped !== null && wiped > 0)) tone = "warn";
+  else if (shortDoors === 0 && wiped === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
 }
 
 function chronicleSummary(ctx, g) {
@@ -197,6 +207,7 @@ function chronicleSummary(ctx, g) {
   const lt = peek(P.loot());
   const gc = peek(P.chat(ctx));
   const activeText = activeGroupsText(ctx, gr);
+  let openAsks = null;
   const parts = [
     activeText !== null ? activeText : html`active groups ${notMeasured()}`,
     ready(ch) && Array.isArray(ch.data.items)
@@ -207,29 +218,36 @@ function chronicleSummary(ctx, g) {
       : html`loot ${notMeasured()}`,
     ready(gc) && Array.isArray(gc.data.asks)
       ? (() => {
-        const openAsks = gc.data.asks.filter((a) => a.state === "open").length;
+        openAsks = gc.data.asks.filter((a) => a.state === "open").length;
         return openAsks ? plural(openAsks, "open chat ask") : "no open chat asks";
       })()
       : html`guild chat asks ${notMeasured()}`,
   ];
-  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+  let tone = "";
+  if (openAsks !== null && openAsks > 0) tone = "warn";
+  else if (openAsks === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
 }
 
-function summary(ctx, g) {
+function guildSummary(ctx, gRead) {
+  if (!ready(gRead)) {
+    if (readState(gRead) === "loading") return { summary: "Reading guild status...", tone: "" };
+    return { summary: html`Guild status is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+  }
+  const g = gRead.data;
   if (ctx.params.tab === "runs") return runsSummary(ctx, g);
   if (ctx.params.tab === "chronicle") return chronicleSummary(ctx, g);
   return progressSummary(ctx, g);
 }
 
-function header(ctx, g) {
-  const pick = html`<div class="seg g-pick" role="group" aria-label="Guild">${guilds().map((g) => html`<a href="${"#/guilds/" + g.slug + (ctx.params.tab === "progress" ? "" : "/" + ctx.params.tab)}"${g.slug === key(ctx) ? raw(' aria-current="page"') : ""}>${g.name}</a>`)}</div>`;
+function header(ctx, gRead) {
+  const g = ready(gRead) ? gRead.data : null;
+  const pick = html`<div class="seg g-pick" role="group" aria-label="Guild">${guilds().map((x) => html`<a href="${"#/guilds/" + x.slug + (ctx.params.tab === "progress" ? "" : "/" + ctx.params.tab)}"${x.slug === key(ctx) ? raw(' aria-current="page"') : ""}>${x.name}</a>`)}</div>`;
   const facts = g
     ? html`${plural(g.count, "member")} | ${g.online} online | ${g.faction || notMeasured("faction not measured")}`
     : "";
-  return html`<header class="page-head g-head">
-<div class="g-title"><h1>${gname(ctx)}</h1><span class="g-facts">${facts}</span>${pick}</div>
-${g ? html`<p class="summary g-summary">${summary(ctx, g)}</p>` : ""}
-</header>
+  const { summary, tone } = guildSummary(ctx, gRead);
+  return html`${pageHead({ title: gname(ctx), aside: facts, actions: pick, summary, tone, cls: "g-head" })}
 ${tabs("Guild views", TABS.map(([k, label]) => ({ label, href: base(ctx) + (k === "progress" ? "" : "/" + k), current: k === ctx.params.tab })).concat([{ label: "Guild bank", href: "#/economy/bank?guild=" + key(ctx), current: false }]))}`;
 }
 
@@ -774,9 +792,9 @@ export default {
     }
     const g = peek(P.guild(ctx));
     const wait = pendingRead(g, 3);
-    if (wait) return html`${header(ctx, null)}${wait}`;
+    if (wait) return html`${header(ctx, g)}${wait}`;
     const body = ctx.params.tab === "runs" ? runsTab(ctx, g.data) : ctx.params.tab === "chronicle" ? chronicleTab(ctx) : progress(ctx, g.data);
-    return html`${header(ctx, g.data)}${body}`;
+    return html`${header(ctx, g)}${body}`;
   },
   after(main, ctx) {
     bindRunCards(main, () => window.matchMedia("(max-width: 759.98px)").matches);

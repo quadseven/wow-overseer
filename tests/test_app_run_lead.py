@@ -725,5 +725,102 @@ class TheBossStrip(unittest.TestCase):
         self.assertNotIn("g-r-pip", got)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheRunPageHead(unittest.TestCase):
+    def test_loaded_run_uses_structured_page_head_with_back_link_and_summary(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        page = draw(live_run(now))
+        self.assertIn('<header class="page-head">', page)
+        self.assertIn('<a class="page-head-back" href="#/guilds/cave/runs">', page)
+        self.assertIn("Cave runs</a>", page)
+        self.assertIn('<div class="page-head-row">', page)
+        self.assertIn("<h1>Lower Blackrock Spire</h1>", page)
+        self.assertIn('<span class="page-head-aside">run #7098 | Cave', page)
+        self.assertIn('<div class="page-head-actions">', page)
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', page)
+        self.assertIn("Inside now, 2 of 23 bosses down", page)
+        self.assertRegex(page, r"Last boss 4[78]m ago\.")
+
+    def test_run_summary_tones_and_not_measured_boss_count(self):
+        cleared = {
+            "state": "ended",
+            "run_state": "cleared",
+            "outcome": "cleared",
+            "bosses_done": 5,
+            "bosses_total": 5,
+            "deaths": 0,
+            "seconds_inside": 1800,
+            "ended_at": at(NOW - 300),
+            "bosses": [boss("B%d" % i, True, at(NOW - 600)) for i in range(5)],
+        }
+        got_ok = render(
+            "views/run.js",
+            "const s = M.runSummary(%s, %s); console.log(JSON.stringify({summary: String(s.summary), tone: s.tone}));"
+            % (json.dumps(cleared), NOW),
+        )
+        self.assertEqual(got_ok["tone"], "ok")
+        self.assertIn(
+            "Cleared, 5 of 5 bosses down, 30m inside, no deaths.", got_ok["summary"]
+        )
+
+        unmeasured = {
+            "state": "inside",
+            "run_state": "inside",
+            "bosses_done": 0,
+            "bosses_total": 0,
+            "deaths": 1,
+            "created_at": at(NOW - 600),
+            "bosses": [],
+        }
+        got_unm = render(
+            "views/run.js",
+            "const s = M.runSummary(%s, %s); console.log(JSON.stringify({summary: String(s.summary), tone: s.tone}));"
+            % (json.dumps(unmeasured), NOW),
+        )
+        self.assertEqual(got_unm["tone"], "")
+        self.assertIn(
+            'boss count <span class="unmeasured">not measured</span>',
+            got_unm["summary"],
+        )
+
+    def test_failed_and_missing_run_render_structured_page_head_summaries(self):
+        failed_html = render(
+            "views/run.js",
+            'const gr = {data: undefined, at: 0, error: new Error("down")};'
+            'const c = {view: "run", section: "guilds", params: {id: "7098"}, query: {}, hash: "#/runs/7098", isPhone: false, get: () => gr};'
+            "console.log(JSON.stringify(String(M.default.render(c))));",
+            hash_="#/runs/7098",
+        )
+        self.assertIn('<header class="page-head">', failed_html)
+        self.assertIn("<h1>Run 7098</h1>", failed_html)
+        self.assertIn("Reading run status...", failed_html)
+
+        failed_one_html = render(
+            "views/run.js",
+            'const c = {view: "run", section: "guilds", params: {id: "9999"}, query: {}, hash: "#/runs/9999", isPhone: false, get: () => ({data: undefined, at: 0, error: new Error("HTTP 500")})};'
+            "console.log(JSON.stringify(String(M.default.render(c))));",
+            hash_="#/runs/9999",
+            seed={"/api/guildruns": {"active": [], "recent": []}},
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">', failed_one_html
+        )
+        self.assertIn(
+            'Run status is <span class="unmeasured">not measured</span>',
+            failed_one_html,
+        )
+
+        missing_html = render(
+            "views/run.js",
+            'const c = {view: "run", section: "guilds", params: {id: "9999"}, query: {}, hash: "#/runs/9999", isPhone: false, get: () => ({data: undefined, at: 0, error: new Error("HTTP 404")})};'
+            "console.log(JSON.stringify(String(M.default.render(c))));",
+            hash_="#/runs/9999",
+            seed={"/api/guildruns": {"active": [], "recent": []}},
+        )
+        self.assertIn('<header class="page-head">', missing_html)
+        self.assertIn('data-tone="warn"', missing_html)
+        self.assertIn("Run #9999 was not found in recorded guild runs.", missing_html)
+
+
 if __name__ == "__main__":
     unittest.main()

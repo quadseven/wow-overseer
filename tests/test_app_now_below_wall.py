@@ -249,31 +249,29 @@ def full_reads(
         "/api/live": live,
         "/api/spectate": spectate,
         "/api/v2/operator": {"enabled": operator_on},
-        "/api/v2/stuck": {
-            "checked_at": 1000,
-            "members": [
-                {
-                    "name": "Zug",
-                    "step": "walking",
-                    "blocker": "waiting",
-                    "since": 100,
-                    "kind": "stall",
-                },
-                {
-                    "name": "Og",
-                    "step": "bags",
-                    "blocker": "bag room",
-                    "since": 400,
-                    "kind": "hold",
-                },
-            ],
-        },
         "/api/v2/roster": {
             "checked_at": 1000,
             "members": [
                 {"name": "Grug", "guild": "Cave", "life": "ghost", "online": True},
-                {"name": "Og", "guild": "Cave", "life": "dead", "online": True},
+                {
+                    "name": "Og",
+                    "guild": "Cave",
+                    "life": "dead",
+                    "online": True,
+                    "stuck": True,
+                    "stuck_kind": "hold",
+                    "since": 400,
+                },
                 {"name": "Pogg", "guild": "Cave", "life": "alive", "online": True},
+                {
+                    "name": "Zug",
+                    "guild": "Bonkers",
+                    "life": "alive",
+                    "online": True,
+                    "stuck": True,
+                    "stuck_kind": "stall",
+                    "since": 100,
+                },
             ],
         },
         "/api/v2/guild?guild=cave": {

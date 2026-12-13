@@ -24,7 +24,8 @@ import { savedStage, saveStage } from "../store.js";
 import { stage as watchStage, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { section as liveSection, READ as LIVE_READ } from "./now/live.js";
 
-const READS = ["/api/eye", "/api/v2/roll", "/api/wall", "/api/guildruns", "/api/v2/stuck", "/api/v2/roster", "/api/map", "/shapes.json", "/api/v2/achievements", LIVE_READ, WATCH_READ, WATCH_OPERATOR];
+const READS = ["/api/eye", "/api/v2/roll", "/api/wall", "/api/guildruns", "/api/v2/roster", "/api/map", "/api/v2/achievements", LIVE_READ, WATCH_READ];
+const ONCE = ["/shapes.json", WATCH_OPERATOR];
 // The realm strip's two reads are the cheap ones, so they are asked for every
 // 5s while the rest keep 15s. Measured on the dev realm: /api/eye runs 9 SQL
 // statements in about 1KB, /api/v2/roll 5 in under 0.5KB, against 16 to 18
@@ -61,9 +62,10 @@ function ghostChip(gh) {
 // What needs the operator, read once per draw: shared by the summary and
 // the status chips under the page head.
 function needs(ctx) {
+  const r = rosterModel(ctx.get("/api/v2/roster"));
   return {
-    stuck: D.stuck(ctx.get("/api/v2/stuck")),
-    ghosts: rosterModel(ctx.get("/api/v2/roster")).ghosts(),
+    stuck: D.stuckFromRoster(r),
+    ghosts: r.ghosts(),
   };
 }
 
@@ -399,7 +401,8 @@ function rosterStamp(rosterRead) {
 export default {
   // The tile panels draw the profile's and the guild bank's frames, in their styles.
   css: ["views/now.css", "views/members.css", "views/economy.css", ACH_CSS, WATCH_CSS],
-  reads: () => READS.concat(D.familyKeys().map(D.agendaPath), allGuilds().map((g) => "/api/v2/guild?guild=" + g.slug), allGuilds().map((g) => "/api/v2/series?guild=" + g.slug)),
+  reads: () => READS.concat(D.familyKeys().map(D.agendaPath), allGuilds().map((g) => "/api/v2/guild?guild=" + g.slug)),
+  once: ONCE,
   every: 30000,
   quick: QUICK,
   title: () => "Now",

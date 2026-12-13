@@ -36,6 +36,7 @@ export function appUrl(path) { return u("/app/" + (BUILD ? BUILD + "/" : "") + p
 const TIMEOUT_MS = 30000;
 const cache = new Map(); // path -> entry
 const listeners = new Set();
+const staticPaths = new Set(); // paths loaded once per session via loadOnce()
 
 // Payload fields that tick with the clock rather than the world: an uptime
 // or a "generated at" stamp differs on every poll even when nothing else
@@ -111,10 +112,11 @@ export function peek(path) {
 // when its stable projection differs from the last one (see
 // stableProjection), so an unchanged poll, or one whose only news is a
 // ticking clock, redraws nothing.
-export function load(path) {
+export function load(path, opts) {
   const e = entry(path);
   if (e.inflight) return e.inflight;
-  e.inflight = fetch(u(path), { cache: "no-cache", signal: AbortSignal.timeout(TIMEOUT_MS) })
+  const cacheMode = (opts && opts.cache) || "no-cache";
+  e.inflight = fetch(u(path), { cache: cacheMode, signal: AbortSignal.timeout(TIMEOUT_MS) })
     .then(async (r) => {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const text = await r.text();
@@ -143,7 +145,15 @@ export function load(path) {
   return e.inflight;
 }
 
-export function loadAll(paths) { return Promise.all(paths.map(load)); }
+export function loadAll(paths) { return Promise.all(paths.map((p) => load(p))); }
+
+// Load once per session; reuse live cache.
+export function loadOnce(path) {
+  staticPaths.add(path);
+  const e = entry(path);
+  if (e.data !== undefined && !e.saved && !e.error) return Promise.resolve(e);
+  return load(path, { cache: "default" });
+}
 
 // Polling for the view on screen, restarted on every route. One timer per
 // pace: the view's reads at its own `every`, and the few it names as `quick`
@@ -167,17 +177,19 @@ function stop() {
   paces.forEach((p) => { if (p.timer) { window.clearTimeout(p.timer); p.timer = null; } });
 }
 
-// `quick` is optional: {reads: [paths], every: ms} for reads cheap enough to
-// ask for more often than the rest.
-export function watch(paths, everyMs, quick) {
+// `quick`: {reads, every} for fast polls; `once`: [paths] loaded once.
+export function watch(paths, everyMs, quick, once) {
   stop();
-  pollPaths = paths.slice();
+  const onceList = Array.isArray(once) ? once.slice() : [];
+  pollPaths = paths.filter((p) => !onceList.includes(p));
   const fast = quick && quick.every ? pollPaths.filter((p) => quick.reads.includes(p)) : [];
   paces = [{ paths: pollPaths.filter((p) => !fast.includes(p)), every: everyMs || 0, timer: null }];
   if (fast.length) paces.push({ paths: fast, every: quick.every, timer: null });
   // A read that answered a moment ago (the roster a member page widened its
   // reads from) is not asked again straight away.
-  return readNow(pollPaths.filter((p) => !justRead(p)));
+  const recurring = readNow(pollPaths.filter((p) => !justRead(p)));
+  if (!onceList.length) return recurring;
+  return Promise.all([recurring, Promise.all(onceList.map(loadOnce))]);
 }
 
 export function refreshNow() { return readNow(pollPaths); }
@@ -203,7 +215,9 @@ if (HAS_DOM) {
 // read that had answered before has stopped answering; a read that never
 // answered is the view's own error card, not the banner's business.
 export function health(paths) {
-  const list = (paths && paths.length ? paths : pollPaths).map(peek);
+  const raw = (paths && paths.length ? paths : pollPaths);
+  const live = raw.filter((path) => !staticPaths.has(path));
+  const list = (live.length ? live : raw).map(peek);
   if (!list.length) return { at: 0, failures: 0, state: "loading" };
   const ats = list.map((p) => p.at).filter(Boolean);
   const at = ats.length ? Math.min(...ats) : 0;
