@@ -14,6 +14,7 @@ module, or miscount what ran:
   with no pymysql installed, the way a batch of the lane check runs it (#1434).
 """
 
+import json
 import os
 import pathlib
 import re
@@ -394,7 +395,7 @@ class ShardSelectionTest(unittest.TestCase):
     def test_shards_are_deterministic_and_disjoint(self):
         modules = [(f"test_{i:02d}", 1000 - i * 10) for i in range(10)]
         shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
-        self.assertEqual([len(shard) for shard in shards], [4, 3, 3])
+        self.assertEqual(sorted(len(shard) for shard in shards), [3, 3, 4])
         names = [name for shard in shards for name, _ in shard]
         self.assertEqual(sorted(names), sorted(name for name, _ in modules))
         self.assertEqual(len(names), len(set(names)))
@@ -403,16 +404,20 @@ class ShardSelectionTest(unittest.TestCase):
     def test_shards_spread_the_largest_modules(self):
         modules = [("a", 100), ("b", 80), ("c", 60), ("d", 40), ("e", 20), ("f", 10)]
         shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        # LPT assigns each module to the lightest shard (tie-breaking by lowest
+        # shard index): a->1(100), b->2(80), c->3(60), d->3(100), e->2(100),
+        # f->1(110).
         self.assertEqual(
             [[name for name, _ in s] for s in shards],
             [
-                ["a", "d"],
+                ["a", "f"],
                 ["b", "e"],
-                ["c", "f"],
+                ["c", "d"],
             ],
         )
-        sizes = [sum(size for _, size in shard) for shard in shards]
-        self.assertLessEqual(max(sizes) - min(sizes), max(size for _, size in modules))
+        loads = [sum(weight for _, weight in shard) for shard in shards]
+        self.assertEqual(loads, [110, 100, 100])
+        self.assertLessEqual(max(loads) - min(loads), max(w for _, w in modules))
 
     def test_bad_shard_arguments_raise(self):
         for shard, shards in ((0, 3), (4, 3), (1, 0), (0, 0)):
@@ -491,3 +496,230 @@ class ShardSelectionTest(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("shard 4/5 has no modules", output)
+
+
+class TimingsManifestTest(unittest.TestCase):
+    """Duration manifest loading, deterministic file-size fallback, and
+    --write-timings export."""
+
+    def test_load_timings_missing_file_returns_empty(self):
+        with tempfile.TemporaryDirectory() as root:
+            missing = pathlib.Path(root) / "unittest_timings.json"
+            self.assertEqual(up.load_timings(missing), {})
+
+    def test_load_timings_filters_invalid_values(self):
+        with tempfile.TemporaryDirectory() as root:
+            manifest = pathlib.Path(root) / "unittest_timings.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "test_ok_float": 2.5,
+                        "test_ok_int": 3,
+                        "test_zero": 0,
+                        "test_negative": -1.0,
+                        "test_bool": True,
+                        "test_str": "1.2",
+                        "test_none": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                up.load_timings(manifest),
+                {"test_ok_float": 2.5, "test_ok_int": 3.0, "test_zero": 0.0},
+            )
+
+    def test_load_timings_malformed_json_or_non_object_falls_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            bad_json = pathlib.Path(root) / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            non_obj = pathlib.Path(root) / "list.json"
+            non_obj.write_text("[1, 2, 3]", encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                self.assertEqual(up.load_timings(bad_json), {})
+                self.assertEqual(up.load_timings(non_obj), {})
+
+    def test_discovered_modules_uses_manifest_and_deterministic_fallback(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = build_suite(
+                root,
+                {
+                    "test_small_but_slow": PASSING,
+                    "test_tie_b": PASSING,
+                    "test_tie_a": PASSING,
+                    "test_unrecorded": PASSING + "\n" + ("# padding\n" * 200),
+                },
+            )
+            (tests / up.TIMINGS_FILENAME).write_text(
+                json.dumps(
+                    {
+                        "test_small_but_slow": 42.0,
+                        "test_tie_b": 5.0,
+                        "test_tie_a": 5.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            unrecorded_size = (tests / "test_unrecorded.py").stat().st_size
+            expected_fallback = up.fallback_weight(unrecorded_size)
+            found = up.discovered_modules(tests)
+            self.assertEqual(
+                found,
+                [
+                    ("test_small_but_slow", 42.0),
+                    ("test_tie_a", 5.0),
+                    ("test_tie_b", 5.0),
+                    ("test_unrecorded", expected_fallback),
+                ],
+            )
+            # Re-running produces the identical deterministic order and weights.
+            self.assertEqual(up.discovered_modules(tests), found)
+
+    def test_write_timings_cli_writes_sorted_deterministic_json(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = build_suite(
+                root,
+                {"test_z": PASSING, "test_a": PASSING, "test_m": USES_HELPER},
+            )
+            result = run_parallel(tests, "--write-timings")
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, output)
+            manifest = tests / up.TIMINGS_FILENAME
+            self.assertTrue(manifest.is_file(), output)
+            raw = manifest.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            self.assertEqual(list(data.keys()), ["test_a", "test_m", "test_z"])
+            for value in data.values():
+                self.assertIsInstance(value, (int, float))
+                self.assertGreaterEqual(value, 0.0)
+            self.assertTrue(raw.endswith("\n"))
+
+            custom = pathlib.Path(root) / "custom_timings.json"
+            result_custom = run_parallel(tests, "--write-timings", str(custom))
+            self.assertEqual(result_custom.returncode, 0, result_custom.stdout)
+            self.assertEqual(
+                list(json.loads(custom.read_text(encoding="utf-8")).keys()),
+                ["test_a", "test_m", "test_z"],
+            )
+
+    def test_write_timings_sharded_merges_into_existing_manifest(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = build_suite(
+                root,
+                {"test_a": PASSING, "test_b": PASSING, "test_c": PASSING},
+            )
+            out_path = pathlib.Path(root) / "merged.json"
+            for shard in (1, 2):
+                res = run_parallel(
+                    tests,
+                    "--shards",
+                    "2",
+                    "--shard",
+                    str(shard),
+                    "--write-timings",
+                    str(out_path),
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            merged = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(list(merged.keys()), ["test_a", "test_b", "test_c"])
+
+
+class LptAndBatchingTest(unittest.TestCase):
+    """LPT shard bin-packing and duration-bounded batching with heavy-module
+    isolation."""
+
+    def test_shard_modules_tie_breaks_by_lowest_shard_index(self):
+        modules = [("test_c", 10.0), ("test_a", 10.0), ("test_b", 10.0)]
+        shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        self.assertEqual(
+            [[name for name, _ in s] for s in shards],
+            [["test_a"], ["test_b"], ["test_c"]],
+        )
+
+    def test_shard_modules_balances_skewed_weights(self):
+        # One dominant module (100s) plus four medium modules (30, 30, 30, 10):
+        # LPT keeps shard 1 at 100s and balances shards 2 and 3 at 60s and 40s,
+        # never stacking extra work onto shard 1 while others are lighter.
+        modules = [
+            ("test_heavy", 100.0),
+            ("test_m1", 30.0),
+            ("test_m2", 30.0),
+            ("test_m3", 30.0),
+            ("test_s1", 10.0),
+        ]
+        shards = [up.shard_modules(modules, i, 3) for i in (1, 2, 3)]
+        self.assertEqual(
+            [[name for name, _ in s] for s in shards],
+            [
+                ["test_heavy"],
+                ["test_m1", "test_m3"],
+                ["test_m2", "test_s1"],
+            ],
+        )
+
+    def test_batched_isolates_heavy_modules_as_early_singletons(self):
+        # With workers=1 and BATCHES_PER_WORKER=8, slot_count=8.
+        # Total weight = 80.0 -> target = 10.0.
+        # Heavy modules (>= 10.0): test_huge (30.0) and test_big (12.0) must be
+        # singleton batches at the very front, in descending weight order.
+        # Remaining modules sum to 38.0 and must pack into batches <= 10.0.
+        modules = [
+            ("test_huge", 30.0),
+            ("test_big", 12.0),
+            ("test_med_a", 7.0),
+            ("test_med_b", 6.0),
+            ("test_med_c", 5.0),
+            ("test_med_d", 5.0),
+            ("test_small_a", 4.0),
+            ("test_small_b", 4.0),
+            ("test_small_c", 3.0),
+            ("test_small_d", 2.0),
+            ("test_small_e", 2.0),
+        ]
+        weights = dict(modules)
+        batches = up.batched(modules, workers=1)
+        self.assertEqual(batches[0], ["test_huge"])
+        self.assertEqual(batches[1], ["test_big"])
+        for batch in batches[2:]:
+            self.assertLessEqual(sum(weights[name] for name in batch), 10.0)
+        flattened = [name for batch in batches for name in batch]
+        self.assertEqual(sorted(flattened), sorted(weights))
+        self.assertEqual(len(flattened), len(weights))
+
+    def test_batched_handles_empty_and_zero_weight_modules(self):
+        self.assertEqual(up.batched([], workers=4), [])
+        zero_modules = [(f"test_{i}", 0.0) for i in range(5)]
+        batches = up.batched(zero_modules, workers=2)
+        flattened = [name for batch in batches for name in batch]
+        self.assertEqual(sorted(flattened), sorted(name for name, _ in zero_modules))
+
+    def test_batched_caps_modules_per_batch_for_tiny_modules(self):
+        # One heavy module sets a high target, followed by 55 tiny modules whose
+        # sum is still below target; MAX_MODULES_PER_BATCH keeps the tail small.
+        modules = [("test_heavy", 100.0)] + [
+            (f"test_tiny_{i:02d}", 0.01) for i in range(55)
+        ]
+        batches = up.batched(modules, workers=1)
+        self.assertEqual(batches[0], ["test_heavy"])
+        for batch in batches[1:]:
+            self.assertLessEqual(len(batch), up.MAX_MODULES_PER_BATCH)
+        self.assertEqual(sum(len(batch) for batch in batches), len(modules))
+
+    def test_committed_manifest_isolates_test_eph_lint_malformed(self):
+        manifest_path = HERE / "tests" / up.TIMINGS_FILENAME
+        self.assertTrue(manifest_path.is_file(), f"{manifest_path} is missing")
+        raw = manifest_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        self.assertEqual(list(data.keys()), sorted(data.keys()))
+        self.assertIn("test_eph_lint_malformed", data)
+
+        discovered = up.discovered_modules(HERE / "tests")
+        shards = [up.shard_modules(discovered, i, 3) for i in (1, 2, 3)]
+        target_shard = next(
+            s for s in shards if any(n == "test_eph_lint_malformed" for n, _ in s)
+        )
+        batches = up.batched(target_shard, workers=4)
+        self.assertIn(["test_eph_lint_malformed"], batches)
+        idx = batches.index(["test_eph_lint_malformed"])
+        self.assertLess(idx, len(batches) - 1)
+        self.assertLess(idx, 4)
