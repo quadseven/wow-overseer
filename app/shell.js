@@ -6,6 +6,7 @@ import { html, raw, ago } from "./ui.js";
 import { families, guilds } from "./families.js";
 import { marker } from "./deploy.js";
 import { realmLine } from "./realmstate.js";
+import { openModal } from "./modal.js";
 
 const NAV = [
   { key: "now", label: "Now", icon: "pulse", href: "#/now" },
@@ -16,6 +17,13 @@ const NAV = [
   { key: "economy", label: "Economy", icon: "coins", href: "#/economy" },
   { key: "gaming", label: "Gaming", icon: "game-controller", href: "#/gaming" },
 ];
+
+const PRIMARY_KEYS = ["now", "guilds", "members", "raid"];
+const PRIMARY_SET = new Set(PRIMARY_KEYS);
+const PRIMARY_NAV = PRIMARY_KEYS.map((k) => NAV.find((n) => n.key === k)).filter(Boolean);
+const MORE_NAV = NAV.filter((n) => !PRIMARY_SET.has(n.key));
+const MORE_SET = new Set(MORE_NAV.map((n) => n.key));
+const MORE_ICON = '<svg class="tab-ic" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
 
 // The guilds' links (the Guilds and Raid sub-items) and the families' ones are
 // the realm's own families and guilds (families.js), so they are drawn when
@@ -37,6 +45,11 @@ let realmTag = "";
 let deployInfo;
 let operatorOn = false;
 let realmState;
+let currentSection = "";
+let moreScrim = null;
+let moreModal = null;
+let moreRoot = null;
+let moreTrigger = null;
 
 export function setBadge(section, badge) { badges[section] = badge || null; }
 export function setRealmTag(tag) { realmTag = tag || ""; }
@@ -62,13 +75,112 @@ function sideNav(section, hash) {
   });
 }
 
+function moreBadge() {
+  const active = MORE_NAV.map((n) => badges[n.key]).filter((b) => b && b.n);
+  if (!active.length) return null;
+  const tone = active.some((b) => b.tone === "warn") ? "warn" : (active[0].tone || "accent");
+  const label = active.map((b) => b.label).filter(Boolean).join(", ");
+  return { n: active.reduce((s, b) => s + b.n, 0), tone, label };
+}
+
 function tabBar(section) {
-  return NAV.map((n) => {
+  const items = PRIMARY_NAV.map((n) => {
     const cur = n.key === section;
     const b = badges[n.key];
     const icon = "ph" + (cur ? "-fill" : "") + " ph-" + n.icon;
     return html`<a class="tab" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><i class="${icon}" aria-hidden="true"></i>${n.label}${b && b.n ? html`<span class="dot dot-${b.tone || "accent"}" aria-label="${b.label || ""}"></span>` : ""}</a>`;
   });
+  const open = isMoreOpen();
+  const active = MORE_SET.has(section);
+  const mb = moreBadge();
+  items.push(html`<button type="button" class="tab tab-more" data-action="more" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}" aria-controls="more-sheet"${active ? raw(' data-active="true"') : ""}>${raw(MORE_ICON)}More${mb ? html`<span class="dot dot-${mb.tone}" aria-label="${mb.label}"></span>` : ""}</button>`);
+  return items;
+}
+
+export function moreSheetItems(section) {
+  return MORE_NAV.map((n) => {
+    const cur = n.key === section;
+    const b = badges[n.key];
+    const icon = "ph" + (cur ? "-fill" : "") + " ph-" + n.icon;
+    return html`<a class="more-link" href="${hrefFor(n)}"${cur ? raw(' aria-current="page"') : ""}><i class="${icon}" aria-hidden="true"></i><span class="label">${n.label}</span>${b && b.n ? html`<span class="dot dot-${b.tone || "accent"}" aria-label="${b.label || ""}"></span>` : ""}</a>`;
+  });
+}
+
+function ensureMoreSheet() {
+  if (moreScrim || typeof document === "undefined" || !document.body) return moreScrim;
+  moreScrim = document.createElement("div");
+  moreScrim.className = "scrim more-scrim";
+  moreScrim.hidden = true;
+  // nosemgrep: elder-js-unescaped-html-sink -- static markup escaped via ui.js html tag
+  moreScrim.innerHTML = html`<div class="sheet more-sheet" id="more-sheet" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title"><span class="grab" aria-hidden="true"></span><div class="more-head"><h2 class="more-title" id="more-sheet-title">More sections</h2><button type="button" class="btn btn-ghost more-close" data-close>Close</button></div><nav class="more-list" aria-label="Additional sections"></nav></div>`.s;
+  document.body.appendChild(moreScrim);
+  moreScrim.addEventListener("click", (e) => {
+    if (e.target === moreScrim || (e.target.closest && e.target.closest("[data-close]"))) closeMore(false);
+    else if (e.target.closest && e.target.closest(".more-link")) closeMore(true);
+  });
+  return moreScrim;
+}
+
+function syncMoreButton() {
+  if (!moreRoot || typeof moreRoot.querySelector !== "function") return;
+  const btn = moreRoot.querySelector('[data-action="more"]');
+  if (btn && typeof btn.setAttribute === "function") {
+    btn.setAttribute("aria-expanded", isMoreOpen() ? "true" : "false");
+  }
+}
+
+function renderMoreSheet(section) {
+  if (!moreScrim) return;
+  const list = moreScrim.querySelector(".more-list");
+  // nosemgrep: elder-js-unescaped-html-sink -- escaped via ui.js html tag
+  if (list) list.innerHTML = moreSheetItems(section).map(String).join("");
+}
+
+export function isMoreOpen() {
+  return !!moreScrim && !moreScrim.hidden;
+}
+
+export function openMore(root) {
+  if (root) moreRoot = root;
+  const scrim = ensureMoreSheet();
+  if (!scrim || isMoreOpen()) return;
+  moreTrigger =
+    (moreRoot && typeof moreRoot.querySelector === "function" && moreRoot.querySelector('[data-action="more"]')) ||
+    (typeof document !== "undefined" ? document.activeElement : null);
+  renderMoreSheet(currentSection);
+  scrim.hidden = false;
+  syncMoreButton();
+  if (!moreModal) {
+    moreModal = openModal({
+      scrim,
+      dialog: scrim.querySelector(".more-sheet") || scrim,
+      onClose: (opts) => closeMore(!!(opts && opts.quiet)),
+      returnFocus: () =>
+        (moreRoot && typeof moreRoot.querySelector === "function" && moreRoot.querySelector('[data-action="more"]')) ||
+        moreTrigger,
+    });
+  }
+  const target =
+    scrim.querySelector('.more-link[aria-current="page"]') ||
+    scrim.querySelector(".more-link") ||
+    scrim.querySelector(".more-sheet");
+  if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+}
+
+export function closeMore(navigated) {
+  if (!moreScrim || moreScrim.hidden) return;
+  moreScrim.hidden = true;
+  syncMoreButton();
+  if (moreModal) {
+    const m = moreModal;
+    moreModal = null;
+    m.close({ quiet: !!navigated });
+  }
+}
+
+export function toggleMore(root) {
+  if (isMoreOpen()) closeMore(false);
+  else openMore(root);
 }
 
 export function mount(root) {
@@ -115,8 +227,11 @@ export function mount(root) {
 
 export function update(root, opts) {
   const { section, hash, health, theme } = opts;
+  currentSection = section || "";
+  moreRoot = root;
   root.querySelector('[data-slot="sidenav"]').innerHTML = sideNav(section, hash).map(String).join("");
   root.querySelector('[data-slot="tabbar"]').innerHTML = tabBar(section).map(String).join("");
+  if (isMoreOpen()) renderMoreSheet(currentSection);
   root.querySelectorAll('[data-slot="realm"]').forEach((el) => { el.textContent = realmTag; el.hidden = !realmTag; });
   updateAge(root, health);
   updateDeploy(root, health);
@@ -181,7 +296,7 @@ export function setThumb(root, opts) {
   slot.innerHTML = html`<div class="thumb"><div class="seg" role="group" aria-label="${opts.label}">${opts.items.map((o) => html`<a href="${o.href}"${o.current ? raw(' aria-current="page"') : ""}>${o.label}</a>`)}</div></div>`.s;
 }
 
-export { NAV, SUBS };
+export { NAV, SUBS, PRIMARY_KEYS };
 
 // ---- the ticking age -----------------------------------------------------------
 // The age is redrawn every second (main.js), which is too often for a live

@@ -9,7 +9,7 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 79000,
+      "boot_sent_bytes": 80000,
       "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
@@ -73,8 +73,8 @@
       },
       {
         "name": "boot_sent_bytes",
-        "limit": 79000,
-        "reason": "Extended pageHead in app/ui.js with structured header slots and added shared .page-head slot and summary tone styles in app/app.css."
+        "limit": 80000,
+        "reason": "Added mobile More bottom sheet in app/shell.js and app/app.css on top of desktop tooltip accessibility changes (#4275); 78,595 bytes sent with headroom."
       }
     ]
   }
