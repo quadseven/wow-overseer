@@ -147,8 +147,7 @@ export function load(path, opts) {
 
 export function loadAll(paths) { return Promise.all(paths.map((p) => load(p))); }
 
-// Load a static read once per session, reusing any live boot/session answer
-// and letting the browser honor Cache-Control + ETag on reload.
+// Load once per session; reuse live cache.
 export function loadOnce(path) {
   staticPaths.add(path);
   const e = entry(path);
@@ -178,22 +177,19 @@ function stop() {
   paces.forEach((p) => { if (p.timer) { window.clearTimeout(p.timer); p.timer = null; } });
 }
 
-// `quick` is optional: {reads: [paths], every: ms} for reads cheap enough to
-// ask for more often than the rest. `once` is optional: [paths] for static
-// reads loaded once per session and excluded from recurring timers.
+// `quick`: {reads, every} for fast polls; `once`: [paths] loaded once.
 export function watch(paths, everyMs, quick, once) {
   stop();
-  const staticList = Array.isArray(once) ? once.slice() : [];
-  const staticSet = new Set(staticList);
-  pollPaths = paths.filter((p) => !staticSet.has(p));
+  const onceList = Array.isArray(once) ? once.slice() : [];
+  pollPaths = paths.filter((p) => !onceList.includes(p));
   const fast = quick && quick.every ? pollPaths.filter((p) => quick.reads.includes(p)) : [];
   paces = [{ paths: pollPaths.filter((p) => !fast.includes(p)), every: everyMs || 0, timer: null }];
   if (fast.length) paces.push({ paths: fast, every: quick.every, timer: null });
   // A read that answered a moment ago (the roster a member page widened its
   // reads from) is not asked again straight away.
   const recurring = readNow(pollPaths.filter((p) => !justRead(p)));
-  if (!staticList.length) return recurring;
-  return Promise.all([recurring, Promise.all(staticList.map(loadOnce))]);
+  if (!onceList.length) return recurring;
+  return Promise.all([recurring, Promise.all(onceList.map(loadOnce))]);
 }
 
 export function refreshNow() { return readNow(pollPaths); }
