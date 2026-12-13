@@ -159,8 +159,48 @@ export function loadOnce(path) {
 // pace: the view's reads at its own `every`, and the few it names as `quick`
 // at their shorter one. A pace waits for its own reads to answer before it
 // counts again, so a slow read never piles up behind itself.
+const bootPaths = new Set(); // persistent startup reads retried until data loads
 let pollPaths = [];
+let oncePaths = [];
 let paces = []; // [{paths, every, timer}]
+let watchGen = 0;
+let retryTimer = null;
+let retryMs = 0;
+
+function pendingOnce() {
+  const out = [];
+  for (const p of [...oncePaths, ...bootPaths]) {
+    if (!out.includes(p) && peek(p).data === undefined) out.push(p);
+  }
+  return out;
+}
+
+function retryPending(paths) {
+  return Promise.all(paths.map((p) => (oncePaths.includes(p) ? loadOnce(p) : load(p))));
+}
+
+function scheduleRetry(gen) {
+  if (!HAS_DOM || document.hidden || (gen !== undefined && gen !== watchGen)) return;
+  const due = pendingOnce().filter((p) => { const e = cache.get(p); return e && e.failures > 0 && !e.inflight; });
+  if (!due.length) return;
+  const delay = Math.min(...due.map((p) => Math.min(30000, 2000 * (2 ** Math.min(4, cache.get(p).failures - 1)))));
+  if (retryTimer && retryMs <= delay) return;
+  if (retryTimer) window.clearTimeout(retryTimer);
+  const cur = watchGen;
+  retryMs = delay;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null; retryMs = 0;
+    if (document.hidden || cur !== watchGen) return;
+    const list = pendingOnce();
+    if (list.length) retryPending(list).finally(() => scheduleRetry(cur));
+  }, delay);
+}
+
+// Startup read retried with backoff until data loads once; stays out of staticPaths.
+export function loadBoot(path) {
+  bootPaths.add(path);
+  return load(path).finally(() => scheduleRetry());
+}
 
 function tick(p) {
   p.timer = null;
@@ -175,12 +215,16 @@ function schedule(p) {
 
 function stop() {
   paces.forEach((p) => { if (p.timer) { window.clearTimeout(p.timer); p.timer = null; } });
+  if (retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; retryMs = 0; }
 }
 
 // `quick`: {reads, every} for fast polls; `once`: [paths] loaded once.
 export function watch(paths, everyMs, quick, once) {
+  watchGen += 1;
+  const gen = watchGen;
   stop();
   const onceList = Array.isArray(once) ? once.slice() : [];
+  oncePaths = onceList;
   pollPaths = paths.filter((p) => !onceList.includes(p));
   const fast = quick && quick.every ? pollPaths.filter((p) => quick.reads.includes(p)) : [];
   paces = [{ paths: pollPaths.filter((p) => !fast.includes(p)), every: everyMs || 0, timer: null }];
@@ -189,15 +233,21 @@ export function watch(paths, everyMs, quick, once) {
   // reads from) is not asked again straight away.
   const recurring = readNow(pollPaths.filter((p) => !justRead(p)));
   if (!onceList.length) return recurring;
-  return Promise.all([recurring, Promise.all(onceList.map(loadOnce))]);
+  return Promise.all([recurring, Promise.all(onceList.map(loadOnce))]).finally(() => scheduleRetry(gen));
 }
 
-export function refreshNow() { return readNow(pollPaths); }
+export function refreshNow() { return readNow(pollPaths, true); }
 
-function readNow(paths) {
+function readNow(paths, includePending) {
   stop();
   const now = paces;
-  return loadAll(paths).finally(() => now.forEach(schedule));
+  const gen = watchGen;
+  const due = includePending ? pendingOnce() : [];
+  const run = due.length ? Promise.all([loadAll(paths), retryPending(due)]) : loadAll(paths);
+  return run.finally(() => {
+    now.forEach(schedule);
+    scheduleRetry(gen);
+  });
 }
 
 // Back on screen: read at once rather than at the next tick, so a page left
