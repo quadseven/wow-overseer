@@ -454,6 +454,7 @@ export default {
     // Both redraws run whole on the browser's one thread, reading the URL that
     // setQuery has just written; limitFor() keys `shown` to those filters.
     const redraw = (q) => {
+      // nosemgrep: elder-js-unescaped-html-sink -- catalogueBody escapes every dynamic value via ui.js html tag
       region.innerHTML = catalogueBody(data, q).s;
       announceCount(q);
     };
