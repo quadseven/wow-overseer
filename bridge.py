@@ -57,6 +57,7 @@ import chat
 import clearance
 import council
 import core
+import dbpool
 import deployinfo
 import craftpleas
 import crossing
@@ -407,20 +408,31 @@ CLASS_NAMES = {1: "Warrior", 2: "Paladin", 3: "Hunter", 4: "Rogue", 5: "Priest",
                6: "Death Knight", 7: "Shaman", 8: "Mage", 9: "Warlock", 11: "Druid"}
 
 
+class _BorrowedConn:
+    """Non-closing context manager wrapper around an already-open connection."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def __enter__(self):
+        return self._conn
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def cursor(self, *args, **kwargs):
+        return self._conn.cursor(*args, **kwargs)
+
+    def close(self):
+        return None
+
+
 def _connect():
-    return pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "mysql"),
-        user="root",
-        password=os.environ["MYSQL_ROOT_PASSWORD"],
-        database="acore_characters",
-        autocommit=True,
-        cursorclass=pymysql.cursors.DictCursor,
-        # Bounded like the map server: PyMySQL's default read timeout is
-        # infinite, and a hung poll would silently stop outcome reporting.
-        connect_timeout=5,
-        read_timeout=10,
-        write_timeout=10,
-    )
+    return dbpool.connect(database="acore_characters")
+
+
+def _connect_playerbots():
+    return dbpool.connect(database="acore_playerbots")
 
 
 # ---------------------------------------------------------------- keep --
@@ -540,17 +552,18 @@ def _keep_reservations(cur, names) -> tuple:
     return bankpolicy.reservations_from_rows(rows, names)
 
 
-def _orders_store():
+def _orders_store(conn=None):
     # Strict: a schema gap raises here, as it always has for these writers,
     # rather than reading as "the realm does not know this verb" (orders.py).
-    return orders.MySqlStore(_connect, strict=True)
+    connect = (lambda: _BorrowedConn(conn)) if conn is not None else _connect
+    return orders.MySqlStore(connect, strict=True)
 
 
-def _insert_command(cmd: core.InsertCommand) -> int:
-    row_id = orders.send(_orders_store(), orders.command_order(cmd))
+def _insert_command(cmd: core.InsertCommand, conn=None) -> int:
+    row_id = orders.send(_orders_store(conn), orders.command_order(cmd))
     # Written AFTER the row: a strategy order the table refused is not one the
     # operator has, so the book must not replay it after a roll (#1553).
-    _record_strategy(cmd)
+    _record_strategy(cmd, conn=conn)
     return row_id
 
 
@@ -558,7 +571,7 @@ def _insert_command(cmd: core.InsertCommand) -> int:
 STRATEGY_BOOK_SECONDS = 30 * 24 * 3600
 
 
-def _record_strategy(cmd: core.InsertCommand) -> None:
+def _record_strategy(cmd: core.InsertCommand, conn=None) -> None:
     """Fold an operator's strategy order into its member's book page (#1553).
 
     Only orders a person gave (strategybook.is_operator): the bridge's own
@@ -570,7 +583,7 @@ def _record_strategy(cmd: core.InsertCommand) -> None:
         now = time.time()
         for subject, sign in strategybook.rows(cmd.target_name, cmd.command):
             _memo_upsert(strategybook.MEMO_KIND, subject, sign, now,
-                         now + STRATEGY_BOOK_SECONDS)
+                         now + STRATEGY_BOOK_SECONDS, conn=conn)
     except Exception:
         log.exception("strategy book: could not record %r for %s",
                       cmd.command, cmd.target_name)
@@ -579,7 +592,7 @@ def _record_strategy(cmd: core.InsertCommand) -> None:
 _SPEAK_GATE = speakgate.SpeakGate.from_environ()
 
 
-def _insert_speak(cmd: relay.SpeakCommand) -> int:
+def _insert_speak(cmd: relay.SpeakCommand, conn=None) -> int:
     # The line is fitted to the column in orders.speak_order (#217). The
     # council keeps the whole line in overseer_thought, whose text column
     # holds it.
@@ -596,7 +609,7 @@ def _insert_speak(cmd: relay.SpeakCommand) -> int:
             sum(_SPEAK_GATE.suppressed.values()), cmd.text,
         )
         return 0
-    return orders.send(_orders_store(), orders.speak_order(cmd))
+    return orders.send(_orders_store(conn), orders.speak_order(cmd))
 
 
 def _insert_gm(cmd: relay.GmCommand) -> int:
@@ -1346,8 +1359,9 @@ def _ensure_jev_agree_index() -> None:
             log.info("overseer_jev_judgment: added idx_backend_time_kind_agree")
 
 
-def _insert_thought(name: str, source: str, text: str) -> None:
-    with _connect() as conn, conn.cursor() as cur:
+def _insert_thought(name: str, source: str, text: str, conn=None) -> None:
+    cm = _BorrowedConn(conn) if conn is not None else _connect()
+    with cm as c, c.cursor() as cur:
         cur.execute(
             "INSERT INTO overseer_thought (character_name, source, text) VALUES (%s, %s, %s)",
             (name, source, text[:2000]),
@@ -3735,9 +3749,10 @@ def _ensure_memo_store() -> None:
         log.exception("bridge memo: the persistent memo store is unavailable")
 
 
-def _memo_upsert(kind: str, subject: str, value, since: float, expires: float) -> None:
+def _memo_upsert(kind: str, subject: str, value, since: float, expires: float, conn=None) -> None:
     try:
-        with _connect() as conn, conn.cursor() as cur:
+        cm = _BorrowedConn(conn) if conn is not None else _connect()
+        with cm as c, c.cursor() as cur:
             cur.execute("DELETE FROM overseer_bridge_memo WHERE expires <= %s", (time.time(),))
             cur.execute("INSERT INTO overseer_bridge_memo (kind, subject, value, since, expires) "
                         "VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
@@ -5616,11 +5631,21 @@ def _insert_watcher_lines(commands, source: str) -> list:
     are made: a line that reached this function by a path nobody planned must
     still not be queued.
     """
-    queued = []
-    for command in commands:
+    cmds = list(commands)
+    for command in cmds:
         if not director.observer_allows(command):
             raise ValueError(f"not an observer command: {command!r}")
-        queued.append(_insert_gm(relay.GmCommand(director.WATCHER_NAME, command, source)))
+    if not cmds:
+        return []
+    queued = []
+    with _connect() as conn, conn.cursor() as cur:
+        for command in cmds:
+            cur.execute(
+                "INSERT INTO overseer_command (target_name, command, kind, source) "
+                "VALUES (%s, %s, 'gm', %s)",
+                (director.WATCHER_NAME, command, source),
+            )
+            queued.append(cur.lastrowid)
     return queued
 
 
@@ -10584,43 +10609,24 @@ def _randomize_rows(guids: list) -> dict:
     if not guids:
         return {}
     placeholders = ",".join(["%s"] * len(guids))
-    conn = pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "mysql"),
-        user="root",
-        password=os.environ["MYSQL_ROOT_PASSWORD"],
-        database="acore_playerbots",
-        autocommit=True,
-        cursorclass=pymysql.cursors.DictCursor,
-        connect_timeout=5, read_timeout=10, write_timeout=10,
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT bot, time, validIn FROM playerbots_random_bots "
-                "WHERE event = 'randomize' AND owner = 0 AND bot IN (%s)" % placeholders,
-                guids,
-            )
-            return {r["bot"]: r for r in cur.fetchall()}
-    finally:
-        conn.close()
+    with _connect_playerbots() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT bot, time, validIn FROM playerbots_random_bots "
+            "WHERE event = 'randomize' AND owner = 0 AND bot IN (%s)" % placeholders,
+            guids,
+        )
+        return {r["bot"]: r for r in cur.fetchall()}
 
 
-def _write_randomize_guard(guid: int, now: int) -> None:
-    conn = pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "mysql"),
-        user="root",
-        password=os.environ["MYSQL_ROOT_PASSWORD"],
-        database="acore_playerbots",
-        autocommit=True,
-        cursorclass=pymysql.cursors.DictCursor,
-        connect_timeout=5, read_timeout=10, write_timeout=10,
-    )
-    try:
-        with conn.cursor() as cur:
-            # DELETE+INSERT rather than UPSERT: the table has an
-            # auto_increment id and no unique key on (owner, bot, event),
-            # so ON DUPLICATE KEY would never fire and we would pile up
-            # rows the manager then reads unpredictably.
+def _write_randomize_guards(guids: list, now: int) -> None:
+    if not guids:
+        return
+    with _connect_playerbots() as conn, conn.cursor() as cur:
+        # DELETE+INSERT rather than UPSERT: the table has an
+        # auto_increment id and no unique key on (owner, bot, event),
+        # so ON DUPLICATE KEY would never fire and we would pile up
+        # rows the manager then reads unpredictably.
+        for guid in guids:
             cur.execute(
                 "DELETE FROM playerbots_random_bots "
                 "WHERE event = 'randomize' AND owner = 0 AND bot = %s",
@@ -10631,8 +10637,10 @@ def _write_randomize_guard(guid: int, now: int) -> None:
                 "VALUES (0, %s, %s, %s, 'randomize', 1)",
                 (guid, now, protect.PROTECT_HORIZON_SECONDS),
             )
-    finally:
-        conn.close()
+
+
+def _write_randomize_guard(guid: int, now: int) -> None:
+    _write_randomize_guards([guid], now)
 
 
 def _fetch_notable_names() -> set:
@@ -12068,61 +12076,65 @@ class Bridge(discord.Client):
         )
         leads = await asyncio.to_thread(_roster_leads)
 
-        answered = 0
-        # strict=True: asyncio.gather returns exactly one result per awaitable,
-        # in the order they were passed, so `decisions` is the same length as
-        # `who` by construction. If that ever stops holding, a member would be
-        # silently dropped from the answer - which is the bug this whole
-        # function exists to fix - so fail loudly instead.
-        for name, decision in zip(who, decisions, strict=True):
-            if decision is None:
-                continue
-            answered += 1
-            # A decision with no command is a refusal: the vocabulary could not
-            # express the order, so this character says so and does nothing.
-            # Inventing an approximation of an order nobody gave is worse than
-            # admitting it was not understood, when the order moves characters
-            # around a world.
-            if decision.command is None:
-                log.info("overheard '%s': no command fits for %s",
-                         directive.text[:50], name)
-            elif name in leads and leadcmd.moves_the_leader(decision.command):
-                # The family leader's walk is mod-overseer's intent book's
-                # (mod-overseer#722), which refuses this from the in-game ear
-                # anyway: over a week it heard the family's own bot speech as
-                # orders and queued `stay`, `follow` and `reset ai` for him.
-                log.info("overheard '%s': %s leads, so %r is not sent to him",
-                         directive.text[:50], name, decision.command)
-            else:
-                await asyncio.to_thread(
-                    _insert_command,
-                    core.InsertCommand(name, decision.command, "heard:%s" % directive.speaker),
-                )
-            await asyncio.to_thread(_insert_thought, name, "command", directive.text)
-            await asyncio.to_thread(_insert_thought, name, "chat", decision.say)
-            # Written one at a time, in speaking order, and not staggered in
-            # time. mod-overseer takes pending commands ORDER BY id ASC, twenty
-            # per two-second poll, so insertion order IS the order the operator reads -
-            # and overhear.COOLDOWN_SECONDS already caps the whole family at
-            # one exchange per twenty seconds, which is four lines, not a
-            # flood. Sleeping between them would only park the relay tick.
-            await asyncio.to_thread(
-                _insert_speak,
-                relay.SpeakCommand(name, "party", decision.say, "", "overseer:heard"),
-            )
-            log.info("overheard '%s' -> %s: %s", directive.text[:50], name, decision.command)
+        def _write_answers() -> None:
+            answered = 0
+            # strict=True: asyncio.gather returns exactly one result per awaitable,
+            # in the order they were passed, so `decisions` is the same length as
+            # `who` by construction. If that ever stops holding, a member would be
+            # silently dropped from the answer - which is the bug this whole
+            # function exists to fix - so fail loudly instead.
+            with _connect() as conn:
+                for name, decision in zip(who, decisions, strict=True):
+                    if decision is None:
+                        continue
+                    answered += 1
+                    # A decision with no command is a refusal: the vocabulary could not
+                    # express the order, so this character says so and does nothing.
+                    # Inventing an approximation of an order nobody gave is worse than
+                    # admitting it was not understood, when the order moves characters
+                    # around a world.
+                    if decision.command is None:
+                        log.info("overheard '%s': no command fits for %s",
+                                 directive.text[:50], name)
+                    elif name in leads and leadcmd.moves_the_leader(decision.command):
+                        # The family leader's walk is mod-overseer's intent book's
+                        # (mod-overseer#722), which refuses this from the in-game ear
+                        # anyway: over a week it heard the family's own bot speech as
+                        # orders and queued `stay`, `follow` and `reset ai` for him.
+                        log.info("overheard '%s': %s leads, so %r is not sent to him",
+                                 directive.text[:50], name, decision.command)
+                    else:
+                        _insert_command(
+                            core.InsertCommand(name, decision.command, "heard:%s" % directive.speaker),
+                            conn=conn,
+                        )
+                    _insert_thought(name, "command", directive.text, conn=conn)
+                    _insert_thought(name, "chat", decision.say, conn=conn)
+                    # Written one at a time, in speaking order, and not staggered in
+                    # time. mod-overseer takes pending commands ORDER BY id ASC, twenty
+                    # per two-second poll, so insertion order IS the order the operator reads -
+                    # and overhear.COOLDOWN_SECONDS already caps the whole family at
+                    # one exchange per twenty seconds, which is four lines, not a
+                    # flood. Sleeping between them would only park the relay tick.
+                    _insert_speak(
+                        relay.SpeakCommand(name, "party", decision.say, "", "overseer:heard"),
+                        conn=conn,
+                    )
+                    log.info("overheard '%s' -> %s: %s", directive.text[:50], name, decision.command)
 
-        if not answered:
-            # Say something. The old code returned here without a word, and
-            # silence in party chat is indistinguishable from nobody having
-            # heard - which is most of why one character answering for four
-            # went unnoticed for as long as it did.
-            await asyncio.to_thread(
-                _insert_speak,
-                relay.SpeakCommand(who[0], "party", VOICE_SILENT, "", "overseer:heard"),
-            )
-            log.warning("overheard '%s' but not one of %s could answer",
-                        directive.text[:50], ", ".join(who))
+                if not answered:
+                    # Say something. The old code returned here without a word, and
+                    # silence in party chat is indistinguishable from nobody having
+                    # heard - which is most of why one character answering for four
+                    # went unnoticed for as long as it did.
+                    _insert_speak(
+                        relay.SpeakCommand(who[0], "party", VOICE_SILENT, "", "overseer:heard"),
+                        conn=conn,
+                    )
+                    log.warning("overheard '%s' but not one of %s could answer",
+                                directive.text[:50], ", ".join(who))
+
+        await asyncio.to_thread(_write_answers)
 
     async def _answer_as(self, name: str, directive) -> voice.Decision | None:
         """What THIS character decides to do about the order, or None.
@@ -16567,8 +16579,8 @@ class Bridge(discord.Client):
                 rows = await asyncio.to_thread(_randomize_rows, list(protected))
                 now = int(time.time())
                 due = protect.rows_needing_refresh(protected, rows, now)
-                for guid in due:
-                    await asyncio.to_thread(_write_randomize_guard, guid, now)
+                if due:
+                    await asyncio.to_thread(_write_randomize_guards, due, now)
                 log.info("%s", protect.report(protected, due, now))
             except Exception:
                 # The horizon is ten years; a failed cycle costs nothing,
@@ -18597,35 +18609,14 @@ class Bridge(discord.Client):
         if drop is not None:
             await asyncio.to_thread(drop, names)
 
-        free_slots = await asyncio.to_thread(_fetch_free_slots, names)
-
-        # WHAT A VENDOR COULD ACTUALLY TAKE, READ BEFORE THE PRESSURE IS
-        # JUDGED (infra#4190). These two reads used to sit below the town-run
-        # gate, which meant every pressure decision above was made without
-        # knowing whether a vendor trip could answer it. Measured live
-        # 2026-09-19: Og at 0 free slots of 62, carrying 20 recipes, 16 quest
-        # items, 7 green armour pieces and 6 gems - all protected - plus one
-        # spare bag. A perfect trip lifts him to 1 against a trigger of 3, so
-        # his pressure could never clear, and the vendor pass took the travel
-        # column on it every cycle and wrote no sale. That is what starved
-        # gathering and what infra#4191 had to bound.
-        #
-        # THE COST IS TWO READS ON A QUIET CYCLE. They already ran on every
-        # pressured cycle; `rows` and `bag_rows` are reused below rather than
-        # fetched twice, so a cycle that reaches the vendor half costs exactly
-        # what it did before. A cycle that does not now pays two extra reads
-        # to avoid a trip that could not have helped anybody.
-        #
-        # GEAR IS COUNTED ONLY AFTER HAND-OFF AND EQUIP HAVE RUN below. At that
-        # point `gear_candidates` contains only pieces nobody can use, and
-        # which the bank policy does not keep. Counting earlier would let an
-        # upgrade on its way to a sibling justify a vendor trip.
-        rows = await asyncio.to_thread(_fetch_vendor_items, names)
-        await self._destroy_released(rows)
-        bag_rows = await asyncio.to_thread(_fetch_surplus_bags, names)
-        equipped_bag_slots = await asyncio.to_thread(
-            _fetch_equipped_bag_slots, names
+        gather = getattr(asyncio, "gather", __import__("asyncio").gather)
+        free_slots, rows, bag_rows, equipped_bag_slots = await gather(
+            asyncio.to_thread(_fetch_free_slots, names),
+            asyncio.to_thread(_fetch_vendor_items, names),
+            asyncio.to_thread(_fetch_surplus_bags, names),
+            asyncio.to_thread(_fetch_equipped_bag_slots, names),
         )
+        await self._destroy_released(rows)
         sellable_counts = _sellable_per_holder(
             rows, bag_rows, equipped_bag_slots, names,
         )
@@ -18721,7 +18712,10 @@ class Bridge(discord.Client):
         # before and a quiet cycle pays for the pass it is now running.
         # Keep common-quality pieces out of the gift and disposal inputs, but
         # let the holder's equip pass and Jev see every wearable carried item.
-        gear_rows = await asyncio.to_thread(_fetch_surplus_gear, names)
+        gear_rows, worn = await gather(
+            asyncio.to_thread(_fetch_surplus_gear, names),
+            asyncio.to_thread(_fetch_family_equipped, names),
+        )
         equip_rows = await asyncio.to_thread(_fetch_equip_candidate_gear, names)
         jev_rows_by_guid = {int(row["item_guid"]): row for row in equip_rows}
         jev_rows_by_guid.update({int(row["item_guid"]): row for row in gear_rows})
@@ -18729,7 +18723,6 @@ class Bridge(discord.Client):
             jev_rows_by_guid.values(),
             key=lambda row: (str(row.get("holder", "")), int(row["item_guid"])),
         )
-        worn = await asyncio.to_thread(_fetch_family_equipped, names)
         # THE HAND-OFF IS TRIED FIRST, AND IT IS TRIED WHETHER OR NOT ANYTHING
         # IS FOR SALE. A piece a sibling should be wearing is worth more on
         # that sibling than in anybody's purse, and it needs no vendor, no
@@ -18761,12 +18754,15 @@ class Bridge(discord.Client):
         fits = await asyncio.to_thread(
             release, fits, gear_rows, worn, names, self._claims
         )
+        bank_spare, bank_keeps = await gather(
+            asyncio.to_thread(_bank_spare, names, True),
+            asyncio.to_thread(_bank_policy, names, True),
+        )
         gear_sales = bag_pressure.gear_candidates(
             gear_rows, disposition.Family(vendor_reachable=True),
             available=SELL_ROUTES, fits=fits, keep_names=OWNER_KEEPS,
-            spare=await asyncio.to_thread(_bank_spare, names, True),
+            spare=bank_spare,
         )
-        bank_keeps = await asyncio.to_thread(_bank_policy, names, True)
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
         refused_gear = await asyncio.to_thread(refuse, gear_sales)
         _count_sales(sellable_counts, gear_sales, refused_gear)
@@ -27043,17 +27039,19 @@ class Bridge(discord.Client):
 
     async def _town_errand_start(self, state, names, leader, in_run, now, label):
         """Start the errand if `townerrand.should_start` gives a reason."""
-        facts = await asyncio.to_thread(_fetch_gearup_facts, names)
-        mail_gear = await asyncio.to_thread(_mail_gear_holders, names)
+        facts, mail_gear, free_slots, campaign_waiting = await asyncio.gather(
+            asyncio.to_thread(_fetch_gearup_facts, names),
+            asyncio.to_thread(_mail_gear_holders, names),
+            asyncio.to_thread(_fetch_free_slots, names),
+            asyncio.to_thread(_campaign_waiting, names),
+        )
         stalled = _queue_stall_floor(names)
-        free_slots = await asyncio.to_thread(_fetch_free_slots, names)
         # A LETTER FOR A MEMBER NO VENDOR CAN CLEAR IS NOT A REASON TO GO
         # (#1261). Looked up: the adapter tests load this method in isolation.
         reachable = globals().get("_mail_gear_reachable")
         if reachable is not None:
             mail_gear = await asyncio.to_thread(
                 reachable, names, mail_gear, free_slots)
-        campaign_waiting = await asyncio.to_thread(_campaign_waiting, names)
         bag_pressure_needed = await asyncio.to_thread(
             _bag_errand_needed, names, free_slots, campaign_waiting,
             self._claims)
@@ -27090,11 +27088,16 @@ class Bridge(discord.Client):
             # Ask towntrip whether a vendor is needed only after its hand-on
             # and conjure routes have been accounted for. The planner repeats
             # the decision at the counter using fresh stock, purse, and space.
+            town_worn, town_carried, town_spells = await asyncio.gather(
+                asyncio.to_thread(_fetch_town_worn, names),
+                asyncio.to_thread(_fetch_town_carried, names),
+                asyncio.to_thread(_fetch_town_spells, names),
+            )
             members = towntrip.members_from_rows(
-                await asyncio.to_thread(_fetch_town_worn, names),
-                await asyncio.to_thread(_fetch_town_carried, names),
-                await asyncio.to_thread(_fetch_town_spells, names),
-                await asyncio.to_thread(_fetch_free_slots, names),
+                town_worn,
+                town_carried,
+                town_spells,
+                free_slots,
                 names,
             )
             why = townerrand.should_start(
@@ -27127,9 +27130,12 @@ class Bridge(discord.Client):
         # the continent: the capital and the continent check both read there.
         standing = townerrand.errand_standing(positions.get(leader),
                                               guildjobs.entrances())
-        capital = await asyncio.to_thread(_fetch_capital_hub, leader,
-                                          teams.get(leader, ""), standing)
-        home = await asyncio.to_thread(_fetch_bind_hub, leader)
+        capital, home, reads = await asyncio.gather(
+            asyncio.to_thread(
+                _fetch_capital_hub, leader, teams.get(leader, ""), standing),
+            asyncio.to_thread(_fetch_bind_hub, leader),
+            asyncio.to_thread(_movement_reads, list(names)),
+        )
         hub = townerrand.choose_hub(home, capital, standing, why)
         # A BAG-ROOM ERRAND AIMS AT A VENDOR WHEN THE HUB IS A JOURNEY, and
         # never at an aim whose walk was just released unlanded (#2065).
@@ -27137,9 +27143,6 @@ class Bridge(discord.Client):
         released = globals().get("_TOWN_ERRAND_RELEASED", {}).get(
             tuple(sorted(names)), [])
         stops_of = globals().get("_fetch_errand_vendor_stops")
-        # A BIND HUB THE HEAD'S STONE REACHES IS NOT A LONG WALK (#2329): the
-        # family casts there together, so the aim stays on the hub.
-        reads = await asyncio.to_thread(_movement_reads, list(names))
         route = ""
         if townerrand.room_errand(why) and standing and stops_of:
             # THE CAST IS READ, NOT INFERRED (#2333): the head holds a stone
