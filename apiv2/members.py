@@ -873,7 +873,7 @@ def _stalled_leaders(
     falling is movement, as a quest, level or gear change is (#1314).
 
     Returns every stalled family, whether or not its leader has a record of
-    its own: {leader, members, since, blocker} (#2246). The stuck list names a
+    its own: {leader, members, since, blocker, zone} (#2246). The stuck list names a
     stalled family only through a leader that has nothing else to say, so the
     family itself had to be read from here."""
     credits = credits or {}
@@ -901,6 +901,7 @@ def _stalled_leaders(
                     "members": list(names),
                     "since": entry["since"],
                     "blocker": entry["blocker"],
+                    "zone": leader.get("zone") or None,
                 }
             )
         if found.get(leader["name"]) is None:
@@ -1200,6 +1201,13 @@ def stuck_view(roster: dict, notes: dict | None = None) -> dict:
             "since": m["since"],
             "kind": m["stuck_kind"],
             "follows": m["follows"],
+            "zone": m.get("zone", ""),
+            "guild": m.get("guild", ""),
+            "family": m.get("family", ""),
+            "online": bool(m.get("online", False)),
+            "life": m.get("life"),
+            "job": m.get("job", ""),
+            "job_answer": m.get("job_answer", ""),
         }
         for m in stuck
     ]
