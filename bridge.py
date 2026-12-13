@@ -36930,18 +36930,58 @@ def _run_wipe_pass(cur) -> tuple:
     ended-run readers see it, and writes RunStepDown.reason() into why,
     logged once. A write that matched nothing (the follow pass ended the run
     between this read and this write) counts nothing. Returns (the runs
-    ended, the members those runs release)."""
+    ended, the members those runs release).
+
+    Orchestration only: each step below lives in its own helper, and a fault
+    in any read aborts the pass without judging."""
+    now = _run_wipe_clock(cur)
+    if not now:
+        return 0, []
+    runs = _run_wipe_read_runs(cur)
+    if not runs:
+        return 0, []
+    run_of, run_members, run_started, run_map, levels = _run_wipe_index(runs)
+    if not run_of:
+        return 0, []
+    names = sorted(run_of)
+    levels = _run_wipe_char_levels(cur, names, levels)
+    if levels is None:
+        return 0, []
+    judged = _run_wipe_run_deaths(
+        cur, names, now, run_of, run_started, run_map, levels
+    )
+    if judged is None:
+        return 0, []
+    run_deaths, run_levels = judged
+    if not run_deaths:
+        return 0, []
+    loops = deathloop.tag_runs(
+        deathloop.loops(run_deaths, run_levels, slow=True), run_of
+    )
+    return _run_wipe_end_runs(cur, deathloop.run_step_downs(loops), run_members)
+
+
+def _run_wipe_clock(cur) -> int:
+    """The database's clock in epoch seconds, or 0 when it cannot answer
+    honestly: the entry-time filter judges nothing off a clock that reads
+    nothing."""
     try:
         cur.execute("SELECT UNIX_TIMESTAMP() AS now")
         now = int((cur.fetchone() or {}).get("now") or 0)
     except pymysql.err.MySQLError:
         log.exception("run wipe: the clock could not be read; no run is judged")
-        return 0, []
+        return 0
     if now <= 0:
         # Without the database's clock the entry-time filter judges nothing
         # honestly, so nothing is judged.
         log.warning("run wipe: the clock read %d; no run is judged", now)
-        return 0, []
+        return 0
+    return now
+
+
+def _run_wipe_read_runs(cur) -> list | None:
+    """The inside runs, newest first, or None when the read fails, so no
+    run is judged off a half read."""
     try:
         cur.execute(
             "SELECT id, keyword, members, UNIX_TIMESTAMP(created_at) AS started "
@@ -36949,10 +36989,15 @@ def _run_wipe_pass(cur) -> tuple:
         )
     except pymysql.err.MySQLError:
         log.exception("run wipe: the inside runs could not be read; none is judged")
-        return 0, []
-    runs = list(cur.fetchall())
-    if not runs:
-        return 0, []
+        return None
+    return list(cur.fetchall())
+
+
+def _run_wipe_index(runs) -> tuple:
+    """Group what the inside-run rows say: which run owns each member (the
+    newest run a member is in, as guildrun.inside_runs resolves it), each
+    run's members, entry time and instance map, and each member's formation
+    level, which stands in until characters says better."""
     run_of: dict[str, int] = {}
     levels: dict[str, int] = {}
     run_members: dict[int, list[str]] = {}
@@ -36976,9 +37021,12 @@ def _run_wipe_pass(cur) -> tuple:
                 levels[name] = int(m.get("level") or 0)
             except (TypeError, ValueError):
                 levels[name] = 0
-    if not run_of:
-        return 0, []
-    names = sorted(run_of)
+    return run_of, run_members, run_started, run_map, levels
+
+
+def _run_wipe_char_levels(cur, names, levels) -> dict | None:
+    """Each member's level now, read off characters into levels; None when
+    the read fails, so the caller aborts the pass without judging."""
     marks = ",".join(["%s"] * len(names))
     try:
         cur.execute(
@@ -36989,7 +37037,7 @@ def _run_wipe_pass(cur) -> tuple:
         log.exception(
             "run wipe: the members' levels could not be read; no run is judged"
         )
-        return 0, []
+        return None
     levels.update(
         {
             str(r["name"]): int(r.get("level") or 0)
@@ -36997,6 +37045,14 @@ def _run_wipe_pass(cur) -> tuple:
             if r.get("name") and r.get("level") is not None
         }
     )
+    return levels
+
+
+def _run_wipe_run_deaths(cur, names, now, run_of, run_started, run_map, levels):
+    """The deaths that are this pass's business - each is a member's own
+    run, in that run's instance map, after the run entered - with the level
+    each dying member is judged at; None when the read fails, so the caller
+    aborts the pass without judging."""
     try:
         cur.execute(
             deathloop.SQL.format(holes=",".join(["%s"] * len(names))),
@@ -37004,7 +37060,7 @@ def _run_wipe_pass(cur) -> tuple:
         )
     except pymysql.err.MySQLError:
         log.exception("run wipe: the deaths could not be read; no run is judged")
-        return 0, []
+        return None
     deaths = list(cur.fetchall())
     # A death counts for a run only when it is that member's run, in that run's
     # instance map, and after the run entered.
@@ -37023,12 +37079,15 @@ def _run_wipe_pass(cur) -> tuple:
             continue
         run_deaths.append(d)
         run_levels[name] = levels.get(name, 0)
-    if not run_deaths:
-        return 0, []
-    loops = deathloop.tag_runs(
-        deathloop.loops(run_deaths, run_levels, slow=True), run_of
-    )
-    downs = deathloop.run_step_downs(loops)
+    return run_deaths, run_levels
+
+
+def _run_wipe_end_runs(cur, downs, run_members) -> tuple:
+    """End each stepped-down run once, as abandoned: ended_at like every run
+    end so the ended-run readers see it, RunStepDown.reason() in why, logged
+    once. A write that matched nothing (the follow pass ended the run
+    between this pass's read and its write) counts nothing. Returns (the
+    runs ended, the members those runs release)."""
     ended = 0
     released: list[str] = []
     for run_id, down in downs.items():

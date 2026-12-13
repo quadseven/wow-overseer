@@ -449,6 +449,20 @@ class _WipeCursor:
         return self.rows[0] if self.rows else None
 
 
+class _BrokenCursor:
+    """A cursor whose reads fault the way the driver faults when the realm
+    is unreachable, so a helper's failure path runs without a database."""
+
+    def execute(self, sql, params=()):
+        raise PYMYSQL.err.MySQLError(2006, "the read failed")
+
+    def fetchone(self):
+        return None
+
+    def fetchall(self):
+        return []
+
+
 class TheRunWipePass(unittest.TestCase):
     def two_looping_members(self):
         return _WipeCursor(
@@ -635,6 +649,119 @@ class TheRunWipePass(unittest.TestCase):
         self.assertEqual(len(cur.updates), 0)
         self.assertEqual(cur.runs[0]["state"], "inside")
         self.assertEqual(cur.runs[1]["state"], "inside")
+
+
+class TheRunWipePassReadsInSteps(unittest.TestCase):
+    """The pass is split the way the Elder's complexity finding asks: the
+    reads, the judgment and the ending writes each live in their own
+    helper, and _run_wipe_pass stays orchestration. Every helper is pinned
+    on its own, and every read fails safe - a fault aborts the pass
+    without judging a run."""
+
+    def wipe_cursor(self):
+        return _WipeCursor(
+            [
+                run_row(
+                    RUN,
+                    "scholomance",
+                    "Clunk:dps:warrior:60,Brann:tank:warrior:60",
+                )
+            ],
+            two_wipe_deaths(),
+        )
+
+    def test_the_clock_judges_nothing_off_a_clock_that_reads_nothing(self):
+        cur = self.wipe_cursor()
+        self.assertEqual(bridge._run_wipe_clock(cur), NOW)
+        cur.now = 0
+        self.assertEqual(bridge._run_wipe_clock(cur), 0)
+        self.assertEqual(bridge._run_wipe_clock(_BrokenCursor()), 0)
+
+    def test_the_reads_fail_safe_without_judging(self):
+        broken = _BrokenCursor()
+        self.assertIsNone(bridge._run_wipe_read_runs(broken))
+        self.assertIsNone(bridge._run_wipe_char_levels(broken, ["Clunk"], {}))
+        self.assertIsNone(
+            bridge._run_wipe_run_deaths(
+                broken,
+                ["Clunk"],
+                NOW,
+                {"Clunk": RUN},
+                {RUN: NOW - 3600},
+                {RUN: MAP},
+                {"Clunk": 60},
+            )
+        )
+
+    def test_the_index_gives_a_member_two_runs_names_the_newest(self):
+        run_of, run_members, run_started, run_map, levels = bridge._run_wipe_index(
+            [
+                run_row(RUN + 1, "scholomance", "Clunk:dps:warrior:60"),
+                run_row(RUN, "scholomance", "Clunk:dps:warrior:59"),
+            ]
+        )
+        # Rows come newest first: the newest run a member is in wins, as
+        # guildrun.inside_runs resolves it. Both rows still list him among
+        # their own members, and the formation level read off the rows is
+        # the last row's until characters says better.
+        self.assertEqual(run_of, {"Clunk": RUN + 1})
+        self.assertEqual(run_members, {RUN: ["Clunk"], RUN + 1: ["Clunk"]})
+        self.assertEqual(run_map, {RUN: MAP, RUN + 1: MAP})
+        self.assertEqual(run_started[RUN], NOW - 3600)
+        self.assertEqual(levels, {"Clunk": 59})
+
+    def test_the_characters_read_says_level_now(self):
+        cur = self.wipe_cursor()
+        cur.char_levels = {"Clunk": 60, "Brann": 61}
+        levels = bridge._run_wipe_char_levels(
+            cur, ["Clunk", "Brann"], {"Clunk": 59, "Brann": 59}
+        )
+        self.assertEqual(levels, {"Clunk": 60, "Brann": 61})
+
+    def test_the_deaths_read_counts_only_the_runs_own_deaths(self):
+        cur = _WipeCursor(
+            [],
+            [death(10 + i, "Clunk") for i in range(5)]
+            + [death(120, "Brann", map_id=1)],
+        )
+        run_deaths, run_levels = bridge._run_wipe_run_deaths(
+            cur,
+            ["Clunk", "Brann"],
+            NOW,
+            {"Clunk": RUN, "Brann": RUN},
+            {RUN: NOW - 3600},
+            {RUN: MAP},
+            {"Clunk": 60, "Brann": 60},
+        )
+        # Brann's death is in another map and two hours old - before the
+        # run entered - so only Clunk's deaths are the run's business.
+        self.assertEqual([d["name"] for d in run_deaths], ["Clunk"] * 5)
+        self.assertEqual(run_levels, {"Clunk": 60})
+
+    def test_the_ending_writes_count_only_what_matched(self):
+        downs = {
+            RUN: deathloop.RunStepDown(
+                run=RUN, members=("Brann", "Clunk"), zone=ZONE, deaths=5
+            )
+        }
+        cur = self.wipe_cursor()
+        ended, released = bridge._run_wipe_end_runs(
+            cur, downs, {RUN: ["Clunk", "Brann"]}
+        )
+        self.assertEqual((ended, released), (1, ["Clunk", "Brann"]))
+        self.assertIn("ended_at = NOW()", cur.calls[-1][0])
+        # The follow pass ended the run between the read and this write:
+        # the write matches nothing and counts nothing.
+        cur.matches = False
+        ended, released = bridge._run_wipe_end_runs(
+            cur, downs, {RUN: ["Clunk", "Brann"]}
+        )
+        self.assertEqual((ended, released), (0, []))
+        # A write that faults ends nothing either.
+        ended, released = bridge._run_wipe_end_runs(
+            _BrokenCursor(), downs, {RUN: ["Clunk", "Brann"]}
+        )
+        self.assertEqual((ended, released), (0, []))
 
 
 if __name__ == "__main__":
