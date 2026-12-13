@@ -194,6 +194,8 @@ console.log(JSON.stringify(String(M.pageHead({
         self.assertNotIn("<script>", got)
         self.assertNotIn("\"&'", got)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", got)
+        self.assertIn("&quot;&amp;&#39;", got)
+        self.assertNotRegex(got, r"&(?!(?:lt|gt|amp|quot|#39);)")
 
 
 class PageHeadStyles(unittest.TestCase):
@@ -207,6 +209,12 @@ class PageHeadStyles(unittest.TestCase):
             m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", self.CSS)
             self.assertIsNotNone(m, selector)
             self.assertIn("min-height: 44px", m.group(1), selector)
+
+    def test_page_head_actions_seg_contains_inline_scroll(self):
+        m = re.search(r"\.page-head-actions\s+\.seg\s*\{([^}]*)\}", self.CSS)
+        self.assertIsNotNone(m)
+        self.assertIn("max-width: 100%", m.group(1))
+        self.assertIn("overscroll-behavior-inline: contain", m.group(1))
 
     def test_page_head_summary_tones_are_styled(self):
         for tone in ("ok", "warn", "bad"):
