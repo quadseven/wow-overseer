@@ -512,28 +512,30 @@ class TheStuckList(unittest.TestCase):
     def test_the_longest_wait_is_counted_from_the_earliest_since(self):
         got = node_module(
             "views/now/data.js",
-            "const s = M.stuck(%s, %d); console.log(JSON.stringify([s.list.length, s.longest]));"
+            "const s = M.stuck(%s, %d); console.log(JSON.stringify([s.list.length, s.longest, s.longestMember && s.longestMember.name]));"
             % (
                 ready(
                     {
                         "members": [
-                            {"since": T - 60},
-                            {"since": T - 600},
-                            {"since": None},
+                            {"name": "Og", "since": T - 60},
+                            {"name": "Zug", "since": T - 600, "blocker": "bag room"},
+                            {"name": "Pogg", "since": None},
                         ]
                     }
                 ),
                 T,
             ),
         )
-        self.assertEqual(got, [3, 600])
+        self.assertEqual(got, [3, 600, "Zug"])
 
     def test_no_known_since_is_no_longest_and_an_unread_list_is_none(self):
         got = node_module(
             "views/now/data.js",
-            "console.log(JSON.stringify([M.stuck(%s, %d).longest, M.stuck(%s, %d), M.stuck(%s, %d), M.stuck(%s, %d)]));"
+            "console.log(JSON.stringify([M.stuck(%s, %d).longest, M.stuck(%s, %d).longestMember, M.stuck(%s, %d), M.stuck(%s, %d), M.stuck(%s, %d)]));"
             % (
-                ready({"members": [{"since": None}]}),
+                ready({"members": [{"name": "Og", "since": None}]}),
+                T,
+                ready({"members": [{"name": "Og", "since": None}]}),
                 T,
                 LOADING,
                 T,
@@ -543,7 +545,7 @@ class TheStuckList(unittest.TestCase):
                 T,
             ),
         )
-        self.assertEqual(got, [None, None, None, None])
+        self.assertEqual(got, [None, None, None, None, None])
 
 
 @NODE

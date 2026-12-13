@@ -18,9 +18,10 @@ import {
 import { peek } from "../api.js";
 import { runCard, bindRunCards, runHref, runState, seatChips } from "./_runs.js";
 import { guilds, guildName, guildFamily } from "../families.js";
-import { since, toSeconds, fromClock } from "../models/time.js";
+import { ageOf, since, toSeconds, fromClock } from "../models/time.js";
 import { guild as guildModel } from "../models/guild.js";
 import { roster as rosterModel } from "../models/roster.js";
+import { reportFacts } from "./now/report.js";
 import { items as achItems, notable } from "../models/achievements.js";
 import { feedRow as achRow, CSS as ACH_CSS } from "./_achievements.js";
 import { jumpToTarget, redrawWithFocus } from "../focus.js";
@@ -54,6 +55,7 @@ function model(ctx) { return guildModel(peek(P.guild(ctx))); }
 const P = {
   guild: (ctx) => "/api/v2/guild?guild=" + slug(ctx),
   roster: () => "/api/v2/roster",
+  stuck: () => "/api/v2/stuck",
   teams: (ctx) => "/api/v2/raidteams?guild=" + slug(ctx),
   bank: (ctx) => "/api/client/guildbank?name=" + encodeURIComponent(family(ctx)),
   series: (ctx) => "/api/v2/series?guild=" + slug(ctx),
@@ -74,7 +76,7 @@ const P = {
 };
 
 const TAB_READS = {
-  progress: ["guild", "series", "roster", "teams", "bank"],
+  progress: ["guild", "series", "roster", "stuck", "teams", "bank"],
   runs: ["guild", "runs", "ups", "timeline", "seats"],
   chronicle: ["guild", "runs", "chronicle", "loot", "clips", "recap", "council", "chat", "achievements", "journeys", "camera", "operator"],
 };
@@ -86,6 +88,28 @@ const view = { kind: "all", shown: FEED_PAGE, open: new Set(), hash: "", cqBlock
 function n(v) { return Number(v || 0).toLocaleString("en-US"); }
 
 // ---- header -----------------------------------------------------------------
+
+function guildStuckMembers(g, stRead) {
+  if (!ready(stRead) || !Array.isArray(stRead.data.members)) return null;
+  const guildNames = new Set((g && g.members || []).map((m) => m && m.name).filter(Boolean));
+  if (!guildNames.size) return [];
+  return stRead.data.members
+    .filter((m) => m && guildNames.has(m.name))
+    .slice()
+    .sort((a, b) => {
+      const an = a.since === null || a.since === undefined;
+      const bn = b.since === null || b.since === undefined;
+      if (an !== bn) return an ? 1 : -1;
+      return (a.since || 0) - (b.since || 0) || String(a.name || "").localeCompare(String(b.name || ""));
+    });
+}
+
+function stuckNoteText(note) {
+  if (!note) return "";
+  if (typeof note === "string") return note.trim();
+  if (typeof note === "object") return String(note.last_refusal || note.text || "").trim();
+  return "";
+}
 
 function joinParts(parts, sep) {
   const out = [];
@@ -110,9 +134,15 @@ function activeGroupsText(ctx, gr) {
 
 function progressSummary(ctx, g) {
   const med = model(ctx).medianLevel();
-  const roster = peek(P.roster(ctx));
-  const mineRoster = rosterModel(roster).inGuild(g.guild);
-  const stuck = mineRoster ? mineRoster.filter((m) => m.stuck).length : null;
+  const st = guildStuckMembers(g, peek(P.stuck()));
+  let stuck = null;
+  if (st !== null) {
+    stuck = st.length;
+  } else {
+    const roster = peek(P.roster(ctx));
+    const mineRoster = rosterModel(roster).inGuild(g.guild);
+    stuck = mineRoster ? mineRoster.filter((m) => m.stuck).length : null;
+  }
   const blocked = g.class_quests && g.class_quests.blocked;
   const ghosts = (g.deaths && g.deaths.ghosts) || [];
   const parts = [
@@ -369,9 +399,40 @@ function bankCard(ctx, g) {
 <div class="g-row">${link}</div></div>`;
 }
 
+function stuckCard(ctx, g) {
+  const stRead = peek(P.stuck());
+  const head = (aside) => html`<div class="g-list-head"><span class="g-card-title">Stuck and blockers</span>${aside ? html`<span class="muted">${aside}</span>` : ""}</div>`;
+  if (!ready(stRead) || !Array.isArray(stRead.data.members)) {
+    const wait = pendingRead(stRead, 1);
+    return html`<div class="card g-list g-stuck-card">${head("")}${wait || html`<div class="g-row muted">Stuck members ${notMeasured()}.</div>`}</div>`;
+  }
+  const mine = guildStuckMembers(g, stRead);
+  if (!mine.length) {
+    return html`<div class="card g-list g-stuck-card">${head("0 stuck now")}<div class="g-row muted">Nobody in ${g.guild} is stuck right now.</div></div>`;
+  }
+  const now = stRead.data.checked_at || g.now || undefined;
+  const facts = reportFacts({ guild: g, stuck: stRead.data, now });
+  const top = facts.topBlocker;
+  const topText = top
+    ? "Top blocker: " + top.reason + " (" + plural(top.members, "member") + (top.memberHours ? ", " + top.memberHours.toFixed(1) + "h" : "") + ")"
+    : plural(mine.length, "member") + " stuck";
+  const rm = rosterModel(peek(P.roster()));
+  const rows = mine.map((m) => {
+    const info = rm.ready ? rm.member(m.name) : null;
+    const cls = model(ctx).classOf(m.name) || (info && info.class) || "";
+    const zone = info && info.zone ? String(info.zone).trim() : "";
+    const reason = String(m.blocker || m.step || "").trim() || "Reason not recorded";
+    const note = stuckNoteText(m.note);
+    const age = ageOf(m.since, now);
+    const waited = age === null ? notMeasured() : duration(age);
+    return html`<div class="g-row g-stuck"><i class="ph-fill ph-hand-palm" data-gt="warn" aria-hidden="true"></i><span class="g-stuck-body"><span class="g-stuck-line"><span>${member({ name: m.name, cls })}${zone ? html` <span class="muted">in ${zone}</span>` : ""}</span><span class="g-when" data-gt="${age === null ? "dim" : "warn"}">${waited}</span></span><span class="g-stuck-reason">${reason}</span>${note ? html`<span class="muted g-stuck-note">Note: ${note}</span>` : ""}</span></div>`;
+  });
+  return html`<div class="card g-list g-stuck-card">${head(topText)}${rows}</div>`;
+}
+
 function progress(ctx, g) {
   return html`${readiness(ctx, g)}${kpis(ctx, g)}
-${deathsCard(ctx, g)}
+<div class="g-two">${stuckCard(ctx, g)}${deathsCard(ctx, g)}</div>
 <div class="g-two">${cqCard(ctx, g)}${dungeonCard(ctx, g)}</div>
 <div class="g-two">${xpCard(ctx)}${spreadCard(ctx)}</div>
 ${bankCard(ctx, g)}`;
