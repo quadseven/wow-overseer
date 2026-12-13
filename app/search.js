@@ -13,6 +13,8 @@ let scrim = null;
 let input = null;
 let list = null;
 let status = null;
+let shortcutBtn = null;
+let slashEnabled = true;
 let modal = null;
 let seq = 0;
 
@@ -56,11 +58,13 @@ function ensure() {
   scrim.innerHTML = html`<div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
 <div class="search-row"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" placeholder="Character, item, quest or dungeon" aria-label="Search" autocomplete="off" enterkeyhint="go"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
 <div class="search-status sr-only" role="status" aria-live="polite"></div>
-<div class="search-results" id="search-results" role="listbox" aria-label="Results"></div></div>`.s;
+<div class="search-results" id="search-results" role="listbox" aria-label="Results"></div>
+<div class="search-foot"><button type="button" class="btn btn-ghost search-shortcut-btn" data-action="slash-shortcut" data-slot="slash-toggle" aria-pressed="true">Slash shortcut: On</button><span class="search-hint">Ctrl+K / Cmd+K</span></div></div>`.s;
   document.body.appendChild(scrim);
   input = scrim.querySelector("input");
   list = scrim.querySelector(".search-results");
   status = scrim.querySelector(".search-status");
+  shortcutBtn = scrim.querySelector('[data-slot="slash-toggle"]');
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim || e.target.closest("[data-close]")) close();
     else if (e.target.closest(".search-hit")) close(true);
@@ -146,8 +150,29 @@ async function run(text) {
   setActive(hits(), 0);
 }
 
+export function syncShortcut(on) {
+  slashEnabled = on !== false;
+  if (!shortcutBtn) return;
+  shortcutBtn.setAttribute("aria-pressed", slashEnabled ? "true" : "false");
+  shortcutBtn.textContent = "Slash shortcut: " + (slashEnabled ? "On" : "Off");
+}
+
+export function shouldOpenSearchKey(e, opts) {
+  const o = opts || {};
+  if (!e || o.isOpen) return false;
+  const key = String(e.key || "");
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && key.toLowerCase() === "k") return true;
+  if (key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (o.slashEnabled === false) return false;
+  const active = o.activeElement;
+  const tag = (active && active.tagName) || "";
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || (active && active.isContentEditable)) return false;
+  return true;
+}
+
 export function open() {
   ensure();
+  syncShortcut(slashEnabled);
   const prev = document.activeElement;
   scrim.hidden = false;
   if (!modal) {

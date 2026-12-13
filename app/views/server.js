@@ -5,7 +5,7 @@
 // the eye's own age is printed under the line, so a stale eye never renders
 // as a clean green verdict on a page that refreshes every 30 seconds.
 
-import { html, ago, kpi, notMeasured, pageHead, readState, state } from "../ui.js";
+import { html, ago, bindCopyButtons, kpi, notMeasured, pageHead, readState, state } from "../ui.js";
 import * as D from "./now/data.js";
 import { READ as UPSTREAM, upstreamSection } from "./upstream.js";
 import { READ as WHATS_LIVE, whatsLiveSection } from "./whatslive.js";
@@ -155,8 +155,6 @@ export default {
       const el = document.getElementById(b.getAttribute("data-goto"));
       if (el) jumpToTarget(el);
     }));
-    main.querySelectorAll("[data-copy]").forEach((el) => el.addEventListener("click", () => {
-      if (navigator.clipboard) navigator.clipboard.writeText(el.getAttribute("data-copy"));
-    }));
+    bindCopyButtons(main);
   },
 };

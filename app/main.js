@@ -21,7 +21,7 @@ import { captureFocus, restoreFocus } from "./focus.js";
 import { makeHold, makeGate, endOnce } from "./redraw.js";
 import { NARROW, onCross } from "./breakpoint.js";
 import { learn as learnRealm } from "./families.js";
-import { savedTheme, saveTheme, lastPage, saveLastPage, stampVisit, previousVisit } from "./store.js";
+import { savedTheme, saveTheme, lastPage, saveLastPage, stampVisit, previousVisit, savedSlashShortcut, saveSlashShortcut } from "./store.js";
 import { html, ago, plural } from "./ui.js";
 import { stripPlaces, placeStrips } from "./tabstrip.js";
 import badgeProviders from "./badges.js";
@@ -56,6 +56,7 @@ function toggleTheme() {
 }
 
 applyTheme(savedTheme());
+search.syncShortcut(savedSlashShortcut());
 window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { applyTheme(savedTheme()); drawShell(); });
 
 // ---- shell -----------------------------------------------------------------
@@ -69,6 +70,27 @@ function drawShell() {
     hash: location.hash || "#/now",
     health: api.health(ageReads()),
     theme: effectiveTheme(),
+    slashShortcut: savedSlashShortcut(),
+    refreshing: pulling,
+  });
+}
+
+function toggleSlashShortcut() {
+  const next = !savedSlashShortcut();
+  saveSlashShortcut(next);
+  drawShell();
+  search.syncShortcut(next);
+}
+
+function triggerRefresh() {
+  if (pulling) return Promise.resolve();
+  pulling = true;
+  shell.setRefreshing(root, true);
+  draw(true);
+  return api.refreshNow().finally(() => {
+    pulling = false;
+    shell.setRefreshing(root, false);
+    draw(true);
   });
 }
 
@@ -295,21 +317,25 @@ document.addEventListener("click", (e) => {
   if (what === "search") { e.preventDefault(); search.open(); }
   else if (what === "more") { e.preventDefault(); shell.toggleMore(root); }
   else if (what === "theme") { e.preventDefault(); toggleTheme(); }
+  else if (what === "refresh") { e.preventDefault(); triggerRefresh(); }
+  else if (what === "slash-shortcut") { e.preventDefault(); toggleSlashShortcut(); }
   else if (what === "retry") { e.preventDefault(); api.refreshNow(); }
   else if (what === "skip") { e.preventDefault(); main.focus(); }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "/" || search.isOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
-  const tag = (document.activeElement && document.activeElement.tagName) || "";
-  if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || (document.activeElement && document.activeElement.isContentEditable)) return;
+  if (!search.shouldOpenSearchKey(e, {
+    isOpen: search.isOpen(),
+    slashEnabled: savedSlashShortcut(),
+    activeElement: document.activeElement,
+  })) return;
   e.preventDefault();
   search.open();
 });
 
 gestures.install(main, {
   onPull(show) { if (show !== pulling) { pulling = show; draw(true); } },
-  onRefresh() { pulling = true; draw(true); api.refreshNow().finally(() => { pulling = false; draw(true); }); },
+  onRefresh() { triggerRefresh(); },
 });
 
 tooltip.install();

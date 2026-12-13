@@ -8,6 +8,7 @@ const KEYS = {
   last: "overseer.last",
   visit: "overseer.visit",
   stage: "overseer.stage",
+  slashShortcut: "overseer.shortcut.slash",
 };
 
 function read(key) {
@@ -53,4 +54,19 @@ export function savedStage() { return stageNow !== null ? stageNow : read(KEYS.s
 export function saveStage(family) {
   stageNow = String(family || "");
   write(KEYS.stage, stageNow);
+}
+
+// Whether bare "/" opens global search. Enabled by default; with storage
+// blocked the toggle still holds for the life of the page.
+let slashNow = null;
+
+export function savedSlashShortcut() {
+  if (slashNow !== null) return slashNow;
+  const v = read(KEYS.slashShortcut);
+  return v === "off" || v === "0" || v === "false" ? false : true;
+}
+
+export function saveSlashShortcut(on) {
+  slashNow = !!on;
+  write(KEYS.slashShortcut, slashNow ? "on" : "off");
 }

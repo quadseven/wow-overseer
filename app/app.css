@@ -167,7 +167,7 @@ a.card:hover { box-shadow: var(--shadow-sm); }
     var(--color-divider) calc(100% - 48px), transparent) no-repeat bottom / 100% 1px;
 }
 .table tbody tr:hover { background-color: var(--color-neutral-900); }
-.table th button { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
+.table th button { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; min-height: 24px; min-width: 24px; }
 .table th button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
 /* ---- Shell ---------------------------------------------------------------- */
@@ -187,6 +187,7 @@ a.card:hover { box-shadow: var(--shadow-sm); }
 }
 .search-btn:hover { border-color: var(--color-neutral-600); }
 .kbd { font-size: var(--fs-1); padding: 0 5px; border-radius: 4px; box-shadow: 0 0 0 1px var(--color-neutral-700); }
+.kbd[hidden] { display: none; }
 .navlink {
   display: flex; gap: 10px; align-items: center; padding: 8px 10px; min-height: 44px;
   border-radius: 6px; text-decoration: none; color: var(--color-neutral-400);
@@ -202,7 +203,11 @@ a.card:hover { box-shadow: var(--shadow-sm); }
 .subnav:hover { color: var(--color-text); }
 .subnav[aria-current="page"] { color: var(--color-text); }
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 12px 4px 0; }
-.age { display: flex; align-items: center; gap: 6px; font-size: var(--fs-1); color: var(--color-neutral-500); padding: 0 6px; }
+.age-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.age { display: flex; align-items: center; gap: 6px; font-size: var(--fs-1); color: var(--color-neutral-500); padding: 0 6px; min-width: 0; }
+.refresh-btn { min-height: 28px; min-width: 24px; padding: 3px 8px; font-size: var(--fs-1); flex-shrink: 0; }
+.shortcut-btn { justify-content: flex-start; font-size: var(--fs-1); min-width: 44px; }
+.shortcut-btn .kbd-ic { flex-shrink: 0; }
 .age-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
 .age-dot[data-state="stale"], .age-dot[data-state="saved"] { background: var(--warn); }
 .age-dot[data-state="error"] { background: var(--bad); }
@@ -380,12 +385,29 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
   display: inline-flex; align-items: center; gap: 6px; text-decoration: none; font-weight: 500;
   white-space: nowrap;
 }
+a.member { min-height: 24px; min-width: 24px; }
 .member .mdot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+/* ---- Copy button primitive ------------------------------------------------ */
+.copy-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
+.copy-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; min-width: 24px;
+  padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid var(--color-divider);
+  background: var(--color-bg); color: var(--color-text); cursor: pointer; font: inherit; max-width: 100%;
+}
+.copy-btn:hover { border-color: var(--color-neutral-600); background: var(--color-neutral-900); }
+.copy-btn:active { transform: scale(0.97); }
+.copy-btn code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; text-align: left; }
+.copy-btn .copy-ic { width: 14px; height: 14px; flex-shrink: 0; color: var(--color-neutral-400); }
+.copy-state { font-size: var(--fs-0); font-weight: 500; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+.copy-state:empty { display: none; }
+.copy-state[data-state="ok"] { color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
+.copy-state[data-state="error"] { color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad-line); }
 
 /* ---- Item link and tooltip ------------------------------------------------ */
 .item {
   display: inline-flex; align-items: center; gap: 6px; text-decoration: underline dotted;
-  text-underline-offset: 3px; cursor: pointer; min-width: 0; background: none; border: 0;
+  text-underline-offset: 3px; cursor: pointer; min-width: 24px; min-height: 24px; background: none; border: 0;
   padding: 0; font: inherit; text-align: left;
 }
 .item img, .item .noicon {
@@ -498,6 +520,13 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
   text-overflow: ellipsis; text-align: right;
 }
 .search-note { padding: 12px 16px; font-size: var(--fs-2); color: var(--color-neutral-500); }
+.search-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 12px; box-shadow: 0 -1px 0 var(--color-divider);
+  font-size: var(--fs-1); color: var(--color-neutral-400);
+}
+.search-shortcut-btn { min-height: 28px; min-width: 24px; padding: 3px 8px; font-size: var(--fs-1); color: var(--color-text); }
+.search-hint { font-size: var(--fs-0); color: var(--color-neutral-500); white-space: nowrap; }
 
 /* ---- States --------------------------------------------------------------- */
 .state {
@@ -521,13 +550,21 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
 .spark { display: block; width: 100%; height: auto; overflow: visible; }
 .spark .area { fill: color-mix(in srgb, var(--color-accent) 22%, transparent); }
 .spark .line { fill: none; stroke: var(--color-accent-400); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.histo { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+.histo-scroll { overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain; padding: 4px 2px; }
+.histo { display: flex; align-items: flex-end; gap: 4px; height: 96px; }
 .histo a, .histo span.bar {
   flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--color-neutral-700);
   display: block; position: relative; min-height: 2px;
 }
 .histo a:hover { background: var(--color-neutral-600); }
 .histo .median { background: var(--color-accent-500); }
+/* A histogram bar that links takes its whole column, so the short bars are
+   as easy to hit as the tall ones. */
+.histo a.hit { flex: 1 0 24px; min-width: 24px; min-height: 24px; align-self: stretch; display: flex; align-items: flex-end; background: none; border-radius: 3px; }
+.histo a.hit:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.histo a.hit .bar { flex: 1; }
+.histo a.hit:hover { background: none; }
+.histo a.hit:hover .bar:not(.median) { background: var(--color-neutral-600); }
 .histo-axis { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-0); color: var(--color-neutral-500); }
 .histo-read { color: var(--color-neutral-200); font-weight: 500; text-align: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .histo a.hit[data-active="true"] .bar:not(.median) { background: var(--color-neutral-400); }
@@ -548,16 +585,12 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
   .chip { justify-content: center; }
   .card > a:not([class]) { min-height: 44px; display: flex; align-items: center; }
   .card > .row > a:not([class]), .card a.card-title { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
-  .table th button { min-height: 44px; }
+  .table th button { min-height: 44px; min-width: 44px; }
+  .copy-btn, .refresh-btn, .search-shortcut-btn { min-height: 44px; min-width: 44px; }
+  .histo a.hit { flex: 1 0 44px; min-width: 44px; min-height: 44px; }
 }
 .tabs a { min-width: 44px; justify-content: center; flex-shrink: 0; }
 .skip { min-height: 44px; }
-/* A histogram bar that links takes its whole column, so the short bars are
-   as easy to hit as the tall ones. */
-.histo a.hit { align-self: stretch; display: flex; align-items: flex-end; background: none; border-radius: 0; }
-.histo a.hit .bar { flex: 1; }
-.histo a.hit:hover { background: none; }
-.histo a.hit:hover .bar:not(.median) { background: var(--color-neutral-600); }
 @media (min-width: 760px) { [data-slot="thumb"] { display: none; } }
 
 /* ---- Native feel: chrome, safe areas, press feedback, motion --------------------- */

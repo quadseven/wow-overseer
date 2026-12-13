@@ -244,6 +244,78 @@ export function mediaCtlBar(label, controls, cls) {
   return html`<div class="${cls ? "media-ctl-bar " + cls : "media-ctl-bar"}" role="group" aria-label="${label}">${btns}</div>`;
 }
 
+// ---- copy buttons --------------------------------------------------------
+
+const COPY_ICON = '<svg class="copy-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+// A native <button type="button" class="copy-btn"> wrapping a monospace <code>
+// preview. `aria-label` includes both the field name and the visible code text
+// so keyboard, screen-reader, and voice-control users can target it reliably.
+export function copyButton(opts) {
+  const o = opts || {};
+  const val = String(o.value ?? "");
+  const preview = String(o.preview ?? val);
+  const label = String(o.label ?? "value");
+  const ariaLabel = "Copy " + label + " " + preview;
+  const title = o.title || "Copy full " + label;
+  return html`<span class="copy-wrap"><button type="button" class="copy-btn" data-copy="${val}" aria-label="${ariaLabel}" title="${title}"><code>${preview}</code>${raw(COPY_ICON)}</button><span class="copy-state" aria-hidden="true"></span></span>`;
+}
+
+export function bindCopyButtons(root, opts) {
+  if (!root || !root.querySelectorAll) return;
+  const o = opts || {};
+  const announce = (msg) => {
+    const live = o.live
+      || (typeof document !== "undefined" && document.querySelector && document.querySelector('[data-slot="clipboard-status"]'))
+      || (root.querySelector && root.querySelector('[data-slot="clipboard-status"]'));
+    if (!live) return;
+    live.textContent = "";
+    live.textContent = msg;
+  };
+  const showState = (btn, ok, msg) => {
+    btn.setAttribute("data-copy-state", ok ? "ok" : "error");
+    const badge = btn.nextElementSibling;
+    if (badge && badge.classList && badge.classList.contains("copy-state")) {
+      badge.textContent = msg;
+      badge.setAttribute("data-state", ok ? "ok" : "error");
+    }
+    if (btn._copyTimer && typeof clearTimeout === "function") clearTimeout(btn._copyTimer);
+    if (typeof setTimeout === "function") {
+      btn._copyTimer = setTimeout(() => {
+        btn.removeAttribute("data-copy-state");
+        if (badge && badge.classList && badge.classList.contains("copy-state")) {
+          badge.textContent = "";
+          badge.removeAttribute("data-state");
+        }
+        btn._copyTimer = 0;
+      }, o.resetMs || 2000);
+    }
+  };
+  root.querySelectorAll("button.copy-btn[data-copy]").forEach((btn) => {
+    if (btn.getAttribute("data-copy-bound") === "1") return;
+    btn.setAttribute("data-copy-bound", "1");
+    btn.addEventListener("click", () => {
+      const text = btn.getAttribute("data-copy") || "";
+      const clip = o.clipboard || (typeof navigator !== "undefined" ? navigator.clipboard : null);
+      if (!clip || typeof clip.writeText !== "function") {
+        showState(btn, false, "Copy failed");
+        announce("Copy failed");
+        return;
+      }
+      Promise.resolve()
+        .then(() => clip.writeText(text))
+        .then(() => {
+          showState(btn, true, "Copied");
+          announce("Copied");
+        })
+        .catch(() => {
+          showState(btn, false, "Copy failed");
+          announce("Copy failed");
+        });
+    });
+  });
+}
+
 // ---- charts --------------------------------------------------------------
 
 // An area sparkline over `values` (numbers, nulls skipped). Width is the
@@ -278,7 +350,7 @@ export function histogram(bins, opts) {
   });
   const first = bins[0].label, last = bins[bins.length - 1].label;
   const role = bins.some((b) => b.href) ? "group" : "img";
-  return html`<div class="histo" role="${role}" aria-label="${o.label || "Distribution"}">${bars}</div><div class="histo-axis"><span>${first}</span><span class="histo-read" data-histo-read aria-live="polite"></span><span>${last}</span></div>`;
+  return html`<div class="histo-scroll" data-no-swipe><div class="histo" role="${role}" aria-label="${o.label || "Distribution"}">${bars}</div></div><div class="histo-axis"><span>${first}</span><span class="histo-read" data-histo-read aria-live="polite"></span><span>${last}</span></div>`;
 }
 
 // Return the histogram bar whose horizontal center is nearest to `clientX`.
@@ -303,7 +375,10 @@ export function bindHistogram(root) {
   if (!root || !root.querySelectorAll) return;
   const isTouch = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
   root.querySelectorAll(".histo").forEach((el) => {
-    const axis = el.nextElementSibling;
+    const wrap = el.parentElement && el.parentElement.classList && el.parentElement.classList.contains("histo-scroll")
+      ? el.parentElement
+      : el;
+    const axis = wrap.nextElementSibling;
     const read = axis && axis.querySelector ? axis.querySelector("[data-histo-read]") : null;
     if (!read) return;
     el.addEventListener("click", (e) => {
