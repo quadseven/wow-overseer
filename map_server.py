@@ -8321,6 +8321,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
+    def _etag_for_get(self, code: int, ctype: str, body: bytes,
+                      cache_control: str, revalidate: bool,
+                      will_gz: bool) -> tuple[str, bytes | None, str]:
+        if not (revalidate and code == 200 and "immutable" not in cache_control
+                and getattr(self, "command", "") == "GET"):
+            return "", None, cache_control
+        if cache_control == "no-store":
+            cache_control = "no-cache"
+        if ctype.split(";")[0].strip() == _GZIP_JSON:
+            digest, weak_tag = _json_semantic_digest(body)
+        else:
+            digest, weak_tag = hashlib.sha256(body).digest(), False
+        return _etag_from_digest(digest, weak=weak_tag, gz=will_gz), digest, cache_control
+
     def _send(self, code: int, ctype: str, body: bytes,
               cache_control: str = "no-store", *,
               revalidate: bool = True,
@@ -8336,18 +8350,10 @@ class Handler(BaseHTTPRequestHandler):
         # front of the pod is configured outside this repo, and a cold load
         # was measured at several MB of plain JSON. The gzipped form gets a
         # "-gz" tag, so the two representations never share a validator.
-        tag = ""
-        digest: bytes | None = None
         will_gz = _will_gzip(self, ctype, body)
-        if (revalidate and code == 200 and "immutable" not in cache_control
-                and getattr(self, "command", "") == "GET"):
-            if cache_control == "no-store":
-                cache_control = "no-cache"
-            if ctype.split(";")[0].strip() == _GZIP_JSON:
-                digest, weak_tag = _json_semantic_digest(body)
-            else:
-                digest, weak_tag = hashlib.sha256(body).digest(), False
-            tag = _etag_from_digest(digest, weak=weak_tag, gz=will_gz)
+        tag, digest, cache_control = self._etag_for_get(
+            code, ctype, body, cache_control, revalidate, will_gz
+        )
         if tag:
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
             if _etag_matches(asked, tag):

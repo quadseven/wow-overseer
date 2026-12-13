@@ -220,11 +220,7 @@ if (HAS_DOM) {
 // answered is the view's own error card, not the banner's business.
 export function health(paths) {
   const raw = (paths && paths.length ? paths : pollPaths);
-  const live = raw.filter((path) => {
-    if (!staticPaths.has(path)) return true;
-    const p = peek(path);
-    return p.data === undefined || !!p.error || p.saved;
-  });
+  const live = raw.filter((path) => !staticPaths.has(path));
   const list = (live.length ? live : raw).map(peek);
   if (!list.length) return { at: 0, failures: 0, state: "loading" };
   const ats = list.map((p) => p.at).filter(Boolean);

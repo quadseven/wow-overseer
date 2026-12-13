@@ -215,6 +215,52 @@ console.log(JSON.stringify({
         self.assertEqual(got["healthWithStatic"]["state"], "fresh")
         self.assertEqual(got["healthWithStatic"]["at"], got["healthLiveOnly"]["at"])
 
+    def test_failed_or_saved_static_read_does_not_pollute_live_health(self):
+        got = _run_node(
+            r"""
+let nowMs = 1_700_000_000_000;
+Date.now = () => nowMs;
+const saveKey = "overseer.read:%2F:unversioned:/shapes.json";
+const store = {
+  [saveKey]: JSON.stringify({ text: JSON.stringify({ zones: [] }), at: nowMs - 3_600_000 }),
+};
+globalThis.document = {
+  hidden: false,
+  querySelector: () => null,
+  addEventListener: () => {},
+};
+globalThis.window = {
+  localStorage: {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = v; },
+    removeItem: (k) => { delete store[k]; },
+    get length() { return Object.keys(store).length; },
+    key: (i) => Object.keys(store)[i] ?? null,
+  },
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+};
+globalThis.fetch = (url) => {
+  if (url === "/shapes.json") {
+    return Promise.resolve({ ok: false, status: 503, text: async () => "unavailable" });
+  }
+  return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) });
+};
+const api = await import("./app/api.js");
+await api.watch(["/api/eye"], 30000, null, ["/shapes.json"]);
+console.log(JSON.stringify({
+  combined: api.health(["/api/eye", "/shapes.json"]),
+  liveOnly: api.health(["/api/eye"]),
+  staticOnly: api.health(["/shapes.json"]),
+}));
+"""
+        )
+        self.assertEqual(got["combined"]["state"], "fresh")
+        self.assertEqual(got["combined"]["failures"], 0)
+        self.assertEqual(got["combined"]["at"], got["liveOnly"]["at"])
+        self.assertEqual(got["staticOnly"]["state"], "stale")
+        self.assertGreaterEqual(got["staticOnly"]["failures"], 1)
+
 
 @needs_node
 class DynamicBadgeReads(unittest.TestCase):

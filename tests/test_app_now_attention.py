@@ -254,29 +254,24 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             "/api/v2/roster": {
                 "checked_at": now_s,
                 "members": [
-                    dict(member("Zug", "alive"), zone="Razorfen Kraul"),
-                    dict(member("Og", "alive"), zone="Westfall"),
-                ],
-            },
-            "/api/v2/stuck": {
-                "checked_at": now_s,
-                "members": [
-                    {
-                        "name": "Og",
-                        "step": "bags",
-                        "blocker": "bag room",
-                        "since": now_s - 600,
-                        "kind": "hold",
-                        "follows": "",
-                    },
-                    {
-                        "name": "Zug",
-                        "step": "walking",
-                        "blocker": "Waiting for the mage to catch up.",
-                        "since": now_s - 8100,
-                        "kind": "stall",
-                        "follows": "",
-                    },
+                    dict(
+                        member("Zug", "alive"),
+                        zone="Razorfen Kraul",
+                        stuck=True,
+                        step="walking",
+                        blocker="Waiting for the mage to catch up.",
+                        since=now_s - 8100,
+                        stuck_kind="stall",
+                    ),
+                    dict(
+                        member("Og", "alive"),
+                        zone="Westfall",
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=now_s - 600,
+                        stuck_kind="hold",
+                    ),
                 ],
             },
             "/api/guildruns": guildruns_read(inside=1),
@@ -294,19 +289,16 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [dict(member("Og", "alive"), zone=None)],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
                 "members": [
-                    {
-                        "name": "Og",
-                        "step": "bags",
-                        "blocker": "bag room",
-                        "since": 400,
-                        "kind": "hold",
-                        "follows": "",
-                    }
+                    dict(
+                        member("Og", "alive"),
+                        zone=None,
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=400,
+                        stuck_kind="hold",
+                    )
                 ],
             },
             "/api/guildruns": guildruns_read(inside=0),
