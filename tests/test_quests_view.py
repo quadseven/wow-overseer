@@ -947,12 +947,14 @@ console.log(JSON.stringify({markup, entries, modified, broken, taken, same, back
         )
         self.assertIn("skeleton", got)
         self.assertIn('<header class="page-head">', got)
+        # Source: PR body acceptance criteria (loading state shows a plain-language status line); wording pinned on purpose.
         self.assertIn('<p class="summary">Reading quest coverage...</p>', got)
 
     def test_catalogue_page_head_summarizes_broken_clean_and_failed_states(self):
         _, html = self.page()
         self.assertIn('<header class="page-head">', html)
         self.assertIn('<p class="summary summary-warn" data-tone="warn">', html)
+        # Source: hand count from the CATALOGUE fixture (6 quests, two completed, one broken); tone warn is the reviewer decision for a broken quest.
         self.assertIn("2 quests completed and 1 found broken, of 6.", html)
 
         clean_quests = quests_payload(
@@ -989,7 +991,9 @@ console.log(JSON.stringify({markup, entries, modified, broken, taken, same, back
         self.assertIn("All quests", broken_html)
         self.assertIn('<p class="summary summary-bad" data-tone="bad">', broken_html)
         self.assertIn(
-            "Broken after 2 attempts: The spiders never drop the sac.", broken_html
+            # Source: hand-worked from the ATTEMPTS fixture (two attempts at quest 457, last failure reason: the spiders never drop the sac).
+            "Broken after 2 attempts: The spiders never drop the sac.",
+            broken_html,
         )
 
         failed_html = run(

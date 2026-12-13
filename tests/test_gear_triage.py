@@ -391,6 +391,7 @@ class TheUpgradesWalk(unittest.TestCase):
             "#/members/gear/upgrades?name=Fleshless",
             {"name": "Fleshless"},
         )
+        # Source: PR body acceptance criteria (status tone); warn is the reviewer decision for 2 upgrades available at 65% readiness, per the fixture above.
         self.assertIn('<p class="summary summary-warn" data-tone="warn">', got)
         self.assertIn("Fleshless has 2 upgrades at level 60.", got)
         self.assertIn("Pre-raid readiness: 65%.", got)

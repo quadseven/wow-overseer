@@ -642,9 +642,12 @@ class TestGearChangesView(unittest.TestCase):
             "process.stdout.write(JSON.stringify(html));\n"
         ) % json.dumps(changes)
         html = self._run_view(code)
+        # Source: PR body acceptance criteria, every migrated view renders header.page-head through structured pageHead.
         self.assertIn('<header class="page-head">', html)
         self.assertIn("<h1>Gear changes</h1>", html)
+        # Source: PR body acceptance criteria (status tone ok, warn, bad or neutral); the fixture holds one downgrade, so the reviewer decision is tone bad.
         self.assertIn('<p class="summary summary-bad" data-tone="bad">', html)
+        # Source: hand count of the downgrade rows in self._changes(): exactly one.
         self.assertIn("1 downgrade", html)
         self.assertIn('<nav class="tabs" aria-label="Member views">', html)
         self.assertIn('href="#/members/gear" aria-current="page"', html)

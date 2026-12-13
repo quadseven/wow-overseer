@@ -767,6 +767,7 @@ class TheMemberHeaderAndGearSummary(unittest.TestCase):
         )
         self.assertIn('<header class="page-head">', loading)
         self.assertIn('<a class="page-head-back" href="#/members">', loading)
+        # Source: PR body acceptance criteria (non-blank plain-language summary in the loading, failed and missing states); the wording is pinned on purpose so a change is a deliberate edit.
         self.assertIn('<p class="summary">Reading member status...</p>', loading)
 
         failed = render(
@@ -777,6 +778,7 @@ class TheMemberHeaderAndGearSummary(unittest.TestCase):
             "#/m/Grug",
         )
         self.assertIn(
+            # Source: PR body acceptance criteria (a failed read says not measured, never blank or a dash); wording pinned on purpose.
             '<p class="summary summary-bad" data-tone="bad">Member status is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
             failed,
         )
@@ -789,6 +791,7 @@ class TheMemberHeaderAndGearSummary(unittest.TestCase):
             "#/m/Nobody",
         )
         self.assertIn(
+            # Source: PR body acceptance criteria (a missing member gets a plain-language warn line); wording pinned on purpose.
             '<p class="summary summary-warn" data-tone="warn">No member named Nobody was found in the roster.</p>',
             missing,
         )

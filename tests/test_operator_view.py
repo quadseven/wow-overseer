@@ -976,6 +976,7 @@ class TheOperatorStatusSummary(unittest.TestCase):
             }
         )
         line = self._summary(got["html"])
+        # Source: PR body acceptance criteria (the locked page is read-only); paired with the locked-mode fixture where the operator read has enabled false.
         self.assertIn('class="page-head-aside">Read-only<', got["html"])
         self.assertIn("2 families", line)
         self.assertIn("2 standing jobs", line)
