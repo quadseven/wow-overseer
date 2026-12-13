@@ -29,6 +29,7 @@ with stub_modules(pymysql=PYMYSQL):
     import guildjobs
     import nowstatus
     import realmread
+    import standstill
     from apiv2 import activity, classchain, members, presence, training, upgrades
     from apiv2._context import Context
 
@@ -1021,12 +1022,49 @@ class TheStuckWatchNote(unittest.TestCase):
 
         self.assertEqual(notes["Idler"]["last_refusal"], "no route is available")
 
-    def test_an_under_bound_stall_is_not_noted(self):
+    def test_an_under_bound_stall_is_noted_without_logging_and_unmeasured_is_skipped(
+        self,
+    ):
         stall = stuck_row("Idler", NOW - 60, "unknown: no level gained.", kind="stall")
+        unmeasured = stuck_row("Unknown", None, "Waiting.")
 
-        notes, lines = members.stuck_watch_updates([stall], NOW, {}, {}, NOW)
+        notes, lines = members.stuck_watch_updates(
+            [stall, unmeasured], NOW, {"Idler": "target busy"}, {}, NOW
+        )
 
-        self.assertEqual((notes, lines), ({}, []))
+        self.assertEqual(lines, [])
+        self.assertEqual(
+            notes,
+            {
+                "Idler": {
+                    "kind": "stall",
+                    "last_refusal": "target busy",
+                    "since": NOW - 60,
+                    "observed_at": NOW,
+                    "last_logged_at": None,
+                }
+            },
+        )
+
+    def test_clock_drift_within_tolerance_keeps_same_episode(self):
+        since = NOW - members.STUCK_BOUND_SECONDS - 10
+        row = stuck_row("Drifter", since, "Died 5 times.", kind="death-loop")
+        notes, lines = members.stuck_watch_updates(
+            [row], NOW, {"Drifter": "target busy"}, {}, NOW
+        )
+        self.assertEqual(len(lines), 1)
+
+        later = NOW + 600
+        drifted = stuck_row("Drifter", since + 3, "Died 5 times.", kind="death-loop")
+        updated, next_lines = members.stuck_watch_updates(
+            [drifted],
+            later,
+            {"Drifter": "target busy"},
+            {"Drifter": (notes["Drifter"], NOW)},
+            later,
+        )
+        self.assertEqual(next_lines, [])
+        self.assertEqual(updated["Drifter"]["last_logged_at"], NOW)
 
 
 class TheLatestRefusalReason(unittest.TestCase):
@@ -1044,6 +1082,34 @@ class TheLatestRefusalReason(unittest.TestCase):
         self.assertEqual(
             activity.latest_refusal_reason(commands), "no route is available"
         )
+
+    def test_unchanged_refusal_with_refused_outcome_returns_result_reason(self):
+        commands = [
+            {"status": "applied", "detail": ""},
+            {
+                "status": "unchanged",
+                "detail": "",
+                "result": '{"outcome":"refused","reason":"target busy"}',
+            },
+            {"status": "error", "detail": "refused: older refusal"},
+        ]
+
+        self.assertEqual(activity.latest_refusal_reason(commands), "target busy")
+        self.assertIn("status = 'error'", activity.LATEST_REFUSAL_SQL)
+        self.assertIn("status = 'unchanged'", activity.LATEST_REFUSAL_SQL)
+        self.assertIn("$.outcome", activity.LATEST_REFUSAL_SQL)
+
+    def test_unchanged_without_refused_outcome_is_ignored(self):
+        commands = [
+            {
+                "status": "unchanged",
+                "detail": "nothing changed",
+                "result": '{"outcome":"noop","reason":"already there"}',
+            },
+            {"status": "error", "detail": "refused: target busy"},
+        ]
+
+        self.assertEqual(activity.latest_refusal_reason(commands), "target busy")
 
     def test_no_refusal_has_an_explicit_fallback(self):
         self.assertEqual(
@@ -1145,6 +1211,205 @@ class TheStuckStatusNote(unittest.TestCase):
 
         self.assertEqual(code, 200)
         self.assertEqual(payload["members"][0]["note"], note)
+
+    def test_under_bound_note_and_clock_drift_are_exposed_while_over_bound_stays_gated(
+        self,
+    ):
+        since = NOW - 600
+        note = {
+            "kind": "death-loop",
+            "last_refusal": "target busy",
+            "since": since + 2,
+            "observed_at": NOW,
+            "last_logged_at": None,
+        }
+        roster = {
+            "members": [
+                {
+                    "name": "TestMember",
+                    "stuck": True,
+                    "step": "Dying in Westfall",
+                    "blocker": "Died 5 times in Westfall within an hour.",
+                    "since": since,
+                    "stuck_kind": "death-loop",
+                    "follows": "",
+                }
+            ],
+            "checked_at": NOW,
+            "basis": "test",
+        }
+
+        payload = members.stuck_view(roster, {"TestMember": note})
+
+        self.assertEqual(payload["members"][0]["note"], note)
+        self.assertEqual(payload["digest"]["over_bound"], 0)
+
+    def test_stall_refusal_tolerates_clock_drift_and_skips_unmeasured_family_stall(
+        self,
+    ):
+        since = NOW - 8 * 86400
+        note = {
+            "kind": "stall",
+            "since": since + 2,
+            "last_refusal": "target busy",
+        }
+        measured_roster = {
+            "members": [
+                {
+                    "name": "Solo",
+                    "stuck": True,
+                    "step": "Stalled",
+                    "blocker": "unknown: no level gained.",
+                    "since": since,
+                    "stuck_kind": "stall",
+                    "stalled_s": 8 * 86400,
+                    "follows": "",
+                },
+                {
+                    "name": "Leader",
+                    "stuck": True,
+                    "step": "Idle",
+                    "blocker": "No quest, level or gear change for the family.",
+                    "since": since,
+                    "stuck_kind": "stall",
+                    "stalled_s": None,
+                    "follows": "",
+                },
+            ],
+            "checked_at": NOW,
+            "basis": "test",
+        }
+
+        rewritten = members._stall_refusal(
+            measured_roster, {"Solo": note, "Leader": note}
+        )
+        by_name = {m["name"]: m for m in rewritten["members"]}
+        self.assertIn("target busy", by_name["Solo"]["blocker"])
+        self.assertEqual(
+            by_name["Leader"]["blocker"],
+            "No quest, level or gear change for the family.",
+        )
+
+        view = members.stuck_view(rewritten, {"Solo": note, "Leader": note})
+        view_by_name = {m["name"]: m for m in view["members"]}
+        self.assertEqual(view_by_name["Solo"]["note"], note)
+        self.assertNotIn("note", view_by_name["Leader"])
+
+
+class StandstillInRosterAndStuck(unittest.TestCase):
+    def test_build_emits_standstill_entry_at_still_minutes_only_for_online_alive_unblocked(
+        self,
+    ):
+        since = NOW - standstill.STILL_MINUTES * 60
+        guild = [
+            {"name": n, "guild_name": "Guild", "level": 12, "class_id": 9, "race": 10}
+            for n in ("StillOne", "FreshOne", "OfflineOne", "DeadOne")
+        ]
+        chars = [
+            {
+                "name": n,
+                "level": 12,
+                "class_id": 9,
+                "race": 10,
+                "zone": 3430,
+                "map": 530,
+            }
+            for n in ("StillOne", "FreshOne", "OfflineOne", "DeadOne")
+        ]
+        readings = {
+            "StillOne": {"online": True, "life": "alive", "fresh_at": NOW},
+            "FreshOne": {"online": True, "life": "alive", "fresh_at": NOW},
+            "OfflineOne": {"online": False, "life": None, "fresh_at": None},
+            "DeadOne": {"online": True, "life": "dead", "fresh_at": NOW},
+        }
+        anchors = {
+            "StillOne": {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW},
+            "FreshOne": {
+                "map_id": 530,
+                "zone_id": 3430,
+                "since": NOW - (standstill.STILL_MINUTES - 1) * 60,
+                "seen": NOW,
+            },
+            "OfflineOne": {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW},
+            "DeadOne": {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW},
+        }
+
+        roster = members.build(
+            {},
+            guild,
+            chars,
+            [],
+            [],
+            {},
+            NOW,
+            readings=readings,
+            standstills=anchors,
+        )
+        by_name = {m["name"]: m for m in roster["members"]}
+        self.assertTrue(by_name["StillOne"]["stuck"])
+        self.assertEqual(by_name["StillOne"]["stuck_kind"], "standstill")
+        self.assertEqual(by_name["StillOne"]["since"], since)
+        self.assertIn("Stood still", by_name["StillOne"]["blocker"])
+        self.assertFalse(by_name["FreshOne"]["stuck"])
+        self.assertFalse(by_name["OfflineOne"]["stuck"])
+        self.assertFalse(by_name["DeadOne"]["stuck"])
+
+        view = members.stuck_view(roster)
+        self.assertEqual([m["name"] for m in view["members"]], ["StillOne"])
+        self.assertEqual(view["members"][0]["kind"], "standstill")
+
+    def test_standstill_anchors_handles_none_reader_and_persisted_memo_rows(self):
+        self.assertEqual(
+            members._standstill_anchors(types.SimpleNamespace(read=None)), {}
+        )
+        since = NOW - standstill.STILL_MINUTES * 60 - 600
+        anchor = {
+            "map_id": 530,
+            "zone_id": 3430,
+            "x": 9436.78,
+            "y": -6316.45,
+            "level": 7,
+            "since": since,
+            "seen": NOW,
+        }
+        ctx, _log = ctx_for(
+            [
+                (
+                    ("FROM characters",),
+                    [{"name": "StillBot", "level": 7, "zone": 3430, "map": 530}],
+                ),
+                (
+                    ("FROM overseer_snapshot",),
+                    [
+                        {
+                            "name": "StillBot",
+                            "health": 100,
+                            "zone_id": 3430,
+                            "map_id": 530,
+                        }
+                    ],
+                ),
+                (
+                    ("FROM overseer_bridge_memo",),
+                    lambda params: (
+                        [{"name": "StillBot", "value": json.dumps(anchor)}]
+                        if params == (standstill.MEMO_KIND,)
+                        else []
+                    ),
+                ),
+                (("UNIX_TIMESTAMP() AS now_at",), [{"now_at": NOW}]),
+            ],
+            server(families={"StillBot": ["StillBot"]}),
+        )
+        code, roster_payload = members.roster({}, ctx)
+        self.assertEqual(code, 200)
+        self.assertEqual(roster_payload["members"][0]["stuck_kind"], "standstill")
+        self.assertEqual(roster_payload["members"][0]["since"], since)
+
+        code, stuck_payload = members.stuck({}, ctx)
+        self.assertEqual(code, 200)
+        self.assertEqual([m["name"] for m in stuck_payload["members"]], ["StillBot"])
+        self.assertEqual(stuck_payload["members"][0]["kind"], "standstill")
 
 
 def gain(slot, delta, entry, ilvl=30, boss="Boss"):

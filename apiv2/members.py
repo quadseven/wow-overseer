@@ -68,6 +68,7 @@ import guildrun
 import nowstatus
 import raidteams
 import situation
+import standstill
 from panel import _CLASS_NAMES, _RACE_NAMES
 
 from . import activity
@@ -200,6 +201,7 @@ def fetch(ctx) -> dict:
         "moved": {},
         "credits": {},
         "deaths": [],
+        "standstill": {},
         "now_at": 0,
     }
     if names:
@@ -381,6 +383,7 @@ def _read(ctx, names: list) -> dict:
         "in_run": _side_read(lambda: guildrun.active_names(rd), set(), "guild runs"),
         "run_of": _side_read(lambda: guildrun.inside_runs(rd), {}, "guild runs"),
         "leveled": {r["name"]: int(r["at"]) for r in leveled or () if r.get("at")},
+        "standstill": _standstill_anchors(ctx),
         "now_at": now_at,
     }
 
@@ -748,6 +751,12 @@ def loop_blocker(loop, now_at: int) -> dict | None:
     """The stuck entry for a deathloop.Loop, or None for no loop."""
     if loop is None:
         return None
+    first_at = getattr(loop, "first_at", None)
+    since = (
+        int(first_at)
+        if first_at is not None
+        else ((int(now_at) - int(loop.first_age)) if now_at else None)
+    )
     return {
         "step": (
             "Run wipe (run %d) in %s" % (loop.run, loop.place)
@@ -755,7 +764,7 @@ def loop_blocker(loop, now_at: int) -> dict | None:
             else "Dying in " + loop.place
         ),
         "blocker": loop.blocker(),
-        "since": (int(now_at) - int(loop.first_age)) if now_at else None,
+        "since": since,
         "kind": deathloop.RUN_KIND if loop.run else deathloop.KIND,
     }
 
@@ -810,6 +819,32 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
         "blocker": blocker,
         "since": int(now_at) - int(held),
         "kind": "stall",
+    }
+
+
+def standstill_entry(
+    member: dict, anchor: dict | None, now_at: int | None
+) -> dict | None:
+    """The stuck entry for an online, alive member with a persisted standstill
+    anchor at or past standstill.STILL_MINUTES, or None."""
+    if not anchor or not now_at:
+        return None
+    if not member.get("online") or member.get("life") in ("dead", "ghost"):
+        return None
+    try:
+        since = int(anchor["since"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    dwell = int(now_at) - since
+    if dwell < standstill.STILL_MINUTES * 60:
+        return None
+    place = member.get("zone") or zone_of(anchor, None)
+    where = f" in {place}" if place else ""
+    return {
+        "step": f"Standing still{where}",
+        "blocker": f"Stood still{where} for {agenda.span(dwell)}.",
+        "since": since,
+        "kind": "standstill",
     }
 
 
@@ -975,6 +1010,7 @@ def build(
     in_run=None,
     leveled=None,
     run_of=None,
+    standstills=None,
 ) -> dict:
     """The roster: one row per member, family first, with its stuck reading.
 
@@ -994,13 +1030,21 @@ def build(
     loops = deathloop.tag_runs(
         deathloop.loops(deaths, _levels(rows["chars"], guild_of), slow=True), run_of
     )
+    standstills = standstills or {}
     for name in _order(families, guild_of):
         if name not in rows["chars"] and name not in guild_of:
             continue
         m = _member(name, guild_of.get(name, {}), rows)
-        found[name] = _stuck_entry(
-            m, streaks.get(name, []), rows["now_at"], standing_loop(name, loops, rows)
-        ) or member_stall_entry(m, rows["now_at"])
+        found[name] = (
+            _stuck_entry(
+                m,
+                streaks.get(name, []),
+                rows["now_at"],
+                standing_loop(name, loops, rows),
+            )
+            or member_stall_entry(m, rows["now_at"])
+            or standstill_entry(m, standstills.get(name), rows["now_at"])
+        )
         followed = nowstatus.followed(rows["facts"].get(name), m)
         if followed and not _asking(found[name]):
             follows[name] = followed
@@ -1024,6 +1068,7 @@ def build(
 # it, so a tick reads the breach without doing the sum.
 STUCK_BOUND_SECONDS = 2 * 3600
 STUCK_REPORT_INTERVAL_SECONDS = 3600
+STUCK_SINCE_TOLERANCE_SECONDS = 10
 STUCK_NOTE_MEMO_KIND = "stuck_watch"
 STUCK_NOTE_SQL = (
     "SELECT subject AS name, value FROM overseer_bridge_memo "
@@ -1055,6 +1100,22 @@ def _waited(row: dict, checked_at: int | None) -> int | None:
     return max(0, int(checked_at) - int(row["since"]))
 
 
+def _same_since(a, b) -> bool:
+    """Whether two episode `since` timestamps match within small clock drift."""
+    if a is None or b is None:
+        return False
+    try:
+        ia, ib = int(a), int(b)
+    except (TypeError, ValueError):
+        return False
+    return ia > 0 and ib > 0 and abs(ia - ib) <= STUCK_SINCE_TOLERANCE_SECONDS
+
+
+def measured_stuck_rows(rows: list, checked_at: int | None) -> list:
+    """All stuck rows with a measured start time at `checked_at`."""
+    return [row for row in rows or () if _waited(row, checked_at) is not None]
+
+
 def over_bound_rows(rows: list, checked_at: int | None) -> list:
     """Measured stuck rows strictly past the bound used by the digest."""
     return [
@@ -1077,19 +1138,22 @@ def stuck_watch_updates(
     previous: dict,
     now: int | float,
 ) -> tuple[dict, list[str]]:
-    """Return durable note values and the hourly lines for over-bound rows."""
+    """Return durable note values for measured stuck rows and hourly lines for
+    over-bound rows."""
     notes = {}
     lines = []
-    for row in over_bound_rows(rows, checked_at):
+    for row in measured_stuck_rows(rows, checked_at):
         name = str(row.get("name") or "")
         if not name:
             continue
+        waited = _waited(row, checked_at)
+        is_over_bound = waited is not None and waited > STUCK_BOUND_SECONDS
         saved = previous.get(name)
         old = saved[0] if saved else {}
         since = int(row["since"])
-        same_episode = int(old.get("since") or 0) == since
+        same_episode = _same_since(old.get("since"), since)
         last_logged = old.get("last_logged_at") if same_episode else None
-        log_due = (
+        log_due = is_over_bound and (
             last_logged is None
             or now - float(last_logged) >= STUCK_REPORT_INTERVAL_SECONDS
         )
@@ -1107,7 +1171,11 @@ def stuck_watch_updates(
             "last_refusal": refusal,
             "since": since,
             "observed_at": int(now),
-            "last_logged_at": int(now) if log_due else int(last_logged),
+            "last_logged_at": (
+                int(now)
+                if log_due
+                else (int(last_logged) if last_logged is not None else None)
+            ),
         }
         notes[name] = note
         if log_due:
@@ -1184,6 +1252,33 @@ def _stuck_notes(ctx) -> dict:
     return out
 
 
+def _standstill_anchors(ctx) -> dict:
+    """Persisted guild standstill anchors from overseer_bridge_memo, or {}."""
+    if ctx.read is None:
+        return {}
+
+    def read():
+        rows = ctx.read.rows(
+            STUCK_NOTE_SQL, (standstill.MEMO_KIND,), what="overseer_bridge_memo"
+        )
+        out = {}
+        for row in rows or ():
+            try:
+                value = json.loads(row["value"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not isinstance(value, dict):
+                continue
+            if value.get("map_id") is None or value.get("since") is None:
+                continue
+            name = str(row.get("name") or "")
+            if name:
+                out[name] = value
+        return out
+
+    return _side_read(read, {}, "standstill anchors")
+
+
 def _stall_refusal(roster: dict, notes: dict) -> dict:
     """Name a concrete refusal on the same measured stall episode.
 
@@ -1198,7 +1293,9 @@ def _stall_refusal(roster: dict, notes: dict) -> dict:
         if member.get("stalled_s") is None:
             continue
         note = notes.get(member["name"]) or {}
-        if note.get("kind") != "stall" or note.get("since") != member.get("since"):
+        if note.get("kind") != "stall" or not _same_since(
+            note.get("since"), member.get("since")
+        ):
             continue
         refusal = re.sub(r"\s+", " ", str(note.get("last_refusal") or "")).strip()
         if refusal and refusal not in (STALL_NO_RESCUE, "no refusal reason recorded"):
@@ -1231,14 +1328,14 @@ def stuck_view(roster: dict, notes: dict | None = None) -> dict:
         for m in stuck
     ]
     saved = notes or {}
-    for row in rows:
+    for member, row in zip(stuck, rows, strict=True):
         note = saved.get(row["name"])
         waited = _waited(row, roster["checked_at"])
         if (
             note
             and waited is not None
-            and waited > STUCK_BOUND_SECONDS
-            and int(note.get("since") or 0) == int(row["since"])
+            and _same_since(note.get("since"), row["since"])
+            and not (row["kind"] == "stall" and member.get("stalled_s") is None)
         ):
             row["note"] = note
     return {
@@ -1278,6 +1375,7 @@ def _build_roster(ctx) -> dict:
         f.get("in_run"),
         f.get("leveled"),
         f.get("run_of"),
+        f.get("standstill"),
     )
     if any(m["stuck_kind"] == "stall" for m in roster["members"]):
         return _stall_refusal(roster, _stuck_notes(ctx))
