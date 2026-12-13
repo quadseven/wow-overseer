@@ -2,7 +2,7 @@
 // with both families and their guildmates placed from /api/map. Drag, arrow
 // keys, or pan buttons pan; pinch, wheel, or buttons zoom; dots open members.
 
-import { html, raw, plural, state, classVar, notMeasured } from "../ui.js";
+import { html, raw, plural, state, classVar, notMeasured, pageHead } from "../ui.js";
 import * as D from "./now/data.js";
 import * as wm from "./now/worldmap.js";
 import { stopPicture } from "./_spectate.js";
@@ -173,10 +173,23 @@ const shownZones = new Set();
 // across periodic redraws.
 let warnOpen = false;
 
-function statusSummary(m) {
+function mapSummary(ctx, m) {
+  if (!m) {
+    const failed = ctx.get("/api/map").error || ctx.get("/shapes.json").error;
+    if (failed) return { summary: html`World map positions are ${notMeasured()}: the map read did not answer.`, tone: "bad" };
+    return { summary: "Reading world map positions...", tone: "" };
+  }
+  if (m.missing) {
+    return { summary: html`This continent is ${notMeasured()}: shapes.json has no map shape for it.`, tone: "warn" };
+  }
   const roster = m.rosterReady ? html`Roster total: ${m.who.size}.` : html`Roster: ${notMeasured()}.`;
-  return html`<p class="wm-status num">Of ours on this continent: ${m.counts.placed} placed, ${m.counts.instanced} in an instance, ${m.counts.unread} position not read.
-${roster}</p>`;
+  const hasAttention = !m.rosterReady || m.offMap.length > 0 || m.unread.length > 0 || m.map.unplaced > 0;
+  return {
+    summary: html`
+Of ours on this continent: ${m.counts.placed} placed, ${m.counts.instanced} in an instance, ${m.counts.unread} position not read.
+${roster}`,
+    tone: hasAttention ? "warn" : "ok",
+  };
 }
 
 function warningBar(m) {
@@ -237,14 +250,20 @@ export default {
     const pick = pickOf(ctx);
     const m = model(ctx);
     const seg = html`<nav class="seg" aria-label="Continent">${PICK.map(([k, label]) => html`<a href="#/now/map?c=${k}"${k === pick ? raw(' aria-current="page"') : ""}>${label}</a>`)}</nav>`;
-    const head = html`<a class="back" href="#/now"><i class="ph ph-caret-left" aria-hidden="true"></i>Now</a><div class="head-row"><h1>World map</h1>${seg}</div>`;
+    const { summary, tone } = mapSummary(ctx, m);
+    const head = pageHead({
+      title: "World map",
+      back: { href: "#/now", label: "Now" },
+      actions: seg,
+      summary,
+      tone,
+    });
     if (!m) {
       const failed = ctx.get("/api/map").error || ctx.get("/shapes.json").error;
       return html`${head}${failed ? state("error", "The world did not answer", "Positions come from /api/map, which did not answer, so no dot is drawn.") : html`<div class="wm"><div class="wm-wait">Unrolling the map...</div></div>`}`;
     }
     if (m.missing) return html`${head}${state("unmeasured", "This continent is not drawn", "shapes.json has no shape for it, so no position can be placed on it.")}`;
     return html`${head}
-${statusSummary(m)}
 ${warningBar(m)}
 ${familyChips(m)}
 <div class="wm" data-map-box="full"></div>
