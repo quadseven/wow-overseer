@@ -191,7 +191,7 @@ def _run_vendor_once(stuck):
             "_bank_spare": lambda names, fresh=False: frozenset(),
             "_log_capped": lambda prefix, notes: None,
             "_log_changed": lambda prefix, notes, key=(), capped=True: None,
-            "asyncio": types.SimpleNamespace(to_thread=_thread),
+            "asyncio": types.SimpleNamespace(to_thread=_thread, gather=asyncio.gather),
             "time": _Clock(),
             "log": _Log(),
             "townslot": townslot,

@@ -10644,17 +10644,32 @@ def _write_randomize_guards(guids: list, now: int) -> None:
         # auto_increment id and no unique key on (owner, bot, event),
         # so ON DUPLICATE KEY would never fire and we would pile up
         # rows the manager then reads unpredictably.
-        for guid in guids:
-            cur.execute(
-                "DELETE FROM playerbots_random_bots "
-                "WHERE event = 'randomize' AND owner = 0 AND bot = %s",
-                (guid,),
-            )
-            cur.execute(
-                "INSERT INTO playerbots_random_bots (owner, bot, time, validIn, event, value) "
-                "VALUES (0, %s, %s, %s, 'randomize', 1)",
-                (guid, now, protect.PROTECT_HORIZON_SECONDS),
-            )
+        begin = getattr(conn, "begin", None)
+        if callable(begin):
+            begin()
+        try:
+            for guid in guids:
+                cur.execute(
+                    "DELETE FROM playerbots_random_bots "
+                    "WHERE event = 'randomize' AND owner = 0 AND bot = %s",
+                    (guid,),
+                )
+                cur.execute(
+                    "INSERT INTO playerbots_random_bots (owner, bot, time, validIn, event, value) "
+                    "VALUES (0, %s, %s, %s, 'randomize', 1)",
+                    (guid, now, protect.PROTECT_HORIZON_SECONDS),
+                )
+        except BaseException:
+            rollback = getattr(conn, "rollback", None)
+            if callable(rollback):
+                try:
+                    rollback()
+                except Exception:
+                    log.debug("protect: rollback failed after randomize guard error", exc_info=True)
+            raise
+        commit = getattr(conn, "commit", None)
+        if callable(commit):
+            commit()
 
 
 def _fetch_notable_names() -> set:
@@ -18767,15 +18782,12 @@ class Bridge(discord.Client):
         fits = await asyncio.to_thread(
             release, fits, gear_rows, worn, names, self._claims
         )
-        bank_spare, bank_keeps = await asyncio.gather(
-            asyncio.to_thread(_bank_spare, names, True),
-            asyncio.to_thread(_bank_policy, names, True),
-        )
         gear_sales = bag_pressure.gear_candidates(
             gear_rows, disposition.Family(vendor_reachable=True),
             available=SELL_ROUTES, fits=fits, keep_names=OWNER_KEEPS,
-            spare=bank_spare,
+            spare=await asyncio.to_thread(_bank_spare, names, True),
         )
+        bank_keeps = await asyncio.to_thread(_bank_policy, names, True)
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
         refused_gear = await asyncio.to_thread(refuse, gear_sales)
         _count_sales(sellable_counts, gear_sales, refused_gear)

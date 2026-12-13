@@ -78,6 +78,18 @@ class _FakeRawConnection:
         self.execute_error = execute_error
         self.executed: list[tuple[str, object]] = []
         self.next_rowid = 0
+        self.begin_calls = 0
+        self.commit_calls = 0
+        self.rollback_calls = 0
+
+    def begin(self) -> None:
+        self.begin_calls += 1
+
+    def commit(self) -> None:
+        self.commit_calls += 1
+
+    def rollback(self) -> None:
+        self.rollback_calls += 1
 
     def cursor(self, *args, **kwargs) -> _FakeCursor:
         return _FakeCursor(self)
@@ -580,6 +592,9 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
             bridge._write_randomize_guards(guids, now)
 
         self.assertEqual(len(conns), 1)
+        self.assertEqual(conns[0].begin_calls, 1)
+        self.assertEqual(conns[0].commit_calls, 1)
+        self.assertEqual(conns[0].rollback_calls, 0)
         self.assertEqual(len(conns[0].executed), 20)
         for i, guid in enumerate(guids):
             del_sql, del_params = conns[0].executed[i * 2]
@@ -588,6 +603,19 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
             self.assertEqual(del_params, (guid,))
             self.assertIn("INSERT INTO playerbots_random_bots", ins_sql)
             self.assertEqual(ins_params, (guid, now, protect.PROTECT_HORIZON_SECONDS))
+
+    def test_write_randomize_guards_rolls_back_on_mid_loop_error(self) -> None:
+        bridge = _fresh_bridge()
+        conn = _FakeRawConnection(1)
+        conn.execute_error = dbpool.pymysql.err.OperationalError(1213, "deadlock")
+
+        with mock.patch.object(bridge, "_connect_playerbots", return_value=conn):
+            with self.assertRaises(dbpool.pymysql.err.OperationalError):
+                bridge._write_randomize_guards([1001, 1002], 1_800_000_000)
+
+        self.assertEqual(conn.begin_calls, 1)
+        self.assertEqual(conn.commit_calls, 0)
+        self.assertEqual(conn.rollback_calls, 1)
 
     def test_town_errand_start_gathers_reads_and_reuses_free_slots(self) -> None:
         bridge = _fresh_bridge()
