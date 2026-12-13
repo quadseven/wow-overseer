@@ -6,6 +6,7 @@
 // unread or missing source as "not measured".
 
 import { duration, plural } from "../../ui.js";
+import { roster as rosterModel } from "../../models/roster.js";
 import * as D from "./data.js";
 
 const SINGULAR_UNMEASURED = new Set(["worldserver", "online count"]);
@@ -37,7 +38,22 @@ function healthyChecksText(stalledZero, ghostsZero, stuckZero) {
   return "no " + parts.slice(0, -1).join(", ") + ", or " + parts[parts.length - 1];
 }
 
-export function buildSummary({ eye, agendas, need, runs }) {
+function longestStuckText(st, roster) {
+  if (st.longest === null || st.longest === undefined) return "longest wait not measured";
+  const m = st.longestMember;
+  const wait = duration(st.longest);
+  if (!m || !m.name) return "longest " + wait;
+  const rm = roster ? rosterModel(roster) : null;
+  const info = rm && rm.ready ? rm.member(m.name) : null;
+  const zone = info && info.zone ? String(info.zone).trim() : "";
+  const who = zone ? m.name + " in " + zone : m.name;
+  const blocker = String(m.blocker || m.step || "").trim().replace(/\.+$/, "");
+  const parts = ["longest " + who, wait];
+  if (blocker) parts.push(blocker);
+  return parts.join(", ");
+}
+
+export function buildSummary({ eye, agendas, need, runs, roster }) {
   const eyeOk = D.ok(eye);
   const tier = eyeOk ? (eye.data.tiers || []).find((t) => t.tier === "REALM") : null;
   const inWorld = eyeOk ? (eye.data.strip || []).find((s) => s.label === "IN WORLD") : null;
@@ -76,14 +92,12 @@ export function buildSummary({ eye, agendas, need, runs }) {
     issues.push(plural(gh.length, "ghost") + (names.length ? " (" + names.join(", ") + ")" : ""));
   }
 
-  // 4. Stuck members with longest wait and stalled-leader note.
+  // 4. Stuck members with longest wait, bot details, and stalled-leader note.
   const st = need ? need.stuck : null;
   if (!st) {
     unmeasured.push("stuck members");
   } else if (st.list.length > 0) {
-    const longest = st.longest === null || st.longest === undefined
-      ? "longest wait not measured"
-      : "longest " + duration(st.longest);
+    const longest = longestStuckText(st, roster);
     const stalls = st.stalls
       ? ", " + (st.stalls === 1 ? "1 leads a stalled family" : st.stalls + " lead stalled families")
       : "";

@@ -16,15 +16,25 @@ export { ready as ok };
 
 // /api/v2/stuck: {members: [{name, step, blocker, since, kind}]}; `since` is
 // unix seconds, or null when the first sighting was not recorded. `longest`
-// is how long the earliest of them has waited by `now` (unix seconds).
+// is how long the earliest of them has waited by `now` (unix seconds), and
+// `longestMember` is that member entry (or null when no `since` is measured).
 // `stalls` is how many of them are a stalled family's leader (kind "stall",
 // #1257): they are stuck members like the rest, so the count the Now page
 // says is the Members badge's and the stuck filter's, and the stalls are
 // said beside it rather than left out of it.
 function summarizeStuck(list, now, kindKey) {
-  const ages = list.map((m) => ageOf(m.since, now)).filter((a) => a !== null);
+  let longest = null;
+  let longestMember = null;
+  for (const m of list) {
+    if (!m) continue;
+    const age = ageOf(m.since, now);
+    if (age !== null && (longest === null || age > longest)) {
+      longest = age;
+      longestMember = m;
+    }
+  }
   const stalls = list.filter((m) => m && m[kindKey] === "stall").length;
-  return { list, longest: ages.length ? Math.max(...ages) : null, stalls };
+  return { list, longest, longestMember, stalls };
 }
 
 export function stuck(read, now) {

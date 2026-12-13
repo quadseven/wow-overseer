@@ -363,6 +363,30 @@ class AStalledFamilySaysWhyOnce(unittest.TestCase):
         (warn,) = [n for n in card.walk() if "warn" in n.classes]
         self.assertEqual(warn.all_text(), "Held: STALLED: odd, but the realm's words.")
 
+    def test_stalled_desktop_rail_card_shows_stall_text_without_duplicate_prefix(self):
+        agendas = {
+            "Grug": agenda("Grug", stalled=False),
+            "Zug": dict(
+                agenda("Zug", stalled=True),
+                stall_line=STALL_LINE,
+                stall_blocker=BLOCKER,
+            ),
+            "Mok": agenda("Mok", stalled=False),
+        }
+        tree = Tree(render(["Grug", "Zug", "Mok"], agendas))
+        (row,) = tree.find("families")
+        zug_rail, mok_rail = rail_cards(row)
+        self.assertEqual(zug_rail.all_text().count("STALLED"), 1)
+        (stage_btn,) = [n for n in zug_rail.walk() if "rail-stage" in n.classes]
+        self.assertIn("is-stalled", stage_btn.classes)
+        (stall,) = [n for n in zug_rail.walk() if "rail-stall" in n.classes]
+        self.assertIn("warn", stall.classes)
+        self.assertEqual(
+            stall.all_text(),
+            "No quest, level or gear change for 2 hours. " + BLOCKER,
+        )
+        self.assertEqual([n for n in mok_rail.walk() if "rail-stall" in n.classes], [])
+
 
 @needs_node
 class CardsStaySiblingsInEveryState(unittest.TestCase):
@@ -476,6 +500,12 @@ class ThePlayerLayout(unittest.TestCase):
         body = self.rule(".rail-head")
         self.assertIn("-webkit-line-clamp: 2", body)
         self.assertIn("overflow: hidden", body)
+
+    def test_the_rail_stall_reason_clamps_to_two_lines(self):
+        body = self.rule(".rail-stall")
+        self.assertIn("-webkit-line-clamp: 2", body)
+        self.assertIn("overflow: hidden", body)
+        self.assertIn("color: var(--warn)", body)
 
 
 @needs_node

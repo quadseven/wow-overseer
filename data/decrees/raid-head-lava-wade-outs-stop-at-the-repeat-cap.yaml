@@ -8,9 +8,16 @@
 # (mod-overseer pull 1835) has DriveTravel refuse, at WADE_REPEAT_CAP, a leg whose straight line samples
 # lethal liquid: it replans once from the dry point, else holds the head on dry ground.
 #
-# The start and the walk are those of raid-head-walks-to-staging-point-no-magma: the Grug family at
-# Franclorn Forgewright, grouped, on the Molten Core raid job, whose ASSEMBLE claims the door aim that
-# DriveTravel walks. The magma the questers die in below Franclorn's platform lies on that descent.
+# The start is the captured dry ground brm-magma-wade-dry-ground, in the magma the door walk crosses:
+# the wade-out drive itself measured it and walked the head Grug to it, out of the lava point that same
+# line names. The first batch, 1ecd73, cast the family at Franclorn Forgewright instead, and neither arm
+# reached the scenario - the door walk never waded within the 10 minute act clock, because the walkway
+# routes the descent past the lake without wading - so both arms came back INVALID on the end
+# precondition. A head standing on that dry ground has the magma between it and the door instead: Zug
+# waded out of this same field 598 times in two hours on the Molten Core walk (quadseven/mod-overseer#1573),
+# and Grug's own loop walked straight back into it 20 s after this wade-out, so the walk from it crosses
+# lava at once. The family stays grouped, on the Molten Core raid job, whose ASSEMBLE claims the door aim
+# that DriveTravel walks.
 #
 # What is counted: the module's wade-out line, "overseer: '<name>' stands in lava at (...) and walks N
 # yards to dry ground at (...)", once per wade-out, for the head only.
@@ -32,9 +39,9 @@
 # above. The treatment image holds it after the fourth. A run where the head never reaches lava is INVALID
 # by the end precondition, never a pass.
 #
-# Unverified until the first run: that the descent from Franclorn's spawn crosses the magma within 10
-# minutes in both arms (the end precondition makes a run that does not INVALID), and that the control
-# image carries the wade-out drive (wow-overseer#2886, mod-overseer#1638; its line is in the submodule pin).
+# Unverified until the first run: that the walk from the dry ground crosses the magma within 10 minutes
+# in both arms (the end precondition makes a run that does not INVALID), and that the control image
+# carries the wade-out drive (wow-overseer#2886, mod-overseer#1638; its line is in the submodule pin).
 # Fix: mod-overseer pull 1835, named by its squash merge on main.
 decree: v1
 id: raid-head-lava-wade-outs-stop-at-the-repeat-cap
@@ -46,7 +53,7 @@ runs: {control: 3, treatment: 3}
 duration: 10m
 cast:
   - who: family:grug
-    set: {alive: true, health_pct: 100, at: {creature: "Franclorn Forgewright"}}
+    set: {alive: true, health_pct: 100, at: {captured: brm-magma-wade-dry-ground}}
     ceiling: "nothing granted but position"
 arrange:
   - group: {members: family:grug, leader: Grug}

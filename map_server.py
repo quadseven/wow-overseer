@@ -192,6 +192,14 @@ _AURA_SUPPORT_SPELL_NAMES = {
 }
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_UPSTREAM_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def _fetch_upstream(url: str) -> tuple[int, bytes]:
     # S310: `url` is modelviewer.UPSTREAM plus an allowlisted, charset-checked
     # path - never anything the request wrote - so no scheme other than
@@ -199,11 +207,24 @@ def _fetch_upstream(url: str) -> tuple[int, bytes]:
     req = urllib.request.Request(  # noqa: S310
         url, headers={"User-Agent": modelviewer.USER_AGENT})
     try:
-        with urllib.request.urlopen(  # noqa: S310
+        with _UPSTREAM_OPENER.open(
                 req, timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS) as resp:
-            return resp.status, resp.read()
+            raw_length = resp.headers.get("Content-Length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = -1
+                if content_length > modelviewer.MAX_ASSET_BYTES:
+                    raise ValueError("upstream model asset exceeds size limit")
+            body = resp.read(modelviewer.MAX_ASSET_BYTES + 1)
+            if len(body) > modelviewer.MAX_ASSET_BYTES:
+                raise ValueError("upstream model asset exceeds size limit")
+            return resp.status, body
     except urllib.error.HTTPError as e:
-        return e.code, b""
+        code = e.code
+        e.close()
+        return code, b""
 
 
 MODELS = modelviewer.Store(MODEL_CACHE, _fetch_upstream)

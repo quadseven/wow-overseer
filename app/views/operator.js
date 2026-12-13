@@ -16,7 +16,7 @@
 // /api/frame is the one POST route with no form: it is how the stream agent
 // uploads a picture, not something a person does.
 
-import { html, raw, esc, pageHead, sectionHead, state, skeletons, plural } from "../ui.js";
+import { html, raw, esc, pageHead, sectionHead, state, skeletons, plural, notMeasured, ready } from "../ui.js";
 import { post, refreshNow } from "../api.js";
 
 // What each action sends. `fixed` is merged into every body; `fields` are the
@@ -522,6 +522,51 @@ const LOCKED_CARDS = [
   { key: "queue", title: "Dungeon queue", send: "Set the queue" },
 ];
 
+function joinParts(parts, sep) {
+  const out = [];
+  parts.forEach((p, i) => {
+    if (i) out.push(sep);
+    out.push(p);
+  });
+  return out;
+}
+
+function decreeSummaryPart(dec) {
+  if (!ready(dec)) return html`Decree console ${notMeasured()}`;
+  const fams = dec.data.families || [];
+  if (!fams.length) return (dec.data.job && dec.data.job.line) || "No family on the roster";
+  const withJob = fams.filter((f) => f.job && (f.job.standing || (f.job.line && !/no standing job|not set|none/i.test(f.job.line)))).length;
+  const anyJobLine = fams.some((f) => f.job && (f.job.standing || f.job.line));
+  const withCampaign = fams.filter((f) => f.campaign && (f.campaign.wanted > 0 || (f.campaign.line && !/no campaign|stopped|0 of 0|not set/i.test(f.campaign.line)))).length;
+  const anyCampaignLine = fams.some((f) => f.campaign && f.campaign.line);
+  const withQueue = fams.filter((f) => f.queue && ((Array.isArray(f.queue.entries) && f.queue.entries.length > 0) || (f.queue.line && !/nothing is queued|empty|no queue/i.test(f.queue.line)))).length;
+  const anyQueueLine = fams.some((f) => f.queue && f.queue.line);
+  const details = [
+    anyJobLine ? (withJob ? plural(withJob, "standing job") : "no standing jobs") : html`jobs ${notMeasured()}`,
+    anyCampaignLine ? (withCampaign ? plural(withCampaign, "active campaign") : "no active campaigns") : html`campaigns ${notMeasured()}`,
+    anyQueueLine ? (withQueue ? plural(withQueue, "active queue") : "no queued dungeons") : html`queues ${notMeasured()}`,
+  ];
+  return html`${plural(fams.length, "family", "families")}: ${joinParts(details, ", ")}`;
+}
+
+function watcherSummaryPart(dirRead) {
+  if (!ready(dirRead)) return html`Watcher ${notMeasured()}`;
+  const d = dirRead.data;
+  const name = d.watcher || "Watcher";
+  if (d.active) return name + " watching " + d.spec + (d.target ? " (" + d.target + ")" : "");
+  return name + " idle";
+}
+
+function operatorSummary(on, dec, dirRead, agendaRead) {
+  if (!on) {
+    return html`${decreeSummaryPart(dec)}.`;
+  }
+  const agendaPart = ready(agendaRead) && agendaRead.data.headline
+    ? String(agendaRead.data.headline).replace(/\.$/, "")
+    : html`Agenda ${notMeasured()}`;
+  return html`${joinParts([agendaPart, decreeSummaryPart(dec), watcherSummaryPart(dirRead)], ". ")}.`;
+}
+
 function lockedView(op, dec) {
   const wait = dec.data === undefined ? consoleState(dec) : null;
   const d = dec.data || {};
@@ -529,7 +574,7 @@ function lockedView(op, dec) {
     const lines = (d.families || []).map((f) => f[c.key] && f[c.key].line).filter(Boolean);
     return html`<div class="card op-locked-card"><span class="card-title">${c.title}</span>${lines.length ? lines.map((l) => html`<span class="muted">${l}</span>`) : html`<span class="unmeasured">Current state not measured</span>`}<span class="op-hint">${sectionDoes(d, c.key)}</span><button type="button" class="btn btn-primary" disabled><i class="ph ph-lock-simple" aria-hidden="true"></i>${c.send}</button></div>`;
   })}</div>`;
-  return html`${pageHead("Operator actions")}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
+  return html`${pageHead("Operator actions", operatorSummary(false, dec))}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
 }
 
 function onView(dec, dirRead, agendaRead) {
@@ -538,8 +583,8 @@ function onView(dec, dirRead, agendaRead) {
   const willReady = audience(d).length > 0;
   // Sections run in the order a phone reaches for them: Talk and Travel
   // first, the decree console behind them, the Watcher last.
-  return html`${pageHead("Operator actions", "Every action asks you to confirm before it sends. The server checks each order and its answer is shown as it was given.")}
-<div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple-open" aria-hidden="true"></i>On for this deployment</span><span class="muted">The operator setting is on, so these controls send orders to the realm.</span></div>
+  return html`${pageHead("Operator actions", operatorSummary(true, dec, dirRead, agendaRead))}
+<div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple-open" aria-hidden="true"></i>On for this deployment</span><span class="muted">The operator setting is on, so these controls send orders to the realm. Every action asks you to confirm before it sends. The server checks each order and its answer is shown as it was given.</span></div>
 <section class="op-sec" aria-labelledby="op-h-talk">${sectionHead("01", html`<span id="op-h-talk">Talk to a character</span>`)}<div class="op-grid"><div class="card op-card">${formOf("chat", "One character", "Your words are kept even if the character does not answer.", d)}</div></div></section>
 <section class="op-sec" aria-labelledby="op-h-travel">${sectionHead("02", html`<span id="op-h-travel">Travel</span>`)}<div class="op-grid"><div class="card op-card">${formOf("aim", "Send them somewhere", (d && d.travel && d.travel.caveat) || sectionDoes(d, "travel"), d)}${formOf("standdown", "Stand them down", "", d)}</div></div></section>
 <section class="op-sec" aria-labelledby="op-h-decree">${sectionHead("03", html`<span id="op-h-decree">Decree console</span>`)}${consoleState(dec)}

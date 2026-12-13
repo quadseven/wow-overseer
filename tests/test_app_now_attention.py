@@ -246,6 +246,77 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
         self.assertIn("1 stuck", text)
         self.assertNotIn("stalled", text)
 
+    def test_summary_names_longest_stuck_bot_zone_wait_and_blocker(self):
+        now_s = 1_790_000_000
+        reads = {
+            "/api/eye": eye_read("ON", "14"),
+            "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
+            "/api/v2/roster": {
+                "checked_at": now_s,
+                "members": [
+                    dict(member("Zug", "alive"), zone="Razorfen Kraul"),
+                    dict(member("Og", "alive"), zone="Westfall"),
+                ],
+            },
+            "/api/v2/stuck": {
+                "checked_at": now_s,
+                "members": [
+                    {
+                        "name": "Og",
+                        "step": "bags",
+                        "blocker": "bag room",
+                        "since": now_s - 600,
+                        "kind": "hold",
+                        "follows": "",
+                    },
+                    {
+                        "name": "Zug",
+                        "step": "walking",
+                        "blocker": "Waiting for the mage to catch up.",
+                        "since": now_s - 8100,
+                        "kind": "stall",
+                        "follows": "",
+                    },
+                ],
+            },
+            "/api/guildruns": guildruns_read(inside=1),
+        }
+        markup = render(reads)["markup"]
+        text = summary_text(markup)
+        self.assertIn("2 stuck (longest Zug in Razorfen Kraul, ", text)
+        self.assertIn("Waiting for the mage to catch up", text)
+        self.assertIn("1 leads a stalled family", text)
+        self.assertEqual(text.count("."), 1, text)
+
+    def test_summary_omits_zone_when_roster_has_no_zone_for_longest_stuck_bot(self):
+        reads = {
+            "/api/eye": eye_read("ON", "14"),
+            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
+            "/api/v2/roster": {
+                "checked_at": 1000,
+                "members": [dict(member("Og", "alive"), zone=None)],
+            },
+            "/api/v2/stuck": {
+                "checked_at": 1000,
+                "members": [
+                    {
+                        "name": "Og",
+                        "step": "bags",
+                        "blocker": "bag room",
+                        "since": 400,
+                        "kind": "hold",
+                        "follows": "",
+                    }
+                ],
+            },
+            "/api/guildruns": guildruns_read(inside=0),
+        }
+        markup = render(reads)["markup"]
+        text = summary_text(markup)
+        self.assertIn("1 stuck (longest Og, ", text)
+        self.assertIn("bag room)", text)
+        self.assertNotIn("Og in ", text)
+
 
 @needs_node
 class UnifiedStatusSummary(unittest.TestCase):

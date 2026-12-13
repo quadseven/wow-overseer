@@ -24,6 +24,7 @@
 }
 .fam-member.is-stuck { box-shadow: inset 0 0 0 1px var(--warn-line); }
 .fam-name { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fam-blocker { color: var(--warn); overflow-wrap: anywhere; }
 .fam-hp { display: flex; gap: 8px; align-items: center; }
 .fam-hp .mbar { flex: 1; }
 .fam-member:hover { background: var(--color-neutral-900); color: var(--color-text); }
