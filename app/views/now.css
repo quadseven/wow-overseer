@@ -494,6 +494,7 @@ a.np-row:hover { background: var(--color-neutral-900); color: var(--color-text);
 .wm-key { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid #1a1208; }
 .wm-key.fam { background: #c69b6d; }
 .wm-key.mate { width: 7px; height: 7px; background: #d9c79c; }
+.wm-key.stuck { background: #c69b6d; box-shadow: 0 0 0 2px #f59e0b; }
 .wm-key.fall { background: transparent; border: 1.5px dashed #f3e6c4; }
 .wm-wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; color: #e3d4ac; font-family: var(--font-map); font-size: 14px; }
 

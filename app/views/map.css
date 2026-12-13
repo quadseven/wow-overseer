@@ -52,3 +52,4 @@
   .where-who a { min-width: 44px; justify-content: center; }
 }
 .where-one { display: inline-flex; align-items: center; gap: 6px; }
+.where-stuck { color: var(--warn); font-weight: 500; margin-left: 0.35em; }

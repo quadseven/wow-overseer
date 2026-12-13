@@ -8,7 +8,7 @@ import { html, raw, ago, duration, plural, notMeasured, pageHead, state, skeleto
 import * as D from "./now/data.js";
 import { buildSummary } from "./now/summary.js";
 import { fromClock } from "../models/time.js";
-import { roster as rosterModel } from "../models/roster.js";
+import { roster as rosterModel, stuckFor } from "../models/roster.js";
 import { guildRuns } from "../models/guildruns.js";
 import { wall as wallModel, headOf } from "../models/wall.js";
 import * as streams from "./now/streams.js";
@@ -257,15 +257,15 @@ function drawMiniMaps(main, ctx) {
     return;
   }
   const fams = wallModel(wall).families();
-  const ghostNames = rosterModel(ctx.get("/api/v2/roster")).ghostNames();
+  const roster = rosterModel(ctx.get("/api/v2/roster"));
   D.familyKeys().forEach((f) => {
     const box = main.querySelector('[data-map-box="' + f + '"]');
     const link = main.querySelector('[data-minimap="' + f + '"]');
-    if (box) drawFamilyMap(box, link, f, fams.get(f) || [], map.data, shapes.data, ghostNames);
+    if (box) drawFamilyMap(box, link, f, fams.get(f) || [], map.data, shapes.data, roster);
   });
 }
 
-function drawFamilyMap(box, link, fam, members, map, shapes, ghostNames) {
+function drawFamilyMap(box, link, fam, members, map, shapes, roster) {
   const names = new Map(members.map((m) => [m.name, m]));
   const mine = (map.dots || []).filter((d) => names.has(d.name));
   const head = headOf(members, fam);
@@ -275,12 +275,26 @@ function drawFamilyMap(box, link, fam, members, map, shapes, ghostNames) {
     return;
   }
   const shape = shapes[at.continent];
-  const people = new Map(members.map((m) => [m.name, { family: true, color: m.class_colour, ghost: ghostNames.has(m.name), head: m.leader }]));
+  const ghostNames = roster.ghostNames();
+  const stuckNames = roster.stuckNames();
+  const people = new Map(members.map((m) => {
+    const rm = roster.member(m.name);
+    return [m.name, {
+      family: true,
+      color: m.class_colour,
+      ghost: ghostNames.has(m.name),
+      stuck: stuckNames.has(m.name),
+      stuckFor: stuckFor(rm, roster.checkedAt),
+      head: m.leader,
+    }];
+  }));
   const dots = wm.dotsFor(shape, at.continent, mine, people);
   const c = at.continent === "1" ? "kal" : at.continent === "0" ? "ek" : "";
   if (link) link.setAttribute("href", "#/now/map" + (c ? "?c=" + c : ""));
   const zone = wm.zoneLabel(shape, at.zone);
-  wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary: dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone });
+  const stuckCount = members.filter((m) => stuckNames.has(m.name)).length;
+  const summary = dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone + (stuckCount ? "; " + stuckCount + " stuck" : "");
+  wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary });
 }
 
 // ---- the fold (detail only: compact campaigns, last roll as one line) -------
@@ -336,7 +350,7 @@ function fold(ctx, agendas) {
 // Cheap object-identity stamps for after()'s inputs so 5s quick polls do not
 // JSON.stringify ~170KB of map dots, wall members, or achievements on every tick.
 const refIds = new WeakMap();
-const ghostStamps = new WeakMap();
+const rosterStamps = new WeakMap();
 let nextRefId = 1;
 
 function refId(value) {
@@ -349,13 +363,16 @@ function refId(value) {
   return id;
 }
 
-function ghostStamp(rosterRead) {
+function rosterStamp(rosterRead) {
   const data = rosterRead && rosterRead.data;
   if (!data || typeof data !== "object") return "";
-  let cached = ghostStamps.get(data);
+  let cached = rosterStamps.get(data);
   if (cached === undefined) {
-    cached = [...rosterModel(rosterRead).ghostNames()].join(",");
-    ghostStamps.set(data, cached);
+    const r = rosterModel(rosterRead);
+    const ghosts = [...r.ghostNames()].join(",");
+    const stuck = (r.stuck() || []).map((m) => m.name + ":" + (stuckFor(m, r.checkedAt) || "")).join(",");
+    cached = ghosts + "|" + stuck;
+    rosterStamps.set(data, cached);
   }
   return cached;
 }
@@ -400,7 +417,7 @@ ${reportSection(ctx, allGuilds())}`;
       refId(shapes && shapes.data),
       refId(map && map.data && map.data.dots),
       refId(wall && wall.data && wall.data.members),
-      ghostStamp(ctx.get("/api/v2/roster")),
+      rosterStamp(ctx.get("/api/v2/roster")),
       refId(achievements && achievements.data),
     ]);
   },
