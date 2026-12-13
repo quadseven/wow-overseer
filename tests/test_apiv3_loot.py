@@ -18,8 +18,6 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 with stub_modules(pymysql=PYMYSQL):
     import apiv3
-    import map_server
-    from unittest import mock
     from apiv2._context import Context
 
 
