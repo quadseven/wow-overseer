@@ -243,6 +243,7 @@ console.log(JSON.stringify(out));
         )
         files = {
             "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
             "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
             "api.js": API_STUB,
         }
@@ -547,6 +548,7 @@ def card_lines(payload, art=None):
     )
     files = {
         "tooltip.js": (APP / "tooltip.js").read_text(encoding="utf-8"),
+        "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
         "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
         "api.js": API_STUB,
     }
@@ -680,6 +682,399 @@ class TheReducedMotion(unittest.TestCase):
                 with self.subTest(path=path.name):
                     self.assertIn("prefers-reduced-motion: reduce", text)
                     self.assertNotIn('behavior: "smooth"', text)
+
+
+MODAL_DOM = r"""
+class NodeEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.className = "";
+    this.id = "";
+    this.value = "";
+    this.textContent = "";
+    this.isConnected = true;
+    this._markup = "";
+    for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === "id") this.id = ""; }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (matchesSel(cur, sel)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (matchesSel(c, sel)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  getClientRects() { return this.hidden ? [] : [{ width: 10, height: 10 }]; }
+  focus() { globalThis.document.activeElement = this; }
+  scrollIntoView() {}
+}
+function matchesOne(el, part) {
+  part = part.trim();
+  if (!part) return false;
+  if (part === '[hidden]') return el.hidden || el.hasAttribute("hidden");
+  if (part === '[inert]') return el.hasAttribute("inert");
+  if (part === '[role="dialog"]') return el.getAttribute("role") === "dialog";
+  if (part === '[data-close]') return el.hasAttribute("data-close");
+  if (part === 'a[href]') return el.tagName === "A" && el.hasAttribute("href");
+  if (part === 'button:not([disabled])') return el.tagName === "BUTTON" && !el.disabled && !el.hasAttribute("disabled");
+  if (part === 'summary') return el.tagName === "SUMMARY";
+  if (part.startsWith('input:')) return el.tagName === "INPUT" && !el.disabled && el.getAttribute("type") !== "hidden";
+  if (part.startsWith('select:')) return el.tagName === "SELECT" && !el.disabled;
+  if (part.startsWith('textarea:')) return el.tagName === "TEXTAREA" && !el.disabled;
+  if (part === '[tabindex]:not([tabindex="-1"])') return el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1";
+  if (part === 'input') return el.tagName === "INPUT";
+  if (part.startsWith(".")) return (el.className || "").split(/\s+/).includes(part.slice(1));
+  if (part.startsWith("#")) return el.id === part.slice(1);
+  return el.tagName === part.toUpperCase();
+}
+function matchesSel(el, sel) {
+  return sel.split(",").some((p) => matchesOne(el, p));
+}
+const docListeners = {};
+const winListeners = {};
+const appRoot = new NodeEl("div", { id: "app" });
+const skipLink = new NodeEl("button", { class: "skip" });
+const itemTip = new NodeEl("div", { id: "item-tip" });
+itemTip.hidden = true;
+const body = new NodeEl("body");
+body.appendChild(skipLink);
+body.appendChild(appRoot);
+body.appendChild(itemTip);
+globalThis.document = {
+  body,
+  activeElement: null,
+  createElement: (t) => new NodeEl(t),
+  addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
+  querySelectorAll: (sel) => {
+    if (sel === "body > #app, body > .skip") return [appRoot, skipLink];
+    return body.querySelectorAll(sel);
+  },
+  getElementById: (id) => (id === "item-tip" ? itemTip : id === "app" ? appRoot : null),
+  contains: (el) => !!el && el.isConnected !== false,
+};
+globalThis.window = {
+  addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
+};
+function dispatchKey(key, shiftKey = false) {
+  const ev = { key, shiftKey, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  (docListeners.keydown || []).forEach((fn) => fn(ev));
+  return ev;
+}
+function dispatchHashChange() {
+  (winListeners.hashchange || []).forEach((fn) => fn({}));
+}
+"""
+
+
+class TheModalController(unittest.TestCase):
+    def test_tab_and_shift_tab_wrap_inside_active_modal_and_fallback_to_dialog(self):
+        script = (
+            MODAL_DOM
+            + r"""
+const { openModal } = await import("./modal.js");
+const scrim = new NodeEl("div", { class: "scrim" });
+const dialog = new NodeEl("div", { role: "dialog" });
+const first = new NodeEl("input", { id: "first" });
+const mid = new NodeEl("a", { id: "mid", href: "#/now" });
+const last = new NodeEl("button", { id: "last" });
+dialog.appendChild(first);
+dialog.appendChild(mid);
+dialog.appendChild(last);
+scrim.appendChild(dialog);
+document.body.appendChild(scrim);
+
+const handle = openModal({ scrim, dialog, onClose: () => handle.close() });
+const out = {};
+last.focus();
+const tabFromLast = dispatchKey("Tab", false);
+out.tab_wraps_to_first = document.activeElement === first && tabFromLast.defaultPrevented;
+
+first.focus();
+const shiftFromFirst = dispatchKey("Tab", true);
+out.shift_tab_wraps_to_last = document.activeElement === last && shiftFromFirst.defaultPrevented;
+
+dialog.focus();
+const shiftFromDialog = dispatchKey("Tab", true);
+out.shift_tab_from_dialog_wraps_to_last = document.activeElement === last && shiftFromDialog.defaultPrevented;
+
+mid.focus();
+const tabFromMid = dispatchKey("Tab", false);
+out.tab_from_mid_not_prevented = !tabFromMid.defaultPrevented;
+
+skipLink.focus();
+const tabFromOutside = dispatchKey("Tab", false);
+out.outside_focus_pulled_inside = document.activeElement === first && tabFromOutside.defaultPrevented;
+handle.close();
+
+// Dialog with no focusable descendants keeps focus on dialog container with tabindex="-1".
+const emptyScrim = new NodeEl("div", { class: "scrim" });
+const emptyDialog = new NodeEl("div", { role: "dialog" });
+emptyScrim.appendChild(emptyDialog);
+document.body.appendChild(emptyScrim);
+const emptyHandle = openModal({ scrim: emptyScrim, dialog: emptyDialog, onClose: () => emptyHandle.close() });
+const tabEmpty = dispatchKey("Tab", false);
+out.empty_dialog_tabindex = emptyDialog.getAttribute("tabindex");
+out.empty_dialog_keeps_focus = document.activeElement === emptyDialog && tabEmpty.defaultPrevented;
+emptyHandle.close();
+
+console.log(JSON.stringify(out));
+"""
+        )
+        got = node_dir(
+            {"modal.js": (APP / "modal.js").read_text(encoding="utf-8")}, script
+        )
+        self.assertEqual(
+            got,
+            {
+                "tab_wraps_to_first": True,
+                "shift_tab_wraps_to_last": True,
+                "shift_tab_from_dialog_wraps_to_last": True,
+                "tab_from_mid_not_prevented": True,
+                "outside_focus_pulled_inside": True,
+                "empty_dialog_tabindex": "-1",
+                "empty_dialog_keeps_focus": True,
+            },
+        )
+
+    def test_stacked_inert_toggling_escape_priority_and_hashchange_cleanup(self):
+        script = (
+            MODAL_DOM
+            + r"""
+const { openModal, stackDepth } = await import("./modal.js");
+const trigger1 = new NodeEl("button", { id: "t1" });
+const trigger2 = new NodeEl("button", { id: "t2" });
+const scrim1 = new NodeEl("div", { class: "scrim" });
+const dialog1 = new NodeEl("div", { role: "dialog" });
+dialog1.appendChild(trigger2);
+scrim1.appendChild(dialog1);
+const scrim2 = new NodeEl("div", { class: "scrim" });
+const dialog2 = new NodeEl("div", { role: "dialog" });
+scrim2.appendChild(dialog2);
+
+const out = {};
+let closed1 = 0, closed2 = 0;
+trigger1.focus();
+const m1 = openModal({ scrim: scrim1, dialog: dialog1, onClose: (o) => { closed1++; m1.close(o); } });
+out.m1_sets_bg_inert = appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert") && !scrim1.hasAttribute("inert");
+
+trigger2.focus();
+const m2 = openModal({ scrim: scrim2, dialog: dialog2, onClose: (o) => { closed2++; m2.close(o); } });
+out.m2_sets_lower_scrim_inert = scrim1.hasAttribute("inert") && !scrim2.hasAttribute("inert") && appRoot.hasAttribute("inert");
+
+// #item-tip visible: Escape must not close top modal.
+itemTip.hidden = false;
+dispatchKey("Escape");
+out.escape_skipped_when_tip_visible = stackDepth() === 2 && closed2 === 0;
+
+// #item-tip hidden: Escape closes only top modal, restores lower scrim, keeps bg inert.
+itemTip.hidden = true;
+dispatchKey("Escape");
+out.escape_closes_top = stackDepth() === 1 && closed2 === 1 && closed1 === 0;
+out.lower_scrim_restored_bg_still_inert = !scrim1.hasAttribute("inert") && appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert");
+out.focus_restored_to_trigger2 = document.activeElement === trigger2;
+
+// Closing m2 again is idempotent.
+m2.close();
+out.idempotent_close = stackDepth() === 1 && appRoot.hasAttribute("inert");
+
+// hashchange closes remaining modals and clears inert on #app and .skip.
+dispatchHashChange();
+out.hashchange_clears_stack_and_inert = stackDepth() === 0 && !appRoot.hasAttribute("inert") && !skipLink.hasAttribute("inert");
+
+console.log(JSON.stringify(out));
+"""
+        )
+        got = node_dir(
+            {"modal.js": (APP / "modal.js").read_text(encoding="utf-8")}, script
+        )
+        self.assertEqual(
+            got,
+            {
+                "m1_sets_bg_inert": True,
+                "m2_sets_lower_scrim_inert": True,
+                "escape_skipped_when_tip_visible": True,
+                "escape_closes_top": True,
+                "lower_scrim_restored_bg_still_inert": True,
+                "focus_restored_to_trigger2": True,
+                "idempotent_close": True,
+                "hashchange_clears_stack_and_inert": True,
+            },
+        )
+
+
+class TheSearchCombobox(unittest.TestCase):
+    def test_combobox_semantics_activedescendant_and_empty_status(self):
+        script = (
+            MODAL_DOM
+            + r"""
+// Minimal HTML parser for search.js scrim/list innerHTML assignments.
+function parseSearchHtml(parent, htmlStr) {
+  parent.children = [];
+  const makeFromTag = (tag, attrStr) => {
+    const el = new NodeEl(tag);
+    for (const m of attrStr.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      el.setAttribute(m[1], m[2] ?? "");
+    }
+    return el;
+  };
+  if (htmlStr.includes('class="search-box"')) {
+    const box = new NodeEl("div", { class: "search-box", role: "dialog", "aria-modal": "true", "aria-label": "Search" });
+    const row = new NodeEl("div", { class: "search-row" });
+    const inpMatch = htmlStr.match(/<input\s+([^>]+)>/);
+    const inp = makeFromTag("input", inpMatch ? inpMatch[1] : "");
+    const closeBtn = new NodeEl("button", { type: "button", class: "btn btn-ghost", "data-close": "" });
+    row.appendChild(inp);
+    row.appendChild(closeBtn);
+    box.appendChild(row);
+    const statusMatch = htmlStr.match(/<div\s+([^>]*search-status[^>]*)>/);
+    if (statusMatch) box.appendChild(makeFromTag("div", statusMatch[1]));
+    const resMatch = htmlStr.match(/<div\s+([^>]*id="search-results"[^>]*)>/);
+    const results = makeFromTag("div", resMatch ? resMatch[1] : 'id="search-results" class="search-results"');
+    box.appendChild(results);
+    parent.appendChild(box);
+    return;
+  }
+  for (const m of htmlStr.matchAll(/<a\s+([^>]*class="search-hit"[^>]*)>/g)) {
+    parent.appendChild(makeFromTag("a", m[1]));
+  }
+}
+Object.defineProperty(NodeEl.prototype, "innerHTML", {
+  get() { return this._markup; },
+  set(v) { this._markup = String(v); parseSearchHtml(this, this._markup); },
+});
+
+const S = await import("./search.js");
+const trigger = new NodeEl("button", { id: "open-search" });
+trigger.focus();
+S.open();
+
+const scrim = document.body.children.find((c) => (c.className || "").includes("search-scrim"));
+const box = scrim.querySelector(".search-box");
+const input = scrim.querySelector("input");
+const results = scrim.querySelector(".search-results");
+const status = scrim.querySelector(".search-status");
+const initialHits = results.querySelectorAll(".search-hit");
+
+const out = {
+  bg_inert_on_open: appRoot.hasAttribute("inert") && skipLink.hasAttribute("inert"),
+  input_focused_sync: document.activeElement === input,
+  role: input.getAttribute("role"),
+  autocomplete: input.getAttribute("aria-autocomplete"),
+  controls: input.getAttribute("aria-controls"),
+  expanded_on_open: input.getAttribute("aria-expanded"),
+  hit_ids: initialHits.map((h) => h.id),
+  active_on_open: input.getAttribute("aria-activedescendant"),
+  status_role: status && status.getAttribute("role"),
+  status_live: status && status.getAttribute("aria-live"),
+  status_outside_results: !!status && box.contains(status) && !results.contains(status),
+  status_initial_empty: status && status.textContent === "",
+};
+
+const fireScrimKey = (key) => {
+  const ev = { key, preventDefault() {} };
+  (scrim.listeners.keydown || []).forEach((fn) => fn(ev));
+};
+fireScrimKey("ArrowDown");
+out.active_after_down = input.getAttribute("aria-activedescendant");
+out.selected_after_down = initialHits.map((h) => h.getAttribute("aria-selected"));
+fireScrimKey("ArrowUp");
+out.active_after_up = input.getAttribute("aria-activedescendant");
+
+input.value = "zzzz_no_match";
+(input.listeners.input || []).forEach((fn) => fn({ target: input }));
+await new Promise((r) => setTimeout(r, 0));
+out.expanded_when_empty = input.getAttribute("aria-expanded");
+out.active_when_empty = input.getAttribute("aria-activedescendant");
+out.status_when_empty = status.textContent;
+out.focus_stays_on_input = document.activeElement === input;
+
+dispatchKey("Escape");
+out.closed_on_escape = !S.isOpen();
+out.bg_restored_on_escape = !appRoot.hasAttribute("inert") && !skipLink.hasAttribute("inert");
+out.focus_restored_to_trigger = document.activeElement === trigger;
+out.expanded_after_close = input.getAttribute("aria-expanded");
+
+console.log(JSON.stringify(out));
+"""
+        )
+        files = {
+            "search.js": (APP / "search.js").read_text(encoding="utf-8"),
+            "modal.js": (APP / "modal.js").read_text(encoding="utf-8"),
+            "ui.js": (APP / "ui.js").read_text(encoding="utf-8"),
+            "families.js": "export const families = () => []; export const guilds = () => [];\n",
+        }
+        got = node_dir(files, script)
+        self.assertEqual(
+            got,
+            {
+                "bg_inert_on_open": True,
+                "input_focused_sync": True,
+                "role": "combobox",
+                "autocomplete": "list",
+                "controls": "search-results",
+                "expanded_on_open": "true",
+                "hit_ids": ["search-hit-0", "search-hit-1", "search-hit-2"],
+                "active_on_open": "search-hit-0",
+                "status_role": "status",
+                "status_live": "polite",
+                "status_outside_results": True,
+                "status_initial_empty": True,
+                "active_after_down": "search-hit-1",
+                "selected_after_down": ["false", "true", "false"],
+                "active_after_up": "search-hit-0",
+                "expanded_when_empty": "false",
+                "active_when_empty": None,
+                "status_when_empty": 'Nothing matches "zzzz_no_match".',
+                "focus_stays_on_input": True,
+                "closed_on_escape": True,
+                "bg_restored_on_escape": True,
+                "focus_restored_to_trigger": True,
+                "expanded_after_close": "false",
+            },
+        )
+
+    def test_search_input_has_visible_inset_focus_ring(self):
+        css = (APP / "app.css").read_text(encoding="utf-8")
+        base = re.search(r"\.search-row input\s*\{([^}]*)\}", css)
+        focus = re.search(r"\.search-row input:focus-visible\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(base)
+        self.assertIsNotNone(focus)
+        self.assertNotIn("outline: none", base.group(1))
+        self.assertIn("outline: 2px solid var(--color-accent)", focus.group(1))
+        self.assertRegex(focus.group(1), r"outline-offset:\s*-\d+px")
 
 
 if __name__ == "__main__":

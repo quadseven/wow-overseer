@@ -186,6 +186,7 @@ def live_section(read, sp=None, op=ON):
     for path in (
         "views/now/live.js",
         "views/_runs.js",
+        "modal.js",
         "models/time.js",
         "models/guildruns.js",
     ):

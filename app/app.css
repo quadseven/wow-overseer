@@ -375,7 +375,8 @@ button.chip { background: transparent; cursor: pointer; border: 0; }
 }
 .search-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; box-shadow: 0 1px 0 var(--color-divider); }
 .search-row i { color: var(--color-neutral-500); font-size: 18px; }
-.search-row input { flex: 1; background: transparent; border: 0; color: var(--color-text); font: inherit; font-size: var(--fs-3); min-height: 44px; outline: none; }
+.search-row input { flex: 1; min-width: 0; background: transparent; border: 0; color: var(--color-text); font: inherit; font-size: var(--fs-3); min-height: 44px; border-radius: 6px; padding: 0 6px; }
+.search-row input:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .search-results { overflow-y: auto; padding: 6px 0; }
 .search-group { padding: 8px 16px 2px; font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: var(--color-neutral-500); }
 .search-hit {

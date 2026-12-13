@@ -303,6 +303,7 @@ def card(sources):
     )
     files = {
         "tooltip.js": app_file("tooltip.js"),
+        "modal.js": app_file("modal.js"),
         "ui.js": app_file("ui.js"),
         "api.js": TOOLTIP_API_STUB,
     }
@@ -498,6 +499,7 @@ def run_markup():
     )
     files = {
         "views/_runs.js": app_file("views/_runs.js"),
+        "modal.js": app_file("modal.js"),
         "models/time.js": app_file("models/time.js"),
         "models/guildruns.js": app_file("models/guildruns.js"),
         "ui.js": app_file("ui.js"),

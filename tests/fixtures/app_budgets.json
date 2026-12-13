@@ -9,11 +9,11 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 76000,
-      "boot_modules": 23,
+      "boot_sent_bytes": 78000,
+      "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
-      "boot_requests": 30
+      "boot_requests": 31
     },
     "raises": [
       {
@@ -55,6 +55,21 @@
         "name": "boot_requests",
         "limit": 30,
         "reason": "Added app/focus.js (1 additional boot module request)."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 78000,
+        "reason": "Added shared modal controller app/modal.js imported by app/search.js and app/tooltip.js for stacked inert containment and focus trapping."
+      },
+      {
+        "name": "boot_modules",
+        "limit": 24,
+        "reason": "Added app/modal.js to the static boot graph of app/main.js."
+      },
+      {
+        "name": "boot_requests",
+        "limit": 31,
+        "reason": "Added app/modal.js (1 additional boot module request)."
       }
     ]
   }
