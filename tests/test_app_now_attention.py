@@ -96,7 +96,7 @@ def chip_text(markup, tone):
 
 
 def summary_text(markup):
-    m = re.search(r'<p class="summary">(.*?)</p>', markup, re.S)
+    m = re.search(r'<p class="summary[^"]*"[^>]*>(.*?)</p>', markup, re.S)
     return None if m is None else re.sub(r"<[^>]+>", "", m.group(1))
 
 
@@ -328,7 +328,7 @@ class UnifiedStatusSummary(unittest.TestCase):
         self.assertIn('<header class="page-head now-head">', markup)
         self.assertNotIn('class="needs-note', markup)
         h1 = markup.index("<h1>Now</h1>")
-        summ = markup.index('<p class="summary">')
+        summ = markup.index('<p class="summary summary-ok" data-tone="ok">')
         realm = markup.index('<a class="realm"')
         chips = markup.index('<div class="nchips"')
         self.assertLess(h1, summ)
@@ -446,6 +446,24 @@ class UnifiedStatusSummary(unittest.TestCase):
             self.assertNotIn("--", text)
             self.assertTrue(text.endswith("."), text)
             self.assertEqual(text.count("."), 1, text)
+
+    def test_page_head_summary_tones_reflect_realm_state(self):
+        ok_markup = render(self._healthy_reads(runs=1))["markup"]
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_markup)
+
+        warn_reads = self._healthy_reads(runs=1)
+        warn_reads["/api/agenda?family=Grug"] = agenda_read("Grug", stalled=True)
+        warn_markup = render(warn_reads)["markup"]
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', warn_markup)
+
+        bad_reads = self._healthy_reads(runs=1)
+        bad_reads["/api/eye"] = eye_read("OFF", "0")
+        bad_markup = render(bad_reads)["markup"]
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', bad_markup)
+
+        unmeasured_markup = render({})["markup"]
+        self.assertIn('<p class="summary">', unmeasured_markup)
+        self.assertNotIn('data-tone="', unmeasured_markup.split("</header>", 1)[0])
 
 
 if __name__ == "__main__":

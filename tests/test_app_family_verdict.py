@@ -255,6 +255,64 @@ class FamilyVerdict(unittest.TestCase):
         text = render(reads(**{"/api/agenda": None}))
         self.assertNotIn("fam-verdict", text)
 
+    def test_page_head_renders_structured_header_tones_and_unmeasured_fallback(self):
+        healthy_roster = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "",
+                },
+            ]
+        )
+        ok_head = render(reads(**{"/api/v2/roster": healthy_roster})).split(
+            "</header>", 1
+        )[0]
+        self.assertIn('<header class="page-head">', ok_head)
+        self.assertIn('<a class="page-head-back" href="#/now">', ok_head)
+        self.assertIn("<h1>Family board</h1>", ok_head)
+        self.assertIn('<span class="page-head-aside">Grug&#39;s family</span>', ok_head)
+        self.assertIn(
+            '<div class="page-head-actions"><nav class="seg fam-pick"', ok_head
+        )
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_head)
+        self.assertIn("Grug is walking to the vendor in Stormwind.", ok_head)
+
+        stalled_head = render(reads(**{"/api/agenda": STALLED})).split("</header>", 1)[
+            0
+        ]
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', stalled_head)
+
+        unmeasured_head = render(reads(**{"/api/agenda": None})).split("</header>", 1)[
+            0
+        ]
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">', unmeasured_head
+        )
+        self.assertIn(
+            '<span class="unmeasured">The agenda is not measured.</span>',
+            unmeasured_head,
+        )
+
 
 def member_rows(text):
     return text.split('class="fam-member stretch-card')[1:]
