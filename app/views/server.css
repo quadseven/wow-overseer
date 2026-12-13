@@ -18,7 +18,7 @@
 /* A tier headline clamps to two lines; the disclosure opens it in full. */
 .tier-text { min-width: 0; display: grid; gap: 2px; }
 .tier-detail { min-width: 0; }
-.tier-detail > summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.tier-detail > summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; min-height: 44px; padding-top: 10px; box-sizing: border-box; }
 .tier-detail[open] > summary { display: block; }
 @media (max-width: 759.98px) { .tier > .tier-text { grid-column: 1 / -1; } }
 
@@ -42,6 +42,10 @@
 .kpis .kpi .v code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 [data-copy] { cursor: pointer; }
 .tag-ok { box-shadow: inset 0 0 0 1px var(--ok); color: var(--ok); }
+.upstream-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; max-width: 760px; }
+.upstream-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.upstream-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.upstream-link { display: inline-flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
 
 /* Upstream: a hot row carries its urgency on its edge, warn for crash
    counts, bad when a security count is among them. */
