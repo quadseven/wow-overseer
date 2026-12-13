@@ -12,7 +12,7 @@
 // button on a live group (_spectate.js), which posts a run id to /api/spectate.
 
 import {
-  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured,
+  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready,
   state, pendingRead, item, member, memberHref, plural, duration, classVar, gold,
 } from "../ui.js";
 import { peek } from "../api.js";
@@ -87,8 +87,108 @@ function n(v) { return Number(v || 0).toLocaleString("en-US"); }
 
 // ---- header -----------------------------------------------------------------
 
+function joinParts(parts, sep) {
+  const out = [];
+  parts.forEach((p, i) => {
+    if (i) out.push(sep);
+    out.push(p);
+  });
+  return out;
+}
+
+function activeGroupsText(ctx, gr) {
+  if (!ready(gr)) return null;
+  const out = mine(ctx, gr.data.active);
+  if (!out.length) return "no group out now";
+  if (out.length === 1) {
+    const r = out[0];
+    const where = r.run_state === "queued" || r.state === "queued" ? "queued for " : "inside ";
+    return "1 group " + where + (r.place || "a dungeon");
+  }
+  return plural(out.length, "group") + " out now";
+}
+
+function progressSummary(ctx, g) {
+  const med = model(ctx).medianLevel();
+  const roster = peek(P.roster(ctx));
+  const mineRoster = rosterModel(roster).inGuild(g.guild);
+  const stuck = mineRoster ? mineRoster.filter((m) => m.stuck).length : null;
+  const blocked = g.class_quests && g.class_quests.blocked;
+  const ghosts = (g.deaths && g.deaths.ghosts) || [];
+  const parts = [
+    html`median level ${med === null ? notMeasured() : med}`,
+    g.gaining.length + " of " + g.count + " reached a new level in the last 24 hours",
+    stuck === null ? html`stuck ${notMeasured()}` : stuck ? plural(stuck, "stuck member") : "no stuck members",
+    blocked === null || blocked === undefined ? html`blocked class quests ${notMeasured()}` : blocked ? plural(blocked, "blocked class quest") : "no blocked class quests",
+  ];
+  if (ghosts.length) parts.push(plural(ghosts.length, "ghost") + " now");
+  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+}
+
+function runsSummary(ctx, g) {
+  const gr = peek(P.runs());
+  const sr = peek(P.seats());
+  const parts = [];
+  const activeText = activeGroupsText(ctx, gr);
+  if (activeText !== null) parts.push(activeText);
+  else parts.push(html`runs ${notMeasured()}`);
+
+  if (ready(sr)) {
+    const mineSeats = (sr.data.guilds || []).find((x) => x.guild === gname(ctx));
+    if (!mineSeats || !Array.isArray(mineSeats.doors) || !mineSeats.doors.length) {
+      parts.push(html`dungeon seats ${notMeasured()}`);
+    } else {
+      const shortDoors = mineSeats.doors.filter((d) => !d.tanks || !d.healers).length;
+      parts.push(shortDoors ? plural(shortDoors, "dungeon door") + " missing a tank or healer" : "no dungeon doors missing a tank or healer");
+    }
+  } else {
+    parts.push(html`dungeon seats ${notMeasured()}`);
+  }
+
+  if (ready(gr)) {
+    const back = mine(ctx, gr.data.recent);
+    if (!back.length) {
+      parts.push("no recent runs");
+    } else {
+      const cleared = back.filter((r) => runState(r).text === "cleared").length;
+      const wiped = back.filter((r) => runState(r).text === "wiped").length;
+      const details = [];
+      if (cleared) details.push(cleared + " cleared");
+      if (wiped) details.push(wiped + " wiped");
+      parts.push(plural(back.length, "recent run") + (details.length ? " (" + details.join(", ") + ")" : ""));
+    }
+  }
+  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+}
+
+function chronicleSummary(ctx, g) {
+  const gr = peek(P.runs());
+  const ch = peek(P.chronicle(ctx));
+  const lt = peek(P.loot());
+  const gc = peek(P.chat(ctx));
+  const activeText = activeGroupsText(ctx, gr);
+  const parts = [
+    activeText !== null ? activeText : html`active groups ${notMeasured()}`,
+    ready(ch) && Array.isArray(ch.data.items)
+      ? plural(ch.data.items.length, "chronicle event")
+      : html`chronicle events ${notMeasured()}`,
+    ready(lt) && Array.isArray(lt.data.stories)
+      ? plural(lt.data.stories.filter((s) => s.guild === gname(ctx)).length, "loot story", "loot stories")
+      : html`loot ${notMeasured()}`,
+    ready(gc) && Array.isArray(gc.data.asks)
+      ? (() => {
+        const openAsks = gc.data.asks.filter((a) => a.state === "open").length;
+        return openAsks ? plural(openAsks, "open chat ask") : "no open chat asks";
+      })()
+      : html`guild chat asks ${notMeasured()}`,
+  ];
+  return html`${g.guild}: ${joinParts(parts, ", ")}.`;
+}
+
 function summary(ctx, g) {
-  return g.guild + ": median level " + model(ctx).medianLevel() + ", " + g.gaining.length + " of " + g.count + " reached a new level in the last 24 hours" + (g.deaths.ghosts.length ? ", " + plural(g.deaths.ghosts.length, "ghost") + " now" : "") + ".";
+  if (ctx.params.tab === "runs") return runsSummary(ctx, g);
+  if (ctx.params.tab === "chronicle") return chronicleSummary(ctx, g);
+  return progressSummary(ctx, g);
 }
 
 function header(ctx, g) {

@@ -14,7 +14,7 @@
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
-import { html, raw, notMeasured, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
+import { html, raw, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
 import {
   liveQuery, setQuery, stateLabel, seg, paperdoll, bindTrees, cell, emptyCell,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, coins,
@@ -56,10 +56,29 @@ function raceIcon(m) {
   return "achievement_character_" + m.race.toLowerCase().replace(/[^a-z]/g, "") + "_" + (m.gender === "female" ? "female" : "male");
 }
 
+function joinParts(parts, sep) {
+  const out = [];
+  parts.forEach((p, i) => {
+    if (i) out.push(sep);
+    out.push(p);
+  });
+  return out;
+}
+
+function headerStatus(m) {
+  if (m.stuck) {
+    const step = m.step || notMeasured("step not measured");
+    const blocker = m.blocker || notMeasured("blocker not measured");
+    return html`<p class="pf-status" data-tone="warn">Stuck on ${step}: ${blocker}</p>`;
+  }
+  const step = m.step || notMeasured();
+  return html`<p class="pf-status">Current step: ${step}${m.blocker ? " | " + m.blocker : ""}</p>`;
+}
+
 function header(m, checkedAt, cam) {
   const icon = raceIcon(m);
   return html`<a class="mb-back" href="#/members"><i class="ph ph-caret-left" aria-hidden="true"></i>Members</a>
-<div class="pf-head">${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<div class="pf-id"><h1 style="color:${classVar(m.class)}">${m.name}</h1><span class="row muted"><span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}</span></div>${cam ? charButton(m.name, cam.sp, cam.op) : ""}</div>${cam ? watchNotice() : ""}`;
+<div class="pf-head">${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<div class="pf-id"><h1 style="color:${classVar(m.class)}">${m.name}</h1><span class="row muted"><span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}</span></div>${cam ? charButton(m.name, cam.sp, cam.op) : ""}</div>${headerStatus(m)}${cam ? watchNotice() : ""}`;
 }
 
 function tabRow(name, tab) {
@@ -177,6 +196,28 @@ function standing(tr, name) {
 ${tradeRows.length ? html`<div class="st-trades"><span class="mb-kick">Trades</span>${tradeRows}</div>` : ""}<span class="dim mb-s">${tr.basis}</span></div>`;
 }
 
+function gearSummary(arm, tr) {
+  const parts = [];
+  if (ready(arm) && arm.data.member && arm.data.member.present !== false) {
+    const mem = arm.data.member;
+    const g = mem.gear || {};
+    const ilvl = g.average_item_level;
+    parts.push(ilvl !== undefined && ilvl !== null ? "Average item level " + ilvl : html`Average item level ${notMeasured()}`);
+    if (mem.weakest && mem.weakest.flagged && mem.weakest.said) {
+      parts.push("weakest slot " + mem.weakest.said);
+    }
+  } else {
+    parts.push(html`Average item level ${notMeasured()}`);
+  }
+  if (ready(tr) && tr.data.spells && Array.isArray(tr.data.spells.trainable)) {
+    const count = tr.data.spells.trainable.length;
+    parts.push(count ? plural(count, "trainable spell") : "no trainable spells");
+  } else {
+    parts.push(html`trainable spells ${notMeasured()}`);
+  }
+  return html`<p class="muted pf-gear-summary">${joinParts(parts, " | ")}</p>`;
+}
+
 export function gearTab(ctx, m) {
   const n = q(m.name);
   const arm = read(ctx, "/api/armory/member" + n);
@@ -186,7 +227,7 @@ export function gearTab(ctx, m) {
   const wait = pendingRead(arm, 3);
   const data = arm.data || {};
   const card = wait || paperdoll(data.member, data.doll, { bare: true });
-  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
+  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
 }
 
 function upgradesTab(ctx, m) {

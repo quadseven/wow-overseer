@@ -22,7 +22,7 @@
   .g-pick { margin-left: 0; flex: 1 1 100%; }
   .g-pick > a { min-height: 44px; display: flex; align-items: center; justify-content: center; flex: 1; }
 }
-.g-summary { font-size: var(--fs-3); color: var(--color-neutral-200); max-width: 820px; }
+.g-summary { font-size: var(--fs-3); color: var(--color-neutral-200); max-width: 820px; text-wrap: pretty; overflow-wrap: anywhere; }
 
 /* ---- progress ---------------------------------------------------------------- */
 .g-kpis { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
