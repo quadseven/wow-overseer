@@ -904,11 +904,288 @@ console.log(JSON.stringify({ sidenav: slots.sidenav.innerHTML, tabbar: slots.tab
             ".op-link",
             ".stage-retry",
             ".search-hit",
+            ".more-close",
         ):
             body = _css_block(self.CSS, sel)
             self.assertGreaterEqual(_min_px(body), 44, "%s: %s" % (sel, body))
+        more_link = _css_block(self.CSS, ".more-link")
+        self.assertGreaterEqual(_min_px(more_link), 48, ".more-link: %s" % more_link)
+        self.assertGreaterEqual(
+            _min_px(more_link, "min-width"), 44, ".more-link: %s" % more_link
+        )
         sp_body = _css_block(self.SPECTATE_CSS, ".sp-mini")
         self.assertGreaterEqual(_min_px(sp_body), 44, ".sp-mini: %s" % sp_body)
+
+    def test_phone_tabbar_renders_four_primary_tabs_plus_more_while_sidebar_keeps_all_seven(
+        self,
+    ):
+        script = r"""
+const slots = {
+  sidenav: { innerHTML: "" }, tabbar: { innerHTML: "" },
+  op: { innerHTML: "" }, age: { innerHTML: "" },
+  "age-short": { innerHTML: "" }, "age-state": { textContent: "" },
+  "realm-state": { hidden: true, setAttribute() {}, textContent: "" },
+};
+const root = {
+  querySelector(sel) {
+    const m = /data-slot="([^"]+)"/.exec(sel);
+    return m ? slots[m[1]] || null : null;
+  },
+  querySelectorAll() { return []; },
+};
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const onNow = { sidenav: slots.sidenav.innerHTML, tabbar: slots.tabbar.innerHTML };
+M.update(root, { section: "quests", hash: "#/quests", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const onQuests = {
+  tabbar: slots.tabbar.innerHTML,
+  sheet: M.moreSheetItems("quests").map(String).join(""),
+};
+console.log(JSON.stringify({ onNow, onQuests }));
+"""
+        got = node_module("shell.js", script)
+        # Desktop sidebar keeps all 7 top-level sections.
+        self.assertEqual(got["onNow"]["sidenav"].count('class="navlink"'), 7)
+        for label in (
+            "Now",
+            "Guilds",
+            "Members",
+            "Quests",
+            "Raid",
+            "Economy",
+            "Gaming",
+        ):
+            self.assertIn(label, got["onNow"]["sidenav"])
+        # Mobile tabbar has 4 primary links + 1 More button (5 items total).
+        tabbar = got["onNow"]["tabbar"]
+        self.assertEqual(tabbar.count('class="tab"'), 4)
+        self.assertEqual(tabbar.count('class="tab tab-more"'), 1)
+        for label in ("Now", "Guilds", "Members", "Raid", "More"):
+            self.assertIn(label, tabbar)
+        for overflow in ("Quests", "Economy", "Gaming"):
+            self.assertNotIn(overflow, tabbar)
+        self.assertIn('aria-expanded="false"', tabbar)
+        self.assertNotIn('data-active="true"', tabbar)
+        # Active overflow section highlights More and marks the sheet link current.
+        self.assertIn('data-active="true"', got["onQuests"]["tabbar"])
+        self.assertIn('href="#/quests" aria-current="page"', got["onQuests"]["sheet"])
+        for overflow in ("Quests", "Economy", "Gaming"):
+            self.assertIn(overflow, got["onQuests"]["sheet"])
+
+    def test_more_button_and_sheet_propagate_overflow_section_badges(self):
+        script = r"""
+const slots = {
+  sidenav: { innerHTML: "" }, tabbar: { innerHTML: "" },
+  op: { innerHTML: "" }, age: { innerHTML: "" },
+  "age-short": { innerHTML: "" }, "age-state": { textContent: "" },
+  "realm-state": { hidden: true, setAttribute() {}, textContent: "" },
+};
+const root = {
+  querySelector(sel) {
+    const m = /data-slot="([^"]+)"/.exec(sel);
+    return m ? slots[m[1]] || null : null;
+  },
+  querySelectorAll() { return []; },
+};
+M.setBadge("quests", { n: 2, tone: "accent", label: "2 quest updates" });
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const accentOnly = {
+  tabbar: slots.tabbar.innerHTML,
+  sheet: M.moreSheetItems("now").map(String).join(""),
+};
+M.setBadge("economy", { n: 1, tone: "warn", label: "1 bag alert" });
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+const withWarn = {
+  tabbar: slots.tabbar.innerHTML,
+  sheet: M.moreSheetItems("now").map(String).join(""),
+};
+console.log(JSON.stringify({ accentOnly, withWarn }));
+"""
+        got = node_module("shell.js", script)
+        self.assertIn(
+            'class="dot dot-accent" aria-label="2 quest updates"',
+            got["accentOnly"]["tabbar"],
+        )
+        self.assertIn(
+            'class="dot dot-accent" aria-label="2 quest updates"',
+            got["accentOnly"]["sheet"],
+        )
+        self.assertIn('class="dot dot-warn"', got["withWarn"]["tabbar"])
+        self.assertIn("2 quest updates", got["withWarn"]["tabbar"])
+        self.assertIn("1 bag alert", got["withWarn"]["tabbar"])
+        self.assertIn(
+            'class="dot dot-warn" aria-label="1 bag alert"', got["withWarn"]["sheet"]
+        )
+
+    def test_more_sheet_modal_open_close_and_focus_restoration(self):
+        script = r"""
+class FakeEl {
+  constructor(tag) {
+    this.tag = tag;
+    this.attrs = {};
+    this.hidden = false;
+    this.children = [];
+    this.listeners = {};
+    this.markup = "";
+    this.focused = 0;
+    this.isConnected = true;
+    this.parts = {};
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) { this.children.push(c); return c; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  focus() { this.focused++; globalThis.document.activeElement = this; }
+  contains(n) { return n === this || this.children.includes(n) || Object.values(this.parts).includes(n); }
+  closest(sel) {
+    if (sel === "[data-close]" && this.attrs["data-close"] !== undefined) return this;
+    if (sel === ".more-link" && this.attrs.class === "more-link") return this;
+    return null;
+  }
+  set innerHTML(v) {
+    this.markup = String(v);
+    if (this.markup.includes("more-sheet")) {
+      this.parts[".more-sheet"] = new FakeEl("div");
+      this.parts[".more-list"] = new FakeEl("nav");
+      const closeBtn = new FakeEl("button");
+      closeBtn.setAttribute("data-close", "");
+      this.parts["[data-close]"] = closeBtn;
+      const link = new FakeEl("a");
+      link.setAttribute("class", "more-link");
+      this.parts[".more-link"] = link;
+    }
+  }
+  get innerHTML() { return this.markup; }
+  querySelector(sel) {
+    if (sel === '.more-link[aria-current="page"]') {
+      return this.parts[".more-list"] && this.parts[".more-list"].markup.includes('aria-current="page"')
+        ? this.parts[".more-link"]
+        : null;
+    }
+    return this.parts[sel] || null;
+  }
+  querySelectorAll() { return []; }
+}
+const docListeners = {};
+const winListeners = {};
+const appEl = new FakeEl("div");
+const moreBtn = new FakeEl("button");
+globalThis.document = {
+  body: new FakeEl("body"),
+  activeElement: moreBtn,
+  createElement: (t) => new FakeEl(t),
+  addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+  querySelectorAll: (sel) => (sel.includes("#app") ? [appEl] : []),
+  getElementById: () => null,
+  contains: () => true,
+};
+globalThis.window = {
+  addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
+};
+const slots = {
+  sidenav: new FakeEl("nav"), tabbar: new FakeEl("nav"),
+  op: new FakeEl("a"), age: new FakeEl("div"),
+  "age-short": new FakeEl("span"), "age-state": new FakeEl("span"),
+  "realm-state": new FakeEl("div"),
+};
+const root = {
+  querySelector(sel) {
+    if (sel === '[data-action="more"]') return moreBtn;
+    const m = /data-slot="([^"]+)"/.exec(sel);
+    return m ? slots[m[1]] || null : null;
+  },
+  querySelectorAll() { return []; },
+};
+M.update(root, { section: "now", hash: "#/now", health: { state: "fresh", at: Date.now() }, theme: "dark" });
+
+// 1. Open via toggleMore, verify expanded + inert + focus moved into sheet.
+M.toggleMore(root);
+const scrim = document.body.children[0];
+const afterOpen = {
+  open: M.isMoreOpen(),
+  expanded: moreBtn.getAttribute("aria-expanded"),
+  bgInert: appEl.getAttribute("inert") === "",
+  linkFocused: scrim.parts[".more-link"].focused,
+};
+
+// 2. Second tap on More closes and restores focus to More button.
+const beforeToggleClose = moreBtn.focused;
+M.toggleMore(root);
+const afterToggleClose = {
+  open: M.isMoreOpen(),
+  expanded: moreBtn.getAttribute("aria-expanded"),
+  bgInert: appEl.getAttribute("inert") !== null,
+  focusRestored: moreBtn.focused > beforeToggleClose,
+};
+
+// 3. Escape closes and restores focus.
+M.openMore(root);
+const beforeEsc = moreBtn.focused;
+(docListeners.keydown || []).forEach((fn) => fn({ key: "Escape", defaultPrevented: false, preventDefault() {} }));
+const afterEsc = {
+  open: M.isMoreOpen(),
+  focusRestored: moreBtn.focused > beforeEsc,
+};
+
+// 4. Scrim tap closes and restores focus.
+M.openMore(root);
+const beforeScrim = moreBtn.focused;
+(scrim.listeners.click || []).forEach((fn) => fn({ target: scrim }));
+const afterScrim = {
+  open: M.isMoreOpen(),
+  focusRestored: moreBtn.focused > beforeScrim,
+};
+
+// 5. Close button closes and restores focus.
+M.openMore(root);
+const beforeCloseBtn = moreBtn.focused;
+(scrim.listeners.click || []).forEach((fn) => fn({ target: scrim.parts["[data-close]"] }));
+const afterCloseBtn = {
+  open: M.isMoreOpen(),
+  focusRestored: moreBtn.focused > beforeCloseBtn,
+};
+
+// 6. Link click closes quietly without stealing focus back to More button.
+M.openMore(root);
+const beforeNav = moreBtn.focused;
+(scrim.listeners.click || []).forEach((fn) => fn({ target: scrim.parts[".more-link"] }));
+const afterNav = {
+  open: M.isMoreOpen(),
+  focusStayedQuiet: moreBtn.focused === beforeNav,
+};
+
+// 7. hashchange closes quietly.
+M.openMore(root);
+const beforeHash = moreBtn.focused;
+(winListeners.hashchange || []).forEach((fn) => fn());
+const afterHash = {
+  open: M.isMoreOpen(),
+  focusStayedQuiet: moreBtn.focused === beforeHash,
+};
+
+console.log(JSON.stringify({
+  afterOpen, afterToggleClose, afterEsc, afterScrim, afterCloseBtn, afterNav, afterHash,
+}));
+"""
+        got = node_module("shell.js", script)
+        self.assertEqual(
+            got["afterOpen"],
+            {"open": True, "expanded": "true", "bgInert": True, "linkFocused": 1},
+        )
+        self.assertEqual(
+            got["afterToggleClose"],
+            {
+                "open": False,
+                "expanded": "false",
+                "bgInert": False,
+                "focusRestored": True,
+            },
+        )
+        self.assertEqual(got["afterEsc"], {"open": False, "focusRestored": True})
+        self.assertEqual(got["afterScrim"], {"open": False, "focusRestored": True})
+        self.assertEqual(got["afterCloseBtn"], {"open": False, "focusRestored": True})
+        self.assertEqual(got["afterNav"], {"open": False, "focusStayedQuiet": True})
+        self.assertEqual(got["afterHash"], {"open": False, "focusStayedQuiet": True})
 
     def test_search_rows_are_one_line_ellipsis_without_overflow(self):
         for sel in (".search-hit .name", ".search-hit .sub"):

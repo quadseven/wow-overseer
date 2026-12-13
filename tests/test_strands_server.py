@@ -20,6 +20,7 @@ import asyncio
 import importlib.util
 import json
 import pathlib
+import re
 import socket
 import sys
 import threading
@@ -325,6 +326,171 @@ class MalformedRequest(WrapperCase):
         running = self.serve(strands_server.FakeDecider())
         self.assertEqual(running.call("GET", "/nope")[0], 404)
         self.assertEqual(running.ask({"route": ROUTE}, path="/v1/other")[0], 404)
+
+
+_SMUGGLED = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+
+
+@unittest.skipUnless(sandbox_caps.LOCALHOST, sandbox_caps.NO_LOCALHOST)
+class FramingAndUnreadBody(WrapperCase):
+    """Raw-socket checks for HTTP/1.1 framing and unread-body connection close."""
+
+    def _exchange(self, running, payload: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", running.port), timeout=5) as sock:
+            sock.sendall(payload)
+            sock.settimeout(1.5)
+            out = b""
+            while True:
+                try:
+                    chunk = sock.recv(65536)
+                except TimeoutError:
+                    return out
+                if not chunk:
+                    return out
+                out += chunk
+
+    def _assert_single_closed_response(self, raw: bytes, expected_status: int) -> None:
+        self.assertTrue(
+            raw.startswith(f"HTTP/1.1 {expected_status} ".encode()), raw[:80]
+        )
+        head = raw.split(b"\r\n\r\n", 1)[0]
+        self.assertIn(b"Connection: close", head)
+        self.assertEqual(head.count(b"Connection: close"), 1, head)
+        statuses = re.findall(rb"HTTP/1\.1 (\d{3}) ", raw)
+        self.assertEqual(statuses, [str(expected_status).encode()], raw)
+
+    def test_post_missing_with_body_closes_without_dispatching_smuggled_request(self):
+        running = self.serve(strands_server.FakeDecider())
+        raw = self._exchange(
+            running,
+            b"POST /missing HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + f"Content-Length: {len(_SMUGGLED)}\r\n\r\n".encode()
+            + _SMUGGLED,
+        )
+        self._assert_single_closed_response(raw, 404)
+
+    def test_get_healthz_with_body_closes_without_dispatching_smuggled_request(self):
+        running = self.serve(strands_server.FakeDecider())
+        raw = self._exchange(
+            running,
+            b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + f"Content-Length: {len(_SMUGGLED)}\r\n\r\n".encode()
+            + _SMUGGLED,
+        )
+        self._assert_single_closed_response(raw, 200)
+
+    def test_duplicate_content_length_is_400_and_closes(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake)
+        cases = {
+            "different": (
+                b"Content-Length: 2\r\n"
+                + f"Content-Length: {2 + len(_SMUGGLED)}\r\n".encode()
+            ),
+            "identical": b"Content-Length: 2\r\nContent-Length: 2\r\n",
+        }
+        for label, headers in cases.items():
+            with self.subTest(label):
+                raw = self._exchange(
+                    running,
+                    b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    + headers
+                    + b"\r\n{}"
+                    + _SMUGGLED,
+                )
+                self._assert_single_closed_response(raw, 400)
+        self.assertEqual(fake.calls, [])
+
+    def test_transfer_encoding_with_content_length_is_400_and_closes(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake)
+        raw = self._exchange(
+            running,
+            b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Transfer-Encoding: chunked\r\n"
+            b"Content-Length: 2\r\n\r\n"
+            b"{}" + _SMUGGLED,
+        )
+        self._assert_single_closed_response(raw, 400)
+        self.assertEqual(fake.calls, [])
+
+    def test_transfer_encoding_without_content_length_closes_connection(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake)
+        chunk = f"{len(_SMUGGLED):x}\r\n".encode() + _SMUGGLED + b"\r\n0\r\n\r\n"
+        cases = [
+            ("post-missing", b"POST /missing", 404),
+            ("get-healthz", b"GET /healthz", 200),
+            ("post-root", b"POST /", 411),
+        ]
+        for label, start, expected_status in cases:
+            with self.subTest(label):
+                raw = self._exchange(
+                    running,
+                    start + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + chunk + _SMUGGLED,
+                )
+                self._assert_single_closed_response(raw, expected_status)
+        self.assertEqual(fake.calls, [])
+
+    def test_non_digit_content_length_is_400_and_closes(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake)
+        for value in (b"+5", b"5_0", b"-5", b"abc", b""):
+            with self.subTest(value=value):
+                raw = self._exchange(
+                    running,
+                    b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    + b"Content-Length: "
+                    + value
+                    + b"\r\n\r\n"
+                    + _SMUGGLED,
+                )
+                self._assert_single_closed_response(raw, 400)
+        self.assertEqual(fake.calls, [])
+
+    def test_post_without_content_length_is_411_and_closes(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake)
+        raw = self._exchange(
+            running,
+            b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" + _SMUGGLED,
+        )
+        self._assert_single_closed_response(raw, 411)
+        self.assertEqual(fake.calls, [])
+
+    def test_oversized_post_is_413_and_closes(self):
+        fake = strands_server.FakeDecider()
+        running = self.serve(fake, max_body=16)
+        raw = self._exchange(
+            running,
+            b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + f"Content-Length: {len(_SMUGGLED)}\r\n\r\n".encode()
+            + _SMUGGLED,
+        )
+        self._assert_single_closed_response(raw, 413)
+        self.assertEqual(fake.calls, [])
+
+    def test_keep_alive_works_for_well_formed_get_and_post(self):
+        running = self.serve(strands_server.FakeDecider())
+        ask_body = json.dumps(
+            {"state": "bags nearly full", "model": "x", "questions": {"route": ROUTE}}
+        ).encode()
+        raw = self._exchange(
+            running,
+            b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(ask_body)}\r\n\r\n".encode()
+            + ask_body
+            + b"POST /v1/ask HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(ask_body)}\r\n\r\n".encode()
+            + ask_body,
+        )
+        statuses = re.findall(rb"HTTP/1\.1 (\d{3}) ", raw)
+        self.assertEqual(statuses, [b"200", b"200", b"200"], raw)
+        self.assertNotIn(b"Connection: close", raw)
 
 
 @unittest.skipUnless(sandbox_caps.LOCALHOST, sandbox_caps.NO_LOCALHOST)

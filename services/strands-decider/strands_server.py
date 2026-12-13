@@ -81,6 +81,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -417,6 +418,42 @@ class Service:
 # ---------------------------------------------------------------------------
 # HTTP
 
+_CONTENT_LENGTH_RE = re.compile(r"[0-9]+")
+
+
+class _CountingReader:
+    """The request socket's reader, counting every byte it hands out.
+
+    The handler compares the count against Content-Length to learn whether a
+    request body was read in full before the response goes out. Anything not
+    defined here passes straight through to the wrapped reader.
+    """
+
+    def __init__(self, raw) -> None:
+        self._raw = raw
+        self.count = 0
+
+    def _counted(self, data: bytes) -> bytes:
+        self.count += len(data)
+        return data
+
+    def read(self, *args) -> bytes:
+        return self._counted(self._raw.read(*args))
+
+    def read1(self, *args) -> bytes:
+        return self._counted(self._raw.read1(*args))
+
+    def readline(self, *args) -> bytes:
+        return self._counted(self._raw.readline(*args))
+
+    def readinto(self, buf) -> int | None:
+        n = self._raw.readinto(buf)
+        self.count += n or 0
+        return n
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
 
 class Handler(BaseHTTPRequestHandler):
     """The routes. make_handler binds a Service and the limits to a subclass."""
@@ -430,11 +467,81 @@ class Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_TIMEOUT_SECONDS
     protocol_version = "HTTP/1.1"
 
-    def _send(self, status: int, payload: dict) -> None:
+    def setup(self) -> None:
+        super().setup()
+        self.rfile = _CountingReader(self.rfile)
+        self._body_mark: int | None = None
+        self._connection_close_sent = False
+
+    def send_header(self, keyword: str, value: str) -> None:
+        if keyword.lower() == "connection" and value.lower() == "close":
+            self._connection_close_sent = True
+        super().send_header(keyword, value)
+
+    def parse_request(self) -> bool:
+        # The mark is where this request's body starts, set only once its
+        # headers parsed. An error response before that point has no body to
+        # account for, and the stdlib closes the connection itself.
+        self._body_mark = None
+        self._connection_close_sent = False
+        ok = super().parse_request()
+        if not ok:
+            return False
+        # A body whose length cannot be known is refused before routing.
+        # int() takes "-5", " 5", "+5" and "5_0", and a front proxy may read
+        # any of those differently, so only plain ASCII digits count as a
+        # length. Two Content-Length headers, or one beside
+        # Transfer-Encoding, are the classic smuggling shapes.
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) > 1 or (
+            lengths
+            and (
+                not _CONTENT_LENGTH_RE.fullmatch(lengths[0])
+                or self.headers.get("Transfer-Encoding") is not None
+            )
+        ):
+            self._refuse(400, "Bad Content-Length")
+            return False
+        self._body_mark = self.rfile.count
+        return True
+
+    def _body_unread(self) -> bool:
+        """True when the request declared a body not yet read in full.
+
+        Only Content-Length bodies are ever read here, so a chunked body
+        (any Transfer-Encoding) always counts as unread.
+        """
+        mark = getattr(self, "_body_mark", None)
+        headers = getattr(self, "headers", None)
+        if mark is None or headers is None:
+            return False
+        if headers.get("Transfer-Encoding") is not None:
+            return True
+        raw = headers.get("Content-Length")
+        if raw is None:
+            return False
+        # parse_request already refused anything else; fail closed anyway.
+        if not _CONTENT_LENGTH_RE.fullmatch(raw):
+            return True
+        length = int(raw)
+        return length != 0 and self.rfile.count - mark < length
+
+    def end_headers(self) -> None:
+        # Close any kept-alive connection whose request body is still (partly)
+        # on the socket so unread bytes are never parsed as the next request.
+        if self._body_unread():
+            self.close_connection = True
+            if not getattr(self, "_connection_close_sent", False):
+                self.send_header("Connection", "close")
+        super().end_headers()
+
+    def _send(self, status: int, payload: dict, *, close: bool = False) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if close:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -451,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
         # Whatever of the body is unread would be parsed as the next
         # request, so a refused body also ends the connection.
         self.close_connection = True
-        self._send(status, {"error": error})
+        self._send(status, {"error": error}, close=True)
 
     def _read_within_deadline(self, length: int) -> bytes | None:
         """Read `length` bytes within `self.timeout` seconds in total, or None.
