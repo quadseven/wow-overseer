@@ -637,7 +637,7 @@ def _live_meter_payload(rosters: dict) -> dict:
     return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
-def _fetch_profiles(names) -> dict:
+def _fetch_profiles(names, rd: realmread.Reader | None = None) -> dict:
     """{name: {"class": id, "race": id}} for a family, from `characters`.
 
     WHY THIS EXISTS AT ALL. A card for a logged-out member has no snapshot row
@@ -655,16 +655,20 @@ def _fetch_profiles(names) -> dict:
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is placeholders only, one per roster name; every
+    # value is bound by the driver.
+    sql = (
+        "SELECT name, class, race FROM characters "  # noqa: S608
+        f"WHERE name IN ({holes})"
+    )
+    if rd is not None:
+        rows = rd.must(sql, tuple(names))
+        return {r["name"]: {"class": r["class"], "race": r["race"]}
+                for r in rows}
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is placeholders only, one per roster name; every
-            # value is bound by the driver.
-            cur.execute(
-                "SELECT name, class, race FROM characters "  # noqa: S608
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return {r["name"]: {"class": r["class"], "race": r["race"]}
                     for r in cur.fetchall()}
     finally:
@@ -756,7 +760,7 @@ def _creature_names(fetch, entries) -> dict:
     return {e: dict(_CREATURE_NAMES[e]) for e in wanted if e in _CREATURE_NAMES}
 
 
-def fetch_now_facts(names):
+def fetch_now_facts(names, rd: realmread.Reader | None = None):
     """name -> the facts nowstatus composes a tile's sentence from.
 
     Three small reads: the roster rows (job, aim), the module's intent book
@@ -769,24 +773,37 @@ def fetch_now_facts(names):
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    roster_sql = (
+        "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
+        "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
+        f"WHERE name IN ({holes})"
+    )
+    intent_sql = (
+        "SELECT leader_name, family, current_kind, current_owner, "
+        "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
+        "AS current_for, members_state, "
+        "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
+        "FROM overseer_family_intent"
+    )
+    if rd is not None:
+        roster = rd.must(roster_sql, tuple(names))
+        intents = rd.rows(intent_sql, what="overseer_family_intent")
+        steps = rd.rows(nowstatus.READ_SQL, (nowstatus.KEEP_HOURS,), what="overseer_steps")
+        now_at = int(rd.must("SELECT UNIX_TIMESTAMP() AS now_at")[0]["now_at"])
+        creatures = _creature_names(
+            lambda sql, params: [
+                dict(row) for row in rd.rows(sql, params, what="creature_template")
+            ],
+            [r.get("current_target") for r in intents],
+        )
+        return nowstatus.build_facts(names, roster, intents, steps, now_at, creatures)
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
-                "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(roster_sql, tuple(names))
             roster = list(cur.fetchall())
             try:
-                cur.execute(
-                    "SELECT leader_name, family, current_kind, current_owner, "
-                    "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
-                    "AS current_for, members_state, "
-                    "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
-                    "FROM overseer_family_intent"
-                )
+                cur.execute(intent_sql)
                 intents = list(cur.fetchall())
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -822,7 +839,7 @@ def fetch_now_facts(names):
         conn.close()
 
 
-def _fetch_family(names=None) -> list[dict]:
+def _fetch_family(names=None, rd: realmread.Reader | None = None) -> list[dict]:
     """The family's fresh snapshot rows, in one query.
 
     Deliberately the same 60s freshness rule as /api/map:
@@ -837,24 +854,26 @@ def _fetch_family(names=None) -> list[dict]:
     if not names:
         return []
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is a run of "%s" placeholders whose only input is
+    # the LENGTH of the roster - five per family, from the database.
+    # Every VALUE is still bound by the driver on the line below,
+    # nothing from the request reaches this string, and this endpoint
+    # takes no name parameter at all. Hard-coding five placeholders
+    # to dodge the f-string would silently query the wrong number of
+    # characters the day the family gains or loses somebody.
+    sql = (
+        "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
+        "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
+        "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
+        "FROM overseer_snapshot "
+        f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND"
+    )
+    if rd is not None:
+        return rd.must(sql, tuple(names))
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is a run of "%s" placeholders whose only input is
-            # the LENGTH of the roster - five per family, from the database.
-            # Every VALUE is still bound by the driver on the line below,
-            # nothing from the request reaches this string, and this endpoint
-            # takes no name parameter at all. Hard-coding five placeholders
-            # to dodge the f-string would silently query the wrong number of
-            # characters the day the family gains or loses somebody.
-            cur.execute(
-                "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
-                "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
-                "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
-                "FROM overseer_snapshot "
-                f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return list(cur.fetchall())
     finally:
         conn.close()
@@ -2501,7 +2520,7 @@ def _cards_for_council() -> list:
     )
 
 
-def _fetch_eye() -> dict:
+def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
     """The four counts the rollup is built from.
 
     THE GUILD COUNT IS A REAL READ. The Eye reports no guild because the guild
@@ -2515,37 +2534,40 @@ def _fetch_eye() -> dict:
     family_of = {n: key for key, group in groups for n in group}
     names = list(family_of)
     holes = ", ".join(["%s"] * len(names))
-    with realmread.Session(_connect) as rd:
+    reader_cm = (
+        contextlib.nullcontext(rd) if rd is not None else realmread.Session(_connect)
+    )
+    with reader_cm as reader:
         # Same 60s freshness rule as /api/map: the two surfaces must not
         # disagree about who is in the world.
-        snapshot_rows = rd.rows(
+        snapshot_rows = reader.rows(
             "SELECT name, is_bot, group_leader FROM overseer_snapshot "
             "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
             (), what="overseer_snapshot")
-        family_rows = rd.rows(
+        family_rows = reader.rows(
             f"SELECT name FROM characters WHERE name IN ({holes})",  # noqa: S608
             tuple(names), what="characters")
-        realm_rows = rd.rows(
+        realm_rows = reader.rows(
             "SELECT COUNT(*) AS characters FROM characters",
             (), what="characters")
-        guild_rows = rd.rows(
+        guild_rows = reader.rows(
             "SELECT COUNT(*) AS guilds FROM guild",
             (), what="guild")
-        db_now = rd.db_now()
+        db_now = reader.db_now()
     for row in family_rows:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
 
 
-def eye_reading() -> dict:
+def eye_reading(rd: realmread.Reader | None = None) -> dict:
     """The eye's rollup, for a read that composes it in process (apiv3).
 
     The tiers and the strip /api/eye serves, without that route's watch
     tiles: a composed page asks what the realm is, not whose picture moved.
     Public, so no handler reads a private name off this module.
     """
-    return eye.build_eye(**_fetch_eye())
+    return eye.build_eye(**_fetch_eye(rd=rd))
 
 
 # --- what the guild still needs before it can raid (infra#3508) --------------
@@ -5438,7 +5460,10 @@ SHARED_READ_WINDOWS = {p: (m.ttl, m.stale) for p, m in ROUTE_META.items() if m.s
 # Every builder on the shared cache opens its own realm reader (readcache.share),
 # so a background refresh never reads through a request's closed session.
 SHARED_READS = readcache.ReadCache(
-    SHARED_READ_SECONDS, open_reader=lambda: realmread.Session(_connect))
+    SHARED_READ_SECONDS,
+    open_reader=lambda: realmread.Session(_connect),
+    build_context=FAMILIES.request,
+)
 
 
 class _Captured:
@@ -6524,8 +6549,9 @@ class Handler(BaseHTTPRequestHandler):
         # may be stale.
         rosters = FAMILIES.families()
         everyone = FAMILIES.names()
-        rows = _fetch_family(everyone)
-        profiles = _fetch_profiles(everyone)
+        rd = getattr(ctx, "read", None)
+        rows = _fetch_family(everyone, rd=rd)
+        profiles = _fetch_profiles(everyone, rd=rd)
         built = []
         for key, names in rosters.items():
             mine = [r for r in rows if r["name"] in names]
@@ -6533,13 +6559,13 @@ class Handler(BaseHTTPRequestHandler):
                 mine, GEO, names, {n: profiles[n] for n in names if n in profiles})))
         all_names = everyone + [director.WATCHER_NAME]
         try:
-            facts = fetch_now_facts(all_names)
-        except (pymysql.err.MySQLError, OSError):
+            facts = fetch_now_facts(all_names, rd=rd)
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             # The tiles still draw; each says its sentence is unavailable.
             log.exception("wall status feed failed")
             facts = False
         observers = family.build_observers(
-            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+            _fetch_family([director.WATCHER_NAME], rd=rd), GEO, (director.WATCHER_NAME,))
         # The client state rides on each streamed card into the wall's members,
         # where the Now page reads it (clientstate.py).
         for _key, built_payload in built:
@@ -6548,16 +6574,16 @@ class Handler(BaseHTTPRequestHandler):
         # The roster's re-read of an Idle member (#2192): batched once across
         # every Idle tile on the wall, reusing the request's realm reader.
         try:
-            if ctx is not None and getattr(ctx, "read", None) is not None:
-                reread = v2_members.idle_rereader(ctx.read, all_names)
+            if rd is not None:
+                reread = v2_members.idle_rereader(rd, all_names)
                 payload = watchwall.build_heads(
                     built, observers, facts=facts, reread=reread)
             else:
-                with realmread.Session(_connect) as rd:
-                    reread = v2_members.idle_rereader(rd, all_names)
+                with realmread.Session(_connect) as fallback_rd:
+                    reread = v2_members.idle_rereader(fallback_rd, all_names)
                     payload = watchwall.build_heads(
                         built, observers, facts=facts, reread=reread)
-        except (pymysql.err.MySQLError, OSError):
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             log.exception("wall idle re-read failed")
             payload = watchwall.build_heads(built, observers, facts=facts)
         return 200, payload

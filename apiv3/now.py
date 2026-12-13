@@ -532,7 +532,7 @@ def build_now(ctx, now_at: int) -> dict:
     # Bind presence to the reader this build owns.
     ctx = replace(ctx, presence=lambda names: presence.of(ctx.read, names))
     shell, _shell_err = _read("shell", lambda: _shell(ctx))
-    eye, eye_err = _read("eye", lambda: ctx.server.eye_reading())
+    eye, eye_err = _read("eye", lambda: ctx.server.eye_reading(rd=ctx.read))
     roster, roster_err = _read("roster", lambda: members.roster({}, ctx)[1])
     if eye_err is not None and roster_err is not None:
         # No rollup and no roster is a realm this read cannot describe: the
