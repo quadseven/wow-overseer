@@ -47,6 +47,7 @@ import campaignplan
 import campaignqueue
 import chat
 import classreagents
+import clientstate
 import clipcutter
 import clipledger
 import clipserve
@@ -5291,6 +5292,18 @@ _FRAMES_LOCK = threading.Lock()
 # it the record that was last touched longest ago goes. Four times the
 # streams that can run at once is more than any watch wall shows.
 MAX_FRAMES = 4 * stream.MAX_CHANNELS
+# Whether each streamed character's game client is in the world, as the client
+# host's watchdog last reported it (clientstate.py). In memory for the same
+# reasons as _FRAMES, bounded the same way.
+_CLIENTS: dict = {}
+_CLIENTS_LOCK = threading.Lock()
+
+
+def _with_client_state(cards) -> None:
+    """Give every streamed card in `cards` its `client` (clientstate.annotate)."""
+    with _CLIENTS_LOCK:
+        records = dict(_CLIENTS)
+    clientstate.annotate(cards, records, time.time())
 # The last time the cutter's poll named each stream path, epoch seconds: the
 # only per-view clock a streamed view has. The poll names the views whose
 # recorder is running, so this proves a running recorder, not a moving
@@ -6481,6 +6494,10 @@ class Handler(BaseHTTPRequestHandler):
         payload["families"] = known
         payload["observers"] = family.build_observers(
             _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+        # Whether each streamed character's client is in the world: `present`
+        # alone stays true for a character the world holds headless.
+        _with_client_state(payload.get("members"))
+        _with_client_state(payload["observers"])
         # The craft phase and its log (#2369): the bridge leaves them in the
         # memo store; a world without the store, or a request with no reader,
         # reads as no windows rather than a failed page.
@@ -6519,6 +6536,11 @@ class Handler(BaseHTTPRequestHandler):
             facts = False
         observers = family.build_observers(
             _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+        # The client state rides on each streamed card into the wall's members,
+        # where the Now page reads it (clientstate.py).
+        for _key, built_payload in built:
+            _with_client_state(built_payload.get("members"))
+        _with_client_state(observers)
         # The roster's re-read of an Idle member (#2192): batched once across
         # every Idle tile on the wall, reusing the request's realm reader.
         try:
@@ -7469,6 +7491,36 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, "application/json",
                    json.dumps(frames.describe(_FRAMES[name], time.time())).encode())
 
+    def _clientstate_post(self) -> None:
+        """POST /api/streamclient?name=X&state=connected|disconnected[&since=UNIX]
+
+        The client host's watchdog, once a minute per streamed character: is
+        its game client in the world (clientstate.py). No body. The answer is
+        what a card will now say about that client.
+        """
+        query = parse_qs(urlsplit(self.path).query)
+        name = query.get("name", [""])[0]
+        if not _NAME_RE.fullmatch(name):
+            self._send(400, "application/json", b'{"error": "not a character name"}')
+            return
+        state = query.get("state", [""])[0]
+        why = clientstate.refusal(state)
+        if why:
+            self._send(400, "application/json", json.dumps({"error": why}).encode())
+            return
+        now = time.time()
+        since = clientstate.parse_since(query.get("since", [""])[0], now)
+        with _CLIENTS_LOCK:
+            prior = _CLIENTS.get(name)
+            _CLIENTS[name] = clientstate.accept(prior, state, since, now)
+            while len(_CLIENTS) > MAX_FRAMES:
+                del _CLIENTS[min(_CLIENTS, key=lambda n: _CLIENTS[n]["at"])]
+            record = dict(_CLIENTS[name])
+        if not prior or prior.get("state") != state:
+            log.info("client: %s reported %s", name, state)
+        self._send(200, "application/json",
+                   json.dumps(clientstate.describe(record, now)).encode())
+
     @_get_route("party status query failed")
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
         """GET /api/party-status - one line the in-game addon can render.
@@ -8276,6 +8328,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/director": _director_post,
         "/api/spectate": _spectate_post,
         "/api/frame": _frame_post,
+        "/api/streamclient": _clientstate_post,
         # The cutter routes need the shared CUTTER_TOKEN as a bearer header
         # (_cutter_refused); with it unset they refuse.
         "/api/clips/claim": _clips_claim,

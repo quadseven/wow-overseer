@@ -226,8 +226,12 @@ class FormsPostWhereTheHandlersRead(unittest.TestCase):
         # The cutter routes are called by the capture host, never by a form.
         # /api/spectate is the Guilds tab's Watch button, which posts a run id.
         cutter = {r for r in routes if r.startswith("/api/clips/")}
+        # /api/streamclient is the client host's watchdog report (infra#10400).
         self.assertEqual(
-            used, routes - {"/api/frame", "/api/watch", "/api/spectate"} - cutter
+            used,
+            routes
+            - {"/api/frame", "/api/watch", "/api/spectate", "/api/streamclient"}
+            - cutter,
         )
         self.assertIn("/api/frame", self.html)
 

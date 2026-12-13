@@ -179,7 +179,7 @@ function stageOptions(ctx) {
     const m = w.head(fam);
     if (!m) return null;
     const t = w.tile(m.name);
-    return { fam, name: m.name, url: (t && t.playable !== false && t.url) || m.broadcast_url || "" };
+    return { fam, name: m.name, url: (t && t.playable !== false && t.url) || m.broadcast_url || "", client: m.client || null };
   }).filter(Boolean);
 }
 
@@ -433,6 +433,8 @@ ${reportSection(ctx, allGuilds())}`;
     const plan = connectPlan(options, staged, narrow);
     plan.connect.forEach((c) => streams.connect(c.name, c.url));
     plan.release.forEach((name) => streams.disconnect(name));
+    // A live picture of a head whose client is out of the world says so.
+    options.forEach((o) => streams.setClient(o.name, o.client));
     // A head that left the wall has no slot to play in: its picture is let go.
     // Only a wall that answered says who left; a failed read says nothing.
     if (wallModel(ctx.get("/api/wall")).ready) streams.keepOnly(options.map((o) => o.name));
