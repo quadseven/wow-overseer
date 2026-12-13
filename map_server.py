@@ -118,6 +118,7 @@ log = logging.getLogger("wow-map")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GEO = Geometry.load(HERE)
+ZONE_NAMES = recap.zone_names(GEO.continents)
 # The frozen client talent tables, read once at import exactly as GEO is.
 # `character_talent` stores nothing but spell ids, and acore_world's own
 # talent_dbc and talenttab_dbc are EMPTY tables, so this committed file is
@@ -1349,7 +1350,7 @@ def _item_payload(entry: int) -> dict | None:
     payload = itemsource.build_item(
         entry, shaped, fetched["rows"], craftbook=CRAFTBOOK,
         skill_names={v: k.title() for k, v in goals.SKILL_IDS.items()},
-        dungeons=achievements.MAP_NAMES, zones=recap.zone_names(GEO.continents),
+        dungeons=achievements.MAP_NAMES, zones=ZONE_NAMES,
         costs=ITEM_COSTS)
     with _ITEM_CACHE_LOCK:
         _ITEM_CACHE.put(entry, payload)
@@ -4909,7 +4910,7 @@ def clip_shelf(ctx) -> dict:
             what="the clip shelf runs") if maps and firsts else [])
         facts = clipledger.loot_facts(
             fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents), runs)
+            ZONE_NAMES, runs)
     root = _clips_root()
     posters = {r["file_name"] for r in rows if root and r.get("file_name")
                and clipcutter.poster_name(r["file_name"])
@@ -6870,7 +6871,7 @@ class Handler(BaseHTTPRequestHandler):
                                       guild_sizes=_fetch_guild_sizes(names))
         payload["provenance"] = recap.provenance_index(
             equip_rows, fetched["equipment_rows"], achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents))
+            ZONE_NAMES)
         return 200, payload
 
     @_get_route("raid goals query failed")
@@ -6934,7 +6935,7 @@ class Handler(BaseHTTPRequestHandler):
         fetched = _fetch_loot()
         council = fetched.get("council_rows") or []
         payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
+            fetched["rows"], ZONE_NAMES,
             items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
             council=lootcouncil.by_item_guid(council),
             clips=fetched.get("clips"))
@@ -7109,7 +7110,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = runtimeline.build_run_timeline(
             fetched["rows"], fetched["families"], present=fetched["present"],
             deaths=fetched["deaths"], bosses=fetched["bosses"],
-            zones=recap.zone_names(GEO.continents), reports=fetched["reports"],
+            zones=ZONE_NAMES, reports=fetched["reports"],
             clips=fetched.get("clips"), path_of=_clip_path)
         return 200, payload
 
@@ -7174,7 +7175,7 @@ class Handler(BaseHTTPRequestHandler):
             items={int(row["entry"]): row for row in item_rows},
             icons=ITEMS.icons, book=ITEMS,
             dungeons=achievements.MAP_NAMES,
-            zones=recap.zone_names(GEO.continents), **fetched)
+            zones=ZONE_NAMES, **fetched)
         payload["board"] = recap.build_lootboard(
             board_map, achievements.MAP_NAMES.get(board_map,
                                                   places.map_name(board_map)),
@@ -7916,7 +7917,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             origin = gearorigin.origins(
                 wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
-                zones=recap.zone_names(GEO.continents))
+                zones=ZONE_NAMES)
         except Exception:
             log.exception("gear origin read failed for %s; the sheet "
                           "draws without origin lines", wanted)
