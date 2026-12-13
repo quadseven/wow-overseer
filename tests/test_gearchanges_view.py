@@ -181,7 +181,7 @@ class TestGearChangesView(unittest.TestCase):
             ),
         ]
 
-    def test_the_head_counts_equips_upgrades_loot_and_members(self):
+    def test_the_head_counts_equips_upgrades_downgrades_loot_and_members(self):
         changes = self._changes()
         code = (
             "const changes = %s;\n"
@@ -190,11 +190,26 @@ class TestGearChangesView(unittest.TestCase):
         ) % json.dumps(changes)
         got = self._run_view(code)
         self.assertEqual(
-            got["counts"], {"equips": 4, "upgrades": 2, "looted": 2, "members": 3}
+            got["counts"],
+            {"equips": 4, "upgrades": 2, "downgrades": 1, "looted": 2, "members": 3},
         )
-        self.assertIn("4 equips, 2 upgrades, 2 looted, 3 members", got["html"])
-        self.assertIn("Since ", got["html"])
+        self.assertIn('<p class="gc-summary">', got["html"])
+        self.assertNotIn('<div class="gc-head"><p class="dim">', got["html"])
+        self.assertIn(
+            '<span class="bad">1 downgrade</span> needs review since ', got["html"]
+        )
+        self.assertIn("4 equips, 2 upgrades, 2 looted across 3 members.", got["html"])
         self.assertNotRegex(got["html"], r"\d{4}-\d{2}-\d{2}T")
+
+    def test_summary_confirms_zero_downgrades_when_none_exist(self):
+        changes = [self._row()]
+        code = (
+            "const changes = %s;\n"
+            "process.stdout.write(JSON.stringify(String(V.renderFeed({changes}, 'site'))));\n"
+        ) % json.dumps(changes)
+        html = self._run_view(code)
+        self.assertIn('<p class="gc-summary">No downgrades since ', html)
+        self.assertIn("1 equip, 1 upgrade, 0 looted across 1 member.", html)
 
     def test_rows_carry_a_toned_rail_a_delta_chip_and_a_relative_time(self):
         import datetime
@@ -277,8 +292,8 @@ class TestGearChangesView(unittest.TestCase):
     def test_filters_default_to_worn_and_reject_unknown_kinds(self):
         code = (
             "process.stdout.write(JSON.stringify([V.filterFromQuery({}), "
-            "V.filterFromQuery({kind: 'upgrades'}), V.filterFromQuery({kind: 'bogus'}), "
-            "V.filterFromQuery({guild: 'Cave'})]));"
+            "V.filterFromQuery({kind: 'upgrades'}), V.filterFromQuery({kind: 'downgrades'}), "
+            "V.filterFromQuery({kind: 'bogus'}), V.filterFromQuery({guild: 'Cave'})]));"
         )
         got = self._run_view(code)
         self.assertEqual(
@@ -286,6 +301,7 @@ class TestGearChangesView(unittest.TestCase):
             [
                 {"kind": "worn", "guild": ""},
                 {"kind": "upgrades", "guild": ""},
+                {"kind": "downgrades", "guild": ""},
                 {"kind": "worn", "guild": ""},
                 {"kind": "worn", "guild": "Cave"},
             ],
@@ -298,11 +314,13 @@ class TestGearChangesView(unittest.TestCase):
             "const names = (rows) => rows.map((r) => r.item);\n"
             "process.stdout.write(JSON.stringify({"
             "upgrades: names(V.visible(changes, {kind: 'upgrades', guild: ''})), "
+            "downgrades: names(V.visible(changes, {kind: 'downgrades', guild: ''})), "
             "looted: names(V.visible(changes, {kind: 'looted', guild: ''})), "
             "caveWorn: names(V.visible(changes, {kind: 'worn', guild: 'Cave'}))}));\n"
         ) % json.dumps(changes)
         got = self._run_view(code)
         self.assertEqual(got["upgrades"], ["Boots of the Fang", "Boots of the Fang"])
+        self.assertEqual(got["downgrades"], ["Worn Shortsword"])
         self.assertEqual(got["looted"], ["Thick Hide Belt", "Gold Bar"])
         self.assertEqual(got["caveWorn"], ["Boots of the Fang", "Boots of the Fang"])
 
@@ -330,10 +348,45 @@ class TestGearChangesView(unittest.TestCase):
         changes = [self._row(kind="looted", item="Thick Hide Belt")]
         code = (
             "const changes = %s;\n"
-            "process.stdout.write(JSON.stringify(String(V.renderFeed({changes}, 'site', '', {kind: 'upgrades', guild: ''}))));\n"
+            "process.stdout.write(JSON.stringify({"
+            "upgrades: String(V.renderFeed({changes}, 'site', '', {kind: 'upgrades', guild: ''})), "
+            "downgrades: String(V.renderFeed({changes}, 'site', '', {kind: 'downgrades', guild: ''}))}));\n"
         ) % json.dumps(changes)
-        html = self._run_view(code)
-        self.assertIn("No upgrades since then", html)
+        got = self._run_view(code)
+        self.assertIn("No upgrades since then", got["upgrades"])
+        self.assertIn("No downgrades since then", got["downgrades"])
+
+    def test_kind_chips_show_live_counts_scoped_to_guild(self):
+        changes = self._changes()
+        code = (
+            "const changes = %s;\n"
+            "process.stdout.write(JSON.stringify({"
+            "all: String(V.renderFeed({changes}, 'site', '', {kind: 'worn', guild: ''})), "
+            "cave: String(V.renderFeed({changes}, 'site', '', {kind: 'worn', guild: 'Cave'}))}));\n"
+        ) % json.dumps(changes)
+        got = self._run_view(code)
+        for kind, count in (
+            ("worn", 4),
+            ("upgrades", 2),
+            ("downgrades", 1),
+            ("looted", 2),
+        ):
+            self.assertRegex(
+                got["all"],
+                r'data-gc-kind="%s"[^>]*>[^<]*<span[^>]*data-gc-count>%d</span>'
+                % (kind, count),
+            )
+        for kind, count in (
+            ("worn", 2),
+            ("upgrades", 1),
+            ("downgrades", 0),
+            ("looted", 1),
+        ):
+            self.assertRegex(
+                got["cave"],
+                r'data-gc-kind="%s"[^>]*>[^<]*<span[^>]*data-gc-count>%d</span>'
+                % (kind, count),
+            )
 
     def test_mark_seen_targets_the_newest_shown_change(self):
         import datetime
@@ -562,16 +615,37 @@ class TestGearChangesView(unittest.TestCase):
             "globalThis.window = {localStorage: {getItem: () => null, setItem: () => {}}, dispatchEvent: () => true};\n"
             "let clickFn = null;\n"
             "const region = {innerHTML: '', addEventListener: (ev, fn) => { clickFn = fn; }};\n"
-            "const chip = {closest: () => chip, hasAttribute: (n) => n === 'data-gc-kind', getAttribute: () => 'looted'};\n"
+            "const makeChip = (kind) => ({closest: function() { return this; }, "
+            "hasAttribute: (n) => n === 'data-gc-kind', getAttribute: () => kind});\n"
             "const main = {querySelectorAll: (sel) => sel === '[data-region=gc-feed]' ? [region] : []};\n"
             "V.default.after(main, {get: () => ({data: {changes}})});\n"
-            "clickFn({target: chip});\n"
-            "process.stdout.write(JSON.stringify({html: region.innerHTML, hash: globalThis.location.hash}));\n"
+            "clickFn({target: makeChip('looted')});\n"
+            "const looted = {html: region.innerHTML, hash: globalThis.location.hash};\n"
+            "clickFn({target: makeChip('downgrades')});\n"
+            "const downgrades = {html: region.innerHTML, hash: globalThis.location.hash};\n"
+            "process.stdout.write(JSON.stringify({looted, downgrades}));\n"
         ) % json.dumps(changes)
         got = self._run_view(code)
-        self.assertIn("Thick Hide Belt", got["html"])
-        self.assertNotIn("Boots of the Fang", got["html"])
-        self.assertIn("kind=looted", got["hash"])
+        self.assertIn("Thick Hide Belt", got["looted"]["html"])
+        self.assertNotIn("Boots of the Fang", got["looted"]["html"])
+        self.assertIn("kind=looted", got["looted"]["hash"])
+        self.assertIn("Worn Shortsword", got["downgrades"]["html"])
+        self.assertNotIn("Boots of the Fang", got["downgrades"]["html"])
+        self.assertIn("kind=downgrades", got["downgrades"]["hash"])
+
+    def test_page_render_uses_members_head_and_section_tabs(self):
+        changes = self._changes()
+        code = (
+            "const changes = %s;\n"
+            "globalThis.location = {hash: '#/gear-changes'};\n"
+            "const html = String(V.default.render({get: () => ({data: {changes}, at: 1, error: null})}));\n"
+            "process.stdout.write(JSON.stringify(html));\n"
+        ) % json.dumps(changes)
+        html = self._run_view(code)
+        self.assertIn('<header class="mb-head">', html)
+        self.assertIn("<h1>Gear changes</h1>", html)
+        self.assertIn('<nav class="tabs" aria-label="Member views">', html)
+        self.assertIn('href="#/members/gear" aria-current="page"', html)
 
     def test_the_stylesheet_is_written_on_tokens(self):
         css = (APP / "views/gearchanges.css").read_text(encoding="utf-8")
