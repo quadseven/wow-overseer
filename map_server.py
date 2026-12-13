@@ -8224,9 +8224,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self) -> None:
         # Every response, however it was built, says not to leak the page's
-        # address and not to be indexed (basepath.PRIVACY_HEADERS): the one
-        # place all of them pass through, so a new response cannot forget.
-        for name, value in basepath.PRIVACY_HEADERS:
+        # address and not to be indexed (basepath.PRIVACY_HEADERS), and carries
+        # the baseline browser security headers (basepath.SECURITY_HEADERS):
+        # the one place all of them pass through, so a new response cannot forget.
+        for name, value in (*basepath.PRIVACY_HEADERS, *basepath.SECURITY_HEADERS):
             self.send_header(name, value)
         # The same one place closes a kept-alive connection whose request
         # body is still (partly) on the socket. send_header sets
