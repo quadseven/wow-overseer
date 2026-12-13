@@ -485,6 +485,224 @@ class TheTriageCss(unittest.TestCase):
     def test_the_card_blocker_clamps_to_two_lines(self):
         self.assertIn("-webkit-line-clamp: 2", self._rule(".ro-blocker"))
 
+    def test_desktop_table_scrolls_horizontally_and_keeps_ilvl_unwrapped(self):
+        self.assertIn("overflow-x: auto", self._rule(".ro-table"))
+        self.assertIn(
+            "white-space: nowrap", self._rule(".ro-table .table td:nth-child(7)")
+        )
+        self.assertNotIn(".ro-table .table td:nth-child(6)", self.CSS)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheDesktopZoneAndUnsharedBlockers(unittest.TestCase):
+    """The desktop table shows Zone after Guild (with notMeasured() fallback),
+    grouped stuck mode only hides per-row blockers when a named family states a
+    shared blocker, and pageLine() does not claim a member waited longest when
+    no stuck member has a measured since timestamp."""
+
+    MIXED_ROSTER = {
+        "checked_at": 100000,
+        "basis": "",
+        "families": {"Grug": ["Grug", "Bork"], "Zug": ["Zug", "Zork"]},
+        "stalled_families": [
+            {
+                "leader": "Grug",
+                "members": ["Grug", "Bork"],
+                "since": 96820,
+                "blocker": SHARED_GRUG,
+            }
+        ],
+        "members": [
+            member(
+                "Grug",
+                60,
+                "Warrior",
+                "Cave",
+                "Stormwind",
+                family="Grug",
+                lead=True,
+                stuck=True,
+                since=96820,
+                blocker=SHARED_GRUG,
+                step="Idle at Trade District",
+            ),
+            member(
+                "Bork",
+                60,
+                "Rogue",
+                "Cave",
+                "Stormwind",
+                family="Grug",
+                stuck=True,
+                since=96820,
+                blocker=SHARED_GRUG,
+                step="Waiting at mailbox",
+            ),
+            member(
+                "Zug",
+                60,
+                "Warrior",
+                "Bonkers",
+                "Silverpine Forest",
+                family="Zug",
+                lead=True,
+                stuck=True,
+                since=82000,
+                blocker="town errand, no vendor within reach",
+                step="Selling grey loot",
+            ),
+            member(
+                "Zork",
+                60,
+                "Druid",
+                "Bonkers",
+                "",
+                family="Zug",
+                stuck=True,
+                since=95680,
+                blocker="waiting on quest turn-in",
+                step="Pathing to Sepulcher",
+            ),
+            member(
+                "Loner",
+                39,
+                "Shaman",
+                "Hollow",
+                "The Barrens",
+                family="",
+                stuck=True,
+                since=97480,
+                blocker="bags full, no vendor in zone",
+                step="Walking to Crossroads",
+            ),
+            member(
+                "Drifter",
+                41,
+                "Hunter",
+                "Hollow",
+                None,
+                family="",
+                stuck=False,
+                step="Questing",
+            ),
+        ],
+    }
+
+    def _render_roster(self, roster, start="#/members"):
+        reads = {"/api/v2/roster": roster, "/api/guildgear": GUILDGEAR}
+        script = (
+            "const c = ctx(undefined, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+        ) % (json.dumps(reads),)
+        return run(start, script)
+
+    def _row_of(self, table_part, name):
+        for chunk in table_part.split("<tr>"):
+            if ('href="#/m/' + name + '"') in chunk:
+                return chunk.split("</tr>", 1)[0]
+        raise AssertionError("no table row for " + name)
+
+    def test_desktop_table_renders_zone_column_after_guild_with_unmeasured_fallback(
+        self,
+    ):
+        out = self._render_roster(self.MIXED_ROSTER, "#/members")
+        _, table_part = region(out).split('<div class="card ro-table">', 1)
+        thead = table_part.split("<thead>", 1)[1].split("</thead>", 1)[0]
+        self.assertIn('<th scope="col">Guild</th><th scope="col">Zone</th>', thead)
+
+        grug_row = self._row_of(table_part, "Grug")
+        self.assertIn("<td>Cave</td><td>Stormwind</td>", grug_row)
+
+        zork_row = self._row_of(table_part, "Zork")
+        self.assertIn(
+            '<td>Bonkers</td><td><span class="unmeasured">not measured</span></td>',
+            zork_row,
+        )
+
+        drifter_row = self._row_of(table_part, "Drifter")
+        self.assertIn(
+            '<td>Hollow</td><td><span class="unmeasured">not measured</span></td>',
+            drifter_row,
+        )
+
+    def test_grouped_stuck_view_shows_blockers_for_mixed_family_and_solo_members(self):
+        out = self._render_roster(self.MIXED_ROSTER, "#/members?stuck=1")
+        cards_part, table_part = region(out).split('<div class="card ro-table">', 1)
+
+        # Named stalled family states its shared blocker once and hides per-row blockers.
+        self.assertEqual(1, cards_part.count("Shared blocker, stated once: "))
+        self.assertEqual(1, table_part.count("Shared blocker, stated once: "))
+        self.assertIn('colspan="11"', table_part)
+        self.assertNotIn('class="muted ro-blocker"', card_of(cards_part, "Grug"))
+        self.assertNotIn('class="muted ro-blocker"', card_of(cards_part, "Bork"))
+        self.assertIn('<td class="muted"></td>', self._row_of(table_part, "Grug"))
+        self.assertIn('<td class="muted"></td>', self._row_of(table_part, "Bork"))
+
+        # Mixed-blocker family has no shared blocker header and shows each member's blocker.
+        self.assertIn("Zug&#39;s family", cards_part)
+        self.assertIn("Zug&#39;s family", table_part)
+        self.assertIn(
+            '<span class="muted ro-blocker">town errand, no vendor within reach</span>',
+            card_of(cards_part, "Zug"),
+        )
+        self.assertIn(
+            '<span class="muted ro-blocker">waiting on quest turn-in</span>',
+            card_of(cards_part, "Zork"),
+        )
+        self.assertIn(
+            '<td class="muted">town errand, no vendor within reach</td>',
+            self._row_of(table_part, "Zug"),
+        )
+        self.assertIn(
+            '<td class="muted">waiting on quest turn-in</td>',
+            self._row_of(table_part, "Zork"),
+        )
+
+        # Solo stuck member under "Not in a family" never lifts a shared blocker.
+        self.assertIn("Not in a family", cards_part)
+        self.assertIn("Not in a family", table_part)
+        self.assertIn(
+            '<span class="muted ro-blocker">bags full, no vendor in zone</span>',
+            card_of(cards_part, "Loner"),
+        )
+        self.assertIn(
+            '<td class="muted">bags full, no vendor in zone</td>',
+            self._row_of(table_part, "Loner"),
+        )
+
+    def test_unmeasured_wait_times_do_not_claim_a_member_waited_longest(self):
+        unmeasured_roster = {
+            "checked_at": 100000,
+            "basis": "",
+            "families": {},
+            "stalled_families": [],
+            "members": [
+                member(
+                    "Grug",
+                    38,
+                    "Warrior",
+                    "Cave",
+                    "Stranglethorn Vale",
+                    stuck=True,
+                    since=None,
+                    blocker="Died 6 times in 18m",
+                ),
+                member(
+                    "Vex",
+                    40,
+                    "Mage",
+                    "Cave",
+                    "Scarlet Monastery",
+                    stuck=True,
+                    since=None,
+                    blocker="4 wipes in 22m",
+                ),
+            ],
+        }
+        out = self._render_roster(unmeasured_roster, "#/members")
+        self.assertIn("2 members are stuck. Wait time is not measured.", out)
+        self.assertNotIn("Grug has waited longest", out)
+        self.assertNotIn("has waited longest", out)
+
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheDualStateBadges(unittest.TestCase):
