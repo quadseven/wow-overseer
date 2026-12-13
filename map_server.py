@@ -1,6 +1,6 @@
 """HTTP adapter for the live map: serves the page and /api/map JSON.
 
-Thin by design (the infra#2597 seam rule): MySQL rows in, build_payload
+Thin by design (the tracker-f9005601 seam rule): MySQL rows in, build_payload
 out, bytes over HTTP. No logic here that tests would want to reach.
 """
 from __future__ import annotations
@@ -357,7 +357,7 @@ def _bridge_started() -> float | None:
     return float(rows[0]["since"]) if rows else None
 
 
-# --- which realm this is (quadseven/mod-overseer#184) ------------------------
+# --- which realm this is (tracker-996c0da9) ------------------------
 #
 # FIRST AMONG THE FETCHES ON PURPOSE, and the handler is likewise first among
 # the routes. Every other read on this page answers a question about the world;
@@ -900,7 +900,7 @@ def _fetch_family(names=None, rd: realmread.Reader | None = None) -> list[dict]:
         conn.close()
 
 
-# --- the Wealth and Bags view (quadseven/mod-overseer#88) -----------------
+# --- the Wealth and Bags view (tracker-5627fe5d) -----------------
 # Everything wealth.py reads off an item, which is a far shorter list than a
 # tooltip needs: a bag grid wants the picture, the colour, the price and how
 # big the bag is, and nothing else. Listed once, here, so the query and the
@@ -1562,7 +1562,7 @@ def _fetch_armory(names: list[str] | None = None) -> dict:
         # are core tables that are always there, and overseer_event is
         # written by the in-world module, so a realm whose schema predates
         # it must still get a paper doll. A grid with no provenance is a
-        # thinner tab; a 503 is a blank one (infra#3172).
+        # thinner tab; a 503 is a blank one (tracker-ad69e9f0).
         equip_event_rows = rd.rows(
             _RECAP_EQUIPS.format(holes=holes), tuple(names), what="overseer_event")
         # The set a piece belongs to lists its other pieces by entry, and
@@ -1790,7 +1790,7 @@ def _fetch_questlog(names=None) -> dict:
             )
             rewarded_rows = list(cur.fetchall())
             # WHO HAS ALREADY TURNED IN what somebody else still holds
-            # (infra#88): the board dims those portraits so "everyone else
+            # (tracker-5259177c): the board dims those portraits so "everyone else
             # did this one" is visible. Restricted to quests in a live log
             # by the subquery, so this stays a few dozen rows rather than
             # every turn-in the realm has ever recorded.
@@ -1976,7 +1976,7 @@ def _fetch_achievements(names=None, maps=None) -> dict:
         items = {}
         if entries:
             iholes = ", ".join(["%s"] * len(entries))
-            # READ WIDE ENOUGH FOR A TOOLTIP (infra#3501). This used to
+            # READ WIDE ENOUGH FOR A TOOLTIP (tracker-62d60d99). This used to
             # select five columns, which is a name in a colour and
             # nothing a reader could act on; the Chronicle's gear names
             # now open the item's own lines in place, and those lines are
@@ -2000,7 +2000,7 @@ def _fetch_achievements(names=None, maps=None) -> dict:
 
 def _fetch_loot() -> dict:
     """Every notable item the families' guilds looted, handed over or put on
-    (mod-overseer#567), as rows for lootstory.build_loot.
+    (tracker-0bb456fa), as rows for lootstory.build_loot.
 
     NO NAMES FROM THE ROSTER HERE, AND THAT IS DELIBERATE. The module decides
     who these rows are about when it writes them: members of the guilds roster
@@ -2084,7 +2084,7 @@ def _fetch_loot_council_view() -> dict:
         return lootcouncil.view([])
 
 
-# --- the Family view's needs, handovers and bonds (infra#2597) ------------
+# --- the Family view's needs, handovers and bonds (tracker-f9005601) ------------
 #
 # WHERE THIS SITS AND WHY. Below every other fetch and above
 # _ensure_stream_store, which puts it inside the Armory's fetch window and
@@ -2106,7 +2106,7 @@ def _fetch_loot_council_view() -> dict:
 def _fetch_needs(names=None) -> dict:
     """The bags, gear, purse, trades, give attempts and thoughts of the five.
 
-    Fetches rows and does nothing else (infra#2597). Which slot is a bag,
+    Fetches rows and does nothing else (tracker-f9005601). Which slot is a bag,
     which skill is a profession, which thought was said out loud, what counts
     as "no room" and when the family has given up are all decisions, and every
     one of them lives in needs.py where the stdlib suite can reach it.
@@ -2425,7 +2425,7 @@ def _fetch_jev_openai(cur) -> list:
     return [jev_openai.summary_line(k, v) for k, v in report.items()]
 
 
-# --- the Council and the Eye (infra#2597) -----------------------------------
+# --- the Council and the Eye (tracker-f9005601) -----------------------------------
 #
 # TWO FETCHES AND NO JUDGEMENT. Both hand their rows straight to a pure module
 # (council.build_council, eye.build_eye) and neither decides anything: not the
@@ -2443,7 +2443,7 @@ def _fetch_jev_openai(cur) -> list:
 # suite's window up here by saying where it started.
 #
 # EVERY OVERSEER TABLE GOES THROUGH THE REALM READER'S rows() (realmread.py):
-# infra#3172 turned a whole tab into a 503 on the live realm over one
+# tracker-ad69e9f0 turned a whole tab into a 503 on the live realm over one
 # unguarded read of a table that world does not have.
 
 # Nobody reads a transcript longer than this, and a council is a handful of
@@ -2591,7 +2591,7 @@ def eye_reading(rd: realmread.Reader | None = None) -> dict:
     return eye.build_eye(**_fetch_eye(rd=rd))
 
 
-# --- what the guild still needs before it can raid (infra#3508) --------------
+# --- what the guild still needs before it can raid (tracker-ef047d93) --------------
 #
 # TEN READS, NONE OF THEM PER GOAL AND NONE OF THEM WHOLE-WORLD. This view
 # crosses a roster against a plan, and the shape that kills it is a query per
@@ -2609,8 +2609,8 @@ def eye_reading(rd: realmread.Reader | None = None) -> dict:
 #
 # GUARDED FOR BOTH 1146 AND 1054 like every other read in this file. Two of
 # these tables are ones nothing else here has ever read - `trainer_spell` and
-# `gameobject_loot_template` - so they are exactly the shape of risk infra#3172
-# and infra#2846 were: the two realms this image serves run different
+# `gameobject_loot_template` - so they are exactly the shape of risk tracker-ad69e9f0
+# and tracker-fe6d9b7e were: the two realms this image serves run different
 # worldserver builds, and a missing table must thin this view rather than 503
 # a tab that has nothing to do with it.
 #
@@ -3329,7 +3329,7 @@ def _fetch_raidgoals() -> dict:
             "families": families, "supply": supply, "preraid": prep,
             "min_level": (int(access[0]["min_level"])
                           if access and access[0].get("min_level") else None)}
-# --- what the guild can make, and what it cannot (infra#3507) ---------------
+# --- what the guild can make, and what it cannot (tracker-476358ca) ---------------
 #
 # TEN WHOLE-SET READS IN TWO PHASES, AND THAT IS THE WHOLE COST STORY. This
 # view is a cross product - every covered character against every trade against
@@ -3348,7 +3348,7 @@ def _fetch_raidgoals() -> dict:
 # Guarded for both 1146 and 1054 like every other read in this file. A world
 # without `guild_member` gets an empty guild and a page covering the family,
 # rather than a 503 on a tab that has nothing to do with the missing table
-# (infra#3172). This section sits above the recap's reads for the same reason
+# (tracker-ad69e9f0). This section sits above the recap's reads for the same reason
 # `fetch_dungeonplan` below does: it must stay OUTSIDE the recap suite's fetch
 # window.
 
@@ -3576,7 +3576,7 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
             "roster_read": bool(roster_rows)}
 
 
-# --- which dungeon is worth running next (infra#3500) ------------------------
+# --- which dungeon is worth running next (tracker-592dc6a5) ------------------------
 #
 # THREE WHOLE-WORLD READS, AND THAT IS THE WHOLE COST STORY. This view is a
 # cross product - every dungeon's boss loot against all five characters - and
@@ -3595,7 +3595,7 @@ def _fetch_guildcraft(groups: list[tuple[str, list[str]]] | None = None) -> dict
 # Guarded for both 1146 and 1054 like every other read in this file. A world
 # without dungeon_access_template gets an empty catalogue and a page that says
 # so, rather than a 503 on a tab that has nothing to do with the missing
-# table (infra#3172).
+# table (tracker-ad69e9f0).
 PLAN_CATALOGUE = (
     "SELECT map_id, difficulty, min_level, max_level, comment "
     "FROM acore_world.dungeon_access_template ORDER BY map_id, difficulty"
@@ -3951,7 +3951,7 @@ def _fetch_levelroute(names: list, key: str) -> dict:
     return view
 
 
-# --- the run timeline (mod-overseer#616) -----------------------------------
+# --- the run timeline (tracker-9a5a98e0) -----------------------------------
 #
 # The worldserver writes each dungeon run's phase changes and decisions to
 # overseer_dungeon_run_event, because its container log rotates within
@@ -4032,7 +4032,7 @@ _LOOT_CLIPS_SQL = (
 
 
 def _run_reports(rd, rows: list, limit: int) -> dict:
-    """Each recent run's post-run report (mod-overseer#152), by run id: the
+    """Each recent run's post-run report (tracker-7f29c893), by run id: the
     newest `limit` run ids in the timeline rows, read in batch through
     runreport.read_many, the same builder the bridge posts to Discord. A realm
     without the summary view shows no report rather than one that says nothing
@@ -4047,7 +4047,7 @@ def _run_reports(rd, rows: list, limit: int) -> dict:
         return {}
 
 
-# --- the live dungeon recap and the loot board (infra#2597) ------------------
+# --- the live dungeon recap and the loot board (tracker-f9005601) ------------------
 #
 # EVERY READ BELOW IS GUARDED FOR BOTH 1146 AND 1054, and this endpoint is the
 # one most exposed to the pair. It joins five overseer_* tables written by the
@@ -4056,10 +4056,10 @@ def _run_reports(rd, rows: list, limit: int) -> dict:
 # builds. The failures are the ones this file has already been bitten by:
 #
 #   1146 missing TABLE   turned the whole Achievements tab into a 503 on the
-#                        live realm (infra#3172): it had overseer_event and no
+#                        live realm (tracker-ad69e9f0): it had overseer_event and no
 #                        overseer_death.
 #   1054 missing COLUMN  is the nastier one, because MySQL fails a SELECT
-#                        naming an absent column WHOLE. infra#2846 is the
+#                        naming an absent column WHOLE. tracker-fe6d9b7e is the
 #                        worked example.
 #
 # `overseer_dungeon_run.outcome` arrived on 2026-09-02 and is exactly that
@@ -4097,7 +4097,7 @@ _RECAP_SNAPSHOT = (
 )
 # The lockout the family is bound to. Every join is on an integer or on
 # characters.name, which is utf8mb4_bin and outranks any collation it meets,
-# so the 1267 trap infra#3173 documents cannot bite here.
+# so the 1267 trap tracker-9441cf48 documents cannot bite here.
 _RECAP_INSTANCE = (
     "SELECT DISTINCT i.id, i.map, i.completedEncounters FROM instance i "
     "JOIN character_instance ci ON ci.instance = i.id "
@@ -4120,7 +4120,7 @@ _RECAP_ENCOUNTERS = (
 )
 _RECAP_LOOT = (
     # The item half of this list is _ITEM_TEMPLATE_COLUMNS, which is every
-    # column a tooltip draws (infra#3501). It was eight of them, enough for a
+    # column a tooltip draws (tracker-62d60d99). It was eight of them, enough for a
     # name, a level and the class gate; a drop on this board opens its own
     # lines now, and they come from here rather than from wowhead. The rows
     # the PAYLOAD carries are narrowed by build_lootboard to the drops that
@@ -4153,12 +4153,12 @@ RECAP_WORN = (
     "WHERE c.name IN ({holes})"
 )
 _RECAP_ITEMS = (
-    # Same widening, same reason (infra#3501). Bounded by recap.wanted_items,
+    # Same widening, same reason (tracker-62d60d99). Bounded by recap.wanted_items,
     # which is already "only the items somebody has actually worn".
     "SELECT it.entry, " + _ITEM_TEMPLATE_COLUMNS + " "
     "FROM acore_world.item_template it WHERE it.entry IN ({holes})"
 )
-# WHAT EACH CHARACTER MAY ACTUALLY HOLD (mod-overseer#411). The loot board
+# WHAT EACH CHARACTER MAY ACTUALLY HOLD (tracker-5ed0815c). The loot board
 # offered a staff to a rogue, because `item_template.allowable_class` was the
 # only class gate it had and that column restricts nobody on a staff. Whether a
 # character may hold a weapon is not on the item at all; it is one of these
@@ -4249,7 +4249,7 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
             "item_rows": items, "board_map": board, "now": db_now}
 
 
-# --- the current-goal banner (infra#3205) -----------------------------------
+# --- the current-goal banner (tracker-8787de2d) -----------------------------------
 #
 # WHY THIS FETCH IS ALL GUARDS. Every table below except `instance` and
 # `characters` is created by the in-world module, across migrations that land
@@ -4258,11 +4258,11 @@ def _fetch_recap(map_id: int | None, names: list[str] | None = None) -> dict:
 # down in production:
 #
 #   1146 missing TABLE   - what turned the whole Achievements tab into a 503
-#                          on the live realm (infra#3172): it has overseer_event
+#                          on the live realm (tracker-ad69e9f0): it has overseer_event
 #                          but no overseer_death.
 #   1054 missing COLUMN  - the same class of failure one level down, and the
 #                          nastier one, because MySQL fails a SELECT naming an
-#                          absent column WHOLE. infra#2846 is the worked
+#                          absent column WHOLE. tracker-fe6d9b7e is the worked
 #                          example: adding `travel_npc` to one query stopped
 #                          the family questing on every older world, silently,
 #                          for a feature they had nothing to do with.
@@ -4296,7 +4296,7 @@ _RUNS_OLD = (
 # `instance` row: several may exist for one map, and the bind is what says
 # which one is theirs. Every join here is on an integer or on characters.name,
 # which is utf8mb4_bin and so outranks any collation it meets - the 1267 trap
-# infra#3173 documents needs two overseer tables to bite, and there are none
+# tracker-9441cf48 documents needs two overseer tables to bite, and there are none
 # in this statement.
 _INSTANCE_SQL = (
     "SELECT DISTINCT i.id, i.map, i.completedEncounters, i.resettime "
@@ -6004,7 +6004,7 @@ def _apply_priorities(cur, order: tuple) -> int:
 
 
 
-# --- the console's write path (infra#3345) -----------------------------------
+# --- the console's write path (tracker-b8102c35) -----------------------------------
 #
 # ONE STATEMENT PER COLUMN, LOOKED UP BY NAME. decree.plan_order decides which
 # column and what value; these two tables are the only place a column name
@@ -6430,7 +6430,7 @@ class Handler(BaseHTTPRequestHandler):
         # query and owns its own method, so adding one is a row in the table
         # at the foot of this class - not another branch here. The chain this
         # replaced had reached eight and tripped the complexity cap when
-        # /api/watch landed (infra#2663).
+        # /api/watch landed (tracker-875b3bee).
         path = self.path.split("?", 1)[0]
         handler = self.GET_ROUTES.get(path)
         if handler is None:
@@ -6492,7 +6492,7 @@ class Handler(BaseHTTPRequestHandler):
         if r.status == 502:
             log.warning("model viewer: upstream failed for %s", path)
         elif r.status == 404:
-            # THE FAILURE THAT HIDES (infra#3510), and the reason this line
+            # THE FAILURE THAT HIDES (tracker-be9bde81), and the reason this line
             # exists at all. The viewer asks for one metadata file per worn
             # piece and, when it does not get one, drops that piece and draws
             # the rest without raising anything: a character whose legs and
@@ -7455,7 +7455,7 @@ class Handler(BaseHTTPRequestHandler):
             # THE ROW ID, so a caller can follow what became of the order
             # instead of assuming. Queued is not delivered, and delivered is
             # not applied; the decree console reads all three off the row
-            # this names (infra#2819).
+            # this names (tracker-87655cde).
             "command_id": row_id,
         }).encode())
 
@@ -7784,7 +7784,7 @@ class Handler(BaseHTTPRequestHandler):
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
         """GET /api/party-status - one line the in-game addon can render.
 
-        infra#3334. The party frames in five game clients say who the family
+        tracker-3c663ece. The party frames in five game clients say who the family
         are and nothing about what they are doing. This is the half of that
         answer no client can see for itself; the other half - dead, offline,
         out of sight, fighting, out of range - the addon observes and needs
@@ -8567,7 +8567,7 @@ class Handler(BaseHTTPRequestHandler):
 
     GET_ROUTES = {
         # First, because it is the question every other row here answers
-        # inside of (quadseven/mod-overseer#184).
+        # inside of (tracker-996c0da9).
         "/api/realm": _realm,
         "/api/map": _map,
         "/api/family": _family,

@@ -2,7 +2,7 @@
 
 Everything here is adapters: Discord in, MySQL in/out, Discord out. All
 decisions live in core.py, which this module treats as a black box. Keep it
-that way - logic added here escapes the test seam (infra#2597).
+that way - logic added here escapes the test seam (tracker-f9005601).
 
 Blocking MySQL calls are pushed off the event loop with asyncio.to_thread;
 nothing in this file may call the database directly from an async handler.
@@ -303,7 +303,7 @@ OWNED_CHANNEL_IDS = frozenset(
     cid for cid in (OVERSEER_CHANNEL_ID, CHAT_CHANNEL_ID) if cid
 )
 
-# THE REPORT-ONLY ORDER-GIVER (quadseven/mod-overseer#1238). A second
+# THE REPORT-ONLY ORDER-GIVER (tracker-f3c3deaa). A second
 # Discord identity may give orders, but only ones that READ the world:
 # the `stats` fan-out lines are the model. Its user id is named here, in
 # its own variable, and
@@ -326,7 +326,7 @@ REPORT_ONLY_IDS = frozenset(
 # own task: two orders typed a second apart must not read each other's text.
 _HEARD = contextvars.ContextVar("heard_order_text", default="")
 RELAY_SECONDS = float(os.environ.get("RELAY_SECONDS", "3"))
-# How often ended dungeon runs are checked for an owed report (mod-overseer#152:
+# How often ended dungeon runs are checked for an owed report (tracker-7f29c893:
 # a report within 60 seconds of the run row closing), and where it goes.
 # Unset turns reports off; they never fall back to the overseer channel (#1604).
 RUN_REPORT_SECONDS = float(os.environ.get("RUN_REPORT_SECONDS", "20"))
@@ -618,7 +618,7 @@ def _insert_guild(name: str, command: str, source: str, target_arg: str = "") ->
     verbs are not mod-playerbots chat commands, so handing one to the bot's own
     parser would be accepted and do nothing.
 
-    `target_arg` IS THE WHOLE OF THE `invite` VERB, and until infra#3651 this
+    `target_arg` IS THE WHOLE OF THE `invite` VERB, and until tracker-a718cbb0 this
     function could not write it. The 2026_09_11 guild migration is explicit:
     "target_arg - the character to invite, for `invite`", and DoGuild's invite
     branch refuses an empty one outright with "no character to invite (put the
@@ -707,7 +707,7 @@ def _tabard_already_held() -> dict | None:
     THE SUCCESS CASE IS NOT THE DANGEROUS ONE. A guild wearing a tabard has
     non-zero emblem columns and the debate is unreachable on that alone. The
     case that bites is the one where nothing landed, because the columns stay
-    at zero and the scene would replay every hour - the infra#2807 shape the
+    at zero and the scene would replay every hour - the tracker-c59dc51b shape the
     ticket warns about.
 
     SO THE QUESTION IS WHAT COUNTS AS HAVING HAPPENED, and the first answer
@@ -805,7 +805,7 @@ def _fetch_enabled_names() -> list[str]:
     report in _set_job says exactly what was written, not what was intended.
 
     ONE COHORT'S WORTH OF NAMES, AND THIS IS THE SHARPEST OF THE TWELVE READS
-    infra#4221 left open. "Family-wide" was a synonym for "every row in the
+    tracker-e91e0b06 left open. "Family-wide" was a synonym for "every row in the
     table" only because the table has never held anybody else. What comes back
     here is fanned out into WRITES: `_set_job` inserts one `overseer_command`
     row per name, and the dungeon campaign path writes `dungeon_runs_wanted` to
@@ -882,7 +882,7 @@ def _skip_chat_backlog(seconds: int) -> int:
 CLAIM_STALE_SECONDS = int(os.environ.get("CLAIM_STALE_SECONDS", "300"))
 
 # HOW LONG ONE TOWN PASS MAY KEEP THE FAMILY'S TRAVELLER WHILE ANOTHER WAITS
-# (infra#3703). The argument for the number is on `townslot.LEASE_SECONDS`,
+# (tracker-8cabd791). The argument for the number is on `townslot.LEASE_SECONDS`,
 # which is where it lives; this is the env knob, in the shape every other
 # cadence in this file already has one, so a realm that is walking further
 # between counters than wow-dev can be given a longer lease without a deploy.
@@ -892,7 +892,7 @@ TOWN_SLOT_LEASE_SECONDS = float(
     os.environ.get("TOWN_SLOT_LEASE_SECONDS", townslot.LEASE_SECONDS)
 )
 
-# THE SAME KNOB FOR THE ONE PASS WHOSE WALK LEAVES TOWN (infra#4183). The
+# THE SAME KNOB FOR THE ONE PASS WHOSE WALK LEAVES TOWN (tracker-7b0cca2d). The
 # argument for 450 is on `townslot.GATHER_LEASE_SECONDS`, measured against the
 # leader's own live distance to the nearest node the weakest gatherer can open.
 # Separate from the constant above because they are dimensioned from different
@@ -929,11 +929,11 @@ REAGENT_LOOK_QUIET_MINUTES = 20
 # the walk a town errand's lease.
 GATHER_CLAIMANT = "gather"
 
-# THE SAME, FOR THE PASS THAT GROWS THE FLIGHT NETWORK (infra#4206). Its walk
+# THE SAME, FOR THE PASS THAT GROWS THE FLIGHT NETWORK (tracker-d1d515cf). Its walk
 # is the gathering walk's shape rather than a town errand's - measured at 1880
 # to 4226 yards to the nearest flight point any member of the family could
 # learn - so it is bounded by the same lease and by `flightlearn.REACH_YARDS`,
-# which is derived from that lease. A lease and NOT an exemption: infra#3703's
+# which is derived from that lease. A lease and NOT an exemption: tracker-8cabd791's
 # rule is that an errand which cannot finish must not hold the column for ever,
 # and a discovery walk is exactly the kind that can fail to finish.
 FLIGHT_CLAIMANT = "flight"
@@ -941,7 +941,7 @@ FLIGHT_CLAIMANT = "flight"
 # THE SAME, FOR THE LEVELING WALK: the leader walked to the chosen hub's flight
 # point (levelroute.py). A hub is a zone away, which is the flight pass's
 # distance, so it is held to that pass's lease: a lease and not an exemption,
-# for infra#3703's reason.
+# for tracker-8cabd791's reason.
 LEVEL_CLAIMANT = "level"
 
 # THE SAME, FOR THE ATTUNEMENT WALK: the leader walked to Lothos Riftwaker on
@@ -1003,7 +1003,7 @@ GEAR_VENDOR_CLAIMANT = "gear vendor"
 # The gear errand's trip to an auction house beyond the town, for a family
 # whose home has none (#1170). A trip of thousands of yards, so it is held to
 # a lease derived from its own bound (auction.HOUSE_TRIP_MAX_YARDS) the way
-# the flight pass's is: a lease and not an exemption, for infra#3703's reason.
+# the flight pass's is: a lease and not an exemption, for tracker-8cabd791's reason.
 GEAR_HOUSE_CLAIMANT = "gear house"
 TOWN_SLOT_GEAR_HOUSE_LEASE_SECONDS = flightlearn.lease_for(auction.HOUSE_TRIP_MAX_YARDS)
 
@@ -1015,7 +1015,7 @@ TOWN_SLOT_GEAR_HOUSE_LEASE_SECONDS = flightlearn.lease_for(auction.HOUSE_TRIP_MA
 # long that walk takes" - and `flightlearn.lease_for` is the conversion, at
 # mod-overseer's own measured rate for a long walk. Set separately they could
 # drift into a bound the lease cannot cover, which is an errand that cannot
-# finish holding the family's one travel column, which is infra#3703 exactly.
+# finish holding the family's one travel column, which is tracker-8cabd791 exactly.
 # So the env knob is on the DISTANCE, and the lease follows it.
 FLIGHT_LEARN_REACH_YARDS = float(
     os.environ.get("FLIGHT_LEARN_REACH_YARDS", flightlearn.REACH_YARDS)
@@ -1033,7 +1033,7 @@ FLIGHT_LEARN_CYCLE_SECONDS = float(
 
 # HOW MANY TIMES ONE NODE MAY BE ASKED FOR BEFORE THE PASS STOPS ASKING.
 #
-# The same bound infra#4191 put on an urgent pass that keeps achieving nothing,
+# The same bound tracker-658926c2 put on an urgent pass that keeps achieving nothing,
 # and for the same reason: a walk that has been sent three times and has not
 # set the bit is a walk something is refusing - terrain, a despawned flight
 # master, a faction this process read wrongly - and repeating it every cycle
@@ -1067,7 +1067,7 @@ def _expire_stale_claims(seconds: int) -> int:
     gone leaves a row here, so a pass reading the row asks again rather than
     backing off it as a refusal.
 
-    'verifying' (infra#2819) is swept the same way and for the same reason,
+    'verifying' (tracker-87655cde) is swept the same way and for the same reason,
     with its own wording. That row HAS been handed to the bot - what was lost
     is the read-back that would have said whether the bot changed - and
     telling someone their command never ran when it did is the exact mistake
@@ -1106,7 +1106,7 @@ def _fetch_roster() -> list[dict]:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             # guild_id rides along for fan-out target resolution
-            # (infra#2605); core.format_roster ignores the extra column.
+            # (tracker-2c80bf07); core.format_roster ignores the extra column.
             "SELECT name, level, race, map_id, in_combat, is_bot, guild_id "
             "FROM overseer_snapshot WHERE updated_at > NOW() - INTERVAL 60 SECOND"
         )
@@ -1120,7 +1120,7 @@ def _ensure_thought_store() -> None:
     # CREATE TABLE IF NOT EXISTS is idempotent, unlike module ALTERs - the
     # #2595 one-mechanism rule was about dbimport-managed schema, and this
     # is not that. Deviation from the epic's shipped-as-module-SQL wording
-    # is recorded on infra#2600.
+    # is recorded on tracker-f42965a9.
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "CREATE TABLE IF NOT EXISTS overseer_thought ("
@@ -1497,7 +1497,7 @@ def _fetch_outcomes(min_id: int) -> list[dict]:
             # literal list here - it is the same rule as the reply formatting
             # forty lines away in core.report_outcomes, and two copies of one
             # rule is how a status gets added in one place and dropped on the
-            # floor in the other (infra#2819).
+            # floor in the other (tracker-87655cde).
             "SELECT id, target_name, command, kind, status, detail FROM overseer_command "
             f"WHERE status IN ({_TERMINAL_STATUS_MARKS}) AND id >= %s",  # noqa: S608
             (*core.COMMAND_TERMINAL_STATUSES, min_id),
@@ -1547,7 +1547,7 @@ def _ensure_roster(names: list) -> int:
             if "overseer_roster" in str(exc):
                 log.warning(
                     "overseer_roster missing - roster login needs the worldserver "
-                    "image carrying mod-overseer's SQL (infra#2656)"
+                    "image carrying mod-overseer's SQL (tracker-53e2aad4)"
                 )
                 return 0
             raise
@@ -1748,7 +1748,7 @@ def _travelling_names() -> set:
     the same reason: it arrives with mod-overseer's SQL, applied by the
     worldserver at startup, and this bridge is a separate deployment with its
     own restarts. Returning an empty set degrades to the behaviour from before
-    infra#3423 - the task strategy is granted as it always was - which is the
+    tracker-318a6696 - the task strategy is granted as it always was - which is the
     right direction, because a realm with no such column has no errands for
     this to collide with either.
     """
@@ -1802,7 +1802,7 @@ def _give_them_a_life(names: list) -> int:
     # character that started an errand halfway through a sweep would otherwise
     # be told twice, contradictorily, in one pass.
     travelling = _travelling_names()
-    # WHO IS OUT GATHERING DECIDES WHO CAN PICK ANYTHING UP (infra#3769).
+    # WHO IS OUT GATHERING DECIDES WHO CAN PICK ANYTHING UP (tracker-0284ab3b).
     # Read per character rather than reduced to one family-wide answer,
     # because `overseer_roster.job` IS per row on the far side - DriveCraft
     # skips anyone whose job is not `craft` and the quest gate stands the
@@ -1823,13 +1823,13 @@ def _give_them_a_life(names: list) -> int:
         if craft_rhythm.is_gathering(mode)
     }
     # WHO WAITS IN TOWN FOR A CAMPAIGN TRAVELS ONLY ON AN ERRAND
-    # (mod-overseer#659). Per row, like `gathering`: the module reads the job
+    # (tracker-5b5839a4). Per row, like `gathering`: the module reads the job
     # one row at a time and so does this.
     in_town = {name for name, mode in standing.items() if mode == jobs.TOWN_RUN}
     # A DUNGEON JOB OWNS ITS LEADER'S ROUTE: no level grind between errands
     # (goals.GRIND_OFF).
     campaigning = {name for name, mode in standing.items() if jobs.is_dungeon_job(mode)}
-    # A FAMILY LEADER'S `new rpg` IS mod-overseer's (mod-overseer#722). Its
+    # A FAMILY LEADER'S `new rpg` IS mod-overseer's (tracker-513744e7). Its
     # intent book grants and removes it on the leader as the walk he is on
     # needs, and refuses the toggle from here; toggling it every cycle was one
     # of the handoffs that stopped and restarted him. The roster lead, not
@@ -1863,7 +1863,7 @@ def _give_them_a_life(names: list) -> int:
         # because everyone aimed at a quest is walking to the same place.
         # An errand in flight means the module already owns this character's
         # task and has stood down everything that would divert it. Granting
-        # the task strategy on top is infra#3423, which the module catches and
+        # the task strategy on top is tracker-318a6696, which the module catches and
         # undoes within one poll - bounded, but two writers should not both be
         # answering one question.
         for command in leadcmd.for_character(
@@ -2009,7 +2009,7 @@ WHERE q.status IN (1, 3) AND c.name IN (%s)
 # The status filter is deliberately OUTSIDE the replaced text, so this
 # derivation cannot drop it. Swapping "WHERE ... IN (%s)" wholesale is what
 # would let the single-quest read drift back to counting abandoned rows -
-# the same bug as infra#2892, one query along.
+# the same bug as tracker-d55e6e1b, one query along.
 _QUEST_ONE_SQL = _QUEST_SQL.replace(
     "c.name IN (%s)", "c.name = %s AND q.quest = %s"
 )
@@ -2080,7 +2080,7 @@ def _fetch_quest_progress(names: list) -> dict:
 # The `character_skills.skill` ids that are actually TRADES, as one string, so
 # the council's own count means what its variable is called.
 #
-# WHY THIS EXISTS (infra#2757). This subquery was a bare `COUNT(*)`, and
+# WHY THIS EXISTS (tracker-5145ad67). This subquery was a bare `COUNT(*)`, and
 # `character_skills` holds every skill a character has: Language: Orcish,
 # Defense, Swords, Axes, Unarmed, and a class skill besides. So `trades` was
 # never below TRADES_EXPECTED (2) for anybody who had ever logged in, and
@@ -2116,7 +2116,7 @@ _COUNCIL_LEAD_SQL = "SELECT name FROM overseer_roster WHERE `lead` = 1"
 # The maps whose ended runs the council counts, as a literal for the SQL
 # below. Built from dungeonprogression's own table rather than written out
 # again: this read used to say `map_id = 189` in-line, and when Blackrock
-# Depths joined the campaigns (infra#4247) that literal would have gone on
+# Depths joined the campaigns (tracker-4fe605e0) that literal would have gone on
 # reporting zero completed BRD runs for ever, with nothing failing.
 #
 # int() on every element is not ceremony. These ids are interpolated into the
@@ -2219,7 +2219,7 @@ def _fetch_council_members(names: list) -> list:
 
 # --- trades: who takes what, and the proof that nobody was handed it --------
 #
-# THE ONE RULE (infra#2757). Nothing below writes `character_skills`. A
+# THE ONE RULE (tracker-5145ad67). Nothing below writes `character_skills`. A
 # profession is learned at a trainer or it is not learned, exactly as a bag is
 # crafted or not crafted (#2823) and a trainer spell is taught or not taught
 # (#2782). What this section does is DECIDE, say it out loud, write the
@@ -2235,7 +2235,7 @@ def _fetch_council_members(names: list) -> list:
 
 # Primary AND secondary, unlike _TRADE_SKILL_IDS above (which the council's
 # trade-count deliberately keeps primary-only, per its own comment). craft.py
-# (infra#2757's Cooking/First Aid slice) needs First Aid/Cooking values to
+# (tracker-5145ad67's Cooking/First Aid slice) needs First Aid/Cooking values to
 # aim `job='craft'` at a secondary recipe - a second constant rather than
 # widening _TRADE_SKILL_IDS itself, so the council's count is untouched.
 _SECONDARY_SKILL_IDS = ",".join(
@@ -2262,7 +2262,7 @@ def _ensure_trade_store() -> None:
 
     Bridge-owned state: the worldserver never reads it, so coupling it to a
     90-minute game-server image rebuild would be friction for nothing (the
-    deviation is recorded on infra#2600 and this follows it).
+    deviation is recorded on tracker-f42965a9 and this follows it).
 
     `status` has exactly two values and no third. There is deliberately NO
     'granted' - an assignment is 'planned' until the world is observed to
@@ -2338,7 +2338,7 @@ def _fetch_trade_skills(names: list) -> dict:
     READ-ONLY, and that is the whole contract of this function. Quest
     eligibility has a separate read in questers.SKILLS_SQL.
 
-    LATE, BUT IT DOES CONVERGE (infra#3695). Written on the ordinary
+    LATE, BUT IT DOES CONVERGE (tracker-aea157ec). Written on the ordinary
     player-save timer, so it trails live state by minutes: Ugga crafted seven
     Minor Healing Potions on 2026-09-13 while her Alchemy still read 1/75
     here, and it had caught up to 14 ten minutes later. That is fine for the
@@ -2392,14 +2392,14 @@ def _pending_trades() -> dict:
 
 
 def _crafting_roster(family: str | None = None) -> list:
-    """Every enabled character currently on `job='craft'` (infra#440).
+    """Every enabled character currently on `job='craft'` (tracker-46b60185).
 
     A PLAIN COLUMN READ, not a decision - _craft_once uses this to know WHO
     to write a craft_spell errand for, never WHETHER anyone should be on
     job='craft' in the first place. That call is an operator/decree/council
     one this module does not make.
 
-    AND ONE COHORT'S CANDIDATES, WHICH IS A DECISION IT DOES MAKE (infra#4221).
+    AND ONE COHORT'S CANDIDATES, WHICH IS A DECISION IT DOES MAKE (tracker-e91e0b06).
     "Who is on job='craft'" has meant "every row in the table on job='craft'"
     only because the table has never held anybody else. `craft_rhythm.errand`
     chooses one name out of what this returns and `_craft_once` writes that
@@ -2415,7 +2415,7 @@ def _crafting_roster(family: str | None = None) -> list:
     scope = " AND family = %s" if cohort else ""
     scope_args = (cohort,) if cohort else ()
     with _connect() as conn, conn.cursor() as cur:
-        # AND THE CAMPAIGN JOBS (mod-overseer#832): a family on 'town run' or
+        # AND THE CAMPAIGN JOBS (tracker-bf4ad2f6): a family on 'town run' or
         # a dungeon job crafts its standing errand between runs, so its errand
         # is written too. On wow-dev 2026-10-04 every master crafter sat on
         # those jobs and nine of ten crafts stood at 1 of 75.
@@ -2637,7 +2637,7 @@ def _aim_members_alone(names, target) -> int:
 
 
 def _standing_jobs(family: str | None = None) -> dict:
-    """name -> `job` for every enabled roster row (infra#3696).
+    """name -> `job` for every enabled roster row (tracker-5d5deae9).
 
     THE SIBLING OF `_crafting_roster`, AND THE REASON IT IS NOT THAT FUNCTION.
     That one asks "who is on job='craft'" and answers with names, which is
@@ -2653,7 +2653,7 @@ def _standing_jobs(family: str | None = None) -> dict:
     `_set_job` inserts.
 
     AND `standing_mode` IS A SECOND `family_mode` THE EPIC NEVER NAMED
-    (infra#4221). The paragraph above already says what makes this dangerous
+    (tracker-e91e0b06). The paragraph above already says what makes this dangerous
     unscoped, two years before there was a second cohort to say it about: this
     function exists BECAUSE a family half on craft and half on quest must be
     distinguishable from a family wholly on craft, and `standing_mode` returns
@@ -2686,9 +2686,9 @@ def _standing_travel_aims() -> dict:
     for exactly that. Nothing in this file may WRITE the column off the back of
     this read - the sanctioned writers are the existing economy passes, and a
     second one is how the family spent half an hour pinned in a Gadgetzan shop
-    (infra#3703, infra#3708, infra#3728).
+    (tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42).
 
-    ONE CAVEAT ON "READ ONLY", AND IT IS WHY THIS IS SCOPED (infra#4221). The
+    ONE CAVEAT ON "READ ONLY", AND IT IS WHY THIS IS SCOPED (tracker-e91e0b06). The
     rule above is about this file not adding a WRITER of the column. It is not
     a claim that nothing downstream writes: `_release_stranded_ground_errands`
     passes what this returns to `townslot.stranded_nonleader_aims` along with
@@ -2721,7 +2721,7 @@ class _LogChannel:
     has no channel to speak into, and the two ways of dealing with that are to
     fork the write path or to give it somewhere to talk. Forking it would mean
     a second place that has to remember to ask `jobs.why_not` first, which is
-    precisely the omission infra#3338 was filed about; this is the cheaper
+    precisely the omission tracker-f3ef4205 was filed about; this is the cheaper
     half of that choice.
 
     IT IS NOT A SILENT SINK. Every sentence reaches the log at INFO, which is
@@ -2792,7 +2792,7 @@ def _activate_training() -> bool:
     """Promote a unanimous questing family when training work is pending.
 
     BOTH HALVES OF THIS ARE CROSS-COHORT UNSCOPED, AND THEY FAIL IN OPPOSITE
-    DIRECTIONS (infra#4221). `trainjob.should_activate` requires
+    DIRECTIONS (tracker-e91e0b06). `trainjob.should_activate` requires
     `values == {"quest"}` across the WHOLE dict, so one row in another cohort
     on any other job means this family can never auto-promote to training - a
     gate that simply stops opening, with nothing to see. And if it does pass,
@@ -2872,14 +2872,14 @@ def _settle_trades(skills: dict) -> list:
 def _cohort_of(name: str) -> str | None:
     """Which cohort `name`'s roster row belongs to, or None when nothing knows.
 
-    THE BOUND EVERY FAMILY-WIDE ROSTER WRITE HAS BEEN MISSING (infra#4221).
+    THE BOUND EVERY FAMILY-WIDE ROSTER WRITE HAS BEEN MISSING (tracker-e91e0b06).
     `overseer_roster` has held exactly one family's rows since the day it was
     created, so a write that named no cohort was table-wide and correct at the
     same time, and three of them in this file drifted into having no
     per-character bound at all. The instant a second cohort has rows here, a
     table-wide write is a write into somebody else's state, and those three
     corrupt it in silence: nothing logs, the column simply goes to zero.
-    mod-overseer#506 added `family` so a second guild can share this machinery
+    tracker-f8b83909 added `family` so a second guild can share this machinery
     instead of forking it; this is how a write asks which rows are its own.
 
     READ OFF THE ROW, NEVER HARDCODED, and the migration's own comments are
@@ -2891,7 +2891,7 @@ def _cohort_of(name: str) -> str | None:
     is in. This asks the row.
 
     None MEANS "CARRY ON EXACTLY AS BEFORE", NOT "WRITE NOTHING". The column
-    arrives with mod-overseer's SQL in the worldserver image. infra#4234 has
+    arrives with mod-overseer's SQL in the worldserver image. tracker-76d9381c has
     pinned a submodule gitlink that carries that SQL, and that is not the same
     as a world having the column: `worldserver` and `db-import` are absent from
     `deploy.wow-image-tags.yml`, so the migration ships inert with nothing red
@@ -2905,7 +2905,7 @@ def _cohort_of(name: str) -> str | None:
     and it would be the price of a schema that has not shipped rather than of
     anything anyone did wrong.
 
-    ASKED BY THE READS AS WELL AS THE WRITES NOW (infra#4221). This shipped
+    ASKED BY THE READS AS WELL AS THE WRITES NOW (tracker-e91e0b06). This shipped
     with two callers, both of them writes. The family-wide READS resolve their
     cohort through it too, so there is one statement in this file that knows
     how to ask which cohort a row is in, and one place to change if the
@@ -2928,7 +2928,7 @@ def _cohort_of(name: str) -> str | None:
                 log.warning(
                     "overseer_roster has no family column - roster writes stay "
                     "table-wide until the worldserver image carries "
-                    "mod-overseer#506's SQL (infra#4221)"
+                    "tracker-f8b83909's SQL (tracker-e91e0b06)"
                 )
                 return None
             raise
@@ -2951,7 +2951,7 @@ def _mark_party_leader(head: str) -> None:
     enforced there.
 
     SCOPED TO THE HEAD'S OWN COHORT, AND THAT IS THE WHOLE OF THE FIX
-    (infra#4221). This statement had no WHERE clause of any kind: it rewrote
+    (tracker-e91e0b06). This statement had no WHERE clause of any kind: it rewrote
     the `lead` flag on every row in the table, every protect cycle. One
     cohort's worth of rows made that indistinguishable from correct. With two,
     each cohort's cycle zeroes the other's leader and mod-overseer's
@@ -2961,7 +2961,7 @@ def _mark_party_leader(head: str) -> None:
     THE HEAD'S cohort rather than this process's, deliberately. `_head_now()`
     can borrow the lead for whoever is carrying a trade errand, and the read
     that picks that borrower is itself still unscoped (the twelve read sites
-    are the rest of infra#4221, not this change). Scoping to the head's own
+    are the rest of tracker-e91e0b06, not this change). Scoping to the head's own
     row keeps the invariant that actually matters no matter which cohort it
     came from: the row this sets to 1 is always inside the set it sets to 0,
     so it can never produce a cohort with no leader at all. Scoping to this
@@ -3007,7 +3007,7 @@ def _aim_traveller(quest_id: int) -> int:
     which is what `lead` and `spec_tab` already are. The supervisor re-asserts
     on its own cadence (goals._reconcile_quest) and this write is idempotent.
 
-    BY NAME, AND EVERY HOLDER, not the leader row (infra#2801, "quest
+    BY NAME, AND EVERY HOLDER, not the leader row (tracker-73078587, "quest
     together"). Aiming only the leader meant a follower's aim was written and
     never read, and since turn-in is reachable ONLY through the rpg strategy a
     follower that cannot be aimed can never hand anything in - which is exactly
@@ -3024,7 +3024,7 @@ def _aim_traveller(quest_id: int) -> int:
     than swallowed - an aim that never lands is a real fault and must be
     visible without being fatal.
 
-    "EVERYONE ELSE" MEANS EVERYONE ELSE IN THIS COHORT (infra#4221). Both
+    "EVERYONE ELSE" MEANS EVERYONE ELSE IN THIS COHORT (tracker-e91e0b06). Both
     clears below used to run table-wide. `_holders_of` is bounded by
     OVERSEER_NOTABLE_NAMES, so the IN-list is this bridge's own family and only
     the NOT IN half reaches outward - which means a Cave quest aim blanked
@@ -3077,7 +3077,7 @@ def _aim_traveller(quest_id: int) -> int:
                 log.warning(
                     "overseer_roster.drive_quest missing - aiming the party at "
                     "quest %d needs the worldserver image carrying "
-                    "mod-overseer's SQL (infra#2597)", int(quest_id),
+                    "mod-overseer's SQL (tracker-f9005601)", int(quest_id),
                 )
                 return 0
             raise
@@ -3218,7 +3218,7 @@ def _keep_in_town(names: list) -> int:
     and four Horde members cut off from a leader stuck in the instance were
     sent off on their own and ended up in three zones. Under `town run` the
     quest drive stands down and mod-overseer keeps everybody without an errand
-    where the family is (mod-overseer#659).
+    where the family is (tracker-5b5839a4).
 
     Re-asserted on every withheld pass, so a wait that began on `quest` (a
     fresh start, a hold from before this change, a Jev interlude that wrote
@@ -4945,7 +4945,7 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
         log.info(
             "goal: withholding dungeon:%s for %d enabled character(s) - bags "
             "are already near full and a run started now would be evacuated "
-            "before it could progress (mod-overseer#423/#424/#430)",
+            "before it could progress (tracker-df6cc77e/tracker-dd4f735c/tracker-434083ba)",
             keyword or "(default)", len(names),
         )
         _hand_to_town(keyword, mode, names)
@@ -4980,7 +4980,7 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
                     log.warning(
                         "overseer_roster.dungeon_runs_wanted missing - this "
                         "realm predates mod-overseer's campaign columns "
-                        "(mod-overseer#302)",
+                        "(tracker-82da099c)",
                     )
                     break
                 raise
@@ -5188,7 +5188,7 @@ def _drive_raid(keyword: str, family: str, names: list, source: str,
     the way the Raid tab reads it and handed to raidrun.lineup_for_order,
     which guarantees the family a place; its answer is written to
     overseer_raid_seat for mod-overseer's raid run to form from
-    (mod-overseer#634). raidrun.lineup_for_order applies the pure seat rules.
+    (tracker-48b82d46). raidrun.lineup_for_order applies the pure seat rules.
     SEATS FIRST, JOB SECOND: a job with no seats would
     park the family on a raid the module cannot form. A realm without the
     table (the module's migration not applied) writes neither.
@@ -5828,7 +5828,7 @@ def _recent_trip_casts(name: str, spell: int, minutes: int) -> bool:
             raise
 
 
-# WHETHER THE MODULE BOARDS TRANSPORTS (mod-overseer#671). Its build report
+# WHETHER THE MODULE BOARDS TRANSPORTS (tracker-a1d7f94d). Its build report
 # carries `crossing = boards` when it does; a realm with no such row, or no
 # overseer_build table at all, reads as a module that refuses every crossing.
 _MODULE_CROSSING_SQL = "SELECT value FROM overseer_build WHERE name = 'crossing'"
@@ -5847,7 +5847,7 @@ def _fetch_module_crossing() -> str:
     return str((row or {}).get("value") or "")
 
 
-# The family column arrives with mod-overseer#506's SQL; a roster without it
+# The family column arrives with tracker-f8b83909's SQL; a roster without it
 # is one family, keyed ''. A roster without the campaign columns cannot run a
 # queue at all, and reads as nobody.
 _QUEUE_ROSTER_SQL = (
@@ -5872,7 +5872,7 @@ def _fetch_queue_roster() -> list:
                 raise
             return [dict(row) for row in cur.fetchall()]
     log.warning("queue: overseer_roster has no campaign columns on this realm, "
-                "so no queue can advance (mod-overseer#302)")
+                "so no queue can advance (tracker-82da099c)")
     return []
 
 
@@ -6897,7 +6897,7 @@ def _queue_owns_job(family: str | None = None, dungeon: bool = False) -> bool:
         # Looked up through globals(), as the gear helpers are, because the
         # campaign tests load this function without the pace pass.
         if family in globals().get("_PACE_QUESTING", {}) and not dungeon:
-            # QUESTING WHILE THE DOOR WAITS (mod-overseer#767): the queue does
+            # QUESTING WHILE THE DOOR WAITS (tracker-be34fa23): the queue does
             # not own the job then, so the craft rhythm and the skill goal
             # get the family's time back.
             return False
@@ -6928,7 +6928,7 @@ def _queue_owns_job(family: str | None = None, dungeon: bool = False) -> bool:
         return False
 
 
-# --- the dungeon pace (dungeonpace.py, mod-overseer#767) -------------------------
+# --- the dungeon pace (dungeonpace.py, tracker-be34fa23) -------------------------
 #
 # dungeonpace.py decides; these read its facts and run its statements. The
 # families questing under its fallback, family key -> why, so _queue_owns_job
@@ -8298,7 +8298,7 @@ def _fetch_situation_sample() -> list:
 
 
 def _situation_intent(cur, leader: str) -> dict | None:
-    """The module's intent book for this leader (mod-overseer#722), when the
+    """The module's intent book for this leader (tracker-513744e7), when the
     realm has the table and the module has written his row lately."""
     rows = _situation_try(
         cur, "family intent", _FAMILY_INTENT_SQL + " WHERE leader_name = %s",
@@ -8936,7 +8936,7 @@ def _mark_specs(specs: dict) -> None:
             if exc.args and exc.args[0] == 1054:
                 log.warning(
                     "overseer_roster.spec_tab missing - talent trees need the "
-                    "worldserver image carrying mod-overseer's SQL (infra#2756)"
+                    "worldserver image carrying mod-overseer's SQL (tracker-5b239880)"
                 )
                 return
             raise
@@ -8995,7 +8995,7 @@ def _write_declared_professions() -> None:
                     "overseer_roster.professions missing - the family's trade "
                     "assignment cannot reach the worldserver until the "
                     "db-import image carrying mod-overseer's SQL has shipped "
-                    "(infra#2757)"
+                    "(tracker-5145ad67)"
                 )
                 return
             raise
@@ -9013,9 +9013,9 @@ def _write_declared_professions() -> None:
 # may be retasked off an idle traveller but must never erase a profession
 # trainer errand somebody is already walking to.
 #
-# `guild banker` joined for infra#2831/mod-overseer#437, and belongs here for
+# `guild banker` joined for tracker-b7bb15e4/tracker-69cb10b8, and belongs here for
 # the identical reason. It is a town errand the leader runs and comes back
-# from, not a standing plan - and mod-overseer#438 (this same session) is the
+# from, not a standing plan - and tracker-19007087 (this same session) is the
 # whole reason to get the categorization right rather than assume: that fix
 # closed exactly this hole on the C++ side (a dungeon-crossing goal
 # overwriting a standing profession errand's travel_npc unconditionally).
@@ -9026,7 +9026,7 @@ def _write_declared_professions() -> None:
 # steal a leader's own outstanding profession-trainer errand the moment the
 # guild-bank pass runs - the identical bug, self-inflicted, one file over.
 #
-# THE KEYWORD IS "guild banker", NOT "guild bank" (infra#3657 follow-up,
+# THE KEYWORD IS "guild banker", NOT "guild bank" (tracker-e7063bc5 follow-up,
 # found live the same night the deposit crash itself was fixed): mod-overseer's
 # own `TravelAimBook::TravelRoles()` names exactly one guild-vault keyword,
 # `"guild banker"`, matched whole against `travel_npc` - there is no
@@ -9037,9 +9037,9 @@ def _write_declared_professions() -> None:
 # `mod-overseer` source, not assumed - a stale comment in that same file
 # claimed `travel_npc='guild bank'` "already resolves", which was the exact
 # unverified assumption that shipped this bug in the first place.
-# `auctioneer` JOINED FOR infra#3712, AND IT IS A FIX RATHER THAN AN ADDITION.
+# `auctioneer` JOINED FOR tracker-e38f35e0, AND IT IS A FIX RATHER THAN AN ADDITION.
 # The C++ side has carried this keyword in `CounterRoleForAim` since
-# mod-overseer#402, and that function's own comment says the drift this tuple
+# tracker-744cf650, and that function's own comment says the drift this tuple
 # was on the wrong side of: "`auctioneer` has always been one of the keywords
 # TravelRoles() resolves, so a character could be sent to one and did arrive;
 # the role came back None, the arrival released without a hold, which is why no
@@ -9054,16 +9054,16 @@ def _write_declared_professions() -> None:
 #   `unlearn_max`. A `professions.Errand` built for a travel aim leaves those
 #   at 0, so writing an auctioneer aim would have silently zeroed an
 #   outstanding learn errand every single time the auction pass ran. That is
-#   mod-overseer#438's bug, self-inflicted, one file over, and it is exactly
+#   tracker-19007087's bug, self-inflicted, one file over, and it is exactly
 #   what the comment above warns about for `guild banker`.
 #
 #   AND IT COULD NEVER HAVE BEEN HANDED BACK. `_release_trade_errand` guards on
 #   this same tuple, so an auctioneer errand would have latched the leader
-#   permanently - a fifth fuel line of infra#3728, added by the very change
+#   permanently - a fifth fuel line of tracker-2ecc0e42, added by the very change
 #   that needed the column.
 #
-# THE `guild banker` HALF OF infra#3712 IS DELIBERATELY NOT TOUCHED HERE. That
-# entry points the other way (it is Python-only, and since infra#3702 nothing
+# THE `guild banker` HALF OF tracker-e38f35e0 IS DELIBERATELY NOT TOUCHED HERE. That
+# entry points the other way (it is Python-only, and since tracker-9b3c4299 nothing
 # writes the keyword at all because it aims at the vault's own spawn instead),
 # so the honest resolution is probably to drop it from both sides rather than
 # add it to the C++ - which is a judgement about a keyword this change does not
@@ -9085,7 +9085,7 @@ def _retaskable_from(travel_npc: str) -> tuple:
     has. Getting that backwards would silently zero a learn errand every time
     somebody went shopping.
 
-    A BARE CREATURE ENTRY IS AN ECONOMY ERRAND TOO (infra#3692), and it is the
+    A BARE CREATURE ENTRY IS AN ECONOMY ERRAND TOO (tracker-eec6bf18), and it is the
     only numeric aim this process writes: `craft_supply.supply_trip` names one
     specific vendor because the role keyword resolves to the nearest one,
     which is not the one that stocks the reagent. It belongs in the guarded
@@ -9112,14 +9112,14 @@ def _retaskable_from(travel_npc: str) -> tuple:
     aim = str(travel_npc or "")
     if aim in ECONOMY_ERRANDS:
         return ("", aim)
-    # A GROUND AIM IS AN ECONOMY ERRAND TOO (infra#3702). The guild bank pass
+    # A GROUND AIM IS AN ECONOMY ERRAND TOO (tracker-9b3c4299). The guild bank pass
     # no longer writes the `guild banker` keyword - the flag it names matches
     # no creature in this expansion, see travel.ROLES - it writes the vault's
     # own spawn as `at:<map>:<x>,<y>,<z>`. That string is in neither
     # ECONOMY_ERRANDS nor `isdigit`, so without this it would fall through to
     # the empty tuple and take `_write_trade_errand`'s OTHER branch, blanking
     # `learn_skill` / `unlearn_skill` on its way past - which is exactly the
-    # bug the ECONOMY_ERRANDS comment above says mod-overseer#438 closed on
+    # bug the ECONOMY_ERRANDS comment above says tracker-19007087 closed on
     # the C++ side, re-created one file over.
     #
     # IDLE OR THE SAME AIM, AND NOT A REFINEMENT OF ANYTHING. Unlike the
@@ -9129,23 +9129,23 @@ def _retaskable_from(travel_npc: str) -> tuple:
     # was standing at), so overwriting `vendor` with it would be the theft
     # this guard exists to prevent, not a refinement. That the guild bank is
     # therefore starved behind a live vendor errand is real, measured, and
-    # infra#3703's to fix - it is not fixed by widening this tuple.
+    # tracker-8cabd791's to fix - it is not fixed by widening this tuple.
     if travel.is_ground_aim(aim):
         return ("", aim)
-    # A FLIGHT-DISCOVERY ERRAND IS AN ECONOMY ERRAND TOO (infra#4206), and it
+    # A FLIGHT-DISCOVERY ERRAND IS AN ECONOMY ERRAND TOO (tracker-d1d515cf), and it
     # is here for exactly the reason the ground aim above is. `flight
     # master:<nodeId>` is in neither ECONOMY_ERRANDS nor `isdigit`, so without
     # this line it would fall through to the empty tuple, take
     # `_write_trade_errand`'s OTHER branch and blank `learn_skill` /
-    # `unlearn_skill` on its way past - mod-overseer#438's bug re-created one
+    # `unlearn_skill` on its way past - tracker-19007087's bug re-created one
     # more time - and `_is_economy_aim` would then call it untouchable, so
     # nothing could ever hand it back. An aim one guard calls economy and the
     # other calls untouchable is an aim with no terminal path at all, which is
-    # the exact shape infra#3703 found between the write and the release.
+    # the exact shape tracker-8cabd791 found between the write and the release.
     #
     # THAT IT IS RELEASABLE IS THE POINT, NOT A SIDE EFFECT. A discovery walk
     # is thousands of yards long and can be refused by terrain the whole way,
-    # so it is precisely the errand infra#3703's rule is about: it must be
+    # so it is precisely the errand tracker-8cabd791's rule is about: it must be
     # preemptible by a starved pass once its lease runs out. Making it
     # untouchable - the shape a profession errand has - would buy the family's
     # flight network with the family's town work.
@@ -9169,9 +9169,9 @@ def _is_economy_aim(travel_npc: str) -> bool:
     """Could the ECONOMY have written this aim, and so may it hand it back?
 
     ONE PREDICATE FOR THE WRITE AND THE RELEASE, because they were two and they
-    disagreed (infra#3703). `_write_trade_errand` decides what is an economy
+    disagreed (tracker-8cabd791). `_write_trade_errand` decides what is an economy
     errand by asking `_retaskable_from`, which has answered "yes" for a ground
-    aim since infra#3702 and for a bare creature entry since infra#3692.
+    aim since tracker-9b3c4299 and for a bare creature entry since tracker-eec6bf18.
     `_release_trade_errand` decided the same question by testing membership of
     `ECONOMY_ERRANDS`, which is keywords only. So the guild bank pass and the
     forge pass could WRITE a ground aim down the economy branch and then no
@@ -9183,14 +9183,14 @@ def _is_economy_aim(travel_npc: str) -> bool:
     and `_release_trade_errand` would have refused that exact string as "not an
     economy errand" if anybody had tried. An aim that one guard calls economy
     and the other calls untouchable is an aim with no terminal path at all,
-    which is infra#3708's latch rebuilt out of two half-agreeing guards.
+    which is tracker-8352ce91's latch rebuilt out of two half-agreeing guards.
 
     THE FENCE IT KEEPS IS THE ONE THAT MATTERS. A profession trainer errand is
     not in `ECONOMY_ERRANDS`, is not a ground aim and is not numeric, so
     `_retaskable_from` returns the empty tuple for it and this returns False -
     exactly as the old membership test did. `learnaim.statements` writes
     `TRAINER_ROLE`, a keyword, and that keyword is still untouchable by every
-    caller here (mod-overseer#438).
+    caller here (tracker-19007087).
 
     AND THE EMPTY COLUMN IS NOT AN ERRAND. "" reaches none of
     `_retaskable_from`'s branches, so releasing nothing is refused rather than
@@ -9202,7 +9202,7 @@ def _is_economy_aim(travel_npc: str) -> bool:
 def _write_trade_errand(errand) -> bool:
     """Put one character's outstanding trade plan where the worldserver reads it.
 
-    RETURNS WHETHER THE AIM WAS ACTUALLY TAKEN (infra#3464). The economy guard
+    RETURNS WHETHER THE AIM WAS ACTUALLY TAKEN (tracker-54ec8bfe). The economy guard
     below only retasks an IDLE traveller, so a vendor aim written while the
     town-trip pass owns `travel_npc = repair` matches no row and changes
     nothing. That was silent: the update ran, the pass carried on, and it
@@ -9262,7 +9262,7 @@ def _write_trade_errand(errand) -> bool:
                 # time - not stolen, just unchanged - which is what made
                 # every economy cycle log "already on somebody else's
                 # errand" for a leader that was never actually refused
-                # (infra#3663 follow-up). A real refusal (WHERE matched zero
+                # (tracker-fa0c0f3e follow-up). A real refusal (WHERE matched zero
                 # rows because some OTHER keyword owns the column) is
                 # unaffected by this - it stays a real 0 - so only the
                 # matched-but-unchanged case needs telling apart from it.
@@ -9292,7 +9292,7 @@ def _write_trade_errand(errand) -> bool:
                 log.warning(
                     "overseer_roster is missing the profession errand columns - "
                     "%s cannot be sent to a trainer until the db-import image "
-                    "carrying mod-overseer's SQL has shipped (infra#2757)",
+                    "carrying mod-overseer's SQL has shipped (tracker-5145ad67)",
                     errand.character,
                 )
                 return False
@@ -9395,7 +9395,7 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
     """Give an economy errand back, and only one this process could have written.
 
     THE MIRROR OF `_write_trade_errand`, AND THE HALF THAT WAS NEVER BUILT
-    (infra#3708). That function's docstring says `travel_npc` "IS WRITTEN HERE
+    (tracker-8352ce91). That function's docstring says `travel_npc` "IS WRITTEN HERE
     AND NOWHERE ELSE IN THIS PROCESS", which was true and only ever half the
     sentence: it was CLEARED nowhere else either, or anywhere at all. One writer
     that only ever sets is a latch, and the family stood in it for half an hour.
@@ -9404,7 +9404,7 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
     reaches "errand done, releasing" on arrival and then skips the column write,
     because the aim book never claimed an aim the bridge wrote and
     `IsMaintenanceErrand` says a vendor errand is the bridge's business. That
-    refusal is infra#3655 and is correct: a crossing releasing a straggler must
+    refusal is tracker-69680773 and is correct: a crossing releasing a straggler must
     not blank an unresolved vendor aim. It is paired with a comment naming who
     is expected to do it instead - "the bridge owns the column too and clears it
     when it re-aims the family" - and nothing here ever did.
@@ -9412,18 +9412,18 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
     GUARDED ON THE KEYWORD, LIKE THE WRITE IT MIRRORS. The economy may only hand
     back an errand the economy could have issued, so a profession errand is
     untouchable here for the reason `_write_trade_errand` will not overwrite one
-    (mod-overseer#438). The keyword is in the WHERE clause rather than trusted
+    (tracker-19007087). The keyword is in the WHERE clause rather than trusted
     from the caller, so a stale reading of who owns the column cannot become an
-    erase. A numeric aim craft_supply refined (infra#3692, `_retaskable_from`)
+    erase. A numeric aim craft_supply refined (tracker-eec6bf18, `_retaskable_from`)
     is therefore NOT released here: it is that pass's errand, not this one's.
 
     AND ROWCOUNT IS UNAMBIGUOUS HERE, WHICH IT IS NOT ON THE WRITE. The write
     must tell "matched but unchanged" from "somebody else owns this", because
-    re-asserting a keyword already carried changes no row (infra#3663). Clearing
+    re-asserting a keyword already carried changes no row (tracker-fa0c0f3e). Clearing
     has no such case, so a zero here means the column was genuinely not ours.
 
     THE GUARD IS `_is_economy_aim` AND NO LONGER `ECONOMY_ERRANDS` DIRECTLY
-    (infra#3703). Same fence, asked of the same tuple the WRITE is guarded by,
+    (tracker-8cabd791). Same fence, asked of the same tuple the WRITE is guarded by,
     so the two can no longer disagree about a ground aim - which they did, and
     the disagreement is why a vault aim or a forge aim could be written by an
     economy pass and then handed back by nobody. See `_is_economy_aim`. The
@@ -9454,7 +9454,7 @@ def _release_trade_errand(character: str, travel_npc: str) -> bool:
                 # world image without them cannot be holding an errand in them.
                 log.warning(
                     "overseer_roster is missing the travel errand column - "
-                    "%s's %s errand cannot be handed back (infra#2757)",
+                    "%s's %s errand cannot be handed back (tracker-5145ad67)",
                     character, travel_npc,
                 )
                 return False
@@ -9480,7 +9480,7 @@ _ERRAND_HOLDERS_SQL = (
 
 
 def _errand_holders(travel_npc: str, names: list) -> list:
-    """Who among `names` is actually carrying this economy errand (infra#3746).
+    """Who among `names` is actually carrying this economy errand (tracker-0f653edc).
 
     THE READ THAT WAS MISSING FROM THE RELEASE. `_release_trade_errand` above is
     a compare-and-swap on one name, and every caller so far has fed it
@@ -9510,9 +9510,9 @@ def _errand_holders(travel_npc: str, names: list) -> list:
 
     GUARDED LIKE THE RELEASE IT FEEDS. Refusing a profession keyword here means
     no caller can even assemble the list of rows it would need to blank one,
-    which is the same fence one step earlier (mod-overseer#438). It asks
+    which is the same fence one step earlier (tracker-19007087). It asks
     `_is_economy_aim` rather than `ECONOMY_ERRANDS` for the reason the release
-    now does (infra#3703): one predicate, the same one the WRITE is guarded by,
+    now does (tracker-8cabd791): one predicate, the same one the WRITE is guarded by,
     so a ground aim cannot be economy enough to write and too profession to
     look for.
 
@@ -9522,7 +9522,7 @@ def _errand_holders(travel_npc: str, names: list) -> list:
     columns.
 
     AND SCOPED TO ONE COHORT, WHICH `names` ALREADY DOES TODAY AND WILL STOP
-    DOING (infra#4221). Every caller passes a list derived from
+    DOING (tracker-e91e0b06). Every caller passes a list derived from
     `_protected_guids()`, so the `IN` clause is this family and the cohort bound
     is inherited from the argument - for exactly as long as that list stays one
     family's. It is built from OVERSEER_NOTABLE_NAMES, one flat environment
@@ -9560,7 +9560,7 @@ def _errand_holders(travel_npc: str, names: list) -> list:
             if exc.args and exc.args[0] in (1054, 1146):
                 log.warning(
                     "overseer_roster is missing the travel errand column - no "
-                    "%s errand can be found to hand back (infra#2757)",
+                    "%s errand can be found to hand back (tracker-5145ad67)",
                     travel_npc,
                 )
                 return []
@@ -9570,7 +9570,7 @@ def _errand_holders(travel_npc: str, names: list) -> list:
 
 def _write_craft_errand(character: str, spell_id: int) -> bool:
     """Put one character's standing craft errand where mod-overseer's
-    DriveCraft reads it (infra#440).
+    DriveCraft reads it (tracker-46b60185).
 
     UNCONDITIONAL, unlike `_write_trade_errand`'s ECONOMY_ERRANDS guard -
     `craft_spell` has no other writer to collide with yet (no economy pass
@@ -9594,7 +9594,7 @@ def _write_craft_errand(character: str, spell_id: int) -> bool:
                 log.warning(
                     "overseer_roster.craft_spell is missing - %s cannot be sent "
                     "to craft until the db-import image carrying mod-overseer's "
-                    "SQL has shipped (infra#440)",
+                    "SQL has shipped (tracker-46b60185)",
                     character,
                 )
                 return False
@@ -9603,7 +9603,7 @@ def _write_craft_errand(character: str, spell_id: int) -> bool:
 
 
 # THE overseer_* TABLES DO NOT SHARE ONE COLLATION, AND THIS SIDE CANNOT FIX
-# THAT (infra#3173). Read this before writing any join between two of them.
+# THAT (tracker-9441cf48). Read this before writing any join between two of them.
 #
 # mod-overseer creates them across many migrations, and the ones created before
 # the server's default moved carry a different collation from the ones created
@@ -9648,7 +9648,7 @@ def _errand_traveller() -> str:
     `new rpg`. `new rpg` is what walks a character to an NPC, it acts at
     relevance 3.0-11.0 against follow's 1.0, and a follower carrying both
     wanders off every tick - measured at a 937-yard spread with the healer in
-    her own fight (infra#2812). Nothing here changes who carries it.
+    her own fight (tracker-1ab73de6). Nothing here changes who carries it.
 
     What changes is WHO LEADS. The family has exactly one traveller by design;
     this makes the traveller be the character with somewhere to be, and the
@@ -9666,7 +9666,7 @@ def _errand_traveller() -> str:
     which is what makes an undeployed worldserver a no-op rather than a
     permanent reorganisation of the family around an errand nothing can finish.
 
-    `ORDER BY t.id LIMIT 1` MAKES THE COHORT BOUND LOAD-BEARING (infra#4221).
+    `ORDER BY t.id LIMIT 1` MAKES THE COHORT BOUND LOAD-BEARING (tracker-e91e0b06).
     The one row this returns is the lowest trade id in the whole result, and
     unscoped the result is every cohort's rows. A second guild's learn errand
     created before this family's would simply win, and `_head_now` would hand
@@ -9701,7 +9701,7 @@ def _errand_traveller() -> str:
                 "AND t.verb = 'learn' AND t.skill_id = r.learn_skill "
                 "AND t.status = 'planned' "
                 # `r.family`, NOT `t.family`. `overseer_trade` has no cohort of
-                # its own and whether it needs one is still open on infra#4221
+                # its own and whether it needs one is still open on tracker-e91e0b06
                 # (it depends on whether one bridge serves both cohorts or one
                 # each). Scoping the ROSTER half of the join bounds the result
                 # either way: a trade row for a character this family does not
@@ -9719,7 +9719,7 @@ def _errand_traveller() -> str:
             if exc.args and exc.args[0] in (1054, 1146):
                 return ""
             # ANYTHING ELSE IS LOGGED LOUDLY AND STILL ANSWERS "nobody", rather
-            # than being re-raised (infra#3173). Re-raising is what let one
+            # than being re-raised (tracker-9441cf48). Re-raising is what let one
             # query cost a whole cycle. Both the protect cycle and the life
             # recheck reach this through _give_them_a_life, a third of the way
             # in, so a 1267 here took every later step with it - the declared
@@ -9765,7 +9765,7 @@ def _train_members() -> list:
     the honest answer there is an empty family rather than an exception that
     costs the whole protect cycle.
 
-    ONE COHORT, BECAUSE `trainjob.plan` ASKS FOR UNANIMITY (infra#4221). What
+    ONE COHORT, BECAUSE `trainjob.plan` ASKS FOR UNANIMITY (tracker-e91e0b06). What
     these rows reach is `family_mode(members)`, which returns the one job every
     member shares and `''` the moment any two disagree - the exact function the
     epic is named after. A second cohort's rows in this list can only ever
@@ -9839,7 +9839,7 @@ def _raidprep_members() -> list:
     costs the whole protect cycle.
 
     ONE COHORT, AND THE SAME REASON AS `_train_members` ONE SCREEN UP
-    (infra#4221). `raidprep.plan` calls its own copy of `family_mode` - the two
+    (tracker-e91e0b06). `raidprep.plan` calls its own copy of `family_mode` - the two
     modules carry near-verbatim duplicates of it - so a mixed roster returns
     `''` here too and raid prep stands the family down. It reads `level` rather
     than `learn_skill`, which makes the cross-cohort answer worse rather than
@@ -9901,7 +9901,7 @@ def _train_traveller() -> str:
     bound for a plan the family drifted into and the wrong one for an order a
     person just gave: an operator saying "go train" at hour seven of a
     six-hour-old plan would otherwise be told nothing and see nobody move
-    (quadseven/mod-overseer#167). The job column IS the standing intent, so
+    (tracker-28ce31cd). The job column IS the standing intent, so
     while it says train there is no staleness to bound.
     """
     try:
@@ -9929,7 +9929,7 @@ def _aim_train_traveller(statements) -> None:
                 if exc.args and exc.args[0] in (1054, 1146):
                     log.warning(
                         "overseer_roster has no travel_npc column - the family "
-                        "cannot be sent to a trainer on this realm (infra#2783)"
+                        "cannot be sent to a trainer on this realm (tracker-92ad25ed)"
                     )
                     return
                 raise
@@ -10071,7 +10071,7 @@ def _ranks_due(cur, roster) -> dict:
 
 
 def _learn_aim_rows() -> list:
-    """The roster and the trade table, as learnaim reads them (infra#3686).
+    """The roster and the trade table, as learnaim reads them (tracker-b2912d58).
 
     TWO READS AND NO JOIN, deliberately, and it is the same choice
     `_train_members` makes one screen down for the same reason. Five rows come
@@ -10091,7 +10091,7 @@ def _learn_aim_rows() -> list:
     cannot see both tables does nothing, and the next cycle is ten minutes
     away.
 
-    AND A CROSS-COHORT READ IS THAT HALF-READ WITH EXTRA STEPS (infra#4221).
+    AND A CROSS-COHORT READ IS THAT HALF-READ WITH EXTRA STEPS (tracker-e91e0b06).
     The paragraph above is the argument for scoping this one, stated before
     there was a second cohort to state it about: a roster this function cannot
     read correctly makes `learnaim.plan` write the wrong thing to `travel_npc`
@@ -10103,7 +10103,7 @@ def _learn_aim_rows() -> list:
     flagged `lead` and only one of them is this family's.
 
     THE TRADE READ BELOW IS LEFT WHOLE-TABLE ON PURPOSE. `overseer_trade` has no
-    cohort column and whether it needs one is still open on infra#4221. It does
+    cohort column and whether it needs one is still open on tracker-e91e0b06. It does
     not need to be scoped for this function to be correct: the two tables are
     matched by name in Python, so a trade row for a character no longer in
     `roster` is simply never looked up. Scoping the roster read contains it.
@@ -10363,7 +10363,7 @@ def _recipe_manual_rows() -> list:
 def _derived_errand_traveller() -> str:
     """Who leads because a learn errand nothing else can see is outstanding.
 
-    THE THIRD AND NARROWEST BORROWER OF THE LEAD (infra#3686). mod-overseer
+    THE THIRD AND NARROWEST BORROWER OF THE LEAD (tracker-b2912d58). mod-overseer
     writes `overseer_roster.learn_skill` for itself through `AimLearnAt` and
     then cannot act on it - nothing in the worldserver ever writes
     `travel_npc = 'profession trainer'` - so a derived errand is born with no
@@ -10420,7 +10420,7 @@ def _run_learn_aim_plan(statements) -> int:
                         "overseer_roster is missing the profession errand "
                         "columns - no learn errand can be reconciled on this "
                         "realm until the db-import image carrying "
-                        "mod-overseer's SQL has shipped (infra#2757)"
+                        "mod-overseer's SQL has shipped (tracker-5145ad67)"
                     )
                     return landed
                 raise
@@ -10447,7 +10447,7 @@ def _run_recipe_manual_plan(statements) -> int:
                         "overseer_roster is missing the profession errand "
                         "columns - no recipe manual can be bought on this "
                         "realm until the db-import image carrying "
-                        "mod-overseer's SQL has shipped (infra#2757)"
+                        "mod-overseer's SQL has shipped (tracker-5145ad67)"
                     )
                     return landed
                 raise
@@ -10464,7 +10464,7 @@ def _head_now() -> str:
     family drifted into. The third borrower is _derived_errand_traveller, and
     it is asked last of the three: an errand mod-overseer wrote for itself is
     real, and it is still the weakest claim on the lead of the three, because
-    nobody outside the worldserver asked for it (infra#3686).
+    nobody outside the worldserver asked for it (tracker-b2912d58).
 
     EVERY CALLER ASKS THIS FUNCTION AND NOT ITS PARTS, which is the whole
     point of it existing. Two of those callers must agree or the family
@@ -10477,7 +10477,7 @@ def _head_now() -> str:
     places" while there were seven, because a number in prose rots silently
     every time somebody adds a caller and the invariant above does not.
 
-    WHY THERE IS NO LONGER A BIND OVERRIDE (infra#3420, retired here).
+    WHY THERE IS NO LONGER A BIND OVERRIDE (tracker-b6ea7052, retired here).
     REVIVAL USES THE GROUP LEADER'S BIND AND NEVER THE CHARACTER'S OWN
     (mod_overseer.cpp, RevivalHome reads group->GetLeaderGUID()), so every
     death gathers all five wherever the leader is bound. That fact is
@@ -10947,9 +10947,9 @@ class Bridge(discord.Client):
         # The same shape as the two clocks above, one per conversation rather
         # than one per feature: a handover and a craft answer are different
         # things to say and must not silence each other, while the SAME
-        # handover said twice is the whole of infra#3197.
+        # handover said twice is the whole of tracker-f28d2174.
         self._said: dict = {}
-        # WHO HAS THE FAMILY'S ONE TRAVELLER, AND SINCE WHEN (infra#3703).
+        # WHO HAS THE FAMILY'S ONE TRAVELLER, AND SINCE WHEN (tracker-8cabd791).
         # `overseer_roster.travel_npc` is a single slot that seven passes write
         # and, because only the leader carries `new rpg`, it is one slot for the
         # whole family rather than one per character. Nothing arbitrated between
@@ -10987,7 +10987,7 @@ class Bridge(discord.Client):
         # may yield the same live errand. Serialize that handoff per family.
         self._town_errand_locks: dict[tuple[str, ...], asyncio.Lock] = {}
         # WHICH NODE HAS BEEN ASKED FOR, HOW OFTEN, AND WITH WHAT MASK BEHIND
-        # IT (infra#4206). {node id: (attempts, the taximask before the last
+        # IT (tracker-d1d515cf). {node id: (attempts, the taximask before the last
         # one)}. In memory for the reason the town slot's own ledger is: the
         # overseer tables ship in mod-overseer's db-import image and a new one
         # would not reach the realm with this change. A restart forgets the
@@ -11011,7 +11011,7 @@ class Bridge(discord.Client):
         # and the follow tasks, held so none is collected mid-walk.
         self._mail_walk_unsupported_until: float = 0.0
         # ...and until when it is known not to carry a FAR walk
-        # (quadseven/mod-overseer#633): the guild passes ask the near cap
+        # (tracker-37fc74c4): the guild passes ask the near cap
         # meanwhile, as they did before it.
         self._far_walk_unsupported_until: float = 0.0
         self._mail_walk_tasks: set = set()
@@ -11037,7 +11037,7 @@ class Bridge(discord.Client):
         # GUILD JOB STEPS UNDER WAY (#194): member -> monotonic start, the
         # corps' own shape. Cooldowns are read from the command log. Until when
         # this worldserver is known not to carry the spawn walk or the sale
-        # walk (quadseven/mod-overseer#707), keyed "spawn" and "sale".
+        # walk (tracker-cc126294), keyed "spawn" and "sale".
         self._job_steps: dict = {}
         self._job_walks_unsupported: dict = {}
         # (map, cell x, cell y) -> the highest creature level near a field,
@@ -11177,13 +11177,13 @@ class Bridge(discord.Client):
         # (_death_party_names).
         self._death_party_tasks: set = set()
         # Until when (monotonic) this worldserver is known not to carry the
-        # quest use verbs (quadseven/mod-overseer#865): the class quest plan
+        # quest use verbs (tracker-bb62c917): the class quest plan
         # works from classquest.Book.plain() meanwhile (classuse.py).
         self._class_use_unsupported_until: float = 0.0
-        # The same for the hunt verb (quadseven/mod-overseer#869): the class
+        # The same for the hunt verb (tracker-091bac90): the class
         # quest hunt is the walk alone meanwhile (classhunt.py).
         self._class_hunt_unsupported_until: float = 0.0
-        # And for the `item:` key of the hunt row (mod-overseer#871).
+        # And for the `item:` key of the hunt row (tracker-8c048fbd).
         self._class_hunt_itemless_until: float = 0.0
         # The last comparison written per (kind, subject, item guid), so an
         # unchanged answer is recorded once rather than every economy cycle.
@@ -11528,11 +11528,11 @@ class Bridge(discord.Client):
     async def _interpret(self, d: core.NLDirective, channel) -> None:
         """Natural language -> vocabulary command via the inner voice.
 
-        Ticket contract (infra#2600): an LLM outage degrades to raw relay
+        Ticket contract (tracker-f42965a9): an LLM outage degrades to raw relay
         with a plain acknowledgment - an order is never silently dropped.
         """
         # Goal-shaped orders skip the voice: they persist a supervised goal
-        # (infra#2601) instead of becoming a one-shot command.
+        # (tracker-d7263519) instead of becoming a one-shot command.
         if await self._maybe_handle_goal(d, channel):
             return
         grounding = await asyncio.to_thread(_fetch_grounding, d.target_name)
@@ -11585,7 +11585,7 @@ class Bridge(discord.Client):
             log.exception("kin muster failed; chat relay continues")
 
     async def _answer_craft_asks(self, rows: list[dict], channel) -> None:
-        """Answer "who can make X" / "need a bag" (infra#2829), best-effort.
+        """Answer "who can make X" / "need a bag" (tracker-21331e4f), best-effort.
 
         Same swallow-everything contract as _answer_pleas, for the same
         reason: chat relaying is the product, and a craft answer is a bonus
@@ -11735,7 +11735,7 @@ class Bridge(discord.Client):
         from the plan. professions.crafter_for names who is ASSIGNED a trade,
         which is all this path ever knew, and so the family spent a night
         telling the stream that Og knows tailoring. He does not: the learn has
-        been 'planned' since 2026-08-26 (mod-overseer#160, #167, #168) and
+        been 'planned' since 2026-08-26 (tracker-b5907860, tracker-e80cfc70, tracker-a9dd6e78) and
         `character_skills` gives him herbalism.
 
         Silence is a real outcome. craftpleas.answer returns "" when there is
@@ -11871,7 +11871,7 @@ class Bridge(discord.Client):
         for action in muster.actions:
             if action.character_name in leads and leadcmd.moves_the_leader(action.command):
                 # The family follows its leader; he does not answer a plea by
-                # following somebody (mod-overseer#722 refuses it anyway).
+                # following somebody (tracker-513744e7 refuses it anyway).
                 log.info("kin muster: %s leads, so %r is not sent to him",
                          action.character_name, action.command)
                 continue
@@ -12026,7 +12026,7 @@ class Bridge(discord.Client):
                          directive.text[:50], name)
             elif name in leads and leadcmd.moves_the_leader(decision.command):
                 # The family leader's walk is mod-overseer's intent book's
-                # (mod-overseer#722), which refuses this from the in-game ear
+                # (tracker-513744e7), which refuses this from the in-game ear
                 # anyway: over a week it heard the family's own bot speech as
                 # orders and queued `stay`, `follow` and `reset ai` for him.
                 log.info("overheard '%s': %s leads, so %r is not sent to him",
@@ -12109,7 +12109,7 @@ class Bridge(discord.Client):
         return rows
 
     async def _relay_chat(self) -> None:
-        """Carry world chat into Discord (infra#2597).
+        """Carry world chat into Discord (tracker-f9005601).
 
         Rows are marked relayed only AFTER Discord accepts them, so a crash
         mid-tick re-sends a line rather than losing it. A partially-sent
@@ -12152,7 +12152,7 @@ class Bridge(discord.Client):
                 # also keeps this function under Elder's complexity cap.
                 await self._answer_pleas(rows, channel)
                 # Same reasoning, same guarantee, a second bonus on top of
-                # the same batch (infra#2829): a family member asking who can
+                # the same batch (tracker-21331e4f): a family member asking who can
                 # craft something gets an answer next to the question.
                 await self._answer_craft_asks(rows, channel)
 
@@ -12202,7 +12202,7 @@ class Bridge(discord.Client):
                 log.exception("chat relay tick failed; retrying next cycle")
 
     async def _run_report_loop(self) -> None:
-        """Post each ended dungeon run's report to Discord (mod-overseer#152).
+        """Post each ended dungeon run's report to Discord (tracker-7f29c893).
 
         Discord-only, like the chat relay: headless there is no channel. The
         marker row is written only AFTER Discord accepts the message, so a
@@ -12307,7 +12307,7 @@ class Bridge(discord.Client):
         return persona.clean(said, plain)
 
     async def _hold_council(self) -> None:
-        """The family decides what today is for (infra#2724).
+        """The family decides what today is for (tracker-223c3a63).
 
         Runs on a long cadence. A council is a conversation in the world - the
         lines are SAID by the characters, so they reach Discord through the
@@ -12420,7 +12420,7 @@ class Bridge(discord.Client):
         log.info("council: %d line(s), %s", len(held.lines), held.reason)
 
     async def _design_tabard(self) -> None:
-        """The family argues about the tabard, once (infra#2831).
+        """The family argues about the tabard, once (tracker-b7bb15e4).
 
         WHY THIS IS NOT PART OF THE COUNCIL. The council decides what TODAY is
         for and is meant to run forever; this decides one thing once and then
@@ -12690,7 +12690,7 @@ class Bridge(discord.Client):
                      self._town_slot.learn_waits)
             return
         await asyncio.to_thread(_write_trade_errand, errand)
-        # AND TELL THE LEDGER WHEN THIS ONE MOVES SOMEBODY (infra#4194). A
+        # AND TELL THE LEDGER WHEN THIS ONE MOVES SOMEBODY (tracker-56c3254c). A
         # trade errand is written every cycle and usually names no traveller at
         # all, but when it does it writes `travel_npc` outside
         # `_claim_town_slot`. `_reconcile` rebuilds the holder from the column
@@ -12769,7 +12769,7 @@ class Bridge(discord.Client):
             log.info("trades: %s - %s", professions.errand(assignment),
                      assignment.reason)
         # NOT "the errand stops at the trainer's door" any more - it does not,
-        # since infra#2757 built the transaction. What is left is that none of
+        # since tracker-5145ad67 built the transaction. What is left is that none of
         # it is real until both images ship, which is what BLOCKERS now says.
         for blocker in professions.BLOCKERS:
             log.warning("trades: what could still stop this - %s", blocker)
@@ -12778,7 +12778,7 @@ class Bridge(discord.Client):
 
     async def _craft_once(self, cohort=None) -> None:
         """Aim every `job='craft'` character at the recipe craft.recipe_for
-        picks for its current skill (infra#440).
+        picks for its current skill (tracker-46b60185).
 
         DELIBERATELY DOES NOT DECIDE WHO GETS `job='craft'`. That is an
         operator/decree/council decision this pass does not make - v1's own
@@ -12795,7 +12795,7 @@ class Bridge(discord.Client):
         "nothing to do" rather than a stale spell id left standing from a
         bracket the character has since grown past.
 
-        AND A MINER MAY BE HANDED ITS SMELT INSTEAD (infra#3748). `craft.py`
+        AND A MINER MAY BE HANDED ITS SMELT INSTEAD (tracker-29f4693e). `craft.py`
         now carries a Mining bracket, and a character holding mining has TWO
         recipes it could legally be casting - the crafting one and the smelt.
         Which of them it should carry depends on what is in its bags, which
@@ -12891,7 +12891,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _craft_supply_once(self, cohort=None) -> None:
-        """Buy the vendor reagent a standing craft errand needs (infra#3613).
+        """Buy the vendor reagent a standing craft errand needs (tracker-5fafda11).
 
         THE GAP THIS CLOSES. Every crafting recipe craft.py verified tonight
         that names a vial - all ten Alchemy potions but one - was proven live
@@ -12902,7 +12902,7 @@ class Bridge(discord.Client):
         reagent per spell) verified against the live world database rather
         than guessed.
 
-        THE SHOPPING LIST IS PER CANDIDATE; THE WALK IS NOT (infra#3692).
+        THE SHOPPING LIST IS PER CANDIDATE; THE WALK IS NOT (tracker-eec6bf18).
         This function used to write one `travel_npc = 'vendor'` per
         candidate, and this paragraph used to argue for it: a vial is a
         personal shopping list keyed to whichever recipe THIS character's
@@ -12911,7 +12911,7 @@ class Bridge(discord.Client):
         follower aimed at anything does not move. The family carries exactly
         one `new rpg` and it is on the LEADER, deliberately - it acts at
         relevance 3.0-11.0 against follow's 1.0, so a follower holding both
-        wanders off every tick, which is infra#2812's 937-yard scatter, and
+        wanders off every tick, which is tracker-1ab73de6's 937-yard scatter, and
         `professions.traveller` is the whole written argument. mod-overseer
         says it outright when it happens: "'Ugga' was sent to '5594' but does
         not carry `new rpg` - nothing walks it anywhere. Followers travel by
@@ -12936,7 +12936,7 @@ class Bridge(discord.Client):
         chooses between, and craft_supply's own docstring has why a bare
         entry needs no C++ change and why no coordinate is ever authored.
 
-        A SECOND PASS BELOW HANDLES `craft_supply.REAGENTS` (infra#3609/
+        A SECOND PASS BELOW HANDLES `craft_supply.REAGENTS` (tracker-7a8ba596/
         #3611's Tailoring/Leatherworking thread and dye) - kept as its own
         block rather than folded into the loop above because a REAGENTS
         recipe can name TWO vendor reagents on one cast (thread AND dye),
@@ -12946,7 +12946,7 @@ class Bridge(discord.Client):
         REAGENT entries, and the same reasoning is why this is a second
         block rather than a single loop trying to cover both shapes.
 
-        THE ERRAND IS PER CHARACTER AND THE MODE IS THE FAMILY'S (infra#3805).
+        THE ERRAND IS PER CHARACTER AND THE MODE IS THE FAMILY'S (tracker-405a7763).
         This used to read `_fetch_craft_spells`, which answers both at once by
         filtering `job='craft'`, and that is what made the pass dark: the
         family sits on `job='quest'` whenever anybody is short of a gathered
@@ -12963,7 +12963,7 @@ class Bridge(discord.Client):
         both of them fetching a recipe's reagents is what the family is
         already doing. `dungeon`, `train` and `rest` are standing orders this
         pass knows nothing about and must not outrank - the run coordinator's
-        SOLE trigger is the leader's `job='dungeon'` (mod-overseer#88/#144),
+        SOLE trigger is the leader's `job='dungeon'` (tracker-da1b2fe7/tracker-f3c8be9f),
         so widening to any job with no gate would walk the leader out of an
         instance to buy thread. Read once and family-wide, because jobs.py
         says a job IS family-wide; rows that disagree are a half-landed
@@ -12997,7 +12997,7 @@ class Bridge(discord.Client):
         job_rows = await asyncio.to_thread(
             _standing_jobs, getattr(cohort, "key", None))
         mode = craft_rhythm.standing_mode(job_rows, exempt=_standin_out())
-        # ON job='fish' THE ONE THING TO BUY IS A POLE (mod-overseer#530). The
+        # ON job='fish' THE ONE THING TO BUY IS A POLE (tracker-ca9a14e1). The
         # fishing drive casts only with a pole in the bags, and upstream buys
         # one for random bots alone, so nobody on the roster ever owned one.
         if mode == craft_supply.FISH_MODE:
@@ -13009,7 +13009,7 @@ class Bridge(discord.Client):
             )
             return
         # ANY OTHER JOB BUYS THE POLE ONLY WHERE THE MEMBER ALREADY STANDS
-        # (mod-overseer#530): it costs 23 copper, and waiting for job=fish
+        # (tracker-ca9a14e1): it costs 23 copper, and waiting for job=fish
         # left the roster with no pole while the family never fished. No walk
         # is made for it, so no other order loses its traveller.
         # A dungeon family is inside or staging for a run: it shops for nothing.
@@ -13087,7 +13087,7 @@ class Bridge(discord.Client):
             return
 
         # EVERY REAGENT NOBODY CAN REACH A COUNTER FOR, from both blocks
-        # below, collected rather than acted on one at a time (infra#3692).
+        # below, collected rather than acted on one at a time (tracker-eec6bf18).
         # One walk can serve only one of them - the family has one traveller
         # - so the choice of which is a decision about the whole family and
         # is made once, at the end, by craft_supply.supply_trip.
@@ -13116,7 +13116,7 @@ class Bridge(discord.Client):
                 town = await asyncio.to_thread(_fetch_town, name)
                 held = held_by.get((name, entry), 0)
                 target = _vial_target(name, craft_spell, held_by)
-                # A NEED, NOT AN AIM (infra#3692). What used to stand here
+                # A NEED, NOT AN AIM (tracker-eec6bf18). What used to stand here
                 # was one `travel_npc = 'vendor'` write per candidate, and
                 # both halves of it were wrong - the keyword cannot see the
                 # reagent, and the character it was written onto is usually a
@@ -13162,7 +13162,7 @@ class Bridge(discord.Client):
                     entry: held_by2.get((name, entry), 0)
                     for entry, _label, _price, _qty in needed
                 }
-                # ONE NEED PER MISSING REAGENT, AND NO `continue` (infra#3692).
+                # ONE NEED PER MISSING REAGENT, AND NO `continue` (tracker-eec6bf18).
                 # Thread and dye need not share a counter, so each becomes its
                 # own need and `supply_trip` takes whichever has the nearer
                 # vendor this pass; the pass after that finds it carried and
@@ -13206,7 +13206,7 @@ class Bridge(discord.Client):
 
         # The mode is named here too, so ONE line proves the fix: `on
         # job=quest` is this pass shopping while the family gathers, which is
-        # the cycle infra#3805 says it kept missing.
+        # the cycle tracker-405a7763 says it kept missing.
         log.info(
             "craft_supply: queued %d buy errand(s) across %d candidate(s) on "
             "job=%s, %d reagent(s) still need a trip",
@@ -13220,7 +13220,7 @@ class Bridge(discord.Client):
                                priority_after: float | None = None,
                                traveller: str | None = None,
                                closing_yards: float | None = None) -> bool:
-        """Ask for the family's one traveller, and act on the answer (infra#3703).
+        """Ask for the family's one traveller, and act on the answer (tracker-8cabd791).
 
         THE ONE DOOR EVERY TOWN ERRAND NOW GOES THROUGH. Seven passes write
         `travel_npc` and each of them used to write it directly, read the
@@ -13260,7 +13260,7 @@ class Bridge(discord.Client):
         caller already did with `_write_trade_errand`'s return value. `hold`
         returns True and writes nothing: the column already says what this pass
         wanted it to say, and re-asserting it makes mod-overseer's aim book
-        erase its own state and read a standing errand as a new one (infra#3708).
+        erase its own state and read a standing errand as a new one (tracker-8352ce91).
 
         `cohort` NAMES ANOTHER FAMILY (#150). Its leader is read from its own
         roster rows, here, for the same reason `_head_now()` is read here for
@@ -13445,7 +13445,7 @@ class Bridge(discord.Client):
         if decision.release is not None:
             # HANDED BACK BEFORE IT IS TAKEN, because `_write_trade_errand`'s
             # economy guard retasks only an IDLE traveller and that guard is
-            # not being weakened here - mod-overseer#438 is why it exists. A
+            # not being weakened here - tracker-19007087 is why it exists. A
             # preemption is therefore two statements: give the stuck errand
             # back, then take the empty column the ordinary way.
             if (
@@ -13882,7 +13882,7 @@ class Bridge(discord.Client):
 
     async def _buy_fishing_poles(
             self, names: list, cohort=None, walk: bool = True) -> tuple:
-        """Queue a Fishing Pole for every member holding none (mod-overseer#530).
+        """Queue a Fishing Pole for every member holding none (tracker-ca9a14e1).
 
         The same two halves `_craft_supply_once` runs for a reagent: a buy
         row for whoever stands at a counter that stocks the pole, and a
@@ -13937,7 +13937,7 @@ class Bridge(discord.Client):
 
     async def _aim_at_reagent_vendor(self, needs: list, cohort=None) -> None:
         """Walk the family to a vendor that actually stocks one of the
-        outstanding reagents (infra#3692).
+        outstanding reagents (tracker-eec6bf18).
 
         ONE TRIP, ON THE LEADER. `_head_now()` is what `_mark_party_leader`
         writes into `lead` and what `_give_them_a_life` reads to decide who
@@ -13971,7 +13971,7 @@ class Bridge(discord.Client):
         follow, both verified by reading that file rather than assumed:
 
           * `TravelAimBook::Claim` will overwrite this aim, where it would
-            have refused to overwrite `vendor`. That refusal is infra#3655,
+            have refused to overwrite `vendor`. That refusal is tracker-69680773,
             added for THIS pass - a dungeon escort's catch-up walk kept
             re-claiming Ugga before her vial errand could resolve. Aiming the
             LEADER rather than the straggler sidesteps most of it (a catch-up
@@ -14048,12 +14048,12 @@ class Bridge(discord.Client):
             log.info("craft_supply: %s", craft_supply.report(trip))
             return
 
-        # THE RETURN VALUE IS READ, for the reason infra#3464 gave when it
+        # THE RETURN VALUE IS READ, for the reason tracker-54ec8bfe gave when it
         # was not: the guard in `_write_trade_errand` can legitimately refuse
         # this write, and a caller that assumes it took would report a
         # journey nobody was sent on.
         #
-        # THROUGH THE TOWN SLOT SINCE infra#3703, like every other pass that
+        # THROUGH THE TOWN SLOT SINCE tracker-8cabd791, like every other pass that
         # wants the family's one traveller. The refusal this used to report is
         # now decided rather than raced: a numeric vendor entry is a REFINEMENT
         # of a standing `vendor` errand (see `_retaskable_from`), so the slot
@@ -14203,9 +14203,9 @@ class Bridge(discord.Client):
         return _LogChannel()
 
     async def _craft_rhythm_once(self, cohort=None) -> None:
-        """Alternate the family between gathering and crafting (infra#3696).
+        """Alternate the family between gathering and crafting (tracker-5d5deae9).
 
-        THE KEYSTONE OF infra#3731, AND THE ONLY THING HERE THAT WAS MISSING.
+        THE KEYSTONE OF tracker-a5cf68aa, AND THE ONLY THING HERE THAT WAS MISSING.
         Every other piece of the loop already worked and was measured working:
         `craft.craft_errand` picks the right recipe, `_craft_once` writes it,
         DriveCraft casts it, `craft_supply` buys the vendor half of its
@@ -14230,8 +14230,8 @@ class Bridge(discord.Client):
 
         IT WRITES ONLY A JOB MODE, AND ONLY THROUGH `_set_job`. Nothing here
         touches `travel_npc`: this project has been pinned in a shop for half
-        an hour by a second writer for that column more than once (infra#3703,
-        infra#3708, infra#3728) and the sanctioned writers are the existing
+        an hour by a second writer for that column more than once (tracker-8cabd791,
+        tracker-8352ce91, tracker-2ecc0e42) and the sanctioned writers are the existing
         economy passes. Nothing here touches `craft_spell` either - that is
         `_craft_once`'s, and re-deriving it is a read, not a write.
 
@@ -14240,7 +14240,7 @@ class Bridge(discord.Client):
         family is already in would insert one `overseer_command` row per
         character per cycle for ever, which is command spam rather than a
         decision. The report is still logged every pass, changed or not,
-        because the starvation it names is the half of infra#3696 that has
+        because the starvation it names is the half of tracker-5d5deae9 that has
         nothing to do with the mode.
 
         `cohort` is another roster family (#215). Its own rows decide, with
@@ -14264,7 +14264,7 @@ class Bridge(discord.Client):
         # `_craft_supply_once` already holds `_fetch_item_counts` to: one round
         # trip per DISTINCT item entry, not one per character. Five characters
         # short of four distinct materials is four queries, not twenty.
-        # BOTH CANDIDATES, NOT JUST THE CRAFTING ONE (infra#3748). A miner may
+        # BOTH CANDIDATES, NOT JUST THE CRAFTING ONE (tracker-29f4693e). A miner may
         # be carrying its smelt rather than its craft, and judging its stock
         # against the recipe it is NOT casting would be the same class of error
         # as reading `craft_spell` off the roster: a sentence about the wrong
@@ -14410,7 +14410,7 @@ class Bridge(discord.Client):
         # exercised where it can be: in craft.RECIPES' own brackets, gated by
         # test_raidcraft.ThePreferenceIsTakenWhereItIsFree. What this line buys
         # is that the distance is visible while it closes, the same half of
-        # infra#3696 `craft_rhythm.report` exists for.
+        # tracker-5d5deae9 `craft_rhythm.report` exists for.
         #
         # It costs no query: `skills` above is already the whole family's trade
         # skills, fetched for the rhythm decision itself.
@@ -14428,7 +14428,7 @@ class Bridge(discord.Client):
         )
 
         # A GATHERING ORDER THAT CANNOT MOVE ANYBODY IS SAID OUT LOUD
-        # (infra#3728). The idle request above leaves a live lease alone and
+        # (tracker-2ecc0e42). The idle request above leaves a live lease alone and
         # only hands a stale economy errand back through the same guarded
         # release path as every town pass. Until that bound is reached,
         # mod-overseer's `TravelHoldsTheWheel` still stands the quest drive
@@ -14442,7 +14442,7 @@ class Bridge(discord.Client):
                     "craft_rhythm: the family is told to gather, but %s still "
                     "carry a travel aim (%s) and a travel aim stands the quest "
                     "drive down - they will not roam until it clears "
-                    "(infra#3728)",
+                    "(tracker-2ecc0e42)",
                     ", ".join(sorted(held)),
                     ", ".join("%s=%s" % pair for pair in sorted(held.items())),
                 )
@@ -15197,7 +15197,7 @@ class Bridge(discord.Client):
 
         THE GATHER HALF IS HELD. A follower put on job quest gathers only
         where its leader walks until a member may roam alone
-        (quadseven/mod-overseer#1518), and a leader put on quest walks the
+        (tracker-9d4a3e61), and a leader put on quest walks the
         crafting members away with it. So a short member's move to gather
         is logged and not written; it keeps its job until that ships.
         """
@@ -15231,7 +15231,7 @@ class Bridge(discord.Client):
                     log.warning(
                         "craft_rhythm (individual): %s is short of its reagents "
                         "and stays on job=%s - the move to %s is held until a "
-                        "member may gather alone (mod-overseer#1518)",
+                        "member may gather alone (tracker-c6cfe2bd)",
                         name, job_by_name.get(name), plan.mode)
                 continue
             refusal = jobs.why_not(plan.mode)
@@ -15256,9 +15256,9 @@ class Bridge(discord.Client):
         """Is the auctioneer errand the leader already carries finished?
 
         THE SAME THREE-WORD STEP `_settle_vendor_errand` USES, and deliberately
-        the same shape rather than a new one: infra#3708 established that an
-        economy errand with no terminal path is a latch, infra#3717 built the
-        release for `vendor`, and infra#3728 is the standing issue that the
+        the same shape rather than a new one: tracker-8352ce91 established that an
+        economy errand with no terminal path is a latch, tracker-1d25033d built the
+        release for `vendor`, and tracker-2ecc0e42 is the standing issue that the
         other keywords still have none. Adding a fifth aim without its release
         would be adding a fifth entry to that issue in the same change that
         needed the column, so the release ships with the aim.
@@ -15268,7 +15268,7 @@ class Bridge(discord.Client):
         counter" and "does the world still owe me answers". Its name is about
         where it was born and not about what it decides - a second copy under a
         different name would be two things to keep in step for no behaviour
-        difference, which is the drift infra#3712 exists to complain about.
+        difference, which is the drift tracker-e38f35e0 exists to complain about.
         """
         at_counter = await asyncio.to_thread(_fetch_auctioneer, leader)
         outstanding = await asyncio.to_thread(_outstanding_auctions, names)
@@ -15284,7 +15284,7 @@ class Bridge(discord.Client):
             # THE AIM IS FOR WALKING AND THIS CHARACTER HAS ARRIVED. It is
             # mod-overseer's COUNTER HOLD that keeps them at the auctioneer
             # while rows execute, not this column - and for `auctioneer` that
-            # hold only started existing with mod-overseer#402, which is the
+            # hold only started existing with tracker-744cf650, which is the
             # whole reason no auction row had ever found its character still
             # standing at the counter. An aim left on somebody already there
             # buys nothing and costs the quest drive everything.
@@ -15304,7 +15304,7 @@ class Bridge(discord.Client):
         return step
 
     async def _auction_once(self, cohort=None) -> None:
-        """Buy the gathered reagents a standing craft errand needs (infra#3731).
+        """Buy the gathered reagents a standing craft errand needs (tracker-a5cf68aa).
 
         THE GAP THIS CLOSES, AND THE ONE IT DOES NOT. All five of the family
         hold a craft errand naming a reagent they have none of, and
@@ -15316,7 +15316,7 @@ class Bridge(discord.Client):
         a table exists at all rather than a query, and the price ceiling.
 
         IT RUNS ALONGSIDE THE GATHERING MODE RATHER THAN INSTEAD OF IT
-        (infra#3734). `craft_rhythm` sends the family out to gather the moment
+        (tracker-cee79dff). `craft_rhythm` sends the family out to gather the moment
         any of them is short, and that is the right call - a character that
         gathers its own materials is the better steady state. This pass is what
         makes the trip cheaper: the same shortfall that starts a gathering
@@ -15374,7 +15374,7 @@ class Bridge(discord.Client):
             return
 
         # SETTLING THE LAST ERRAND COMES BEFORE DECIDING ON A NEW ONE AND ABOVE
-        # EVERY GATE BELOW, which is infra#3717's ordering fix rather than
+        # EVERY GATE BELOW, which is tracker-1d25033d's ordering fix rather than
         # tidiness: an errand is only finished BECAUSE the buying worked, and a
         # release written below the gates would never fire on the cycles that
         # matter.
@@ -15395,7 +15395,7 @@ class Bridge(discord.Client):
         except Exception:
             log.exception("bag upgrade: auction half failed; retrying next cycle")
 
-        # NOT `_fetch_craft_spells`, WHICH FILTERS job='craft' (infra#3734).
+        # NOT `_fetch_craft_spells`, WHICH FILTERS job='craft' (tracker-cee79dff).
         # `craft_rhythm` moves the family to MODE_GATHER the moment any of
         # them is short, which is exactly when this pass has something to buy,
         # so gating on the crafting job would make this dark on every cycle
@@ -15464,14 +15464,14 @@ class Bridge(discord.Client):
             )
             return
 
-        # THE AIM, AND ITS RESULT IS READ RATHER THAN DISCARDED (infra#3464).
+        # THE AIM, AND ITS RESULT IS READ RATHER THAN DISCARDED (tracker-54ec8bfe).
         # A leader already carrying another economy errand is a real and
         # expected refusal - ECONOMY_ERRANDS only retasks an idle traveller -
         # and until the guild bank pass logged the same return that starvation
-        # was invisible (infra#3663).
+        # was invisible (tracker-fa0c0f3e).
         aimed = True
         if step == bag_pressure.VENDOR_ERRAND_AIM:
-            # THROUGH THE TOWN SLOT (infra#3703). The line this used to write
+            # THROUGH THE TOWN SLOT (tracker-8cabd791). The line this used to write
             # here said the pass was "starved until that one clears" and had no
             # way of knowing whether that would ever happen; the slot answers
             # the same refusal with how long the holder has had the column, how
@@ -16057,14 +16057,14 @@ class Bridge(discord.Client):
                                travel_npc=auction.AUCTIONEER_ROLE),
         )
         # AND TELL THE LEDGER, because this write did not go through
-        # `_claim_town_slot` (infra#4194). `_reconcile` rebuilds the holder
+        # `_claim_town_slot` (tracker-56c3254c). `_reconcile` rebuilds the holder
         # from the column on every `want()`, and a value it does not
         # recognise becomes `Holder(claimant="", since=now)` - an ORPHAN on
         # the 1200s lease with the clock started again. Only reached when the
         # column already carries the auctioneer aim (checked above), so this
         # pass is re-asserting its own keyword and never another errand's;
         # staying silent would evict itself and hand a twenty-minute lease
-        # to nobody, which is the unbounded stall infra#4194 measured.
+        # to nobody, which is the unbounded stall tracker-56c3254c measured.
         self._cohort_town_slot(cohort).adopt(
             claimant="auction", character=leader,
             aim=auction.AUCTIONEER_ROLE, now=time.monotonic(),
@@ -16234,7 +16234,7 @@ class Bridge(discord.Client):
                         team: str, purse: int, slots: int, seen: set) -> tuple:
         """Buy one character's outstanding reagents where it is standing.
 
-        LIFTED OUT OF `_auction_once` FOR THE REASON infra#3717 ALREADY
+        LIFTED OUT OF `_auction_once` FOR THE REASON tracker-1d25033d ALREADY
         RECORDED FOR `_settle_vendor_errand`: the complexity number is the same
         fact as "one question with one answer belongs in one place", stated as
         a measurement. The pass above decides WHO is short and walks the family;
@@ -16328,7 +16328,7 @@ class Bridge(discord.Client):
         THE SECOND HALF ONLY RUNS WHERE SOMEBODY ALREADY IS. This pass writes no
         `travel_npc` and claims no town slot: `_auction_once` already walks the
         family to an auctioneer on its own clock, and a second writer of that
-        column is the collision infra#3712 records. So a recipe is bought when a
+        column is the collision tracker-e38f35e0 records. So a recipe is bought when a
         character happens to be standing at a counter, which costs a cycle of
         latency and no new machinery at all.
 
@@ -16422,7 +16422,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _protect_characters(self) -> None:
-        """Hold the manager's own randomize bookkeeping open (infra#2656).
+        """Hold the manager's own randomize bookkeeping open (tracker-53e2aad4).
 
         Cheap and idempotent: a handful of SELECTs, and a write only when a
         guard is missing or nearing expiry. Runs first and often so a
@@ -16452,19 +16452,19 @@ class Bridge(discord.Client):
                 # other - so the answer is written down for it here.
                 # ...and, while a trade errand is outstanding, whoever is
                 # going to the trainer leads instead, so the family travels
-                # there together behind its one traveller (infra#2757).
+                # there together behind its one traveller (tracker-5145ad67).
                 # `_head_now()` INSIDE THE THREAD, not evaluated on the loop
                 # and handed in as an argument. It asks three borrowers and
                 # every one of them reads the database; written the other way
                 # those reads happen on the event loop, which this file's own
-                # docstring forbids, and infra#3686 added the third borrower
+                # docstring forbids, and tracker-b2912d58 added the third borrower
                 # that made it worth correcting rather than merely noting.
                 await asyncio.to_thread(lambda: _mark_party_leader(_head_now()))
 
                 # ...and while that job is `train`, the traveller is aimed at
                 # a trainer in the SAME pass, so leadership and destination can
                 # never disagree for a cycle. Both read _train_members, and
-                # both no-op for a family on any other mode (infra#3338).
+                # both no-op for a family on any other mode (tracker-f3ef4205).
                 await self._drive_train()
 
                 # The family's trade assignment. Written every cycle rather
@@ -16483,7 +16483,7 @@ class Bridge(discord.Client):
                 # worldserver is arriving at a trainer, which needs a travel
                 # aim. Written here rather than earlier because it reads both
                 # the `professions` permission and the `lead` column that the
-                # two steps above have just written (infra#3686).
+                # two steps above have just written (tracker-b2912d58).
                 await self._reconcile_learn_aims()
 
                 # ...and the family's recipe manuals are bought in the same
@@ -16538,7 +16538,7 @@ class Bridge(discord.Client):
                     log, "quest sharing", "quest sharing pass failed; retrying next cycle")
 
     async def _move_materials_once(self, cohort=None) -> None:
-        """One pass of infra#2830: reagents move to whoever is assigned the
+        """One pass of tracker-32e65471: reagents move to whoever is assigned the
         profession they feed.
 
         Same shape as _trades_once: fetch, decide in the pure module, write
@@ -16591,7 +16591,7 @@ class Bridge(discord.Client):
         seen = await asyncio.to_thread(_recent_give_keys, GIVE_RETRY_MINUTES)
         # ONLY TOGETHER (#189): the crafter and the holder walk together, so a
         # reagent whose two are apart waits for them to meet rather than
-        # writing a give mod-overseer#566 refuses.
+        # writing a give tracker-2c2c926f refuses.
         where = handover.spots(await asyncio.to_thread(_fetch_positions, names))
         fresh, waits = [], []
         for grant in material_plan.grants:
@@ -16701,7 +16701,7 @@ class Bridge(discord.Client):
         if not moves:
             log.info("bags: nothing to hand over")
             return
-        # ONLY TOGETHER (#189). mod-overseer#566 refuses a give outside trade
+        # ONLY TOGETHER (#189). tracker-2c2c926f refuses a give outside trade
         # range, and a bag is handed over to be worn, never posted: apart, it
         # waits for the family to regroup, and the log says so.
         where = handover.spots(await asyncio.to_thread(_fetch_positions, names))
@@ -16788,7 +16788,7 @@ class Bridge(discord.Client):
         """Say once that a handover keeps failing, then stop asking.
 
         The four `receiver bags are full` errors that ran for six hours are
-        why this exists (mod-overseer#169). A give nobody has answered yet
+        why this exists (tracker-563e718d). A give nobody has answered yet
         stays in the plan; a give the world has refused materials.GIVE_UP_AFTER
         times is spoken once, as the refusal the world actually gave, and then
         left alone until GIVE_GIVE_UP_HOURS has passed.
@@ -16859,7 +16859,7 @@ class Bridge(discord.Client):
             chat.remember_said(self._said, hand.key, now=now)
 
     async def _move_materials_loop(self) -> None:
-        """Keep every reagent moving toward the crafter it feeds (infra#2830).
+        """Keep every reagent moving toward the crafter it feeds (tracker-32e65471).
 
         Own loop, own clock, same reasoning as _share_quests_loop: this is
         worth doing on a shorter cycle than the ten-minute protect sweep, and
@@ -16879,7 +16879,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _guild_share_once(self, cohort=None) -> None:
-        """One pass of infra#3908: family surplus goes out to the guild.
+        """One pass of tracker-41a3698f: family surplus goes out to the guild.
 
         THE MIRROR OF _move_materials_once, AND THE ORDER IS THE SAME: fetch,
         decide in the pure module, write the command, and only then speak. A
@@ -16964,7 +16964,7 @@ class Bridge(discord.Client):
         # stand together, a letter when the family holder stands settled at a
         # mailbox (the posting set is judged on the settled read, #3837), and
         # otherwise it waits and the log says for what. Never a give across a
-        # distance, which mod-overseer#566 refuses.
+        # distance, which tracker-2c2c926f refuses.
         family_names, leader = await asyncio.to_thread(_family_of, cohort)
         where, posting = await self._guild_gift_facts(gifts, leader=leader)
         fresh, waits, waiting = [], [], []
@@ -17557,7 +17557,7 @@ class Bridge(discord.Client):
         walks by the town slot's ground aim, the one the family's own mail
         pass uses, and its letter is written by `_guild_route_once` on the
         cycle it stands at the box. A guild bot off the roster walks by the
-        module's own `walk-to-mailbox` row (quadseven/mod-overseer#570), the
+        module's own `walk-to-mailbox` row (tracker-37b1d492), the
         only row this writes, and `_follow_mail_walk` posts its letter the
         moment the walk reads 'applied'. Never a give.
         """
@@ -17662,7 +17662,7 @@ class Bridge(discord.Client):
         Shared by the gear route's walks and the guild dues walks (#234), so
         both read a walk row the same way: WALK_FOLLOW_SECONDS at
         MAIL_WALK_POLL_SECONDS, one read each, judged by guildroute.judge_walk.
-        A row asking the far cap (quadseven/mod-overseer#633) is followed for
+        A row asking the far cap (tracker-37fc74c4) is followed for
         the far ceiling instead. A database fault is raised to the caller,
         which owns the log line. `goal` names where the walk goes, for the
         line when it cannot (guildroute.judge_walk).
@@ -17723,7 +17723,7 @@ class Bridge(discord.Client):
         """(answer, row id) of a guild walk row, written once more if a fight
         ended it (#633); the row id is the last one written.
 
-        The module pauses a walk for a fight since quadseven/mod-overseer#633,
+        The module pauses a walk for a fight since tracker-37fc74c4,
         so a fight ending one is the rarer case: a fight longer than the walk's
         allowance, or a worldserver older than the pause. `insert` writes the
         row again. Bounded: at most WALK_COMBAT_RETRIES more rows. `goal`
@@ -17856,7 +17856,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _settle_vendor_errand(self, names: list, leader: str) -> str:
-        """Is the vendor errand the leader already carries finished? (infra#3708)
+        """Is the vendor errand the leader already carries finished? (tracker-8352ce91)
 
         LIFTED OUT WHOLE, AND THE REASON IS A BUG RATHER THAN A METRIC. A draft
         of this change put the release at the BOTTOM of `_vendor_once`, below
@@ -17878,7 +17878,7 @@ class Bridge(discord.Client):
         single slot four passes write, and each of them must hand back what it
         wrote: releasing the town trip's `repair` from here would be exactly the
         cross-pass theft `_write_trade_errand`'s guard exists to prevent
-        (mod-overseer#438). The other three are latched the same way this one
+        (tracker-19007087). The other three are latched the same way this one
         was and are filed separately - measured 2026-09-13, the leader re-armed
         as `repair` about five minutes after the column was cleared by hand.
         """
@@ -18066,18 +18066,18 @@ class Bridge(discord.Client):
     async def _release_stranded_vendor_errands(self, names: list,
                                                leader: str) -> int:
         """Hand back a `vendor` aim that is standing on somebody who is not the
-        leader (infra#3746). Returns how many were released.
+        leader (tracker-0f653edc). Returns how many were released.
 
-        THE HALF infra#3717 COULD NOT REACH. `_settle_vendor_errand` above
+        THE HALF tracker-1d25033d COULD NOT REACH. `_settle_vendor_errand` above
         settles the errand `_head_now()` carries and nothing else, and
         `_release_trade_errand`'s UPDATE is `WHERE name = %s AND travel_npc = %s`
         - so an aim on any OTHER row is released by nobody, because nobody ever
-        names it. Measured on wow-dev 2026-09-13 20:20 with infra#3717 deployed:
+        names it. Measured on wow-dev 2026-09-13 20:20 with tracker-1d25033d deployed:
         `Bork | lead=0 | job=craft | travel_npc=vendor` while Grug led, and at
         20:45 it was unchanged.
 
         HOW A FOLLOWER ENDS UP CARRYING ONE, AND WHY IT IS NOT A ONE-OFF. Before
-        infra#3553 the sell pass wrote `travel_npc = 'vendor'` once per HOLDER
+        tracker-4aa17e69 the sell pass wrote `travel_npc = 'vendor'` once per HOLDER
         rather than once per leader, so every follower with something sellable
         was aimed; that write was fixed and the rows it had already left behind
         were not. The same state is reachable today without any old row: the
@@ -18098,7 +18098,7 @@ class Bridge(discord.Client):
 
         THE LEADER IS EXCLUDED, AND THAT EXCLUSION IS LOAD-BEARING RATHER THAN
         TIDY. The two completion predicates are genuinely different, and running
-        this one over the leader would break the working half of infra#3717: a
+        this one over the leader would break the working half of tracker-1d25033d: a
         leader that has been AIMED and is still walking has no rows queued yet,
         because rows are only written for a holder already in reach of a
         counter - so its own queue reads 0, this rule would say "release", and
@@ -18174,7 +18174,7 @@ class Bridge(discord.Client):
             # was written with. `_release_trade_errand` puts it in the WHERE
             # clause and refuses anything outside ECONOMY_ERRANDS, so this
             # cannot blank a profession errand however wrong the read above was
-            # (mod-overseer#438), and it cannot take the town trip's `repair` or
+            # (tracker-19007087), and it cannot take the town trip's `repair` or
             # the bank pass's `banker` either - each pass hands back what it
             # wrote.
             if await asyncio.to_thread(_release_trade_errand, name, "vendor"):
@@ -18468,7 +18468,7 @@ class Bridge(discord.Client):
         slot = self._cohort_town_slot(cohort)
 
         # SETTLING THE LAST ERRAND COMES BEFORE DECIDING ON A NEW ONE, AND
-        # ABOVE EVERY GATE BELOW (infra#3708, infra#3703's option 2).
+        # ABOVE EVERY GATE BELOW (tracker-8352ce91, tracker-8cabd791's option 2).
         #
         # THE ORDER IS THE FIX, NOT TIDINESS. A first draft put the release at
         # the BOTTOM of the pass, which reads naturally and rebuilt the same
@@ -18478,7 +18478,7 @@ class Bridge(discord.Client):
         # returns False and the cycle `candidates` is empty. Every exit between
         # here and there is one a finished errand would be abandoned on, and a
         # family that sold everything would be parked for having succeeded.
-        # Measured after infra#3714 freed Og's bags, that is now most cycles.
+        # Measured after tracker-dae28169 freed Og's bags, that is now most cycles.
         #
         # ENDING AN OLD ERRAND AND STARTING A NEW ONE ARE DIFFERENT QUESTIONS.
         # The gates below decide whether the family should make a trip; this
@@ -18495,7 +18495,7 @@ class Bridge(discord.Client):
         # the only one that writes them.
         step = bag_pressure.step_after_yield(step)
         # AND THE SAME SETTLING FOR EVERY OTHER ROW CARRYING THIS PASS'S OWN
-        # KEYWORD (infra#3746). The line above hands back the errand the LEADER
+        # KEYWORD (tracker-0f653edc). The line above hands back the errand the LEADER
         # is walking; this one hands back a `vendor` aim that ended up on
         # somebody who is not walking anywhere, which nothing in this process
         # ever named and so nothing could clear.
@@ -18509,7 +18509,7 @@ class Bridge(discord.Client):
         # sweep below `family_town_run_needed` would have had roughly 108
         # consecutive cycles (90 seconds each) in which it never ran at all. A
         # release under an early return passes every unit test and does nothing,
-        # which is the ordering trap infra#3708's own sequence test caught one
+        # which is the ordering trap tracker-8352ce91's own sequence test caught one
         # function along.
         await self._release_stranded_vendor_errands(names, leader)
 
@@ -18538,7 +18538,7 @@ class Bridge(discord.Client):
         free_slots = await asyncio.to_thread(_fetch_free_slots, names)
 
         # WHAT A VENDOR COULD ACTUALLY TAKE, READ BEFORE THE PRESSURE IS
-        # JUDGED (infra#4190). These two reads used to sit below the town-run
+        # JUDGED (tracker-e3de33e8). These two reads used to sit below the town-run
         # gate, which meant every pressure decision above was made without
         # knowing whether a vendor trip could answer it. Measured live
         # 2026-09-19: Og at 0 free slots of 62, carrying 20 recipes, 16 quest
@@ -18546,7 +18546,7 @@ class Bridge(discord.Client):
         # spare bag. A perfect trip lifts him to 1 against a trigger of 3, so
         # his pressure could never clear, and the vendor pass took the travel
         # column on it every cycle and wrote no sale. That is what starved
-        # gathering and what infra#4191 had to bound.
+        # gathering and what tracker-658926c2 had to bound.
         #
         # THE COST IS TWO READS ON A QUIET CYCLE. They already ran on every
         # pressured cycle; `rows` and `bag_rows` are reused below rather than
@@ -18607,8 +18607,8 @@ class Bridge(discord.Client):
         )
 
         # THE RECIPE HAND-OFF RUNS ABOVE THE TOWN-RUN GATE, ON PURPOSE
-        # (infra#3731). It was the only half of this pass that did until
-        # infra#4198 measured what that cost the gear half, which now runs
+        # (tracker-a5cf68aa). It was the only half of this pass that did until
+        # tracker-232f234a measured what that cost the gear half, which now runs
         # beside it for the reason its own banner gives below.
         #
         # WHY IT CANNOT SIT WITH THE OTHERS. The gate below is the right
@@ -18637,10 +18637,10 @@ class Bridge(discord.Client):
         await self._jev_keep_give(names, rows)
 
         # AND SO DOES THE GEAR HAND-OFF, FOR THE SAME REASON AND ONE MORE
-        # (infra#4198). It used to sit below the two returns beneath this
+        # (tracker-232f234a). It used to sit below the two returns beneath this
         # comment, which made a hand-off between two characters standing where
         # they already stand conditional on a VENDOR TRIP being worth taking.
-        # infra#4190 and infra#4197 then made that gate correctly answer "no"
+        # tracker-e3de33e8 and tracker-9019077e then made that gate correctly answer "no"
         # for a family carrying nothing a vendor would buy, and this pass went
         # dark with it. Measured on wow-dev 2026-09-19: 2,460 log lines over
         # 30 consecutive cycles contain the word `recipes:` every cycle and the
@@ -18785,7 +18785,7 @@ class Bridge(discord.Client):
         if mode == bag_pressure.VENDOR_MODE_NONE:
             # Said with the counts, because "below the trigger" and "nobody a
             # vendor could lift past it" are different reasons to stay home and
-            # the second one used to be invisible (infra#4190).
+            # the second one used to be invisible (tracker-e3de33e8).
             log.info("economy: no vendor trip is worth taking - free slots %s "
                      "against sellable %s at a trigger of %d",
                      free_slots, sellable_counts,
@@ -18799,7 +18799,7 @@ class Bridge(discord.Client):
             # so the campaign sat abandoned (the operator's rule is never to
             # cancel a campaign). So this pass leaves the job alone.
             # WHAT THE RUN DOES FOR ROOM IS SMALL, and the line says only
-            # that (mod-overseer#644): it destroys GREY stacks and leaves a
+            # that (tracker-ddfa13d2): it destroys GREY stacks and leaves a
             # drop it cannot carry on the corpse; it walks out only when a
             # member stays beside such a drop for ten minutes in a row. It
             # sells nothing, so a family that went in with its bags full of
@@ -18815,8 +18815,8 @@ class Bridge(discord.Client):
             )
             return
         # `rows`, `bag_rows` and `equipped_bag_slots` were read above the
-        # pressure judgement (infra#4190), and `gear_rows` and `worn` above the
-        # gear hand-off (infra#4198). All five are reused here rather than
+        # pressure judgement (tracker-e3de33e8), and `gear_rows` and `worn` above the
+        # gear hand-off (tracker-232f234a). All five are reused here rather than
         # fetched a second time.
         # THE SAME OPINION THAT DECIDES HAND-OFFS DECIDES WHAT MAY BE SOLD.
         # gear.py judges who would wear a carried piece; only the answer
@@ -18825,7 +18825,7 @@ class Bridge(discord.Client):
         # every piece is UNASKED, and the gear half of this pass offers
         # nothing - which is the safe way to not know.
         # THE HAND-OFF WAS TRIED FIRST, ABOVE THE TOWN-RUN GATE, and it is not
-        # repeated here (infra#4198). The two answers still come from one gate
+        # repeated here (tracker-232f234a). The two answers still come from one gate
         # over one read of the world - `gear_rows` and `worn` are the same two
         # lists `_hand_gear` was handed - which is what stops a sale and a
         # hand-off ever being proposed for the same item. Calling it twice on a
@@ -18836,7 +18836,7 @@ class Bridge(discord.Client):
         ) + (
             tuple(gear_sales)
         ) + (
-            # Redundant spare bags nobody has equipped (infra#4163): dead
+            # Redundant spare bags nobody has equipped (tracker-46b5833a): dead
             # weight in the exact shape `it.class <> 1` in `_VENDOR_ITEMS_SQL`
             # was written to never see, so they never reached this pass at
             # all until now.
@@ -18859,10 +18859,10 @@ class Bridge(discord.Client):
             return
         # A sale is owned by the character carrying that item, so the ROWS are
         # grouped by holder (`_queue_vendor_sales`). The ERRAND is not, and
-        # that distinction is the whole of infra#3553 - see the aim written
+        # that distinction is the whole of tracker-4aa17e69 - see the aim written
         # below the gate.
 
-        # THE ROW IS ONLY WRITTEN WHERE IT CAN WORK (infra#3464).
+        # THE ROW IS ONLY WRITTEN WHERE IT CAN WORK (tracker-54ec8bfe).
         #
         # THE MEASUREMENT. Over three hours on the live realm the sell verb
         # was answered 1,950 times and 1,940 of those were errors: 1,860
@@ -18875,7 +18875,7 @@ class Bridge(discord.Client):
         # the bags as a sale rule that refuses to sell them. Both were true
         # here, and this is the half that was doing the damage.
         #
-        # WHAT THE WORLD ALREADY SAID AND NOBODY READ. mod-overseer#230
+        # WHAT THE WORLD ALREADY SAID AND NOBODY READ. tracker-f0240794
         # stopped pushing a refused row back to `pending` - twenty of them
         # held the head of a FIFO for half an hour and livelocked the drain -
         # and carries the retry class out instead: `vendor not in range` is
@@ -18899,7 +18899,7 @@ class Bridge(discord.Client):
         # vendors that would have taken the greens.
         attempts = await asyncio.to_thread(_sell_attempts, SELL_MEMORY_HOURS)
 
-        # ONE ERRAND, ON THE LEADER, AND NEVER ONE PER HOLDER (infra#3553).
+        # ONE ERRAND, ON THE LEADER, AND NEVER ONE PER HOLDER (tracker-4aa17e69).
         #
         # WHAT THIS USED TO DO AND WHY IT LOOKED RIGHT. It wrote
         # `travel_npc = 'vendor'` once per HOLDER, arguing that "a single
@@ -18950,7 +18950,7 @@ class Bridge(discord.Client):
         #     THIS COMMENT OVERSTATED IT. `_aimed_names` is
         #     `drive_quest <> 0 OR travel_npc <> ''`, and `_aim_quest` already
         #     writes `drive_quest` for EVERY holder of the party's quest
-        #     (infra#2801) - so while the family is questing together they are
+        #     (tracker-73078587) - so while the family is questing together they are
         #     all aimed and all carrying `new rpg` whatever this pass does, and
         #     these aims add nothing there. The scatter is this pass's doing
         #     only when `drive_quest` is clear. That is a real window and not
@@ -18958,14 +18958,14 @@ class Bridge(discord.Client):
         #     reasons above are.
         #
         # THE HOLDER GATE BELOW IS UNCHANGED and is still per holder, which
-        # is the half of infra#3464 that was right: each seller's own DoSell
+        # is the half of tracker-54ec8bfe that was right: each seller's own DoSell
         # answers on its own range, so each holder's rows wait for that
         # holder to be standing at the counter.
         #
         # (`leader` is read at the top of the pass now, with `_head_now` rather
         # than bonds.head_of_family for the reason recorded there.)
         #
-        # AN ERRAND THAT HAS ALREADY LANDED IS NOT RE-ISSUED (infra#3708). This
+        # AN ERRAND THAT HAS ALREADY LANDED IS NOT RE-ISSUED (tracker-8352ce91). This
         # pass used to write `travel_npc = 'vendor'` on every cycle regardless,
         # and nothing anywhere ever wrote it back to empty. `hold` therefore
         # does nothing rather than writing the same word again: a fresh write
@@ -18999,11 +18999,11 @@ class Bridge(discord.Client):
         # THE RETURN VALUE IS READ. The economy guard in _write_trade_errand
         # only retasks an IDLE traveller, so this write is a no-op while the
         # town trip owns `travel_npc = 'repair'` - which is a legitimate
-        # outcome and the exact thing infra#3464 called silent. It was still
+        # outcome and the exact thing tracker-54ec8bfe called silent. It was still
         # silent afterwards: the caller hardcoded `aimed = True` and threw
         # the answer away.
         #
-        # AND IT GOES THROUGH THE TOWN SLOT (infra#3703), which is where
+        # AND IT GOES THROUGH THE TOWN SLOT (tracker-8cabd791), which is where
         # "somebody else's errand" stopped being the end of the sentence:
         # the slot says whose, for how long, and what ends it.
         #
@@ -19035,7 +19035,7 @@ class Bridge(discord.Client):
 
         wow-overseer#241 releases a quest item once no open quest wants it,
         and a priced one then sells. An UNPRICED one never could, so it sat
-        in the bags for ever (mod-overseer#614). `bag_pressure` picks those
+        in the bags for ever (tracker-bb9e82a5). `bag_pressure` picks those
         stacks, `item_plan` drops any the world already answered, and the
         world re-checks the holder's quest log before it destroys anything.
         No vendor is needed, so this runs before every vendor gate.
@@ -19068,7 +19068,7 @@ class Bridge(discord.Client):
 
     async def _hand_gear(self, gear_rows: list, worn: list, names: list,
                          jev_plan=None, freeables=None) -> None:
-        """Move every carried piece that suits a sibling better (infra#3464).
+        """Move every carried piece that suits a sibling better (tracker-54ec8bfe).
 
         THE VERB FOLLOWS WHERE THE TWO OF THEM ARE STANDING. It was always
         kind='trade', because DoTrade drives the core's WorldSession trade
@@ -21248,17 +21248,17 @@ class Bridge(discord.Client):
                                   waiting: int = 0,
                                   party: list | None = None,
                                   planned: dict | None = None) -> str:
-        """Aim, hold or hand back the bank pass's `banker` errand (infra#3728).
+        """Aim, hold or hand back the bank pass's `banker` errand (tracker-2ecc0e42).
 
         THE HALF THAT WAS NEVER BUILT, HERE TOO. `banker` is one of the four
         aims `OverseerDecisions::IsMaintenanceErrand` covers, so mod-overseer
         reaches "errand done, releasing" on arrival and then deliberately skips
-        the column write (infra#3655) - its own comment names the bridge as the
+        the column write (tracker-69680773) - its own comment names the bridge as the
         side that "owns the column too and clears it", and the bridge never did
         in any of the four passes. One writer that only ever sets is a latch.
 
         LIFTED OUT WHOLE AND CALLED ABOVE THE `no moves` GATE, which is the
-        whole ordering argument of infra#3717 restated for this pass: an errand
+        whole ordering argument of tracker-1d25033d restated for this pass: an errand
         is finished BECAUSE the moves landed, and moves that landed are moves
         `bank.plan` no longer proposes, so the very cycle that should hand the
         column back is the cycle this pass used to return early on.
@@ -21266,11 +21266,11 @@ class Bridge(discord.Client):
         IT SETTLES ONLY `banker`. `travel_npc` is one slot several passes write
         and each must hand back what it wrote; releasing the town trip's
         `repair` or the sell pass's `vendor` from here is the cross-pass theft
-        `_write_trade_errand`'s guard exists to prevent (mod-overseer#438).
+        `_write_trade_errand`'s guard exists to prevent (tracker-19007087).
 
         IT HAS AN ARRIVAL TEST NOW, AND THE SENTENCE THAT SAID IT NEEDED NONE
         IS QUOTED RATHER THAN DELETED, because the correction is unreadable
-        without it (infra#3815). It said:
+        without it (tracker-77e7141e). It said:
 
             "NO ARRIVAL TEST, AND THAT IS NOT AN OVERSIGHT ... A bank row is
             written from wherever the family is standing and waits `pending`
@@ -21291,7 +21291,7 @@ class Bridge(discord.Client):
         THE ARRIVAL IS READ THROUGH `_fetch_town`, which is what
         `_settle_vendor_errand` asks one counter over (`town.vendor`) and reads
         the live snapshot rather than the quarter-hour-stale save timer. A
-        banker is a creature, so it is this reader and not infra#3804's
+        banker is a creature, so it is this reader and not tracker-b6d606af's
         `travel.vault_in_reach`, which judges a GAMEOBJECT spawn row.
         """
         leader_town = await asyncio.to_thread(_fetch_town, leader)
@@ -21315,12 +21315,12 @@ class Bridge(discord.Client):
         if routed:
             return step
         if step == bank.BANK_ERRAND_AIM:
-            # THE RETURN VALUE IS READ, the same defect infra#3660 fixed in the
+            # THE RETURN VALUE IS READ, the same defect tracker-a369cc8a fixed in the
             # guild bank pass. An economy errand may only retask an IDLE
             # traveller, so this write is a no-op while another town pass owns
-            # the column - a real, expected refusal (infra#3703) that was
+            # the column - a real, expected refusal (tracker-8cabd791) that was
             # invisible for as long as nobody logged it.
-            # THROUGH THE TOWN SLOT (infra#3703): the refusal is now a turn in
+            # THROUGH THE TOWN SLOT (tracker-8cabd791): the refusal is now a turn in
             # a queue with a lease on it rather than a race this pass lost.
             # AND THE DISTANCE MAKES A BANKER IN THE SAME TOWN A SHORT STOP
             # (townslot.STOP_CLAIMANTS), the way the mail pass's does.
@@ -21343,7 +21343,7 @@ class Bridge(discord.Client):
             )
         elif step == bank.BANK_ERRAND_HOLD:
             # THE TWO HOLDS READ IDENTICALLY IN A LOG AND ARE DIFFERENT STATES
-            # (infra#3815): "rows are executing" and "the leader has just
+            # (tracker-77e7141e): "rows are executing" and "the leader has just
             # arrived and the rows are written below". A person watching a trip
             # that never lands needs to know which one this is.
             log.info(
@@ -21389,12 +21389,12 @@ class Bridge(discord.Client):
         queue that outlives the journey is the failure this ordering avoids.
 
         BUT THE ROWS ARE NOT WRITTEN IN THE SAME BREATH ANY MORE, AND THE
-        SENTENCE THAT SAID THEY WERE IS THE WHOLE DEFECT (infra#3815). This
+        SENTENCE THAT SAID THEY WERE IS THE WHOLE DEFECT (tracker-77e7141e). This
         paragraph used to end:
 
             "So the errand goes to the leader, every character's rows are
             queued together, and each command stays pending until its holder
-            reaches the counter (mod-overseer#209, infra#3311)."
+            reaches the counter (tracker-9d33730d, tracker-edb0a11b)."
 
         Nothing stays pending - `bank.errand_step` carries the C++ and the
         measurement, and the short of it is that DoBank refuses the row where
@@ -21403,7 +21403,7 @@ class Bridge(discord.Client):
         stood 437 yards from the nearest banker.
 
         SO IT AIMS ON ONE CYCLE AND QUEUES ON A LATER ONE, the shape
-        `_vendor_once` and `_auction_once` already have and infra#3804 gave the
+        `_vendor_once` and `_auction_once` already have and tracker-b6d606af gave the
         guild vault. The reach question is asked PER MOVER, because
         `BankerInReach(who, ...)` measures the character whose row it is - the
         same reason `_vendor_once` calls `_fetch_town` per seller.
@@ -21414,7 +21414,7 @@ class Bridge(discord.Client):
         would never be attempted at all. Slack costs lateness, never a wrong
         decision.
 
-        AND THE ERRAND IS HANDED BACK WHEN THE TRIP IS OVER (infra#3728). It
+        AND THE ERRAND IS HANDED BACK WHEN THE TRIP IS OVER (tracker-2ecc0e42). It
         never was: `banker` is a maintenance errand as far as mod-overseer is
         concerned, so the module refuses to clear the column on arrival and
         expects the bridge to. `_settle_bank_errand` does that, and it runs
@@ -21433,7 +21433,7 @@ class Bridge(discord.Client):
             return
         bank_plan = await asyncio.to_thread(_plan_bank, names)
         _log_changed("bank", bank_plan.notes, tuple(sorted(names)), capped=False)
-        # `_head_now()` RATHER THAN bonds.head_of_family() (infra#3553, same
+        # `_head_now()` RATHER THAN bonds.head_of_family() (tracker-4aa17e69, same
         # defect #3554 fixed in _vendor_once). The two differ exactly when it
         # matters: `_head_now` is what `_mark_party_leader` writes into
         # `lead` and what `_give_them_a_life` reads to decide who carries
@@ -21447,19 +21447,19 @@ class Bridge(discord.Client):
         # the errand budget into a 900s refusal every cycle - every personal
         # bank on the realm sat empty because of it.
         #
-        # READ BEFORE THE `no moves` GATE NOW (infra#3728). An errand this pass
+        # READ BEFORE THE `no moves` GATE NOW (tracker-2ecc0e42). An errand this pass
         # left standing has to be handed back on the cycle it is finished, and
         # the cycle it is finished is very often the cycle there is nothing left
         # to bank - so every step of the settling has to sit ABOVE that return
         # or it could never fire. Same ordering bug, same reasoning, as
-        # infra#3717's `_settle_vendor_errand`.
+        # tracker-1d25033d's `_settle_vendor_errand`.
         # THE RETRY WINDOW IS READ BEFORE THE ERRAND IS SETTLED, because it is
         # half of "has this trip anything left to ask for": a move bank.plan
         # proposes again because `character_inventory` has not been flushed yet
         # is not a reason to keep walking to a banker.
         seen = await asyncio.to_thread(_recent_bank_keys, GIVE_RETRY_MINUTES)
         # AND WHO THE WORLD CAN SEE AT ALL, THE OTHER HALF OF THAT QUESTION
-        # (infra#3815). Without it the gate below would build a new latch -
+        # (tracker-77e7141e). Without it the gate below would build a new latch -
         # `bank.errand_step` has the argument. `_fetch_positions` returns only
         # snapshot rows fresher than a minute, so this also ends the 17
         # all-time `target not online` rows.
@@ -21515,14 +21515,14 @@ class Bridge(discord.Client):
             log.info("bank: nothing to put down and nothing to fetch back")
             return
         # THE ROW IS ONLY WRITTEN WHERE IT CAN WORK, AND "WHERE" IS THE MOVER'S
-        # OWN FEET (infra#3815; the docstring has the reasoning). One answer
+        # OWN FEET (tracker-77e7141e; the docstring has the reasoning). One answer
         # per character rather than one per row: several rows share a holder
         # and the counter does not move between them.
         #
         # A READ PER MOVER, AND NOT BATCHED, WHICH IS A DECISION (Grug Elder
         # marked it as a query in a loop). `_vendor_once` reads the same table
         # the same way per SELLER, and batching would mean a second town
-        # reader keyed on a name list - the third reader infra#3815 exists to
+        # reader keyed on a name list - the third reader tracker-77e7141e exists to
         # avoid. The cost is bounded by the family, not by the queue: at most
         # five reads, once per BANK_CYCLE_SECONDS (600).
         walking = []
@@ -21540,7 +21540,7 @@ class Bridge(discord.Client):
                 fresh.append(move)
         if walking:
             # LOGGED: a pass that writes nothing and a broken one look
-            # identical otherwise (infra#3660, restated for the rows).
+            # identical otherwise (tracker-a369cc8a, restated for the rows).
             log.info(
                 "bank: %s has no banker within %d yards of where the world can "
                 "see them, so no row is queued for them until the walk lands - "
@@ -21741,7 +21741,7 @@ class Bridge(discord.Client):
         return len(fresh)
 
     async def _bank_loop(self) -> None:
-        """Keep the family's bank in use (mod-overseer#207).
+        """Keep the family's bank in use (tracker-b19cc813).
 
         Own loop and own clock, the same reasoning as _vendor_loop: a failed
         pass is logged and retried rather than swallowed, because a bank pass
@@ -21789,26 +21789,26 @@ class Bridge(discord.Client):
     async def _guild_bank_once(self, cohort=None) -> None:
         """One pass of the guild bank: park gold above each character's float.
 
-        Deposits (mod-overseer#437, infra#2831), and the one withdrawal the
+        Deposits (tracker-69cb10b8, tracker-b7bb15e4), and the one withdrawal the
         guild's forecast asks for: a stack the vault holds past what the guild
         will eat is taken out by a member whose rank may, for clearance to
         list (bankforecast.plan_withdrawals). Gold is never withdrawn here.
 
         THE AIM IS SHAPED LIKE _bank_once'S AND THE ROWS ARE NOT. Only the
-        leader can be aimed (followers arrive by following, mod-overseer#209),
+        leader can be aimed (followers arrive by following, tracker-9d33730d),
         so the errand goes to the leader once and the other four arrive behind
         it - but the rows are not written in the same breath.
 
         THE SENTENCE THAT USED TO SIT HERE WAS FACTUALLY WRONG, AND IT IS WHY
-        NOBODY LOOKED (infra#3804). It said every character's deposit row was
+        NOBODY LOOKED (tracker-b6d606af). It said every character's deposit row was
         "queued alongside it, each staying pending until its holder reaches
-        the vault (`GuildBankInReach`, mod-overseer#441)". Nothing waits. The
+        the vault (`GuildBankInReach`, tracker-43ff4bfd)". Nothing waits. The
         row is answered on the next poll from wherever that character stands
         AT THAT INSTANT - DoGuild's own comment says so, "this executor moves
         the money where the character already stands, or names why it cannot"
         - and a failed `GuildBankInReach` goes to `refuse()`, a one-argument
         lambda that writes `status='refused'` and returns. No retry class of
-        the kind mod-overseer#230 gave `vendor not in range`, and nothing puts
+        the kind tracker-f0240794 gave `vendor not in range`, and nothing puts
         the row back to `pending`. It is terminal. So every row this pass ever
         wrote died about a second later, before anybody had walked a yard: 73
         of them on wow-dev in 24 hours, and zero deliveries all-time.
@@ -21826,10 +21826,10 @@ class Bridge(discord.Client):
         than a minute, so a character the world is not ticking is not queued -
         the other 36 rows in the same day, `target not online`.
 
-        AND THE AIM IS THE VAULT'S OWN SPAWN, NOT A ROLE KEYWORD (infra#3702).
+        AND THE AIM IS THE VAULT'S OWN SPAWN, NOT A ROLE KEYWORD (tracker-9b3c4299).
         Two previous fixes here argued about which KEYWORD to write - `guild
         bank` (never defined) and then `guild banker` (defined on both sides,
-        infra#3657) - and both were answering the wrong question, because no
+        tracker-e7063bc5) - and both were answering the wrong question, because no
         keyword can work. Counted against the live world database:
 
             SELECT COUNT(*) FROM acore_world.creature_template
@@ -21860,19 +21860,19 @@ class Bridge(discord.Client):
         bank pass skips one: pulling the leader out to bank is how the party
         spreads.
 
-        THE AIM RESULT IS LOGGED, NOT DISCARDED (infra#3660 follow-up).
+        THE AIM RESULT IS LOGGED, NOT DISCARDED (tracker-a369cc8a follow-up).
         `_write_trade_errand` returns whether the aim was actually taken -
         every other economy pass tonight (craft_supply, the vendor pass) logs
         that return, and this one silently dropped it, which is exactly the
         "written and unread" failure mode `_write_trade_errand`'s own
-        docstring already warns about for a different caller (infra#3464).
+        docstring already warns about for a different caller (tracker-54ec8bfe).
         A leader who already carries the party's OWN standing vendor/repair
         errand is a real, expected reason `_write_trade_errand` refuses -
         `ECONOMY_ERRANDS` only retasks an idle traveller - but until this
         logged it, that refusal was invisible: the guild bank could starve
         for as long as the leader's other errand ran and nothing said so.
 
-        SETUP AND DEPOSIT SHARE ONE WALK, AND THAT IS NEW (infra#4198). The
+        SETUP AND DEPOSIT SHARE ONE WALK, AND THAT IS NEW (tracker-232f234a). The
         tab purchase and the per-rank `grant-deposit` rows used to be decided
         in a block ahead of this one that returned on every path, so while
         `plan_setup` had anything left to ask for, `plan_deposits` was never
@@ -21908,7 +21908,7 @@ class Bridge(discord.Client):
         setup = await asyncio.to_thread(_fetch_guild_bank_setup, names)
         purchased_tabs = int(setup["purchased_tabs"]) if setup else 0
         # SETUP IS AN ERRAND TO THE SAME PLACE, NOT A GATE IN FRONT OF THE
-        # DEPOSIT (infra#4198). This used to be an `if setup: ... return` block
+        # DEPOSIT (tracker-232f234a). This used to be an `if setup: ... return` block
         # that ran BEFORE `plan_deposits` and returned on every one of its
         # paths, so for as long as `plan_setup` had anything left to say,
         # `plan_deposits` was never called at all - not starved, not refused,
@@ -21960,7 +21960,7 @@ class Bridge(discord.Client):
         actions = await _queue_remote_setup(actions, cohort)
         if in_run:
             return
-        # THE TAB COUNT WAS ALREADY IN HAND AND WAS NEVER PASSED (infra#4198).
+        # THE TAB COUNT WAS ALREADY IN HAND AND WAS NEVER PASSED (tracker-232f234a).
         # `plan_deposits` defaults `guild_has_tab` to False - the cautious
         # answer, which reserves `FLOAT_COPPER + TAB0_COST_COPPER` - and this
         # caller never told it otherwise, so every member went on holding 110
@@ -21968,7 +21968,7 @@ class Bridge(discord.Client):
         # `guild_bank_tab` row for guild 23 since 2026-09-19). Live that is not
         # a rounding error: it excluded the leader outright at 98 gold and cut
         # roughly 100 gold off each of the other four. `_fetch_guild_bank_setup`
-        # has counted `guild_bank_tab` since infra#3713 and the count was being
+        # has counted `guild_bank_tab` since tracker-931dae3c and the count was being
         # spent on `plan_setup` alone. Wiring it here is the step
         # `plan_deposits`' own docstring anticipated: "wiring that read in later
         # can only ever release gold, never strand it".
@@ -22009,7 +22009,7 @@ class Bridge(discord.Client):
         if (not fund and not withdrawals
                 and _gold_waits_for_a_vault(actions, items, deposits, cohort)):
             return
-        # ONE POSITION READ, FOR TWO QUESTIONS (infra#3804): which map the
+        # ONE POSITION READ, FOR TWO QUESTIONS (tracker-b6d606af): which map the
         # LEADER aims from, and whether each DEPOSITOR is at the vault now.
         # `_fetch_positions` batches, so this is the one query it always was.
         positions = await asyncio.to_thread(
@@ -22048,13 +22048,13 @@ class Bridge(discord.Client):
         # core's own interact gate, and one answer to it is better than two.
         #
         # IT IS THE LEADER'S DISTANCE, so it decides only whether the pass
-        # keeps going (infra#3804): which rows get written is asked again
+        # keeps going (tracker-b6d606af): which rows get written is asked again
         # below, per depositor, because an arrived leader never meant five.
         # Through that same reader rather than `spawn["d2"]`, which is this
         # same distance for this same leader: one answer, one function.
         at_the_vault = travel.spawn_in_reach(spawn, where, TOWN_COUNTER_YARDS)
         if not aimed and not at_the_vault:
-            # WHAT HOLDS THE COLUMN, NOT JUST THAT SOMETHING DOES (infra#3702).
+            # WHAT HOLDS THE COLUMN, NOT JUST THAT SOMETHING DOES (tracker-9b3c4299).
             # The predecessor of this line said "already on another errand"
             # and stopped there, so the one fact needed to tell a starved
             # pass from a broken one - WHICH errand, and therefore whether it
@@ -22062,7 +22062,7 @@ class Bridge(discord.Client):
             # reader had to go and measure it by hand. An economy errand may
             # only retask an IDLE traveller (see _write_trade_errand), so a
             # leader holding any other one outranks this pass indefinitely.
-            # That starvation was infra#3703's, and the answer it took is the
+            # That starvation was tracker-8cabd791's, and the answer it took is the
             # town slot: this pass is now in a queue with a lease on the
             # holder, so a live errand still wins - measured on wow-dev the
             # leader's `vendor` errand was delivering sales, not a leftover -
@@ -22073,7 +22073,7 @@ class Bridge(discord.Client):
                                    (actions, deposits, items, withdrawals))
             return
         if not at_the_vault:
-            # AIMED BUT STILL WALKING, WHICH IS ITS OWN ANSWER (infra#3713).
+            # AIMED BUT STILL WALKING, WHICH IS ITS OWN ANSWER (tracker-931dae3c).
             # The arm above reports STARVATION - no column, nobody moving. This
             # one reports a journey in progress, and the two used to be one
             # branch that fell through to queueing. The leader-level gate is
@@ -22081,7 +22081,7 @@ class Bridge(discord.Client):
             # refused by the core on range, exactly as a deposit would be.
             #
             # The per-depositor `spawn_in_reach` below is NOT made redundant by
-            # this: an arrived leader never meant five (infra#3804), so this
+            # this: an arrived leader never meant five (tracker-b6d606af), so this
             # decides whether the pass proceeds at all and that one decides
             # which rows get written.
             log.info(
@@ -22091,7 +22091,7 @@ class Bridge(discord.Client):
                 "comes back 'no guild bank in reach' a second later",
                 leader, vault.aim, len(actions), len(deposits))
             return
-        # THE ARRIVAL IS SPENT ON BOTH ERRANDS (infra#4198). The leader is at
+        # THE ARRIVAL IS SPENT ON BOTH ERRANDS (tracker-232f234a). The leader is at
         # the vault, which is the one expensive thing this pass ever buys, and
         # it used to be spent on a single setup row or on deposits but never
         # on both. Setup keeps its ONE-ACTION-PER-ARRIVAL rate limit - the
@@ -22126,7 +22126,7 @@ class Bridge(discord.Client):
             if (deposit.name, command) in seen:
                 continue
             # THE ROW IS ONLY WRITTEN WHERE IT CAN WORK, AND THE HOLDER IS WHO
-            # IT HAS TO WORK FOR (infra#3804; the docstring has the reasoning
+            # IT HAS TO WORK FOR (tracker-b6d606af; the docstring has the reasoning
             # and the measurement).
             if not travel.spawn_in_reach(
                     spawn, positions.get(deposit.name), TOWN_COUNTER_YARDS):
@@ -22138,7 +22138,7 @@ class Bridge(discord.Client):
                                 saving)
         if walking:
             # LOGGED: a pass that writes nothing and a broken one look
-            # identical otherwise (infra#3660, restated for the rows).
+            # identical otherwise (tracker-a369cc8a, restated for the rows).
             log.info(
                 "guild bank: %s not within %d yards of the vault at %s, so no "
                 "deposit is queued for them until the walk lands - one written "
@@ -22301,8 +22301,8 @@ class Bridge(discord.Client):
     async def _recruit_once(self) -> None:
         """One pass of the recruit sweep: shortlist, or invite, or say why not.
 
-        infra#3651, and the thing it turns from manual into unattended. The
-        `shortlist` and `invite` verbs have existed since mod-overseer#413 but
+        tracker-a718cbb0, and the thing it turns from manual into unattended. The
+        `shortlist` and `invite` verbs have existed since tracker-9fff177c but
         only ever ran when somebody wrote a row by hand, and nobody ever had -
         measured against the live command log, not one `shortlist` or `invite`
         row has ever been issued.
@@ -22315,7 +22315,7 @@ class Bridge(discord.Client):
         recruit.plan_recruit for the gate order.
 
         EVERY OUTCOME IS LOGGED, INCLUDING THE ONES WHERE NOTHING HAPPENS.
-        infra#3651's complaint about the manual path is that a quiet day and a
+        tracker-a718cbb0's complaint about the manual path is that a quiet day and a
         broken loop look identical, so `wait` carries a reason and it is logged
         at info rather than swallowed.
 
@@ -22411,7 +22411,7 @@ class Bridge(discord.Client):
         # come off `result`, which on a `shortlist` action is by definition the
         # STALE one being replaced - so this line can read "queued shortlist 20
         # ... - roster 40 of 40" while the whole point of the row is that 40 of
-        # 40 is no longer believed. infra#4215 cost a day to a log line that was
+        # 40 is no longer believed. tracker-e42b78a9 cost a day to a log line that was
         # true about its own cache and silent about being one; saying whose
         # number it is costs six words.
         log.info(
@@ -22429,7 +22429,7 @@ class Bridge(discord.Client):
         A quester's reset is a `kind='naturalize'` row on the quester itself,
         which the module runs offline.
         Renames wait for TEAM_RENAMES=on, because a `rename-to` row reaching a
-        module without the verb (mod-overseer#852) would be read as a job.
+        module without the verb (tracker-bc5c949c) would be read as a job.
         """
         renames_on = os.environ.get("TEAM_RENAMES", "off") == "on"
         pending = await asyncio.to_thread(_team_pending)
@@ -22963,7 +22963,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _recruit_loop(self) -> None:
-        """Recruit toward the guild's target size, unattended (infra#3651).
+        """Recruit toward the guild's target size, unattended (tracker-a718cbb0).
 
         THE CADENCE IS THE RATE LIMIT'S PARTNER, NOT A SECOND ONE. The pass
         runs every five minutes so that a stale shortlist is refreshed
@@ -22973,10 +22973,10 @@ class Bridge(discord.Client):
         rather than against this timer. A limit that lived in a loop's sleep
         would be reset by every restart.
 
-        NOT ONCE A DAY, which is what infra#3651 asked for when the target
+        NOT ONCE A DAY, which is what tracker-a718cbb0 asked for when the target
         roster was 15. Thirty-five seats at one invite a day is thirty-five
         days. See recruit.py's docstring for the argument, and the comment on
-        infra#3650.
+        tracker-d759c064.
 
         No `travel_npc` stagger: this pass never writes that column, so it
         does not compete with the vendor, bank, guild-bank or craft-supply
@@ -23068,7 +23068,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _guild_bank_loop(self) -> None:
-        """Keep the guild bank fed (mod-overseer#437, infra#2831).
+        """Keep the guild bank fed (tracker-69cb10b8, tracker-b7bb15e4).
 
         Own loop and own clock, the same reasoning as _bank_loop.
         """
@@ -23093,7 +23093,7 @@ class Bridge(discord.Client):
         guildwork.py decides who posts, how much and why not; this reads the
         facts and writes rows. The only rows written are the module's
         `walk-to-mailbox` walk for a bot off the roster
-        (quadseven/mod-overseer#570) and, once the walk reads 'applied', one
+        (tracker-37b1d492) and, once the walk reads 'applied', one
         `send money:` letter to the guild master. The family's own mail and
         guild-bank passes take it from there. Never a give, never a GM
         command.
@@ -23233,8 +23233,8 @@ class Bridge(discord.Client):
         this reads the letters family members sent to the guild's designated
         crafters, and `crafters.visits` picks who walks. The rows are the
         module's own, the ones a player's actions map to: a `walk-to-mailbox`
-        row (quadseven/mod-overseer#570), a `take-item` row per recipe, then
-        a `use guid:` row that learns it (kind='cast', mod-overseer#467).
+        row (tracker-37b1d492), a `take-item` row per recipe, then
+        a `use guid:` row that learns it (kind='cast', tracker-83d94e87).
         Never a give, never a GM command.
         """
         own = sorted((await asyncio.to_thread(_protected_guids)).values())
@@ -23388,7 +23388,7 @@ class Bridge(discord.Client):
 
         guildpost.visits decides who; the rows are the module's own, the ones
         a player's actions map to: a `walk-to-mailbox` row
-        (quadseven/mod-overseer#570), then a `take-item` row per attachment.
+        (tracker-37b1d492), then a `take-item` row per attachment.
         Never a give.
         """
         own = sorted((await asyncio.to_thread(_protected_guids)).values())
@@ -23776,7 +23776,7 @@ class Bridge(discord.Client):
         guildcorps.py decides who holds which post and what each tailor does
         next; this reads the facts and writes the rows a step names. Every row
         is a player's own verb: the module's walk to a mailbox, a trainer or a
-        vendor (quadseven/mod-overseer#570 and quadseven/mod-overseer#621), a
+        vendor (tracker-37b1d492 and tracker-ea375a85), a
         `send` or `take-item` letter, a `buy` at the counter, a `use` of a
         carried pattern, or a cast of a recipe the character knows. Never a
         give, never a GM command.
@@ -24285,7 +24285,7 @@ class Bridge(discord.Client):
         guildjobs.py decides who does what and why not; this reads the facts
         and writes the rows a step names, through the same runner shape the
         corps uses. Every row is a player's own verb: the module's walk to a
-        trainer, a vendor, a mailbox or a spawn (quadseven/mod-overseer#570,
+        trainer, a vendor, a mailbox or a spawn (tracker-37b1d492,
         #621, #707), a `buy`, a `send` or a `sell`. Never a give, never a GM
         command, never a coordinate this process computed: a field is a node
         spawn and a door is a meeting stone spawn, named by id.
@@ -25098,7 +25098,7 @@ class Bridge(discord.Client):
 
         The corps runner's shape (`_run_corps_step`), with this pass's own log
         prefix and busy map, and one more reading: a worldserver older than
-        quadseven/mod-overseer#707 answers a spawn walk `unknown job mode` and
+        tracker-cc126294 answers a spawn walk `unknown job mode` and
         a sale walk `malformed walk-to-vendor command`, and that walk is not
         asked again for guildroute.WALK_UNSUPPORTED_SECONDS. A step whose last
         asks were refused waits out the shared retry gate (retrygate.py).
@@ -25923,7 +25923,7 @@ class Bridge(discord.Client):
 
     def _note_job_walk_unsupported(self, step, row, detail: str) -> None:
         """A spawn or sale walk this worldserver does not know: not asked again
-        for guildroute.WALK_UNSUPPORTED_SECONDS (quadseven/mod-overseer#707)."""
+        for guildroute.WALK_UNSUPPORTED_SECONDS (tracker-cc126294)."""
         which = guildjobs.unsupported_walk(row.kind, row.command, detail)
         if not which:
             return
@@ -26008,7 +26008,7 @@ class Bridge(discord.Client):
     async def _mail_once(self, cohort=None) -> None:
         """One pass of the mail: collect what is already addressed to the family.
 
-        infra#3741, and the third shipped-but-uncalled executor this package has
+        tracker-fe07f30a, and the third shipped-but-uncalled executor this package has
         had to go back for. `kind='mail'` has carried five verbs since
         mod-overseer's mail migration and no process had ever written one row of
         it; measured 2026-09-13 the family's own mailboxes held 21 letters, 9
@@ -26018,7 +26018,7 @@ class Bridge(discord.Client):
         pass can all finally see.
 
         THE AIM IS SHAPED LIKE _guild_bank_once'S AND THE ROWS ARE NOT. Only the
-        leader can be aimed (followers arrive by following, mod-overseer#209), so
+        leader can be aimed (followers arrive by following, tracker-9d33730d), so
         the errand goes to the leader once and the other four arrive behind it.
         And the aim is a GROUND aim for the same reason the vault's is: a mailbox
         on 3.3.5 is a gameobject, `TravelRoles()` has no `mailbox` keyword to
@@ -26027,7 +26027,7 @@ class Bridge(discord.Client):
         one is the spawn's own surveyed position through `travel.mailbox_aim`.
 
         THE SENTENCE THAT USED TO FINISH THAT PARAGRAPH WAS FACTUALLY WRONG,
-        AND SO WAS THE ONE #3788 PUT IN FRONT OF A REVIEWER (infra#3830). It
+        AND SO WAS THE ONE #3788 PUT IN FRONT OF A REVIEWER (tracker-5328e41c). It
         said the errand went to the leader "and every character's take is
         queued alongside it, each staying pending until its holder reaches a
         mailbox"; the PR body said this pass "fails safe (queues nothing until
@@ -26041,11 +26041,11 @@ class Bridge(discord.Client):
         (`FindMailboxInReach` runs before the verb branches, because all five
         handlers open with `CanOpenMailBox`), and an empty sweep goes to
         `refuse()`, a one-argument lambda that describes the row and returns.
-        mod-overseer#230 took the push-back-to-`pending` path out of every verb
+        tracker-f0240794 took the push-back-to-`pending` path out of every verb
         in that module - "a retry that keeps its place at the head of a FIFO is
         not a retry, it is a lock" - so the row is terminal where it stands.
         `MailRefusalRetryable` DOES class this refusal retryable, and that is
-        the one real difference from infra#3804's vault: it is a flag carried
+        the one real difference from tracker-b6d606af's vault: it is a flag carried
         OUT in the result JSON for the SENDER to act on, not something that
         moves a row. The only thing on this side that acts on it is
         `_recent_mail_keys`, which suppresses an identical take for
@@ -26053,7 +26053,7 @@ class Bridge(discord.Client):
         budget. So a take written early does not merely die - it takes the
         retry window and the bag room with it.
 
-        MEASURED, MINUTES AFTER THIS PASS FIRST RAN ON THE REALM (infra#3830):
+        MEASURED, MINUTES AFTER THIS PASS FIRST RAN ON THE REALM (tracker-5328e41c):
         ten takes written at 04:22:43, ten `mailbox not in range` answered 0.8
         seconds later, zero delivered all-time. Ten minutes on, the five were
         still 1,092 to 1,140 yards from the nearest mailbox on their own map.
@@ -26064,7 +26064,7 @@ class Bridge(discord.Client):
         ordinary cycle where the walk has nearly landed.
 
         SO IT AIMS ON ONE CYCLE AND QUEUES ON A LATER ONE, the shape
-        `_vendor_once` and `_auction_once` already have and infra#3804 gave the
+        `_vendor_once` and `_auction_once` already have and tracker-b6d606af gave the
         guild vault. The reach question is asked PER TAKER, because
         `FindMailboxInReach(who, ...)` sweeps around the character whose row it
         is - the same reason `_vendor_once` calls `_fetch_town` per seller.
@@ -26092,10 +26092,10 @@ class Bridge(discord.Client):
         cycle, and a take queued into that is a row whose only possible answer is
         `mailbox not in range` - which is precisely the queue of 84 dead
         `no guild bank in reach` rows the guild bank pass manufactured before
-        infra#3702. The plan is still computed first, because its notes are the
+        tracker-9b3c4299. The plan is still computed first, because its notes are the
         only thing that can say the mailboxes were empty rather than unreachable.
 
-        AND THAT HEADING IS A SMALLER CLAIM THAN IT READS AS (infra#3830).
+        AND THAT HEADING IS A SMALLER CLAIM THAN IT READS AS (tracker-5328e41c).
         "Actually stand at a mailbox" is what a reader takes from it and is not
         what the paragraph under it proves: every refusal it names comes from
         `travel.mailbox_aim`, which asks whether a mailbox EXISTS on the
@@ -26141,12 +26141,12 @@ class Bridge(discord.Client):
             await self._mail_member_walks(mail_plan.takes, seen, cohort)
             return
 
-        # `_head_now()` RATHER THAN bonds.head_of_family(), the defect infra#3553
-        # found in the vendor pass and infra#3554 fixed: `_head_now` names the
+        # `_head_now()` RATHER THAN bonds.head_of_family(), the defect tracker-4aa17e69
+        # found in the vendor pass and tracker-b3635dcf fixed: `_head_now` names the
         # character that actually carries `new rpg` and can therefore walk, where
         # the seniority answer is a static table that named a follower for six
         # hours while the real leader was on a trade errand.
-        # ONE POSITION READ, FOR TWO QUESTIONS (infra#3830): which map the
+        # ONE POSITION READ, FOR TWO QUESTIONS (tracker-5328e41c): which map the
         # LEADER aims from, and whether each TAKER is at the mailbox now.
         # `_fetch_positions` batches, so this is the one query it always was.
         positions = await asyncio.to_thread(
@@ -26168,13 +26168,13 @@ class Bridge(discord.Client):
         if not post.aim:
             log.info("mail: nobody can be sent to a mailbox - %s", post.refused)
             return
-        # THROUGH THE TOWN SLOT, LIKE EVERY OTHER TOWN ERRAND (infra#3703,
-        # infra#3822). This pass and the town slot were written in parallel and
+        # THROUGH THE TOWN SLOT, LIKE EVERY OTHER TOWN ERRAND (tracker-8cabd791,
+        # tracker-1eb4a20b). This pass and the town slot were written in parallel and
         # merged eighty-six seconds apart, so it landed still writing the column
         # directly - which is not merely a broken invariant. A direct write is a
         # third racer for the family's one traveller, it takes no lease, it
         # answers to no turn order, and the aim it writes is a GROUND aim: the
-        # shape that had no terminal path at all until infra#3703 taught
+        # shape that had no terminal path at all until tracker-8cabd791 taught
         # `_release_trade_errand` to hand one back. Left as it was, the pass that
         # measured 21 letters waiting would have been the one pass nothing could
         # ever preempt, holding the column while the auction pass that BUYS what
@@ -26225,7 +26225,7 @@ class Bridge(discord.Client):
         # `CanOpenMailBox` is that same gate.
         #
         # IT IS THE LEADER'S DISTANCE, so it decides only whether the pass keeps
-        # going (infra#3830): which rows get written is asked again below, per
+        # going (tracker-5328e41c): which rows get written is asked again below, per
         # taker, because an arrived leader never meant five. Through the same
         # reader rather than the spawn's own `d2`, which is this same distance
         # for this same leader: one answer, one function.
@@ -26267,7 +26267,7 @@ class Bridge(discord.Client):
                 return
 
         # THE ROW IS ONLY WRITTEN WHERE IT CAN WORK, AND THE TAKER IS WHO IT HAS
-        # TO WORK FOR (infra#3830; the docstring has the reasoning and the
+        # TO WORK FOR (tracker-5328e41c; the docstring has the reasoning and the
         # measurement). It decides the list this loop walks rather than sitting
         # inside it, so a take whose holder has not arrived never reaches
         # `_insert_mail` at all.
@@ -26671,7 +26671,7 @@ class Bridge(discord.Client):
             # ended the walk (a refusal, a stuck leader, a quest drive that
             # took over) and the write below starts it again. Only an EMPTY
             # column counts; another writer's aim is the lease's business
-            # (infra#3703). advance releases the errand at the bound. And an
+            # (tracker-8cabd791). advance releases the errand at the bound. And an
             # aim still standing over a walk the module put down counts too
             # (#3616): the module never erases an aim its book did not
             # claim, the stale aim fences every later aim, and the pass
@@ -26994,7 +26994,7 @@ class Bridge(discord.Client):
             return state
         # AN ABSENT HEAD IS A WAIT, NOT A FAILED START. mod-overseer holds the
         # family where it stands while its roster head is out of the world and
-        # lets no member lead in his place (mod-overseer#736), so no other
+        # lets no member lead in his place (tracker-123bd1f8), so no other
         # member can carry the walk. The capital is read on the head's own
         # snapshot, which he has none of, and treating that as "no capital"
         # ended the errand into its two-hour cooldown: measured on wow-dev
@@ -27719,7 +27719,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(TIDY_CYCLE_SECONDS)
 
     async def _mail_loop(self) -> None:
-        """Keep the family's mailboxes emptied (infra#3741).
+        """Keep the family's mailboxes emptied (tracker-fe07f30a).
 
         Own loop and own clock, the same reasoning as _bank_loop: a failed pass
         is logged and retried rather than swallowed, because a mail pass that has
@@ -27741,14 +27741,14 @@ class Bridge(discord.Client):
 
     async def _forge_once(self, cohort=None) -> None:
         """Stand the family at a Forge when somebody is holding a smelt errand
-        (infra#3748, part of infra#3731).
+        (tracker-29f4693e, part of tracker-a5cf68aa).
 
         THE WALK THAT UNBLOCKS SMELTING, AND IT IS `_guild_bank_once` WITH A
-        DIFFERENT WHERE CLAUSE. infra#3617 parked the forge/anvil question
+        DIFFERENT WHERE CLAUSE. tracker-7325b558 parked the forge/anvil question
         having concluded that reaching a spell-focus GameObject "means indexing
         GameObject spawns the same way creatures are indexed today - a new
         second index, not a one-line addition". That was already untrue when it
-        was written: infra#3702 shipped `_guild_bank_once`, which walks the
+        was written: tracker-9b3c4299 shipped `_guild_bank_once`, which walks the
         leader to a Guild Vault - a GAMEOBJECT, not a creature - by reading the
         nearest spawn out of `acore_world.gameobject` and handing its surveyed
         position to `travel.ground_aim`, producing the `at:<map>:<x>,<y>,<z>`
@@ -27756,7 +27756,7 @@ class Bridge(discord.Client):
         creature-only `_travelSpawns` index. This pass filters the same query
         by the focus id required by the active smelt.
 
-        AND SMELTING IS THE ONE CASE THAT NEEDS ONLY THE WALK. infra#3617's
+        AND SMELTING IS THE ONE CASE THAT NEEDS ONLY THE WALK. tracker-7325b558's
         other half is the Blacksmith Hammer: every Anvil-gated recipe also needs
         a tool equipped, an unsolved "swap it in and put the weapon back"
         problem, and that issue noted the travel half "could ship alone ... for
@@ -27778,17 +27778,17 @@ class Bridge(discord.Client):
         `job='craft'` is holding a recipe that actually needs a focus, and this
         pass then writes nothing at all. A background pass that latched
         `travel_npc` unconditionally is what pinned the family in a shop for
-        half an hour (infra#3703, infra#3708, infra#3728) and cost four release
+        half an hour (tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42) and cost four release
         fixes in one night; this one cannot, because on the overwhelming
         majority of passes it has nothing to ask for.
 
         ONE WRITER, AND THE GUARD IT NEEDS IS ALREADY THERE. The aim goes
         through `_write_trade_errand` like every other travel errand this
         process issues. No change to `_retaskable_from` is required and none was
-        made: infra#3702 already taught it that a ground aim is an economy
+        made: tracker-9b3c4299 already taught it that a ground aim is an economy
         errand (`travel.is_ground_aim`), so a forge aim takes the guarded branch
         that retasks only an IDLE traveller and can never blank an outstanding
-        `learn_skill`/`unlearn_skill` on its way past - which is mod-overseer#438's
+        `learn_skill`/`unlearn_skill` on its way past - which is tracker-19007087's
         bug, and the one `ECONOMY_ERRANDS`' own comment warns about re-creating
         one file over.
 
@@ -27898,7 +27898,7 @@ class Bridge(discord.Client):
         if not aimed:
             # WHAT IT IS COSTING, WHICH THE SLOT CANNOT SAY. `_claim_town_slot`
             # has already named the holder, its lease and the queue - that is
-            # the half infra#3702 added here and infra#3703 moved into one
+            # the half tracker-9b3c4299 added here and tracker-8cabd791 moved into one
             # place for all seven passes. What only this pass knows is WHO
             # cannot smelt because of it.
             log.info(
@@ -27934,7 +27934,7 @@ class Bridge(discord.Client):
         return craft_rhythm.town_stop_crafts(standing, held_by)
 
     async def _forge_loop(self) -> None:
-        """Keep a smelter standing at a forge (infra#3748).
+        """Keep a smelter standing at a forge (tracker-29f4693e).
 
         Own loop and own clock, the same reasoning `_guild_bank_loop` and
         `_craft_supply_loop` give for themselves.
@@ -28030,10 +28030,10 @@ class Bridge(discord.Client):
                 )
 
     async def _flight_learn_once(self) -> None:
-        """Send the family's traveller to learn one taxi node (infra#4206).
+        """Send the family's traveller to learn one taxi node (tracker-d1d515cf).
 
         THE CALLER THAT NEVER EXISTED. mod-overseer has understood
-        `travel_npc = 'flight master:<nodeId>'` since mod-overseer#388 and
+        `travel_npc = 'flight master:<nodeId>'` since tracker-6c98c31d and
         prints the exact aim it wants issued when a route is refused for a node
         nobody has discovered - "'flight master:40' would go learn it". In
         200,000 worldserver log lines the only aim kind this process has ever
@@ -28064,7 +28064,7 @@ class Bridge(discord.Client):
         reason the gathering walk takes its own. It stays preemptible:
         `_retaskable_from` calls a flight aim an economy errand, so a starved
         pass can take the column back once the lease lapses, which is
-        infra#3703's rule and not an exception to it.
+        tracker-8cabd791's rule and not an exception to it.
 
         BOUNDED, AND THE BOUND IS A COUNT OF WALKS. A node that has been walked
         to `FLIGHT_LEARN_ATTEMPTS` times without the taximask bit appearing is
@@ -28159,7 +28159,7 @@ class Bridge(discord.Client):
         log.info("flight: leader=%s - %s", leader, flightlearn.report(errand))
 
     async def _flight_learn_loop(self) -> None:
-        """Grow the family's flight network, one node at a time (infra#4206).
+        """Grow the family's flight network, one node at a time (tracker-d1d515cf).
 
         Own loop and own clock, the same reasoning `_forge_loop` and
         `_guild_bank_loop` give for themselves.
@@ -28188,12 +28188,12 @@ class Bridge(discord.Client):
     async def _settle_town_errand(self, names: list, leader: str, town,
                                   work_unasked: bool,
                                   cohort: str | None = None) -> str:
-        """Aim, hold or hand back the town trip's `repair` errand (infra#3728).
+        """Aim, hold or hand back the town trip's `repair` errand (tracker-2ecc0e42).
 
         THE OTHER END OF AN ERRAND THAT ONLY EVER HAD ONE. `_towntrip_once`
         wrote `travel_npc = 'repair'` unconditionally, before anything was
         planned, and nothing anywhere ever wrote it back - the same shape
-        infra#3708 found in the sell pass, in the same column, four passes deep.
+        tracker-8352ce91 found in the sell pass, in the same column, four passes deep.
         Measured on wow-dev 2026-09-13: the column was cleared by hand for all
         five at 18:47 and the family walked for the first time in ninety
         minutes; by about 18:52 the leader was re-armed as `repair` from HERE,
@@ -28212,7 +28212,7 @@ class Bridge(discord.Client):
         single slot several passes write and each of them must hand back what it
         wrote: releasing the sell pass's `vendor` from here would be exactly the
         cross-pass theft `_write_trade_errand`'s guard exists to prevent
-        (mod-overseer#438), and tests/test_vendor_errand.py pins the mirror of
+        (tracker-19007087), and tests/test_vendor_errand.py pins the mirror of
         this on the other side.
 
         THE AIM STILL GOES BEFORE ANY ROW THAT NEEDS ONE, which is why this is
@@ -28228,12 +28228,12 @@ class Bridge(discord.Client):
             bool(town.repairs), outstanding, work_unasked,
         )
         if step == towntrip.TOWN_ERRAND_AIM:
-            # THE RETURN VALUE IS READ, for the reason infra#3464 gave when it
+            # THE RETURN VALUE IS READ, for the reason tracker-54ec8bfe gave when it
             # was not: `_write_trade_errand`'s economy guard only retasks an
             # IDLE traveller, so this write is a no-op while the sell pass owns
             # `travel_npc = 'vendor'`. That is a legitimate outcome and a
-            # starvation worth seeing in the log (infra#3703), not a failure.
-            # THROUGH THE TOWN SLOT (infra#3703), which is what turns "the sell
+            # starvation worth seeing in the log (tracker-8cabd791), not a failure.
+            # THROUGH THE TOWN SLOT (tracker-8cabd791), which is what turns "the sell
             # pass owns the column" from a permanent answer into a turn.
             aimed = await self._claim_town_slot("towntrip", leader, "repair",
                                                  cohort=cohort)
@@ -28274,13 +28274,13 @@ class Bridge(discord.Client):
     async def _towntrip_once(self, cohort=None) -> None:
         """Repair and restock between two dungeon runs.
 
-        THE EXECUTORS SHIPPED WITHOUT A WRITER. mod-overseer#227 landed
+        THE EXECUTORS SHIPPED WITHOUT A WRITER. tracker-ba0944db landed
         `kind='repair'` and `kind='buy'`, both driven through the core's own
         handlers, and towntrip.plan has been complete and tested since
-        infra#3357 - and nothing has ever called it or written one of those
+        tracker-e94e4add - and nothing has ever called it or written one of those
         rows. Two working verbs with no producer is the whole of this pass.
 
-        AND kind='conjure' WAS THE THIRD OF THEM (infra#3464). mod-overseer#147
+        AND kind='conjure' WAS THE THIRD OF THEM (tracker-54ec8bfe). tracker-c6e00e57
         landed a verb that makes a party's food and water out of nothing, and
         nothing in this process has ever written one either, so the only
         conjuring on the realm was the mage feeding himself one stack at a time
@@ -28299,16 +28299,16 @@ class Bridge(discord.Client):
         pass needs no state of its own and survives a restart: every step is
         re-derived from the world.
 
-        AND THE ERRAND THAT GETS THEM THERE NOW HAS AN END (infra#3728). It used
+        AND THE ERRAND THAT GETS THEM THERE NOW HAS AN END (tracker-2ecc0e42). It used
         to be written unconditionally at the top of this pass and cleared by
         nobody, which made `travel_npc` a latch with an entry and no exit -
         mod-overseer reaches "errand done, releasing" on arrival and then
         deliberately skips the column write for a maintenance errand its aim book
-        never claimed (infra#3655), naming the bridge as the half that clears it.
+        never claimed (tracker-69680773), naming the bridge as the half that clears it.
         `_settle_town_errand` is that half. It is called ABOVE the insert loop so
         the aim still precedes any row that needs one, and above the
         `not trip.errands` return because that return is what a FINISHED trip
-        looks like - which is the ordering bug infra#3717 caught in the sell
+        looks like - which is the ordering bug tracker-1d25033d caught in the sell
         pass by running its own sequence model.
         """
         names, leader = await asyncio.to_thread(_family_of, cohort)
@@ -28316,7 +28316,7 @@ class Bridge(discord.Client):
             return
 
         # `_head_now()` RATHER THAN bonds.head_of_family() - same reasoning
-        # as the bank pass just above (infra#3553): the leader that can
+        # as the bank pass just above (tracker-4aa17e69): the leader that can
         # actually be walked to the repair counter is whoever `_head_now`
         # names this cycle, not the family's resting seniority answer, which
         # can be sitting on somebody else's errand right now.
@@ -28346,7 +28346,7 @@ class Bridge(discord.Client):
 
         # THE RETRY WINDOW IS READ BEFORE THE ERRAND IS SETTLED NOW, because it
         # is half of the answer to "has this trip anything left to ask for"
-        # (infra#3728). `_recent_town_keys` is what already stops a walk that
+        # (tracker-2ecc0e42). `_recent_town_keys` is what already stops a walk that
         # has not finished from filling the queue; the same window is what tells
         # a trip that is FINISHED from one that is about to start, and reading it
         # twice would be two answers to one question.
@@ -28368,7 +28368,7 @@ class Bridge(discord.Client):
 
         queued = 0
         # A CONJURED ITEM IS HANDED OVER IN PERSON OR NOT AT ALL (#189): the
-        # post refuses conjured items and mod-overseer#566 refuses a give
+        # post refuses conjured items and tracker-2c2c926f refuses a give
         # outside trade range, so a follower standing apart waits for the
         # next pass.
         waits = []
@@ -28392,7 +28392,7 @@ class Bridge(discord.Client):
                  queued, len(trip.errands), leader, _family_label(cohort))
 
     async def _towntrip_loop(self) -> None:
-        """Keep the family repaired and fed between runs (mod-overseer#226).
+        """Keep the family repaired and fed between runs (tracker-18b9d4a1).
 
         Own loop and own clock, the same reasoning as _vendor_loop and
         _bank_loop: a failed pass is logged and retried rather than swallowed,
@@ -28501,7 +28501,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(cycle)
 
     async def _narrate_events(self) -> None:
-        """The world narrates itself (infra#2602).
+        """The world narrates itself (tracker-118e3912).
 
         Consecutive snapshot polls are diffed by events.detect_events - pure
         delta logic, the LLM never decides what happened. At most ONE LLM
@@ -28580,7 +28580,7 @@ class Bridge(discord.Client):
                 )
             except Exception:
                 log.exception("event cycle failed; retrying next cycle")
-    # --- goal supervision (infra#2601): thin adapters over goals.py -------
+    # --- goal supervision (tracker-d7263519): thin adapters over goals.py -------
 
     async def _maybe_handle_goal(self, d: core.NLDirective, channel) -> bool:
         """Persist a goal (or cancel one) instead of issuing a command."""
@@ -28708,7 +28708,7 @@ class Bridge(discord.Client):
         """Apply one typed action from goals.reconcile.
 
         A TABLE RATHER THAN A CHAIN OF `elif isinstance`, and the change bought
-        two things beyond the tangle it untangled (infra#3731). goals.py has
+        two things beyond the tangle it untangled (tracker-a5cf68aa). goals.py has
         grown an action kind roughly per epic - StrategyCommand, DriveQuest,
         DriveDungeon, now DriveSkill - and each one used to arrive as another
         limb on a branch that already read past the point a person could hold
@@ -29904,7 +29904,7 @@ class Bridge(discord.Client):
 
         # WHAT THE MODULE CAN CROSS, read before any door is judged, so a
         # queued or planned door on the other continent is refused or allowed
-        # by what the running worldserver says it can do (mod-overseer#671).
+        # by what the running worldserver says it can do (tracker-a1d7f94d).
         crosses = await asyncio.to_thread(_fetch_module_crossing)
         if crossing.note_module_crossing(crosses):
             log.info("queue: the module reports crossing=%r, so a dungeon door "
@@ -30276,7 +30276,7 @@ class Bridge(discord.Client):
 
     async def _queue_holds(self, key: str, rows: list, fam: dict) -> bool:
         """Whether the queue's step waits this pass: the stall breaker left
-        the door (#1041), the ladder took it (mod-overseer#767), or the gear
+        the door (#1041), the ladder took it (tracker-be34fa23), or the gear
         hold keeps the family in town (#146).
 
         THE STALL BREAKER FIRST, and even mid-run: mod-overseer opens the next
@@ -32077,7 +32077,7 @@ class Bridge(discord.Client):
             return
         self._activity_interludes[key] = lease
         want = jev_activity.JOB[activity]
-        # A FAMILY WAITING IN TOWN STAYS ON ITS TOWN JOB (mod-overseer#659).
+        # A FAMILY WAITING IN TOWN STAYS ON ITS TOWN JOB (tracker-5b5839a4).
         # Selling, questing and gathering all map to the default job, and
         # writing it here would put a family whose campaign waits on a vendor
         # back on the quest drive that scattered it. The interlude still runs
@@ -32532,7 +32532,7 @@ class Bridge(discord.Client):
         the family there yet" is about the zone, not about that one spawn out
         of hundreds. A radius around the aimed spawn would answer no while the
         family stood on a node forty yards away, and re-aim them across a zone
-        they had already reached. This is also the test infra#4183 states for
+        they had already reached. This is also the test tracker-7b0cca2d states for
         itself: "the family actually arrives in the chosen zone, verified from
         overseer_snapshot.zone_id".
 
@@ -33015,7 +33015,7 @@ class Bridge(discord.Client):
 
     async def _drive_skill(self, row: dict, action) -> None:
         """Turn a skill goal into a profession order, or into the sentence
-        saying why there is no order to give (infra#3731).
+        saying why there is no order to give (tracker-a5cf68aa).
 
         THE ADAPTER HALF OF THE FIX. goals.py decided WHEN; this reads the two
         live facts the decision needs - the skill's rank cap and the mode the
@@ -33049,7 +33049,7 @@ class Bridge(discord.Client):
         standing = craft_rhythm.standing_mode(
             await asyncio.to_thread(_standing_jobs), exempt=_standin_out()
         )
-        # NOT WHILE THE FAMILY WAITS IN TOWN FOR ITS CAMPAIGN (mod-overseer#659).
+        # NOT WHILE THE FAMILY WAITS IN TOWN FOR ITS CAMPAIGN (tracker-5b5839a4).
         # A gathered skill's plan writes job=quest and walks the family to a
         # field; on wow-dev 2026-09-24 it asked for both, for a field in
         # Dustwallow, during exactly such a wait. The goal resumes when the
@@ -33065,7 +33065,7 @@ class Bridge(discord.Client):
             log.info("goal: a skill goal waits - the family is farming on "
                      "job=%s until that order ends", standing)
             return
-        # infra#3789. A GATHERED skill is answerable only with somewhere to
+        # tracker-d6ad8b5d. A GATHERED skill is answerable only with somewhere to
         # stand, and the survey that finds it is a database read - so it
         # happens here and `skillgoal.plan` stays pure. Only gathering pays
         # for the survey: a crafting goal has no use for a node field, and
@@ -33103,7 +33103,7 @@ class Bridge(discord.Client):
                 self._rhythm_channel(),
             )
 
-        # infra#4183. THE WALK, WHICH IS THE HALF #4181 LEFT OUT. The survey
+        # tracker-7b0cca2d. THE WALK, WHICH IS THE HALF #4181 LEFT OUT. The survey
         # above chose a spawn and the plan's sentence names the zone, but
         # nothing sent anybody there: `_set_job(MODE_GATHER)` writes
         # `job='quest'`, which is the job the family is already standing in, so
@@ -33138,7 +33138,7 @@ class Bridge(discord.Client):
         log.warning("goal %s has no reachable channel; report dropped", row.get("id"))
         return None
 
-    # --- fan-out (infra#2605): the hive mind -------------------------------
+    # --- fan-out (tracker-2c80bf07): the hive mind -------------------------------
 
     async def _resolve_band(self, expression: str) -> tuple[list[str], str]:
         """Read the three live inputs a band needs, and resolve it.
@@ -33522,7 +33522,7 @@ class Bridge(discord.Client):
         elif decision.code == director.R_AT_REST:
             memory.at_rest = True
 
-    # --- job schedule (infra#2834) ------------------------------------------
+    # --- job schedule (tracker-01fcba29) ------------------------------------------
 
     async def _set_job(self, d: core.JobDirective, channel) -> None:
         """Fan a job-schedule mode out to the WHOLE family, one kind='job' row
@@ -33537,7 +33537,7 @@ class Bridge(discord.Client):
         family, not five "heard the order" lines for one sentence.
         """
         # THE GUARD, AND IT IS HERE BECAUSE HERE IS WHERE THE HARM WAS
-        # (infra#3338). jobs.py has always known which modes are wired; nothing
+        # (tracker-f3ef4205). jobs.py has always known which modes are wired; nothing
         # consulted it at the point an order was written, so `job craft` was
         # accepted, stood the quest drive down, and left five characters
         # standing still with nothing in the channel and nothing in the log to
@@ -33621,7 +33621,7 @@ class Bridge(discord.Client):
         # (default 300) before anybody carries an errand at all.
         #
         # NOT PAIRED WITH A READINESS REFUSAL, unlike train directly above, and
-        # that asymmetry is deliberate - see craft.py's own header (infra#3695).
+        # that asymmetry is deliberate - see craft.py's own header (tracker-aea157ec).
         # Whether a craft can actually happen is a fact only the worldserver
         # holds: `character_spell` omits every recipe mod-playerbots granted at
         # runtime, so a Python guard reading it refuses characters who are
@@ -33690,7 +33690,7 @@ class Bridge(discord.Client):
         THE POSITIVE HALF OF A MODE THAT ONLY EVER HAD A NEGATIVE ONE. Setting
         any non-quest job stands the quest drive down inside the worldserver;
         until this ran, nothing put anything in its place, which is the whole
-        of infra#3338. What replaces it is one write to `overseer_roster.
+        of tracker-f3ef4205. What replaces it is one write to `overseer_roster.
         travel_npc` - the column that makes a character walk, and the one the
         C++ derives learn errands for and then cannot act on, because nothing
         in mod_overseer.cpp ever writes a role keyword into it.
@@ -33756,7 +33756,7 @@ class Bridge(discord.Client):
             await asyncio.to_thread(_aim_train_traveller, statements)
             log.info("%s", trainjob.report(plan))
         except Exception:
-            # LOUD, AND STILL NOT FATAL, for the reason infra#3173 wrote down:
+            # LOUD, AND STILL NOT FATAL, for the reason tracker-9441cf48 wrote down:
             # this runs a third of the way into the protect cycle, so an
             # exception escaping here would take the declared professions, the
             # spec tabs and the randomize guards with it - a failed aim costing
@@ -33770,7 +33770,7 @@ class Bridge(discord.Client):
         THE POSITIVE HALF OF A MODE THAT ONLY EVER HAD A NEGATIVE ONE. Setting
         any non-quest job stands the quest drive down inside the worldserver;
         until this ran, nothing put anything in its place, which is the whole
-        of infra#3338. What replaces it is composing the passes this process
+        of tracker-f3ef4205. What replaces it is composing the passes this process
         already ships, each one a complete decision module:
 
           * `_mail_once` collects what is already addressed to the family -
@@ -33781,7 +33781,7 @@ class Bridge(discord.Client):
             the guild bank, growing the raid-materials fund.
 
         EACH PASS KEEPS ITS OWN GATE. `_mail_once` refuses when nobody can
-        stand at a mailbox (the aim/reach gate of infra#3830); `_craft_once`
+        stand at a mailbox (the aim/reach gate of tracker-5328e41c); `_craft_once`
         only acts on characters whose `job` is `craft` (DriveCraft's own
         permission); `_guild_bank_once` refuses per-depositor on range. This
         drive does not override those - it is the cadence that lets them run on
@@ -33822,7 +33822,7 @@ class Bridge(discord.Client):
         """Finish a learn errand that is over, and walk one that nobody is on.
 
         THE FLAG OUTLIVES THE ERRAND AND NOTHING INSIDE THE WORLDSERVER CAN
-        NOTICE (infra#3686). `overseer_roster.learn_skill` is cleared in
+        NOTICE (tracker-b2912d58). `overseer_roster.learn_skill` is cleared in
         exactly one place - mod-overseer's `ClearLearnAim`, reached only from
         `TrainOnArrival` - so a character must ARRIVE at a trainer to clear it,
         and `TravelAimBook::Claim` refuses EVERY travel aim while it is set.
@@ -33834,7 +33834,7 @@ class Bridge(discord.Client):
         away; aiming carries it out and lets `TrainOnArrival` reach its own
         verdict - including the verdicts this side cannot reach, because only a
         trainer standing in front of a character knows whether it has a next
-        tier to sell (mod-overseer#74). learnaim.plan says which rows get
+        tier to sell (tracker-5cb3f9e6). learnaim.plan says which rows get
         which, and it never does both to the same row.
 
         RUN AFTER `_write_declared_professions` AND AFTER `_mark_party_leader`,
@@ -33882,7 +33882,7 @@ class Bridge(discord.Client):
             # is a character that had been fenced out of ALL travel - a fault
             # that happened, not a tidy-up that succeeded, and the number worth
             # watching is how often it keeps happening once the fence itself is
-            # narrowed (quadseven/mod-overseer#453). A wait is the ordinary
+            # narrowed (tracker-484b8a68). A wait is the ordinary
             # one-traveller queue, and at warning it would be the loudest line
             # in the log while being the least urgent.
             say = log.warning if (
@@ -33927,7 +33927,7 @@ class Bridge(discord.Client):
             if exc.args and exc.args[0] in (1054, 1146):
                 # The errand machinery is not deployed on this realm: the
                 # db-import image carrying mod-overseer's SQL has not shipped
-                # (infra#2757, the same degrade `_errand_traveller` makes). A
+                # (tracker-5145ad67, the same degrade `_errand_traveller` makes). A
                 # missing fact is expected; a programming error is not, and
                 # rises to the protect cycle's handler as one.
                 log.warning(
@@ -33989,7 +33989,7 @@ class Bridge(discord.Client):
         await channel.send(f"{decision.say}  [{decision.command}]"[:1990])
         await self._muster(d, decision.command, channel)
 
-    # --- catching up on the family (infra#2597) ---------------------------
+    # --- catching up on the family (tracker-f9005601) ---------------------------
 
     async def _sample_family(self) -> None:
         """Write one overseer_sample row per family member, forever.
@@ -34095,7 +34095,7 @@ def _chunks(text: str, limit: int) -> list:
     return out
 
 
-# --- dungeon run reports (mod-overseer#152) --------------------------------
+# --- dungeon run reports (tracker-7f29c893) --------------------------------
 
 
 def _ensure_run_report_store() -> None:
@@ -34129,7 +34129,7 @@ def _mark_run_reported(run_id: int, message_id: int, outcome: str) -> None:
         cur.execute(runreport.MARK_SQL, (run_id, message_id, outcome[:16]))
 
 
-# --- goal store adapters (infra#2601) --------------------------------------
+# --- goal store adapters (tracker-d7263519) --------------------------------------
 
 GOAL_INTERVAL = float(os.environ.get("GOAL_INTERVAL_SECONDS", "60"))
 
@@ -34143,7 +34143,7 @@ _JOB_GOAL_ACTIONS = (goals.DriveDungeon, goals.DriveSkill)
 def _ensure_goal_store() -> None:
     # Bridge-owned state, same reasoning as _ensure_thought_store above:
     # the worldserver never reads this table, so coupling it to a module
-    # SQL rebuild would be pure friction. Deviation recorded on infra#2600.
+    # SQL rebuild would be pure friction. Deviation recorded on tracker-f42965a9.
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "CREATE TABLE IF NOT EXISTS overseer_goal ("
@@ -34666,7 +34666,7 @@ SHARE_RETRY_MINUTES = int(os.environ.get("SHARE_RETRY_MINUTES", "60"))
 # The window above retries a refusal about once an hour. This is where that
 # stops being hourly: a (holder, taker, command) the worldserver has refused
 # for a PERMANENT reason waits SHARE_RETRY_MINUTES * 2**n before the next
-# offer, capped at SHARE_BACKOFF_CAP_HOURS. infra#2892 was 167 identical
+# offer, capped at SHARE_BACKOFF_CAP_HOURS. tracker-d55e6e1b was 167 identical
 # attempts at a quest Bork held at status 0 - the read is fixed, this is what
 # keeps the next wrong row from paging hourly. Which reasons are permanent,
 # and the arithmetic, live in questshare (backed_off), not here: a taker who
@@ -34834,7 +34834,7 @@ def _insert_share(grant) -> int:
                 log.warning(
                     "overseer_command.kind has no 'share' value - sharing quest "
                     "%d from %s to %s needs the worldserver image carrying "
-                    "mod-overseer's SQL (infra#2778)",
+                    "mod-overseer's SQL (tracker-a2bc8631)",
                     grant.quest_id, grant.holder, grant.taker,
                 )
                 return 0
@@ -34856,7 +34856,7 @@ _SHARE_PARTY_SQL = (
 def _fetch_parties(names: list):
     """name -> party key for questshare.plan(), or None when the party read
     fails, and party is then left to the worldserver's own gate as before
-    (mod-overseer#969).
+    (tracker-77e5dfab).
 
     A world whose snapshot has no group column or no table (1054, 1146)
     falls back quietly, as it always has. Any other MySQL error (a dropped
@@ -34914,7 +34914,7 @@ def _share_family_quests(names: list, zone: int = 0, label: str = "") -> questsh
     members, catalog = _fetch_family_quests(names)
     if zone:
         members = levelroute.share_members(members, zone)
-    # Party first (mod-overseer#969): a share across parties is refused by
+    # Party first (tracker-77e5dfab): a share across parties is refused by
     # the worldserver every hour it is offered, so the plan names a holder in
     # the taker's party or refuses the pair as not-grouped and asks nothing.
     plan = questshare.plan(members, catalog, _fetch_parties(names))
@@ -35006,7 +35006,7 @@ def _fetch_holdings(names: list) -> list:
 
 
 # Every stack in the family's bags this module is allowed to move outward
-# (infra#3908). Deliberately a WIDER item filter than _HOLDINGS_SQL's
+# (tracker-41a3698f). Deliberately a WIDER item filter than _HOLDINGS_SQL's
 # `it.name IN (...)` and a NARROWER one than "everything carried".
 #
 # The name list works for `materials.REAGENTS` because that table is six rows
@@ -35067,7 +35067,7 @@ def _fetch_guild_surplus(names: list) -> list:
 
 
 # The guild the family is in, and everyone else in it - the same widening
-# `map_server._RAID_GUILD` does for raid seating (mod-overseer#464), and
+# `map_server._RAID_GUILD` does for raid seating (tracker-e209c84f), and
 # deliberately the same shape rather than a second way to ask the question.
 #
 # THE GUILD IS FOUND THROUGH THE FAMILY AND IS NEVER NAMED HERE. A literal
@@ -35308,8 +35308,8 @@ EQUIP_TRY_WINDOW_HOURS = int(os.environ.get("EQUIP_TRY_WINDOW_HOURS", "2"))
 EQUIP_MEMORY_HOURS = int(os.environ.get("EQUIP_MEMORY_HOURS", "24"))
 
 # The routes the family can actually carry out today. Adding AUCTION here is
-# the whole of the change when mod-overseer#208 lands, and BANK when the
-# bank pass starts writing rows (infra#3329).
+# the whole of the change when tracker-6829213a lands, and BANK when the
+# bank pass starts writing rows (tracker-26689847).
 SELL_ROUTES = disposition.EXECUTABLE_TODAY
 
 # Items the owner has marked as never-dispose, by name, comma separated.
@@ -35329,7 +35329,7 @@ def _give_attempts(hours: int) -> list:
     READ-ONLY, and it reads `status`/`detail` rather than counting rows: a
     pending give is one nobody has answered yet, which is not the same thing
     as a refusal, and materials.stuck depends on being able to tell them
-    apart (mod-overseer#169).
+    apart (tracker-563e718d).
     """
     with _connect() as conn, conn.cursor() as cur:
         try:
@@ -35359,7 +35359,7 @@ _VENDOR_ITEMS_SQL = (
     "SELECT c.name AS holder, ii.guid AS item_guid, ii.count AS count, "
     "ii.itemEntry AS entry, "
     "it.name AS name, it.Quality AS quality, it.SellPrice AS sell_price, "
-    # The two columns disposition's trade-tool gate reads (infra#3709). The
+    # The two columns disposition's trade-tool gate reads (tracker-e52c7bb4). The
     # bit is handed over raw and read in disposition rather than in SQL, the
     # same rule _SURPLUS_GEAR_SQL already states for `ii.flags`.
     "it.class AS item_class, it.BagFamily AS bag_family, "
@@ -35408,7 +35408,7 @@ _SURPLUS_GEAR_SQL = (
     "it.Quality AS quality, it.SellPrice AS sell_price, "
     "it.RequiredLevel AS required_level, it.bonding AS bonding, "
     "it.class AS item_class, it.subclass AS item_subclass, "
-    # The trade-tool gate again (infra#3709). Quality 1 keeps every tool the
+    # The trade-tool gate again (tracker-e52c7bb4). Quality 1 keeps every tool the
     # family owns TODAY below this query's own `Quality >= 2` floor, so the
     # junk half of the pass is where that bug actually lives - but Finkle's
     # Skinner and Brann's Trusty Pick are real, lootable, uncommon-or-better
@@ -35438,7 +35438,7 @@ _SURPLUS_GEAR_SQL = (
 )
 
 
-# Carried RECIPES, and a separate query on purpose (infra#3731).
+# Carried RECIPES, and a separate query on purpose (tracker-a5cf68aa).
 #
 # WHY NOT JUST WIDEN `_SURPLUS_GEAR_SQL` TO `class IN (2, 4, 9)`. That one read
 # feeds three consumers - `family_fits`, `gear_candidates` and `family_gifts` -
@@ -35705,7 +35705,7 @@ def _fetch_wearers(names: list) -> list:
 
 
 # What each of the five is WEARING, which is the half of the family-fit gate
-# the carried-gear query cannot see (infra#3449). LEFT JOINed from
+# the carried-gear query cannot see (tracker-009c6e25). LEFT JOINed from
 # `characters` on purpose: a character wearing nothing must still come back
 # with a name, a class and a level, because gear.characters_from_rows leaving
 # them out means every piece they carry answers UNJUDGEABLE and is kept.
@@ -38475,7 +38475,7 @@ def _answer_recovery_request(request_id: int, answer: str, by: str,
 # The freshness filter is also what makes this ONE read answer both
 # questions: a character who is not online has no fresh row, so a name
 # missing from the result is a name nobody can hand anything to.
-# The family's levels, for the gathering level guard only (infra#3789).
+# The family's levels, for the gathering level guard only (tracker-d6ad8b5d).
 #
 # NOT folded into _FAMILY_POSITION_SQL, which `gear.spots_from_rows` also
 # reads: widening a shared SELECT to serve one new caller makes every other
@@ -38505,7 +38505,7 @@ def _fetch_family_levels(names: list) -> dict:
                 if row.get("level") is not None}
 
 
-# `zone_id` IS READ HERE AND NOWHERE ELSE (infra#4183). The gathering pass
+# `zone_id` IS READ HERE AND NOWHERE ELSE (tracker-7b0cca2d). The gathering pass
 # needs one question answered - "is the leader already in the zone that was
 # chosen?" - and `gatheraim` chooses a ZONE, so the zone is the honest unit to
 # ask it in rather than a radius around one spawn out of hundreds. Widening
@@ -38542,7 +38542,7 @@ def _fetch_positions(names: list) -> dict:
 
 # Which item entry each trade's OWN recipes send somebody to a vendor for,
 # derived from the two tables that already hold it rather than restated here
-# (infra#3709). `craft.RECIPES` is keyed by skill id and names the spells;
+# (tracker-e52c7bb4). `craft.RECIPES` is keyed by skill id and names the spells;
 # `craft_supply.REAGENT`/`REAGENTS` name what each of those spells has to buy.
 # Joining them is the only way to get "Empty Vial belongs to Alchemy" without
 # writing a third copy of a fact that already exists twice - and a third copy
@@ -38584,7 +38584,7 @@ def _fetch_vendor_items(names: list) -> list:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(sql, names)
         rows = [dict(row) for row in cur.fetchall()]
-    # THE FAMILY'S OWN TRADE STOCK IS NOT VENDOR GOODS (infra#3709). The
+    # THE FAMILY'S OWN TRADE STOCK IS NOT VENDOR GOODS (tracker-e52c7bb4). The
     # declared roster is the permission - `professions.assigned` is the end
     # state the family is being walked towards, and a miner still on his way
     # to a trainer must not have his pick sold on the journey. Measured live
@@ -38640,7 +38640,7 @@ def _fetch_vendor_items(names: list) -> list:
 
 
 # The four bags each holder has EQUIPPED right now (bag 0, slots 19-22), read
-# for their ContainerSlots alone (infra#4163). `bag_pressure.bag_candidates`
+# for their ContainerSlots alone (tracker-46b5833a). `bag_pressure.bag_candidates`
 # never touches an equipped bag itself - this is only the yardstick it uses
 # to tell a redundant spare from an upgrade nobody has worn yet.
 _EQUIPPED_BAG_SLOTS_SQL = (
@@ -38681,7 +38681,7 @@ def _fetch_equipped_bag_slots(names: list) -> dict:
 
 
 # Carried CONTAINERS (class 1) that are not equipped right now: the exact
-# complement of `_EQUIPPED_BAG_SLOTS_SQL`'s scope (infra#4163). Slots 19-22
+# complement of `_EQUIPPED_BAG_SLOTS_SQL`'s scope (tracker-46b5833a). Slots 19-22
 # are deliberately excluded here - that range is where the equipped bags
 # THEMSELVES sit, and this query is only for the ones nobody is using.
 _SURPLUS_BAGS_SQL = (
@@ -39492,7 +39492,7 @@ async def _queue_vendor_sales(
 
     Returns how many rows were inserted, which `_report_vendor_claim` reads.
 
-    THE HOLDER GATE IS PER HOLDER (infra#3464): each seller's own DoSell
+    THE HOLDER GATE IS PER HOLDER (tracker-54ec8bfe): each seller's own DoSell
     answers on its own range, so each holder's rows wait for that holder to be
     standing at the counter, or for the leader it follows to be walking there
     on this pass's aim (`aimed`). `bag_pressure.vendor_holders_to_queue` and
@@ -39581,7 +39581,7 @@ async def _queue_vendor_sales(
         # delivered, or refused with a reason retrying cannot change, must
         # not be proposed again: 819 of 822 `item not carried` refusals in
         # one day were re-issues of an item that had already been sold
-        # (infra#3330).
+        # (tracker-5272ad60).
         #
         # A HOLDER STANDING AT A VENDOR IS NOT HELD BACK FOR RANGE (#149).
         # `town.vendor` is this holder's own reading, so a range refusal
@@ -39643,7 +39643,7 @@ async def _queue_vendor_sales(
 def _report_vendor_claim(slot, aimed: bool, inserted: int) -> None:
     """Tell the town slot whether the vendor pass's urgent claim paid off.
 
-    WHETHER THAT URGENT CLAIM WAS WORTH TAKING (infra#4191). The vendor pass
+    WHETHER THAT URGENT CLAIM WAS WORTH TAKING (tracker-658926c2). The vendor pass
     preempts everything on the strength of bag pressure, and `townslot` cannot
     see whether a sale came of it - only `_queue_vendor_sales` knows how many
     sales were actually written, which is `inserted`. So the pass reports its
@@ -39672,7 +39672,7 @@ def _report_vendor_claim(slot, aimed: bool, inserted: int) -> None:
         "economy: took the travel column on bag pressure and wrote "
         "no sale; urgency suppressed for %.0fs so a pressure this "
         "pass cannot relieve stops outranking every other errand "
-        "(infra#4191)",
+        "(tracker-658926c2)",
         max(0.0, until - time.monotonic()),
     )
 
@@ -39682,7 +39682,7 @@ def _sellable_per_holder(rows: list, bag_rows: list,
     """How many carried stacks a vendor would actually take, per holder.
 
     THE "COULD A TRIP EVEN HELP?" INPUT to `bag_pressure.family_town_run_needed`
-    (infra#4190). It reuses the same two selectors the vendor half runs below,
+    (tracker-e3de33e8). It reuses the same two selectors the vendor half runs below,
     so the count cannot drift from what the pass would really queue - a count
     derived from its own rules would eventually disagree with the sale it is
     predicting, and the disagreement would be invisible.
@@ -39926,7 +39926,7 @@ def _vault_room_ask(free_slots: dict, sellable: dict):
 
     The withdrawal keeps `WITHDRAW_KEEP_FREE` free slots on its taker, so a
     trip that cannot carry the taker past that floor cannot unlock the vault
-    and is not worth the walk (infra#4190's rule, asked of the vault's floor
+    and is not worth the walk (tracker-e3de33e8's rule, asked of the vault's floor
     rather than the town trigger). Unknown or stale facts fail closed: no
     name, no trip.
     """
@@ -40599,7 +40599,7 @@ def _worked_by(names: list) -> dict:
 def _insert_destroy(candidate: bag_pressure.SellCandidate) -> int:
     """Queue one released, unpriced quest stack for the world's destroy verb.
 
-    kind='sell' with a `destroy` command (mod-overseer#614): the world routes
+    kind='sell' with a `destroy` command (tracker-bb9e82a5): the world routes
     it on the first word, so no new ENUM value is needed. An older world image
     reads it as a malformed sale and refuses it, which costs one row.
     """
@@ -40664,7 +40664,7 @@ def _sell_attempts(hours: int) -> list:
 
 # AN EPIC A GUILD MEMBER COULD WEAR IS NEVER SOLD OR DESTROYED (#2385). The
 # kinds whose row ends an item at a merchant or destroys it: `sell` carries both
-# the sale and the destroy verb (mod-overseer#614), and `disenchant` is gated
+# the sale and the destroy verb (tracker-bb9e82a5), and `disenchant` is gated
 # for when a writer for it exists. `bag_pressure.epic_kept` is the rule; this
 # reads its facts, and every writer of such a row asks `_epic_blocks` first.
 # The same gate keeps a bind-on-equip rare that a member of the guilds would
@@ -41463,7 +41463,7 @@ _OLDEST_OUTSTANDING_SALE_SQL = (
 def _outstanding_sales(names: list) -> int:
     """Sell rows the world still owes an answer on, or -1 if it cannot be read.
 
-    THE ONE FACT THAT ENDS A VENDOR ERRAND (infra#3708). Everything else about a
+    THE ONE FACT THAT ENDS A VENDOR ERRAND (tracker-8352ce91). Everything else about a
     trip is a guess from outside: where the leader stands is a snapshot, the bags
     are a save timer minutes behind, and "it looks finished" would have released
     an errand that was still selling. An empty queue is not a guess - the rows
@@ -41531,7 +41531,7 @@ def _oldest_outstanding_sale_seconds(names: list) -> float | None:
 
 
 # The town trip's own version of the query above, and the two differences from
-# it are both deliberate (infra#3728).
+# it are both deliberate (tracker-2ecc0e42).
 #
 # SCOPED TO source='towntrip', exactly as `_recent_town_keys` is and for the
 # same reason: the materials and bag passes write kind='give' rows of their own,
@@ -41564,7 +41564,7 @@ def _outstanding_counts(sql: str, kinds: tuple, names: list, what: str) -> int:
     """Rows the world still owes an answer on, or -1 if it cannot be read.
 
     THE SIBLING OF `_outstanding_sales`, GENERALISED ONLY AS FAR AS IT HONESTLY
-    GOES (infra#3728). Every argument that function makes applies here word for
+    GOES (tracker-2ecc0e42). Every argument that function makes applies here word for
     word - `pending` and `claimed` are the whole of "unanswered", every other
     status is an answer including a refusal, and -1 is "could not measure" and
     is emphatically not 0 - so repeating them in two more docstrings would be
@@ -41802,7 +41802,7 @@ def _roster_jobs() -> dict:
     """name -> `overseer_roster.job`, the fallback half of chat.mid_run.
 
     THE LOWEST BLAST RADIUS OF THE TWELVE, AND SCOPED WITH THE REST ANYWAY
-    (infra#4221). `chat.mid_run` looks names up in this dict, so extra rows from
+    (tracker-e91e0b06). `chat.mid_run` looks names up in this dict, so extra rows from
     another cohort are names it never asks about and today cost nothing. It is
     scoped because the alternative is a rule with an exception in it: twelve
     reads that all mean "this family" and one that means "the table, but it
@@ -41822,7 +41822,7 @@ def _roster_jobs() -> dict:
             )
             return {row["name"]: row["job"] for row in cur.fetchall()}
         except pymysql.err.MySQLError as exc:
-            # `job` arrived in a migration (infra#2834); a world without it
+            # `job` arrived in a migration (tracker-01fcba29); a world without it
             # has no job to read and mid_run falls back to the member list.
             if exc.args and exc.args[0] in (1054, 1146):
                 return {}
@@ -41852,9 +41852,9 @@ def _recent_give_keys(minutes: int) -> set:
 
 
 def _insert_give(grant: materials.Grant) -> int:
-    """One overseer_command row moving one material stack (infra#2830).
+    """One overseer_command row moving one material stack (tracker-32e65471).
 
-    Reuses kind='give' (infra#2597) rather than adding a new kind: DoGive
+    Reuses kind='give' (tracker-f9005601) rather than adding a new kind: DoGive
     already moves exactly one item_instance guid from one living character's
     bags into another's, in one CharacterDatabase transaction, and does not
     care why. See tests/test_give.py for what is already proven about the
@@ -41882,7 +41882,7 @@ def _insert_give(grant: materials.Grant) -> int:
                 log.warning(
                     "overseer_command.kind has no 'give' value - moving %d "
                     "%s from %s to %s needs the worldserver image carrying "
-                    "mod-overseer's give SQL (infra#2597)",
+                    "mod-overseer's give SQL (tracker-f9005601)",
                     grant.count, grant.material, grant.holder, grant.taker,
                 )
                 return 0
@@ -41979,12 +41979,12 @@ def _insert_give_once(cur, item_guid: int, holder, command, kind, taker, source)
 
 
 def _insert_guild_gift(gift, verb=handover.GIVE) -> int:
-    """One overseer_command row handing one stack to a guildmate (infra#3908).
+    """One overseer_command row handing one stack to a guildmate (tracker-41a3698f).
 
     `verb` is what `handover.verdict` answered (#189): 'give' when the two
     stand together, or 'mail' when the family holder stands at a mailbox,
     which writes `gift.post_command`. It used to be always 'give', at any
-    distance; mod-overseer#566 made DoGive refuse outside trade range, and a
+    distance; tracker-2c2c926f made DoGive refuse outside trade range, and a
     guildmate is rarely beside the family. Any other verb is refused here, so
     no future caller can slip a far give through this writer.
 
@@ -42544,7 +42544,7 @@ def _naturalized_rows(rows) -> list:
 def _natural_contributors(candidates: list, family_names: list) -> frozenset:
     """natural.contributors over the module's ledger; no judgement here.
 
-    The ledger is `overseer_naturalized` (quadseven/mod-overseer#704); a realm
+    The ledger is `overseer_naturalized` (tracker-4fbfd96f); a realm
     without the table has reset nobody. The dues takers are the characters a
     dues letter was ever posted to, from the command log.
     """
@@ -44914,7 +44914,7 @@ def _insert_gear_handoff(grant, source: str = "gear") -> int:
                 log.warning(
                     "overseer_command.kind has no '%s' value - handing %s "
                     "from %s to %s needs the worldserver image carrying "
-                    "mod-overseer's trade SQL (mod-overseer#14)",
+                    "mod-overseer's trade SQL (tracker-f32939f1)",
                     grant.verb, grant.name, grant.holder, grant.taker,
                 )
                 return 0
@@ -45048,7 +45048,7 @@ _TIDY_ROWS_SQL = (
     "AND oc.created_at > NOW() - INTERVAL %s HOUR "
     "AND oc.status IN ('delivered', 'applied', 'unchanged', 'error') "
     "AND oc.updated_at < NOW() - INTERVAL %s MINUTE "
-    # The two tables sit in different collation groups (infra#3173); they
+    # The two tables sit in different collation groups (tracker-9441cf48); they
     # are joined on an integer only, and the one string compared is a bound
     # value, collated to the event table's side.
     "AND NOT EXISTS (SELECT 1 FROM overseer_event e "
@@ -45934,7 +45934,7 @@ def _insert_bag_self_equip(move) -> int:
 # Is an operator-ordered dungeon campaign queued or running for the family
 # these characters belong to (#209)? The queue is keyed by roster family.
 # The two tables sit on opposite sides of the collation split, so the queue's
-# operand is collated to the roster's (infra#3173).
+# operand is collated to the roster's (tracker-9441cf48).
 _CAMPAIGN_WAITING_SQL = (
     "SELECT COUNT(*) AS waiting FROM overseer_dungeon_queue q "
     "JOIN overseer_roster r "
@@ -46046,7 +46046,7 @@ def _insert_bag_give(move, command: str) -> int:
                 log.warning(
                     "overseer_command.kind has no 'give' value - handing %s "
                     "from %s to %s needs the worldserver image carrying "
-                    "mod-overseer's give SQL (infra#2597)",
+                    "mod-overseer's give SQL (tracker-f9005601)",
                     move.bag, move.giver, move.receiver,
                 )
                 return 0
@@ -46632,7 +46632,7 @@ def _fetch_bank_items(names: list) -> list:
 def _fetch_guild_money(names: list) -> list:
     """Rows for guildbank.plan_deposits; no judgement and no arithmetic here.
 
-    LIVE BUG, FIXED (infra#3652): this used to read `characters.guildid`,
+    LIVE BUG, FIXED (tracker-31cf426c): this used to read `characters.guildid`,
     which does not exist on this world - confirmed by `DESCRIBE characters`
     against the live wow-dev database, not assumed the way the previous
     docstring's claim was. Guild membership lives in `guild_member` (keyed
@@ -46918,7 +46918,7 @@ def _recent_guild_setup_keys(minutes: int) -> set[tuple[str, str]]:
                 # did not save it: TypeError is not a `MySQLError`, so it escaped
                 # this function and killed the entire guild-bank pass on every
                 # cycle - which is why no guild on the realm had ever bought a
-                # bank tab (infra#3713).
+                # bank tab (tracker-931dae3c).
                 "SELECT target_name, command FROM overseer_command "
                 "WHERE kind = 'guild' AND created_at > NOW() - INTERVAL %s MINUTE "
                 "AND (command LIKE 'bank buy-tab%%' OR command LIKE 'bank grant-deposit %%' "
@@ -46935,7 +46935,7 @@ def _recent_guild_setup_keys(minutes: int) -> set[tuple[str, str]]:
 # The nearest Guild Vault on the map a character is STANDING ON.
 #
 # THE SAME SHAPE AS _TOWN_COUNTERS_SQL, AGAINST A DIFFERENT TABLE, and that is
-# the whole of infra#3702. The town reader joins overseer_snapshot to
+# the whole of tracker-9b3c4299. The town reader joins overseer_snapshot to
 # `acore_world.creature` to find a counter near the leader; a guild bank is not
 # a creature on 3.3.5, so this joins the identical snapshot to
 # `acore_world.gameobject` instead. Everything else is deliberately unchanged:
@@ -47002,13 +47002,13 @@ def _nearest_vault(name: str):
         return dict(row) if row else None
 
 
-# THE MAILBOX QUERY (infra#3741), AND IT IS `_VAULT_SQL` WITH ONE CHANGE.
+# THE MAILBOX QUERY (tracker-fe07f30a), AND IT IS `_VAULT_SQL` WITH ONE CHANGE.
 #
 # `gt.type = 19` (GAMEOBJECT_TYPE_MAILBOX) rather than 34, and nothing else:
 # same snapshot join, same 120-second freshness filter, same `g.map = s.map_id`
 # same-map rule enforced in the JOIN, same squared-distance ordering with z left
 # out of the ranking. Every argument in `_VAULT_SQL`'s own comment above applies
-# here word for word, which is the point - infra#3741 recorded reaching a
+# here word for word, which is the point - tracker-fe07f30a recorded reaching a
 # mailbox as the hard, open part of collecting the post, and the query that
 # already walks the family to a Guild Vault answers it with a different WHERE.
 #
@@ -47665,7 +47665,7 @@ def _fetch_bind_hub(leader: str) -> dict:
 
 def _town_errand_jobs(names: list) -> int:
     """Every member on the default or a dungeon job goes on `town run`, which
-    keeps a family without an errand where it stands (mod-overseer#659)."""
+    keeps a family without an errand where it stands (tracker-5b5839a4)."""
     written = 0
     for name, job in _jobs_of(names).items():
         if job in ("", jobs.DEFAULT, jobs.TOWN_RUN) or jobs.is_dungeon_job(job):
@@ -47816,12 +47816,12 @@ def _unloaded_mail(cur, names: list, marks: str) -> frozenset:
         return frozenset()
 
 
-# THE FORGE QUERY (infra#3748), AND IT IS `_VAULT_SQL` WITH TWO CHANGES.
+# THE FORGE QUERY (tracker-29f4693e), AND IT IS `_VAULT_SQL` WITH TWO CHANGES.
 #
 # Same snapshot join, same 120-second freshness filter, same `g.map = s.map_id`
 # same-map rule enforced in the JOIN, same squared-distance ordering with z left
 # out of the ranking - every argument in `_VAULT_SQL`'s own comment above applies
-# here unchanged, which is the point: infra#3617 concluded that walking to a
+# here unchanged, which is the point: tracker-7325b558 concluded that walking to a
 # spell-focus GameObject "means indexing GameObject spawns the same way
 # creatures are indexed today - a new second index", and the answer is that the
 # query already written for the Guild Vault answers this one too with a
@@ -47831,7 +47831,7 @@ def _unloaded_mail(cur, names: list, marks: str) -> frozenset:
 #
 #   `gt.type = 8 AND gt.Data0 = 3` rather than `gt.type = 34`. Data0 is the
 #   SpellFocusObject id CheckCast matches (3 = Forge); Data1 is the RADIUS.
-#   infra#3617 read Data1 as the focus id, which happens to look right because
+#   tracker-7325b558 read Data1 as the focus id, which happens to look right because
 #   anvils and forges both mostly carry Data1 = 10 - see travel.FORGE_FOCUS_ID
 #   for the counts that tell them apart.
 #
@@ -47851,7 +47851,7 @@ def _unloaded_mail(cur, names: list, marks: str) -> frozenset:
 # focus" - a question whose right threshold is per-forge and which a constant of
 # ours would get wrong in both directions.
 # ---------------------------------------------------------------------------
-# WHERE A GATHERING FAMILY SHOULD STAND (infra#3789).
+# WHERE A GATHERING FAMILY SHOULD STAND (tracker-d6ad8b5d).
 #
 # `gatheraim` decides; these two reads are what it decides ON. Both are the
 # same shape as `_FORGE_SQL` and for the same reason: a destination has to be a
@@ -48328,7 +48328,7 @@ def _gather_danger(map_id: int, x: float, y: float):
     return int(row["top"])
 
 
-# WHO IS STANDING AT A FLIGHT POINT (infra#4206), read live rather than
+# WHO IS STANDING AT A FLIGHT POINT (tracker-d1d515cf), read live rather than
 # projected. The node TABLE is frozen client data and ships beside the code
 # (`taxinodes.json`), but which creatures are actually spawned is a fact about
 # THIS world's database, and mod-overseer resolves the same question against
@@ -48520,10 +48520,10 @@ def _forge_refusal(names: list, leader: str, spawn, aim: str) -> str:
 
 def _forge_errands(family: str | None = None) -> dict:
     """name -> craft_spell, for every `job='craft'` row whose recipe needs a
-    FORGE (infra#3748).
+    FORGE (tracker-29f4693e).
 
     THE FORGE SPECIFICALLY, NOT "ANY FOCUS", AND THAT IS LOAD-BEARING RATHER
-    THAN PEDANTRY (infra#3760). `craft.RECIPES` carries entries for two
+    THAN PEDANTRY (tracker-dd64929d). `craft.RECIPES` carries entries for two
     different `SpellFocusObject` ids now that the eleven Anvil-gated
     Engineering brackets declare the value they always needed: Forge is 3 and
     Anvil is 1, and they are different objects in different places. A pass that
@@ -48536,7 +48536,7 @@ def _forge_errands(family: str | None = None) -> dict:
     THE DEMAND SIGNAL, AND THE WHOLE REASON THE FORGE PASS IS NOT A NEW
     UNCONDITIONAL WRITER OF `travel_npc`. This project has been pinned in a
     Gadgetzan shop for half an hour by a background pass that latched that
-    column (infra#3703, infra#3708, infra#3728), and four release fixes shipped
+    column (tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42), and four release fixes shipped
     in one night because of it. So the forge aim is strictly demand-driven: no
     standing smelt errand, no aim, no competition for the column at all. When
     this returns empty - which is every pass until a miner is actually told to
@@ -48553,7 +48553,7 @@ def _forge_errands(family: str | None = None) -> dict:
     image without the column cannot be holding a smelt errand in it.
 
     AND ONE COHORT'S SMELTERS, FOR THE REASON THE PARAGRAPH ABOVE ALREADY GIVES
-    (infra#4221). The forge pass is demand-driven precisely so that it does not
+    (tracker-e91e0b06). The forge pass is demand-driven precisely so that it does not
     compete for the travel column unless somebody is actually smelting. A
     second cohort's miner with `craft_spell > 0` is demand this family never
     signalled, and aiming it puts a character the other guild drives into
@@ -48618,7 +48618,7 @@ def _current_travel_npc(name: str) -> str:
 
     THERE IS NOW ONE CALLER THAT DOES BRANCH ON IT, AND THE PARAGRAPH ABOVE IS
     LEFT STANDING BECAUSE IT IS THE RULE THE EXCEPTION HAS TO ANSWER TO
-    (infra#3703). `_claim_town_slot` reads this to decide whose errand the
+    (tracker-8cabd791). `_claim_town_slot` reads this to decide whose errand the
     column is carrying and whether its lease has run out. What makes that safe
     is not that the reading is fresh - it is not, and cannot be - but that
     every effect downstream of it is a compare-and-swap:
@@ -48682,7 +48682,7 @@ def _recent_guild_bank_keys(minutes: int) -> set:
         return {(row["target_name"], row["command"]) for row in cur.fetchall()}
 
 
-# -- the recruit sweep's reads (infra#3651) ----------------------------------
+# -- the recruit sweep's reads (tracker-a718cbb0) ----------------------------------
 #
 # EVERY AGE IS COMPUTED BY MYSQL AND NOT BY THIS PROCESS. The rows were stamped
 # by the database's clock and the bridge runs in a different pod; subtracting a
@@ -48764,7 +48764,7 @@ def _minutes_since_shortlist_asked() -> float | None:
 def _guild_invites_asked(days: int) -> set:
     """Names invited inside the memory window, however the invite went.
 
-    THE MEMORY infra#3650 ASKED FOR, READ OFF THE COMMAND LOG RATHER THAN A
+    THE MEMORY tracker-d759c064 ASKED FOR, READ OFF THE COMMAND LOG RATHER THAN A
     SECOND TABLE. Every invite this loop issues is a row carrying the name in
     `target_arg`; that row IS the record, and a purpose-built table beside it
     would be a second answer that could disagree. The same move bonds.py makes
@@ -49734,7 +49734,7 @@ def _fetch_bank_bag_facts(names: list) -> list:
 def _insert_bank(move, command: str) -> int:
     """One overseer_command row moving one item across a banker's counter.
 
-    THE COLUMNS DO NOT MEAN WHAT THEY MEAN FOR A GIVE. mod-overseer#207 puts
+    THE COLUMNS DO NOT MEAN WHAT THEY MEAN FOR A GIVE. tracker-b19cc813 puts
     THE CHARACTER in `target_name` and leaves `target_arg` unused, where a
     give puts the giver in one and the receiver in the other. A bank row with
     a name in `target_arg` would still be delivered and would still be wrong,
@@ -49760,7 +49760,7 @@ def _insert_bank(move, command: str) -> int:
                 log.warning(
                     "overseer_command.kind has no 'bank' value - %s cannot "
                     "%s %s until the worldserver image carrying "
-                    "mod-overseer's bank SQL has shipped (mod-overseer#207)",
+                    "mod-overseer's bank SQL has shipped (tracker-b19cc813)",
                     move.character, move.verb, move.item,
                 )
                 return 0
@@ -49771,7 +49771,7 @@ def _insert_bank(move, command: str) -> int:
 def _mail_takes_in_reach(takes, spawn, positions, yards, aim) -> list:
     """The takes whose holder is standing at `spawn`, and it says who is not.
 
-    ONE ANSWER PER CHARACTER, NOT ONE PER ROW (infra#3830): several takes share
+    ONE ANSWER PER CHARACTER, NOT ONE PER ROW (tracker-5328e41c): several takes share
     a holder and the mailbox does not move between them. It is asked of the
     TAKER because `FindMailboxInReach(who, ...)` sweeps around the character
     whose row it is, so an arrived leader never meant five.
@@ -49785,7 +49785,7 @@ def _mail_takes_in_reach(takes, spawn, positions, yards, aim) -> list:
 
     THE HELD-BACK ARE LOGGED HERE RATHER THAN COUNTED AND DROPPED, because a
     pass that writes nothing and a broken one look identical otherwise
-    (infra#3660, restated for the rows). One line naming everybody, not one per
+    (tracker-a369cc8a, restated for the rows). One line naming everybody, not one per
     take: a character with four letters is one person walking.
 
     IT DOES NOT KNOW ABOUT THE RETRY WINDOW, and the caller filters on that
@@ -50281,7 +50281,7 @@ _TOWN_WORN_SQL = (
 )
 
 # EVERY CARRIED STACK OF ANYTHING EATEN OR DRUNK, ONE ROW PER STACK, ASKED OF
-# THE WORLD RATHER THAN OF A LIST (infra#3464).
+# THE WORLD RATHER THAN OF A LIST (tracker-54ec8bfe).
 #
 # The predecessor of this query filtered `ii.itemEntry IN (...)` against the
 # twelve vendor tiers towntrip.FOOD and towntrip.DRINK name, so conjured food,
@@ -50559,7 +50559,7 @@ def _fetch_standing_crafts(names: list) -> dict:
     REASON IT EXISTS. That one filters `r.job = 'craft'`, which LOOKS right
     for `craft_supply`: it buys a vial for somebody about to sit down and
     cast. It was not: this clause excused the pass that then logged nothing
-    at all for ninety measured minutes (infra#3805). `craft_supply` reads
+    at all for ninety measured minutes (tracker-405a7763). `craft_supply` reads
     THIS function now, so `_fetch_craft_spells` is left with no caller, kept
     as the contrast below rather than as a reader anything should pick up.
     This pass is the opposite case. `craft_rhythm.rhythm` moves the family to
@@ -50596,7 +50596,7 @@ def _fetch_pole_holders(names: list) -> set:
 
     Any pole, not entry 6256 alone: item_template files every one of them as
     class 2 (weapon), subclass 20, so a character with a Strong Fishing Pole is
-    not sold the basic one (mod-overseer#530). The bank does not count - a
+    not sold the basic one (tracker-ca9a14e1). The bank does not count - a
     pole there is one the fishing AI cannot equip - so a row must sit in an
     equipment, worn-bag or backpack slot (bag 0, slot below 39), or inside a
     bag that is itself worn (bag 0, slots 19-22).
@@ -50721,7 +50721,7 @@ def _fetch_item_counts(pairs: list) -> dict:
     return counts
 
 
-# WHERE A REAGENT CAN ACTUALLY BE BOUGHT (infra#3692). This is
+# WHERE A REAGENT CAN ACTUALLY BE BOUGHT (tracker-eec6bf18). This is
 # `_TOWN_COUNTERS_SQL` turned inside out: that one asks "what is within eight
 # yards of where this character is standing", which is the right question for
 # deciding whether a purchase can be made NOW. This one asks "where is the
@@ -50833,7 +50833,7 @@ def _fetch_reagent_vendors(spot: dict, entries: list) -> dict:
 
 
 # WHICH AUCTIONEER A CHARACTER IS ACTUALLY STANDING AT, AND ITS FACTION
-# (infra#3731's auction half). The same shape as `_TOWN_COUNTERS_SQL` against
+# (tracker-a5cf68aa's auction half). The same shape as `_TOWN_COUNTERS_SQL` against
 # the same snapshot, narrowed to the auctioneer npcflag, and it returns the
 # FACTION because that is the only thing that decides which auction house the
 # character is shopping in: `DoAuction` asks
@@ -51174,7 +51174,7 @@ def _fetch_gear_reward_quests(quest_ids) -> list:
 
 
 # WHAT A CHARACTER ACTUALLY HOLDS, JOINED THROUGH `character_inventory` AND NOT
-# THROUGH `item_instance.owner_guid` (infra#3731). This is a different query
+# THROUGH `item_instance.owner_guid` (tracker-a5cf68aa). This is a different query
 # from `_fetch_item_counts` on purpose and the difference is load-bearing here.
 #
 # An owner-keyed count silently includes the mailbox: measured on this realm,
@@ -51253,7 +51253,7 @@ def _outstanding_auctions(names: list) -> int:
     """Auction rows the world still owes an answer on, or -1 if unreadable.
 
     THE ONE FACT THAT ENDS AN AUCTIONEER ERRAND, and the exact shape
-    `_outstanding_sales` already has for the vendor one (infra#3708/#3717).
+    `_outstanding_sales` already has for the vendor one (tracker-8352ce91/tracker-1d25033d).
     `pending` and `claimed` are the whole of "unanswered"; `delivered` and
     `error` are both answers, refusals included, and counting the answered ones
     would hold the errand open for ever on every `auctioneer not in range` row
@@ -51483,7 +51483,7 @@ def _fetch_mailed_bags(names: list) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# RECIPES TAUGHT BY AN ITEM (infra#3792's other half, mod-overseer#467).
+# RECIPES TAUGHT BY AN ITEM (tracker-e9c4206b's other half, tracker-83d94e87).
 #
 # A Pattern, Formula, Manual, Recipe, Plans, Schematic or Design is
 # item_template.class 9, and USING it teaches the recipe and destroys the item.
@@ -51685,7 +51685,7 @@ def _fetch_recipe_verdicts() -> list:
     worth the space because the obvious query is not merely useless here but
     actively dangerous. `character_spell` cannot answer: Player::_SaveSpells
     writes only spells whose state is not UNCHANGED, so a recipe granted to a
-    playerbot at runtime never reaches that table (craft.py's infra#3695 header
+    playerbot at runtime never reaches that table (craft.py's tracker-aea157ec header
     has the measurement). A pass that read it would conclude `not known` about a
     recipe the character has, send the row, and the core would DESTROY the item
     teaching it again - Spell::TakeCastItem consumes it whether or not anything
@@ -51836,7 +51836,7 @@ def _fetch_town(leader: str):
     looks like while they are still walking. towntrip.plan turns that into notes
     rather than errands, which is what keeps the queue clean.
 
-    IT ANSWERS FOR THE BANK COUNTER TOO NOW (infra#3815), which is a third bit
+    IT ANSWERS FOR THE BANK COUNTER TOO NOW (tracker-77e7141e), which is a third bit
     in the mask and nothing else: `_bank_once` asks this exact question of this
     exact table, and one reader for three counters is cheaper to keep true than
     three. Widening the mask cannot change what the older callers see -
@@ -51945,7 +51945,7 @@ def _recent_town_keys(minutes: int) -> set:
     on the road is refused with `repairer not in range`, and an identical row
     every cycle would turn one slow journey into a hundred dead commands.
 
-    SCOPED TO source='towntrip' NOW THAT IT READS kind='give' TOO (infra#3464).
+    SCOPED TO source='towntrip' NOW THAT IT READS kind='give' TOO (tracker-54ec8bfe).
     The materials and bag passes write their own give rows with the same
     `guid:N` command shape, and a window that could not tell them apart would
     let one pass silence another's retry - a give of a conjured stack held back
@@ -52535,7 +52535,7 @@ def _insert_town_errand(errand) -> int:
                     "overseer_command.kind has no %r value - %s cannot be sent "
                     "to the counter until the worldserver image carrying "
                     "mod-overseer's repair and buy SQL has shipped "
-                    "(mod-overseer#227)",
+                    "(tracker-ba0944db)",
                     errand.kind, errand.member,
                 )
                 return 0
@@ -52923,7 +52923,7 @@ def _choose_drive_quest(plan, seen: dict | None = None) -> int:
     It used to be an intersection with the party leader's holdings, which was
     correct while the leader was the only character that could be aimed and
     became a silent wedge the moment mod-overseer started aiming every holder
-    (infra#2801). Keeping the rule next to the quest module that owns it is
+    (tracker-73078587). Keeping the rule next to the quest module that owns it is
     what lets a test hold it directly - bridge cannot be imported by the
     tests, so a rule written inline here can only ever be asserted as text.
     """
@@ -53031,7 +53031,7 @@ def _persist_council_plan(plan, seen: dict | None = None) -> int | None:
             # on. Said out loud rather than persisted: a goal nobody can drive
             # and nobody can observe would sit 'active' forever, and the
             # supervisor would report it healthy the whole time. The fix for
-            # this state is quest SHARING (the other half of infra#2597), not
+            # this state is quest SHARING (the other half of tracker-f9005601), not
             # a different aim.
             log.warning(
                 "council: %s's quest cannot be driven - the party leader is "
@@ -53181,7 +53181,7 @@ def _fetch_guild_names() -> dict[int, str]:
         return {int(row["guildid"]): row["name"] for row in cur.fetchall()}
 
 
-# --- family digest adapters (infra#2597) -----------------------------------
+# --- family digest adapters (tracker-f9005601) -----------------------------------
 #
 # Everything digest.py needs, read here and nowhere else. The module itself is
 # pure - it never learns that any of this came from a database - which is the
@@ -53749,7 +53749,7 @@ class HeadlessBridge(Bridge):
     nothing would say so.
 
     THE ECONOMY PASSES WERE MISSING FROM THIS LIST AND ARE NOT ANY MORE
-    (infra#3464, named as a known gap by infra#3450 and left alone there).
+    (tracker-54ec8bfe, named as a known gap by tracker-69662137 and left alone there).
     `_vendor_loop` and `_bank_loop` were started by setup_hook and not by
     `run_headless`, so a dev world could never answer "did the vendor pass
     empty the bags" - the one question a validation world exists to answer
