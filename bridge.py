@@ -1274,6 +1274,43 @@ def _ensure_command_store() -> None:
             log.info("overseer_command: added idx_kind_target_id")
 
 
+def _ensure_command_source_index() -> None:
+    # The decree console's outcome read (map_server _fetch_decree) is
+    # `SELECT ... FROM overseer_command WHERE source = %s ORDER BY id DESC
+    # LIMIT 40`. No index on the table leads with source, so when this
+    # surface's own rows sit deeper than the newest 40 the read walks the
+    # primary key backwards past every row: 13.5 s on a realm with about
+    # 894k command rows, past the site's 10 s read timeout (measured by the
+    # pinned module's 2026_10_10_00 migration, which ships this same index
+    # through dbimport). (source, id) answers it as a backward scan of this
+    # surface's own entries, newest first. The bridge's retry-gate read
+    # (_RETRY_ROWS_SQL) is written against the same index. The name is the
+    # migration's own, so a realm that already has it skips the ALTER and
+    # one that does not converges when dbimport catches up. The table is the
+    # worldserver's, so the index is ensured only when the table exists, and
+    # a failure here does not stop the bridge.
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM information_schema.TABLES "
+            "WHERE table_schema = DATABASE() "
+            "  AND table_name = 'overseer_command'"
+        )
+        if not (cur.fetchone() or {}).get("n"):
+            return
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM information_schema.STATISTICS "
+            "WHERE table_schema = DATABASE() "
+            "  AND table_name = 'overseer_command' "
+            "  AND index_name = 'idx_source_id'"
+        )
+        if not (cur.fetchone() or {}).get("n"):
+            cur.execute(
+                "ALTER TABLE overseer_command "
+                "ADD KEY idx_source_id (source, id)"
+            )
+            log.info("overseer_command: added idx_source_id")
+
+
 def _ensure_jev_agree_index() -> None:
     # The Decree's Jev card builds the OpenAI agreement report on every
     # request (map_server _decree -> _fetch_jev_view -> jev_openai
@@ -11384,6 +11421,7 @@ class Bridge(discord.Client):
             _ensure_dungeon_run_event_store,
             _ensure_event_store,
             _ensure_command_store,
+            _ensure_command_source_index,
             _ensure_goal_store,
             _ensure_sample_store,
             _ensure_economy_store,
@@ -11408,6 +11446,7 @@ class Bridge(discord.Client):
                     _ensure_dungeon_run_event_store,
                     _ensure_event_store,
                     _ensure_command_store,
+                    _ensure_command_source_index,
                     _ensure_jev_agree_index,
                 ):
                     # These optional indexes speed reads; their absence

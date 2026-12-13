@@ -5871,6 +5871,13 @@ def _fetch_decree() -> dict:
     with realmread.Session(_connect) as rd:
         roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
                               what="overseer_roster")
+        # THE OUTCOME ROWS ARE INDEX-BACKED. `idx_source_id (source, id)`,
+        # shipped by the worldserver's own migrations and ensured in bridge.py
+        # (_ensure_command_source_index), answers this as a backward scan of
+        # this surface's own entries, newest first. With no key led by
+        # `source`, ORDER BY id DESC walks the primary key back through the
+        # whole table when this console's rows sit deep in it - the walk
+        # _fetch_guild_routes ordered out of its own read.
         command_rows = rd.rows(
             "SELECT id, target_name, command, kind, status, detail, "
             "source, created_at FROM overseer_command WHERE source = %s "

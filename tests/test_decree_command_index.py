@@ -202,7 +202,7 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
         self.assertRegex(
             src,
             r"_ensure_event_store,\s+_ensure_command_store,\s+"
-            r"_ensure_jev_agree_index,\s+\):",
+            r"_ensure_command_source_index,\s+_ensure_jev_agree_index,\s+\):",
         )
 
 
