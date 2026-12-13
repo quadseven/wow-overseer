@@ -63,6 +63,27 @@ TEXT_TOKENS = (
 )
 # Grounds: the page, a card, and a hovered or held row.
 GROUNDS = ("--color-bg", "--color-surface", "--color-neutral-900")
+NON_TEXT_BORDER_TOKENS = (
+    "--color-control-border",
+    "--color-control-border-hover",
+    "--color-chart-bar",
+    "--color-chart-bar-hover",
+    "--color-chart-track-border",
+)
+CHART_FILL_TOKENS = (
+    "--color-chart-fill",
+    "--color-chart-fill-gold",
+    "--ok",
+    "--warn",
+    "--bad",
+)
+STREAM_BADGE_SELECTORS = (
+    ("default", ".st-badge"),
+    ("live", '.st-pic[data-state="live"] .st-badge'),
+    ("connecting", '.st-pic[data-state="connecting"] .st-badge'),
+    ("dark", '.st-pic[data-state="dark"] .st-badge'),
+    ("stalled", '.st-pic[data-stalled="1"] .st-badge'),
+)
 
 
 def block(start):
@@ -113,6 +134,41 @@ def contrast(fg, bg):
     return (hi + 0.05) / (lo + 0.05)
 
 
+def composite_over(color, backdrop):
+    """Composite `rgba(r, g, b, a)` over a #rrggbb backdrop in sRGB."""
+    m = re.fullmatch(
+        r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)",
+        color.strip(),
+    )
+    if not m:
+        return color.strip()
+    r, g, b = (int(m.group(i)) / 255 for i in (1, 2, 3))
+    alpha = float(m.group(4))
+    br, bg, bb = (int(backdrop[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    return "#%02x%02x%02x" % (
+        round((r * alpha + br * (1.0 - alpha)) * 255),
+        round((g * alpha + bg * (1.0 - alpha)) * 255),
+        round((b * alpha + bb * (1.0 - alpha)) * 255),
+    )
+
+
+def css_rule_declarations(css, selector):
+    """Return a dict of property -> value for the exact rule matching `selector`."""
+    clean = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    m = re.search(r"(?:^|\})\s*%s\s*\{([^}]*)\}" % re.escape(selector), clean)
+    if not m:
+        raise AssertionError("missing CSS rule for %s" % selector)
+    return dict(re.findall(r"([\w-]+)\s*:\s*([^;]+);", m.group(1)))
+
+
+def resolve_token(value, token_map):
+    """Resolve `var(--token)` against `token_map`, or return literal `value`."""
+    m = re.fullmatch(r"var\(\s*(--[\w-]+)\s*\)", value.strip())
+    if not m:
+        return value.strip()
+    return token_map[m.group(1)]
+
+
 class TheTokenContrast(unittest.TestCase):
     def test_the_arithmetic_matches_known_ratios(self):
         self.assertAlmostEqual(contrast("#000000", "#ffffff"), 21.0, places=2)
@@ -137,6 +193,69 @@ class TheTokenContrast(unittest.TestCase):
         chosen = block(':root[data-theme="light"]')
         system = block(':root:not([data-theme="dark"])')
         self.assertEqual(chosen, system)
+
+    def test_non_text_border_and_chart_bar_tokens_read_at_3_in_both_themes(self):
+        for theme, tokens in themes().items():
+            for token in NON_TEXT_BORDER_TOKENS:
+                for ground in GROUNDS:
+                    ratio = contrast(tokens[token], tokens[ground])
+                    with self.subTest(theme=theme, token=token, ground=ground):
+                        self.assertGreaterEqual(
+                            ratio,
+                            3.0,
+                            "%s %s on %s is %.2f:1" % (theme, token, ground, ratio),
+                        )
+
+    def test_chart_fills_read_at_3_against_track_and_surface_in_both_themes(self):
+        for theme, tokens in themes().items():
+            track_border = contrast(
+                tokens["--color-chart-track-border"], tokens["--color-chart-track"]
+            )
+            with self.subTest(theme=theme, pair="track-border/track"):
+                self.assertGreaterEqual(
+                    track_border,
+                    3.0,
+                    "%s --color-chart-track-border on --color-chart-track is %.2f:1"
+                    % (theme, track_border),
+                )
+            for fill in CHART_FILL_TOKENS:
+                for surface in ("--color-chart-track", "--color-surface"):
+                    ratio = contrast(tokens[fill], tokens[surface])
+                    with self.subTest(theme=theme, fill=fill, surface=surface):
+                        self.assertGreaterEqual(
+                            ratio,
+                            3.0,
+                            "%s %s on %s is %.2f:1" % (theme, fill, surface, ratio),
+                        )
+
+    def test_stream_badge_states_read_at_4_5_over_dark_and_white_frames(self):
+        now_css = (APP / "views" / "now.css").read_text(encoding="utf-8")
+        base_decls = css_rule_declarations(now_css, ".st-badge")
+        stalled_decls = css_rule_declarations(
+            now_css, '.st-pic[data-stalled="1"] .st-badge'
+        )
+        self.assertIn(
+            "background",
+            stalled_decls,
+            '[data-stalled="1"] .st-badge must declare an explicit background',
+        )
+        for theme, tokens in themes().items():
+            for state, selector in STREAM_BADGE_SELECTORS:
+                decls = dict(base_decls)
+                if selector != ".st-badge":
+                    decls.update(css_rule_declarations(now_css, selector))
+                fg = resolve_token(decls["color"], tokens)
+                raw_bg = resolve_token(decls["background"], tokens)
+                for frame_name, backdrop in (("dark", "#0e0f18"), ("white", "#ffffff")):
+                    effective_bg = composite_over(raw_bg, backdrop)
+                    ratio = contrast(fg, effective_bg)
+                    with self.subTest(theme=theme, state=state, frame=frame_name):
+                        self.assertGreaterEqual(
+                            ratio,
+                            4.5,
+                            "%s .st-badge (%s) over %s frame is %.2f:1"
+                            % (theme, state, frame_name, ratio),
+                        )
 
     def test_no_rule_colours_text_with_the_faint_end_of_a_ramp(self):
         # 600 and below are for borders, bars and rings. An icon (an <i>) may

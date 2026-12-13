@@ -12,8 +12,8 @@
 
 /* ---- the door ----------------------------------------------------------------- */
 .qs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.qs-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--color-neutral-700); border-radius: 999px; color: var(--color-text); text-decoration: none; font-weight: 500; }
-.qs-chip:hover { box-shadow: 0 0 0 1px var(--color-neutral-500); }
+.qs-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--color-control-border); border-radius: 999px; color: var(--color-text); text-decoration: none; font-weight: 500; }
+.qs-chip:hover { border-color: var(--color-control-border-hover); }
 .qs-parties-note { margin: 0; }
 
 /* ---- parties ---------------------------------------------------------------- */
@@ -34,7 +34,10 @@
 .qs-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 /* Segments sit on the track with a 2px gap between them; the track itself
    is the not reached share, so it carries no segment of its own. */
-.qs-bar { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; background: var(--color-neutral-800); min-width: 60px; }
+.qs-bar { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; background: var(--color-chart-track); box-shadow: inset 0 0 0 1px var(--color-chart-track-border); min-width: 60px; }
+@media (forced-colors: active) {
+  .qs-bar { border: 1px solid CanvasText; }
+}
 .qs-bar > span { display: block; height: 100%; }
 .qs-bar-ok { background: var(--ok); }
 .qs-bar-bad { background: var(--bad); }
