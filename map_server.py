@@ -4473,6 +4473,30 @@ def _fetch_streams() -> list:
         return list(cur.fetchall())
 
 
+_SPECTATE_RECOVER_LOCK = threading.Lock()
+
+
+def _watcher_stream_row(rows: list) -> dict | None:
+    for r in rows:
+        if director.is_watcher(str(r.get("character") or "")):
+            return r
+    return None
+
+
+def _read_watcher_stream() -> dict | None:
+    try:
+        return _watcher_stream_row(_fetch_streams())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return None
+        log.exception("spectate: could not read watcher stream state")
+        return None
+    except AttributeError:
+        if not callable(getattr(pymysql, "connect", None)):
+            return None
+        raise
+
+
 def _request_stream(name: str, mode: str) -> None:
     """Ask for a client. REPLACE, so re-watching a character that ended
     earlier reuses its row rather than colliding on the primary key."""
@@ -8153,28 +8177,54 @@ class Handler(BaseHTTPRequestHandler):
         state = _spectate_card(_read_watch_order())
         state["watcher"] = director.WATCHER_NAME
         state["stream"] = family.broadcast_url(director.WATCHER_NAME) or ""
+        recovery = director.recovery_summary(_read_watcher_stream(), time.time())
+        if recovery is not None:
+            state["recovery"] = recovery
         return 200, state
 
     def _spectate_post(self) -> None:
-        """POST /api/spectate - point the camera, or stop it.
+        """POST /api/spectate - point the camera, stop it, or recover its encoder.
 
-        The body carries exactly one of {"run": <id>}, {"character": "<name>"}
-        or {"stop": true}. Behind the operator switch (OPERATOR_ROUTES), not a
-        token: no secret reaches a browser. Each is turned into an order by
-        director (an integer, a name read through parse_watch's grammar, or
-        `off`), so no free text from the request reaches SQL except as that
-        bound, checked value. A different target, or a stop, inside the dwell
-        is a 409 with the wait. Read-then-write, not a transaction: two clicks
-        in the same instant both pass, and the later write wins, which is the
-        same outcome the dwell gives a click one second later.
+        The body carries exactly one of {"run": <id>}, {"character": "<name>"},
+        {"stop": true} or {"recover": true}. Behind the operator switch
+        (OPERATOR_ROUTES), not a token: no secret reaches a browser. Each is
+        turned into an order by director (an integer, a name read through
+        parse_watch's grammar, or `off`), so no free text from the request
+        reaches SQL except as that bound, checked value. A different target, or
+        a stop, inside the dwell is a 409 with the wait. Read-then-write, not a
+        transaction: two clicks in the same instant both pass, and the later
+        write wins, which is the same outcome the dwell gives a click one
+        second later.
         """
         request = self._read_json_body()
         if request is None:
             return
-        given = [k for k in ("run", "character", "stop") if k in request]
+        given = [k for k in ("run", "character", "stop", "recover") if k in request]
         if len(given) != 1:
             self._send(400, "application/json", json.dumps(
-                {"error": "send exactly one of run, character or stop"}).encode())
+                {"error": "send exactly one of run, character, stop or recover"}).encode())
+            return
+        if given[0] == "recover":
+            if request.get("recover") is not True:
+                self._send(400, "application/json", json.dumps(
+                    {"error": "recover must be true"}).encode())
+                return
+            try:
+                with _SPECTATE_RECOVER_LOCK:
+                    row = _watcher_stream_row(_fetch_streams())
+                    verdict = director.recovery_verdict(row, time.time())
+                    if verdict.queue:
+                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                self._send(200, "application/json", json.dumps({
+                    "ok": True,
+                    "recovering": True,
+                    "queued": verdict.queue,
+                    "retry_in": verdict.retry_in,
+                    "estimate_seconds": verdict.estimate_seconds,
+                }).encode())
+            except Exception:
+                log.exception("spectate recovery failed")
+                self._send(503, "application/json", b'{"error": "world unreachable"}')
             return
         if given[0] == "run":
             spec = director.spectate_spec(request.get("run"))

@@ -333,5 +333,103 @@ class TheArrivalCard(unittest.TestCase):
         self.assertEqual((got["state"], got["arrived"]), ("moving", False))
 
 
+class TheRecoveryEndpoint(unittest.TestCase):
+    """POST /api/spectate {"recover": true} and GET /api/spectate recovery summary."""
+
+    def recover(self, body, rows=(), now=1000.0):
+        handler = Handler(body)
+        with (
+            mock.patch.object(map_server, "_fetch_streams", return_value=list(rows)),
+            mock.patch.object(map_server, "_request_stream") as req,
+            mock.patch.object(map_server.time, "time", return_value=now),
+        ):
+            handler._spectate_post()
+        return handler.sent[-1], req
+
+    def test_recover_queues_watcher_cam_stream_when_no_row_exists(self):
+        (code, body), req = self.recover({"recover": True}, rows=[], now=1000.0)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            body,
+            {
+                "ok": True,
+                "recovering": True,
+                "queued": True,
+                "retry_in": d.RECOVERY_COOLDOWN_SECONDS,
+                "estimate_seconds": d.RECOVERY_ESTIMATE_SECONDS,
+            },
+        )
+        req.assert_called_once_with(d.WATCHER_NAME, map_server.stream.CAM)
+
+    def test_recover_coalesces_duplicate_requests_within_cooldown(self):
+        existing = [
+            {
+                "character": d.WATCHER_NAME,
+                "mode": "cam",
+                "state": "starting",
+                "requested_seconds": 990.0,
+            }
+        ]
+        (code, body), req = self.recover({"recover": True}, rows=existing, now=1000.0)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            body,
+            {
+                "ok": True,
+                "recovering": True,
+                "queued": False,
+                "retry_in": d.RECOVERY_COOLDOWN_SECONDS - 10,
+                "estimate_seconds": d.RECOVERY_ESTIMATE_SECONDS - 10,
+            },
+        )
+        req.assert_not_called()
+
+    def test_recover_rejects_non_true_and_mixed_fields(self):
+        for bad in (
+            {"recover": False},
+            {"recover": "yes"},
+            {"recover": True, "run": 285},
+            {"recover": True, "stop": True},
+        ):
+            (code, _body), req = self.recover(bad, rows=[], now=1000.0)
+            self.assertEqual(code, 400, repr(bad))
+            req.assert_not_called()
+
+    def test_recover_returns_503_when_stream_table_is_unreachable(self):
+        handler = Handler({"recover": True})
+        with mock.patch.object(
+            map_server, "_fetch_streams", side_effect=OSError("down")
+        ):
+            handler._spectate_post()
+        self.assertEqual(handler.sent[-1][0], 503)
+
+    def test_get_spectate_includes_optional_recovery_summary_when_row_present(self):
+        rows = [
+            {
+                "character": d.WATCHER_NAME,
+                "mode": "cam",
+                "state": "requested",
+                "requested_seconds": 992.0,
+            }
+        ]
+        with (
+            mock.patch.object(map_server, "_read_watch_order", return_value=None),
+            mock.patch.object(map_server, "_read_watch_state", return_value=None),
+            mock.patch.object(map_server, "_fetch_streams", return_value=rows),
+            mock.patch.object(map_server.family, "broadcast_url", return_value=""),
+            mock.patch.object(map_server.time, "time", return_value=1000.0),
+        ):
+            code, payload = map_server.Handler._spectate_state.__wrapped__({}, None)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            payload["recovery"],
+            {
+                "state": "requested",
+                "waited_seconds": 8,
+                "estimate_seconds": d.RECOVERY_ESTIMATE_SECONDS - 8,
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
