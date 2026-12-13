@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import dataclasses
 import json
@@ -427,7 +428,27 @@ class _BorrowedConn:
         return None
 
 
+_BORROWED_CONN = threading.local()
+
+
+@contextlib.contextmanager
+def _share_connection():
+    existing = getattr(_BORROWED_CONN, "conn", None)
+    if existing is not None:
+        yield existing
+        return
+    with _connect() as conn:
+        _BORROWED_CONN.conn = conn
+        try:
+            yield conn
+        finally:
+            _BORROWED_CONN.conn = None
+
+
 def _connect():
+    borrowed = getattr(_BORROWED_CONN, "conn", None)
+    if borrowed is not None:
+        return _BorrowedConn(borrowed)
     return dbpool.connect(database="acore_characters")
 
 
@@ -552,18 +573,17 @@ def _keep_reservations(cur, names) -> tuple:
     return bankpolicy.reservations_from_rows(rows, names)
 
 
-def _orders_store(conn=None):
+def _orders_store():
     # Strict: a schema gap raises here, as it always has for these writers,
     # rather than reading as "the realm does not know this verb" (orders.py).
-    connect = (lambda: _BorrowedConn(conn)) if conn is not None else _connect
-    return orders.MySqlStore(connect, strict=True)
+    return orders.MySqlStore(_connect, strict=True)
 
 
-def _insert_command(cmd: core.InsertCommand, conn=None) -> int:
-    row_id = orders.send(_orders_store(conn), orders.command_order(cmd))
+def _insert_command(cmd: core.InsertCommand) -> int:
+    row_id = orders.send(_orders_store(), orders.command_order(cmd))
     # Written AFTER the row: a strategy order the table refused is not one the
     # operator has, so the book must not replay it after a roll (#1553).
-    _record_strategy(cmd, conn=conn)
+    _record_strategy(cmd)
     return row_id
 
 
@@ -571,7 +591,7 @@ def _insert_command(cmd: core.InsertCommand, conn=None) -> int:
 STRATEGY_BOOK_SECONDS = 30 * 24 * 3600
 
 
-def _record_strategy(cmd: core.InsertCommand, conn=None) -> None:
+def _record_strategy(cmd: core.InsertCommand) -> None:
     """Fold an operator's strategy order into its member's book page (#1553).
 
     Only orders a person gave (strategybook.is_operator): the bridge's own
@@ -583,7 +603,7 @@ def _record_strategy(cmd: core.InsertCommand, conn=None) -> None:
         now = time.time()
         for subject, sign in strategybook.rows(cmd.target_name, cmd.command):
             _memo_upsert(strategybook.MEMO_KIND, subject, sign, now,
-                         now + STRATEGY_BOOK_SECONDS, conn=conn)
+                         now + STRATEGY_BOOK_SECONDS)
     except Exception:
         log.exception("strategy book: could not record %r for %s",
                       cmd.command, cmd.target_name)
@@ -592,7 +612,7 @@ def _record_strategy(cmd: core.InsertCommand, conn=None) -> None:
 _SPEAK_GATE = speakgate.SpeakGate.from_environ()
 
 
-def _insert_speak(cmd: relay.SpeakCommand, conn=None) -> int:
+def _insert_speak(cmd: relay.SpeakCommand) -> int:
     # The line is fitted to the column in orders.speak_order (#217). The
     # council keeps the whole line in overseer_thought, whose text column
     # holds it.
@@ -609,7 +629,7 @@ def _insert_speak(cmd: relay.SpeakCommand, conn=None) -> int:
             sum(_SPEAK_GATE.suppressed.values()), cmd.text,
         )
         return 0
-    return orders.send(_orders_store(conn), orders.speak_order(cmd))
+    return orders.send(_orders_store(), orders.speak_order(cmd))
 
 
 def _insert_gm(cmd: relay.GmCommand) -> int:
@@ -1359,9 +1379,8 @@ def _ensure_jev_agree_index() -> None:
             log.info("overseer_jev_judgment: added idx_backend_time_kind_agree")
 
 
-def _insert_thought(name: str, source: str, text: str, conn=None) -> None:
-    cm = _BorrowedConn(conn) if conn is not None else _connect()
-    with cm as c, c.cursor() as cur:
+def _insert_thought(name: str, source: str, text: str) -> None:
+    with _connect() as conn, conn.cursor() as cur:
         cur.execute(
             "INSERT INTO overseer_thought (character_name, source, text) VALUES (%s, %s, %s)",
             (name, source, text[:2000]),
@@ -3749,10 +3768,9 @@ def _ensure_memo_store() -> None:
         log.exception("bridge memo: the persistent memo store is unavailable")
 
 
-def _memo_upsert(kind: str, subject: str, value, since: float, expires: float, conn=None) -> None:
+def _memo_upsert(kind: str, subject: str, value, since: float, expires: float) -> None:
     try:
-        cm = _BorrowedConn(conn) if conn is not None else _connect()
-        with cm as c, c.cursor() as cur:
+        with _connect() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM overseer_bridge_memo WHERE expires <= %s", (time.time(),))
             cur.execute("INSERT INTO overseer_bridge_memo (kind, subject, value, since, expires) "
                         "VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
@@ -10639,10 +10657,6 @@ def _write_randomize_guards(guids: list, now: int) -> None:
             )
 
 
-def _write_randomize_guard(guid: int, now: int) -> None:
-    _write_randomize_guards([guid], now)
-
-
 def _fetch_notable_names() -> set:
     """Characters whose heartbeat is worth recording, not just their arc.
 
@@ -12077,13 +12091,16 @@ class Bridge(discord.Client):
         leads = await asyncio.to_thread(_roster_leads)
 
         def _write_answers() -> None:
+            def _run(fn, *args):
+                return fn(*args)
+
             answered = 0
             # strict=True: asyncio.gather returns exactly one result per awaitable,
             # in the order they were passed, so `decisions` is the same length as
             # `who` by construction. If that ever stops holding, a member would be
             # silently dropped from the answer - which is the bug this whole
             # function exists to fix - so fail loudly instead.
-            with _connect() as conn:
+            with _share_connection():
                 for name, decision in zip(who, decisions, strict=True):
                     if decision is None:
                         continue
@@ -12106,10 +12123,9 @@ class Bridge(discord.Client):
                     else:
                         _insert_command(
                             core.InsertCommand(name, decision.command, "heard:%s" % directive.speaker),
-                            conn=conn,
                         )
-                    _insert_thought(name, "command", directive.text, conn=conn)
-                    _insert_thought(name, "chat", decision.say, conn=conn)
+                    _run(_insert_thought, name, "command", directive.text)
+                    _run(_insert_thought, name, "chat", decision.say)
                     # Written one at a time, in speaking order, and not staggered in
                     # time. mod-overseer takes pending commands ORDER BY id ASC, twenty
                     # per two-second poll, so insertion order IS the order the operator reads -
@@ -12118,7 +12134,6 @@ class Bridge(discord.Client):
                     # flood. Sleeping between them would only park the relay tick.
                     _insert_speak(
                         relay.SpeakCommand(name, "party", decision.say, "", "overseer:heard"),
-                        conn=conn,
                     )
                     log.info("overheard '%s' -> %s: %s", directive.text[:50], name, decision.command)
 
@@ -12129,7 +12144,6 @@ class Bridge(discord.Client):
                     # went unnoticed for as long as it did.
                     _insert_speak(
                         relay.SpeakCommand(who[0], "party", VOICE_SILENT, "", "overseer:heard"),
-                        conn=conn,
                     )
                     log.warning("overheard '%s' but not one of %s could answer",
                                 directive.text[:50], ", ".join(who))
@@ -18609,8 +18623,7 @@ class Bridge(discord.Client):
         if drop is not None:
             await asyncio.to_thread(drop, names)
 
-        gather = getattr(asyncio, "gather", __import__("asyncio").gather)
-        free_slots, rows, bag_rows, equipped_bag_slots = await gather(
+        free_slots, rows, bag_rows, equipped_bag_slots = await asyncio.gather(
             asyncio.to_thread(_fetch_free_slots, names),
             asyncio.to_thread(_fetch_vendor_items, names),
             asyncio.to_thread(_fetch_surplus_bags, names),
@@ -18712,7 +18725,7 @@ class Bridge(discord.Client):
         # before and a quiet cycle pays for the pass it is now running.
         # Keep common-quality pieces out of the gift and disposal inputs, but
         # let the holder's equip pass and Jev see every wearable carried item.
-        gear_rows, worn = await gather(
+        gear_rows, worn = await asyncio.gather(
             asyncio.to_thread(_fetch_surplus_gear, names),
             asyncio.to_thread(_fetch_family_equipped, names),
         )
@@ -18754,7 +18767,7 @@ class Bridge(discord.Client):
         fits = await asyncio.to_thread(
             release, fits, gear_rows, worn, names, self._claims
         )
-        bank_spare, bank_keeps = await gather(
+        bank_spare, bank_keeps = await asyncio.gather(
             asyncio.to_thread(_bank_spare, names, True),
             asyncio.to_thread(_bank_policy, names, True),
         )

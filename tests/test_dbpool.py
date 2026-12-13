@@ -12,12 +12,7 @@ from unittest import mock
 
 from _stub_modules import PYMYSQL, fresh_import, stub_modules
 
-try:
-    import pymysql
-except ImportError:
-    pymysql = PYMYSQL
-
-with stub_modules(pymysql=pymysql):
+with stub_modules(pymysql=PYMYSQL):
     import dbpool
     import orders
     import realmread
@@ -186,7 +181,7 @@ class ConnectionPoolTests(unittest.TestCase):
             self.assertEqual(created[0].ping_calls, 1)
 
         # Failed ping discards connection #1 and opens connection #2.
-        created[0].ping_error = pymysql.err.OperationalError(2006, "gone away")
+        created[0].ping_error = dbpool.pymysql.err.OperationalError(2006, "gone away")
         with pool.acquire() as replacement:
             self.assertEqual(replacement.conn_id, 2)
         self.assertTrue(created[0].closed)
@@ -222,17 +217,19 @@ class ConnectionPoolTests(unittest.TestCase):
         pool = dbpool.ConnectionPool(factory, max_size=2)
 
         # Case 1: MySQLError raised inside `with pool.acquire():`
-        with self.assertRaises(pymysql.err.OperationalError):
+        with self.assertRaises(dbpool.pymysql.err.OperationalError):
             with pool.acquire():
-                raise pymysql.err.OperationalError(2013, "lost connection")
+                raise dbpool.pymysql.err.OperationalError(2013, "lost connection")
         self.assertTrue(created[0].closed)
         self.assertEqual(pool.idle_count, 0)
 
         # Case 2: MySQLError raised via cursor.execute() + explicit conn.close()
         conn2 = pool.acquire()
-        created[1].execute_error = pymysql.err.OperationalError(2006, "gone away")
+        created[1].execute_error = dbpool.pymysql.err.OperationalError(
+            2006, "gone away"
+        )
         cur = conn2.cursor()
-        with self.assertRaises(pymysql.err.OperationalError):
+        with self.assertRaises(dbpool.pymysql.err.OperationalError):
             cur.execute("SELECT 1")
         conn2.close()
         self.assertTrue(created[1].closed)
@@ -303,10 +300,10 @@ class ConnectionPoolTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False):
             with (
                 mock.patch.object(
-                    pymysql, "connect", side_effect=fake_connect, create=True
+                    dbpool.pymysql, "connect", side_effect=fake_connect, create=True
                 ),
                 mock.patch.object(
-                    pymysql,
+                    dbpool.pymysql,
                     "cursors",
                     types.SimpleNamespace(DictCursor=object),
                     create=True,
@@ -433,7 +430,11 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
         directive = types.SimpleNamespace(speaker="Operator", text="move out")
 
         with (
-            mock.patch.object(bridge, "_connect", side_effect=fake_connect),
+            mock.patch.object(
+                bridge.dbpool,
+                "connect",
+                side_effect=lambda database="acore_characters": fake_connect(),
+            ),
             mock.patch.object(bridge, "_authored_lines", return_value=set()),
             mock.patch.object(bridge, "_roster_leads", return_value=set()),
             mock.patch.object(bridge, "_SPEAK_GATE", gate),
@@ -445,7 +446,7 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
             mock.patch.object(
                 bridge,
                 "_record_strategy",
-                side_effect=lambda cmd, conn=None: recorded_strategies.append(
+                side_effect=lambda cmd: recorded_strategies.append(
                     (cmd.target_name, cmd.command)
                 ),
             ),
@@ -508,7 +509,11 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
         directive = types.SimpleNamespace(speaker="Operator", text="regroup")
         gate = speakgate.SpeakGate()
         with (
-            mock.patch.object(bridge, "_connect", side_effect=fake_connect),
+            mock.patch.object(
+                bridge.dbpool,
+                "connect",
+                side_effect=lambda database="acore_characters": fake_connect(),
+            ),
             mock.patch.object(bridge, "_authored_lines", return_value=set()),
             mock.patch.object(bridge, "_roster_leads", return_value=set()),
             mock.patch.object(bridge, "_SPEAK_GATE", gate),
@@ -538,7 +543,11 @@ class HotLoopBatchingRegressionTests(unittest.TestCase):
                 return voice.Decision(command="follow", say="On it.")
 
         with (
-            mock.patch.object(bridge, "_connect", side_effect=fake_connect),
+            mock.patch.object(
+                bridge.dbpool,
+                "connect",
+                side_effect=lambda database="acore_characters": fake_connect(),
+            ),
             mock.patch.object(bridge, "_authored_lines", return_value=set()),
             mock.patch.object(bridge, "_roster_leads", return_value=set()),
             mock.patch.object(bridge, "_SPEAK_GATE", suppressed_gate),

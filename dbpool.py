@@ -7,6 +7,7 @@ and explicit ``conn = _connect(); ...; conn.close()`` callers.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import queue
@@ -97,25 +98,9 @@ class _PooledCursor:
             self._parent._mark_broken()
             raise
 
-    def callproc(self, procname: str, args: Any = ()) -> Any:
-        try:
-            return self._cursor.callproc(procname, args)
-        except pymysql.err.MySQLError:
-            self._parent._mark_broken()
-            raise
-
     def fetchone(self) -> Any:
         try:
             return self._cursor.fetchone()
-        except pymysql.err.MySQLError:
-            self._parent._mark_broken()
-            raise
-
-    def fetchmany(self, size: int | None = None) -> Any:
-        try:
-            if size is None:
-                return self._cursor.fetchmany()
-            return self._cursor.fetchmany(size)
         except pymysql.err.MySQLError:
             self._parent._mark_broken()
             raise
@@ -332,3 +317,6 @@ def reset_pools() -> None:
         _POOLS.clear()
     for pool in pools:
         pool.close_all()
+
+
+atexit.register(reset_pools)
