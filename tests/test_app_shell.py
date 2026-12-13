@@ -187,8 +187,12 @@ class ThePage(unittest.TestCase):
             )
 
     def test_the_theme_is_set_before_the_first_paint(self):
-        boot = PAGE.index('localStorage.getItem("overseer.theme")')
+        tag = '<script src="__OVERSEER_BASE__/app/__OVERSEER_BUILD__/theme-init.js"></script>'
+        boot = PAGE.index(tag)
         self.assertLess(boot, PAGE.index("/tokens.css"))
+        theme_script = (APP / "theme-init.js").read_text(encoding="utf-8")
+        self.assertIn('localStorage.getItem("overseer.theme")', theme_script)
+        self.assertIn('setAttribute("data-theme"', theme_script)
 
     def test_the_module_loads_last(self):
         self.assertTrue(
