@@ -48,9 +48,14 @@ def _limit(query: dict) -> int | None:
     return value if 1 <= value <= MAX_LIMIT else None
 
 
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _place(story: dict) -> tuple:
-    """A story's place in the page's own order: its at timestamp."""
-    return (story.get("at") or "",)
+    """A story's place in the page's own order: its at timestamp, then a
+    tiebreaker so two stories of one second each hold their own place."""
+    return (story.get("at") or "", story.get("item", {}).get("entry") or 0)
 
 
 def _cursor(story: dict) -> str:
@@ -72,11 +77,12 @@ def _after(raw: str) -> tuple | None:
     if (
         held["v"] != 1
         or not isinstance(after, list)
-        or len(after) != 1
+        or len(after) != 2
         or not isinstance(after[0], str)
+        or not _whole(after[1])
     ):
         return None
-    return (after[0],)
+    return (after[0], after[1])
 
 
 def _page(limit: int, **over) -> dict:
@@ -100,7 +106,7 @@ def _answer(now_at, limit, after, payload) -> dict:
     stories = payload.get("stories") if isinstance(payload, dict) else None
     if not isinstance(stories, list):
         return _failed(now_at, limit)
-    held = [s for s in stories if isinstance(s, dict)]
+    held = sorted((s for s in stories if isinstance(s, dict)), key=_place, reverse=True)
     if after is not None:
         held = [s for s in held if _place(s) < after]
     page_stories, more = held[:limit], len(held) > limit
