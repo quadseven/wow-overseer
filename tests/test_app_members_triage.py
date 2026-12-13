@@ -480,7 +480,7 @@ class TheTriageCss(unittest.TestCase):
     def test_the_triage_bar_is_sticky(self):
         rule = self._rule(".ro-triage")
         self.assertIn("position: sticky", rule)
-        self.assertIn("top: 44px", rule)
+        self.assertIn("top: var(--tabs-h)", rule)
 
     def test_the_card_blocker_clamps_to_two_lines(self):
         self.assertIn("-webkit-line-clamp: 2", self._rule(".ro-blocker"))
@@ -879,6 +879,43 @@ class TheDualStateBadges(unittest.TestCase):
         self.assertIn('class="state-pair"', got["gear"])
         self.assertIn("Stuck 1h 30m", got["gear"])
         self.assertIn('class="tag tag-bad state-life">Dead</span>', got["gear"])
+
+    def test_members_view_renders_structured_page_head_tones_and_fallbacks(self):
+        stuck_html = render("#/members")
+        self.assertIn('<header class="page-head">', stuck_html)
+        self.assertIn('<span class="page-head-aside">', stuck_html)
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', stuck_html)
+        clean_roster = {
+            "checked_at": 90000,
+            "stalled_families": [],
+            "members": [
+                member("Grug", 60, "Warrior", "Cave", "Elwynn Forest", step="Questing"),
+            ],
+        }
+        clean_html = run(
+            "#/members",
+            "const c = ctx('roster', %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+            % json.dumps({"/api/v2/roster": clean_roster, "/api/guildgear": GUILDGEAR}),
+        )
+        self.assertIn(
+            '<p class="summary summary-ok" data-tone="ok">Nobody is stuck right now.</p>',
+            clean_html,
+        )
+        loading_html = run(
+            "#/members",
+            "console.log(JSON.stringify(V.render(ctx('roster', {})).s));",
+        )
+        self.assertIn('<p class="summary">Reading roster status...</p>', loading_html)
+        failed_html = run(
+            "#/members",
+            "const c = {view: 'members', section: 'members', params: {}, query: {}, hash: '#/members', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Roster status is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            failed_html,
+        )
 
 
 if __name__ == "__main__":

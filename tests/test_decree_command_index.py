@@ -89,7 +89,8 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
         flat = re.sub(r'"\s*"', "", src)
         self.assertIn(
             "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY kind, target_name",
+            "WHERE kind = 'job' AND target_name IN ({holes}) AND id >= %s "
+            "GROUP BY kind, target_name",
             flat,
         )
         index = re.search(r"\(([^)]*)\)$", _run_ensure()[0]).group(1)
@@ -97,13 +98,111 @@ class TheJobReadIsIndexBacked(unittest.TestCase):
             [c.strip() for c in index.split(",")], ["kind", "target_name", "id"]
         )
 
+    def test_fetch_decree_scopes_newest_job_query_to_active_targets_and_min_id(self):
+        asked = []
+
+        class FakeReader:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def rows(self, sql, params=(), fallback=None, what=""):
+                asked.append((sql, params))
+                if "WHERE source = %s" in sql:
+                    return [
+                        {"id": 500, "target_name": "Zug", "kind": "job"},
+                        {"id": 420, "target_name": "Grug", "kind": "job"},
+                        {"id": 480, "target_name": "Zug", "kind": "job"},
+                        {"id": 100, "target_name": "Og", "kind": "chat"},
+                    ]
+                if "MAX(id) AS id FROM overseer_command" in sql:
+                    return [
+                        {"target_name": "Grug", "id": 420},
+                        {"target_name": "Zug", "id": 510},
+                    ]
+                return []
+
+            def db_now(self):
+                return None
+
+        with (
+            mock.patch.object(
+                map_server.realmread, "Session", return_value=FakeReader()
+            ),
+            mock.patch.object(map_server, "_with_family", lambda rd, rows: rows),
+        ):
+            data = map_server._fetch_decree()
+
+        job_reads = [
+            (sql, params)
+            for sql, params in asked
+            if "MAX(id) AS id FROM overseer_command" in sql
+        ]
+        self.assertEqual(len(job_reads), 1)
+        sql, params = job_reads[0]
+        self.assertIn("target_name IN (%s, %s)", sql)
+        self.assertIn("AND id >= %s", sql)
+        self.assertIn("GROUP BY kind, target_name", sql)
+        self.assertEqual(params, ("Grug", "Zug", 420))
+        self.assertEqual(
+            data["newest_job_rows"],
+            [
+                {"target_name": "Grug", "id": 420},
+                {"target_name": "Zug", "id": 510},
+            ],
+        )
+
+    def test_fetch_decree_skips_newest_job_query_when_no_job_rows(self):
+        class FakeReader:
+            def __init__(self, command_rows, asked):
+                self._command_rows = command_rows
+                self._asked = asked
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def rows(self, sql, params=(), fallback=None, what=""):
+                self._asked.append((sql, params))
+                if "WHERE source = %s" in sql:
+                    return list(self._command_rows)
+                return []
+
+            def db_now(self):
+                return None
+
+        for command_rows in (
+            [],
+            [{"id": 100, "target_name": "Og", "kind": "chat"}],
+        ):
+            asked = []
+            with (
+                mock.patch.object(
+                    map_server.realmread,
+                    "Session",
+                    return_value=FakeReader(command_rows, asked),
+                ),
+                mock.patch.object(map_server, "_with_family", lambda rd, rows: rows),
+            ):
+                data = map_server._fetch_decree()
+
+            job_reads = [
+                sql for sql, _ in asked if "MAX(id) AS id FROM overseer_command" in sql
+            ]
+            self.assertEqual(job_reads, [])
+            self.assertEqual(data["newest_job_rows"], [])
+
     def test_the_index_is_ensured_at_start_up_and_never_stops_it(self):
         src = source_utils.function_source(bridge.Bridge._ensure_stores)
         self.assertRegex(src, r"_ensure_event_store,\s+_ensure_command_store,")
         self.assertRegex(
             src,
             r"_ensure_event_store,\s+_ensure_command_store,\s+"
-            r"_ensure_jev_agree_index,\s+\):",
+            r"_ensure_command_source_index,\s+_ensure_jev_agree_index,\s+\):",
         )
 
 

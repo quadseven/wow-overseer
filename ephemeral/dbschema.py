@@ -18,12 +18,14 @@ SNAPSHOT_NAME = "acore_schema.json"
 DEFAULT_PATH = pathlib.Path(__file__).resolve().parent / "data" / SNAPSHOT_NAME
 DEFAULT_DB = "acore_characters"
 GAME_DBS = ("acore_characters", "acore_world", "acore_playerbots")
+_SELECT_CACHE_LIMIT = 2048
 
 
 class Schema:
     def __init__(self, tables):
         # {db: {table: [columns]}}
         self.tables = tables
+        self._select_cache = {}
 
     @classmethod
     def load(cls, path=None):
@@ -106,6 +108,16 @@ def _tokens(sql):
     return out
 
 
+def _static_select_check(body, schema):
+    toks = _tokens(body)
+    problems = _syntax_problems(body, toks)
+    aliases, skip = _collect_tables(toks, schema, problems)
+    problems.extend(_column_problems(toks, schema, aliases, skip))
+    problems.extend(_vacuous_problems(toks, aliases))
+    var_tokens = tuple(dict.fromkeys(text for kind, text, _ in toks if kind == "var"))
+    return tuple(sorted(set(problems))), var_tokens
+
+
 def check_select(sql, schema, known_vars=None):
     """Problems with a read-only SELECT, as a list of strings (empty = fine).
 
@@ -118,12 +130,23 @@ def check_select(sql, schema, known_vars=None):
         body = body[:-1].rstrip()
     if not re.match(r"(?is)^select\b", body):
         return ["SQL must be a single SELECT statement"]
-    toks = _tokens(body)
-    problems = _syntax_problems(body, toks, known_vars)
-    aliases, skip = _collect_tables(toks, schema, problems)
-    problems.extend(_column_problems(toks, schema, aliases, skip))
-    problems.extend(_vacuous_problems(toks, aliases))
-    return sorted(set(problems))
+    cache = schema._select_cache if type(schema) is Schema else None
+    cached = cache.get(body) if cache is not None else None
+    if cached is None:
+        cached = _static_select_check(body, schema)
+        if cache is not None:
+            if len(cache) >= _SELECT_CACHE_LIMIT:
+                cache.pop(next(iter(cache)))
+            cache[body] = cached
+    static_problems, var_tokens = cached
+    if known_vars is None or not var_tokens:
+        return list(static_problems)
+    var_problems = [
+        f"unknown variable {v}" for v in var_tokens if not known_vars(v[1:])
+    ]
+    if not var_problems:
+        return list(static_problems)
+    return sorted({*static_problems, *var_problems})
 
 
 def _vacuous_problems(toks, aliases):
@@ -138,7 +161,7 @@ def _vacuous_problems(toks, aliases):
     return ["observation reads no table and no seeded variable, so it cannot fail"]
 
 
-def _syntax_problems(body, toks, known_vars):
+def _syntax_problems(body, toks):
     problems = []
     non_str = "".join(t[1] if t[0] != "str" else "''" for t in toks)
     if ";" in non_str:
@@ -149,8 +172,6 @@ def _syntax_problems(body, toks, known_vars):
     for kind, text, quoted in toks:
         if kind == "id" and not quoted and text.lower() in _FORBIDDEN:
             problems.append(f"keyword {text.upper()} is not allowed in an observation")
-        if kind == "var" and known_vars is not None and not known_vars(text[1:]):
-            problems.append(f"unknown variable {text}")
     return problems
 
 

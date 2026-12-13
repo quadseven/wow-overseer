@@ -12,15 +12,16 @@
 // button on a live group (_spectate.js), which posts a run id to /api/spectate.
 
 import {
-  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured,
+  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready, readState,
   state, pendingRead, item, member, memberHref, plural, duration, classVar, gold,
 } from "../ui.js";
 import { peek } from "../api.js";
 import { runCard, bindRunCards, runHref, runState, seatChips } from "./_runs.js";
 import { guilds, guildName, guildFamily } from "../families.js";
-import { since, toSeconds, fromClock } from "../models/time.js";
+import { ageOf, since, toSeconds, fromClock } from "../models/time.js";
 import { guild as guildModel } from "../models/guild.js";
 import { roster as rosterModel } from "../models/roster.js";
+import { reportFacts } from "./now/report.js";
 import { items as achItems, notable } from "../models/achievements.js";
 import { feedRow as achRow, CSS as ACH_CSS } from "./_achievements.js";
 import { jumpToTarget, redrawWithFocus } from "../focus.js";
@@ -54,6 +55,7 @@ function model(ctx) { return guildModel(peek(P.guild(ctx))); }
 const P = {
   guild: (ctx) => "/api/v2/guild?guild=" + slug(ctx),
   roster: () => "/api/v2/roster",
+  stuck: () => "/api/v2/stuck",
   teams: (ctx) => "/api/v2/raidteams?guild=" + slug(ctx),
   bank: (ctx) => "/api/client/guildbank?name=" + encodeURIComponent(family(ctx)),
   series: (ctx) => "/api/v2/series?guild=" + slug(ctx),
@@ -74,7 +76,7 @@ const P = {
 };
 
 const TAB_READS = {
-  progress: ["guild", "series", "roster", "teams", "bank"],
+  progress: ["guild", "series", "roster", "stuck", "teams", "bank"],
   runs: ["guild", "runs", "ups", "timeline", "seats"],
   chronicle: ["guild", "runs", "chronicle", "loot", "clips", "recap", "council", "chat", "achievements", "journeys", "camera", "operator"],
 };
@@ -87,19 +89,165 @@ function n(v) { return Number(v || 0).toLocaleString("en-US"); }
 
 // ---- header -----------------------------------------------------------------
 
-function summary(ctx, g) {
-  return g.guild + ": median level " + model(ctx).medianLevel() + ", " + g.gaining.length + " of " + g.count + " reached a new level in the last 24 hours" + (g.deaths.ghosts.length ? ", " + plural(g.deaths.ghosts.length, "ghost") + " now" : "") + ".";
+function guildStuckMembers(g, stRead) {
+  if (!ready(stRead) || !Array.isArray(stRead.data.members)) return null;
+  const guildNames = new Set((g && g.members || []).map((m) => m && m.name).filter(Boolean));
+  if (!guildNames.size) return [];
+  return stRead.data.members
+    .filter((m) => m && guildNames.has(m.name))
+    .slice()
+    .sort((a, b) => {
+      const an = a.since === null || a.since === undefined;
+      const bn = b.since === null || b.since === undefined;
+      if (an !== bn) return an ? 1 : -1;
+      return (a.since || 0) - (b.since || 0) || String(a.name || "").localeCompare(String(b.name || ""));
+    });
 }
 
-function header(ctx, g) {
-  const pick = html`<div class="seg g-pick" role="group" aria-label="Guild">${guilds().map((g) => html`<a href="${"#/guilds/" + g.slug + (ctx.params.tab === "progress" ? "" : "/" + ctx.params.tab)}"${g.slug === key(ctx) ? raw(' aria-current="page"') : ""}>${g.name}</a>`)}</div>`;
+function stuckNoteText(note) {
+  if (!note) return "";
+  if (typeof note === "string") return note.trim();
+  if (typeof note === "object") return String(note.last_refusal || note.text || "").trim();
+  return "";
+}
+
+function joinParts(parts, sep) {
+  const out = [];
+  parts.forEach((p, i) => {
+    if (i) out.push(sep);
+    out.push(p);
+  });
+  return out;
+}
+
+function activeGroupsText(ctx, gr) {
+  if (!ready(gr)) return null;
+  const out = mine(ctx, gr.data.active);
+  if (!out.length) return "no group out now";
+  if (out.length === 1) {
+    const r = out[0];
+    const where = r.run_state === "queued" || r.state === "queued" ? "queued for " : "inside ";
+    return "1 group " + where + (r.place || "a dungeon");
+  }
+  return plural(out.length, "group") + " out now";
+}
+
+function progressSummary(ctx, g) {
+  const med = model(ctx).medianLevel();
+  const st = guildStuckMembers(g, peek(P.stuck()));
+  let stuck = null;
+  if (st !== null) {
+    stuck = st.length;
+  } else {
+    const roster = peek(P.roster(ctx));
+    const mineRoster = rosterModel(roster).inGuild(g.guild);
+    stuck = mineRoster ? mineRoster.filter((m) => m.stuck).length : null;
+  }
+  const blocked = g.class_quests && g.class_quests.blocked;
+  const ghosts = (g.deaths && g.deaths.ghosts) || [];
+  const parts = [
+    html`median level ${med === null ? notMeasured() : med}`,
+    g.gaining.length + " of " + g.count + " reached a new level in the last 24 hours",
+    stuck === null ? html`stuck ${notMeasured()}` : stuck ? plural(stuck, "stuck member") : "no stuck members",
+    blocked === null || blocked === undefined ? html`blocked class quests ${notMeasured()}` : blocked ? plural(blocked, "blocked class quest") : "no blocked class quests",
+  ];
+  if (ghosts.length) parts.push(plural(ghosts.length, "ghost") + " now");
+  let tone = "";
+  if (ghosts.length > 0) tone = "bad";
+  else if ((stuck !== null && stuck > 0) || (blocked !== null && blocked !== undefined && blocked > 0)) tone = "warn";
+  else if (stuck === 0 && blocked === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
+}
+
+function runsSummary(ctx, g) {
+  const gr = peek(P.runs());
+  const sr = peek(P.seats());
+  const parts = [];
+  const activeText = activeGroupsText(ctx, gr);
+  if (activeText !== null) parts.push(activeText);
+  else parts.push(html`runs ${notMeasured()}`);
+
+  let shortDoors = null;
+  if (ready(sr)) {
+    const mineSeats = (sr.data.guilds || []).find((x) => x.guild === gname(ctx));
+    if (!mineSeats || !Array.isArray(mineSeats.doors) || !mineSeats.doors.length) {
+      parts.push(html`dungeon seats ${notMeasured()}`);
+    } else {
+      shortDoors = mineSeats.doors.filter((d) => !d.tanks || !d.healers).length;
+      parts.push(shortDoors ? plural(shortDoors, "dungeon door") + " missing a tank or healer" : "no dungeon doors missing a tank or healer");
+    }
+  } else {
+    parts.push(html`dungeon seats ${notMeasured()}`);
+  }
+
+  let wiped = null;
+  if (ready(gr)) {
+    const back = mine(ctx, gr.data.recent);
+    if (!back.length) {
+      wiped = 0;
+      parts.push("no recent runs");
+    } else {
+      const cleared = back.filter((r) => runState(r).text === "cleared").length;
+      wiped = back.filter((r) => runState(r).text === "wiped").length;
+      const details = [];
+      if (cleared) details.push(cleared + " cleared");
+      if (wiped) details.push(wiped + " wiped");
+      parts.push(plural(back.length, "recent run") + (details.length ? " (" + details.join(", ") + ")" : ""));
+    }
+  }
+  let tone = "";
+  if ((shortDoors !== null && shortDoors > 0) || (wiped !== null && wiped > 0)) tone = "warn";
+  else if (shortDoors === 0 && wiped === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
+}
+
+function chronicleSummary(ctx, g) {
+  const gr = peek(P.runs());
+  const ch = peek(P.chronicle(ctx));
+  const lt = peek(P.loot());
+  const gc = peek(P.chat(ctx));
+  const activeText = activeGroupsText(ctx, gr);
+  let openAsks = null;
+  const parts = [
+    activeText !== null ? activeText : html`active groups ${notMeasured()}`,
+    ready(ch) && Array.isArray(ch.data.items)
+      ? plural(ch.data.items.length, "chronicle event")
+      : html`chronicle events ${notMeasured()}`,
+    ready(lt) && Array.isArray(lt.data.stories)
+      ? plural(lt.data.stories.filter((s) => s.guild === gname(ctx)).length, "loot story", "loot stories")
+      : html`loot ${notMeasured()}`,
+    ready(gc) && Array.isArray(gc.data.asks)
+      ? (() => {
+        openAsks = gc.data.asks.filter((a) => a.state === "open").length;
+        return openAsks ? plural(openAsks, "open chat ask") : "no open chat asks";
+      })()
+      : html`guild chat asks ${notMeasured()}`,
+  ];
+  let tone = "";
+  if (openAsks !== null && openAsks > 0) tone = "warn";
+  else if (openAsks === 0) tone = "ok";
+  return { summary: html`${g.guild}: ${joinParts(parts, ", ")}.`, tone };
+}
+
+function guildSummary(ctx, gRead) {
+  if (!ready(gRead)) {
+    if (readState(gRead) === "loading") return { summary: "Reading guild status...", tone: "" };
+    return { summary: html`Guild status is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+  }
+  const g = gRead.data;
+  if (ctx.params.tab === "runs") return runsSummary(ctx, g);
+  if (ctx.params.tab === "chronicle") return chronicleSummary(ctx, g);
+  return progressSummary(ctx, g);
+}
+
+function header(ctx, gRead) {
+  const g = ready(gRead) ? gRead.data : null;
+  const pick = html`<div class="seg g-pick" role="group" aria-label="Guild">${guilds().map((x) => html`<a href="${"#/guilds/" + x.slug + (ctx.params.tab === "progress" ? "" : "/" + ctx.params.tab)}"${x.slug === key(ctx) ? raw(' aria-current="page"') : ""}>${x.name}</a>`)}</div>`;
   const facts = g
     ? html`${plural(g.count, "member")} | ${g.online} online | ${g.faction || notMeasured("faction not measured")}`
     : "";
-  return html`<header class="page-head g-head">
-<div class="g-title"><h1>${gname(ctx)}</h1><span class="g-facts">${facts}</span>${pick}</div>
-${g ? html`<p class="summary g-summary">${summary(ctx, g)}</p>` : ""}
-</header>
+  const { summary, tone } = guildSummary(ctx, gRead);
+  return html`${pageHead({ title: gname(ctx), aside: facts, actions: pick, summary, tone, cls: "g-head" })}
 ${tabs("Guild views", TABS.map(([k, label]) => ({ label, href: base(ctx) + (k === "progress" ? "" : "/" + k), current: k === ctx.params.tab })).concat([{ label: "Guild bank", href: "#/economy/bank?guild=" + key(ctx), current: false }]))}`;
 }
 
@@ -269,9 +417,40 @@ function bankCard(ctx, g) {
 <div class="g-row">${link}</div></div>`;
 }
 
+function stuckCard(ctx, g) {
+  const stRead = peek(P.stuck());
+  const head = (aside) => html`<div class="g-list-head"><span class="g-card-title">Stuck and blockers</span>${aside ? html`<span class="muted">${aside}</span>` : ""}</div>`;
+  if (!ready(stRead) || !Array.isArray(stRead.data.members)) {
+    const wait = pendingRead(stRead, 1);
+    return html`<div class="card g-list g-stuck-card">${head("")}${wait || html`<div class="g-row muted">Stuck members ${notMeasured()}.</div>`}</div>`;
+  }
+  const mine = guildStuckMembers(g, stRead);
+  if (!mine.length) {
+    return html`<div class="card g-list g-stuck-card">${head("0 stuck now")}<div class="g-row muted">Nobody in ${g.guild} is stuck right now.</div></div>`;
+  }
+  const now = stRead.data.checked_at || g.now || undefined;
+  const facts = reportFacts({ guild: g, stuck: stRead.data, now });
+  const top = facts.topBlocker;
+  const topText = top
+    ? "Top blocker: " + top.reason + " (" + plural(top.members, "member") + (top.memberHours ? ", " + top.memberHours.toFixed(1) + "h" : "") + ")"
+    : plural(mine.length, "member") + " stuck";
+  const rm = rosterModel(peek(P.roster()));
+  const rows = mine.map((m) => {
+    const info = rm.ready ? rm.member(m.name) : null;
+    const cls = model(ctx).classOf(m.name) || (info && info.class) || "";
+    const zone = info && info.zone ? String(info.zone).trim() : "";
+    const reason = String(m.blocker || m.step || "").trim() || "Reason not recorded";
+    const note = stuckNoteText(m.note);
+    const age = ageOf(m.since, now);
+    const waited = age === null ? notMeasured() : duration(age);
+    return html`<div class="g-row g-stuck"><i class="ph-fill ph-hand-palm" data-gt="warn" aria-hidden="true"></i><span class="g-stuck-body"><span class="g-stuck-line"><span>${member({ name: m.name, cls })}${zone ? html` <span class="muted">in ${zone}</span>` : ""}</span><span class="g-when" data-gt="${age === null ? "dim" : "warn"}">${waited}</span></span><span class="g-stuck-reason">${reason}</span>${note ? html`<span class="muted g-stuck-note">Note: ${note}</span>` : ""}</span></div>`;
+  });
+  return html`<div class="card g-list g-stuck-card">${head(topText)}${rows}</div>`;
+}
+
 function progress(ctx, g) {
   return html`${readiness(ctx, g)}${kpis(ctx, g)}
-${deathsCard(ctx, g)}
+<div class="g-two">${stuckCard(ctx, g)}${deathsCard(ctx, g)}</div>
 <div class="g-two">${cqCard(ctx, g)}${dungeonCard(ctx, g)}</div>
 <div class="g-two">${xpCard(ctx)}${spreadCard(ctx)}</div>
 ${bankCard(ctx, g)}`;
@@ -613,9 +792,9 @@ export default {
     }
     const g = peek(P.guild(ctx));
     const wait = pendingRead(g, 3);
-    if (wait) return html`${header(ctx, null)}${wait}`;
+    if (wait) return html`${header(ctx, g)}${wait}`;
     const body = ctx.params.tab === "runs" ? runsTab(ctx, g.data) : ctx.params.tab === "chronicle" ? chronicleTab(ctx) : progress(ctx, g.data);
-    return html`${header(ctx, g.data)}${body}`;
+    return html`${header(ctx, g)}${body}`;
   },
   after(main, ctx) {
     bindRunCards(main, () => window.matchMedia("(max-width: 759.98px)").matches);

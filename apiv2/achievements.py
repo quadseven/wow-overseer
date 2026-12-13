@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 import readcache
@@ -446,8 +447,10 @@ def burst(times: list, n: int, seconds: int):
     return None
 
 
-def _count_rules(r: dict, roster: dict):
-    for times in _by_member(r.get("death_times")).values():
+def _count_rules(r: dict, roster: dict, deaths: dict | None = None):
+    if deaths is None:
+        deaths = _by_member(r.get("death_times"))
+    for times in deaths.values():
         for rule, (n, seconds) in (
             ("death_spiral", SPIRAL),
             ("death_marathon", MARATHON),
@@ -461,17 +464,20 @@ def _count_rules(r: dict, roster: dict):
             )
 
 
-def _hearth_rules(r: dict, roster: dict):
-    deaths = _by_member(r.get("death_times"))
+def _hearth_rules(r: dict, roster: dict, deaths: dict | None = None):
+    if deaths is None:
+        deaths = _by_member(r.get("death_times"))
+    ts_by_member = {name: [int(d["at"]) for d in ds] for name, ds in deaths.items()}
+    window = HEARTH_AFTER_SECONDS + HEARTH_QUIET_SECONDS
     for h in r.get("hearths") or ():
+        member_ts = ts_by_member.get(h["name"])
+        if not member_ts:
+            continue
         at = int(h["at"])
-        before = [
-            d
-            for d in deaths.get(h["name"], ())
-            if at - HEARTH_AFTER_SECONDS - HEARTH_QUIET_SECONDS <= int(d["at"]) <= at
-        ]
-        if len(before) == 1 and at - int(before[0]["at"]) <= HEARTH_AFTER_SECONDS:
-            minutes = max(1, round((at - int(before[0]["at"])) / 60))
+        lo = bisect_left(member_ts, at - window)
+        hi = bisect_right(member_ts, at)
+        if hi - lo == 1 and at - member_ts[lo] <= HEARTH_AFTER_SECONDS:
+            minutes = max(1, round((at - member_ts[lo]) / 60))
             yield _earn(
                 "hearth_after_one",
                 h["name"],
@@ -480,6 +486,12 @@ def _hearth_rules(r: dict, roster: dict):
                 h["id"],
                 minutes=minutes,
             )
+
+
+def _death_time_rules(r: dict, roster: dict):
+    deaths = _by_member(r.get("death_times"))
+    yield from _count_rules(r, roster, deaths=deaths)
+    yield from _hearth_rules(r, roster, deaths=deaths)
 
 
 # -- guild runs --
@@ -564,11 +576,27 @@ def _wipe_count(runs: list):
                 )
 
 
-def _deaths_in(run: dict, deaths: dict) -> list:
+def _deaths_in(run: dict, deaths: dict, ts_by_member: dict | None = None) -> list:
     """The run's members' deaths inside its own window, oldest first."""
-    names = {n for n, _ in seats(run["members"])}
     start, end = int(run.get("started_at") or 0), int(run["at"])
-    got = [d for n in names for d in deaths.get(n, ()) if start <= int(d["at"]) <= end]
+    if start > end:
+        return []
+    names = {n for n, _ in seats(run["members"])}
+    got = []
+    for n in names:
+        ds = deaths.get(n)
+        if not ds:
+            continue
+        ts = (
+            ts_by_member.get(n)
+            if ts_by_member is not None
+            else [int(d["at"]) for d in ds]
+        )
+        if not ts:
+            continue
+        lo = bisect_left(ts, start)
+        hi = bisect_right(ts, end)
+        got.extend(ds[lo:hi])
     return sorted(got, key=lambda d: (int(d["at"]), int(d["id"])))
 
 
@@ -582,20 +610,31 @@ def _alone(death: dict, got: list) -> bool:
 def _wipe_order(runs: list, deaths: dict):
     """Who fell first in a wiped run, and the tank who keeps falling alone."""
     lonely: dict = {}
+    ts_by_member = {name: [int(d["at"]) for d in ds] for name, ds in deaths.items()}
     for run in runs:
         if run.get("outcome") != WIPED:
             continue
         roles = dict(seats(run["members"]))
-        got = _deaths_in(run, deaths)
+        got = _deaths_in(run, deaths, ts_by_member=ts_by_member)
         place = _place(run.get("keyword"))
         if got and roles.get(got[0]["name"]) == "healer":
             yield _death("healer_first", got[0], place=place)
         tank = run.get("tank") or next((n for n, r in roles.items() if r == "tank"), "")
-        mine = [d for d in got if d["name"] == tank and _alone(d, got)]
-        if mine:
+        got_ts = [int(d["at"]) for d in got]
+        n_got = len(got_ts)
+        first_lonely = None
+        for i, d in enumerate(got):
+            if d["name"] != tank:
+                continue
+            if (i == 0 or got_ts[i] - got_ts[i - 1] > ALONE_SECONDS) and (
+                i + 1 == n_got or got_ts[i + 1] - got_ts[i] > ALONE_SECONDS
+            ):
+                first_lonely = d
+                break
+        if first_lonely is not None:
             lonely[tank] = lonely.get(tank, 0) + 1
             if lonely[tank] == 2:
-                yield _death("tank_alone", mine[0], place=place)
+                yield _death("tank_alone", first_lonely, place=place)
 
 
 def _run_rules(r: dict, roster: dict):
@@ -776,8 +815,7 @@ def _ask_rules(r: dict, roster: dict):
 
 SOURCES = (
     _death_rules,
-    _count_rules,
-    _hearth_rules,
+    _death_time_rules,
     _run_rules,
     _level_rules,
     _event_rules,

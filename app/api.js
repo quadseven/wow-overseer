@@ -36,6 +36,7 @@ export function appUrl(path) { return u("/app/" + (BUILD ? BUILD + "/" : "") + p
 const TIMEOUT_MS = 30000;
 const cache = new Map(); // path -> entry
 const listeners = new Set();
+const staticPaths = new Set(); // paths loaded once per session via loadOnce()
 
 // Payload fields that tick with the clock rather than the world: an uptime
 // or a "generated at" stamp differs on every poll even when nothing else
@@ -43,17 +44,25 @@ const listeners = new Set();
 // these keys at any depth, so a poll whose only news is a ticking clock
 // redraws nothing. The data itself is still served whole and fresh; only
 // the changed judgement ignores the clock.
-const VOLATILE_KEYS = new Set(["uptime_seconds", "when_seconds", "generated_at"]);
+const VOLATILE_KEYS = new Set([
+  "uptime_seconds",
+  "when_seconds",
+  "generated_at",
+  "freshest_seconds",
+  "checked_at",
+]);
 
-function stableValue(v) {
-  if (Array.isArray(v)) return v.map(stableValue);
+function stableValue(v, depth = 0) {
+  if (Array.isArray(v)) return v.map((item) => stableValue(item, depth + 1));
   if (v && typeof v === "object") {
     // No prototype: a payload key like "__proto__" is data to carry, not a
     // prototype to set (assigning it to a plain object would lose the key
     // and let different answers share one projection).
     const out = Object.create(null);
     Object.keys(v).sort().forEach((k) => {
-      if (!VOLATILE_KEYS.has(k)) out[k] = stableValue(v[k]);
+      if (VOLATILE_KEYS.has(k)) return;
+      if (depth === 0 && k === "now" && typeof v[k] === "number") return;
+      out[k] = stableValue(v[k], depth + 1);
     });
     return out;
   }
@@ -103,13 +112,20 @@ export function peek(path) {
 // when its stable projection differs from the last one (see
 // stableProjection), so an unchanged poll, or one whose only news is a
 // ticking clock, redraws nothing.
-export function load(path) {
+export function load(path, opts) {
   const e = entry(path);
   if (e.inflight) return e.inflight;
-  e.inflight = fetch(u(path), { cache: "no-cache", signal: AbortSignal.timeout(TIMEOUT_MS) })
+  const cacheMode = (opts && opts.cache) || "no-cache";
+  e.inflight = fetch(u(path), { cache: cacheMode, signal: AbortSignal.timeout(TIMEOUT_MS) })
     .then(async (r) => {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const text = await r.text();
+      if (e.data !== undefined && text === e.text) {
+        const wasSaved = e.saved;
+        e.at = Date.now(); e.error = null; e.failures = 0; e.saved = false;
+        if (wasSaved) save(path, e);
+        return wasSaved;
+      }
       let data;
       try { data = JSON.parse(text); } catch (err) { throw new Error("not JSON from " + path); }
       const projection = stableProjectionData(data);
@@ -129,7 +145,15 @@ export function load(path) {
   return e.inflight;
 }
 
-export function loadAll(paths) { return Promise.all(paths.map(load)); }
+export function loadAll(paths) { return Promise.all(paths.map((p) => load(p))); }
+
+// Load once per session; reuse live cache.
+export function loadOnce(path) {
+  staticPaths.add(path);
+  const e = entry(path);
+  if (e.data !== undefined && !e.saved && !e.error) return Promise.resolve(e);
+  return load(path, { cache: "default" });
+}
 
 // Polling for the view on screen, restarted on every route. One timer per
 // pace: the view's reads at its own `every`, and the few it names as `quick`
@@ -153,17 +177,19 @@ function stop() {
   paces.forEach((p) => { if (p.timer) { window.clearTimeout(p.timer); p.timer = null; } });
 }
 
-// `quick` is optional: {reads: [paths], every: ms} for reads cheap enough to
-// ask for more often than the rest.
-export function watch(paths, everyMs, quick) {
+// `quick`: {reads, every} for fast polls; `once`: [paths] loaded once.
+export function watch(paths, everyMs, quick, once) {
   stop();
-  pollPaths = paths.slice();
+  const onceList = Array.isArray(once) ? once.slice() : [];
+  pollPaths = paths.filter((p) => !onceList.includes(p));
   const fast = quick && quick.every ? pollPaths.filter((p) => quick.reads.includes(p)) : [];
   paces = [{ paths: pollPaths.filter((p) => !fast.includes(p)), every: everyMs || 0, timer: null }];
   if (fast.length) paces.push({ paths: fast, every: quick.every, timer: null });
   // A read that answered a moment ago (the roster a member page widened its
   // reads from) is not asked again straight away.
-  return readNow(pollPaths.filter((p) => !justRead(p)));
+  const recurring = readNow(pollPaths.filter((p) => !justRead(p)));
+  if (!onceList.length) return recurring;
+  return Promise.all([recurring, Promise.all(onceList.map(loadOnce))]);
 }
 
 export function refreshNow() { return readNow(pollPaths); }
@@ -189,7 +215,9 @@ if (HAS_DOM) {
 // read that had answered before has stopped answering; a read that never
 // answered is the view's own error card, not the banner's business.
 export function health(paths) {
-  const list = (paths && paths.length ? paths : pollPaths).map(peek);
+  const raw = (paths && paths.length ? paths : pollPaths);
+  const live = raw.filter((path) => !staticPaths.has(path));
+  const list = (live.length ? live : raw).map(peek);
   if (!list.length) return { at: 0, failures: 0, state: "loading" };
   const ats = list.map((p) => p.at).filter(Boolean);
   const at = ats.length ? Math.min(...ats) : 0;
@@ -245,11 +273,30 @@ const SAVE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SAVE_MOUNT_PREFIX = SAVE_PREFIX + encodeURIComponent(BASE || "/") + ":";
 const SAVE_NAMESPACE = SAVE_MOUNT_PREFIX + (BUILD || "unversioned") + ":";
 let storagePruned = false;
+// In-memory index of SAVE_NAMESPACE entries: key -> { key, size, at }.
+let savedIndex = null;
 
 function saveKey(path) { return SAVE_NAMESPACE + path; }
 
 function removeSaved(key) {
+  if (savedIndex) savedIndex.delete(key);
   try { window.localStorage.removeItem(key); } catch (err) { /* storage off */ }
+}
+
+function rebuildSavedIndex(storage) {
+  const index = new Map();
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key || !key.startsWith(SAVE_NAMESPACE)) continue;
+    const raw = storage.getItem(key);
+    if (typeof raw !== "string") continue;
+    let kept = null;
+    try { kept = JSON.parse(raw); } catch (err) { continue; }
+    if (!kept || !Number.isFinite(kept.at)) continue;
+    index.set(key, { key, size: key.length + raw.length, at: kept.at });
+  }
+  savedIndex = index;
+  return index;
 }
 
 // Remove stale versions and expired or malformed entries for this mount.
@@ -258,32 +305,36 @@ function pruneSavedCopies() {
   if (storagePruned) return;
   try {
     const storage = window.localStorage;
+    const index = new Map();
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
       if (!key || !key.startsWith(SAVE_MOUNT_PREFIX)) continue;
       let remove = !key.startsWith(SAVE_NAMESPACE);
+      let raw = null;
+      let kept = null;
       if (!remove) {
-        let kept = null;
-        try { kept = JSON.parse(storage.getItem(key)); } catch (err) { remove = true; }
+        raw = storage.getItem(key);
+        try { kept = JSON.parse(raw); } catch (err) { remove = true; }
         if (!kept || typeof kept.text !== "string" || !Number.isFinite(kept.at) ||
           kept.at <= 0 || Date.now() - kept.at > SAVE_MAX_AGE_MS) remove = true;
       }
       if (remove) { storage.removeItem(key); i--; }
+      else index.set(key, { key, size: key.length + raw.length, at: kept.at });
     }
+    savedIndex = index;
     storagePruned = true;
-  } catch (err) { storagePruned = true; }
+  } catch (err) {
+    savedIndex = null;
+    storagePruned = true;
+  }
 }
 
-function currentSavedEntries(storage, replacingKey) {
+function currentSavedEntries(storage, replacingKey, forceScan = false) {
+  const index = (!forceScan && savedIndex) ? savedIndex : rebuildSavedIndex(storage);
   const entries = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
-    if (!key || key === replacingKey || !key.startsWith(SAVE_NAMESPACE)) continue;
-    const raw = storage.getItem(key);
-    let kept = null;
-    try { kept = JSON.parse(raw); } catch (err) { continue; }
-    entries.push({ key, raw, at: kept.at });
-  }
+  index.forEach((item, key) => {
+    if (key !== replacingKey) entries.push(item);
+  });
   return entries;
 }
 
@@ -291,21 +342,42 @@ function save(path, e) {
   const key = saveKey(path);
   try {
     const storage = window.localStorage;
-    if (e.text.length > SAVE_MAX_CHARS) { storage.removeItem(key); return; }
+    if (e.text.length > SAVE_MAX_CHARS) { removeSaved(key); return; }
     pruneSavedCopies();
     const value = JSON.stringify({ at: e.at, text: e.text });
     const needed = key.length + value.length;
-    if (needed > SAVE_MAX_TOTAL_CHARS) { storage.removeItem(key); return; }
+    if (needed > SAVE_MAX_TOTAL_CHARS) { removeSaved(key); return; }
     const entries = currentSavedEntries(storage, key);
-    let total = entries.reduce((size, entry) => size + entry.key.length + entry.raw.length, 0);
+    let total = entries.reduce((size, item) => size + item.size, 0);
     entries.sort((a, b) => a.at - b.at);
     while (total + needed > SAVE_MAX_TOTAL_CHARS && entries.length) {
       const oldest = entries.shift();
       storage.removeItem(oldest.key);
-      total -= oldest.key.length + oldest.raw.length;
+      if (savedIndex) savedIndex.delete(oldest.key);
+      total -= oldest.size;
     }
-    if (total + needed > SAVE_MAX_TOTAL_CHARS) { storage.removeItem(key); return; }
-    storage.setItem(key, value);
+    if (total + needed > SAVE_MAX_TOTAL_CHARS) { removeSaved(key); return; }
+    try {
+      storage.setItem(key, value);
+    } catch (quotaErr) {
+      // Quota error or external storage change: rebuild index from a full scan
+      // and evict oldest entries until setItem succeeds.
+      const fresh = currentSavedEntries(storage, key, true);
+      fresh.sort((a, b) => a.at - b.at);
+      let wrote = false;
+      while (fresh.length) {
+        const oldest = fresh.shift();
+        storage.removeItem(oldest.key);
+        if (savedIndex) savedIndex.delete(oldest.key);
+        try {
+          storage.setItem(key, value);
+          wrote = true;
+          break;
+        } catch (retryErr) { /* continue evicting */ }
+      }
+      if (!wrote) throw quotaErr;
+    }
+    if (savedIndex) savedIndex.set(key, { key, size: needed, at: e.at });
   } catch (err) { removeSaved(key); }
 }
 

@@ -11,9 +11,9 @@
 //
 // The picked member, the filters and the sort live in the URL query.
 
-import { html, raw, notMeasured, pendingRead, state, classVar, plural } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, pendingRead, state, classVar, plural } from "../ui.js";
 import {
-  liveQuery, setQuery, stateLabel, sectionTabs, gearSeg, head, paperdoll, bindTrees, roleWord,
+  liveQuery, setQuery, stateLabel, sectionTabs, gearSeg, paperdoll, bindTrees, roleWord,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, flipSort, sortHead,
 } from "./_members.js";
 import { mountModels } from "./_model.js";
@@ -64,10 +64,25 @@ function legend(arm) {
   return html`<div class="pd-legend">${((arm && arm.sides) || []).map((s) => html`<span class="row"><span class="${"fbar " + s.faction}" aria-hidden="true"></span>${(s.faction === "alliance" ? "Alliance" : s.faction === "horde" ? "Horde" : "Neutral") + " | " + s.family + "'s family, guild " + s.guild}</span>`)}</div>`;
 }
 
+function armorySummary(arm) {
+  const fam = (arm.members || []).filter((m) => m.present);
+  if (!fam.length) return { summary: armoryLine(arm), tone: "warn" };
+  const empty = fam.reduce((s, m) => s + (m.gear.empty_slots || []).length, 0);
+  return { summary: armoryLine(arm), tone: empty > 0 ? "warn" : "ok" };
+}
+
 function paperdollTab(ctx) {
   const arm = ctx.get("/api/armory");
   const wait = pendingRead(arm, 4);
-  if (wait) return html`${head("Members", "the two families, paired by role")}${sectionTabs("gear")}${gearSeg("armory")}${wait}`;
+  if (wait) {
+    const loading = readState(arm) === "loading";
+    return html`${pageHead({
+      title: "Members",
+      aside: "the two families, paired by role",
+      summary: loading ? "Reading family gear..." : html`Family gear is ${notMeasured()}: the world did not answer.`,
+      tone: loading ? "" : "bad",
+    })}${sectionTabs("gear")}${gearSeg("armory")}${wait}`;
+  }
   const a = arm.data;
   const by = byName(a.members || []);
   const order = pairOrder(a);
@@ -94,7 +109,8 @@ function paperdollTab(ctx) {
     const m = by.get(n);
     return html`<button type="button" class="btn btn-secondary" data-jump="${n}" style="color:${classVar(m && m.class)}">${n}</button>`;
   })}</nav>`;
-  return html`${head("Members", "the two families, paired by role", armoryLine(a))}${sectionTabs("gear")}${gearSeg("armory")}${jump}${legend(a)}${pairs}<h2 class="mb-kick">Guildmates</h2>${mates(a, ctx.get("/api/guildgear").data, ctx.get("/api/v2/roster").data)}`;
+  const { summary, tone } = armorySummary(a);
+  return html`${pageHead({ title: "Members", aside: "the two families, paired by role", summary, tone })}${sectionTabs("gear")}${gearSeg("armory")}${jump}${legend(a)}${pairs}<h2 class="mb-kick">Guildmates</h2>${mates(a, ctx.get("/api/guildgear").data, ctx.get("/api/v2/roster").data)}`;
 }
 
 // ---- Upgrades ----------------------------------------------------------------------
@@ -157,24 +173,41 @@ function upgradesLine(up, gg) {
   return html`${nowPart} ${readyPart} ${guildPart}`;
 }
 
+function upgradesTone(up, gg) {
+  const flagged = gg && gg.data ? membersOf(gg.data).filter((m) => (m.flags || []).length > 0).length : null;
+  if ((flagged !== null && flagged > 0) || (up.now_count !== null && up.now_count !== undefined && up.now_count > 0)) return "warn";
+  if (flagged === 0 && up.now_count === 0) return "ok";
+  return "";
+}
+
 function upgradesTab(ctx) {
   const roster = ctx.get("/api/v2/roster");
   const name = ctx.query.name || "";
-  const bareTop = html`${head("Members", "what each slot can become, now and at 60")}${sectionTabs("gear")}${gearSeg("upgrades")}`;
+  const headFor = (summary, tone) => html`${pageHead({ title: "Members", aside: "what each slot can become, now and at 60", summary, tone })}${sectionTabs("gear")}${gearSeg("upgrades")}`;
   if (!name) {
+    const st = readState(roster);
     const wait = pendingRead(roster, 3);
-    return html`${bareTop}${wait || state("empty", "Pick a member", "Choose a guild member to see their slots.")}`;
+    const summary = st === "loading"
+      ? "Reading roster to pick a member..."
+      : wait
+        ? html`Member upgrades are ${notMeasured()}: the world did not answer.`
+        : "Pick a guild member to inspect available upgrades.";
+    return html`${headFor(summary, wait && st !== "loading" ? "bad" : "")}${wait || state("empty", "Pick a member", "Choose a guild member to see their slots.")}`;
   }
   const up = ctx.get("/api/v2/upgrades?name=" + encodeURIComponent(name));
   if (up.data === undefined && up.error && /404/.test(String(up.error))) {
-    return html`${bareTop}${state("empty", "No such guild member", "Nobody called " + name + " is in a family guild. Names come from the roster the server reports.")}`;
+    return html`${headFor("No guild member named " + name + " was found in the roster.", "warn")}${state("empty", "No such guild member", "Nobody called " + name + " is in a family guild. Names come from the roster the server reports.")}`;
   }
   const wait = pendingRead(up, 4);
-  if (wait) return html`${bareTop}${wait}`;
+  if (wait) {
+    const loading = readState(up) === "loading";
+    const summary = loading ? "Reading upgrades for " + name + "..." : html`Upgrades for ${name} are ${notMeasured()}: the world did not answer.`;
+    return html`${headFor(summary, loading ? "" : "bad")}${wait}`;
+  }
   const q = liveQuery();
   const filter = q.filter || "all", sort = q.usort || "slot";
   const gg = ctx.get("/api/guildgear");
-  const top = html`${head("Members", "what each slot can become, now and at 60", upgradesLine(up.data, gg))}${sectionTabs("gear")}${gearSeg("upgrades")}`;
+  const top = headFor(upgradesLine(up.data, gg), upgradesTone(up.data, gg));
   const nxt = nextProblem(gg.data, name);
   const walk = nxt
     ? html`<p class="mb-s gt-walk"><a href="${"#/members/gear/upgrades?name=" + encodeURIComponent(nxt.name)}">Next member with problems: ${nxt.name}</a> <span class="dim">(${(nxt.flags || []).join(", ")})</span></p>`
@@ -369,12 +402,28 @@ function problemChips(gg, q) {
   })}</div>`;
 }
 
+function gearTableTone(gg, q) {
+  const rows = guildMembers(gg, q);
+  if (!rows.length) return "";
+  if (rows.some((m) => !m.weapon)) return "bad";
+  if (rows.some((m) => (m.flags || []).length > 0 || (m.empty || 0) > 0)) return "warn";
+  return "ok";
+}
+
 function tableTab(ctx) {
   const gg = ctx.get("/api/guildgear");
   const wait = pendingRead(gg, 4);
-  if (wait) return html`${head("Members", "every guild member, worst first")}${sectionTabs("gear")}${gearSeg("table")}${wait}`;
+  if (wait) {
+    const loading = readState(gg) === "loading";
+    return html`${pageHead({
+      title: "Members",
+      aside: "every guild member, worst first",
+      summary: loading ? "Reading guild gear..." : html`Guild gear is ${notMeasured()}: the world did not answer.`,
+      tone: loading ? "" : "bad",
+    })}${sectionTabs("gear")}${gearSeg("table")}${wait}`;
+  }
   const q = liveQuery();
-  const top = html`${head("Members", "every guild member, worst first", gearTableLine(gg.data, q))}${sectionTabs("gear")}${gearSeg("table")}`;
+  const top = html`${pageHead({ title: "Members", aside: "every guild member, worst first", summary: gearTableLine(gg.data, q), tone: gearTableTone(gg.data, q) })}${sectionTabs("gear")}${gearSeg("table")}`;
   return html`${top}<div class="gt-wrap">${guildChips(q)}<div class="row gt-controls">${sortSelect(q)}${problemChips(gg.data, q)}</div><div data-region="gtable">${tableBody(gg.data, ctx.get("/api/v2/roster").data, q)}</div></div>`;
 }
 
@@ -393,8 +442,16 @@ function bindTable(main, ctx) {
       const cnt = c.querySelector && c.querySelector("[data-prob-count]");
       if (cnt) cnt.textContent = String(gRows.filter((m) => problemHit(m, k)).length);
     });
-    const line = main.querySelector(".mb-line");
-    if (line) line.textContent = gearTableLine(gg, next);
+    const line = main.querySelector(".page-head .summary");
+    if (line) {
+      line.textContent = gearTableLine(gg, next);
+      const tone = gearTableTone(gg, next);
+      if (typeof line.setAttribute === "function") {
+        if (tone) line.setAttribute("data-tone", tone);
+        else if (typeof line.removeAttribute === "function") line.removeAttribute("data-tone");
+      }
+      line.className = tone ? "summary summary-" + tone : "summary";
+    }
     const note = wrap.querySelector(".gt-note");
     if (note) note.innerHTML = gearNote(next).s;
     const sel = wrap.querySelector("[data-gselect]");

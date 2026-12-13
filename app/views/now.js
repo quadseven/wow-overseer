@@ -6,9 +6,9 @@
 
 import { html, raw, ago, duration, plural, notMeasured, pageHead, state, skeletons, STATUS, readState } from "../ui.js";
 import * as D from "./now/data.js";
-import { buildSummary } from "./now/summary.js";
+import { buildSummary, summaryTone } from "./now/summary.js";
 import { fromClock } from "../models/time.js";
-import { roster as rosterModel } from "../models/roster.js";
+import { roster as rosterModel, stuckFor } from "../models/roster.js";
 import { guildRuns } from "../models/guildruns.js";
 import { wall as wallModel, headOf } from "../models/wall.js";
 import * as streams from "./now/streams.js";
@@ -24,7 +24,8 @@ import { savedStage, saveStage } from "../store.js";
 import { stage as watchStage, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
 import { section as liveSection, READ as LIVE_READ } from "./now/live.js";
 
-const READS = ["/api/eye", "/api/v2/roll", "/api/wall", "/api/guildruns", "/api/v2/stuck", "/api/v2/roster", "/api/map", "/shapes.json", "/api/v2/achievements", LIVE_READ, WATCH_READ, WATCH_OPERATOR];
+const READS = ["/api/eye", "/api/v2/roll", "/api/wall", "/api/guildruns", "/api/v2/roster", "/api/map", "/api/v2/achievements", LIVE_READ, WATCH_READ];
+const ONCE = ["/shapes.json", WATCH_OPERATOR];
 // The realm strip's two reads are the cheap ones, so they are asked for every
 // 5s while the rest keep 15s. Measured on the dev realm: /api/eye runs 9 SQL
 // statements in about 1KB, /api/v2/roll 5 in under 0.5KB, against 16 to 18
@@ -61,9 +62,10 @@ function ghostChip(gh) {
 // What needs the operator, read once per draw: shared by the summary and
 // the status chips under the page head.
 function needs(ctx) {
+  const r = rosterModel(ctx.get("/api/v2/roster"));
   return {
-    stuck: D.stuck(ctx.get("/api/v2/stuck")),
-    ghosts: rosterModel(ctx.get("/api/v2/roster")).ghosts(),
+    stuck: D.stuckFromRoster(r),
+    ghosts: r.ghosts(),
   };
 }
 
@@ -142,13 +144,29 @@ const ALOUD_ICON = { true: "ph-fill ph-chat-circle-text", false: "ph ph-chat-cir
 const ALOUD_WORD = { true: "Reading chat aloud", false: "Read chat aloud" };
 
 function readAloudButton(on) {
-  return html`<button type="button" class="st-hear" data-read-aloud aria-pressed="${String(on)}"><i class="${ALOUD_ICON[on]}" aria-hidden="true"></i><span>${ALOUD_WORD[on]}</span></button>`;
+  return html`<button type="button" class="st-hear" data-read-aloud data-focus="read-chat-aloud" aria-pressed="${String(on)}"><i class="${ALOUD_ICON[on]}" aria-hidden="true"></i><span>${ALOUD_WORD[on]}</span></button>`;
 }
 
 function showReadAloud(b, on) {
   b.setAttribute("aria-pressed", String(on));
   b.querySelector("i").className = ALOUD_ICON[on];
   b.querySelector("span").textContent = ALOUD_WORD[on];
+}
+
+// Global pause toggle for every live stream tile on Now.
+const PAUSE_ALL_ICON = { true: "ph-fill ph-play-circle", false: "ph-fill ph-pause-circle" };
+const PAUSE_ALL_WORD = { true: "Resume all streams", false: "Pause all streams" };
+
+function pauseAllButton(on) {
+  return html`<button type="button" class="st-hear" data-pause-all data-focus="pause-all-streams" aria-pressed="${String(on)}"><i class="${PAUSE_ALL_ICON[on]}" aria-hidden="true"></i><span>${PAUSE_ALL_WORD[on]}</span></button>`;
+}
+
+function showPauseAll(b, on) {
+  b.setAttribute("aria-pressed", String(on));
+  const icon = b.querySelector("i");
+  if (icon) icon.className = PAUSE_ALL_ICON[on];
+  const word = b.querySelector("span");
+  if (word) word.textContent = PAUSE_ALL_WORD[on];
 }
 
 // The families that have a head on the wall, with the stream each plays:
@@ -177,7 +195,7 @@ function narrowFam(f, i, agendas, w, staged, wallLoading) {
   return html`<div class="fam" data-family="${f}"${on ? raw(" data-staged") : ""}>${top}${agendaCard(f, agendas[i])}${acts}${miniMap(f)}</div>`;
 }
 
-function narrowFamilies(ctx, agendas, aloud) {
+function narrowFamilies(ctx, agendas, aloud, pauseAll) {
   const wall = ctx.get("/api/wall");
   const w = wallModel(wall);
   const keys = D.familyKeys();
@@ -186,7 +204,7 @@ function narrowFamilies(ctx, agendas, aloud) {
   const order = keys.map((f, i) => i).sort((a, b) => (keys[b] === staged) - (keys[a] === staged) || a - b);
   const wallLoading = readState(wall) === "loading";
   const units = order.map((i) => narrowFam(keys[i], i, agendas, w, staged, wallLoading));
-  const row = html`<div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2>${aloud}</div>`;
+  const row = html`<div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2>${aloud}${pauseAll}</div>`;
   return html`<section class="fams" aria-labelledby="fams-title"><div class="families" data-wall="stacked">${units[0] || ""}${row}${units.slice(1)}</div></section>`;
 }
 
@@ -206,10 +224,10 @@ function featuredFam(fam, i, agendas, w, wall) {
   return html`<div class="fam fam-featured" data-family="${fam}">${featuredLive(fam, w, wall)}<div class="fam-under">${agendaCard(fam, agendas[i])}${miniMap(fam)}</div></div>`;
 }
 
-// One rail card per family not on the player. The whole card is the stage
-// button: its thumbnail is the family's own slot (or the offline thumb when
-// it has no head), and its lines are the agenda read's, the same data the
-// featured family's card shows in full.
+// One semantic rail card per family not on the player. The thumbnail is a
+// sibling of `.rail-meta` (so stream controls never nest inside a button), and
+// the dedicated `.rail-stage-btn` in the header stretches its hit area over
+// `.rail-meta` while exposing every status line to assistive technology.
 function railCard(fam, i, agendas, w, wall) {
   const m = w.ready ? w.head(fam) : null;
   // A wall still loading has not said whether this family has a head, so
@@ -219,17 +237,20 @@ function railCard(fam, i, agendas, w, wall) {
     : !w.ready && readState(wall) === "loading"
       ? html`<div class="st-slot skeleton" aria-hidden="true"></div>`
       : html`<span class="rail-off"><i class="ph ph-video-camera-slash" aria-hidden="true"></i>Not streaming</span>`;
+  const stageBtn = html`<button type="button" class="rail-stage-btn" data-stage-fam="${fam}" data-focus="${"stage-fam-" + fam}" aria-label="Put ${fam}'s family on the main player">Watch on main player</button>`;
   const read = agendas[i];
   let meta;
   if (!D.ok(read)) {
-    meta = readState(read) === "loading" ? skeletons(1) : state("unmeasured", fam + "'s family: agenda not measured", "The agenda read did not answer.");
+    const body = readState(read) === "loading" ? skeletons(1) : state("unmeasured", fam + "'s family: agenda not measured", "The agenda read did not answer.");
+    meta = html`<div class="rail-top"><span class="rail-fam">${fam}'s family</span>${stageBtn}</div>${body}`;
   } else {
     const a = read.data;
     const detail = D.detailLines(a);
     const moved = a.moved_seconds === null || a.moved_seconds === undefined ? "not measured" : ago(a.moved_seconds);
-    meta = html`<span class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}</span><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
+    meta = html`<div class="rail-top"><span class="rail-fam">${fam}'s family</span>${a.stalled ? html`<span class="tag tag-warn">STALLED</span>` : ""}${stageBtn}</div><span class="rail-head">${a.headline || "No headline reported"}</span>${a.queue && a.queue.line ? html`<span class="rail-line">${a.queue.line}</span>` : ""}${detail.length ? html`<span class="rail-line">${detail.join(" ")}</span>` : ""}${a.stalled ? html`<span class="rail-stall warn">${D.stallText(a)}</span>` : ""}<span class="rail-foot">last moved ${moved}</span>`;
   }
-  return html`<div class="fam fam-rail-card" data-family="${fam}"><button type="button" class="rail-stage" data-stage-fam="${fam}" aria-label="Put ${fam}'s family on the main player"><span class="rail-thumb">${thumb}</span><span class="rail-meta">${meta}</span></button></div>`;
+  const stalledCls = D.ok(read) && read.data.stalled ? " is-stalled" : "";
+  return html`<article class="fam fam-rail-card${stalledCls}" data-family="${fam}"><div class="rail-thumb">${thumb}</div><div class="rail-meta">${meta}</div></article>`;
 }
 
 function familiesSection(ctx, agendas) {
@@ -237,13 +258,14 @@ function familiesSection(ctx, agendas) {
   const w = wallModel(wall);
   const hs = heads(ctx);
   const aloud = streams.canReadAloud() ? readAloudButton(streams.readingAloud()) : "";
-  if (stage.isNarrow()) return narrowFamilies(ctx, agendas, aloud);
+  const pauseAll = pauseAllButton(streams.isAllPaused());
+  if (stage.isNarrow()) return narrowFamilies(ctx, agendas, aloud, pauseAll);
   const keys = D.familyKeys();
   const saved = savedStage();
   const featured = pickStaged(stageOptions(ctx), saved) || (keys.includes(saved) ? saved : keys[0]);
   const streamed = hs ? hs.filter((m) => (w.tile(m.name) || {}).url || m.broadcast_url).length : null;
   const rail = keys.map((f, i) => (f === featured ? null : railCard(f, i, agendas, w, wall))).filter(Boolean);
-  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2><span class="dim small">${streamed === null ? "" : streamed + " of " + hs.length + " streamed"}</span>${aloud}</div>
+  return html`<section class="fams" aria-labelledby="fams-title"><div class="sec-row"><h2 class="kicker" id="fams-title">Families, live</h2><span class="dim small">${streamed === null ? "" : streamed + " of " + hs.length + " streamed"}</span>${aloud}${pauseAll}</div>
 <div class="families" data-wall="player">${featured ? featuredFam(featured, keys.indexOf(featured), agendas, w, wall) : ""}<div class="fam-rail">${rail}</div></div>
 </section>`;
 }
@@ -256,15 +278,15 @@ function drawMiniMaps(main, ctx) {
     return;
   }
   const fams = wallModel(wall).families();
-  const ghostNames = rosterModel(ctx.get("/api/v2/roster")).ghostNames();
+  const roster = rosterModel(ctx.get("/api/v2/roster"));
   D.familyKeys().forEach((f) => {
     const box = main.querySelector('[data-map-box="' + f + '"]');
     const link = main.querySelector('[data-minimap="' + f + '"]');
-    if (box) drawFamilyMap(box, link, f, fams.get(f) || [], map.data, shapes.data, ghostNames);
+    if (box) drawFamilyMap(box, link, f, fams.get(f) || [], map.data, shapes.data, roster);
   });
 }
 
-function drawFamilyMap(box, link, fam, members, map, shapes, ghostNames) {
+function drawFamilyMap(box, link, fam, members, map, shapes, roster) {
   const names = new Map(members.map((m) => [m.name, m]));
   const mine = (map.dots || []).filter((d) => names.has(d.name));
   const head = headOf(members, fam);
@@ -274,12 +296,26 @@ function drawFamilyMap(box, link, fam, members, map, shapes, ghostNames) {
     return;
   }
   const shape = shapes[at.continent];
-  const people = new Map(members.map((m) => [m.name, { family: true, color: m.class_colour, ghost: ghostNames.has(m.name), head: m.leader }]));
+  const ghostNames = roster.ghostNames();
+  const stuckNames = roster.stuckNames();
+  const people = new Map(members.map((m) => {
+    const rm = roster.member(m.name);
+    return [m.name, {
+      family: true,
+      color: m.class_colour,
+      ghost: ghostNames.has(m.name),
+      stuck: stuckNames.has(m.name),
+      stuckFor: stuckFor(rm, roster.checkedAt),
+      head: m.leader,
+    }];
+  }));
   const dots = wm.dotsFor(shape, at.continent, mine, people);
   const c = at.continent === "1" ? "kal" : at.continent === "0" ? "ek" : "";
   if (link) link.setAttribute("href", "#/now/map" + (c ? "?c=" + c : ""));
   const zone = wm.zoneLabel(shape, at.zone);
-  wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary: dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone });
+  const stuckCount = members.filter((m) => stuckNames.has(m.name)).length;
+  const summary = dots.length + " of " + members.length + " here; " + (head ? head.name : fam) + " in " + zone + (stuckCount ? "; " + stuckCount + " stuck" : "");
+  wm.draw(box, { key: "mini-" + fam, shape, dots, compact: true, focus: wm.around(shape, dots, true), summary });
 }
 
 // ---- the fold (detail only: compact campaigns, last roll as one line) -------
@@ -335,7 +371,7 @@ function fold(ctx, agendas) {
 // Cheap object-identity stamps for after()'s inputs so 5s quick polls do not
 // JSON.stringify ~170KB of map dots, wall members, or achievements on every tick.
 const refIds = new WeakMap();
-const ghostStamps = new WeakMap();
+const rosterStamps = new WeakMap();
 let nextRefId = 1;
 
 function refId(value) {
@@ -348,13 +384,16 @@ function refId(value) {
   return id;
 }
 
-function ghostStamp(rosterRead) {
+function rosterStamp(rosterRead) {
   const data = rosterRead && rosterRead.data;
   if (!data || typeof data !== "object") return "";
-  let cached = ghostStamps.get(data);
+  let cached = rosterStamps.get(data);
   if (cached === undefined) {
-    cached = [...rosterModel(rosterRead).ghostNames()].join(",");
-    ghostStamps.set(data, cached);
+    const r = rosterModel(rosterRead);
+    const ghosts = [...r.ghostNames()].join(",");
+    const stuck = (r.stuck() || []).map((m) => m.name + ":" + (stuckFor(m, r.checkedAt) || "")).join(",");
+    cached = ghosts + "|" + stuck;
+    rosterStamps.set(data, cached);
   }
   return cached;
 }
@@ -362,7 +401,8 @@ function ghostStamp(rosterRead) {
 export default {
   // The tile panels draw the profile's and the guild bank's frames, in their styles.
   css: ["views/now.css", "views/members.css", "views/economy.css", ACH_CSS, WATCH_CSS],
-  reads: () => READS.concat(D.familyKeys().map(D.agendaPath), allGuilds().map((g) => "/api/v2/guild?guild=" + g.slug), allGuilds().map((g) => "/api/v2/series?guild=" + g.slug)),
+  reads: () => READS.concat(D.familyKeys().map(D.agendaPath), allGuilds().map((g) => "/api/v2/guild?guild=" + g.slug)),
+  once: ONCE,
   every: 30000,
   quick: QUICK,
   title: () => "Now",
@@ -372,8 +412,10 @@ export default {
     const runsRead = ctx.get("/api/guildruns");
     const gr = guildRuns(runsRead);
     const runs = gr.insideNow();
-    const summary = buildSummary({ eye: ctx.get("/api/eye"), agendas, need, runs });
-    const head = html`${pageHead("Now", summary, realmLine(ctx), "now-head")}
+    const eye = ctx.get("/api/eye");
+    const summary = buildSummary({ eye, agendas, need, runs, roster: ctx.get("/api/v2/roster") });
+    const tone = summaryTone({ eye, agendas, need });
+    const head = html`${pageHead({ title: "Now", summary, tone, extra: realmLine(ctx), cls: "now-head" })}
 ${chips(ctx, agendas, need, gr, runs)}`;
     const fams = familiesSection(ctx, agendas);
     const liveRead = ctx.get(LIVE_READ);
@@ -399,7 +441,7 @@ ${reportSection(ctx, allGuilds())}`;
       refId(shapes && shapes.data),
       refId(map && map.data && map.data.dots),
       refId(wall && wall.data && wall.data.members),
-      ghostStamp(ctx.get("/api/v2/roster")),
+      rosterStamp(ctx.get("/api/v2/roster")),
       refId(achievements && achievements.data),
     ]);
   },
@@ -429,6 +471,9 @@ ${reportSection(ctx, allGuilds())}`;
     pressed();
     main.querySelectorAll("button[data-read-aloud]").forEach((b) => b.addEventListener("click", () => {
       showReadAloud(b, streams.toggleReadAloud());
+    }));
+    main.querySelectorAll("button[data-pause-all]").forEach((b) => b.addEventListener("click", () => {
+      showPauseAll(b, streams.togglePauseAll());
     }));
     drawMiniMaps(main, ctx);
     // A new achievement since the last visit: a brief toast, once per device.

@@ -535,5 +535,57 @@ class TheDetailZone(unittest.TestCase):
         self.assertIn("3 kinds of consumable; 3 are short", supply)
 
 
+class TheRaidPageHead(unittest.TestCase):
+    def test_partial_readiness_uses_structured_page_head_and_warn_summary(self):
+        page = render()
+        header = page[: page.index("</header>") + len("</header>")]
+        self.assertIn('<header class="page-head">', header)
+        self.assertIn('<div class="page-head-row">', header)
+        self.assertIn("<h1>Molten Core</h1>", header)
+        self.assertIn('<span class="page-head-aside">6 seats</span>', header)
+        self.assertIn(
+            '<div class="page-head-actions"><div class="seg raid-pick"', header
+        )
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', header)
+        self.assertIn("2 of 5 seated raiders are ready for Molten Core.", header)
+        self.assertIn("3 are not attuned", header)
+
+    def test_full_readiness_uses_ok_tone_in_page_head(self):
+        teams = _teams()
+        for m in teams["members"].values():
+            m["attuned"] = True
+        teams["seats"][1][2]["name"] = "Rogo"
+        teams["members"]["Rogo"] = {
+            "level": 60,
+            "class": "Rogue",
+            "attuned": True,
+            "fire_resistance": 0,
+        }
+        card = _card()
+        for r in card["raiders"]:
+            r["ready"] = True
+        card["raiders"].append(
+            _raider("Rogo", 2, "dps", True, supplies_carried=5, supplies_wanted=5)
+        )
+        page = render(card=card, teams=teams)
+        header = page[: page.index("</header>") + len("</header>")]
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', header)
+        self.assertIn("6 of 6 seated raiders are ready for Molten Core.", header)
+
+    def test_failed_reads_render_not_measured_summary_with_bad_tone(self):
+        script = (
+            'const err = {data: undefined, at: 0, error: new Error("down"), loading: false};\n'
+            'const ctx = {view: "raid", section: "raid", params: {guild: "cave"}, query: {}, hash: "#/raid/mc/cave", isPhone: false, get: () => err};\n'
+            "console.log(JSON.stringify(String(M.default.render(ctx))));\n"
+        )
+        page = node_module("views/raid.js", script, realm=REALM)
+        header = page[: page.index("</header>") + len("</header>")]
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', header)
+        self.assertIn(
+            'Molten Core readiness is <span class="unmeasured">not measured</span>',
+            header,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

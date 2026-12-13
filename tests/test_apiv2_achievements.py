@@ -9,8 +9,10 @@ guild member or a family guild, or a 404) is exercised with no database.
 
 import pathlib
 import sys
+import time
 import types
 import unittest
+from unittest import mock
 
 from _stub_modules import PYMYSQL, stub_modules
 
@@ -421,6 +423,71 @@ class DeathEdges(unittest.TestCase):
         )
         self.assertNotIn("hearth_after_one", self.rules(r))
 
+    def test_hearth_after_one_exact_window_and_quiet_boundaries(self):
+        after = A.HEARTH_AFTER_SECONDS
+        quiet = A.HEARTH_QUIET_SECONDS
+        hearth_at = T0 + 10_000
+        hearth = [{"id": 80, "name": "Oz", "at": hearth_at}]
+
+        # Single death at exact at - HEARTH_AFTER_SECONDS earns (15 min).
+        hit = earned(
+            rows(death_times=times("Oz", 10_000 - after), hearths=hearth),
+        )
+        got = [a for a in hit if a["rule"] == "hearth_after_one"]
+        self.assertEqual(len(got), 1)
+        self.assertIn("15 minutes", got[0]["line"])
+
+        # Single death 1s before HEARTH_AFTER_SECONDS does not earn.
+        miss_old = rows(
+            death_times=times("Oz", 10_000 - after - 1),
+            hearths=hearth,
+        )
+        self.assertNotIn("hearth_after_one", self.rules(miss_old))
+
+        # Single death at exact hearth timestamp earns (clamped to 1 min).
+        same_sec = earned(rows(death_times=times("Oz", 10_000), hearths=hearth))
+        got_same = [a for a in same_sec if a["rule"] == "hearth_after_one"]
+        self.assertEqual(len(got_same), 1)
+        self.assertIn("1 minute", got_same[0]["line"])
+
+        # Death 1s after hearth is ignored and does not earn or disqualify.
+        after_only = rows(death_times=times("Oz", 10_001), hearths=hearth)
+        self.assertNotIn("hearth_after_one", self.rules(after_only))
+        with_after = rows(
+            death_times=times("Oz", 10_000 - 300, 10_001),
+            hearths=hearth,
+        )
+        self.assertIn("hearth_after_one", self.rules(with_after))
+
+        # Second death at exact quiet-window edge disqualifies; 1s earlier allows.
+        edge_quiet = rows(
+            death_times=times("Oz", 10_000 - after - quiet, 10_000 - 300),
+            hearths=hearth,
+        )
+        self.assertNotIn("hearth_after_one", self.rules(edge_quiet))
+        before_quiet = rows(
+            death_times=times("Oz", 10_000 - after - quiet - 1, 10_000 - 300),
+            hearths=hearth,
+        )
+        self.assertIn("hearth_after_one", self.rules(before_quiet))
+
+        # Duplicate death timestamps at the exact same second disqualify.
+        dup = rows(
+            death_times=times("Oz", 10_000 - 300, 10_000 - 300),
+            hearths=hearth,
+        )
+        self.assertNotIn("hearth_after_one", self.rules(dup))
+
+    def test_count_and_hearth_rules_work_standalone_without_deaths_arg(self):
+        r = rows(
+            death_times=times("Oz", 0),
+            hearths=[{"id": 77, "name": "Oz", "at": T0 + 300}],
+        )
+        self.assertEqual(list(A._count_rules(r, ROSTER)), [])
+        got = list(A._hearth_rules(r, ROSTER))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["rule"], "hearth_after_one")
+
     def test_a_player_outside_the_roster_is_not_friendly_fire(self):
         r = rows(deaths=[death(6, killer_type="player", killer_name="Stabby")])
         self.assertNotIn("friendly_fire", self.rules(r))
@@ -489,6 +556,187 @@ class RunEdges(unittest.TestCase):
     def test_nine_wipes_are_not_ten(self):
         r = rows(runs=[run(i) for i in range(1, 10)])
         self.assertEqual(self.of(r, "wipe_connoisseur"), [])
+
+    def test_run_window_exact_edges_zero_width_and_inverted(self):
+        # Exact started_at (offset 0) and exact at (offset 1800) are included;
+        # -1 and 1801 are outside.
+        r_edges = rows(
+            runs=[run(1), run(2)],
+            run_deaths=[
+                inside(1, "Og", -1),
+                inside(1, "Ugga", 0),
+                inside(1, "Grug", 1800),
+                inside(1, "Og", 1801),
+                inside(2, "Grug", 0),
+            ],
+        )
+        self.assertEqual(
+            [a["member"] for a in self.of(r_edges, "healer_first")], ["Ugga"]
+        )
+        self.assertEqual(
+            [a["member"] for a in self.of(r_edges, "tank_alone")], ["Grug"]
+        )
+
+        # Zero-width run (started_at == at) includes a death at that exact second.
+        zero_run = run(1, started_at=T0 + 10_000, at=T0 + 10_000)
+        r_zero = rows(runs=[zero_run], run_deaths=[inside(1, "Ugga", 0)])
+        self.assertEqual(
+            [a["member"] for a in self.of(r_zero, "healer_first")], ["Ugga"]
+        )
+
+        # Inverted window (started_at > at) returns [] and earns nothing.
+        inv_run = run(1, started_at=T0 + 12_000, at=T0 + 10_000)
+        deaths = A._by_member([inside(1, "Ugga", 0), inside(1, "Grug", 100)])
+        self.assertEqual(A._deaths_in(inv_run, deaths), [])
+        r_inv = rows(
+            runs=[inv_run, run(2, started_at=T0 + 22_000, at=T0 + 20_000)],
+            run_deaths=[
+                inside(1, "Ugga", 0),
+                inside(1, "Grug", 100),
+                inside(2, "Grug", 100),
+            ],
+        )
+        self.assertEqual(self.of(r_inv, "healer_first"), [])
+        self.assertEqual(self.of(r_inv, "tank_alone"), [])
+
+    def test_tank_alone_boundary_spacing_duplicates_and_single_death(self):
+        gap = A.ALONE_SECONDS
+        # Exact ALONE_SECONDS (60s) before or after is NOT alone.
+        r_not_alone = rows(
+            runs=[run(1), run(2)],
+            run_deaths=[
+                inside(1, "Og", 100),
+                inside(1, "Grug", 100 + gap),
+                inside(2, "Grug", 200),
+                inside(2, "Og", 200 + gap),
+            ],
+        )
+        self.assertEqual(self.of(r_not_alone, "tank_alone"), [])
+
+        # Duplicate timestamps (0s apart) are NOT alone.
+        r_dup = rows(
+            runs=[run(1), run(2)],
+            run_deaths=[
+                inside(1, "Grug", 100),
+                inside(1, "Og", 100),
+                inside(2, "Grug", 200),
+                inside(2, "Grug", 200, start=6000),
+            ],
+        )
+        self.assertEqual(self.of(r_dup, "tank_alone"), [])
+
+        # ALONE_SECONDS + 1 (61s) before and after IS alone.
+        r_alone = rows(
+            runs=[run(1), run(2)],
+            run_deaths=[
+                inside(1, "Og", 100),
+                inside(1, "Grug", 100 + gap + 1),
+                inside(1, "Ugga", 100 + 2 * (gap + 1)),
+                inside(2, "Grug", 300),
+            ],
+        )
+        got = self.of(r_alone, "tank_alone")
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["member"], "Grug")
+        self.assertEqual(got[0]["earned_at"], T0 + 20_000 + 300)
+
+        # Direct standalone _deaths_in(run, deaths) without ts_by_member works.
+        deaths = A._by_member([inside(1, "Grug", 100), inside(1, "Og", 2500)])
+        got_in = A._deaths_in(run(1), deaths)
+        self.assertEqual([d["name"] for d in got_in], ["Grug"])
+
+
+class DeathScanPerformance(unittest.TestCase):
+    def test_build_groups_death_times_once_and_does_not_mutate_input(self):
+        r = rows(
+            death_times=times("Oz", 0),
+            hearths=[{"id": 77, "name": "Oz", "at": T0 + 300}],
+            runs=[run(1), run(2)],
+            run_deaths=[
+                inside(1, "Grug", 100),
+                inside(1, "Og", 900),
+                inside(2, "Grug", 300),
+                inside(2, "Ugga", 1000),
+            ],
+        )
+        snapshot = {
+            k: list(v) if isinstance(v, list) else dict(v) for k, v in r.items()
+        }
+        with mock.patch.object(A, "_by_member", wraps=A._by_member) as spy:
+            found = earned(r)
+        self.assertEqual(spy.call_count, 2)
+        self.assertIs(spy.call_args_list[0].args[0], r["death_times"])
+        self.assertIs(spy.call_args_list[1].args[0], r["run_deaths"])
+        self.assertEqual(r, snapshot)
+        rules = {a["rule"] for a in found}
+        self.assertIn("hearth_after_one", rules)
+        self.assertIn("tank_alone", rules)
+
+    def test_large_death_and_wipe_fixture_matches_naive_and_stays_fast(self):
+        # 5,000 deaths + 2,000 hearths for Oz (always >1 death in quiet window,
+        # so Oz never earns hearth_after_one), plus 1 isolated death + hearth
+        # for Grug; 40 wiped runs with 50 deaths each including 2 lonely tank
+        # deaths for Grug and 1 healer-first run for Ugga.
+        oz_deaths = [
+            {"id": 10_000 + i, "name": "Oz", "at": T0 + i * 10} for i in range(5_000)
+        ]
+        grug_death = {"id": 20_000, "name": "Grug", "at": T0 + 100_000}
+        oz_hearths = [
+            {"id": 30_000 + i, "name": "Oz", "at": T0 + 1_000 + i * 20}
+            for i in range(2_000)
+        ]
+        grug_hearth = {"id": 40_000, "name": "Grug", "at": T0 + 100_300}
+
+        wipe_runs = [run(i) for i in range(1, 41)]
+        run_deaths = []
+        did = 50_000
+        for i in range(1, 41):
+            base = T0 + i * 10_000
+            if i == 1:
+                # Healer dies first, then tank dies 10s later (not alone).
+                run_deaths.append({"id": did, "name": "Ugga", "at": base + 100})
+                did += 1
+                run_deaths.append({"id": did, "name": "Grug", "at": base + 110})
+                did += 1
+            elif i in (2, 3):
+                # Tank dies alone at +100, rest die at +900..+948.
+                run_deaths.append({"id": did, "name": "Grug", "at": base + 100})
+                did += 1
+                for j in range(49):
+                    run_deaths.append({"id": did, "name": "Og", "at": base + 900 + j})
+                    did += 1
+            else:
+                # 50 tightly clustered deaths (1s apart): tank never alone,
+                # dps dies first.
+                for j in range(50):
+                    who = "Grug" if j % 5 == 1 else "Og"
+                    run_deaths.append({"id": did, "name": who, "at": base + 200 + j})
+                    did += 1
+
+        fixture = rows(
+            death_times=oz_deaths + [grug_death],
+            hearths=oz_hearths + [grug_hearth],
+            runs=wipe_runs,
+            run_deaths=run_deaths,
+        )
+
+        t0 = time.perf_counter()
+        found = earned(fixture)
+        elapsed = time.perf_counter() - t0
+
+        self.assertLess(elapsed, 1.0, f"build() took {elapsed:.3f}s")
+        by_id = {a["id"]: a for a in found}
+        self.assertIn("hearth_after_one:Grug", by_id)
+        self.assertEqual(by_id["hearth_after_one:Grug"]["earned_at"], T0 + 100_300)
+        self.assertNotIn("hearth_after_one:Oz", by_id)
+        self.assertIn("healer_first:Ugga", by_id)
+        self.assertEqual(by_id["healer_first:Ugga"]["earned_at"], T0 + 10_100)
+        self.assertIn("tank_alone:Grug", by_id)
+        self.assertEqual(by_id["tank_alone:Grug"]["earned_at"], T0 + 30_100)
+        self.assertIn("death_spiral:Oz", by_id)
+        self.assertIn("death_marathon:Oz", by_id)
+        self.assertIn("professional_corpse:Oz", by_id)
+        self.assertIn("wipe_connoisseur:Grug", by_id)
 
 
 class OtherEdges(unittest.TestCase):

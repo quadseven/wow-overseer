@@ -225,6 +225,30 @@ class TheVerdictBand(unittest.TestCase):
             self.assertIn('data-goto="%s"' % target, out)
             self.assertIn('id="%s"' % target, out)
 
+    def test_page_head_renders_structured_header_tones_and_unmeasured_fallback(self):
+        ok_out = render_server(all_on_eye(iso_seconds_ago(15)))
+        ok_head = ok_out.split("</header>", 1)[0]
+        self.assertIn('<header class="page-head">', ok_head)
+        self.assertIn('<a class="page-head-back" href="#/now">', ok_head)
+        self.assertIn("<h1>Server</h1>", ok_head)
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_head)
+        self.assertIn("All 5 tiers are up; eye read", ok_head)
+
+        stale_out = render_server(all_on_eye(iso_seconds_ago(300)))
+        stale_head = stale_out.split("</header>", 1)[0]
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', stale_head)
+        self.assertIn("eye reading is stale", stale_head)
+
+        off_eye = all_on_eye(iso_seconds_ago(10))
+        off_eye["tiers"][3] = tier("GUILD", "OFF", "vermilion", "0", "No guild.")
+        off_head = render_server(off_eye).split("</header>", 1)[0]
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', off_head)
+        self.assertIn("Realm partial: Guild off (4 of 5 tiers on).", off_head)
+
+        err_head = render_server(None).split("</header>", 1)[0]
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', err_head)
+        self.assertIn('<span class="unmeasured">not measured</span>', err_head)
+
 
 def whats_live_payload(**over):
     # Fixture hashes are invented hex, not readings from any deployment;

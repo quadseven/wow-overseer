@@ -177,8 +177,39 @@ export function pendingRead(read, rows) {
 
 // ---- page furniture ------------------------------------------------------
 
+const PAGE_HEAD_TONES = new Set(["ok", "warn", "bad"]);
+
+function pageHeadBack(back) {
+  if (!back) return "";
+  if (typeof back === "object" && !(back instanceof Safe) && !Array.isArray(back)) {
+    const href = typeof back.href === "string" && (/^#/.test(back.href) || isHttps(back.href)) ? back.href : "";
+    if (!href || !back.label) return "";
+    return html`<a class="page-head-back" href="${href}"><i class="ph ph-arrow-left" aria-hidden="true"></i>${back.label}</a>`;
+  }
+  return html`<div class="page-head-back">${back}</div>`;
+}
+
 export function pageHead(title, summary, extra, cls) {
-  return html`<header class="${cls ? "page-head " + cls : "page-head"}"><h1>${title}</h1>${summary ? html`<p class="summary">${summary}</p>` : ""}${extra || ""}</header>`;
+  let opts;
+  if (title && typeof title === "object" && !(title instanceof Safe) && !Array.isArray(title)) {
+    opts = title;
+  } else {
+    opts = { title, summary, extra, cls };
+  }
+  const heading = opts.title ?? "";
+  const hasRow = Boolean(opts.aside || opts.actions);
+  const titleBlock = hasRow
+    ? html`<div class="page-head-row"><div class="page-head-title"><h1>${heading}</h1>${opts.aside ? html`<span class="page-head-aside">${opts.aside}</span>` : ""}</div>${opts.actions ? html`<div class="page-head-actions">${opts.actions}</div>` : ""}</div>`
+    : html`<h1>${heading}</h1>`;
+  const tone = typeof opts.tone === "string" && PAGE_HEAD_TONES.has(opts.tone) ? opts.tone : "";
+  const summaryCls = tone ? "summary summary-" + tone : "summary";
+  const summaryBlock = opts.summary
+    ? (tone
+      ? html`<p class="${summaryCls}" data-tone="${tone}">${opts.summary}</p>`
+      : html`<p class="summary">${opts.summary}</p>`)
+    : "";
+  const headerCls = opts.cls ? "page-head " + opts.cls : "page-head";
+  return html`<header class="${headerCls}">${pageHeadBack(opts.back)}${titleBlock}${summaryBlock}${opts.extra || ""}</header>`;
 }
 
 export function sectionHead(idx, title, aside) {
@@ -194,6 +225,95 @@ export function tabs(label, items) {
 export function kpi(label, v, href) {
   const body = html`<span class="v">${v}</span><span class="k">${label}</span>`;
   return href ? html`<a class="kpi" href="${href}">${body}</a>` : html`<div class="kpi">${body}</div>`;
+}
+
+// High-contrast overlay control bar for live media tiles and 3D stages.
+// `controls` are [{label, icon, title, pressed, cls, id, focus, data}].
+export function mediaCtlBar(label, controls, cls) {
+  const btns = (controls || []).map((c) => {
+    const classes = ["btn", "btn-icon", c.cls || ""].filter(Boolean).join(" ");
+    const idAttr = c.id ? raw(' id="' + esc(c.id) + '"') : "";
+    const focusAttr = c.focus ? raw(' data-focus="' + esc(c.focus) + '"') : "";
+    const pressedAttr = c.pressed !== undefined ? raw(' aria-pressed="' + esc(String(Boolean(c.pressed))) + '"') : "";
+    const titleAttr = raw(' title="' + esc(c.title || c.label) + '"');
+    const dataAttrs = c.data
+      ? raw(Object.entries(c.data).map(([k, v]) => " data-" + String(k).replace(/[^a-z0-9-]/gi, "") + '="' + esc(v) + '"').join(""))
+      : "";
+    return html`<button type="button" class="${classes}"${idAttr}${focusAttr} aria-label="${c.label}"${titleAttr}${pressedAttr}${dataAttrs}><i class="${c.icon}" aria-hidden="true"></i></button>`;
+  });
+  return html`<div class="${cls ? "media-ctl-bar " + cls : "media-ctl-bar"}" role="group" aria-label="${label}">${btns}</div>`;
+}
+
+// ---- copy buttons --------------------------------------------------------
+
+const COPY_ICON = '<svg class="copy-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+// A native <button type="button" class="copy-btn"> wrapping a monospace <code>
+// preview. `aria-label` includes both the field name and the visible code text
+// so keyboard, screen-reader, and voice-control users can target it reliably.
+export function copyButton(opts) {
+  const o = opts || {};
+  const val = String(o.value ?? "");
+  const preview = String(o.preview ?? val);
+  const label = String(o.label ?? "value");
+  const ariaLabel = "Copy " + label + " " + preview;
+  const title = o.title || "Copy full " + label;
+  return html`<span class="copy-wrap"><button type="button" class="copy-btn" data-copy="${val}" aria-label="${ariaLabel}" title="${title}"><code>${preview}</code>${raw(COPY_ICON)}</button><span class="copy-state" aria-hidden="true"></span></span>`;
+}
+
+export function bindCopyButtons(root, opts) {
+  if (!root || !root.querySelectorAll) return;
+  const o = opts || {};
+  const announce = (msg) => {
+    const live = o.live
+      || (typeof document !== "undefined" && document.querySelector && document.querySelector('[data-slot="clipboard-status"]'))
+      || (root.querySelector && root.querySelector('[data-slot="clipboard-status"]'));
+    if (!live) return;
+    live.textContent = "";
+    live.textContent = msg;
+  };
+  const showState = (btn, ok, msg) => {
+    btn.setAttribute("data-copy-state", ok ? "ok" : "error");
+    const badge = btn.nextElementSibling;
+    if (badge && badge.classList && badge.classList.contains("copy-state")) {
+      badge.textContent = msg;
+      badge.setAttribute("data-state", ok ? "ok" : "error");
+    }
+    if (btn._copyTimer && typeof clearTimeout === "function") clearTimeout(btn._copyTimer);
+    if (typeof setTimeout === "function") {
+      btn._copyTimer = setTimeout(() => {
+        btn.removeAttribute("data-copy-state");
+        if (badge && badge.classList && badge.classList.contains("copy-state")) {
+          badge.textContent = "";
+          badge.removeAttribute("data-state");
+        }
+        btn._copyTimer = 0;
+      }, o.resetMs || 2000);
+    }
+  };
+  root.querySelectorAll("button.copy-btn[data-copy]").forEach((btn) => {
+    if (btn.getAttribute("data-copy-bound") === "1") return;
+    btn.setAttribute("data-copy-bound", "1");
+    btn.addEventListener("click", () => {
+      const text = btn.getAttribute("data-copy") || "";
+      const clip = o.clipboard || (typeof navigator !== "undefined" ? navigator.clipboard : null);
+      if (!clip || typeof clip.writeText !== "function") {
+        showState(btn, false, "Copy failed");
+        announce("Copy failed");
+        return;
+      }
+      Promise.resolve()
+        .then(() => clip.writeText(text))
+        .then(() => {
+          showState(btn, true, "Copied");
+          announce("Copied");
+        })
+        .catch(() => {
+          showState(btn, false, "Copy failed");
+          announce("Copy failed");
+        });
+    });
+  });
 }
 
 // ---- charts --------------------------------------------------------------
@@ -230,7 +350,7 @@ export function histogram(bins, opts) {
   });
   const first = bins[0].label, last = bins[bins.length - 1].label;
   const role = bins.some((b) => b.href) ? "group" : "img";
-  return html`<div class="histo" role="${role}" aria-label="${o.label || "Distribution"}">${bars}</div><div class="histo-axis"><span>${first}</span><span class="histo-read" data-histo-read aria-live="polite"></span><span>${last}</span></div>`;
+  return html`<div class="histo-scroll" data-no-swipe><div class="histo" role="${role}" aria-label="${o.label || "Distribution"}">${bars}</div></div><div class="histo-axis"><span>${first}</span><span class="histo-read" data-histo-read aria-live="polite"></span><span>${last}</span></div>`;
 }
 
 // Return the histogram bar whose horizontal center is nearest to `clientX`.
@@ -255,7 +375,10 @@ export function bindHistogram(root) {
   if (!root || !root.querySelectorAll) return;
   const isTouch = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
   root.querySelectorAll(".histo").forEach((el) => {
-    const axis = el.nextElementSibling;
+    const wrap = el.parentElement && el.parentElement.classList && el.parentElement.classList.contains("histo-scroll")
+      ? el.parentElement
+      : el;
+    const axis = wrap.nextElementSibling;
     const read = axis && axis.querySelector ? axis.querySelector("[data-histo-read]") : null;
     if (!read) return;
     el.addEventListener("click", (e) => {
@@ -272,6 +395,53 @@ export function bindHistogram(root) {
       }
     });
   });
+}
+
+// ---- forms and filters ---------------------------------------------------
+
+// A stacked filter input with a persistent visible <label for="..."> above the
+// search box so narrow viewports do not crowd and the label stays visible while
+// typing. `opts`: { id, label, value, placeholder, icon, cls, attrs }.
+export function filterField(opts) {
+  const o = opts || {};
+  const id = o.id || "filter-field";
+  const cls = ["filter-field", o.cls || ""].filter(Boolean).join(" ");
+  const icon = o.icon ? html`<i class="${o.icon}" aria-hidden="true"></i>` : "";
+  const extraAttrs = o.attrs
+    ? raw(Object.entries(o.attrs).map(([k, v]) => {
+      const key = String(k).replace(/[^a-z0-9-]/gi, "");
+      if (!key || v === false || v === null || v === undefined) return "";
+      if (v === true) return " " + key;
+      return " " + key + '="' + esc(v) + '"';
+    }).join(""))
+    : "";
+  const ph = o.placeholder ? raw(' placeholder="' + esc(o.placeholder) + '"') : "";
+  const val = raw(' value="' + esc(o.value || "") + '"');
+  return html`<div class="${cls}"><label class="field-label" for="${id}">${o.label}</label><span class="filter-field-wrap${o.icon ? " has-icon" : ""}">${icon}<input class="input" id="${id}" type="search"${ph}${val}${extraAttrs}></span></div>`;
+}
+
+// A form field with explicit <label for="...">, required semantics, deterministic
+// hint/error IDs, aria-invalid on error, and aria-describedby linking error and
+// hint text. `opts`: { id, label, required, hint, error, cls, control }.
+export function formField(opts) {
+  const o = opts || {};
+  const id = o.id;
+  const hintId = o.hint ? id + "-hint" : "";
+  const errorId = id + "-error";
+  const hasError = !!o.error;
+  const describedBy = [hasError ? errorId : "", hintId].filter(Boolean).join(" ");
+  const cls = ["form-field", o.cls || ""].filter(Boolean).join(" ");
+  const reqMark = o.required ? html`<span class="field-req" aria-hidden="true">*</span>` : "";
+  const ariaParts = [];
+  if (o.required) ariaParts.push(' required aria-required="true"');
+  if (hasError) ariaParts.push(' aria-invalid="true"');
+  if (describedBy) ariaParts.push(' aria-describedby="' + esc(describedBy) + '"');
+  if (hintId) ariaParts.push(' data-hint-id="' + esc(hintId) + '"');
+  ariaParts.push(' data-error-id="' + esc(errorId) + '"');
+  const controlHtml = typeof o.control === "function"
+    ? o.control({ id, hintId, errorId, describedBy, attrs: raw(ariaParts.join("")) })
+    : o.control;
+  return html`<div class="${cls}"><label class="field-label" for="${id}">${o.label}${reqMark}</label>${controlHtml}<p class="field-error" id="${errorId}" data-field-error="${id}"${hasError ? raw(' role="alert"') : raw(" hidden")}>${o.error || ""}</p>${o.hint ? html`<span class="field-hint" id="${hintId}">${o.hint}</span>` : ""}</div>`;
 }
 
 // ---- the state of a read ---------------------------------------------------

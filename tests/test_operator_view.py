@@ -952,5 +952,107 @@ class TheWillFanout(unittest.TestCase):
         self.assertEqual(got["sent"], 2)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheOperatorStatusSummary(unittest.TestCase):
+    def _summary(self, html_out):
+        match = re.search(r'<p class="summary[^"]*"[^>]*>.*?</p>', html_out)
+        if not match:
+            raise AssertionError("missing page-head summary")
+        return match.group(0)
+
+    def test_locked_mode_summarizes_jobs_campaigns_and_queues(self):
+        dec = json.loads(json.dumps(DECREE))
+        dec["families"][0]["queue"]["line"] = (
+            "Grug's family: ragefire 50, then wailing 50."
+        )
+        got = render_with(
+            {
+                "/api/v2/operator": {
+                    "data": {"enabled": False},
+                    "at": 1,
+                    "error": None,
+                },
+                "/api/decree": {"data": dec, "at": 1, "error": None},
+            }
+        )
+        line = self._summary(got["html"])
+        # Source: PR body acceptance criteria (the locked page is read-only); paired with the locked-mode fixture where the operator read has enabled false.
+        self.assertIn('class="page-head-aside">Read-only<', got["html"])
+        self.assertIn("2 families", line)
+        self.assertIn("2 standing jobs", line)
+        self.assertIn("2 active campaigns", line)
+        self.assertIn("1 active queue", line)
+
+    def test_locked_mode_reports_failed_decree_as_not_measured(self):
+        got = render_with(
+            {
+                "/api/v2/operator": {
+                    "data": {"enabled": False},
+                    "at": 1,
+                    "error": None,
+                },
+                "/api/decree": {
+                    "at": 0,
+                    "error": {"message": "HTTP 503"},
+                    "failures": 1,
+                },
+            }
+        )
+        line = self._summary(got["html"])
+        self.assertIn('data-tone="bad"', line)
+        self.assertIn("Decree console", line)
+        self.assertIn("not measured", line)
+
+    def test_unlocked_mode_shows_agenda_decree_watcher_and_moves_confirm_note(self):
+        reads = on_reads()
+        reads["/api/director"] = {
+            "data": dict(
+                DIRECTOR,
+                active=True,
+                spec="watch Grug",
+                target="Grug",
+                expires_in=300,
+            ),
+            "at": 1,
+            "error": None,
+        }
+        got = render_with(reads)
+        line = self._summary(got["html"])
+        self.assertIn('class="page-head-aside">Controls enabled<', got["html"])
+        self.assertIn('data-tone="ok"', line)
+        self.assertIn("The family is questing in Stranglethorn Vale", line)
+        self.assertIn("2 families", line)
+        self.assertIn("Watcher watching watch Grug (Grug)", line)
+        self.assertNotIn("Every action asks you to confirm", line)
+        lock_start = got["html"].index('class="card op-lock"')
+        lock_end = got["html"].index("</div>", lock_start)
+        self.assertIn(
+            "Every action asks you to confirm before it sends.",
+            got["html"][lock_start:lock_end],
+        )
+
+    def test_unlocked_mode_reports_loading_or_failed_reads_as_not_measured(self):
+        got = render_with(
+            {
+                "/api/v2/operator": {
+                    "data": {"enabled": True},
+                    "at": 1,
+                    "error": None,
+                },
+                "/api/decree": {
+                    "at": 0,
+                    "error": {"message": "HTTP 503"},
+                    "failures": 1,
+                },
+            }
+        )
+        line = self._summary(got["html"])
+        self.assertIn('data-tone="bad"', line)
+        self.assertIn("Agenda", line)
+        self.assertIn("Decree console", line)
+        self.assertIn("Watcher", line)
+        self.assertEqual(line.count("not measured"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
