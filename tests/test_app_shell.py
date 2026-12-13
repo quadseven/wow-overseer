@@ -314,13 +314,13 @@ class TheServer(unittest.TestCase):
         views = APP / "views"
         now = (views / "now.js").read_text(encoding="utf-8")
         guild = (views / "guild.js").read_text(encoding="utf-8")
-        self.assertIn('"/api/v2/stuck", "/api/v2/roster"', now)
-        # Who is a ghost is the roster model's answer (test_app_models.py),
-        # read once per draw and handed to both the chip and the Attention
-        # list, so the two say one count (test_app_now_attention.py).
-        self.assertEqual(
-            now.count('rosterModel(ctx.get("/api/v2/roster")).ghosts()'), 1
-        )
+        self.assertIn('"/api/v2/roster"', now)
+        self.assertNotIn('"/api/v2/stuck"', now)
+        # Who is a ghost or stuck is the roster model's answer (test_app_models.py),
+        # read once per draw and handed to both the chip and the summary, so the
+        # two say one count (test_app_now_attention.py).
+        self.assertEqual(now.count("D.stuckFromRoster(r)"), 1)
+        self.assertEqual(now.count("r.ghosts()"), 1)
         self.assertNotIn("m.ghost === true", now)
         self.assertNotIn(
             "m.ghost === true", (views / "map.js").read_text(encoding="utf-8")

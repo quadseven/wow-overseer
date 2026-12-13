@@ -21,12 +21,23 @@ export { ready as ok };
 // #1257): they are stuck members like the rest, so the count the Now page
 // says is the Members badge's and the stuck filter's, and the stalls are
 // said beside it rather than left out of it.
+function summarizeStuck(list, now, kindKey) {
+  const ages = list.map((m) => ageOf(m.since, now)).filter((a) => a !== null);
+  const stalls = list.filter((m) => m && m[kindKey] === "stall").length;
+  return { list, longest: ages.length ? Math.max(...ages) : null, stalls };
+}
+
 export function stuck(read, now) {
   if (!ready(read) || !Array.isArray(read.data.members)) return null;
-  const list = read.data.members;
-  const ages = list.map((m) => ageOf(m.since, now)).filter((a) => a !== null);
-  const stalls = list.filter((m) => m && m.kind === "stall").length;
-  return { list, longest: ages.length ? Math.max(...ages) : null, stalls };
+  return summarizeStuck(read.data.members, now, "kind");
+}
+
+// Same stuck summary derived from a roster model (/api/v2/roster), using
+// m.stuck, m.since, and m.stuck_kind. Returns null when the roster is unread.
+export function stuckFromRoster(r, now) {
+  const list = r && typeof r.stuck === "function" ? r.stuck() : null;
+  if (!list) return null;
+  return summarizeStuck(list, now, "stuck_kind");
 }
 
 // A stalled family's sentence under its STALLED tag. The agenda's stall_line

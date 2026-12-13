@@ -9,7 +9,8 @@ import { stopPicture } from "./_spectate.js";
 import { roster as rosterModel } from "../models/roster.js";
 import { wall as wallModel } from "../models/wall.js";
 
-const READS = ["/shapes.json", "/api/map", "/api/wall", "/api/guildgear", "/api/v2/roster"];
+const READS = ["/api/map", "/api/wall", "/api/v2/roster"];
+const ONCE = ["/shapes.json"];
 const PICK = [["kal", "Kalimdor"], ["ek", "Eastern Kingdoms"]];
 const SEP = " \u00b7 ";
 
@@ -166,7 +167,8 @@ function whereList(m) {
 
 export default {
   css: ["views/now.css", "views/map.css"],
-  reads: () => READS,
+  reads: (ctx) => (ctx && ctx.get("/api/v2/roster").error ? READS.concat("/api/guildgear") : READS),
+  once: ONCE,
   every: 15000,
   title: () => "World map",
   render(ctx) {

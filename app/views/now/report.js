@@ -1,7 +1,7 @@
-// Guild progress at the foot of Now: each guild's dungeon ladder, its top
-// blocker and, in the card's foot, its level 60 projection, read from /api/v2/guild,
-// /api/v2/series and /api/v2/stuck. Nothing here is guessed: a value the
-// realm does not report is said quietly as not measured.
+// Guild progress at the foot of Now: each guild's dungeon ladder read from
+// /api/v2/guild. Exported reportFacts(), projection(), and projectionFoot()
+// remain available for the guild page and tests. Nothing here is guessed: a
+// value the realm does not report is said quietly as not measured.
 
 import { html, notMeasured, plural } from "../../ui.js";
 import { ageOf } from "../../models/time.js";
@@ -133,12 +133,10 @@ export function projectionFoot(p) {
 function guildCard(ctx, guild) {
   const slug = guild.slug;
   const state = ctx.get("/api/v2/guild?guild=" + slug);
-  const seriesRead = ctx.get("/api/v2/series?guild=" + slug);
   const g = state && state.data;
-  const s = seriesRead && seriesRead.data;
   const link = html`<a class="lad-path" href="${"#/guilds/" + slug}">Guild page<i class="ph ph-caret-right" aria-hidden="true"></i></a>`;
-  if (!g || !s) return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3>${link}</div><p class="muted">Guild metrics are not measured yet.</p></article>`;
-  const facts = reportFacts({ guild: g, series: s, stuck: ctx.get("/api/v2/stuck")?.data, now: g.now });
+  if (!g) return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3>${link}</div><p class="muted">Guild metrics are not measured yet.</p></article>`;
+  const facts = reportFacts({ guild: g, now: g.now });
   return html`<article class="card nr-guild"><div class="nr-head"><h3>${guild.name}</h3>${link}</div>
 ${ladderHtml(ladder(facts.dungeons))}</article>`;
 }

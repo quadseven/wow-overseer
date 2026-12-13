@@ -5439,6 +5439,7 @@ ROUTE_META = {
     "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/loot": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     # /api/runtimeline reads one post-run report per recent run id (#1603), so
@@ -6626,7 +6627,8 @@ class Handler(BaseHTTPRequestHandler):
         # The zone REGIONS, built from zones.json by tools/gen_shapes.py.
         # Served rather than inlined so the page and the dots keep reading
         # the same committed geometry.
-        self._send_file("shapes.json", "application/json")
+        self._send_file("shapes.json", "application/json",
+                        cache_control="public, max-age=86400")
 
     @_get_route("realm query failed")
     def _realm(_query: dict, _ctx) -> tuple[int, dict]:
@@ -8316,9 +8318,10 @@ class Handler(BaseHTTPRequestHandler):
         tag = ""
         digest: bytes | None = None
         will_gz = _will_gzip(self, ctype, body)
-        if (revalidate and code == 200 and cache_control == "no-store"
+        if (revalidate and code == 200 and "immutable" not in cache_control
                 and getattr(self, "command", "") == "GET"):
-            cache_control = "no-cache"
+            if cache_control == "no-store":
+                cache_control = "no-cache"
             if ctype.split(";")[0].strip() == _GZIP_JSON:
                 digest, weak_tag = _json_semantic_digest(body)
             else:
