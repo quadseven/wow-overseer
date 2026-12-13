@@ -81,7 +81,8 @@ function verdict(read) {
 // <head>", so a family held by one stuck member says so on every held
 // row; a follower of a moving head keeps his own doing line. A member
 // the roster has as stuck wears the tag and the warn ring, with the
-// wait timed by the roster's own clock.
+// wait timed by the roster's own clock (or "since not measured" when
+// the clock is missing), plus its stuck kind and individual blocker line.
 function rosterLine(m, rm, ros) {
   if (!m.present) return "not in the world";
   const parts = [`L${m.level} ${m["class"]}`, m.zone || ""];
@@ -105,10 +106,12 @@ function memberStrip(ctx, p) {
   const ros = rosterModel(ctx.get(p.roster));
   return html`<div class="fam-members">${(fam.data.members || []).map((m) => {
     const rm = ros.member(m.name);
-    const stuck = rm && rm.stuck ? stuckFor(rm, ros.checkedAt) : null;
+    const isStuck = Boolean(rm && rm.stuck);
+    const stuck = isStuck ? stuckFor(rm, ros.checkedAt) : null;
+    const stuckLabel = stuck ? "Stuck " + stuck : "Stuck, since not measured";
     const hp = m.present && typeof m.health_pct === "number" ? m.health_pct : null;
     const tone = m.condition === "dead" ? "var(--bad)" : m.condition === "hurt" ? "var(--warn)" : "var(--ok)";
-    return html`<div class="fam-member stretch-card${stuck ? " is-stuck" : ""}"><a class="stretch-link fam-link" href="${memberHref(m.name)}"><span class="fam-name"><span class="b" style="color:${classVar(m["class"])}">${m.name}</span>${m.leader ? html`<span class="tag">Head</span>` : ""}${stuck ? html`<span class="tag tag-warn">Stuck ${stuck}</span>` : ""}</span><span class="small muted">${rosterLine(m, rm, ros)}</span>${hp !== null ? html`<span class="fam-hp"><span class="mbar"><span class="mfill" style="width:${hp}%;background:${tone}"></span></span><span class="num small">${hp}%</span></span>` : ""}</a>${charButton(m.name, ctx.get(p.camera), ctx.get(p.operator))}</div>`;
+    return html`<div class="fam-member stretch-card${isStuck ? " is-stuck" : ""}"><a class="stretch-link fam-link" href="${memberHref(m.name)}"><span class="fam-name"><span class="b" style="color:${classVar(m["class"])}">${m.name}</span>${m.leader ? html`<span class="tag">Head</span>` : ""}${isStuck ? html`<span class="tag tag-warn">${stuckLabel}</span>` : ""}${isStuck && rm.stuck_kind ? html`<span class="tag tag-neutral">${rm.stuck_kind}</span>` : ""}</span><span class="small muted">${rosterLine(m, rm, ros)}</span>${isStuck && rm.blocker ? html`<span class="small warn fam-blocker">${rm.blocker}</span>` : ""}${hp !== null ? html`<span class="fam-hp"><span class="mbar"><span class="mfill" style="width:${hp}%;background:${tone}"></span></span><span class="num small">${hp}%</span></span>` : ""}</a>${charButton(m.name, ctx.get(p.camera), ctx.get(p.operator))}</div>`;
   })}</div>`;
 }
 
