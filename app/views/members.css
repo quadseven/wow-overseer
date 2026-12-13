@@ -119,6 +119,8 @@
 .pd-model { position: absolute; inset: 0; opacity: 0; cursor: grab; touch-action: none; }
 .pd-model:active { cursor: grabbing; }
 .pd-model canvas { display: block; width: 100%; height: 100%; }
+.pd-stage:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.pd-stage .pd-ctls { left: 50%; bottom: 10px; transform: translateX(-50%); }
 .pd-stage.live .pd-model { opacity: 1; }
 .pd-stage.live .pd-portrait { visibility: hidden; }
 /* After the base rule on purpose: equal specificity, so this phone stage
