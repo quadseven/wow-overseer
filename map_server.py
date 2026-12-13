@@ -5890,10 +5890,13 @@ def _fetch_decree() -> dict:
             job_targets = sorted({str(r["target_name"]) for r in job_rows})
             min_job_id = min(int(r.get("id") or 0) for r in job_rows)
             holes = ", ".join(["%s"] * len(job_targets))
-            newest_job_rows = rd.rows(
+            newest_job_sql = (
                 "SELECT target_name, MAX(id) AS id FROM overseer_command "
                 "WHERE kind = 'job' AND target_name IN ({holes}) AND id >= %s "
-                "GROUP BY kind, target_name".format(holes=holes),
+                "GROUP BY kind, target_name"
+            )
+            newest_job_rows = rd.rows(
+                newest_job_sql.format(holes=holes),  # noqa: S608 - placeholders only, values bound
                 (*job_targets, min_job_id), what="overseer_command")
         else:
             newest_job_rows = []
