@@ -79,8 +79,6 @@
 }
 
 /* ---- one quest ------------------------------------------------------------------ */
-.qs-back { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: var(--color-neutral-400); text-decoration: none; align-self: flex-start; }
-.qs-back:hover { color: var(--color-text); }
 .qs-attempts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
 .qs-attempt { gap: 4px; }
 .qs-reason { margin: 0; font-size: var(--fs-2); color: var(--color-neutral-200); overflow-wrap: anywhere; }

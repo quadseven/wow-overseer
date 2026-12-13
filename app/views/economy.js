@@ -535,28 +535,34 @@ function warnText(text) {
 
 function goldSummary(read) {
   const st = readState(read);
-  if (st === "loading") return "Reading purses and bags.";
-  if (st !== "ready") return html`Bag room is ${notMeasured()}.`;
+  if (st === "loading") return { summary: "Reading purses and bags.", tone: "" };
+  if (st !== "ready") return { summary: html`Bag room is ${notMeasured()}.`, tone: "bad" };
   const f = read.data && read.data.family && read.data.family.finding;
-  if (!f || (!f.lead && !f.detail)) return html`Bag room is ${notMeasured()}.`;
+  if (!f || (!f.lead && !f.detail)) return { summary: html`Bag room is ${notMeasured()}.`, tone: "" };
   const lead = f.lead ? sentence(f.lead) : "";
   const detail = f.detail ? sentence(f.detail) : "";
   const warn = f.tone === "alarm" || f.tone === "caution";
-  if (lead && detail) return html`${warn ? warnText(lead) : lead} ${detail}`;
+  const tone = f.tone === "alarm" ? "bad" : f.tone === "caution" ? "warn" : "ok";
+  if (lead && detail) return { summary: html`${warn ? warnText(lead) : lead} ${detail}`, tone };
   const only = lead || detail;
-  return warn ? warnText(only) : only;
+  return { summary: warn ? warnText(only) : only, tone };
 }
 
 function auctionSummary(read) {
   const st = readState(read);
-  if (st === "loading") return "Reading auction listings.";
+  if (st === "loading") return { summary: "Reading auction listings.", tone: "" };
   const a = st === "ready" && read.data && read.data.auctions;
-  if (!a || !Array.isArray(a.listings)) return html`Auction listings are ${notMeasured()}.`;
+  if (!a || !Array.isArray(a.listings)) {
+    return { summary: html`Auction listings are ${notMeasured()}.`, tone: st === "ready" ? "" : "bad" };
+  }
   const rows = a.listings;
   if (!rows.length) {
-    return a.any
-      ? "Nothing listed by the family right now."
-      : sentence((a.empty && a.empty.lead) || "No active family listings.");
+    return {
+      summary: a.any
+        ? "Nothing listed by the family right now."
+        : sentence((a.empty && a.empty.lead) || "No active family listings."),
+      tone: "",
+    };
   }
   const withBid = rows.filter((r) => r && r.has_bid).length;
   const bidClause = withBid ? ", " + (withBid === 1 ? "1 with a bid" : withBid + " with bids") : "";
@@ -565,26 +571,29 @@ function auctionSummary(read) {
   const expiring = rows
     .map((r) => (r && isNum(r.expires_at) ? Number(r.expires_at) - nowSec : null))
     .filter((secs) => secs !== null && secs > 0 && secs < 3600);
-  if (!expiring.length) return head;
+  if (!expiring.length) return { summary: head, tone: "ok" };
   const soon = expiring.length === 1
     ? "1 listing expires in " + duration(Math.min(...expiring)) + "."
     : plural(expiring.length, "listing") + " expire under 1h.";
-  return html`${head} ${warnText(soon)}`;
+  return { summary: html`${head} ${warnText(soon)}`, tone: "warn" };
 }
 
 function tradesSummary(read, query) {
   const st = readState(read);
-  if (st === "loading") return "Reading family trades.";
-  if (st !== "ready" || !read.data) return html`Family trades are ${notMeasured()}.`;
+  if (st === "loading") return { summary: "Reading family trades.", tone: "" };
+  if (st !== "ready" || !read.data) return { summary: html`Family trades are ${notMeasured()}.`, tone: "bad" };
   const fam = chosenFamily(read.data, query || {});
-  if (!fam) return html`Family trades are ${notMeasured()}.`;
+  if (!fam) return { summary: html`Family trades are ${notMeasured()}.`, tone: "" };
   const famName = fam.heading || fam.family || "Selected family";
   const hasTrades = Array.isArray(fam.trades);
   const hasGaps = Array.isArray(fam.gaps);
   const profs = fam.goal && Array.isArray(fam.goal.professions) ? fam.goal.professions : null;
-  if (!hasTrades && !hasGaps && !profs) return html`${famName}: trade status is ${notMeasured()}.`;
+  if (!hasTrades && !hasGaps && !profs) return { summary: html`${famName}: trade status is ${notMeasured()}.`, tone: "" };
   if (hasTrades && !fam.trades.length && (!hasGaps || !fam.gaps.length)) {
-    return fam.empty_note ? sentence(fam.empty_note) : "No trades recorded for " + famName + ".";
+    return {
+      summary: fam.empty_note ? sentence(fam.empty_note) : "No trades recorded for " + famName + ".",
+      tone: "",
+    };
   }
   const gaps = hasGaps ? fam.gaps.length : null;
   let learnable = null;
@@ -600,7 +609,7 @@ function tradesSummary(read, query) {
     if (measured.length) missing = measured.reduce((n, t) => n + Number(t.missing_count), 0);
   }
   if (gaps === null && learnable === null && missing === null) {
-    return html`${famName}: trade status is ${notMeasured()}.`;
+    return { summary: html`${famName}: trade status is ${notMeasured()}.`, tone: "" };
   }
   const attention = [];
   if (gaps) attention.push(plural(gaps, "unheld trade"));
@@ -612,18 +621,21 @@ function tradesSummary(read, query) {
   }
   if (attention.length) {
     const warnPart = warnText(attention.join(", ") + ".");
-    return tail.length ? html`${famName}: ${warnPart} ${sentence(tail.join(", "))}` : html`${famName}: ${warnPart}`;
+    return {
+      summary: tail.length ? html`${famName}: ${warnPart} ${sentence(tail.join(", "))}` : html`${famName}: ${warnPart}`,
+      tone: "warn",
+    };
   }
-  return famName + ": " + tail.join(", ") + ".";
+  return { summary: famName + ": " + tail.join(", ") + ".", tone: gaps === 0 ? "ok" : "" };
 }
 
 function professionsSummary(read) {
   const st = readState(read);
-  if (st === "loading") return "Reading crafter skill levels.";
-  if (st !== "ready" || !read.data) return html`Crafter skill levels are ${notMeasured()}.`;
+  if (st === "loading") return { summary: "Reading crafter skill levels.", tone: "" };
+  if (st !== "ready" || !read.data) return { summary: html`Crafter skill levels are ${notMeasured()}.`, tone: "bad" };
   const fams = read.data.families && read.data.families.length ? read.data.families : [read.data];
   if (!fams.some((f) => f && Array.isArray(f.trades))) {
-    return html`Crafter skill levels are ${notMeasured()}.`;
+    return { summary: html`Crafter skill levels are ${notMeasured()}.`, tone: "" };
   }
   const byTrade = new Map();
   fams.forEach((f) => (f && Array.isArray(f.trades) ? f.trades : []).forEach((t) => {
@@ -632,7 +644,7 @@ function professionsSummary(read) {
     (t.holders || []).forEach((h) => list.push(h));
     byTrade.set(t.name, list);
   }));
-  if (!byTrade.size) return "No crafters recorded across guilds.";
+  if (!byTrade.size) return { summary: "No crafters recorded across guilds.", tone: "" };
   let active = 0;
   let heldTrades = 0;
   let unheldTrades = 0;
@@ -655,43 +667,48 @@ function professionsSummary(read) {
   if (unheldTrades) attention.push(plural(unheldTrades, "unheld trade"));
   if (!active) {
     return attention.length
-      ? html`No active crafters. ${warnText(sentence(attention.join(", ")))}`
-      : "No active crafters recorded.";
+      ? { summary: html`No active crafters. ${warnText(sentence(attention.join(", ")))}`, tone: "warn" }
+      : { summary: "No active crafters recorded.", tone: "" };
   }
   const head = plural(active, "active crafter") + " across " + plural(heldTrades, "trade") + ".";
-  return attention.length ? html`${head} ${warnText(sentence(attention.join(", ")))}` : head;
+  return attention.length
+    ? { summary: html`${head} ${warnText(sentence(attention.join(", ")))}`, tone: "warn" }
+    : { summary: head, tone: "ok" };
 }
 
 function bankSummary(ctx) {
   const { reads, ready, chosen } = selectBankRead(ctx, ctx.get);
-  if (!reads.length) return html`Guild bank status is ${notMeasured()}.`;
+  if (!reads.length) return { summary: html`Guild bank status is ${notMeasured()}.`, tone: "" };
   if (!ready.length) {
-    if (reads.some((r) => readState(r) === "loading")) return "Reading guild bank.";
+    if (reads.some((r) => readState(r) === "loading")) return { summary: "Reading guild bank.", tone: "" };
     if (reads.every((r) => { const s = readState(r); return s === "failed" || s === "refused"; })) {
-      return html`Guild bank status is ${notMeasured()}.`;
+      return { summary: html`Guild bank status is ${notMeasured()}.`, tone: "bad" };
     }
-    return "Neither family is in a guild.";
+    return { summary: "Neither family is in a guild.", tone: "" };
   }
   const bank = chosen.data;
-  if (!Array.isArray(bank.tabs)) return html`${bank.guild} vault status is ${notMeasured()}.`;
+  if (!Array.isArray(bank.tabs)) return { summary: html`${bank.guild} vault status is ${notMeasured()}.`, tone: "" };
   const bankTabs = bank.tabs.filter(Boolean);
   if (!bankTabs.length) {
-    return bank.note
-      ? bank.guild + ": " + String(bank.note).trim().replace(/\.?$/, ".")
-      : bank.guild + " has not bought a bank tab yet.";
+    return {
+      summary: bank.note
+        ? bank.guild + ": " + String(bank.note).trim().replace(/\.?$/, ".")
+        : bank.guild + " has not bought a bank tab yet.",
+      tone: "",
+    };
   }
   const hasUsed = bankTabs.every((t) => isNum(t.used));
-  if (!hasUsed) return html`${bank.guild} vault has ${plural(bankTabs.length, "tab")}; stack counts are ${notMeasured()}.`;
+  if (!hasUsed) return { summary: html`${bank.guild} vault has ${plural(bankTabs.length, "tab")}; stack counts are ${notMeasured()}.`, tone: "" };
   const stacks = bankTabs.reduce((n, t) => n + Number(t.used), 0);
   const head = bank.guild + " vault: " + plural(stacks, "stack") + " across " + plural(bankTabs.length, "tab") + ".";
   const nearFull = bankTabs.filter((t) => isNum(t.total) && Number(t.total) > 0 && Math.round((100 * Number(t.used)) / Number(t.total)) >= ATTENTION_PCT);
-  if (!nearFull.length) return head;
+  if (!nearFull.length) return { summary: head, tone: "ok" };
   if (nearFull.length === 1) {
     const fullTab = nearFull[0];
     const p = Math.round((100 * Number(fullTab.used)) / Number(fullTab.total));
-    return html`${head} ${warnText(fullTab.name + " is " + p + "% full.")}`;
+    return { summary: html`${head} ${warnText(fullTab.name + " is " + p + "% full.")}`, tone: "warn" };
   }
-  return html`${head} ${warnText(plural(nearFull.length, "tab") + " at or above " + ATTENTION_PCT + "% full.")}`;
+  return { summary: html`${head} ${warnText(plural(nearFull.length, "tab") + " at or above " + ATTENTION_PCT + "% full.")}`, tone: "warn" };
 }
 
 function summary(ctx) {
@@ -701,7 +718,7 @@ function summary(ctx) {
   if (t === "trades") return tradesSummary(ctx.get(TRADES), ctx.query);
   if (t === "professions") return professionsSummary(ctx.get(TRADES));
   if (t === "bank") return bankSummary(ctx);
-  return "";
+  return { summary: html`Economy status is ${notMeasured()}.`, tone: "" };
 }
 
 export default {
@@ -711,7 +728,7 @@ export default {
   title: (ctx) => (TABS.find((x) => x[0] === ctx.params.tab) || TABS[0])[1],
   render(ctx) {
     const row = tabs("Economy views", TABS.map(([k, label]) => ({ label, href: ecoHref(k), current: k === ctx.params.tab })));
-    return html`${pageHead("Economy", summary(ctx))}${row}<div class="eco">${body(ctx)}</div>`;
+    return html`${pageHead({ title: "Economy", ...summary(ctx) })}${row}<div class="eco">${body(ctx)}</div>`;
   },
   after(main) {
     main.querySelectorAll("details[data-fold]").forEach((d) => {

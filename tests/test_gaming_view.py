@@ -308,7 +308,7 @@ class GamingView(unittest.TestCase):
     def test_header_summary_shows_live_plain_language_status_in_normal_state(self):
         html = render()["html"]
         self.assertIn(
-            '<p class="summary">Grug is in Blackrock Depths. '
+            '<p class="summary summary-ok" data-tone="ok">Grug is in Blackrock Depths. '
             "4 raid-ready members across 2 guilds, 4 major moments.</p>",
             html,
         )
@@ -318,33 +318,44 @@ class GamingView(unittest.TestCase):
     def test_header_summary_leads_with_warning_when_stale_or_failed(self):
         failed_html = render(error_path="/api/loot")["html"]
         self.assertIn(
-            '<p class="summary">Refresh failed, showing stale data. '
+            '<p class="summary summary-warn" data-tone="warn">Refresh failed, showing stale data. '
             "Grug is in Blackrock Depths. "
             "4 raid-ready members across 2 guilds, 4 major moments.</p>",
             failed_html,
         )
         overdue_html = render(ats={"/api/loot": NOW - 86400000})["html"]
         self.assertIn(
-            '<p class="summary">Daily refresh is overdue, showing stale data. '
+            '<p class="summary summary-warn" data-tone="warn">Daily refresh is overdue, showing stale data. '
             "Grug is in Blackrock Depths. "
             "4 raid-ready members across 2 guilds, 4 major moments.</p>",
             overdue_html,
         )
 
-    def test_header_summary_is_omitted_while_initial_reads_load(self):
+    def test_header_summary_shows_loading_status_while_initial_reads_load(self):
         html = render(loading_paths=["/api/loot"])["html"]
-        self.assertNotIn('<p class="summary">', html)
+        self.assertIn('<p class="summary">Reading gaming status...</p>', html)
 
     def test_header_summary_skips_unmeasured_guild_readiness(self):
         html = render(error_path="/api/v2/roster", missing_path="/api/v2/roster")[
             "html"
         ]
         self.assertIn(
-            '<p class="summary">Refresh failed, showing stale data. '
+            '<p class="summary summary-warn" data-tone="warn">Refresh failed, showing stale data. '
             "Grug is in Blackrock Depths. 4 major moments.</p>",
             html,
         )
         self.assertNotIn("0 raid-ready", html)
+
+    def test_header_summary_shows_not_measured_when_all_reads_fail(self):
+        got = run(
+            "views/gaming.js",
+            "const err = {data: undefined, at: 0, error: 'HTTP 503', failures: 1, loading: false};\n"
+            "const c = {view: 'gaming', section: 'gaming', params: {}, query: {}, hash: '#/gaming',\n"
+            "  isPhone: false, get: () => err};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', got)
+        self.assertIn("not measured", got)
 
     def test_missing_source_time_renders_not_measured(self):
         recap_no_time = {

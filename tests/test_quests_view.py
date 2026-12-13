@@ -946,6 +946,65 @@ console.log(JSON.stringify({markup, entries, modified, broken, taken, same, back
             "console.log(JSON.stringify(V.render(ctx({}, {}, {})).s));",
         )
         self.assertIn("skeleton", got)
+        self.assertIn('<header class="page-head">', got)
+        # Source: PR body acceptance criteria (loading state shows a plain-language status line); wording pinned on purpose.
+        self.assertIn('<p class="summary">Reading quest coverage...</p>', got)
+
+    def test_catalogue_page_head_summarizes_broken_clean_and_failed_states(self):
+        _, html = self.page()
+        self.assertIn('<header class="page-head">', html)
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', html)
+        # Source: hand count from the CATALOGUE fixture (6 quests, two completed, one broken); tone warn is the reviewer decision for a broken quest.
+        self.assertIn("2 quests completed and 1 found broken, of 6.", html)
+
+        clean_quests = quests_payload(
+            CATALOGUE, {456: [ql.COMPLETED], 788: [ql.COMPLETED]}
+        )
+        clean_html = run(
+            "views/quests.js",
+            "console.log(JSON.stringify(V.render(ctx({}, {}, %s)).s));"
+            % json.dumps(
+                {"/api/v2/questers": QUESTERS, "/api/v2/quests": clean_quests}
+            ),
+        )
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', clean_html)
+        self.assertIn("2 quests completed and 0 found broken, of 6.", clean_html)
+
+        failed_html = run(
+            "views/quests.js",
+            "const c = ctx({}, {}, {});\n"
+            "c.get = () => ({data: undefined, at: 0, error: 'HTTP 503', loading: false});\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', failed_html)
+        self.assertIn("not measured", failed_html)
+
+    def test_quest_detail_page_head_has_back_link_and_dynamic_summary(self):
+        broken_html = run(
+            "views/quests.js",
+            "const c = ctx({id: '457'}, {}, {'/api/v2/quests/457': %s});\n"
+            "console.log(JSON.stringify(V.render(c).s));" % json.dumps(ATTEMPTS),
+            "#/quests/457",
+        )
+        self.assertIn('<header class="page-head">', broken_html)
+        self.assertIn('class="page-head-back"', broken_html)
+        self.assertIn("All quests", broken_html)
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', broken_html)
+        self.assertIn(
+            # Source: hand-worked from the ATTEMPTS fixture (two attempts at quest 457, last failure reason: the spiders never drop the sac).
+            "Broken after 2 attempts: The spiders never drop the sac.",
+            broken_html,
+        )
+
+        failed_html = run(
+            "views/quests.js",
+            "const c = ctx({id: '457'}, {}, {});\n"
+            "c.get = () => ({data: undefined, at: 0, error: 'HTTP 503', loading: false});\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+            "#/quests/457",
+        )
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', failed_html)
+        self.assertIn("not measured", failed_html)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")

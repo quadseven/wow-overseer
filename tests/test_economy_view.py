@@ -5,6 +5,7 @@ number is missing. The search provider's groups (app/searchv2.js) too.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -412,13 +413,24 @@ class TheTradesSections(unittest.TestCase):
 
 
 def extract_summary(rendered_html):
-    start = rendered_html.index('<p class="summary">') + len('<p class="summary">')
-    return rendered_html[start : rendered_html.index("</p>", start)]
+    match = re.search(r'<p class="summary[^"]*"[^>]*>(.*?)</p>', rendered_html)
+    if not match:
+        raise AssertionError("missing page-head summary")
+    return match.group(1)
+
+
+def extract_tone(rendered_html):
+    match = re.search(
+        r'<p class="summary[^"]*"(?:\s+data-tone="([^"]+)")?>', rendered_html
+    )
+    if not match:
+        raise AssertionError("missing page-head summary")
+    return match.group(1) or ""
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheEconomySummaries(unittest.TestCase):
-    def draw_summary(self, tab, reads, query=None):
+    def draw_header(self, tab, reads, query=None):
         got = render(
             "const c = ctx(%s, %s, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
             % (json.dumps(tab), json.dumps(query or {}), json.dumps(reads))
@@ -426,7 +438,10 @@ class TheEconomySummaries(unittest.TestCase):
         summary = extract_summary(got)
         self.assertTrue(summary.isascii(), summary)
         self.assertNotIn("--", summary)
-        return summary
+        return summary, extract_tone(got)
+
+    def draw_summary(self, tab, reads, query=None):
+        return self.draw_header(tab, reads, query)[0]
 
     def test_gold_summary_uses_family_finding_and_warns_on_alarm(self):
         plain = gold_payload([purse("Grug", 40, 100)])
@@ -435,10 +450,11 @@ class TheEconomySummaries(unittest.TestCase):
             "detail": "50 of 64 slots taken.",
             "tone": "plain",
         }
-        s_plain = self.draw_summary("gold", {"/api/wealth": plain})
+        s_plain, t_plain = self.draw_header("gold", {"/api/wealth": plain})
         self.assertIn("Fourteen free slots across the family.", s_plain)
         self.assertIn("50 of 64 slots taken.", s_plain)
         self.assertNotIn("eco-summary-warn", s_plain)
+        self.assertEqual(t_plain, "ok")
 
         alarm = gold_payload([purse("Grug", 100, 100)])
         alarm["family"]["finding"] = {
@@ -446,9 +462,10 @@ class TheEconomySummaries(unittest.TestCase):
             "detail": "64 of 64 slots taken.",
             "tone": "alarm",
         }
-        s_alarm = self.draw_summary("gold", {"/api/wealth": alarm})
+        s_alarm, t_alarm = self.draw_header("gold", {"/api/wealth": alarm})
         self.assertIn("eco-summary-warn", s_alarm)
         self.assertIn("No free slot anywhere in the family.", s_alarm)
+        self.assertEqual(t_alarm, "bad")
 
     def test_gold_summary_reports_loading_and_unmeasured_without_inventing_zero(self):
         s_load = self.draw_summary("gold", {})
@@ -685,9 +702,37 @@ class TheEconomySummaries(unittest.TestCase):
         s_empty = self.draw_summary("professions", {"/api/trades": {"trades": []}})
         self.assertIn("No crafters recorded across guilds.", s_empty)
 
-        s_unm = self.draw_summary("professions", {"/api/trades": {"family": "Grug"}})
+        s_unm, t_unm = self.draw_header(
+            "professions", {"/api/trades": {"family": "Grug"}}
+        )
         self.assertIn("not measured", s_unm)
         self.assertNotIn("0", s_unm)
+        self.assertEqual(t_unm, "")
+
+    def test_bank_summary_reports_tones_and_loading(self):
+        s_load, t_load = self.draw_header("bank", {})
+        self.assertIn("Reading guild bank.", s_load)
+        self.assertEqual(t_load, "")
+
+        warn_bank = {
+            "guild": "Cave",
+            "tabs": [{"name": "Herbs", "used": 95, "total": 98, "slots": []}],
+        }
+        s_warn, t_warn = self.draw_header(
+            "bank", {"/api/client/guildbank?name=Grug": warn_bank}
+        )
+        self.assertIn("Cave vault: 95 stacks across 1 tab.", s_warn)
+        self.assertEqual(t_warn, "warn")
+
+        ok_bank = {
+            "guild": "Cave",
+            "tabs": [{"name": "Herbs", "used": 20, "total": 98, "slots": []}],
+        }
+        s_ok, t_ok = self.draw_header(
+            "bank", {"/api/client/guildbank?name=Grug": ok_bank}
+        )
+        self.assertIn("Cave vault: 20 stacks across 1 tab.", s_ok)
+        self.assertEqual(t_ok, "ok")
 
 
 if __name__ == "__main__":
