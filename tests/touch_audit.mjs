@@ -115,7 +115,8 @@ function parsePx(val, vars = {}) {
   let s = String(val).trim();
   const varMatch = s.match(/^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)$/);
   if (varMatch) {
-    s = (varMatch[1] in vars ? vars[varMatch[1]] : varMatch[2] || "").trim();
+    const hasVar = vars && typeof vars === "object" && varMatch[1] in vars;
+    s = (hasVar ? vars[varMatch[1]] : varMatch[2] || "").trim();
   }
   const m = s.match(/^(-?\d+(?:\.\d+)?)px$/i);
   return m ? Number(m[1]) : null;
@@ -139,11 +140,11 @@ function collectRootVars(rules) {
   return vars;
 }
 
-function horizontalPaddingPx(decls) {
+function horizontalPaddingPx(decls, vars = {}) {
   let left = 0;
   let right = 0;
   if (decls.padding) {
-    const parts = decls.padding.trim().split(/\s+/).map(parsePx);
+    const parts = decls.padding.trim().split(/\s+/).map((p) => parsePx(p, vars));
     if (parts.length === 1 && parts[0] !== null) {
       left = right = parts[0];
     } else if (parts.length === 2 || parts.length === 3) {
@@ -154,7 +155,7 @@ function horizontalPaddingPx(decls) {
     }
   }
   if (decls["padding-inline"]) {
-    const parts = decls["padding-inline"].trim().split(/\s+/).map(parsePx);
+    const parts = decls["padding-inline"].trim().split(/\s+/).map((p) => parsePx(p, vars));
     if (parts.length === 1 && parts[0] !== null) {
       left = right = parts[0];
     } else if (parts.length >= 2) {
@@ -162,8 +163,8 @@ function horizontalPaddingPx(decls) {
       if (parts[1] !== null) right = parts[1];
     }
   }
-  const pl = parsePx(decls["padding-left"]);
-  const pr = parsePx(decls["padding-right"]);
+  const pl = parsePx(decls["padding-left"], vars);
+  const pr = parsePx(decls["padding-right"], vars);
   if (pl !== null) left = pl;
   if (pr !== null) right = pr;
   return left + right;
@@ -499,7 +500,7 @@ export function auditHtml(htmlText, rules, route = "unknown") {
       disp === "-webkit-box" ||
       t.base.width === "100%";
     const text = t.inner.replace(/\s+/g, " ").trim();
-    const padX = horizontalPaddingPx(t.base);
+    const padX = horizontalPaddingPx(t.base, vars);
     const labelLen = Math.max(text.length, t.ariaLabel.length);
     const textEstW = Math.max(19, labelLen * 7 + padX);
     const isCardLink = t.classes.includes("card");
