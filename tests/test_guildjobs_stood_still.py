@@ -19,6 +19,7 @@ gear walk's hearth), where its own AI starts again.
 
 import pathlib
 import unittest
+from unittest import mock
 
 import guildjobs
 import guildlevel
@@ -215,6 +216,52 @@ class TheBridgeKeepsTheClock(unittest.TestCase):
         self.assertIn(
             "still=standstill.all_minutes(self._guild_still, time.monotonic())", bridge
         )
+
+    def test_persist_guild_standstill_writes_unix_timestamps_and_prunes_cleared(self):
+        mono_start = 1000.0
+        mono_now = mono_start + 70 * MINUTE
+        wall_now = 1_800_000_000.0
+        still_member = member("StillBot")
+        offline_member = member("GoneBot", online=False)
+        anchors = standstill.track({}, [still_member, member("GoneBot")], mono_start)
+        previous_names = set(anchors)
+        anchors = standstill.track(anchors, [still_member, offline_member], mono_now)
+
+        entries = standstill.memo_entries(
+            anchors, mono_now, wall_now, zones={"StillBot": EVERSONG}
+        )
+        self.assertEqual(entries["StillBot"]["since"], int(wall_now - 70 * MINUTE))
+        self.assertEqual(entries["StillBot"]["seen"], int(wall_now))
+        self.assertEqual(entries["StillBot"]["zone_id"], EVERSONG)
+        self.assertEqual(
+            standstill.memo_drops(
+                previous_names, anchors.keys(), {"StillBot", "GoneBot"}
+            ),
+            ["GoneBot"],
+        )
+
+        upserts = []
+        deletes = []
+        with (
+            mock.patch.object(
+                bridge, "_memo_upsert", side_effect=lambda *args: upserts.append(args)
+            ),
+            mock.patch.object(
+                bridge, "_memo_delete", side_effect=lambda *args: deletes.append(args)
+            ),
+        ):
+            bridge._persist_guild_standstill(
+                anchors,
+                [still_member, offline_member],
+                previous_names,
+                mono_now,
+                wall_now,
+            )
+
+        self.assertEqual(len(upserts), 1)
+        self.assertEqual(upserts[0][0:2], (standstill.MEMO_KIND, "StillBot"))
+        self.assertEqual(upserts[0][2]["since"], int(wall_now - 70 * MINUTE))
+        self.assertEqual(deletes, [(standstill.MEMO_KIND, "GoneBot")])
 
 
 if __name__ == "__main__":

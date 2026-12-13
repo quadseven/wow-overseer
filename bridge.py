@@ -3808,8 +3808,30 @@ READINESS_REPORT_MEMO_SECONDS = 2 * 24 * 3600
 STUCK_REPORT_CYCLE_SECONDS = 5 * 60.0
 
 
+def _persist_guild_standstill(
+    anchors, members, previous_names, mono_now: float, wall_now: float
+) -> None:
+    """Persist active guild standstill anchors with wall-clock Unix timestamps
+    and prune cleared members from overseer_bridge_memo."""
+    pass_names = {str(m.name) for m in members or ()}
+    zones = {str(m.name): getattr(m, "zone_id", None) for m in members or ()}
+    entries = standstill.memo_entries(anchors, mono_now, wall_now, zones=zones)
+    for name in sorted(pass_names & set(entries)):
+        entry = entries[name]
+        _memo_upsert(
+            standstill.MEMO_KIND,
+            name,
+            entry,
+            float(entry["since"]),
+            float(entry["seen"]) + standstill.FORGET_SECONDS,
+        )
+    for name in standstill.memo_drops(previous_names, entries.keys(), pass_names):
+        _memo_delete(standstill.MEMO_KIND, name)
+
+
 def _stuck_reporting_once(now=None) -> None:
-    """Log over-bound holds and the daily guild readiness from their API builders."""
+    """Record refusal notes for measured stuck rows, log over-bound holds, and
+    log the daily guild readiness from their API builders."""
     now = time.time() if now is None else float(now)
     readiness_memos = _memo_read(READINESS_REPORT_MEMO_KIND)
     import map_server
@@ -3817,16 +3839,15 @@ def _stuck_reporting_once(now=None) -> None:
     with realmread.Session(_connect) as rd:
         ctx = map_server._v2_context(rd)
         _, stuck = v2_members.stuck({}, ctx)
-        over_bound = v2_members.over_bound_rows(
+        measured = v2_members.measured_stuck_rows(
             stuck.get("members"), stuck.get("checked_at")
         )
-        note_memos = {
-            row["name"]: (row["note"], 0.0)
-            for row in stuck.get("members") or ()
-            if row.get("note")
-        }
+        note_memos = dict(_memo_read(v2_members.STUCK_NOTE_MEMO_KIND))
+        for row in stuck.get("members") or ():
+            if row.get("note") and row["name"] not in note_memos:
+                note_memos[row["name"]] = (row["note"], 0.0)
         refusals = {}
-        for row in over_bound:
+        for row in measured:
             name = row["name"]
             found = rd.rows(
                 v2_activity.LATEST_REFUSAL_SQL,
@@ -24324,7 +24345,16 @@ class Bridge(discord.Client):
         cap = self._guild_walk_cap()
         walking = standstill.walking(self._guild_still, members)
         members = _read_moving(members, walking)
+        previous_still = set(self._guild_still)
         self._guild_still = standstill.track(self._guild_still, members, now)
+        await asyncio.to_thread(
+            _persist_guild_standstill,
+            dict(self._guild_still),
+            members,
+            previous_still,
+            now,
+            time.time(),
+        )
         spawn_walks = now >= self._job_walks_unsupported.get("spawn", 0.0)
         # The hunt slots the realm has free (classhunt.py); none while this
         # worldserver is known not to hunt, which keeps the walk-only hunt.

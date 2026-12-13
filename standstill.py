@@ -49,6 +49,8 @@ SEAT_STILL_MINUTES = 3 * STILL_MINUTES
 # A member no pass has read for this long is dropped: two guilds' passes share
 # the anchors, and each reads only its own members.
 FORGET_SECONDS = 3 * 3600.0
+# Dedicated kind in overseer_bridge_memo for persisted guild standstill anchors.
+MEMO_KIND = "standstill"
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,44 @@ def minutes(anchors, name, now) -> int:
 def all_minutes(anchors, now) -> dict:
     """name -> minutes stood, for every anchored member."""
     return {name: minutes(anchors, name, now) for name in anchors or {}}
+
+
+def memo_entries(
+    anchors: dict | None,
+    mono_now: float,
+    wall_now: float,
+    zones: dict | None = None,
+) -> dict:
+    """Convert active anchors on a monotonic clock into wall-clock memo payloads."""
+    mono_now = float(mono_now)
+    wall_now = float(wall_now)
+    zones = zones or {}
+    out = {}
+    for name, anchor in (anchors or {}).items():
+        since_wall = wall_now - max(0.0, mono_now - float(anchor.since))
+        seen_wall = wall_now - max(0.0, mono_now - float(anchor.seen))
+        entry = {
+            "map_id": int(anchor.map_id),
+            "x": round(float(anchor.x), 2),
+            "y": round(float(anchor.y), 2),
+            "level": int(anchor.level),
+            "since": int(since_wall),
+            "seen": int(seen_wall),
+        }
+        zone_id = zones.get(str(name))
+        if zone_id is not None:
+            entry["zone_id"] = int(zone_id)
+        out[str(name)] = entry
+    return out
+
+
+def memo_drops(previous_names, active_names, pass_names) -> list[str]:
+    """Sorted member names that should be pruned from standstill memos."""
+    active = {str(n) for n in (active_names or ())}
+    candidates = {str(n) for n in (previous_names or ())} | {
+        str(n) for n in (pass_names or ())
+    }
+    return sorted(n for n in candidates - active if n)
 
 
 # -- the starting lands' random bots (#2614) ----------------------------------

@@ -207,6 +207,54 @@ class StuckReportingPass(unittest.TestCase):
         self.assertEqual(upserts[1][0:2], ("mc_readiness_report", "Test Guild"))
         self.assertEqual(upserts[1][2], {"day": int(now // 86400)})
 
+    def test_stuck_reporting_records_under_bound_note_without_warning_log(self):
+        now = 1_800_000_000.0
+        row = {
+            "name": "EarlyStuck",
+            "step": "Waiting for movement.",
+            "blocker": "Waiting for movement.",
+            "since": int(now) - 600,
+            "kind": "hold",
+        }
+        stuck = {"members": [row], "checked_at": int(now)}
+        upserts = []
+
+        class Reader:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def rows(self, sql, params=(), what=None):
+                return [
+                    {
+                        "status": "unchanged",
+                        "detail": "",
+                        "result": '{"outcome":"refused","reason":"target busy"}',
+                    }
+                ]
+
+        server = types.SimpleNamespace(_v2_context=lambda _rd: object())
+        with (
+            mock.patch.dict("sys.modules", {"map_server": server}),
+            mock.patch.object(bridge.realmread, "Session", lambda _connect: Reader()),
+            mock.patch.object(bridge, "_memo_read", return_value={}),
+            mock.patch.object(
+                bridge, "_memo_upsert", side_effect=lambda *item: upserts.append(item)
+            ),
+            mock.patch.object(bridge.v2_members, "stuck", return_value=(200, stuck)),
+            mock.patch.object(bridge.raidteams, "GROUPS", {}),
+            mock.patch.object(bridge.log, "warning") as warning,
+        ):
+            bridge._stuck_reporting_once(now)
+
+        warning.assert_not_called()
+        self.assertEqual(len(upserts), 1)
+        self.assertEqual(upserts[0][0:2], ("stuck_watch", "EarlyStuck"))
+        self.assertEqual(upserts[0][2]["last_refusal"], "target busy")
+        self.assertIsNone(upserts[0][2]["last_logged_at"])
+
 
 class TheOutcomeReplyIsSentUnderTry(unittest.TestCase):
     def test_channel_send_sits_inside_a_try_that_logs(self):
