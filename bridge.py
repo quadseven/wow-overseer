@@ -33085,6 +33085,8 @@ class Bridge(discord.Client):
             stalls=action.stalls,
             destination=destination,
         )
+        # The plan is a character name and a job decision, not secret data.
+        # codeql[py/clear-text-logging-sensitive-data]
         log.info("goal: %s", skillgoal.report(plan))
 
         looped_by = globals().get("_prof_loop_family")
