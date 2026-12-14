@@ -1185,5 +1185,86 @@ class TheMeasuredHinterlandsRunWipe(unittest.TestCase):
         self.assertIsNone(guildjobs.death_loop_hearth(m, self.tagged(), ()))
 
 
+class TheDeathReadBatchesTheNameList(unittest.TestCase):
+    """_run_wipe_read_deaths binds the inside roster in bounded IN clauses so a
+    large roster never produces one statement with hundreds of placeholders,
+    and returns the same rows, in the same id order, with the same filters as
+    a single read would."""
+
+    def names(self, count: int) -> list[str]:
+        return [f"Member{i:04d}" for i in range(count)]
+
+    def death_row(self, name: str, at: int, row_id: int) -> dict:
+        return {
+            "name": name,
+            "zone": ZONE,
+            "map": MAP,
+            "level": 60,
+            "killer": "Diseased Ghoul",
+            "age": at,
+            "id": row_id,
+        }
+
+    def test_250_names_read_in_batches_of_one_hundred(self):
+        bridge = bridge_module()
+        batch = bridge._DEATH_READ_BATCH
+        names = self.names(250)
+        expected_batches = (len(names) + batch - 1) // batch
+        reads = [[] for _ in range(expected_batches)]
+        cursor = _WipeCursor(reads=reads)
+        bridge._run_wipe_read_deaths(cursor, names)
+        selects = [sql for sql, _ in cursor.writes
+                   if sql.lstrip().upper().startswith("SELECT")]
+        self.assertEqual(
+            len(selects),
+            expected_batches,
+            "one SELECT per batch, not one statement for all 250 names",
+        )
+        for sql in selects:
+            self.assertIn("WHERE character_name IN (", sql)
+            self.assertIn("AND created_at > NOW() - INTERVAL %s SECOND", sql)
+            self.assertIn("ORDER BY id", sql)
+            # name placeholders plus the one interval placeholder
+            self.assertLessEqual(sql.count("%s"), batch + 1)
+
+    def test_batches_return_all_rows_once_in_id_order_with_no_id_key(self):
+        bridge = bridge_module()
+        batch = bridge._DEATH_READ_BATCH
+        names = self.names(250)
+        # Build every death row once, keyed by id, then deal them out of order
+        # across the three batch reads so only a global id sort is correct.
+        all_rows = {
+            1000 + i: self.death_row(names[i], 60 + i, 1000 + i) for i in range(250)
+        }
+        reads = []
+        for start in range(0, len(names), batch):
+            end = min(start + batch, 250)
+            ids = list(range(1000 + start, 1000 + end))
+            reads.append([all_rows[rid] for rid in reversed(ids)])
+        cursor = _WipeCursor(reads=reads)
+        got = bridge._run_wipe_read_deaths(cursor, names)
+        self.assertEqual(len(got), 250)
+        # Identical rows to a single ORDER BY id read, no internal key leaked.
+        self.assertEqual([r["name"] for r in got], names)
+        self.assertEqual([r["age"] for r in got], [60 + i for i in range(250)])
+        expected_keys = {"name", "zone", "map", "level", "killer", "age"}
+        self.assertTrue(all(set(r) == expected_keys for r in got))
+        # Each batch bound only its own names, then the interval seconds.
+        indexed = [w for w in cursor.writes
+                   if w[0].lstrip().upper().startswith("SELECT")]
+        for index, (sql, args) in enumerate(indexed):
+            start = index * batch
+            batch_names = names[start:start + batch]
+            self.assertEqual(args[:-1], tuple(batch_names))
+            self.assertEqual(args[-1], deathloop.SLOW_READ_SECONDS)
+            self.assertIn("ORDER BY id", sql)
+
+    def test_empty_name_list_reads_nothing(self):
+        bridge = bridge_module()
+        cursor = _WipeCursor(reads=[])
+        self.assertEqual(bridge._run_wipe_read_deaths(cursor, []), [])
+        self.assertEqual(cursor.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
