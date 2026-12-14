@@ -130,10 +130,19 @@ function scheduleRecovery() {
   rec.stepTotal = delaySec;
   requestEncoderRecovery();
   renderRecovery();
+  clearTimers();
   rec.tickTimer = setInterval(() => {
+    if (!rec.recovering || !kept.url || !kept.player) {
+      if (rec.tickTimer !== null) { clearInterval(rec.tickTimer); rec.tickTimer = null; }
+      return;
+    }
     if (rec.remaining > 1) {
       rec.remaining -= 1;
       renderRecovery();
+    }
+    if (rec.remaining <= 1 && rec.tickTimer !== null) {
+      clearInterval(rec.tickTimer);
+      rec.tickTimer = null;
     }
   }, 1000);
   rec.retryTimer = setTimeout(() => {
@@ -488,4 +497,8 @@ export function stopPicture() {
   resetRecovery();
   if (kept.player && kept.url) kept.player.stop();
   kept.url = "";
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pagehide", stopPicture);
 }

@@ -471,6 +471,75 @@ class TheRecoveryStateMachine(unittest.TestCase):
         self.assertEqual(out["afterLive"], {"t": 0, "i": 0, "recHidden": True})
         self.assertEqual(out["afterStop"], {"t": 0, "i": 0, "recHidden": True})
 
+    def test_tick_timer_clears_on_countdown_end_teardown_and_exhaustion_without_leaking(
+        self,
+    ):
+        out = run(
+            "const pageListeners = {};\n"
+            "globalThis.window = { addEventListener(t, fn) { (pageListeners[t] ||= []).push(fn); } };\n"
+            + RECOVERY_ENV
+            + "globalThis.answer = { ok: true, status: 200, body: { ok: true } };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "const activeIntervals = () => timers.intervals.filter((x) => !x.cleared).length;\n"
+            "const tickActive = () => { const iv = timers.intervals.find((x) => !x.cleared); if (iv) iv.fn(); };\n"
+            # 1. Countdown ticks down from 3 -> 2 -> 1 and self-clears tickTimer at <= 1
+            "p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "const txt = byAttr('data-spectate-rec-text');\n"
+            "tickActive();\n"
+            "const afterTick1 = { text: txt.textContent, active: activeIntervals() };\n"
+            "tickActive();\n"
+            "const afterTick2 = { text: txt.textContent, active: activeIntervals(), clearedCount: timers.clearedI.length };\n"
+            # 2. Exhausting all 5 attempts leaves zero active intervals
+            "fireNextTimeout();\n"
+            "for (let i = 1; i < 6; i++) {\n"
+            "  p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "  if (i < 5) fireNextTimeout();\n"
+            "}\n"
+            "const afterExhaust = { active: activeIntervals(), btnHidden: byAttr('data-spectate-retry').hidden };\n"
+            # 3. Starting a fresh episode via Retry stream and ending with a non-recoverable error clears tickTimer
+            "byAttr('data-spectate-retry').listeners.click[0]();\n"
+            "p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "const beforeNonRec = activeIntervals();\n"
+            "p.note('Server error 502', 'warn', { code: 'http_error', status: 502 });\n"
+            "const afterNonRec = activeIntervals();\n"
+            # 4. stopPicture() clears tickTimer
+            "p.note('dropped', 'warn', { code: 'webrtc_disconnected' });\n"
+            "const beforeStop = activeIntervals();\n"
+            "S.stopPicture();\n"
+            "const afterStop = activeIntervals();\n"
+            # 5. pagehide listener clears tickTimer and stops picture
+            "S.bind(mainWith(slot('%s')));\n"
+            % STREAM
+            + "p.note('failed', 'warn', { code: 'webrtc_failed' });\n"
+            "const beforePagehide = activeIntervals();\n"
+            "(pageListeners.pagehide || []).forEach((fn) => fn());\n"
+            "const afterPagehide = activeIntervals();\n"
+            "console.log(JSON.stringify({\n"
+            "  afterTick1, afterTick2, afterExhaust,\n"
+            "  beforeNonRec, afterNonRec, beforeStop, afterStop,\n"
+            "  beforePagehide, afterPagehide,\n"
+            "  totalIntervals: timers.intervals.length,\n"
+            "  clearedIntervals: timers.clearedI.length,\n"
+            "}));\n"
+        )
+        self.assertEqual(
+            out["afterTick1"], {"text": "Watcher reconnecting, about 2 s", "active": 1}
+        )
+        self.assertEqual(
+            out["afterTick2"],
+            {
+                "text": "Watcher reconnecting, about 1 s",
+                "active": 0,
+                "clearedCount": 1,
+            },
+        )
+        self.assertEqual(out["afterExhaust"], {"active": 0, "btnHidden": False})
+        self.assertEqual((out["beforeNonRec"], out["afterNonRec"]), (1, 0))
+        self.assertEqual((out["beforeStop"], out["afterStop"]), (1, 0))
+        self.assertEqual((out["beforePagehide"], out["afterPagehide"]), (1, 0))
+        self.assertGreaterEqual(out["clearedIntervals"], out["totalIntervals"])
+
 
 @needs_node
 class WhepStructuredNotes(unittest.TestCase):
