@@ -1213,8 +1213,9 @@ class TheDeathReadBatchesTheNameList(unittest.TestCase):
         reads = [[] for _ in range(expected_batches)]
         cursor = _WipeCursor(reads=reads)
         bridge._run_wipe_read_deaths(cursor, names)
-        selects = [sql for sql, _ in cursor.writes
-                   if sql.lstrip().upper().startswith("SELECT")]
+        selects = [
+            sql for sql, _ in cursor.writes if sql.lstrip().upper().startswith("SELECT")
+        ]
         self.assertEqual(
             len(selects),
             expected_batches,
@@ -1250,11 +1251,12 @@ class TheDeathReadBatchesTheNameList(unittest.TestCase):
         expected_keys = {"name", "zone", "map", "level", "killer", "age"}
         self.assertTrue(all(set(r) == expected_keys for r in got))
         # Each batch bound only its own names, then the interval seconds.
-        indexed = [w for w in cursor.writes
-                   if w[0].lstrip().upper().startswith("SELECT")]
+        indexed = [
+            w for w in cursor.writes if w[0].lstrip().upper().startswith("SELECT")
+        ]
         for index, (sql, args) in enumerate(indexed):
             start = index * batch
-            batch_names = names[start:start + batch]
+            batch_names = names[start : start + batch]
             self.assertEqual(args[:-1], tuple(batch_names))
             self.assertEqual(args[-1], deathloop.SLOW_READ_SECONDS)
             self.assertIn("ORDER BY id", sql)
