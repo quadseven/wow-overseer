@@ -2,11 +2,14 @@
 
 import ast
 import asyncio
+import logging
 import pathlib
 import types
 import unittest
+from unittest.mock import AsyncMock, Mock
 
 import bag_pressure
+import item_plan
 import jev_activity
 import jev_family_intent
 import townslot
@@ -14,6 +17,146 @@ import vendor_stall
 
 
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text()
+
+
+class VendorCounterRange(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        names = {
+            "_apply_vendor_stall_decision",
+            "_at_sell_counter",
+            "_insert_when_at_counter",
+            "_leader_at_sell_counter",
+            "_queue_vendor_sales",
+            "_settle_vendor_errand",
+            "_take_vendor_aim",
+        }
+        methods = [
+            node
+            for node in ast.walk(ast.parse(BRIDGE))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in names
+        ]
+        cls.bridge_code = compile(
+            ast.Module(body=methods, type_ignores=[]), "bridge.py", "exec"
+        )
+
+    def setUp(self):
+        self.now = 2000.0
+        self.names = ["Seller", "Follower"]
+        # Both sellers are inside the eight-yard box on every axis. The
+        # leader is 8.8 yards from vendor 1287 in three-dimensional reach.
+        self.offsets = {"Seller": (5.28, 7.04, 0), "Follower": (5, 0, 0)}
+        self.candidates = [
+            bag_pressure.SellCandidate(
+                holder=holder,
+                item_guid=guid,
+                count=1,
+                item=bag_pressure.ItemForSale(quality=0, sell_price=5),
+            )
+            for holder, guids in (("Seller", range(1, 16)), ("Follower", (16,)))
+            for guid in guids
+        ]
+        self.log = logging.getLogger("test.vendor_counter_range")
+        self.release = Mock(return_value=True)
+        self.insert = Mock(return_value=1)
+        self.claim = AsyncMock(return_value=True)
+        self.env = {
+            "asyncio": asyncio,
+            "bag_pressure": bag_pressure,
+            "item_plan": item_plan,
+            "jev_family_intent": jev_family_intent,
+            "vendor_stall": vendor_stall,
+            "townslot": townslot,
+            "time": types.SimpleNamespace(monotonic=lambda: self.now),
+            "log": self.log,
+            "_fetch_town": lambda name: types.SimpleNamespace(vendor=True, stocks=()),
+            "_nearest_vendor_reading": lambda name: (1287, *self.offsets[name]),
+            "_nearest_vendor_yards": lambda name: 8.8,
+            "_outstanding_sales": lambda names: 0,
+            "_oldest_outstanding_sale_seconds": lambda names: None,
+            "_fetch_free_slots": lambda names: {"Seller": 0, "Follower": 8},
+            "_current_travel_npc": lambda name: "vendor",
+            "_fetch_family_intents": lambda: {
+                "Seller": {"current_kind": "economy", "current_for": 60},
+            },
+            "_fetch_vendor_position": lambda name: (1, 0, 0, 0),
+            "_fetch_positions": lambda names: {},
+            "_fetch_vendor_wait_seconds": lambda names: 30 * 60,
+            "_vendor_sale_counts": lambda names: {"Seller": 15, "Follower": 1},
+            "_release_trade_errand": self.release,
+            "_insert_sell": self.insert,
+            "_recent_range_refusals": lambda seconds: {},
+            "_log_sale_reading": AsyncMock(),
+            "_SALE_WRITE_SPOT": {},
+            "_COUNTER_RECHECK_SECONDS": 5.0,
+        }
+        exec(self.bridge_code, self.env)
+        self.bridge = types.SimpleNamespace(
+            _vendor_movement={},
+            _vendor_family_movement={},
+            _claim_town_slot=self.claim,
+        )
+        self.bridge._apply_vendor_stall_decision = types.MethodType(
+            self.env["_apply_vendor_stall_decision"], self.bridge
+        )
+
+    async def test_old_seller_wait_allows_last_yards_while_leader_is_progressing(self):
+        self.bridge._vendor_movement["Seller"] = vendor_stall.Movement(1, -2, 0, 0, 0)
+        step = await self.env["_settle_vendor_errand"](
+            self.bridge, self.names, "Seller"
+        )
+        self.assertEqual(bag_pressure.VENDOR_ERRAND_AIM, step)
+        self.release.assert_not_called()
+        self.assertTrue(await self.env["_take_vendor_aim"](self.bridge, step, "Seller"))
+        self.assertEqual(("economy", "Seller", "vendor"), self.claim.await_args.args)
+
+    async def test_stalled_approach_uses_movement_recovery(self):
+        self.bridge._vendor_movement["Seller"] = vendor_stall.Movement(1, 0, 0, 0, 0)
+        with self.assertLogs(self.log, level="WARNING") as captured:
+            step = await self.env["_settle_vendor_errand"](
+                self.bridge, self.names, "Seller"
+            )
+        self.assertEqual(bag_pressure.VENDOR_ERRAND_RELEASE, step)
+        self.release.assert_called_once_with("Seller", "vendor")
+        self.assertIn(
+            "vendor travel stalled beyond the bounded window", captured.output[0]
+        )
+
+    async def test_far_leader_waits_and_follower_at_five_yards_sells(self):
+        queue = self.env["_queue_vendor_sales"]
+        mode = bag_pressure.VENDOR_MODE_TRIP
+        with self.assertLogs(self.log, level="INFO") as captured:
+            self.assertEqual(1, await queue(self.candidates, "Seller", True, mode, {}))
+        self.assertEqual(
+            [16], [call.args[0].item_guid for call in self.insert.call_args_list]
+        )
+        self.assertTrue(
+            any(
+                "15 carried candidate(s) for Seller but no vendor" in line
+                for line in captured.output
+            )
+        )
+        self.insert.reset_mock()
+        self.offsets["Seller"] = (4, 0, 0)
+        self.assertEqual(
+            15, await queue(self.candidates[:15], "Seller", False, mode, {})
+        )
+        self.assertEqual(
+            list(range(1, 16)),
+            [call.args[0].item_guid for call in self.insert.call_args_list],
+        )
+
+    async def test_writer_rechecks_reach_when_seller_moves_after_planning(self):
+        self.offsets["Seller"] = (4, 0, 0)
+        self.env["_log_sale_reading"].side_effect = lambda *args: self.offsets.update(
+            Seller=(5.28, 7.04, 0)
+        )
+        wrote = await self.env["_queue_vendor_sales"](
+            self.candidates[:15], "Seller", False, bag_pressure.VENDOR_MODE_TRIP, {}
+        )
+        self.assertEqual(0, wrote)
+        self.insert.assert_not_called()
 
 
 def _vendor_sellers_held_for_leader(namespace_extra=None):
