@@ -3426,8 +3426,22 @@ class SpellFocusUseItem(unittest.TestCase):
             ],
             # Real Bael'dun Keep spawns on map 1.
             extra_spawns=[
-                spawn(26584, 2989, -1894.65, 404.89, map_id=1, name="Bael'Dun Digger"),
-                spawn(26585, 2990, -1904.52, 435.403, map_id=1, name="Bael'Dun Appraiser"),
+                spawn(
+                    26584,
+                    2989,
+                    -1894.65,
+                    404.89,
+                    map_id=1,
+                    name="Bael'Dun Digger",
+                ),
+                spawn(
+                    26585,
+                    2990,
+                    -1904.52,
+                    435.403,
+                    map_id=1,
+                    name="Bael'Dun Appraiser",
+                ),
             ],
             # Bael'dun Keep forge (gameobject 147285, guid 13360) is a spell
             # focus of focus id 3 at (-1996.56, -3608.46) on map 1.
