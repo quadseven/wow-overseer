@@ -325,7 +325,7 @@ The section `How work moves here` above is synced. These lines are where this re
 
 ## Pitfalls
 
-Each line comes from review findings and failed CI runs on pull requests opened from 2026-11-28 to 2026-12-12: the trap, what it looks like, the fix, and pull requests it cost.
+Each line comes from review findings and failed CI runs on pull requests opened from 2026-11-28 onward: the trap, what it looks like, the fix, and pull requests it cost.
 
 - Formatter skipped on a new test file: `lint / check` fails at `Would reformat: tests/<file>.py` (13 runs on 9 PRs: #4072, #4094, #4233, #4237). Run `scripts/check-locally.sh all` before every push, not only the suite.
 - Only the new test module run: repo-wide guard tests then fail the push (the vendor-pass complexity cap, the bare driver import check, the SQL constant parse, the no-private-server-names check, the decree order; 8 PRs: #4094, #4132, #4178, #4231). Run the whole suite with `scripts/check-locally.sh`.
@@ -337,3 +337,4 @@ Each line comes from review findings and failed CI runs on pull requests opened 
 - Unescaped HTML in `app/`: a non-literal value written with `innerHTML` or `insertAdjacentHTML` draws `elder-js-unescaped-html-sink` (22 findings on 13 PRs: #3397, #3405, #4132, #4147). Set `textContent`, or build the markup with the `html` tag or `esc` from `app/ui.js`, and mark a value already escaped with `// nosemgrep: elder-js-unescaped-html-sink` and the reason.
 - Swallowed failures: `except Exception:` that returns an empty default, or a bare `return` on a skip, makes a fault look like an empty answer (50 findings on about 30 PRs, 14 in `bridge.py`: #3870, #3948, #4148). Catch the exceptions the call can raise, log the rest with `log.exception`, and let the caller tell a failure from nothing.
 - Removed or flipped assertions the ticket does not name draw `weakened-test` (36 findings on 25 PRs: #3788, #3842, #4228). Name each removed test in the PR body with the ticket line that removes its behavior.
+- A takeover implemented a stalled plan without checking whether main had already landed the same ticket's fix, so the branch duplicated a merged PR and the merge resolved to a no-op (#3893; the fix had landed through #3967). Before implementing a takeover's plan, search main for the ticket's mechanism (`git log origin/main -S "<call or symbol>"`); when a duplicate is found, take main's side in the merge and record the supersession in the PR body instead of re-adding the code.
