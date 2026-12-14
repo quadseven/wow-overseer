@@ -3408,39 +3408,48 @@ class SpellFocusUseItem(unittest.TestCase):
     carried item at the focus when it does (quest 746 Broken Tools)."""
 
     def broken_tools_world(self):
-        q = quest(746, ELWYNN, 4, title="Broken Tools")
+        q = quest(746, BADLANDS, 4, title="Broken Tools")
         q["item1"] = 4703
         q["item_count1"] = 1
         q["source1"] = 4702
         return world(
             extra_quests=[q],
             extra_givers=[
-                giver(746, "start", 1746, 140, 0, 0),
-                giver(746, "end", 1746, 140, 0, 0),
+                giver(746, "start", 1746, 140, 0, 0, map_id=1),
+                giver(746, "end", 1746, 140, 0, 0, map_id=1),
             ],
-            # Prospector (200) drops Prospector's Pick (4702); it has the
-            # default spawn (guid 2001, entry 200) at (150, 0).
-            extra_loot=[{"item": 4702, "entry": 200}],
-            # Forge (5000) is a spell focus of focus id 3 at (400, 0).
+            # Bael'dun Diggers (2989, 41%) and Appraisers (2990, 34%) drop
+            # Prospector's Pick (4702), QuestRequired.
+            extra_loot=[
+                {"item": 4702, "entry": 2989},
+                {"item": 4702, "entry": 2990},
+            ],
+            # Real Bael'dun Keep spawns on map 1.
+            extra_spawns=[
+                spawn(26584, 2989, -1894.65, 404.89, map_id=1, name="Bael'Dun Digger"),
+                spawn(26585, 2990, -1904.52, 435.403, map_id=1, name="Bael'Dun Appraiser"),
+            ],
+            # Bael'dun Keep forge (gameobject 147285, guid 13360) is a spell
+            # focus of focus id 3 at (-1996.56, -3608.46) on map 1.
             extra_objects=[
                 {
-                    "guid": 3001,
-                    "entry": 5000,
-                    "map_id": 0,
-                    "x": 400.0,
-                    "y": 0.0,
+                    "guid": 13360,
+                    "entry": 147285,
+                    "map_id": 1,
+                    "x": -1996.56,
+                    "y": -3608.46,
                     "name": "Forge",
                 }
             ],
-            extra_focus=[{"focus": 3, "entry": 5000}],
+            extra_focus=[{"focus": 3, "entry": 147285}],
         )
 
     def held_member(self, carried=frozenset()):
         return mirra(
-            zone_id=ELWYNN,
-            x=0.0,
-            y=0.0,
-            map_id=0,
+            zone_id=BADLANDS,
+            x=-1800.0,
+            y=500.0,
+            map_id=1,
             quest_log={746: questers.STATUS_INCOMPLETE},
             quests_done=frozenset({1, 2, 3, 6}),
             carried=carried,
@@ -3450,7 +3459,7 @@ class SpellFocusUseItem(unittest.TestCase):
         cat = self.broken_tools_world()
         p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
         self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 746))
-        self.assertEqual(p.move.spot.entry, 200)
+        self.assertIn(p.move.spot.entry, (2989, 2990))
 
     def test_uses_the_carried_item_at_the_focus(self):
         cat = self.broken_tools_world()
@@ -3460,8 +3469,14 @@ class SpellFocusUseItem(unittest.TestCase):
         self.assertEqual((p.move.kind, p.move.quest), (classquest.USE, 746))
         self.assertEqual(p.move.use.item, 4702)
         self.assertEqual(p.move.use.verb, classquest.USE_HERE)
-        self.assertEqual(p.move.spot.entry, 5000)
+        self.assertEqual(p.move.spot.entry, 147285)
         step = questers.step_for(
             self.held_member(carried=frozenset({4702})), p.move, 0, cat.quest(746)
         )
         self.assertEqual([r.command for r in step.rows], ["use-item-here item:4702"])
+
+    def test_no_longer_reports_4703_unsourced(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
+        reasons = [b.reason for b in p.broken if b.quest == 746]
+        self.assertNotIn(questers.STALLED_UNSOURCED, reasons)
