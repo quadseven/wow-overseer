@@ -574,6 +574,89 @@ console.log(JSON.stringify({
         self.assertEqual(paths["/api/realm"]["realm"], "Dev")
         self.assertEqual(paths["/api/v2/operator"], {"enabled": True})
 
+    def test_once_and_boot_paths_are_pruned_on_success_route_change_and_capped(self):
+        got = _run_node(
+            r"""
+const timers = new Map();
+let nextId = 1;
+globalThis.document = {
+  hidden: false,
+  querySelector: () => null,
+  addEventListener: () => {},
+};
+globalThis.window = {
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, length: 0, key: () => null },
+  setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+  clearTimeout: (id) => { timers.delete(id); },
+};
+let fetches = [];
+const succeed = new Set();
+globalThis.fetch = (url) => {
+  fetches.push(url);
+  if (url.startsWith("/once/") || url.startsWith("/boot/")) {
+    if (succeed.has(url)) {
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: url }) });
+    }
+    return Promise.resolve({ ok: false, status: 503, text: async () => "unavailable" });
+  }
+  return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) });
+};
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+
+const api = await import("./app/api.js");
+
+// Route 1 registers failing once reads; navigating to Route 2 must prune stale ones.
+await api.watch(["/api/map"], 60000, null, ["/once/a", "/once/b", "/once/a"]);
+await api.watch(["/api/quests"], 60000, null, ["/once/c"]);
+fetches = [];
+await api.refreshNow();
+await settle();
+const afterRouteChange = fetches.filter((u) => u.startsWith("/once/"));
+
+// Once /once/c succeeds, it is pruned and no longer retried on refreshNow().
+succeed.add("/once/c");
+await api.refreshNow();
+await settle();
+fetches = [];
+await api.refreshNow();
+await settle();
+const afterOnceSuccess = fetches.filter((u) => u.startsWith("/once/"));
+
+// Repeated distinct failing loadBoot() calls must stay bounded (cap = 16).
+await api.watch(["/api/quests"], 60000);
+for (let i = 0; i < 25; i++) {
+  await api.loadBoot(`/boot/${i}`);
+}
+fetches = [];
+await api.refreshNow();
+await settle();
+const bootRetried = fetches.filter((u) => u.startsWith("/boot/")).sort();
+
+// Once a failing boot path succeeds, it is removed from bootPaths and not retried again.
+succeed.add("/boot/24");
+await api.refreshNow();
+await settle();
+fetches = [];
+await api.refreshNow();
+await settle();
+const bootAfterSuccess = fetches.filter((u) => u.startsWith("/boot/")).sort();
+
+console.log(JSON.stringify({
+  afterRouteChange,
+  afterOnceSuccess,
+  bootRetried,
+  bootAfterSuccess,
+}));
+"""
+        )
+        self.assertEqual(got["afterRouteChange"], ["/once/c"])
+        self.assertEqual(got["afterOnceSuccess"], [])
+        expected_capped = sorted(f"/boot/{i}" for i in range(9, 25))
+        self.assertEqual(got["bootRetried"], expected_capped)
+        self.assertEqual(len(got["bootRetried"]), 16)
+        self.assertNotIn("/boot/24", got["bootAfterSuccess"])
+        self.assertEqual(len(got["bootAfterSuccess"]), 15)
+
     def test_main_wires_load_boot_and_syncs_shell_on_startup_recovery(self):
         main = (APP / "main.js").read_text(encoding="utf-8")
         self.assertIn('const realmReady = api.loadBoot("/api/realm");', main)
