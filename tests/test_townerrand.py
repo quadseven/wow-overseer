@@ -676,7 +676,9 @@ class TheAdapter(unittest.TestCase):
         # sat out its whole GO ceiling re-writing a refused aim. The pass
         # hands the one aim back by its exact compare-and-swap, the empty
         # column reads as #2151's lost aim, and the bound releases the
-        # errand instead of the ceiling.
+        # errand instead of the ceiling. The aim must settle for one
+        # TOWN_ERRAND_SETTLE_SECONDS window before walk_eded may hand it back
+        # (#4312), so the pass count is one extra tick beyond the bound.
         released = []
 
         async def _town_errand_release(*a):
@@ -691,7 +693,7 @@ class TheAdapter(unittest.TestCase):
             released.append((name, aim)) or True
         )
         self.tick()
-        for _ in range(te.GO_RESTART_BOUND):
+        for _ in range(te.GO_RESTART_BOUND + 1):
             state = self.tick()
         self.assertEqual(te.DONE, state.phase)
         self.assertTrue(state.unlanded)
@@ -792,6 +794,27 @@ class TheAdapter(unittest.TestCase):
             released.append((name, aim)) or True
         )
         for _ in range(7):
+            state = self.tick()
+        self.assertEqual(te.GO, state.phase)
+        self.assertEqual(0, state.go_restarts)
+        self.assertEqual([], released)
+
+    def test_a_fresh_aim_is_not_declared_ended_until_it_settles(self):
+        # #4312: a vendor walk whose aim column holds the aim and whose
+        # intent book does not say "errand" must not be declared ended just
+        # because the aim was written. The aim needs one
+        # TOWN_ERRAND_SETTLE_SECONDS window to settle before walk_eded may
+        # treat a standing aim as a finished walk.
+        released = []
+        self.ns["_current_travel_npc"] = lambda name: "at:0:100,100,10"
+        self.ns["_walk_intent_signal"] = lambda leader: ("none", True)
+        self.ns["_release_trade_errand"] = lambda name, aim: (
+            released.append((name, aim)) or True
+        )
+        # One tick to start the errand (aim written at now=1030), one more
+        # tick (1060) is still inside the 60s settle window: walk_eded must
+        # not fire, go_restarts stays 0, and the aim is not handed back.
+        for _ in range(2):
             state = self.tick()
         self.assertEqual(te.GO, state.phase)
         self.assertEqual(0, state.go_restarts)
@@ -2197,7 +2220,7 @@ class AWalkThatKeepsRestartingIsReleased(unittest.TestCase):
     def _aimed(self):
         s = te.start(0.0, HUB, te.BAG_PRESSURE_WHY)
         s, _ = te.advance(s, 5.0, hub_yards=900.0)
-        return te.aimed(s)
+        return te.aimed(s, 5.0)
 
     def test_it_stops_at_the_bound_and_names_the_restarts(self):
         s = self._aimed()
@@ -2269,7 +2292,7 @@ class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase)
 class TheBridgeCountsALostAim(unittest.TestCase):
     def test_the_pass_hands_advance_whether_the_aim_was_cleared(self):
         self.assertIn("aim_lost=aim_lost", BRIDGE)
-        self.assertIn("townerrand.aimed(state)", BRIDGE)
+        self.assertIn("townerrand.aimed(state, now)", BRIDGE)
 
     def test_only_an_empty_column_after_our_own_aim_is_a_lost_aim(self):
         self.assertIn("state.go_aimed", BRIDGE)
