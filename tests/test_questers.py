@@ -3408,7 +3408,7 @@ class SpellFocusUseItem(unittest.TestCase):
     carried item at the focus when it does (quest 746 Broken Tools)."""
 
     def broken_tools_world(self):
-        q = quest(746, BADLANDS, 4, title="Broken Tools")
+        q = quest(746, BARRENS, 4, title="Broken Tools")
         q["item1"] = 4703
         q["item_count1"] = 1
         q["source1"] = 4702
@@ -3419,12 +3419,16 @@ class SpellFocusUseItem(unittest.TestCase):
                 giver(746, "end", 1746, 140, 0, 0, map_id=1),
             ],
             # Bael'dun Diggers (2989, 41%) and Appraisers (2990, 34%) drop
-            # Prospector's Pick (4702), QuestRequired.
+            # Prospector's Pick (4702), QuestRequired.  Rows read from
+            # acore_world.creature_loot_template where entry IN (2989, 2990)
+            # and item=4702; spawn coordinates from acore_world.creature;
+            # the forge from acore_world.gameobject joined to
+            # acore_world.gameobject_template where name='Forge' on map 1.
             extra_loot=[
                 {"item": 4702, "entry": 2989},
                 {"item": 4702, "entry": 2990},
             ],
-            # Real Bael'dun Keep spawns on map 1.
+            # Real Bael'dun Keep spawns on map 1 (The Barrens).
             extra_spawns=[
                 spawn(
                     26584,
@@ -3460,7 +3464,7 @@ class SpellFocusUseItem(unittest.TestCase):
 
     def held_member(self, carried=frozenset()):
         return mirra(
-            zone_id=BADLANDS,
+            zone_id=BARRENS,
             x=-1800.0,
             y=500.0,
             map_id=1,
@@ -3492,5 +3496,7 @@ class SpellFocusUseItem(unittest.TestCase):
     def test_no_longer_reports_4703_unsourced(self):
         cat = self.broken_tools_world()
         p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 746))
+        self.assertIn(p.move.spot.entry, (2989, 2990))
         reasons = [b.reason for b in p.broken if b.quest == 746]
         self.assertNotIn(questers.STALLED_UNSOURCED, reasons)
