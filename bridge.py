@@ -33044,7 +33044,7 @@ class Bridge(discord.Client):
         which is where an unattended service is actually read from.
         """
         cap = await asyncio.to_thread(
-            _fetch_skill_cap, action.beneficiary, action.skill_id
+            _fetch_skill_cap, action.character, action.skill_id
         )
         standing = craft_rhythm.standing_mode(
             await asyncio.to_thread(_standing_jobs), exempt=_standin_out()
@@ -33080,13 +33080,11 @@ class Bridge(discord.Client):
             target=action.target,
             observed=action.observed,
             cap=cap,
-            beneficiary=action.beneficiary,
+            character=action.character,
             standing=standing,
             stalls=action.stalls,
             destination=destination,
         )
-        # The plan is a character name and a job decision, not secret data.
-        # codeql[py/clear-text-logging-sensitive-data]
         log.info("goal: %s", skillgoal.report(plan))
 
         looped_by = globals().get("_prof_loop_family")
@@ -33123,7 +33121,7 @@ class Bridge(discord.Client):
         said = plan.blocked or plan.stalled
         if said and action.speak:
             await asyncio.to_thread(
-                _insert_thought, action.beneficiary, "goal", said
+                _insert_thought, action.character, "goal", said
             )
             channel = self._goal_channel(row)
             if channel is not None:
