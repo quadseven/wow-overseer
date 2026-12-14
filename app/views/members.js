@@ -7,7 +7,7 @@
 // written with replaceState so typing never loses the caret; a poll redraw
 // reads them back from the address bar.
 
-import { html, raw, pageHead, readState, notMeasured, pendingRead, state, duration, classVar, filterField } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, pendingRead, state, duration, classVar, filterField, plural, announceStatus } from "../ui.js";
 import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
@@ -290,6 +290,7 @@ export default {
       const shown = (roster.members || []).filter((m) => keep(m, f, gearRows(gg))).length;
       const aside = main.querySelector(".page-head-aside");
       if (aside) aside.textContent = shown + " of " + total;
+      announceStatus(shown ? "Showing " + shown + " of " + plural(total, "member") : "No members match the current filters");
     };
     bindWatch(main);
     const input = main.querySelector("#ro-filter");

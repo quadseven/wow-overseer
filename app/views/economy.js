@@ -4,7 +4,7 @@
 // /api/client/guildbank for the vaults. Which family, character, trade and
 // guild is shown lives in the URL query, so every state can be linked.
 
-import { html, raw, isHttps, pageHead, sectionHead, tabs, item, notMeasured, gold, plural, duration, pendingRead, readState, state, classVar, memberHref, member, filterField } from "../ui.js";
+import { html, raw, isHttps, pageHead, sectionHead, cardHead, contextLink, tabs, item, notMeasured, gold, plural, duration, pendingRead, readState, state, classVar, memberHref, member, filterField, announceStatus } from "../ui.js";
 import { build } from "../router.js";
 import { familyKeys } from "../families.js";
 import { since, fromClock } from "../models/time.js";
@@ -94,7 +94,7 @@ function vendorRoute(members) {
   const body = rows.length
     ? rows.map(({ m, pile }) => html`<div class="eco-route"><span>${member({ name: m.name, cls: m.class })}</span><span>${pile.count} of junk</span><span class="muted">${sentence(pile.route)}${pile.blocker ? html` <span class="warn">${sentence("held: " + pile.blocker)}</span>` : ""}</span></div>`)
     : html`<div class="eco-route-empty muted">Nobody is carrying junk for a vendor right now.</div>`;
-  return html`<div class="card eco-list"><div class="eco-list-title">Junk waiting for a vendor</div>${body}<div class="eco-note">Which town the next vendor trip stops in is not measured.</div></div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Junk waiting for a vendor</h2>${body}<div class="eco-note">Which town the next vendor trip stops in is not measured.</div></div>`;
 }
 
 // The bags that need a vendor first: at least 85 per cent full, worst first.
@@ -107,7 +107,7 @@ function attentionList(members) {
     .slice()
     .sort((a, b) => pct(b.room.percent) - pct(a.room.percent));
   if (!rows.length) return "";
-  return html`<div class="card eco-list"><div class="eco-list-title">Bags needing attention</div>${rows.map((m) => html`<a class="eco-rich" href="${memberHref(m.name, "bags")}"><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span>${bar(m.room.percent, "warn")}<span class="num">${pct(m.room.percent)}% full</span></a>`)}</div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Bags needing attention</h2>${rows.map((m) => html`<a class="eco-rich" href="${memberHref(m.name, "bags")}"><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span>${bar(m.room.percent, "warn")}<span class="num">${pct(m.room.percent)}% full</span></a>`)}</div>`;
 }
 
 function sideTotal(p, side) {
@@ -135,7 +135,7 @@ function richList(members) {
   const rest = rows.length > RICH_SHOWN
     ? fold("rich|more", plural(rows.length - RICH_SHOWN, "more purse"), html`${rows.slice(RICH_SHOWN).map(row)}`)
     : "";
-  return html`<div class="card eco-list"><div class="eco-list-title">Purses, richest first</div>${rows.slice(0, RICH_SHOWN).map(row)}${rest}</div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Purses, richest first</h2>${rows.slice(0, RICH_SHOWN).map(row)}${rest}</div>`;
 }
 
 // Totals first, then the bags that need attention, then the junk, and only
@@ -218,8 +218,14 @@ function craftGroup(key, list, idx, g) {
 
 function groupLinks(prof, hrefOpen) {
   const c = prof.counts || {};
+  const name = cap(prof.name);
   const rows = [["Known", c.known, "ok"], ["Ready to learn now", c.learnable, "accent"], ["Needs more skill", c.skill, "muted"]];
-  return rows.map(([label, n, color]) => html`<a class="eco-group-link" href="${hrefOpen}"><span>${label}</span><span class="${color} num">${n === undefined ? notMeasured() : n}</span></a>`);
+  return rows.map(([label, n, color]) => contextLink(
+    html`<span>${label}</span><span class="${color} num">${n === undefined ? notMeasured() : n}</span>`,
+    "in " + name,
+    hrefOpen,
+    { cls: "eco-group-link" },
+  ));
 }
 
 function profCard(fam, prof, ctx, get) {
@@ -240,10 +246,11 @@ function profCard(fam, prof, ctx, get) {
   if (!isOpen) body = html`<div class="eco-groups">${groupLinks(prof, hrefOpen)}</div>`;
   else if (!list) body = html`<div class="eco-groups">${pendingRead(read, 1) || state("unmeasured", "The crafts for this trade are not measured.")}</div>`;
   else body = html`<div class="eco-groups">${(view.groups || []).map((g) => craftGroup(fam.family + "|" + prof.skill + "|" + g.state, list, idx, g))}</div><span class="eco-meta">${list.reagents_line}</span>`;
+  const name = cap(prof.name);
   return html`<div class="card eco-prof${ready ? " ready" : ""}" id="trade-${prof.skill}">
-<div class="eco-line"><span class="eco-trade">${cap(prof.name)}</span><span class="num${percent >= 75 ? " ok" : ""}">${percent}%</span></div>
+<div class="eco-line">${cardHead(name, 3, "eco-trade")}<span class="num${percent >= 75 ? " ok" : ""}">${percent}%</span></div>
 <span class="eco-sub">${sentence(brief)}</span>${bar(percent, "accent")}${body}
-${isOpen ? html`<a class="eco-shut" href="${hrefShut}">Hide the crafts</a>` : html`<a class="eco-shut" href="${hrefOpen}">Show the crafts</a>`}</div>`;
+${isOpen ? contextLink("Hide the crafts", "for " + name, hrefShut, { cls: "eco-shut" }) : contextLink("Show the crafts", "for " + name, hrefOpen, { cls: "eco-shut" })}</div>`;
 }
 
 function hundred(fam, ctx, get) {
@@ -361,7 +368,7 @@ function professionsTab(p) {
   const cards = Array.from(byTrade, ([name, list]) => ({ name, list: list.sort((a, b) => b.value - a.value) }))
     .filter((c) => c.list.length).sort((a, b) => b.list.length - a.list.length || a.name.localeCompare(b.name));
   const row = (h) => html`<div class="eco-skill"><span>${member({ name: h.who })}</span>${bar((100 * h.value) / (h.max || 1), "accent")}<span class="num" title="${h.value + " of " + h.max}">${h.value}<span class="muted">/${h.max}</span></span></div>`;
-  return html`<div class="eco-skills">${cards.map((c) => html`<div class="card"><div class="eco-line"><span class="eco-trade">${cap(c.name)}</span><span class="eco-meta">${plural(c.list.length, "crafter")}</span></div>
+  return html`<div class="eco-skills">${cards.map((c) => html`<div class="card"><div class="eco-line">${cardHead(cap(c.name), 2, "eco-trade")}<span class="eco-meta">${plural(c.list.length, "crafter")}</span></div>
 ${c.list.slice(0, 6).map(row)}${c.list.length > 6 ? fold("skill|" + c.name, plural(c.list.length - 6, "more crafter"), html`${c.list.slice(6).map(row)}`) : ""}</div>`)}</div>
 <p class="eco-note">The bar is each crafter's skill against the cap of the training they hold.</p>`;
 }
@@ -749,7 +756,7 @@ export default {
     if (!box) return;
     // The filter works on what is already drawn: it hides cells and rows
     // in place, so typing never loses the input to a redraw.
-    const applyBank = () => {
+    const applyBank = (announce) => {
       const query = bankUI.q.trim().toLowerCase();
       let hits = 0;
       box.querySelectorAll("[data-bank-cell], [data-bank-row]").forEach((el) => {
@@ -766,10 +773,20 @@ export default {
       if (grid) grid.hidden = bankUI.mode !== "grid";
       if (list) list.hidden = bankUI.mode !== "list";
       box.querySelectorAll("[data-bank-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-bank-mode") === bankUI.mode)));
+      if (announce) {
+        const activeSel = bankUI.mode === "list" ? "[data-bank-row]" : "[data-bank-cell]";
+        const activeEls = Array.from(box.querySelectorAll(activeSel));
+        const activeHits = activeEls.filter((el) => !el.classList.contains("eco-hide")).length;
+        announceStatus(
+          query
+            ? (activeHits ? "Showing " + plural(activeHits, "matching item") + " of " + activeEls.length : 'No bank items match "' + bankUI.q.trim() + '"')
+            : "Showing all " + plural(activeEls.length, "bank item"),
+        );
+      }
     };
-    box.querySelectorAll("[data-bank-mode]").forEach((b) => b.addEventListener("click", () => { bankUI.mode = b.getAttribute("data-bank-mode"); applyBank(); }));
+    box.querySelectorAll("[data-bank-mode]").forEach((b) => b.addEventListener("click", () => { bankUI.mode = b.getAttribute("data-bank-mode"); applyBank(false); }));
     const input = box.querySelector("[data-bank-q]");
-    if (input) input.addEventListener("input", () => { bankUI.q = input.value; applyBank(); });
-    applyBank();
+    if (input) input.addEventListener("input", () => { bankUI.q = input.value; applyBank(true); });
+    applyBank(false);
   },
 };

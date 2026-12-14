@@ -36,7 +36,7 @@
 .eco-fill { display: flex; gap: 8px; align-items: center; font-size: var(--fs-1); color: var(--color-accent-300); }
 .eco-fill > span:last-child { white-space: nowrap; flex-shrink: 0; }
 .eco-list { padding: 4px 0; gap: 0; max-width: 900px; }
-.eco-list-title { padding: 10px 14px; font-size: var(--fs-2); font-weight: 500; }
+.eco-list-title { margin: 0; padding: 10px 14px; font-size: var(--fs-2); font-weight: 500; }
 .eco-list .eco-note { padding: 8px 14px; }
 .eco-route { display: grid; grid-template-columns: 110px minmax(0, 0.8fr) minmax(0, 1.6fr); gap: 10px; padding: 9px 14px; font-size: var(--fs-2); box-shadow: 0 -1px 0 var(--color-neutral-900); }
 .eco-route-empty { padding: 9px 14px; font-size: var(--fs-2); }
