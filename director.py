@@ -507,6 +507,93 @@ def spectate_verdict(row: Mapping | None, spec_text: str) -> Verdict:
     )
 
 
+# Cooldown between queueing Watcher encoder restarts in overseer_stream, and
+# the honest wait estimate shown while the stream agent restarts the encoder.
+RECOVERY_COOLDOWN_SECONDS = 30
+RECOVERY_ESTIMATE_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class RecoveryVerdict:
+    queue: bool
+    retry_in: int
+    estimate_seconds: int
+    state: str = ""
+    waited_seconds: int | None = None
+
+
+def _stream_waited(stream_row: Mapping, now: float) -> int | None:
+    started = stream_row.get("requested_seconds")
+    if started is None:
+        return None
+    try:
+        return max(0, int(float(now) - float(started)))
+    except (TypeError, ValueError):
+        return None
+
+
+def recovery_verdict(stream_row: Mapping | None, now: float) -> RecoveryVerdict:
+    """Decide whether to queue a new Watcher encoder restart and compute the
+    honest wait estimate.
+
+    Coalesces concurrent viewer requests inside RECOVERY_COOLDOWN_SECONDS while
+    an existing Watcher row is already requested or starting.
+    """
+    if not stream_row:
+        return RecoveryVerdict(
+            queue=True,
+            retry_in=RECOVERY_COOLDOWN_SECONDS,
+            estimate_seconds=RECOVERY_ESTIMATE_SECONDS,
+        )
+    state = str(stream_row.get("state") or "").strip().lower()
+    waited = _stream_waited(stream_row, now)
+    if (
+        state in ("requested", "starting")
+        and waited is not None
+        and waited < RECOVERY_COOLDOWN_SECONDS
+    ):
+        remaining = max(1, RECOVERY_COOLDOWN_SECONDS - waited)
+        estimate = max(1, RECOVERY_ESTIMATE_SECONDS - waited)
+        return RecoveryVerdict(
+            queue=False,
+            retry_in=remaining,
+            estimate_seconds=estimate,
+            state=state,
+            waited_seconds=waited,
+        )
+    return RecoveryVerdict(
+        queue=True,
+        retry_in=RECOVERY_COOLDOWN_SECONDS,
+        estimate_seconds=RECOVERY_ESTIMATE_SECONDS,
+        state=state,
+        waited_seconds=waited,
+    )
+
+
+def recovery_summary(stream_row: Mapping | None, now: float) -> dict | None:
+    """Optional recovery summary for GET /api/spectate from the Watcher's
+    overseer_stream row, or None when no row is present."""
+    if not stream_row:
+        return None
+    state = str(stream_row.get("state") or "").strip().lower()
+    if not state:
+        return None
+    waited = _stream_waited(stream_row, now)
+    if state in ("requested", "starting"):
+        estimate = (
+            max(1, RECOVERY_ESTIMATE_SECONDS - waited)
+            if waited is not None
+            else RECOVERY_ESTIMATE_SECONDS
+        )
+    else:
+        estimate = 0
+    return {
+        "state": state,
+        "waited_seconds": waited,
+        "estimate_seconds": estimate,
+    }
+
+
 _NOTE_ACTION = re.compile(r"^[^:]*:\s*([a-z]+)\b")
 
 
