@@ -633,7 +633,7 @@ class TestGearChangesView(unittest.TestCase):
         self.assertNotIn("Boots of the Fang", got["downgrades"]["html"])
         self.assertIn("kind=downgrades", got["downgrades"]["hash"])
 
-    def test_page_render_uses_members_head_and_section_tabs(self):
+    def test_page_render_uses_structured_page_head_and_section_tabs(self):
         changes = self._changes()
         code = (
             "const changes = %s;\n"
@@ -642,10 +642,38 @@ class TestGearChangesView(unittest.TestCase):
             "process.stdout.write(JSON.stringify(html));\n"
         ) % json.dumps(changes)
         html = self._run_view(code)
-        self.assertIn('<header class="mb-head">', html)
+        # Source: PR body acceptance criteria, every migrated view renders header.page-head through structured pageHead.
+        self.assertIn('<header class="page-head">', html)
         self.assertIn("<h1>Gear changes</h1>", html)
+        # Source: PR body acceptance criteria (status tone ok, warn, bad or neutral); the fixture holds one downgrade, so the reviewer decision is tone bad.
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', html)
+        # Source: hand count of the downgrade rows in self._changes(): exactly one.
+        self.assertIn("1 downgrade", html)
         self.assertIn('<nav class="tabs" aria-label="Member views">', html)
         self.assertIn('href="#/members/gear" aria-current="page"', html)
+
+    def test_page_head_uses_ok_tone_when_no_downgrades_and_not_measured_on_failure(
+        self,
+    ):
+        upgrades_only = [
+            c for c in self._changes() if (c.get("item_level_change") or 0) >= 0
+        ]
+        code = (
+            "const changes = %s;\n"
+            "globalThis.location = {hash: '#/gear-changes'};\n"
+            "const ok = String(V.default.render({get: () => ({data: {changes}, at: 1, error: null})}));\n"
+            "const loading = String(V.default.render({get: () => ({data: undefined, at: 0, error: null, loading: true})}));\n"
+            "const failed = String(V.default.render({get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})}));\n"
+            "process.stdout.write(JSON.stringify({ok, loading, failed}));\n"
+        ) % json.dumps(upgrades_only)
+        got = self._run_view(code)
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', got["ok"])
+        self.assertIn("No downgrades since", got["ok"])
+        self.assertIn('<p class="summary">Reading gear changes...</p>', got["loading"])
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Gear changes are <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            got["failed"],
+        )
 
     def test_the_stylesheet_is_written_on_tokens(self):
         css = (APP / "views/gearchanges.css").read_text(encoding="utf-8")

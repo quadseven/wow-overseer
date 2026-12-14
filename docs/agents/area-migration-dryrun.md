@@ -22,22 +22,22 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 ## Epic decisions
 
-- **Retire 13 catch-all epics** ("work that triage, rewrites and health intake find"): mod-overseer#1065, mod-overseer#1100, mod-overseer#1118, mod-overseer#1134, mod-overseer#995, wow-overseer#1167, wow-overseer#1247, wow-overseer#1267, wow-overseer#1321, wow-overseer#1347, wow-overseer#1351, wow-overseer#1359, wow-overseer#1399. Their children move to the epic of their own area first, and each catch-all closes only once it is empty.
+- **Retire 13 catch-all epics** ("work that triage, rewrites and health intake find"): tracker-9d511185, tracker-f5dd4aff, tracker-c19ba2c7, tracker-637237ec, tracker-cd60aa32, wow-overseer#1167, wow-overseer#1247, wow-overseer#1267, wow-overseer#1321, wow-overseer#1347, wow-overseer#1351, wow-overseer#1359, wow-overseer#1399. Their children move to the epic of their own area first, and each catch-all closes only once it is empty.
 - **Split over-cap epics by topic** (each holds more than 15 tickets, against Loom decision 0003):
   - wow-overseer#21 (20 children, Epic: the family gathers and crafts until every profession is maxed): split by trade
   - wow-overseer#194 (18 children, Epic: the family keeps its bags, gold and sales moving): split: bags / bank and auction / vendors and gold
-  - mod-overseer#518 (20 children, Epic: the family can reliably reach where it is sent): split: pathing / crossings
-  - mod-overseer#35 (23 children, Epic: a hardcore realm where deaths are evidence and the bots get better): split: deaths / recovery
-  - mod-overseer#46 (48 children, Epic: WoW overseer - command, observe, and converse with the world): reads as a goal; its children move to area epics
-  - mod-overseer#88 (34 children, Epic: the party owns the run through one coordinator state machine): split by dungeon band
-  - mod-overseer#141 (34 children, Epic: a living family: gear up in Deadmines, then live off the world): split: Deadmines gear-up / living off the world
+  - tracker-6d54db31 (20 children, Epic: the family can reliably reach where it is sent): split: pathing / crossings
+  - tracker-a9e5e019 (23 children, Epic: a hardcore realm where deaths are evidence and the bots get better): split: deaths / recovery
+  - tracker-6b162c1e (48 children, Epic: WoW overseer - command, observe, and converse with the world): reads as a goal; its children move to area epics
+  - tracker-da1b2fe7 (34 children, Epic: the party owns the run through one coordinator state machine): split by dungeon band
+  - tracker-0120ff08 (34 children, Epic: a living family: gear up in Deadmines, then live off the world): split: Deadmines gear-up / living off the world
 - **Overlapping epics:**
   - wow-overseer#195 (Epic: the family progresses through dungeons to level 60 and raids): keep (dungeons, levels to 60); raid-readiness children move to #470
   - wow-overseer#467 (Epic: dungeon progression to level 60): keep alongside #195 (combined 24 children breaks the 15 cap); split the pair by level band
   - wow-overseer#468 (Epic: professions and crafting system): retire into per-trade epics (split of #21)
   - wow-overseer#469 (Epic: the guild economy - farming, gold and materials): merge into #194's split (economy)
-  - mod-overseer#469 (Epic: the world is one map - inter-continent travel, transport, summons): merge into mod-overseer#513 (cross-continent travel)
-  - mod-overseer#514 (Epic: enchanting for the family - enchant and disenchant): becomes the trade:enchanting epic
+  - tracker-77aaa7f1 (Epic: the world is one map - inter-continent travel, transport, summons): merge into tracker-8c1c7bf8 (cross-continent travel)
+  - tracker-15c0ec2c (Epic: enchanting for the family - enchant and disenchant): becomes the trade:enchanting epic
 - **New epics the sweep asked for** (consolidated at apply time to one per theme):
   - gear has one owner and equips land (4 tickets)
   - class spell training and gear for guild members (3 tickets)
@@ -66,8 +66,8 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
   - Ragnaros one-shot module work (goal issue, loom:goal, 18 children; not an epic) (1 ticket)
   - review-finding cleanups (1 ticket)
 - **Likely duplicates** (closed as duplicates only after a person confirms):
-  - mod-overseer#520 duplicates mod-overseer#523
-  - mod-overseer#530 duplicates mod-overseer#446
+  - tracker-a2dd2905 duplicates tracker-952ce578
+  - tracker-ca9a14e1 duplicates tracker-c441f444
   - wow-overseer#1108 duplicates wow-overseer#1337
 
 ## Every ticket, by area
@@ -76,39 +76,39 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#141 (epic) | Epic: a living family: gear up in Deadmines, then live off the world | `dungeon:deadmines` | split: Deadmines gear-up / living off the world | 34 children, broad (economy, chat, professions); split by area |
-| mod-overseer#516 (epic) | Epic: fair loot distribution for group and raid content |  | keep | loot for group and raid; spans dungeons and raids |
-| mod-overseer#88 (epic) | Epic: the party owns the run through one coordinator state machine |  | split by dungeon band | 34 children, over the 15 cap |
+| tracker-0120ff08 (epic) | Epic: a living family: gear up in Deadmines, then live off the world | `dungeon:deadmines` | split: Deadmines gear-up / living off the world | 34 children, broad (economy, chat, professions); split by area |
+| tracker-5bdefd83 (epic) | Epic: fair loot distribution for group and raid content |  | keep | loot for group and raid; spans dungeons and raids |
+| tracker-da1b2fe7 (epic) | Epic: the party owns the run through one coordinator state machine |  | split by dungeon band | 34 children, over the 15 cap |
 | wow-overseer#195 (epic) | Epic: the family progresses through dungeons to level 60 and raids |  | keep (dungeons, levels to 60); raid-readiness children move to #470 | overlaps #467 dungeon progression; raid readiness part belongs in #470 |
 | wow-overseer#467 (epic) | Epic: dungeon progression to level 60 |  | keep alongside #195 (combined 24 children breaks the 15 cap); split the pair by  |  |
-| mod-overseer#1021 | A family member on a guild finder run is not adopted into a family dungeon run and walked  | `dungeon:blackfathom` `guild:runs` | mod-overseer#88 |  |
-| mod-overseer#1045 | A family dungeon run the finder takes in is ended as emptied while the family is inside | `guild:runs` | mod-overseer#88 |  |
-| mod-overseer#1086 | A guild finder run never skips a boss the dungeon brain cannot reach, so a stalled run hol | `guild:runs` | mod-overseer#88 |  |
-| mod-overseer#127 | The dungeon-clear issuer warning fires every 8 seconds for a bot that is already armed |  | mod-overseer#88 | Log-noise issue |
-| mod-overseer#152 | Post dungeon run report to Discord and family page |  | mod-overseer#88 | Depends on #82 and #144 |
-| mod-overseer#153 | A leader who ends up outside an active dungeon run is never brought back to it |  | mod-overseer#88 |  |
-| mod-overseer#165 | Fix staging deadlock when a member enters the dungeon early |  | mod-overseer#88 |  |
-| mod-overseer#241 | The leader is revived onto another continent and the four followers can never rejoin it: t | `stab:stuck` | wow-overseer#195 | revive plus cross-continent rejoin; could also be stability |
-| mod-overseer#384 | Live-check stranded dungeon member rejoin | `stab:stuck` | wow-overseer#195 |  |
-| mod-overseer#396 | Add persisted quarantine after failed approach to prevent staging_failed loop | `stab:stuck` | wow-overseer#195 |  |
-| mod-overseer#510 | Blackrock Depths has no portal row, so a level 60 family's dungeon job is refused with 'un | `dungeon:blackrock-depths` | wow-overseer#195 |  |
-| mod-overseer#579 | Eleven new dungeon doors need a surveyed approach or a lift the walker cannot ride | `dungeon:gnomeregan` `dungeon:razorfen-downs` | wow-overseer#467 | wow-overseer#195 and #467 overlap (dungeon progression); consolidate |
-| mod-overseer#645 | Give a Stratholme run a way out of the exit yard, so both rows can be offered again | `dungeon:stratholme` | wow-overseer#467 | Body says Part of #548 which is not in the open epic list |
-| mod-overseer#696 | Run recovery escalates: summon at the door's meeting stone, then the dungeon finder as the |  | mod-overseer#88 | Run recovery ladder; related to mod-overseer#702 |
-| mod-overseer#702 | Add ritual summoning rung for guild warlock recovery |  | mod-overseer#88 | Moves out of catch-all mod-overseer#1100; sibling of #696 (summon rungs), not a clear dupl |
-| mod-overseer#720 | fix: Ragefire closes blame the staging point for the corridor start, and the reset asks wh | `dungeon:ragefire-chasm` | mod-overseer#88 |  |
-| mod-overseer#739 | The Alliance family has been stuck since 05:10: a summon rung no warlock can serve never e | `dungeon:zul-farrak` `travel:crossing` | mod-overseer#88 |  |
-| mod-overseer#759 | Ragefire: a leader who joins the corridor leaves it between points and wanders Orgrimmar's | `dungeon:ragefire-chasm` | mod-overseer#88 | Same dungeon as #720, different cause |
-| mod-overseer#762 | A run-owned travel aim from before a restart has no owner and holds the next dungeon run f | `travel:pathing` | mod-overseer#88 |  |
-| mod-overseer#767 | The dungeon queue has held both families for 40 hours: no level, no cleared run, no profes | `stab:deaths` | wow-overseer#467 | Has no parent today |
-| mod-overseer#792 | A headless family enters its dungeon and can never clear it: the run's leader needs a sock | `dungeon:stockade` | mod-overseer#88 |  |
-| mod-overseer#963 | Dungeon runs: lockouts, group forming, and honest refusals | `guild:runs` | wow-overseer#467 | Leaves catch-all mod-overseer#1118; lockouts and group forming |
-| mod-overseer#964 | Item mandates: grind until it drops, and give it to the right hands | `raid:prep` | wow-overseer#467 | Spans dungeons, loot and goals; dungeon source runs chosen as the player-visible area |
-| mod-overseer#971 | Record dungeon run boundaries, loot, boss kills and damage for post-run summary |  | mod-overseer#88 |  |
-| mod-overseer#972 | A dungeon run has an end: every held quest done, then turned in together | `dungeon:deadmines` | mod-overseer#88 |  |
+| tracker-fe7fe92e | A family member on a guild finder run is not adopted into a family dungeon run and walked  | `dungeon:blackfathom` `guild:runs` | tracker-da1b2fe7 |  |
+| tracker-eb841831 | A family dungeon run the finder takes in is ended as emptied while the family is inside | `guild:runs` | tracker-da1b2fe7 |  |
+| tracker-f0c8c1dd | A guild finder run never skips a boss the dungeon brain cannot reach, so a stalled run hol | `guild:runs` | tracker-da1b2fe7 |  |
+| tracker-7878c83a | The dungeon-clear issuer warning fires every 8 seconds for a bot that is already armed |  | tracker-da1b2fe7 | Log-noise issue |
+| tracker-7f29c893 | Post dungeon run report to Discord and family page |  | tracker-da1b2fe7 | Depends on #82 and #144 |
+| tracker-7718d15e | A leader who ends up outside an active dungeon run is never brought back to it |  | tracker-da1b2fe7 |  |
+| tracker-44470e26 | Fix staging deadlock when a member enters the dungeon early |  | tracker-da1b2fe7 |  |
+| tracker-3a8927df | The leader is revived onto another continent and the four followers can never rejoin it: t | `stab:stuck` | wow-overseer#195 | revive plus cross-continent rejoin; could also be stability |
+| tracker-60ef5fde | Live-check stranded dungeon member rejoin | `stab:stuck` | wow-overseer#195 |  |
+| tracker-c1a0f283 | Add persisted quarantine after failed approach to prevent staging_failed loop | `stab:stuck` | wow-overseer#195 |  |
+| tracker-0b156ea7 | Blackrock Depths has no portal row, so a level 60 family's dungeon job is refused with 'un | `dungeon:blackrock-depths` | wow-overseer#195 |  |
+| tracker-eb5c111f | Eleven new dungeon doors need a surveyed approach or a lift the walker cannot ride | `dungeon:gnomeregan` `dungeon:razorfen-downs` | wow-overseer#467 | wow-overseer#195 and #467 overlap (dungeon progression); consolidate |
+| tracker-dcf7a148 | Give a Stratholme run a way out of the exit yard, so both rows can be offered again | `dungeon:stratholme` | wow-overseer#467 | Body says Part of #548 which is not in the open epic list |
+| tracker-fd4c0133 | Run recovery escalates: summon at the door's meeting stone, then the dungeon finder as the |  | tracker-da1b2fe7 | Run recovery ladder; related to tracker-99f27ee2 |
+| tracker-99f27ee2 | Add ritual summoning rung for guild warlock recovery |  | tracker-da1b2fe7 | Moves out of catch-all tracker-f5dd4aff; sibling of #696 (summon rungs), not a clear dupl |
+| tracker-f2369463 | fix: Ragefire closes blame the staging point for the corridor start, and the reset asks wh | `dungeon:ragefire-chasm` | tracker-da1b2fe7 |  |
+| tracker-e894cc33 | The Alliance family has been stuck since 05:10: a summon rung no warlock can serve never e | `dungeon:zul-farrak` `travel:crossing` | tracker-da1b2fe7 |  |
+| tracker-17cb3056 | Ragefire: a leader who joins the corridor leaves it between points and wanders Orgrimmar's | `dungeon:ragefire-chasm` | tracker-da1b2fe7 | Same dungeon as #720, different cause |
+| tracker-f27458cd | A run-owned travel aim from before a restart has no owner and holds the next dungeon run f | `travel:pathing` | tracker-da1b2fe7 |  |
+| tracker-be34fa23 | The dungeon queue has held both families for 40 hours: no level, no cleared run, no profes | `stab:deaths` | wow-overseer#467 | Has no parent today |
+| tracker-8ebb5dc3 | A headless family enters its dungeon and can never clear it: the run's leader needs a sock | `dungeon:stockade` | tracker-da1b2fe7 |  |
+| tracker-0d2702d3 | Dungeon runs: lockouts, group forming, and honest refusals | `guild:runs` | wow-overseer#467 | Leaves catch-all tracker-c19ba2c7; lockouts and group forming |
+| tracker-79c28cb0 | Item mandates: grind until it drops, and give it to the right hands | `raid:prep` | wow-overseer#467 | Spans dungeons, loot and goals; dungeon source runs chosen as the player-visible area |
+| tracker-a7f8bffc | Record dungeon run boundaries, loot, boss kills and damage for post-run summary |  | tracker-da1b2fe7 |  |
+| tracker-750ce4e1 | A dungeon run has an end: every held quest done, then turned in together | `dungeon:deadmines` | tracker-da1b2fe7 |  |
 | wow-overseer#1074 | Health: Zug's family ran Blackfathom Deeps 3 times without a clear | `dungeon:blackfathom` | wow-overseer#195 |  |
 | wow-overseer#1078 | The stall breaker steps past a held door instead of holding the family's queue silently |  | wow-overseer#195 |  |
-| wow-overseer#1105 | Build automated warlock Ritual of Summoning network for Phase 2 |  | wow-overseer#195 | No parent; check overlap with #890 and mod-overseer#702 |
+| wow-overseer#1105 | Build automated warlock Ritual of Summoning network for Phase 2 |  | wow-overseer#195 | No parent; check overlap with #890 and tracker-99f27ee2 |
 | wow-overseer#1287 | Health: Grug's family ran Razorfen Downs 3 times without a clear | `dungeon:razorfen-downs` | wow-overseer#195 |  |
 | wow-overseer#1311 | A health finding about dungeon runs is diagnosed from its runs and logs |  | wow-overseer#195 |  |
 | wow-overseer#1369 | A run ended by a worldserver roll does not count as the door beating a returned family | `stab:roll` | wow-overseer#467 |  |
@@ -127,7 +127,7 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 | wow-overseer#811 | Shadowforge Key via Dark Iron quest | `dungeon:blackrock-depths` | wow-overseer#467 | Shadowforge Key opens BRD door; currently under catch-all |
 | wow-overseer#812 | A Dire Maul East run chases Pusillin down for the Crescent Key | `dungeon:dire-maul` | wow-overseer#467 |  |
 | wow-overseer#835 | Guild runs time out at 2 h cap and lose boss credit |  | wow-overseer#467 |  |
-| wow-overseer#890 | A summoner waits on call at the meeting stone of the door its family's campaign is heading |  | wow-overseer#195 | Summon network; overlaps mod-overseer#702/#696 work |
+| wow-overseer#890 | A summoner waits on call at the meeting stone of the door its family's campaign is heading |  | wow-overseer#195 | Summon network; overlaps tracker-99f27ee2/tracker-fd4c0133 work |
 | wow-overseer#913 | A member waiting in a battleground queue is held from dungeon asks and seats |  | wow-overseer#195 |  |
 | wow-overseer#96 | Do we need to be able to author a corridor at all? | `dungeon:wailing-caverns` `travel:pathing` | wow-overseer#467 | parent is a Map, not an epic |
 
@@ -135,27 +135,27 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#35 (epic) | Epic: a hardcore realm where deaths are evidence and the bots get better | `stab:deaths` | split: deaths / recovery |  |
-| mod-overseer#575 (epic) | Epic: the worldserver stays up while the family plays | `stab:roll` | keep |  |
+| tracker-a9e5e019 (epic) | Epic: a hardcore realm where deaths are evidence and the bots get better | `stab:deaths` | split: deaths / recovery |  |
+| tracker-1b5fd972 (epic) | Epic: the worldserver stays up while the family plays | `stab:roll` | keep |  |
 | wow-overseer#1166 (epic) | Epic: no member stays held on a blocker the family can clear itself | `stab:stuck` | keep |  |
 | wow-overseer#199 (epic) | Epic: every realm runs exactly what the repo says it runs |  | keep |  |
 | wow-overseer#466 (epic) | Epic: bot stability and critical bug fixes |  | keep |  |
-| mod-overseer#1046 | A guild run's ghost walks to the spirit healer while its run waits for adoption after a re | `guild:runs` `stab:deaths` | mod-overseer#35 |  |
-| mod-overseer#1092 | A member sent to sit out leaves the dungeon instead of holding a run alone inside it | `stab:stuck` | wow-overseer#1166 |  |
-| mod-overseer#151 | Learn from deaths: zone and creature danger memory | `stab:deaths` | mod-overseer#35 |  |
-| mod-overseer#163 | The death guard does not hold: an operator travel aim is cleared and the quest drive walks | `stab:deaths` `zone:duskwood` | mod-overseer#35 |  |
-| mod-overseer#188 | Investigate root cause of below-world deaths after recovery fixes B and C | `stab:deaths` | mod-overseer#35 |  |
-| mod-overseer#252 | Clear dead-clock on revive and verify live release-prompt timing | `stab:deaths` | mod-overseer#35 |  |
-| mod-overseer#254 | mod-playerbots CompleteDismount clears MOVEMENTFLAG_FALLING under a live MoveFall spline,  | `stab:deaths` | mod-overseer#35 | upstream mod-playerbots falling/dismount bug |
-| mod-overseer#270 | Fix misleading death reports for characters falling in the void | `stab:deaths` | mod-overseer#35 |  |
-| mod-overseer#503 | Three of the roster's self-attributed deaths are drowning: the leader was held on a stuck  | `stab:deaths` `stab:stuck` | mod-overseer#35 |  |
-| mod-overseer#520 | Root-cause worldserver exit-139 segfault and logout crash path | `stab:roll` | mod-overseer#575 | related crash; possibly the same segfault |
-| mod-overseer#523 | worldserver SIGSEGV (139): mod-dungeon-clear spins then crashes when a roster member leave | `stab:roll` | mod-overseer#575 | drop the invalid topic dungeon:crash if strict; area dungeons not needed |
-| mod-overseer#741 | A worldserver segfault leaves no backtrace, so no crash can be given a cause: print a symb |  | mod-overseer#575 |  |
-| mod-overseer#744 | A follower held far away is held still on ground above its level and killed over and over  | `stab:deaths` `stab:stuck` `zone:tanaris` | mod-overseer#35 |  |
-| mod-overseer#746 | A member revived at the spirit healer stands sick at a hostile graveyard and dies again, o | `stab:deaths` `zone:dustwallow-marsh` | mod-overseer#35 |  |
-| mod-overseer#933 | A graveyard is judged by the same danger test as repeat deaths: same-level hostiles and th | `stab:deaths` | mod-overseer#35 | Shipped, audit-failed label; leaves catch-all mod-overseer#995 |
-| mod-overseer#958 | A sick ghost does not run back to a corpse its killers stand on | `stab:deaths` | mod-overseer#35 | Merged, regression; leaves catch-all mod-overseer#995 |
+| tracker-53e7a055 | A guild run's ghost walks to the spirit healer while its run waits for adoption after a re | `guild:runs` `stab:deaths` | tracker-a9e5e019 |  |
+| tracker-4404d767 | A member sent to sit out leaves the dungeon instead of holding a run alone inside it | `stab:stuck` | wow-overseer#1166 |  |
+| tracker-17356fbb | Learn from deaths: zone and creature danger memory | `stab:deaths` | tracker-a9e5e019 |  |
+| tracker-f1e0e6ba | The death guard does not hold: an operator travel aim is cleared and the quest drive walks | `stab:deaths` `zone:duskwood` | tracker-a9e5e019 |  |
+| tracker-7110c22f | Investigate root cause of below-world deaths after recovery fixes B and C | `stab:deaths` | tracker-a9e5e019 |  |
+| tracker-3dd6478e | Clear dead-clock on revive and verify live release-prompt timing | `stab:deaths` | tracker-a9e5e019 |  |
+| tracker-a64f97b7 | mod-playerbots CompleteDismount clears MOVEMENTFLAG_FALLING under a live MoveFall spline,  | `stab:deaths` | tracker-a9e5e019 | upstream mod-playerbots falling/dismount bug |
+| tracker-dc6fd3a3 | Fix misleading death reports for characters falling in the void | `stab:deaths` | tracker-a9e5e019 |  |
+| tracker-c123424a | Three of the roster's self-attributed deaths are drowning: the leader was held on a stuck  | `stab:deaths` `stab:stuck` | tracker-a9e5e019 |  |
+| tracker-a2dd2905 | Root-cause worldserver exit-139 segfault and logout crash path | `stab:roll` | tracker-1b5fd972 | related crash; possibly the same segfault |
+| tracker-952ce578 | worldserver SIGSEGV (139): mod-dungeon-clear spins then crashes when a roster member leave | `stab:roll` | tracker-1b5fd972 | drop the invalid topic dungeon:crash if strict; area dungeons not needed |
+| tracker-492e088b | A worldserver segfault leaves no backtrace, so no crash can be given a cause: print a symb |  | tracker-1b5fd972 |  |
+| tracker-359b30a6 | A follower held far away is held still on ground above its level and killed over and over  | `stab:deaths` `stab:stuck` `zone:tanaris` | tracker-a9e5e019 |  |
+| tracker-8124b57d | A member revived at the spirit healer stands sick at a hostile graveyard and dies again, o | `stab:deaths` `zone:dustwallow-marsh` | tracker-a9e5e019 |  |
+| tracker-8ede543d | A graveyard is judged by the same danger test as repeat deaths: same-level hostiles and th | `stab:deaths` | tracker-a9e5e019 | Shipped, audit-failed label; leaves catch-all tracker-cd60aa32 |
+| tracker-05cd681c | A sick ghost does not run back to a corpse its killers stand on | `stab:deaths` | tracker-a9e5e019 | Merged, regression; leaves catch-all tracker-cd60aa32 |
 | wow-overseer#1093 | Dead members go idle as ghosts instead of entering recovery | `stab:deaths` | wow-overseer#1166 |  |
 | wow-overseer#116 | wow and wow-dev worldserver init containers carry env from hand kubectl set env runs that  |  | wow-overseer#199 | needs:quadseven |
 | wow-overseer#1192 | A roll still ends runs: held tanks are not logged back in, a family leader client stays di | `stab:roll` | wow-overseer#466 |  |
@@ -165,7 +165,7 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 | wow-overseer#1211 | Health: Bork is stuck: In state 'held off a walk that kept killing... | `stab:stuck` `travel:pathing` | wow-overseer#1166 | Health ticket; body labels it gear area |
 | wow-overseer#1219 | Health: Grug is stuck: Working its quests | `stab:stuck` | wow-overseer#1166 | Health ticket; body labels it gear area |
 | wow-overseer#1237 | Health: Zug is stuck: Holding still for a member walking back | `stab:stuck` | wow-overseer#1166 |  |
-| wow-overseer#124 | wow-stream-agent: clear a resurrect prompt stranded on a living character | `stab:deaths` | mod-overseer#35 | stream agent clears stranded resurrect prompt; needs:quadseven |
+| wow-overseer#124 | wow-stream-agent: clear a resurrect prompt stranded on a living character | `stab:deaths` | tracker-a9e5e019 | stream agent clears stranded resurrect prompt; needs:quadseven |
 | wow-overseer#1298 | Every 'co +flee' is a no-op since roll 65: upstream deleted the flee strategy, and the bri |  | wow-overseer#466 |  |
 | wow-overseer#1330 | death_dismiss is wired into a pass, or removed | `stab:deaths` | wow-overseer#466 |  |
 | wow-overseer#1368 | A failed index ensure on the module's run-event table cannot stop the bridge's startup |  | wow-overseer#466 |  |
@@ -186,11 +186,11 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#1065 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
-| mod-overseer#1100 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
-| mod-overseer#1118 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
-| mod-overseer#1134 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) | Empty, 0 children |
-| mod-overseer#995 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
+| tracker-9d511185 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
+| tracker-f5dd4aff (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
+| tracker-c19ba2c7 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
+| tracker-637237ec (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) | Empty, 0 children |
+| tracker-cd60aa32 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
 | wow-overseer#1167 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
 | wow-overseer#1247 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
 | wow-overseer#1267 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
@@ -200,13 +200,13 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 | wow-overseer#1359 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
 | wow-overseer#1399 (epic) | Epic: work that triage, rewrites and health intake find |  | retire (catch-all) |  |
 | wow-overseer#741 (epic) | Epic: deepen the site and bridge modules |  | keep | 0 children via GitHub; checklist-style body |
-| mod-overseer#1064 | Goal: Loom or a person works every open quadseven/mod-overseer issue |  | keep (loom:goal, not a ticket or epic) | Loom goal issue, not part of the area scheme; leave unparented |
-| mod-overseer#1085 | The module's void-plane quest POI patch differs from the copy that ships |  | NEW: module patch parity with the deploy repo | Quest POI patch drift; CI parity only, no direct player change |
-| mod-overseer#1089 | A stalled run records why the dungeon module stopped, not how it exited |  | NEW: run health findings name the real cause | Diagnostic recording for dungeon stalls; could be area:dungeons |
-| mod-overseer#1108 | Complete criteria left from PR #1106 | `dungeon:uldaman` | mod-overseer#88 | Log-evidence criteria from PR 1106; says Part of #384 |
-| mod-overseer#1113 | C++ unit test for DriveLockpick (follow-up to #445) |  | NEW: module unit test coverage | Follow-up test for #445 DriveLockpick |
-| mod-overseer#134 | Lift the session-kind classification into overseer_decisions so it can be tested |  | NEW: Epic: module decisions are testable without a C++ harness |  |
-| mod-overseer#574 | Adapter CI builds a different image than the realm runs |  | wow-overseer#199 | CI/realm image pin parity; current parent mod-overseer#575 (stability) does not fit |
+| tracker-184c32c2 | Goal: Loom or a person works every open quadseven/mod-overseer issue |  | keep (loom:goal, not a ticket or epic) | Loom goal issue, not part of the area scheme; leave unparented |
+| tracker-d1c54999 | The module's void-plane quest POI patch differs from the copy that ships |  | NEW: module patch parity with the deploy repo | Quest POI patch drift; CI parity only, no direct player change |
+| tracker-4b48fd12 | A stalled run records why the dungeon module stopped, not how it exited |  | NEW: run health findings name the real cause | Diagnostic recording for dungeon stalls; could be area:dungeons |
+| tracker-3754947f | Complete criteria left from PR #1106 | `dungeon:uldaman` | tracker-da1b2fe7 | Log-evidence criteria from PR 1106; says Part of #384 |
+| tracker-7c4c48b0 | C++ unit test for DriveLockpick (follow-up to #445) |  | NEW: module unit test coverage | Follow-up test for #445 DriveLockpick |
+| tracker-f4c80b3f | Lift the session-kind classification into overseer_decisions so it can be tested |  | NEW: Epic: module decisions are testable without a C++ harness |  |
+| tracker-57d33feb | Adapter CI builds a different image than the realm runs |  | wow-overseer#199 | CI/realm image pin parity; current parent tracker-1b5fd972 (stability) does not fit |
 | wow-overseer#1157 | Deferred review findings from quadseven/wow-overseer#1156 |  | NEW: review-finding cleanups | Deferred review findings, no parent |
 | wow-overseer#1246 | Goal: Loom or a person works every open quadseven/wow-overseer issue |  | NEW: none needed, this is a Goal not a ticket | Goal issue, not an epic; leave out of the epic migration |
 | wow-overseer#1271 | Settle the review findings left from PR #1269 |  | NEW: review-finding cleanups for overseer tests |  |
@@ -228,24 +228,24 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#514 (epic) | Epic: enchanting for the family - enchant and disenchant | `trade:enchanting` | becomes the trade:enchanting epic | 0 children |
+| tracker-15c0ec2c (epic) | Epic: enchanting for the family - enchant and disenchant | `trade:enchanting` | becomes the trade:enchanting epic | 0 children |
 | wow-overseer#19 (epic) | Epic: complete the crafting reagent supply chain |  | keep |  |
 | wow-overseer#20 (epic) | Epic: jewelcrafting and inscription coverage for the guild | `trade:inscription` `trade:jewelcrafting` | keep | zero children |
 | wow-overseer#21 (epic) | Epic: the family gathers and crafts until every profession is maxed |  | split by trade | 20 children, over the 15 cap; overlaps wow-overseer#468 (professions and crafting system) |
 | wow-overseer#468 (epic) | Epic: professions and crafting system |  | retire into per-trade epics (split of #21) |  |
-| mod-overseer#1012 | Professions feed the family: bags first, then wanted gear and consumables | `econ:bags` `trade:tailoring` | wow-overseer#21 |  |
-| mod-overseer#1094 | TrainOnArrival buys the trainer recipe a roster character's trade needs |  | wow-overseer#21 | Module half of wow-overseer#769; related, not duplicate |
-| mod-overseer#1098 | A roster character buys a recipe manual from a vendor and learns it | `econ:vendor` `trade:cooking` `trade:first-aid` | wow-overseer#21 |  |
-| mod-overseer#1099 | DriveCraft writes a material-request event when a reagent runs out |  | wow-overseer#19 | Module half of wow-overseer#476 |
-| mod-overseer#160 | Find why Og's tailoring slot stays empty after unlearn and enable disenchanting | `trade:enchanting` `trade:tailoring` | mod-overseer#514 |  |
-| mod-overseer#444 | Implement DriveEnchant and DriveDisenchant drives | `trade:enchanting` | mod-overseer#514 |  |
-| mod-overseer#445 | Implement DriveLockpick for Bork Lockpicking training | `trade:lockpicking` | wow-overseer#21 |  |
-| mod-overseer#446 | job='fish': drive the family's Fishing skill via mod-playerbots' own fishing AI (the deploy repo | `trade:fishing` | wow-overseer#21 |  |
-| mod-overseer#447 | Fishing rank-up past Apprentice: verify tiers, Artisan vendor, Master quest | `trade:fishing` | wow-overseer#21 |  |
-| mod-overseer#524 | Blacksmithing craft-leveling: Anvil+Hammer and dye-dependent recipes need DriveCraft/buy e | `trade:blacksmithing` | wow-overseer#19 |  |
-| mod-overseer#530 | [infra] Fishing cannot start: nobody owns a pole, and nothing in the module fishes | `trade:fishing` | wow-overseer#21 | overlaps #446 (fishing job) |
-| mod-overseer#533 | [infra] Smelting needs a forge aim: walk a character to a spell-focus GameObject, then sme | `trade:mining` | wow-overseer#21 | smelting is mining/blacksmithing chain |
-| mod-overseer#534 | [infra] Cooking needs one cast, not a trainer: light a campfire before the recipe | `trade:cooking` | wow-overseer#21 |  |
+| tracker-6cb034cf | Professions feed the family: bags first, then wanted gear and consumables | `econ:bags` `trade:tailoring` | wow-overseer#21 |  |
+| tracker-00f82d95 | TrainOnArrival buys the trainer recipe a roster character's trade needs |  | wow-overseer#21 | Module half of wow-overseer#769; related, not duplicate |
+| tracker-5fdd7790 | A roster character buys a recipe manual from a vendor and learns it | `econ:vendor` `trade:cooking` `trade:first-aid` | wow-overseer#21 |  |
+| tracker-334d2a3a | DriveCraft writes a material-request event when a reagent runs out |  | wow-overseer#19 | Module half of wow-overseer#476 |
+| tracker-b5907860 | Find why Og's tailoring slot stays empty after unlearn and enable disenchanting | `trade:enchanting` `trade:tailoring` | tracker-15c0ec2c |  |
+| tracker-c12f096e | Implement DriveEnchant and DriveDisenchant drives | `trade:enchanting` | tracker-15c0ec2c |  |
+| tracker-eb42e975 | Implement DriveLockpick for Bork Lockpicking training | `trade:lockpicking` | wow-overseer#21 |  |
+| tracker-c441f444 | job='fish': drive the family's Fishing skill via mod-playerbots' own fishing AI (the deploy repo | `trade:fishing` | wow-overseer#21 |  |
+| tracker-33c25b0a | Fishing rank-up past Apprentice: verify tiers, Artisan vendor, Master quest | `trade:fishing` | wow-overseer#21 |  |
+| tracker-a6327b37 | Blacksmithing craft-leveling: Anvil+Hammer and dye-dependent recipes need DriveCraft/buy e | `trade:blacksmithing` | wow-overseer#19 |  |
+| tracker-ca9a14e1 | [infra] Fishing cannot start: nobody owns a pole, and nothing in the module fishes | `trade:fishing` | wow-overseer#21 | overlaps #446 (fishing job) |
+| tracker-6006d366 | [infra] Smelting needs a forge aim: walk a character to a spell-focus GameObject, then sme | `trade:mining` | wow-overseer#21 | smelting is mining/blacksmithing chain |
+| tracker-543a3709 | [infra] Cooking needs one cast, not a trainer: light a campfire before the recipe | `trade:cooking` | wow-overseer#21 |  |
 | wow-overseer#1108 | Wire secondary trainer rank-up errand + vendor recipe purchase mechanism for First Aid/Coo | `trade:cooking` `trade:first-aid` | wow-overseer#21 | Also overlaps wow-overseer#13 |
 | wow-overseer#1116 | Visit trainer to unlock next profession tier when stuck at cap |  | wow-overseer#468 |  |
 | wow-overseer#1274 | Engineering blocked at skill 31: verify smelting and bar production | `trade:engineering` `trade:mining` | wow-overseer#19 |  |
@@ -268,15 +268,15 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#517 (epic) | Epic: guild bank item deposit and withdraw | `econ:bank` | keep | could merge into wow-overseer#194 |
+| tracker-b31e00ec (epic) | Epic: guild bank item deposit and withdraw | `econ:bank` | keep | could merge into wow-overseer#194 |
 | wow-overseer#194 (epic) | Epic: the family keeps its bags, gold and sales moving | `econ:auction` `econ:bags` `econ:vendor` | split: bags / bank and auction / vendors and gold | 18 children, over the 15 cap |
 | wow-overseer#469 (epic) | Epic: the guild economy - farming, gold and materials |  | merge into #194's split (economy) |  |
-| mod-overseer#148 | Post WTB and WTS in Trade, answer sellers, and complete the trade | `econ:auction` `guild:chat` | wow-overseer#194 |  |
-| mod-overseer#496 | BankBuyTab verifies an async write with a sync read, so a successful purchase reports fail | `econ:bank` | mod-overseer#517 |  |
-| mod-overseer#684 | Guild bank tabs: witness purchases from memory, deposit into a named tab, and name the tab | `econ:bank` | mod-overseer#517 |  |
-| mod-overseer#705 | Keep a reserved item: never sold, given or destroyed, banked below its level and worn agai | `econ:bank` | wow-overseer#194 | Also touches class gear |
-| mod-overseer#973 | Seek upgrades in open world: quest rewards, vendors, drops, and bags | `econ:bags` `econ:vendor` | wow-overseer#194 |  |
-| mod-overseer#974 | Buy upgrades and consumables on auction house, sell surplus | `econ:auction` `econ:gold` | wow-overseer#194 | Related to wow-overseer#69 and #778, not a clear duplicate |
+| tracker-8e4f34fc | Post WTB and WTS in Trade, answer sellers, and complete the trade | `econ:auction` `guild:chat` | wow-overseer#194 |  |
+| tracker-26f32312 | BankBuyTab verifies an async write with a sync read, so a successful purchase reports fail | `econ:bank` | tracker-b31e00ec |  |
+| tracker-b571528b | Guild bank tabs: witness purchases from memory, deposit into a named tab, and name the tab | `econ:bank` | tracker-b31e00ec |  |
+| tracker-9a259a8f | Keep a reserved item: never sold, given or destroyed, banked below its level and worn agai | `econ:bank` | wow-overseer#194 | Also touches class gear |
+| tracker-15934519 | Seek upgrades in open world: quest rewards, vendors, drops, and bags | `econ:bags` `econ:vendor` | wow-overseer#194 |  |
+| tracker-0f0d5ec9 | Buy upgrades and consumables on auction house, sell surplus | `econ:auction` `econ:gold` | wow-overseer#194 | Related to wow-overseer#69 and #778, not a clear duplicate |
 | wow-overseer#1170 | Gearup: let a gear-short member reach an auction house when the family home has none | `econ:auction` | wow-overseer#194 | No parent |
 | wow-overseer#1235 | Verify live throughput and guild bank movement after #4227 | `econ:bank` | wow-overseer#194 |  |
 | wow-overseer#1243 | Regression: bag-room hold family returned one hour after #1204 shipped | `econ:bags` `stab:stuck` | wow-overseer#194 | Regression of #1204; current parent #1166 also fits if stuck is treated as the primary are |
@@ -304,18 +304,18 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#46 (epic) | Epic: WoW overseer - command, observe, and converse with the world | `guild:chat` | reads as a goal; its children move to area epics | 48 children, far over the 15 cap; needs splitting by area |
+| tracker-6b162c1e (epic) | Epic: WoW overseer - command, observe, and converse with the world | `guild:chat` | reads as a goal; its children move to area epics | 48 children, far over the 15 cap; needs splitting by area |
 | wow-overseer#197 (epic) | Epic: the decree console can found and run a guild | `guild:social` | keep |  |
 | wow-overseer#200 (epic) | Epic: bots talk through the local LLM, verified in game | `guild:chat` | keep |  |
 | wow-overseer#22 (epic) | Epic: roster cohorts let Bonkers share Cave's automation safely |  | keep |  |
 | wow-overseer#483 (epic) | Epic: social guild systems for helping, grouping and coordination | `guild:social` | keep |  |
-| mod-overseer#1104 | Complete criteria left from PR #1095 | `guild:chat` `guild:social` | wow-overseer#483 | Leftover criteria from PR 1095 (kin history, council/reflection) |
-| mod-overseer#150 | Discord orders to roster jobs via LLM | `guild:chat` | wow-overseer#200 |  |
-| mod-overseer#179 | Verify group buff rebuff live check on dev realm | `guild:runs` | NEW: group buffs and party upkeep verified live | live-check ticket |
-| mod-overseer#22 | Verify no self-echo whisper rows | `guild:chat` | wow-overseer#200 | Verification-only ticket waiting on whisper data |
-| mod-overseer#269 | Add party and raid addon channels | `guild:chat` | wow-overseer#483 |  |
-| mod-overseer#31 | Verify jealousy rule with separated council history | `guild:social` | wow-overseer#483 | Verification-only; code already merged |
-| mod-overseer#7 | Fan-out commands: guilds, factions and conjured events | `guild:social` | wow-overseer#483 |  |
+| tracker-9497c1a3 | Complete criteria left from PR #1095 | `guild:chat` `guild:social` | wow-overseer#483 | Leftover criteria from PR 1095 (kin history, council/reflection) |
+| tracker-fbfe45c3 | Discord orders to roster jobs via LLM | `guild:chat` | wow-overseer#200 |  |
+| tracker-039bc50e | Verify group buff rebuff live check on dev realm | `guild:runs` | NEW: group buffs and party upkeep verified live | live-check ticket |
+| tracker-226f25d3 | Verify no self-echo whisper rows | `guild:chat` | wow-overseer#200 | Verification-only ticket waiting on whisper data |
+| tracker-beebc36c | Add party and raid addon channels | `guild:chat` | wow-overseer#483 |  |
+| tracker-615a9131 | Verify jealousy rule with separated council history | `guild:social` | wow-overseer#483 | Verification-only; code already merged |
+| tracker-fb8dc484 | Fan-out commands: guilds, factions and conjured events | `guild:social` | wow-overseer#483 |  |
 | wow-overseer#1173 | Mirror the guild petitioner travel role in travel.ROLES at the next mod-overseer bump |  | wow-overseer#197 | Bridge mirror of petitioner travel role for guild founding |
 | wow-overseer#131 | mod-ollama-chat: confirm a real in-game bot reply | `guild:chat` | wow-overseer#200 |  |
 | wow-overseer#347 | In-game ear reads the family's own bot speech as operator orders (reset ai, follow, stay) | `guild:chat` | wow-overseer#200 |  |
@@ -338,32 +338,32 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#469 (epic) | Epic: the world is one map - inter-continent travel, transport, summons | `travel:crossing` | merge into mod-overseer#513 (cross-continent travel) | overlaps mod-overseer#513 and wow-overseer#196; four travel epics |
-| mod-overseer#513 (epic) | Epic: cross-continent travel for the family via boat or portal | `travel:crossing` | keep | keep as the single crossing epic; merge mod-overseer#469 and wow-overseer#196 overlap here or into wow-overseer#196 |
-| mod-overseer#518 (epic) | Epic: the family can reliably reach where it is sent | `travel:pathing` | split: pathing / crossings | 20 children, over the 15 cap; split |
-| wow-overseer#196 (epic) | Epic: any character can be sent anywhere and gets there | `travel:crossing` | keep | one of four travel epics; consider merge with mod-overseer#518/#469/#513 |
-| mod-overseer#1029 | The crossing catalogue skips a transport on one map, so ride-to-stop never prices the Unde | `travel:crossing` `zone:undercity` | mod-overseer#518 |  |
-| mod-overseer#274 | Nothing walks a character onto a boat, family split permanent | `travel:crossing` | mod-overseer#469 |  |
-| mod-overseer#279 | The crossing cannot board anybody: a transport stop frame is the ship's mooring, not a pie | `travel:crossing` | mod-overseer#469 |  |
-| mod-overseer#398 | Live-verify named NPC travel after PR #415 | `travel:pathing` | mod-overseer#518 |  |
-| mod-overseer#410 | Add use-portal verb and StrandedWay portal decision rule | `travel:crossing` | mod-overseer#469 |  |
-| mod-overseer#502 | A planned foot route runs through a level 50 rare elite's spawn, and the guarded-ground ch | `travel:pathing` | mod-overseer#518 |  |
-| mod-overseer#542 | [infra] Verify live: the flight-master caller actually learns a node | `travel:crossing` | mod-overseer#518 | Live-check ticket for the deploy repo flight-master learn |
-| mod-overseer#544 | [infra] The 'petitioner' travel keyword can resolve to an Arena Organizer instead of a Gui | `travel:pathing` | mod-overseer#518 |  |
-| mod-overseer#560 | A catch-up walk refused by a follower's profession errand is logged as started, and the fa | `travel:pathing` | mod-overseer#518 | Has no parent today |
-| mod-overseer#70 | Followers can fall behind a travelling leader and stop, and never close the gap | `travel:pathing` | mod-overseer#518 |  |
-| mod-overseer#722 | One movement owner per family leader: intent book, windowed stuck detection, no leaked sta | `travel:pathing` | mod-overseer#518 | needs:quadseven label; Part of #548 in body |
-| mod-overseer#758 | Fix leader boarding failure on Lady Mehley transport | `travel:crossing` | mod-overseer#518 | needs:quadseven; verifies PRs for #739 crossing fix |
-| mod-overseer#765 | The classic-world check reads the blood elf and draenei starting isles as Outland, so 42 g | `zone:azuremyst-isle` `zone:eversong-woods` | mod-overseer#518 | Also stalls levelling |
-| mod-overseer#836 | Family town runs walk Gnomeregan to Stormwind through Burning Steppes and die | `stab:deaths` `travel:pathing` `zone:burning-steppes` | mod-overseer#518 | Has no parent today |
-| mod-overseer#925 | A route's first survey node is on the character's own floor, not on a roof above it | `travel:pathing` `zone:stormwind` | mod-overseer#518 | Shipped; leaves catch-all mod-overseer#995 |
-| mod-overseer#926 | A campaign crossing that makes no progress hands the dungeon back instead of walking forev | `travel:crossing` | mod-overseer#518 | Shipped; leaves catch-all mod-overseer#995 |
-| mod-overseer#970 | Flight points are learned but never used, so every trip is still a long walk | `travel:pathing` | mod-overseer#518 |  |
+| tracker-77aaa7f1 (epic) | Epic: the world is one map - inter-continent travel, transport, summons | `travel:crossing` | merge into tracker-8c1c7bf8 (cross-continent travel) | overlaps tracker-8c1c7bf8 and wow-overseer#196; four travel epics |
+| tracker-8c1c7bf8 (epic) | Epic: cross-continent travel for the family via boat or portal | `travel:crossing` | keep | keep as the single crossing epic; merge tracker-77aaa7f1 and wow-overseer#196 overlap here or into wow-overseer#196 |
+| tracker-6d54db31 (epic) | Epic: the family can reliably reach where it is sent | `travel:pathing` | split: pathing / crossings | 20 children, over the 15 cap; split |
+| wow-overseer#196 (epic) | Epic: any character can be sent anywhere and gets there | `travel:crossing` | keep | one of four travel epics; consider merge with tracker-6d54db31/tracker-77aaa7f1/tracker-8c1c7bf8 |
+| tracker-5980da16 | The crossing catalogue skips a transport on one map, so ride-to-stop never prices the Unde | `travel:crossing` `zone:undercity` | tracker-6d54db31 |  |
+| tracker-cde14367 | Nothing walks a character onto a boat, family split permanent | `travel:crossing` | tracker-77aaa7f1 |  |
+| tracker-bdf66e9d | The crossing cannot board anybody: a transport stop frame is the ship's mooring, not a pie | `travel:crossing` | tracker-77aaa7f1 |  |
+| tracker-e6c860b5 | Live-verify named NPC travel after PR #415 | `travel:pathing` | tracker-6d54db31 |  |
+| tracker-97660e0f | Add use-portal verb and StrandedWay portal decision rule | `travel:crossing` | tracker-77aaa7f1 |  |
+| tracker-174e02ef | A planned foot route runs through a level 50 rare elite's spawn, and the guarded-ground ch | `travel:pathing` | tracker-6d54db31 |  |
+| tracker-27f9699e | [infra] Verify live: the flight-master caller actually learns a node | `travel:crossing` | tracker-6d54db31 | Live-check ticket for the deploy repo flight-master learn |
+| tracker-e5ff2012 | [infra] The 'petitioner' travel keyword can resolve to an Arena Organizer instead of a Gui | `travel:pathing` | tracker-6d54db31 |  |
+| tracker-20bb3bac | A catch-up walk refused by a follower's profession errand is logged as started, and the fa | `travel:pathing` | tracker-6d54db31 | Has no parent today |
+| tracker-19d89433 | Followers can fall behind a travelling leader and stop, and never close the gap | `travel:pathing` | tracker-6d54db31 |  |
+| tracker-513744e7 | One movement owner per family leader: intent book, windowed stuck detection, no leaked sta | `travel:pathing` | tracker-6d54db31 | needs:quadseven label; Part of #548 in body |
+| tracker-d8fe87a4 | Fix leader boarding failure on Lady Mehley transport | `travel:crossing` | tracker-6d54db31 | needs:quadseven; verifies PRs for #739 crossing fix |
+| tracker-1d8e85da | The classic-world check reads the blood elf and draenei starting isles as Outland, so 42 g | `zone:azuremyst-isle` `zone:eversong-woods` | tracker-6d54db31 | Also stalls levelling |
+| tracker-5933cfff | Family town runs walk Gnomeregan to Stormwind through Burning Steppes and die | `stab:deaths` `travel:pathing` `zone:burning-steppes` | tracker-6d54db31 | Has no parent today |
+| tracker-272fe856 | A route's first survey node is on the character's own floor, not on a roof above it | `travel:pathing` `zone:stormwind` | tracker-6d54db31 | Shipped; leaves catch-all tracker-cd60aa32 |
+| tracker-15126911 | A campaign crossing that makes no progress hands the dungeon back instead of walking forev | `travel:crossing` | tracker-6d54db31 | Shipped; leaves catch-all tracker-cd60aa32 |
+| tracker-5b9977ca | Flight points are learned but never used, so every trip is still a long walk | `travel:pathing` | tracker-6d54db31 |  |
 | wow-overseer#1401 | A member crossing out of Teldrassil walks into the sea and drowns, about once a minute | `travel:crossing` `zone:teldrassil` | wow-overseer#196 | Also deaths (stab:deaths) |
 | wow-overseer#1420 | A bag-room town errand sends a family across the sea to its hearth when its dungeon is on  | `dungeon:razorfen-downs` `econ:bags` `travel:crossing` | wow-overseer#196 | No parent today |
 | wow-overseer#603 | An honor buyer crosses to the vendor's continent | `travel:crossing` | wow-overseer#196 | No parent; also touches PvP gear |
-| wow-overseer#75 | gather does not hold column it wins | `travel:pathing` | mod-overseer#518 |  |
-| wow-overseer#76 | [infra] gatheraim picks a field 2x further than one lease can reach, so the walk can never | `travel:pathing` | mod-overseer#518 | related to #75 and gather lease, not a duplicate |
+| wow-overseer#75 | gather does not hold column it wins | `travel:pathing` | tracker-6d54db31 |  |
+| wow-overseer#76 | [infra] gatheraim picks a field 2x further than one lease can reach, so the walk can never | `travel:pathing` | tracker-6d54db31 | related to #75 and gather lease, not a duplicate |
 | wow-overseer#779 | Guild members learn riding and buy mounts |  | wow-overseer#196 | riding and mounts; could be economy (mount purchase) but player notices faster travel |
 | wow-overseer#815 | Crossings: survey the Draenei isle berth, ride the zeppelin, release held rows | `travel:crossing` | wow-overseer#196 |  |
 | wow-overseer#870 | A walk to the Menethil Harbor docks restarted 309 times and never arrived | `stab:stuck` `travel:pathing` `zone:wetlands` | wow-overseer#868 |  |
@@ -373,10 +373,10 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
 | wow-overseer#470 (epic) | Epic: pre-raid preparation - fire resistance, consumables, attunements | `raid:prep` | keep |  |
-| mod-overseer#538 | [wow] pre-raid logistics backlog: attunements, world buffs, tribute runs, portal/summon ne | `raid:onyxia` `raid:prep` | wow-overseer#470 | Current parent mod-overseer#515 (talents) does not fit; blocked on steerable-roster limit |
-| mod-overseer#919 | Goal: the module side of the Ragnaros one-shot (Loom) | `raid:molten-core` | NEW: Ragnaros one-shot module work (goal issue, loom:goal, 18 children; not an e | Goal home issue, neither epic nor ticket; keep as a goal |
-| mod-overseer#922 | Raid stragglers are summoned with the Blackrock Mountain meeting stone by seats already at | `raid:molten-core` `raid:prep` | wow-overseer#470 | Shipped, wait:live-event; leaves catch-all mod-overseer#995 |
-| mod-overseer#923 | A raid repairs before the order and checks durability before Ragnaros | `raid:molten-core` `raid:prep` | wow-overseer#470 | Shipped; leaves catch-all mod-overseer#995 |
+| tracker-3a4c3bbb | [wow] pre-raid logistics backlog: attunements, world buffs, tribute runs, portal/summon ne | `raid:onyxia` `raid:prep` | wow-overseer#470 | Current parent tracker-57b26923 (talents) does not fit; blocked on steerable-roster limit |
+| tracker-6e7932ad | Goal: the module side of the Ragnaros one-shot (Loom) | `raid:molten-core` | NEW: Ragnaros one-shot module work (goal issue, loom:goal, 18 children; not an e | Goal home issue, neither epic nor ticket; keep as a goal |
+| tracker-a4e4ddeb | Raid stragglers are summoned with the Blackrock Mountain meeting stone by seats already at | `raid:molten-core` `raid:prep` | wow-overseer#470 | Shipped, wait:live-event; leaves catch-all tracker-cd60aa32 |
+| tracker-26d79092 | A raid repairs before the order and checks durability before Ragnaros | `raid:molten-core` `raid:prep` | wow-overseer#470 | Shipped; leaves catch-all tracker-cd60aa32 |
 | wow-overseer#1307 | Verify raid prep live check and confirm proof | `raid:prep` | wow-overseer#470 |  |
 | wow-overseer#269 | Get Cave ready for Molten Core: readiness, attunement path, and raid formation | `raid:molten-core` `raid:prep` | wow-overseer#470 |  |
 | wow-overseer#479 | connect raidcraft.py plans to actual bot tasks | `raid:prep` | wow-overseer#470 |  |
@@ -406,10 +406,10 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
 | wow-overseer#922 (epic) | Epic: two questing groups prove every quest works, on a Quests page |  | keep |  |
-| mod-overseer#180 | Verify completed quest hand-in and aim stability after merged fix |  | wow-overseer#922 |  |
-| mod-overseer#19 | wow: a quest with no creature_questender can never be turned in, and looks like every othe |  | wow-overseer#922 |  |
-| mod-overseer#21 | Goal supervisor: drive a character to a level target |  | wow-overseer#922 | Level-goal supervisor; also covers profession goals; has live-check box |
-| mod-overseer#969 | Stop retrying share requests refused for durable reasons (backoff/give-up) |  | wow-overseer#922 |  |
+| tracker-edf0a971 | Verify completed quest hand-in and aim stability after merged fix |  | wow-overseer#922 |  |
+| tracker-adf0c040 | wow: a quest with no creature_questender can never be turned in, and looks like every othe |  | wow-overseer#922 |  |
+| tracker-3194b123 | Goal supervisor: drive a character to a level target |  | wow-overseer#922 | Level-goal supervisor; also covers profession goals; has live-check box |
+| tracker-77e5dfab | Stop retrying share requests refused for durable reasons (backoff/give-up) |  | wow-overseer#922 |  |
 | wow-overseer#1085 | A quester's complete quest is turned in, not sent an abandon the module refuses every 2 mi |  | wow-overseer#922 |  |
 | wow-overseer#1094 | Overleveled members solo class quests instead of waiting for help | `quest:class` | wow-overseer#1166 | Current parent #868 is not an open epic |
 | wow-overseer#1107 | Health: Clobba is stuck: Class quest: Redemption | `quest:class` | wow-overseer#1166 |  |
@@ -433,11 +433,11 @@ Topic labels proposed: 58. The most used are `stab:stuck` (24), `raid:prep` (22)
 
 | Ticket | Title | Topics | Proposed epic | Note |
 |---|---|---|---|---|
-| mod-overseer#515 (epic) | Epic: talent builds and raid role assignment for the family | `class:talents` | keep |  |
-| mod-overseer#221 | Two systems equip the family and disagree: 923 equips across 12 slots, and 7 better items  | `class:gear` | NEW: the family equips the best gear it owns |  |
-| mod-overseer#731 | Apply talent points based on raid seat requirements | `class:talents` | mod-overseer#515 | Moves out of catch-all mod-overseer#1100; blocked:progression |
-| mod-overseer#965 | Family travels to class trainers on levelup instead of learning spells in place | `class:training` `quest:class` | NEW: class trainers are visited on levelup |  |
-| mod-overseer#967 | tank warrior spams unaffordable ranged abilities when locked out of melee |  | NEW: class AI fixes for tank, healer and caster roles |  |
+| tracker-57b26923 (epic) | Epic: talent builds and raid role assignment for the family | `class:talents` | keep |  |
+| tracker-f2ee8622 | Two systems equip the family and disagree: 923 equips across 12 slots, and 7 better items  | `class:gear` | NEW: the family equips the best gear it owns |  |
+| tracker-43be04d8 | Apply talent points based on raid seat requirements | `class:talents` | tracker-57b26923 | Moves out of catch-all tracker-f5dd4aff; blocked:progression |
+| tracker-8c96820b | Family travels to class trainers on levelup instead of learning spells in place | `class:training` `quest:class` | NEW: class trainers are visited on levelup |  |
+| tracker-e22574c9 | tank warrior spams unaffordable ranged abilities when locked out of melee |  | NEW: class AI fixes for tank, healer and caster roles |  |
 | wow-overseer#1005 | An equip hold names its real retry time and lifts when it passes | `class:gear` | NEW: gear has one owner and equips land |  |
 | wow-overseer#1088 | Health: Gorvash is stuck: Trying to wear Burnt Buckler | `class:gear` | NEW: gear has one owner and equips land | Health ticket; body labels it gear area |
 | wow-overseer#1319 | Families train affordable class spells and raise their trades | `class:training` `trade:blacksmithing` `trade:first-aid` `trade:mining` | NEW: families train class spells and raise trades on time | No parent today |

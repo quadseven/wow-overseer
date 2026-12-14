@@ -96,7 +96,7 @@ def chip_text(markup, tone):
 
 
 def summary_text(markup):
-    m = re.search(r'<p class="summary">(.*?)</p>', markup, re.S)
+    m = re.search(r'<p class="summary[^"]*"[^>]*>(.*?)</p>', markup, re.S)
     return None if m is None else re.sub(r"<[^>]+>", "", m.group(1))
 
 
@@ -183,19 +183,22 @@ class GhostsAreOneCount(unittest.TestCase):
         # One read model per draw, shared by the chip and the summary: a second
         # roster read in the view could be handed a different answer.
         src = (APP / "views" / "now.js").read_text(encoding="utf-8")
-        self.assertEqual(
-            src.count('rosterModel(ctx.get("/api/v2/roster")).ghosts()'), 1
-        )
-        self.assertEqual(src.count('D.stuck(ctx.get("/api/v2/stuck"))'), 1)
+        self.assertEqual(src.count("D.stuckFromRoster(r)"), 1)
+        self.assertEqual(src.count("r.ghosts()"), 1)
+        self.assertNotIn("/api/v2/stuck", src)
 
 
-def stuck_row(name, kind, since=400):
+def stuck_row(name, kind, since=400, life="alive", guild="Cave"):
     return {
         "name": name,
+        "guild": guild,
+        "life": life,
+        "online": True,
+        "stuck": True,
         "step": "walking",
         "blocker": "a hold",
         "since": since,
-        "kind": kind,
+        "stuck_kind": kind,
         "follows": "",
     }
 
@@ -203,7 +206,7 @@ def stuck_row(name, kind, since=400):
 @needs_node
 class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_the_stall_counts_and_the_summary_says_it_leads_a_stalled_family(self):
-        stuck = {
+        roster = {
             "checked_at": 1000,
             "members": [
                 stuck_row("Grug", "stall", since=100),
@@ -211,19 +214,19 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
                 stuck_row("Pogg", "class quest"),
             ],
         }
-        markup = render({"/api/v2/stuck": stuck})["markup"]
-        # The Members badge counts every /api/v2/stuck row; the chip does too.
+        markup = render({"/api/v2/roster": roster})["markup"]
+        # The Members badge counts every stuck row; the chip does too.
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 3)
         text = summary_text(markup)
         self.assertIn("3 stuck", text)
         self.assertIn("1 leads a stalled family", text)
 
     def test_two_stalls_are_said_as_two(self):
-        stuck = {
+        roster = {
             "checked_at": 1000,
             "members": [stuck_row("Grug", "stall"), stuck_row("Zug", "stall")],
         }
-        markup = render({"/api/v2/stuck": stuck})["markup"]
+        markup = render({"/api/v2/roster": roster})["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 2)
         text = summary_text(markup)
         self.assertIn("2 stuck", text)
@@ -232,13 +235,79 @@ class AStallIsAStuckMemberAndSaysSo(unittest.TestCase):
     def test_no_stall_adds_nothing(self):
         reads = {
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
-            "/api/v2/stuck": {"checked_at": 1000, "members": [stuck_row("Og", "hold")]},
+            "/api/v2/roster": {
+                "checked_at": 1000,
+                "members": [stuck_row("Og", "hold")],
+            },
         }
         markup = render(reads)["markup"]
         self.assertEqual(count(chip_text(markup, "stuck"), "stuck"), 1)
         text = summary_text(markup)
         self.assertIn("1 stuck", text)
         self.assertNotIn("stalled", text)
+
+    def test_summary_names_longest_stuck_bot_zone_wait_and_blocker(self):
+        now_s = 1_790_000_000
+        reads = {
+            "/api/eye": eye_read("ON", "14"),
+            "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
+            "/api/v2/roster": {
+                "checked_at": now_s,
+                "members": [
+                    dict(
+                        member("Zug", "alive"),
+                        zone="Razorfen Kraul",
+                        stuck=True,
+                        step="walking",
+                        blocker="Waiting for the mage to catch up.",
+                        since=now_s - 8100,
+                        stuck_kind="stall",
+                    ),
+                    dict(
+                        member("Og", "alive"),
+                        zone="Westfall",
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=now_s - 600,
+                        stuck_kind="hold",
+                    ),
+                ],
+            },
+            "/api/guildruns": guildruns_read(inside=1),
+        }
+        markup = render(reads)["markup"]
+        text = summary_text(markup)
+        self.assertIn("2 stuck (longest Zug in Razorfen Kraul, ", text)
+        self.assertIn("Waiting for the mage to catch up", text)
+        self.assertIn("1 leads a stalled family", text)
+        self.assertEqual(text.count("."), 1, text)
+
+    def test_summary_omits_zone_when_roster_has_no_zone_for_longest_stuck_bot(self):
+        reads = {
+            "/api/eye": eye_read("ON", "14"),
+            "/api/agenda?family=Grug": agenda_read("Grug", stalled=False),
+            "/api/v2/roster": {
+                "checked_at": 1000,
+                "members": [
+                    dict(
+                        member("Og", "alive"),
+                        zone=None,
+                        stuck=True,
+                        step="bags",
+                        blocker="bag room",
+                        since=400,
+                        stuck_kind="hold",
+                    )
+                ],
+            },
+            "/api/guildruns": guildruns_read(inside=0),
+        }
+        markup = render(reads)["markup"]
+        text = summary_text(markup)
+        self.assertIn("1 stuck (longest Og, ", text)
+        self.assertIn("bag room)", text)
+        self.assertNotIn("Og in ", text)
 
 
 @needs_node
@@ -251,7 +320,6 @@ class UnifiedStatusSummary(unittest.TestCase):
                 "checked_at": 1000,
                 "members": [member("Grug", "alive"), member("Og", "alive")],
             },
-            "/api/v2/stuck": {"checked_at": 1000, "members": []},
             "/api/guildruns": guildruns_read(inside=runs),
         }
 
@@ -260,7 +328,7 @@ class UnifiedStatusSummary(unittest.TestCase):
         self.assertIn('<header class="page-head now-head">', markup)
         self.assertNotIn('class="needs-note', markup)
         h1 = markup.index("<h1>Now</h1>")
-        summ = markup.index('<p class="summary">')
+        summ = markup.index('<p class="summary summary-ok" data-tone="ok">')
         realm = markup.index('<a class="realm"')
         chips = markup.index('<div class="nchips"')
         self.assertLess(h1, summ)
@@ -287,13 +355,10 @@ class UnifiedStatusSummary(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [member("Grug", "ghost"), member("Og", "dead")],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
                 "members": [
-                    stuck_row("Grug", "stall", since=100),
-                    stuck_row("Pogg", "hold", since=400),
+                    stuck_row("Grug", "stall", since=100, life="ghost"),
+                    member("Og", "dead"),
+                    stuck_row("Pogg", "hold", since=400, life="alive"),
                 ],
             },
             "/api/guildruns": guildruns_read(inside=1),
@@ -321,11 +386,11 @@ class UnifiedStatusSummary(unittest.TestCase):
             "/api/agenda?family=Grug": agenda_read("Grug", stalled=True),
             "/api/v2/roster": {
                 "checked_at": 1000,
-                "members": [member("Og", "ghost"), member("Pogg", "alive")],
-            },
-            "/api/v2/stuck": {
-                "checked_at": 1000,
-                "members": [stuck_row("Grug", "stall", since=None)],
+                "members": [
+                    member("Og", "ghost"),
+                    member("Pogg", "alive"),
+                    stuck_row("Grug", "stall", since=None, life="alive"),
+                ],
             },
             "/api/guildruns": guildruns_read(inside=1),
         }
@@ -381,6 +446,24 @@ class UnifiedStatusSummary(unittest.TestCase):
             self.assertNotIn("--", text)
             self.assertTrue(text.endswith("."), text)
             self.assertEqual(text.count("."), 1, text)
+
+    def test_page_head_summary_tones_reflect_realm_state(self):
+        ok_markup = render(self._healthy_reads(runs=1))["markup"]
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_markup)
+
+        warn_reads = self._healthy_reads(runs=1)
+        warn_reads["/api/agenda?family=Grug"] = agenda_read("Grug", stalled=True)
+        warn_markup = render(warn_reads)["markup"]
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', warn_markup)
+
+        bad_reads = self._healthy_reads(runs=1)
+        bad_reads["/api/eye"] = eye_read("OFF", "0")
+        bad_markup = render(bad_reads)["markup"]
+        self.assertIn('<p class="summary summary-bad" data-tone="bad">', bad_markup)
+
+        unmeasured_markup = render({})["markup"]
+        self.assertIn('<p class="summary">', unmeasured_markup)
+        self.assertNotIn('data-tone="', unmeasured_markup.split("</header>", 1)[0])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
-import { html, raw, notMeasured, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField, announceStatus } from "../ui.js";
 import {
   liveQuery, setQuery, stateLabel, seg, paperdoll, bindTrees, cell, emptyCell,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, coins,
@@ -56,10 +56,41 @@ function raceIcon(m) {
   return "achievement_character_" + m.race.toLowerCase().replace(/[^a-z]/g, "") + "_" + (m.gender === "female" ? "female" : "male");
 }
 
+function joinParts(parts, sep) {
+  const out = [];
+  parts.forEach((p, i) => {
+    if (i) out.push(sep);
+    out.push(p);
+  });
+  return out;
+}
+
+function headerStatus(m) {
+  if (m.stuck) {
+    const step = m.step || notMeasured("step not measured");
+    const blocker = m.blocker || notMeasured("blocker not measured");
+    return { summary: html`Stuck on ${step}: ${blocker}`, tone: "warn" };
+  }
+  const step = m.step || notMeasured();
+  const tone = m.life === "dead" || m.life === "ghost" ? "bad" : m.online ? "ok" : "";
+  return { summary: html`Current step: ${step}${m.blocker ? " | " + m.blocker : ""}`, tone };
+}
+
 function header(m, checkedAt, cam) {
   const icon = raceIcon(m);
-  return html`<a class="mb-back" href="#/members"><i class="ph ph-caret-left" aria-hidden="true"></i>Members</a>
-<div class="pf-head">${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<div class="pf-id"><h1 style="color:${classVar(m.class)}">${m.name}</h1><span class="row muted"><span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}</span></div>${cam ? charButton(m.name, cam.sp, cam.op) : ""}</div>${cam ? watchNotice() : ""}`;
+  const { summary, tone } = headerStatus(m);
+  const title = html`${icon ? html`<img class="pf-race" src="${iconUrl(icon)}" alt="${m.race}" width="48" height="48">` : ""}<span style="color:${classVar(m.class)}">${m.name}</span>`;
+  const aside = html`<span class="pf-line">L${m.level} ${m.race} ${m.class} | ${m.guild || "no guild"} | ${m.zone || "zone not measured"}</span>${stateLabel(m, checkedAt)}`;
+  return pageHead({
+    back: { href: "#/members", label: "Members" },
+    title,
+    aside,
+    actions: cam ? charButton(m.name, cam.sp, cam.op) : "",
+    summary,
+    tone,
+    extra: cam ? watchNotice() : "",
+    cls: "pf-page-head",
+  });
 }
 
 function tabRow(name, tab) {
@@ -177,6 +208,28 @@ function standing(tr, name) {
 ${tradeRows.length ? html`<div class="st-trades"><span class="mb-kick">Trades</span>${tradeRows}</div>` : ""}<span class="dim mb-s">${tr.basis}</span></div>`;
 }
 
+function gearSummary(arm, tr) {
+  const parts = [];
+  if (ready(arm) && arm.data.member && arm.data.member.present !== false) {
+    const mem = arm.data.member;
+    const g = mem.gear || {};
+    const ilvl = g.average_item_level;
+    parts.push(ilvl !== undefined && ilvl !== null ? "Average item level " + ilvl : html`Average item level ${notMeasured()}`);
+    if (mem.weakest && mem.weakest.flagged && mem.weakest.said) {
+      parts.push("weakest slot " + mem.weakest.said);
+    }
+  } else {
+    parts.push(html`Average item level ${notMeasured()}`);
+  }
+  if (ready(tr) && tr.data.spells && Array.isArray(tr.data.spells.trainable)) {
+    const count = tr.data.spells.trainable.length;
+    parts.push(count ? plural(count, "trainable spell") : "no trainable spells");
+  } else {
+    parts.push(html`trainable spells ${notMeasured()}`);
+  }
+  return html`<p class="muted pf-gear-summary">${joinParts(parts, " | ")}</p>`;
+}
+
 export function gearTab(ctx, m) {
   const n = q(m.name);
   const arm = read(ctx, "/api/armory/member" + n);
@@ -186,7 +239,7 @@ export function gearTab(ctx, m) {
   const wait = pendingRead(arm, 3);
   const data = arm.data || {};
   const card = wait || paperdoll(data.member, data.doll, { bare: true });
-  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
+  return html`${seg("Gear views", [{ label: "Paperdoll", href: href(m.name, "gear"), current: true }, { label: "Upgrades", href: href(m.name, "upgrades") }])}${gearSummary(arm, tr)}<div class="pf-gear">${card}</div><div class="pf-gear">${tr.data ? standing(tr.data, m.name) : pendingRead(tr, 1)}</div><section><h2>Gear since your last visit</h2>${changes.data ? renderFeed(changes.data, key, m.name) : pendingRead(changes, 1)}</section>`;
 }
 
 function upgradesTab(ctx, m) {
@@ -298,7 +351,7 @@ export function inventoryTab(ctx, m, tab) {
   // the cells and the money. The hint follows the pointer, not the width:
   // a touch screen is not told to hover, whatever size it is.
   const hint = coarsePointer() ? "tap an item" : "hover or tap an item";
-  return html`${s}<div class="inv-head"><span class="mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</span><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><label class="ro-filter inv-filter"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input class="input" type="search" data-bag-filter data-focus="bag-filter" placeholder="Filter items by name" aria-label="Filter items by name" value="${lq.bagq || ""}"></label>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
+  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
 }
 
 // The bag name filter (#3372): what does not match dims in place, and the
@@ -308,18 +361,33 @@ export function inventoryTab(ctx, m, tab) {
 function bindBagFilter(root) {
   const input = root.querySelector("[data-bag-filter]");
   if (!input) return;
-  const apply = () => {
-    const needle = input.value.trim().toLowerCase();
+  const countEl = root.querySelector("[data-bag-count]");
+  const apply = (announce) => {
+    const rawVal = input.value.trim();
+    const needle = rawVal.toLowerCase();
+    let total = 0;
+    let matched = 0;
     root.querySelectorAll(".inv-grid .icell").forEach((c) => {
       const name = (c.getAttribute("data-name") || "").toLowerCase();
+      if (name) total += 1;
+      const hit = !needle || name.includes(needle);
+      if (name && hit) matched += 1;
       c.classList.toggle("inv-dim", !!needle && !name.includes(needle));
     });
+    if (countEl) countEl.textContent = needle ? matched + " of " + total + " items match" : "";
+    if (announce) {
+      announceStatus(
+        needle
+          ? (matched ? "Showing " + plural(matched, "matching item") + " of " + total : 'No items match "' + rawVal + '"')
+          : "Showing all " + plural(total, "item"),
+      );
+    }
   };
   input.addEventListener("input", () => {
     setQuery({ bagq: input.value || "" });
-    apply();
+    apply(true);
   });
-  apply();
+  apply(false);
 }
 
 // ---- Activity ---------------------------------------------------------------------------------
@@ -437,9 +505,26 @@ export default {
   render(ctx) {
     const roster = ctx.get("/api/v2/roster");
     const wait = pendingRead(roster, 3);
-    if (wait) return html`<a class="mb-back" href="#/members">Members</a><h1>${ctx.params.name}</h1>${wait}`;
+    if (wait) {
+      const loading = readState(roster) === "loading";
+      const head = pageHead({
+        back: { href: "#/members", label: "Members" },
+        title: ctx.params.name,
+        summary: loading ? "Reading member status..." : html`Member status is ${notMeasured()}: the world did not answer.`,
+        tone: loading ? "" : "bad",
+      });
+      return html`${head}${wait}`;
+    }
     const m = byName(roster.data.members).get(ctx.params.name);
-    if (!m) return html`<a class="mb-back" href="#/members"><i class="ph ph-caret-left" aria-hidden="true"></i>Members</a><h1>${ctx.params.name}</h1>${state("empty", "No member is called " + ctx.params.name, "Names come from the roster the server reports: the families and the guilds they are in.")}`;
+    if (!m) {
+      const head = pageHead({
+        back: { href: "#/members", label: "Members" },
+        title: ctx.params.name,
+        summary: "No member named " + ctx.params.name + " was found in the roster.",
+        tone: "warn",
+      });
+      return html`${head}${state("empty", "No member is called " + ctx.params.name, "Names come from the roster the server reports: the families and the guilds they are in.")}`;
+    }
     return html`${header(m, roster.data.checked_at, { sp: ctx.get(WATCH_READ), op: ctx.get(WATCH_OPERATOR) })}${tabRow(m.name, ctx.params.tab)}${body(ctx, m, roster.data)}`;
   },
   after(main, ctx) {

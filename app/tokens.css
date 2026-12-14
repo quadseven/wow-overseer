@@ -15,6 +15,14 @@
   --color-text: #e9e9ed;
   --color-accent: #9184d9;
   --color-divider: color-mix(in srgb, #e9e9ed 16%, transparent);
+  --color-control-border: #75798c;
+  --color-control-border-hover: #9397ab;
+  --color-chart-bar: #75798c;
+  --color-chart-bar-hover: #9397ab;
+  --color-chart-track: #161826;
+  --color-chart-track-border: #75798c;
+  --color-chart-fill: #9184d9;
+  --color-chart-fill-gold: #c9a13a;
 
   --color-neutral-100: #f3f5fe;
   --color-neutral-200: #e4e7f5;
@@ -93,10 +101,23 @@
   --tip-source: #d2cefd;
   --tip-where: #cfd3e5;
   --tip-bonus: #1eff00;
+  --tip-link: #d2cefd;
+  --tip-link-hover: #e7e5fe;
+
+  /* Stream status badges sit over video frames: dark/crimson in both themes. */
+  --stream-badge-bg: rgba(14, 15, 24, 0.88);
+  --stream-badge-text: #e9e9ed;
+  --stream-badge-warn-text: #f0c869;
+  --stream-badge-live-bg: oklch(0.55 0.19 25);
+  --stream-badge-live-text: #ffffff;
 
   --sidebar-w: 228px;
   --tabbar-h: 60px;
   --header-h: 60px;
+  --tabs-h: 44px;
+  --thumb-h: 56px;
+  --view-bar-h: 60px;
+  --scroll-pad-gap: 12px;
 }
 
 /* Light, by the operator's choice or, with no choice made, by the system. */
@@ -107,6 +128,14 @@
   --color-text: #292b31;
   --color-accent: #796cbf;
   --color-divider: color-mix(in srgb, #292b31 14%, transparent);
+  --color-control-border: #74788c;
+  --color-control-border-hover: #595d6c;
+  --color-chart-bar: #74788c;
+  --color-chart-bar-hover: #595d6c;
+  --color-chart-track: #f3f5fe;
+  --color-chart-track-border: #74788c;
+  --color-chart-fill: #6557ad;
+  --color-chart-fill-gold: #946f00;
   --color-neutral-100: #292b31;
   --color-neutral-200: #3f424d;
   --color-neutral-300: #595d6c;
@@ -159,6 +188,14 @@
     --color-text: #292b31;
     --color-accent: #796cbf;
     --color-divider: color-mix(in srgb, #292b31 14%, transparent);
+    --color-control-border: #74788c;
+    --color-control-border-hover: #595d6c;
+    --color-chart-bar: #74788c;
+    --color-chart-bar-hover: #595d6c;
+    --color-chart-track: #f3f5fe;
+    --color-chart-track-border: #74788c;
+    --color-chart-fill: #6557ad;
+    --color-chart-fill-gold: #946f00;
     --color-neutral-100: #292b31;
     --color-neutral-200: #3f424d;
     --color-neutral-300: #595d6c;

@@ -57,6 +57,7 @@ ATTENTION_SHOWN = 12
 _TIER_TONES = {"OFF": "bad", "PARTIAL": "warn", "ON": "ok"}
 _TIER_RANK = {"OFF": 0, "PARTIAL": 1, "ON": 2}
 _KIND_RANK = {"run": 0, "stalled_family": 1, "stuck": 2, "ghost": 3, "dead": 3}
+_UNSET = object()
 
 
 def _read(label: str, fetch):
@@ -106,7 +107,7 @@ def _realm(eye: dict | None) -> dict | None:
 
 
 def _member(row: dict) -> dict:
-    return {
+    out = {
         "name": row.get("name") or "",
         "class": row.get("class") or "",
         # The roster reads a level nobody saved as 0; here that is null.
@@ -119,6 +120,13 @@ def _member(row: dict) -> dict:
         "doing": row.get("doing") or "",
         "line": row.get("line") or "",
     }
+    if row.get("stuck"):
+        out["stuck"] = True
+        out["stuck_kind"] = row.get("stuck_kind") or ""
+        out["since"] = row.get("since")
+        if row.get("follows"):
+            out["follows"] = row["follows"]
+    return out
 
 
 def _levels(rows: list) -> dict | None:
@@ -330,7 +338,17 @@ def _families(roster: dict) -> list:
 
 
 def _item(
-    kind, severity, subject, problem, since, guild, family, to, life=None
+    kind,
+    severity,
+    subject,
+    problem,
+    since,
+    guild,
+    family,
+    to,
+    life=None,
+    zone=_UNSET,
+    stuck_kind=None,
 ) -> dict:
     row = {
         "id": "%s:%s" % (kind, to["id"]),
@@ -346,6 +364,10 @@ def _item(
     }
     if life is not None:
         row["life"] = life
+    if zone is not _UNSET:
+        row["zone"] = zone or None
+    if stuck_kind is not None:
+        row["stuck_kind"] = stuck_kind
     return row
 
 
@@ -380,6 +402,7 @@ def _roster_attention(roster: dict) -> list:
                 (by_name.get(leader) or {}).get("guild"),
                 key,
                 {"type": "family", "id": key or leader},
+                zone=stall.get("zone") or (by_name.get(leader) or {}).get("zone"),
             )
         )
     # Stuck members lead ordinary dead or ghost rows so death-looping and
@@ -399,6 +422,8 @@ def _roster_attention(roster: dict) -> list:
             row.get("family"),
             {"type": "member", "id": row.get("name") or ""},
             life=row["life"] if row.get("life") in ("ghost", "dead") else None,
+            zone=row.get("zone"),
+            stuck_kind=row.get("stuck_kind") or "",
         )
         for row in stuck
     ]
@@ -421,6 +446,7 @@ def _roster_attention(roster: dict) -> list:
             row.get("guild"),
             row.get("family"),
             {"type": "member", "id": row.get("name") or ""},
+            zone=row.get("zone"),
         )
         for row in down
     ]

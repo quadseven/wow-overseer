@@ -100,7 +100,10 @@ class TheOrderUsesItsRaidLineupRules(unittest.TestCase):
         said = jobs.describe("raid:moltencore")
         self.assertNotIn("does not clear", said)
         self.assertIn("clears it", said)
-        self.assertIn("mod-overseer#640", said)
+        # The recorded private work item's provenance token; the describe
+        # sentence that carries it was scrubbed (#4055 chunk 4), and the
+        # token is stable.
+        self.assertIn("tracker-bb9c0c82", said)
         self.assertIn("only the head", said)
         self.assertNotIn("NOT BUILT YET", said)
 

@@ -118,6 +118,7 @@ log = logging.getLogger("wow-map")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GEO = Geometry.load(HERE)
+ZONE_NAMES = recap.zone_names(GEO.continents)
 # The frozen client talent tables, read once at import exactly as GEO is.
 # `character_talent` stores nothing but spell ids, and acore_world's own
 # talent_dbc and talenttab_dbc are EMPTY tables, so this committed file is
@@ -192,6 +193,14 @@ _AURA_SUPPORT_SPELL_NAMES = {
 }
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_UPSTREAM_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def _fetch_upstream(url: str) -> tuple[int, bytes]:
     # S310: `url` is modelviewer.UPSTREAM plus an allowlisted, charset-checked
     # path - never anything the request wrote - so no scheme other than
@@ -199,11 +208,24 @@ def _fetch_upstream(url: str) -> tuple[int, bytes]:
     req = urllib.request.Request(  # noqa: S310
         url, headers={"User-Agent": modelviewer.USER_AGENT})
     try:
-        with urllib.request.urlopen(  # noqa: S310
+        with _UPSTREAM_OPENER.open(
                 req, timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS) as resp:
-            return resp.status, resp.read()
+            raw_length = resp.headers.get("Content-Length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = -1
+                if content_length > modelviewer.MAX_ASSET_BYTES:
+                    raise ValueError("upstream model asset exceeds size limit")
+            body = resp.read(modelviewer.MAX_ASSET_BYTES + 1)
+            if len(body) > modelviewer.MAX_ASSET_BYTES:
+                raise ValueError("upstream model asset exceeds size limit")
+            return resp.status, body
     except urllib.error.HTTPError as e:
-        return e.code, b""
+        code = e.code
+        e.close()
+        return code, b""
 
 
 MODELS = modelviewer.Store(MODEL_CACHE, _fetch_upstream)
@@ -1328,7 +1350,7 @@ def _item_payload(entry: int) -> dict | None:
     payload = itemsource.build_item(
         entry, shaped, fetched["rows"], craftbook=CRAFTBOOK,
         skill_names={v: k.title() for k, v in goals.SKILL_IDS.items()},
-        dungeons=achievements.MAP_NAMES, zones=recap.zone_names(GEO.continents),
+        dungeons=achievements.MAP_NAMES, zones=ZONE_NAMES,
         costs=ITEM_COSTS)
     with _ITEM_CACHE_LOCK:
         _ITEM_CACHE.put(entry, payload)
@@ -4452,6 +4474,30 @@ def _fetch_streams() -> list:
         return list(cur.fetchall())
 
 
+_SPECTATE_RECOVER_LOCK = threading.Lock()
+
+
+def _watcher_stream_row(rows: list) -> dict | None:
+    for r in rows:
+        if director.is_watcher(str(r.get("character") or "")):
+            return r
+    return None
+
+
+def _read_watcher_stream() -> dict | None:
+    try:
+        return _watcher_stream_row(_fetch_streams())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return None
+        log.exception("spectate: could not read watcher stream state")
+        return None
+    except AttributeError:
+        if not callable(getattr(pymysql, "connect", None)):
+            return None
+        raise
+
+
 def _request_stream(name: str, mode: str) -> None:
     """Ask for a client. REPLACE, so re-watching a character that ended
     earlier reuses its row rather than colliding on the primary key."""
@@ -4888,7 +4934,7 @@ def clip_shelf(ctx) -> dict:
             what="the clip shelf runs") if maps and firsts else [])
         facts = clipledger.loot_facts(
             fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents), runs)
+            ZONE_NAMES, runs)
     root = _clips_root()
     posters = {r["file_name"] for r in rows if root and r.get("file_name")
                and clipcutter.poster_name(r["file_name"])
@@ -5439,6 +5485,7 @@ ROUTE_META = {
     "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/loot": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
     "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
     # /api/runtimeline reads one post-run report per recent run id (#1603), so
@@ -5607,6 +5654,159 @@ def _will_gzip(handler, ctype: str, body: bytes) -> bool:
     )
 
 
+_SEMANTIC_VOLATILE_KEYS = frozenset((
+    "uptime_seconds",
+    "when_seconds",
+    "generated_at",
+    "freshest_seconds",
+    "checked_at",
+))
+_SEMANTIC_HINTS = (
+    b'"uptime_seconds"',
+    b'"when_seconds"',
+    b'"generated_at"',
+    b'"freshest_seconds"',
+    b'"checked_at"',
+    b'"now"',
+    b'"xp_per_hour"',
+    b'"level_60_projection"',
+)
+
+
+def _is_json_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_series_point(pt) -> bool:
+    return isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
+
+
+def _is_series_payload(data: dict) -> bool:
+    return (
+        "basis" in data
+        and isinstance(data.get("level"), list)
+        and isinstance(data.get("xp_per_hour"), list)
+        and ("guild" in data or "xp_per_hour_24h" in data)
+    )
+
+
+def _series_anchor_ts(level: list, xp_per_hour: list):
+    for series in (level, xp_per_hour):
+        if series and _is_series_point(series[-1]):
+            return series[-1][0]
+    return None
+
+
+def _shift_series_points(
+    points: list, anchor_ts, *, endpoints_only: bool = False
+) -> list:
+    if not points:
+        return []
+    if not endpoints_only:
+        return [
+            [pt[0] - anchor_ts, *pt[1:]] if _is_series_point(pt) else pt
+            for pt in points
+        ]
+    shifted = [list(pt) if isinstance(pt, list) else pt for pt in points]
+    for idx in {0, len(shifted) - 1}:
+        pt = shifted[idx]
+        if _is_series_point(pt):
+            pt[0] = pt[0] - anchor_ts
+    return shifted
+
+
+def _normalize_series_projection(proj, anchor_ts) -> tuple[object, bool]:
+    if not (isinstance(proj, dict) and _is_json_number(proj.get("at"))):
+        return proj, False
+    if anchor_ts is not None:
+        return {**proj, "at": proj["at"] - anchor_ts}, True
+    if proj.get("remaining_xp") == 0:
+        return {**proj, "at": 0}, True
+    return proj, False
+
+
+def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
+    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
+    if not _is_series_payload(data):
+        return data, False
+    level = data["level"]
+    xp_per_hour = data["xp_per_hour"]
+    anchor_ts = _series_anchor_ts(level, xp_per_hour)
+    out = dict(data)
+    changed = False
+    if anchor_ts is not None:
+        if xp_per_hour:
+            out["xp_per_hour"] = _shift_series_points(xp_per_hour, anchor_ts)
+            changed = True
+        if level:
+            out["level"] = _shift_series_points(
+                level, anchor_ts, endpoints_only="guild" not in data
+            )
+            changed = True
+    proj, proj_changed = _normalize_series_projection(
+        data.get("level_60_projection"), anchor_ts
+    )
+    if proj_changed:
+        out["level_60_projection"] = proj
+        changed = True
+    return out, changed
+
+
+def _strip_volatile_json(val, depth: int = 0) -> tuple[object, bool]:
+    if isinstance(val, dict):
+        changed = False
+        out = {}
+        for k, v in val.items():
+            if k in _SEMANTIC_VOLATILE_KEYS:
+                changed = True
+                continue
+            if depth == 0 and k == "now" and _is_json_number(v):
+                changed = True
+                continue
+            cleaned, sub_changed = _strip_volatile_json(v, depth + 1)
+            if sub_changed:
+                changed = True
+            out[k] = cleaned
+        return out, changed
+    if isinstance(val, list):
+        changed = False
+        out_list = []
+        for item in val:
+            cleaned, sub_changed = _strip_volatile_json(item, depth + 1)
+            if sub_changed:
+                changed = True
+            out_list.append(cleaned)
+        return out_list, changed
+    return val, False
+
+
+def _json_semantic_digest(body: bytes) -> tuple[bytes, bool]:
+    """Return (sha256_digest, is_semantic) for a JSON body.
+
+    Ignores volatile clock fields and normalizes rolling /api/v2/series
+    timestamps so clock-only rebuilds share a weak ETag and gzip cache entry.
+    Bodies with no volatile fields hash raw bytes directly in one pass.
+    """
+    if not any(hint in body for hint in _SEMANTIC_HINTS):
+        return hashlib.sha256(body).digest(), False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return hashlib.sha256(body).digest(), False
+    semantic = False
+    if isinstance(data, dict):
+        data, series_changed = _normalize_series_payload(data)
+        if series_changed:
+            semantic = True
+    cleaned, stripped = _strip_volatile_json(data, 0)
+    if stripped:
+        semantic = True
+    if not semantic:
+        return hashlib.sha256(body).digest(), False
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).digest(), True
+
+
 def _gzipped(
     handler,
     ctype: str,
@@ -5621,8 +5821,12 @@ def _gzipped(
     is_json = kind == _GZIP_JSON
     cache = _GZIP_JSON_KEPT if is_json else _GZIP_KEPT
     limit = GZIP_JSON_KEPT_MAX if is_json else GZIP_KEPT_MAX
-    body_digest = digest if digest is not None else hashlib.sha256(body).digest()
-    key = (kind, len(body), body_digest)
+    if is_json:
+        body_digest = digest if digest is not None else _json_semantic_digest(body)[0]
+        key = (kind, body_digest)
+    else:
+        body_digest = digest if digest is not None else hashlib.sha256(body).digest()
+        key = (kind, len(body), body_digest)
     with _GZIP_KEPT_LOCK:
         kept = cache.get(key)
         if kept is not None:
@@ -5639,9 +5843,30 @@ def _gzipped(
     return packed
 
 
-def _etag_from_digest(digest: bytes) -> str:
-    """A strong validator from a SHA-256 digest: same bytes, same tag."""
-    return '"' + digest.hex()[:24] + '"'
+def _etag_from_digest(digest: bytes, *, weak: bool = False, gz: bool = False) -> str:
+    """A strong or weak validator from a SHA-256 digest."""
+    suffix = "-gz" if gz else ""
+    prefix = "W/" if weak else ""
+    return f'{prefix}"{digest.hex()[:24]}{suffix}"'
+
+
+def _opaque_etag(tag: str) -> str:
+    t = tag.strip()
+    return t[2:] if t.startswith("W/") else t
+
+
+def _etag_matches(asked: str, tag: str) -> bool:
+    """RFC 9110 weak comparison for If-None-Match."""
+    if not asked or not tag:
+        return False
+    target = _opaque_etag(tag)
+    for part in asked.split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if candidate == "*" or _opaque_etag(candidate) == target:
+            return True
+    return False
 
 
 def _etag(body: bytes) -> str:
@@ -5671,6 +5896,13 @@ def _fetch_decree() -> dict:
     with realmread.Session(_connect) as rd:
         roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
                               what="overseer_roster")
+        # THE OUTCOME ROWS ARE INDEX-BACKED. `idx_source_id (source, id)`,
+        # shipped by the worldserver's own migrations and ensured in bridge.py
+        # (_ensure_command_source_index), answers this as a backward scan of
+        # this surface's own entries, newest first. With no key led by
+        # `source`, ORDER BY id DESC walks the primary key back through the
+        # whole table when this console's rows sit deep in it - the walk
+        # _fetch_guild_routes ordered out of its own read.
         command_rows = rd.rows(
             "SELECT id, target_name, command, kind, status, detail, "
             "source, created_at FROM overseer_command WHERE source = %s "
@@ -5679,13 +5911,27 @@ def _fetch_decree() -> dict:
         # THE NEWEST JOB ROW PER CHARACTER, FROM ANY SOURCE. The goal loop
         # and the Discord bridge write job rows too, and this is what lets
         # decree.py tell "a later order replaced it" from "it never took".
-        # Include the equality-constrained leading index key in GROUP BY so
-        # MySQL can use its loose index group-by path. `kind` is fixed to
-        # 'job', so grouping on it does not change the per-target result.
-        newest_job_rows = rd.rows(
-            "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY kind, target_name",
-            (), what="overseer_command")
+        # Scope to the targets and ID tail present in command_rows so
+        # idx_kind_target_id (kind, target_name, id) scans only active targets
+        # in the recent tail; skip the read when command_rows has no job rows.
+        job_rows = [
+            r for r in command_rows
+            if str(r.get("kind") or "") == decree.JOB_KIND and r.get("target_name")
+        ]
+        if job_rows:
+            job_targets = sorted({str(r["target_name"]) for r in job_rows})
+            min_job_id = min(int(r.get("id") or 0) for r in job_rows)
+            holes = ", ".join(["%s"] * len(job_targets))
+            newest_job_sql = (
+                "SELECT target_name, MAX(id) AS id FROM overseer_command "
+                "WHERE kind = 'job' AND target_name IN ({holes}) AND id >= %s "
+                "GROUP BY kind, target_name"
+            )
+            newest_job_rows = rd.rows(
+                newest_job_sql.format(holes=holes),  # noqa: S608 - placeholders only, values bound
+                (*job_targets, min_job_id), what="overseer_command")
+        else:
+            newest_job_rows = []
         _with_family(rd, roster_rows)
         # The campaign queue (#209). The bridge's table, so a realm whose
         # bridge predates it reads as nothing queued.
@@ -6448,7 +6694,8 @@ class Handler(BaseHTTPRequestHandler):
         # The zone REGIONS, built from zones.json by tools/gen_shapes.py.
         # Served rather than inlined so the page and the dots keep reading
         # the same committed geometry.
-        self._send_file("shapes.json", "application/json")
+        self._send_file("shapes.json", "application/json",
+                        cache_control="public, max-age=86400")
 
     @_get_route("realm query failed")
     def _realm(_query: dict, _ctx) -> tuple[int, dict]:
@@ -6648,7 +6895,7 @@ class Handler(BaseHTTPRequestHandler):
                                       guild_sizes=_fetch_guild_sizes(names))
         payload["provenance"] = recap.provenance_index(
             equip_rows, fetched["equipment_rows"], achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents))
+            ZONE_NAMES)
         return 200, payload
 
     @_get_route("raid goals query failed")
@@ -6712,7 +6959,7 @@ class Handler(BaseHTTPRequestHandler):
         fetched = _fetch_loot()
         council = fetched.get("council_rows") or []
         payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
+            fetched["rows"], ZONE_NAMES,
             items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
             council=lootcouncil.by_item_guid(council),
             clips=fetched.get("clips"))
@@ -6887,7 +7134,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = runtimeline.build_run_timeline(
             fetched["rows"], fetched["families"], present=fetched["present"],
             deaths=fetched["deaths"], bosses=fetched["bosses"],
-            zones=recap.zone_names(GEO.continents), reports=fetched["reports"],
+            zones=ZONE_NAMES, reports=fetched["reports"],
             clips=fetched.get("clips"), path_of=_clip_path)
         return 200, payload
 
@@ -6952,7 +7199,7 @@ class Handler(BaseHTTPRequestHandler):
             items={int(row["entry"]): row for row in item_rows},
             icons=ITEMS.icons, book=ITEMS,
             dungeons=achievements.MAP_NAMES,
-            zones=recap.zone_names(GEO.continents), **fetched)
+            zones=ZONE_NAMES, **fetched)
         payload["board"] = recap.build_lootboard(
             board_map, achievements.MAP_NAMES.get(board_map,
                                                   places.map_name(board_map)),
@@ -7525,7 +7772,13 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > frames.MAX_FRAME_BYTES:
             self._send(413, "application/json", b'{"error": "frame too large"}')
             return
-        body = self.rfile.read(length) if length else b""
+        body = self._read_body_within_deadline(length)
+        if body is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return
+        if len(body) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return
         why = frames.refusal(name, status, body, detail)
         if why:
             # A sentence, not a bare 400: the agent posting these runs on
@@ -7688,7 +7941,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             origin = gearorigin.origins(
                 wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
-                zones=recap.zone_names(GEO.continents))
+                zones=ZONE_NAMES)
         except Exception:
             log.exception("gear origin read failed for %s; the sheet "
                           "draws without origin lines", wanted)
@@ -7925,28 +8178,54 @@ class Handler(BaseHTTPRequestHandler):
         state = _spectate_card(_read_watch_order())
         state["watcher"] = director.WATCHER_NAME
         state["stream"] = family.broadcast_url(director.WATCHER_NAME) or ""
+        recovery = director.recovery_summary(_read_watcher_stream(), time.time())
+        if recovery is not None:
+            state["recovery"] = recovery
         return 200, state
 
     def _spectate_post(self) -> None:
-        """POST /api/spectate - point the camera, or stop it.
+        """POST /api/spectate - point the camera, stop it, or recover its encoder.
 
-        The body carries exactly one of {"run": <id>}, {"character": "<name>"}
-        or {"stop": true}. Behind the operator switch (OPERATOR_ROUTES), not a
-        token: no secret reaches a browser. Each is turned into an order by
-        director (an integer, a name read through parse_watch's grammar, or
-        `off`), so no free text from the request reaches SQL except as that
-        bound, checked value. A different target, or a stop, inside the dwell
-        is a 409 with the wait. Read-then-write, not a transaction: two clicks
-        in the same instant both pass, and the later write wins, which is the
-        same outcome the dwell gives a click one second later.
+        The body carries exactly one of {"run": <id>}, {"character": "<name>"},
+        {"stop": true} or {"recover": true}. Behind the operator switch
+        (OPERATOR_ROUTES), not a token: no secret reaches a browser. Each is
+        turned into an order by director (an integer, a name read through
+        parse_watch's grammar, or `off`), so no free text from the request
+        reaches SQL except as that bound, checked value. A different target, or
+        a stop, inside the dwell is a 409 with the wait. Read-then-write, not a
+        transaction: two clicks in the same instant both pass, and the later
+        write wins, which is the same outcome the dwell gives a click one
+        second later.
         """
         request = self._read_json_body()
         if request is None:
             return
-        given = [k for k in ("run", "character", "stop") if k in request]
+        given = [k for k in ("run", "character", "stop", "recover") if k in request]
         if len(given) != 1:
             self._send(400, "application/json", json.dumps(
-                {"error": "send exactly one of run, character or stop"}).encode())
+                {"error": "send exactly one of run, character, stop or recover"}).encode())
+            return
+        if given[0] == "recover":
+            if request.get("recover") is not True:
+                self._send(400, "application/json", json.dumps(
+                    {"error": "recover must be true"}).encode())
+                return
+            try:
+                with _SPECTATE_RECOVER_LOCK:
+                    row = _watcher_stream_row(_fetch_streams())
+                    verdict = director.recovery_verdict(row, time.time())
+                    if verdict.queue:
+                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                self._send(200, "application/json", json.dumps({
+                    "ok": True,
+                    "recovering": True,
+                    "queued": verdict.queue,
+                    "retry_in": verdict.retry_in,
+                    "estimate_seconds": verdict.estimate_seconds,
+                }).encode())
+            except Exception:
+                log.exception("spectate recovery failed")
+                self._send(503, "application/json", b'{"error": "world unreachable"}')
             return
         if given[0] == "run":
             spec = director.spectate_spec(request.get("run"))
@@ -8034,8 +8313,15 @@ class Handler(BaseHTTPRequestHandler):
             # app (app/api.js) and the seer (vision.py) already send it.
             self._send(415, "application/json", b'{"error": "send application/json"}')
             return None
+        raw = self._read_body_within_deadline(length)
+        if raw is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return None
+        if len(raw) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return None
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(raw)
         except ValueError:
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
@@ -8043,6 +8329,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
         return body
+
+    def _read_body_within_deadline(self, length: int) -> bytes | None:
+        """Read up to `length` body bytes within `self.timeout` seconds total, or None.
+
+        The deadline starts when the body read starts, so a client that
+        trickles one byte at a time cannot hold a server thread past it. A peer
+        that closes early returns the short bytes so the caller can answer 400.
+        """
+        if length <= 0:
+            return b""
+        deadline = time.monotonic() + self.timeout
+        settimeout = getattr(getattr(self, "connection", None), "settimeout", None)
+        pull = getattr(self.rfile, "read1", self.rfile.read)
+        chunks = []
+        remaining = length
+        try:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                if settimeout is not None:
+                    settimeout(left)
+                chunk = pull(min(remaining, 65536))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except TimeoutError:
+            return None
+        finally:
+            if settimeout is not None:
+                settimeout(self.timeout)
+        return b"".join(chunks)
 
     def _send_file(self, name: str, ctype: str, transform=None, path: str = "",
                    cache_control: str = "no-store", *,
@@ -8074,6 +8393,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
+    def _etag_for_get(self, code: int, ctype: str, body: bytes,
+                      cache_control: str, revalidate: bool,
+                      will_gz: bool) -> tuple[str, bytes | None, str]:
+        if not (revalidate and code == 200 and "immutable" not in cache_control
+                and getattr(self, "command", "") == "GET"):
+            return "", None, cache_control
+        if cache_control == "no-store":
+            cache_control = "no-cache"
+        if ctype.split(";")[0].strip() == _GZIP_JSON:
+            digest, weak_tag = _json_semantic_digest(body)
+        else:
+            digest, weak_tag = hashlib.sha256(body).digest(), False
+        return _etag_from_digest(digest, weak=weak_tag, gz=will_gz), digest, cache_control
+
     def _send(self, code: int, ctype: str, body: bytes,
               cache_control: str = "no-store", *,
               revalidate: bool = True,
@@ -8089,19 +8422,13 @@ class Handler(BaseHTTPRequestHandler):
         # front of the pod is configured outside this repo, and a cold load
         # was measured at several MB of plain JSON. The gzipped form gets a
         # "-gz" tag, so the two representations never share a validator.
-        tag = ""
-        digest: bytes | None = None
-        if (revalidate and code == 200 and cache_control == "no-store"
-                and getattr(self, "command", "") == "GET"):
-            cache_control = "no-cache"
-            digest = hashlib.sha256(body).digest()
-            tag = _etag_from_digest(digest)
         will_gz = _will_gzip(self, ctype, body)
+        tag, digest, cache_control = self._etag_for_get(
+            code, ctype, body, cache_control, revalidate, will_gz
+        )
         if tag:
-            if will_gz:
-                tag = tag[:-1] + '-gz"'
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
-            if tag in [t.strip() for t in asked.split(",")]:
+            if _etag_matches(asked, tag):
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", cache_control)
@@ -8178,9 +8505,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self) -> None:
         # Every response, however it was built, says not to leak the page's
-        # address and not to be indexed (basepath.PRIVACY_HEADERS): the one
-        # place all of them pass through, so a new response cannot forget.
-        for name, value in basepath.PRIVACY_HEADERS:
+        # address and not to be indexed (basepath.PRIVACY_HEADERS), and carries
+        # the baseline browser security headers (basepath.SECURITY_HEADERS):
+        # the one place all of them pass through, so a new response cannot forget.
+        for name, value in (*basepath.PRIVACY_HEADERS, *basepath.SECURITY_HEADERS):
             self.send_header(name, value)
         # The same one place closes a kept-alive connection whose request
         # body is still (partly) on the socket. send_header sets

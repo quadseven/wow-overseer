@@ -218,6 +218,14 @@ The bar holds at every stage. A spec for a deployed service states replicas, spr
 
 <!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
 <!-- repo-specific below -->
+<!-- BEGIN fleet-rules v1.4.0 (managed by Pulumi): this block is replaced on every provisioning run. Edit below the END line. -->
+## Fleet rules
+
+This repo follows the fleet rules, version 1.4.0. Sessions with the fleet plugin load them; any other engine reads the fleet's `FLEET.md` at that version.
+
+When a pitfall costs a retry or a wrong turn, add one line under `## Pitfalls` below in the same PR, plus a regression test or check where code can catch it. When this file or `README.md` is wrong, stale or missing a needed step (a wrong name, a dead path, a command that fails, a status no longer true), fix it in the same PR and update its "Last checked against the code" date when it has one. File an improvement outside the task as a ticket under the repo's epic.
+<!-- END fleet-rules -->
+
 
 # wow-overseer
 
@@ -329,3 +337,4 @@ Each line comes from review findings and failed CI runs on pull requests opened 
 - Unescaped HTML in `app/`: a non-literal value written with `innerHTML` or `insertAdjacentHTML` draws `elder-js-unescaped-html-sink` (22 findings on 13 PRs: #3397, #3405, #4132, #4147). Set `textContent`, or build the markup with the `html` tag or `esc` from `app/ui.js`, and mark a value already escaped with `// nosemgrep: elder-js-unescaped-html-sink` and the reason.
 - Swallowed failures: `except Exception:` that returns an empty default, or a bare `return` on a skip, makes a fault look like an empty answer (50 findings on about 30 PRs, 14 in `bridge.py`: #3870, #3948, #4148). Catch the exceptions the call can raise, log the rest with `log.exception`, and let the caller tell a failure from nothing.
 - Removed or flipped assertions the ticket does not name draw `weakened-test` (36 findings on 25 PRs: #3788, #3842, #4228). Name each removed test in the PR body with the ticket line that removes its behavior.
+- A pin sweep that greps whole references misses the pins that assert bare digits: an `assertIn` on a four-digit number alone kept failing after a scrub replaced the reference it named with a provenance token (2 hits on chunk 4 of #4055, plus one edit made against a coincidental match whose runtime source was a different file). Sweep test literals for the number alone and read each hit's runtime source before editing it.

@@ -25,7 +25,146 @@ let message = "";
 
 // The one <video> and its player, kept across redraws for the reason clips keep
 // theirs: rebuilding the element would drop the connection and restart it.
-const kept = { video: null, player: null, url: "", status: null };
+const kept = {
+  video: null,
+  player: null,
+  url: "",
+  status: null,
+  recovery: null,
+  recRow: null,
+  recText: null,
+  recAttempt: null,
+  recBar: null,
+  recFill: null,
+  retryBtn: null,
+};
+
+// Bounded exponential backoff (seconds) for Watcher WHEP recovery episodes.
+const RETRY_DELAYS = [3, 6, 12, 20, 25];
+const RECOVERABLE_CODES = new Set(["http_404", "webrtc_failed", "webrtc_disconnected"]);
+const rec = {
+  attempt: 0,
+  requested: false,
+  recovering: false,
+  exhausted: false,
+  remaining: 0,
+  stepTotal: 0,
+  retryTimer: null,
+  tickTimer: null,
+};
+
+function clearTimers() {
+  if (rec.retryTimer !== null) { clearTimeout(rec.retryTimer); rec.retryTimer = null; }
+  if (rec.tickTimer !== null) { clearInterval(rec.tickTimer); rec.tickTimer = null; }
+}
+
+function progressPercent() {
+  if (!rec.attempt || !rec.stepTotal) return 0;
+  const stepDone = Math.max(0, rec.stepTotal - rec.remaining) / rec.stepTotal;
+  const pct = Math.round(((rec.attempt - 1 + stepDone) / RETRY_DELAYS.length) * 100);
+  return Math.max(0, Math.min(100, pct));
+}
+
+function renderRecovery() {
+  if (!kept.recovery) return;
+  if (rec.recovering) {
+    const pct = progressPercent();
+    kept.recovery.hidden = false;
+    kept.recRow.hidden = false;
+    kept.recText.textContent = "Watcher reconnecting, about " + rec.remaining + " s";
+    kept.recAttempt.textContent = "Attempt " + rec.attempt + " of " + RETRY_DELAYS.length;
+    kept.recBar.hidden = false;
+    kept.recBar.setAttribute("aria-valuenow", String(pct));
+    if (kept.recFill && kept.recFill.style) kept.recFill.style.width = pct + "%";
+    kept.retryBtn.hidden = true;
+    if (kept.status) kept.status.hidden = true;
+  } else if (rec.exhausted) {
+    kept.recovery.hidden = false;
+    kept.recRow.hidden = false;
+    kept.recText.textContent = "Watcher stream did not come back after " + RETRY_DELAYS.length + " attempts.";
+    kept.recAttempt.textContent = "";
+    kept.recBar.hidden = true;
+    kept.retryBtn.hidden = false;
+    if (kept.status) kept.status.hidden = true;
+  } else {
+    kept.recovery.hidden = true;
+    kept.recBar.hidden = true;
+    kept.retryBtn.hidden = true;
+    if (kept.status) kept.status.hidden = false;
+  }
+}
+
+function resetRecovery() {
+  clearTimers();
+  rec.attempt = 0;
+  rec.requested = false;
+  rec.recovering = false;
+  rec.exhausted = false;
+  rec.remaining = 0;
+  rec.stepTotal = 0;
+  renderRecovery();
+}
+
+function requestEncoderRecovery() {
+  if (rec.requested) return;
+  rec.requested = true;
+  // HTTP 403 (operator actions off) or network failures still allow local WHEP retries.
+  post(READ, { recover: true }).catch(() => {});
+}
+
+function scheduleRecovery() {
+  if (!kept.url || !kept.player) return;
+  if (rec.retryTimer !== null) return;
+  if (rec.attempt >= RETRY_DELAYS.length) {
+    clearTimers();
+    rec.recovering = false;
+    rec.exhausted = true;
+    renderRecovery();
+    return;
+  }
+  const delaySec = RETRY_DELAYS[rec.attempt];
+  rec.attempt += 1;
+  rec.recovering = true;
+  rec.exhausted = false;
+  rec.remaining = delaySec;
+  rec.stepTotal = delaySec;
+  requestEncoderRecovery();
+  renderRecovery();
+  clearTimers();
+  rec.tickTimer = setInterval(() => {
+    if (!rec.recovering || !kept.url || !kept.player) {
+      if (rec.tickTimer !== null) { clearInterval(rec.tickTimer); rec.tickTimer = null; }
+      return;
+    }
+    if (rec.remaining > 1) {
+      rec.remaining -= 1;
+      renderRecovery();
+    }
+    if (rec.remaining <= 1 && rec.tickTimer !== null) {
+      clearInterval(rec.tickTimer);
+      rec.tickTimer = null;
+    }
+  }, 1000);
+  rec.retryTimer = setTimeout(() => {
+    clearTimers();
+    if (!kept.url || !kept.player) return;
+    kept.player.stop();
+    kept.player.start("the camera", kept.url);
+  }, delaySec * 1000);
+}
+
+function retryStreamNow() {
+  if (!kept.url || !kept.player) return;
+  resetRecovery();
+  kept.player.stop();
+  kept.player.start("the camera", kept.url);
+}
+
+function hideWaitLine() {
+  if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+    document.querySelectorAll("[data-spectate-wait]").forEach((n) => { n.hidden = true; });
+  }
+}
 
 function camera(read) { return read && read.data ? read.data : null; }
 function operatorOn(read) { return !!(read && read.data && read.data.enabled); }
@@ -287,27 +426,79 @@ export function bind(main) {
     kept.video.muted = true;
     kept.video.setAttribute("playsinline", "");
     kept.video.controls = true;
+    kept.recovery = document.createElement("div");
+    kept.recovery.className = "sp-rec";
+    kept.recovery.setAttribute("data-spectate-recovery", "");
+    kept.recovery.hidden = true;
+    kept.recRow = document.createElement("div");
+    kept.recRow.className = "sp-rec-row";
+    kept.recText = document.createElement("span");
+    kept.recText.className = "sp-rec-text";
+    kept.recText.setAttribute("data-spectate-rec-text", "");
+    kept.recAttempt = document.createElement("span");
+    kept.recAttempt.className = "muted sp-rec-attempt";
+    kept.recAttempt.setAttribute("data-spectate-rec-attempt", "");
+    if (typeof kept.recRow.append === "function") kept.recRow.append(kept.recText, kept.recAttempt);
+    kept.recBar = document.createElement("div");
+    kept.recBar.className = "sp-rec-bar";
+    kept.recBar.setAttribute("role", "progressbar");
+    kept.recBar.setAttribute("aria-valuemin", "0");
+    kept.recBar.setAttribute("aria-valuemax", "100");
+    kept.recBar.setAttribute("aria-valuenow", "0");
+    kept.recBar.setAttribute("aria-label", "Watcher stream recovery progress");
+    kept.recBar.hidden = true;
+    kept.recFill = document.createElement("div");
+    kept.recFill.className = "sp-rec-fill";
+    if (typeof kept.recBar.append === "function") kept.recBar.append(kept.recFill);
+    kept.retryBtn = document.createElement("button");
+    kept.retryBtn.type = "button";
+    kept.retryBtn.className = "btn btn-secondary sp-btn sp-retry";
+    kept.retryBtn.setAttribute("data-spectate-retry", "");
+    kept.retryBtn.textContent = "Retry stream";
+    kept.retryBtn.hidden = true;
+    if (typeof kept.retryBtn.addEventListener === "function") {
+      kept.retryBtn.addEventListener("click", retryStreamNow);
+    }
+    if (typeof kept.recovery.append === "function") kept.recovery.append(kept.recRow, kept.recBar, kept.retryBtn);
     kept.status = document.createElement("p");
     kept.status.className = "muted sp-note";
-    kept.player = makePlayer(kept.video, (text) => {
+    kept.player = makePlayer(kept.video, (text, kind, detail) => {
+      hideWaitLine();
+      const code = detail && typeof detail.code === "string" ? detail.code : "";
+      if (kind === "live" || code === "live") {
+        resetRecovery();
+        kept.status.textContent = text;
+        return;
+      }
+      if (RECOVERABLE_CODES.has(code)) {
+        kept.status.textContent = "";
+        scheduleRecovery();
+        return;
+      }
+      if (rec.recovering && kind === "") return;
+      if (rec.recovering || rec.exhausted) resetRecovery();
       kept.status.textContent = text;
-      // The player has its own word now, so the "starting" line goes.
-      document.querySelectorAll("[data-spectate-wait]").forEach((n) => { n.hidden = true; });
     });
   }
-  if (kept.video.parentElement !== slot) slot.append(kept.video, kept.status);
+  if (kept.video.parentElement !== slot) slot.append(kept.video, kept.recovery, kept.status);
   // A redraw draws the "starting" line again; once the player has spoken it stays hidden.
-  if (kept.status.textContent && typeof slot.querySelector === "function") {
+  if ((kept.status.textContent || rec.recovering || rec.exhausted) && typeof slot.querySelector === "function") {
     const wait = slot.querySelector("[data-spectate-wait]");
     if (wait) wait.hidden = true;
   }
   if (kept.url !== url) {
+    resetRecovery();
     kept.url = url;
     kept.player.start("the camera", url);
   }
 }
 
 export function stopPicture() {
+  resetRecovery();
   if (kept.player && kept.url) kept.player.stop();
   kept.url = "";
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pagehide", stopPicture);
 }

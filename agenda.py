@@ -834,6 +834,8 @@ def stall_blocker(leader: str, now: dict | None) -> str:
     doing = str(now.get("doing") or "").strip()
     waiting = str(now.get("waiting") or "").strip()
     if not doing or doing in ("Idle", "Stalled"):
+        if waiting and waiting != "no errand and no hold found":
+            return "%s: %s." % (leader, waiting.rstrip("."))
         return (
             "Nothing the bridge recorded says why: %s has no errand and no hold."
             % leader

@@ -9,6 +9,7 @@
 import {
   html,
   raw,
+  copyButton,
   isHttps,
   kpi,
   notMeasured,
@@ -94,10 +95,10 @@ function bridgePanel(data, now) {
   const reason = (data.unmeasured && data.unmeasured.bridge) || "";
   const commit = (!b.commit || b.commit === "unknown")
     ? unmeasuredText("unknown", reason)
-    : html`<code data-copy="${b.commit}" title="Tap to copy the full commit">${b.short || b.commit.slice(0, 12)}</code>`;
+    : copyButton({ value: b.commit, preview: b.short || b.commit.slice(0, 12), label: "Commit", title: "Copy the full commit" });
   const digest = (!b.digest || b.digest === "unknown")
     ? notMeasured("unknown")
-    : html`<code data-copy="${b.digest}" title="Tap to copy the full digest">${shortDigest(b.digest)}</code>`;
+    : copyButton({ value: b.digest, preview: shortDigest(b.digest), label: "Image", title: "Copy the full digest" });
   const rolled = (!b.deployed_at || b.deployed_at === "unknown")
     ? notMeasured("unknown")
     : since(b.deployed_seconds !== undefined && b.deployed_seconds !== null ? b.deployed_seconds : b.deployed_at, now);
@@ -121,10 +122,10 @@ function realmPanel(data, now) {
     : stateWord(r.state);
   const modCommit = (!r.module_commit || r.module_commit === "unknown")
     ? unmeasuredText("unknown", reason)
-    : html`<code data-copy="${r.module_commit}" title="Tap to copy the full commit">${r.module_commit.slice(0, 12)}</code>`;
+    : copyButton({ value: r.module_commit, preview: r.module_commit.slice(0, 12), label: "mod-overseer", title: "Copy the full commit" });
   const coreRev = (!r.core_revision || r.core_revision === "unknown")
     ? notMeasured("unknown")
-    : html`<code data-copy="${r.core_revision}" title="Tap to copy the full revision">${r.core_revision.slice(0, 12)}</code>`;
+    : copyButton({ value: r.core_revision, preview: r.core_revision.slice(0, 12), label: "Core", title: "Copy the full revision" });
   const started = (!r.started_at || r.started_at === "unknown")
     ? notMeasured("unknown")
     : since(r.started_at, now);

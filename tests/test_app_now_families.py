@@ -363,6 +363,29 @@ class AStalledFamilySaysWhyOnce(unittest.TestCase):
         (warn,) = [n for n in card.walk() if "warn" in n.classes]
         self.assertEqual(warn.all_text(), "Held: STALLED: odd, but the realm's words.")
 
+    def test_stalled_desktop_rail_card_shows_stall_text_without_duplicate_prefix(self):
+        agendas = {
+            "Grug": agenda("Grug", stalled=False),
+            "Zug": dict(
+                agenda("Zug", stalled=True),
+                stall_line=STALL_LINE,
+                stall_blocker=BLOCKER,
+            ),
+            "Mok": agenda("Mok", stalled=False),
+        }
+        tree = Tree(render(["Grug", "Zug", "Mok"], agendas))
+        (row,) = tree.find("families")
+        zug_rail, mok_rail = rail_cards(row)
+        self.assertEqual(zug_rail.all_text().count("STALLED"), 1)
+        self.assertIn("is-stalled", zug_rail.classes)
+        (stall,) = [n for n in zug_rail.walk() if "rail-stall" in n.classes]
+        self.assertIn("warn", stall.classes)
+        self.assertEqual(
+            stall.all_text(),
+            "No quest, level or gear change for 2 hours. " + BLOCKER,
+        )
+        self.assertEqual([n for n in mok_rail.walk() if "rail-stall" in n.classes], [])
+
 
 @needs_node
 class CardsStaySiblingsInEveryState(unittest.TestCase):
@@ -392,7 +415,7 @@ class CardsStaySiblingsInEveryState(unittest.TestCase):
         self.assertIn(sneaky, cards[0].all_text())
         (card,) = rail_cards(row)
         self.assertIn(sneaky, card.all_text())
-        self.assertEqual(len(tree.find("rail-stage")), 1)
+        self.assertEqual(len(tree.find("rail-stage-btn")), 1)
 
 
 class TheRowFitsAPhone(unittest.TestCase):
@@ -442,8 +465,11 @@ class ThePlayerLayout(unittest.TestCase):
     def test_the_live_badge_is_a_red_pill_at_the_top_left(self):
         self.assertIn("left: 8px", self.rule(".st-badge"))
         body = self.rule('.st-pic[data-state="live"] .st-badge')
-        self.assertIn("oklch(0.55 0.19 25)", body)
-        self.assertIn("color: #fff", body)
+        self.assertIn("var(--stream-badge-live-bg)", body)
+        self.assertIn("var(--stream-badge-live-text)", body)
+        tokens = (HERE / "app" / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--stream-badge-live-bg: oklch(0.55 0.19 25);", tokens)
+        self.assertIn("--stream-badge-live-text: #ffffff;", tokens)
 
     def test_the_picture_has_a_bottom_scrim_under_its_controls(self):
         body = self.rule(".st-pic::after")
@@ -462,9 +488,9 @@ class ThePlayerLayout(unittest.TestCase):
 
     def test_the_rail_is_a_column_of_whole_card_buttons(self):
         self.assertIn("flex-direction: column", self.rule(".fam-rail"))
-        body = self.rule(".rail-stage")
-        self.assertIn("cursor: pointer", body)
-        self.assertIn("width: 100%", body)
+        self.assertIn("width: 100%", self.rule(".fam-rail-card"))
+        self.assertIn("cursor: pointer", self.rule(".rail-meta"))
+        self.assertIn("cursor: pointer", self.rule(".rail-stage-btn"))
 
     def test_rail_thumbs_hide_the_fullscreen_button(self):
         self.assertIn("display: none", self.rule(".rail-thumb .st-full"))
@@ -476,6 +502,12 @@ class ThePlayerLayout(unittest.TestCase):
         body = self.rule(".rail-head")
         self.assertIn("-webkit-line-clamp: 2", body)
         self.assertIn("overflow: hidden", body)
+
+    def test_the_rail_stall_reason_clamps_to_two_lines(self):
+        body = self.rule(".rail-stall")
+        self.assertIn("-webkit-line-clamp: 2", body)
+        self.assertIn("overflow: hidden", body)
+        self.assertIn("color: var(--warn)", body)
 
 
 @needs_node
@@ -568,7 +600,7 @@ class ThePlayerWall(unittest.TestCase):
         )
         (row,) = tree.find("families")
         (card,) = rail_cards(row)
-        (button,) = [n for n in card.walk() if "rail-stage" in n.classes]
+        (button,) = [n for n in card.walk() if "rail-stage-btn" in n.classes]
         self.assertEqual(button.tag, "button")
         self.assertEqual(button.attrs.get("data-stage-fam"), "Zug")
         self.assertEqual(

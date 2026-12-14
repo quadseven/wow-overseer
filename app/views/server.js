@@ -5,7 +5,7 @@
 // the eye's own age is printed under the line, so a stale eye never renders
 // as a clean green verdict on a page that refreshes every 30 seconds.
 
-import { html, ago, kpi, state } from "../ui.js";
+import { html, ago, bindCopyButtons, kpi, notMeasured, pageHead, readState, state } from "../ui.js";
 import * as D from "./now/data.js";
 import { READ as UPSTREAM, upstreamSection } from "./upstream.js";
 import { READ as WHATS_LIVE, whatsLiveSection } from "./whatslive.js";
@@ -54,7 +54,7 @@ function tierRow(t, strip) {
   return html`<div class="tier"><span class="b">${tierName(t)}</span><span class="tier-state" style="color:${color}"><span class="rdot" style="background:${color}" aria-hidden="true"></span>${word}${value ? html` <span class="dim num">${value}</span>` : ""}</span><div class="tier-text"><details class="tier-detail"><summary class="muted">${headlineText(t)}</summary></details>${t.switch ? html`<span class="warn">${t.switch}</span>` : ""}</div></div>`;
 }
 
-function verdictBand(e, now) {
+function verdictState(e, now) {
   const tiers = e.tiers || [];
   const age = ageOf(e.generated_at, now);
   const stale = age === null || age > STALE_AFTER;
@@ -70,6 +70,34 @@ function verdictBand(e, now) {
     );
     line = (offenders.length === tiers.length ? "Realm down: " : "Realm partial: ") + names.join(", ");
   }
+  return { tiers, age, stale, offenders, tone, line };
+}
+
+function serverSummary(read, now) {
+  if (D.ok(read)) {
+    const v = verdictState(read.data, now);
+    if (!v.tiers.length) return { summary: html`Server tiers are ${notMeasured()}.`, tone: "warn" };
+    if (!v.offenders.length) {
+      if (v.stale) {
+        const summary = v.age === null
+          ? html`All ${v.tiers.length} tiers are up, but eye read time is ${notMeasured()}.`
+          : "All " + v.tiers.length + " tiers are up, but the eye reading is stale (" + ago(v.age) + ").";
+        return { summary, tone: v.tone };
+      }
+      return { summary: "All " + v.tiers.length + " tiers are up; eye read " + ago(v.age) + ".", tone: v.tone };
+    }
+    const onCount = v.tiers.length - v.offenders.length;
+    return {
+      summary: v.line + " (" + onCount + " of " + v.tiers.length + " tiers on).",
+      tone: v.tone,
+    };
+  }
+  if (readState(read) === "loading") return { summary: "Reading server tiers...", tone: "" };
+  return { summary: html`Server tiers are ${notMeasured()}: the world did not answer.`, tone: "bad" };
+}
+
+function verdictBand(e, now) {
+  const { tiers, age, stale, offenders, tone, line } = verdictState(e, now);
   const count = offenders.length
     ? tiers.length - offenders.length + " of " + tiers.length + " tiers on."
     : "All " + tiers.length + " tiers reporting.";
@@ -118,15 +146,15 @@ export default {
     } else {
       body = state("error", "The world did not answer", "The server tiers could not be read, so none of them is shown as up.");
     }
-    return html`<a class="back" href="#/now"><i class="ph ph-caret-left" aria-hidden="true"></i>Now</a><h1>Server</h1><nav class="sv-chips" aria-label="On this page"><button type="button" class="chip" data-goto="sv-tiers">Tiers</button><button type="button" class="chip" data-goto="sv-live">What's live</button><button type="button" class="chip" data-goto="sv-upstream">Upstream</button></nav>${body}${whatsLiveSection(ctx.get(WHATS_LIVE), now)}${upstreamSection(ctx.get(UPSTREAM), now)}`;
+    const { summary, tone } = serverSummary(read, now);
+    const nav = html`<nav class="sv-chips" aria-label="On this page"><button type="button" class="chip" data-goto="sv-tiers">Tiers</button><button type="button" class="chip" data-goto="sv-live">What's live</button><button type="button" class="chip" data-goto="sv-upstream">Upstream</button></nav>`;
+    return html`${pageHead({ title: "Server", back: { href: "#/now", label: "Now" }, summary, tone, extra: nav })}${body}${whatsLiveSection(ctx.get(WHATS_LIVE), now)}${upstreamSection(ctx.get(UPSTREAM), now)}`;
   },
   after(main) {
     main.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => {
       const el = document.getElementById(b.getAttribute("data-goto"));
       if (el) jumpToTarget(el);
     }));
-    main.querySelectorAll("[data-copy]").forEach((el) => el.addEventListener("click", () => {
-      if (navigator.clipboard) navigator.clipboard.writeText(el.getAttribute("data-copy"));
-    }));
+    bindCopyButtons(main);
   },
 };

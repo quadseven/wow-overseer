@@ -323,7 +323,10 @@ class AStuckErrandLosesTheSlot(unittest.TestCase):
         d = decide(column="vendor", holder=holder("economy", "vendor", 0.0), now=612.0)
         self.assertIn("612s", d.reason)
         self.assertIn("past its 300s lease", d.reason)
-        self.assertIn("infra#3703", d.reason)
+        # The recorded private work item's provenance token; the reason
+        # that carries it was scrubbed (#4055 chunk 4), and the token is
+        # stable.
+        self.assertIn("tracker-8cabd791", d.reason)
 
     def test_one_second_before_the_lease_is_still_a_wait(self):
         d = decide(column="vendor", holder=holder("economy", "vendor", 0.0), now=299.0)
@@ -538,7 +541,10 @@ class AStaleErrandCanYieldToAnIdleDrive(unittest.TestCase):
         self.assertEqual(townslot.SLOT_CLEAR, clear.verdict)
         self.assertEqual(holder("", "vendor", 0.0), clear.release)
         self.assertFalse(clear.writes)
-        self.assertIn("infra#3728", clear.reason)
+        # The recorded private work item's provenance token; the reason
+        # that carries it was scrubbed (#4055 chunk 4), and the token is
+        # stable.
+        self.assertIn("tracker-2ecc0e42", clear.reason)
 
     def test_a_live_vendor_inside_its_lease_is_preserved(self):
         slot = townslot.Slot(releasable=economy)

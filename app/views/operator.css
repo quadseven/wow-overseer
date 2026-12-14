@@ -39,10 +39,12 @@
 .op-sent { list-style: none; margin: 0; padding: 0; font-size: var(--fs-2); overflow-wrap: anywhere; }
 .op-sending { display: flex; gap: 8px; align-items: center; min-height: 44px; color: var(--color-neutral-300); }
 
+.op-footer, .op-footer-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .op-answer {
   display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--line, var(--color-divider)); overflow-wrap: anywhere;
 }
+.op-answer[tabindex="-1"]:focus-visible, .op-answer:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .op-answer i { font-size: 18px; flex-shrink: 0; margin-top: 1px; color: var(--icon, var(--color-neutral-400)); }
 .op-answer .t { font-weight: 500; }
 .op-answer .b { color: var(--color-neutral-300); text-wrap: pretty; }
@@ -73,10 +75,10 @@
 .op-rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .op-rank-item {
   display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 6px 6px 6px 10px;
-  border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--color-divider);
+  border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--color-control-border);
   cursor: grab; touch-action: manipulation;
 }
-.op-rank-item:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.op-rank-item:hover { box-shadow: inset 0 0 0 1px var(--color-control-border-hover); }
 .op-rank-item[draggable="true"]:active { cursor: grabbing; }
 .op-rank-n { flex-shrink: 0; width: 1.5em; text-align: right; color: var(--color-neutral-400); font-variant-numeric: tabular-nums; }
 .op-rank-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
@@ -84,6 +86,9 @@
 .op-rank-sentence { font-size: var(--fs-1); color: var(--color-neutral-400); text-wrap: pretty; overflow-wrap: anywhere; }
 .op-rank-moves { display: flex; gap: 2px; flex-shrink: 0; }
 .op-rank-btn { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+.op-rank-handle { cursor: grab; color: var(--color-neutral-400); }
+.op-rank-handle:active:not(:disabled) { cursor: grabbing; }
+.op-rank-grip { display: block; flex-shrink: 0; }
 /* The drag hint is dropped where the pointer is a finger: there is no
    drag to hint at, and the arrows say the rest by being on screen. */
 @media (pointer: coarse) {
