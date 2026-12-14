@@ -37749,17 +37749,48 @@ def _run_wipe_context(runs: list[dict]) -> dict:
     }
 
 
+# The inside roster is bound in one IN clause per death read; a roster larger
+# than this makes a single statement too wide, so the list is read in bounded
+# batches and the rows are re-issued in id order.
+_DEATH_READ_BATCH = 100
+
+
 def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
-    """Read the slow-window death facts for the current inside members."""
-    holes = ",".join(["%s"] * len(names))
-    cur.execute(
-        "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
-        "WHERE character_name IN ({holes}) "
-        "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
-        (*names, deathloop.SLOW_READ_SECONDS),
-    )
-    return list(cur.fetchall())
+    """Read the slow-window death facts for the current inside members.
+
+    The name list is read in bounded batches so a big inside roster never
+    produces one statement with hundreds of placeholders. Each batch keeps the
+    same WHERE clause and ORDER BY id, and the combined rows are re-sorted by
+    id so the caller sees exactly the rows a single read would, in the same
+    order, with the same filters.
+    """
+    if not names:
+        return []
+    # Dedupe while preserving first occurrence: an IN clause matches a row once
+    # no matter how often a name is listed, so duplicates add nothing and must
+    # not be fetched twice across batch boundaries.
+    seen: set[str] = set()
+    unique_names: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            unique_names.append(name)
+    rows: list[dict] = []
+    for start in range(0, len(unique_names), _DEATH_READ_BATCH):
+        batch = unique_names[start : start + _DEATH_READ_BATCH]
+        holes = ",".join(["%s"] * len(batch))
+        cur.execute(
+            "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id FROM overseer_death "
+            "WHERE character_name IN ({holes}) "
+            "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
+            (*batch, deathloop.SLOW_READ_SECONDS),
+        )
+        rows.extend(list(cur.fetchall()))
+    rows.sort(key=lambda row: row.get("id", 0))
+    for row in rows:
+        row.pop("id", None)
+    return rows
 
 
 def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
