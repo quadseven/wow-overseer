@@ -441,7 +441,7 @@ class DriveSkill:
     skill_id: int
     target: int
     observed: int
-    beneficiary: str
+    character: str
     stalls: int = 0
     speak: bool = False
 
@@ -1471,7 +1471,7 @@ def _reconcile_skill(row: Mapping, observed: int) -> list:
                 skill_id=skill_id,
                 target=target,
                 observed=observed,
-                beneficiary=name,
+                character=name,
                 stalls=stalls,
                 speak=speak,
             )

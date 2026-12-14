@@ -37,7 +37,7 @@ def plan(**over):
         target=225,
         observed=50,
         cap=75,
-        beneficiary="Og",
+        character="Og",
         standing="dungeon",
         stalls=0,
     )
@@ -133,7 +133,7 @@ class CraftingPathTest(unittest.TestCase):
             skill_name="blacksmithing",
             skill_id=goals.SKILL_IDS["blacksmithing"],
             observed=1,
-            beneficiary="Og",
+            character="Og",
         )
         self.assertTrue(got.blocked)
         self.assertIn("professions.assigned", got.blocked)
@@ -149,7 +149,7 @@ class CraftingPathTest(unittest.TestCase):
             observed=1,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertEqual(got.blocked, "")
         self.assertEqual(got.mode, craft_rhythm.MODE_CRAFT)
@@ -165,7 +165,7 @@ class CraftingPathTest(unittest.TestCase):
             observed=301,
             target=302,
             cap=310,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertTrue(got.blocked)
         self.assertIn("craft.RECIPES", got.blocked)
@@ -195,7 +195,7 @@ class CraftingPathTest(unittest.TestCase):
             observed=1,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertTrue(got.blocked)
         self.assertIn(professions.SECONDARY_BLOCKED["cooking"], got.blocked)
@@ -210,7 +210,7 @@ class CraftingPathTest(unittest.TestCase):
             observed=70,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertTrue(got.blocked)
         self.assertEqual(got.mode, "")
@@ -238,7 +238,7 @@ class RankCapTest(unittest.TestCase):
             observed=75,
             cap=75,
             target=150,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertIn(professions.SECONDARY_RANK_REFUSAL, got.blocked)
 
@@ -296,7 +296,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
             standing="quest",
             destination=self._field(),
         )
@@ -319,7 +319,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
             standing="quest",
             destination=self._field(),
         )
@@ -340,7 +340,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
             standing="quest",
             destination=nowhere,
         )
@@ -355,7 +355,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
             standing="quest",
             destination=None,
         )
@@ -374,7 +374,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
             standing="quest",
             destination=None,
         )
@@ -391,7 +391,7 @@ class GatheringPathTest(unittest.TestCase):
                     observed=8,
                     target=75,
                     cap=75,
-                    beneficiary="Grug",
+                    character="Grug",
                     standing="quest",
                 )
                 self.assertTrue(got.blocked)
@@ -407,7 +407,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=8,
             target=75,
             cap=75,
-            beneficiary="Grug",
+            character="Grug",
         )
         self.assertIn(skillgoal.SMELT_CAVEAT, got.blocked)
 
@@ -421,7 +421,7 @@ class GatheringPathTest(unittest.TestCase):
             observed=133,
             target=225,
             cap=225,
-            beneficiary="Ugga",
+            character="Ugga",
         )
         self.assertNotIn(skillgoal.SMELT_CAVEAT, got.blocked)
 
@@ -434,7 +434,7 @@ class FishingPathTest(unittest.TestCase):
             observed=1,
             target=75,
             cap=75,
-            beneficiary="Bork",
+            character="Bork",
         )
         self.assertTrue(got.blocked)
         self.assertIn("infra#3733", got.blocked)
@@ -450,7 +450,7 @@ class FishingPathTest(unittest.TestCase):
             observed=1,
             target=75,
             cap=75,
-            beneficiary="Bork",
+            character="Bork",
         )
         self.assertEqual(got.blocked, skillgoal.FISHING_REFUSAL)
         self.assertNotIn("has no bracket covering", got.blocked)
@@ -504,7 +504,7 @@ class StalledTest(unittest.TestCase):
             observed=1,
             target=75,
             cap=75,
-            beneficiary="Bork",
+            character="Bork",
             stalls=goals.SKILL_BARREN_CYCLES * 3,
         )
         self.assertEqual(got.stalled, "")
@@ -546,7 +546,7 @@ class EveryPlanIsHonestTest(unittest.TestCase):
                         target=target,
                         observed=observed,
                         cap=cap,
-                        beneficiary=who,
+                        character=who,
                         standing=standing,
                     ),
                 )

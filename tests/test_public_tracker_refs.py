@@ -38,6 +38,13 @@ SCRUBBED = (
     "tests/test_craft_supply.py",
     "tests/test_craftpleas.py",
     "tests/test_guildcraft.py",
+    # Chunk 3: the bridge and the map server, the two largest files left in
+    # the tree. Same token rule as chunk 2. Both are formatter-skipped and
+    # are read as text by the source-shape tests, so the rewrite touched
+    # spans only and kept every line (and map_server.py's CRLF endings)
+    # exactly where it was.
+    "bridge.py",
+    "map_server.py",
 )
 
 # The scanner's repo_ref_pattern with an allow-list of this repo alone: not
