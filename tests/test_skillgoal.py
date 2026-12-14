@@ -290,6 +290,7 @@ class GatheringPathTest(unittest.TestCase):
         )
 
     def test_a_surveyed_field_drives_instead_of_refusing(self):
+        """{ "description": "Tests that a surveyed field with insufficient observed mining skill results in a drive mode plan rather than a blocked plan.", "assertions": [ "The resulting plan is not blocked.", "The resulting plan mode is MODE_GATHER.", "The plan reason contains 'zone 148'." ] }"""
         got = plan(
             skill_name="mining",
             skill_id=goals.SKILL_IDS["mining"],
@@ -349,6 +350,7 @@ class GatheringPathTest(unittest.TestCase):
         self.assertIn("no zone on map 1", got.blocked)
 
     def test_no_survey_is_distinct_from_the_world_saying_no(self):
+        """{}"""
         got = plan(
             skill_name="mining",
             skill_id=goals.SKILL_IDS["mining"],
@@ -428,6 +430,7 @@ class GatheringPathTest(unittest.TestCase):
 
 class FishingPathTest(unittest.TestCase):
     def test_fishing_is_refused_and_names_its_issue(self):
+        """{"params": [], "returns": "None" }"""
         got = plan(
             skill_name="fishing",
             skill_id=goals.SKILL_IDS["fishing"],

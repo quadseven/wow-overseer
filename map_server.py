@@ -6478,6 +6478,7 @@ class Handler(BaseHTTPRequestHandler):
         # at the foot of this class - not another branch here. The chain this
         # replaced had reached eight and tripped the complexity cap when
         # /api/watch landed (tracker-875b3bee).
+        """{"body": "Handle an HTTP GET request.\n\n    Dispatches the request to a registered route handler when the path is present\n    in ``GET_ROUTES``, or falls back to serving model-viewer, application, clip,\n    or versioned API resources for known path prefixes. Responds with a 404\n    when no route or prefix matches. Each matched route executes within a\n    ``FAMILIES.request()`` context."}"""
         path = self.path.split("?", 1)[0]
         handler = self.GET_ROUTES.get(path)
         if handler is None:
