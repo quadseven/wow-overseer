@@ -1,6 +1,6 @@
 """What the family is trying to do RIGHT NOW - the RimWorld-style schedule.
 
-infra#2834. The operator's own words: "i should be able to be like, its farming time,
+tracker-01fcba29. The operator's own words: "i should be able to be like, its farming time,
 sort of like rim world job schedule times, they should quest, farm, dungeon,
 level, grind, try to get specific gear from something, etc". Everything the
 epic had built before this (quest aims, turn-ins, cohesion, travel, trades) is
@@ -25,7 +25,7 @@ per character because they can each hold a different quest and still travel
 together - the traveller carries them all. A JOB cannot: mod-overseer gates
 `new rpg` to the leader alone (mod_overseer.cpp, "ONLY THE TRAVELLER"), so a
 mode that told Grug to farm while Ugga kept questing would be independent aims
-on multiple characters again - the exact 937-yard scatter of infra#2812, just
+on multiple characters again - the exact 937-yard scatter of tracker-1ab73de6, just
 one layer up. So a job order is FAMILY-WIDE by construction: `core.JobDirective`
 carries one mode with no per-character target, and the bridge writes it onto
 every enabled roster row in one pass (see bridge._set_job).
@@ -48,14 +48,14 @@ MODES = {
     "dungeon": "run an instance, tank bot leading (mod-dungeon-clear)",
     "fish": "toggle the bots' own fishing AI - accumulate food and reagents from water",
     "grind": "kill things for experience, no objective (The operator's 'level / grind' / 'xp')",
-    "gear hunt": "target a specific item from a specific source (infra#2797)",
+    "gear hunt": "target a specific item from a specific source (tracker-3b87d924)",
     "craft": "level a profession, work a queue of things the family needs",
     "town run": "vendor, repair, restock, mail, with the family together in town",
-    "train": "learn what is available - professions and class (infra#2757, #2782)",
+    "train": "learn what is available - professions and class (tracker-5145ad67, tracker-8d4f89ca)",
     "rest": "hearth, inn, log off gracefully",
-    "bank": "consolidate and hand off materials to whoever can use them (infra#2830)",
+    "bank": "consolidate and hand off materials to whoever can use them (tracker-32e65471)",
     "reputation": "grind faction standing",
-    "guild business": "charter signatures, tabard, guild bank (infra#2831)",
+    "guild business": "charter signatures, tabard, guild bank (tracker-b7bb15e4)",
 }
 
 # Dungeon keywords are deliberately a closed vocabulary.  The C++ coordinator
@@ -126,7 +126,7 @@ def dungeon_job(keyword: str) -> str | None:
 
 
 # THE RAID DOORS mod-overseer's raid run has (RaidDoorFor in its
-# overseer_decisions, quadseven/mod-overseer#634). A `raid:<keyword>` job is
+# overseer_decisions, tracker-8e6557e8). A `raid:<keyword>` job is
 # refused by the module's DoJob for any keyword not in its table, so this set
 # is the whole vocabulary. DELIBERATELY APART FROM PORTAL_KEYWORDS: the council
 # and the campaign planner choose among portal keywords, and a raid is an
@@ -169,9 +169,9 @@ def is_dungeon_job(job) -> bool:
 # against this set explicitly, not just 'quest').
 #
 # `dungeon` JOINED THIS SET LATE, and it is worth saying why rather than
-# quietly editing the line. It was added to MODES at infra#2834 as a name with
+# quietly editing the line. It was added to MODES at tracker-01fcba29 as a name with
 # nothing behind it, and this constant plus the migration comment both went on
-# saying so for a week after it stopped being true. quadseven/mod-overseer#88
+# saying so for a week after it stopped being true. tracker-5627fe5d
 # and #144 wired it fully: the leader's `job` being `dungeon` is the SOLE
 # trigger for the whole run coordinator - reset, stage, gather, cross, clear,
 # exit, and the campaign loop that repeats it. mod_overseer.cpp branches on it
@@ -183,18 +183,18 @@ def is_dungeon_job(job) -> bool:
 # Getting this wrong is not cosmetic: `describe` is what the bridge says back
 # in Discord, so a stale entry here had the overseer answering "NOT BUILT YET"
 # to an order it was about to carry out.
-# `train` JOINED THIS SET at infra#3338, and its drive is the one that does
+# `train` JOINED THIS SET at tracker-f3ef4205, and its drive is the one that does
 # NOT live in mod_overseer.cpp - so the honesty rule this constant exists for
 # needs restating rather than assuming. The worldserver already derives its own
 # learn errands (StepTowardAssignment writes `learn_skill` through AimLearnAt)
 # and then cannot act on one, because nothing in the C++ ever writes
 # `travel_npc = 'profession trainer'`. trainjob.py is the drive: it picks the
 # character with an outstanding trade and bridge._drive_train aims them there
-# with travel.aim_statements, which is infra#3270's missing caller. So the
+# with travel.aim_statements, which is tracker-ac857d8a's missing caller. So the
 # branch this entry points at is a Python one, and tests/test_trainjob.py
 # pins it exactly as ImplementedMatchesTheModule pins the two C++ ones.
 #
-# `craft` JOINED THIS SET at infra#3687, and it is the entry this constant's
+# `craft` JOINED THIS SET at tracker-8f586f3c, and it is the entry this constant's
 # honesty rule was actually written about. The BLOCKED text removed below said
 # "nothing in the worldserver can make an item" for as long as mod-overseer has
 # been shipping a drive that makes them, so `describe` was answering NOT BUILT
@@ -225,7 +225,7 @@ def is_dungeon_job(job) -> bool:
 # source-contract tests". A pin that a comment can satisfy has stopped being a
 # pin; craft's name executable code or nothing.
 #
-# `town run` JOINED THIS SET for wow-overseer's scatter fix (mod-overseer#659).
+# `town run` JOINED THIS SET for wow-overseer's scatter fix (tracker-5b5839a4).
 # A campaign held "town first" for bag room used to wait under `quest`, and on
 # wow-dev 2026-09-24 the quest drive flew the Alliance leader to Un'Goro while
 # his members were 13,000 yards behind, and four Horde members cut off from
@@ -240,7 +240,7 @@ def is_dungeon_job(job) -> bool:
 # node spawn to the next. The order names its material in the column the way a
 # dungeon job names its portal (`farm:<item entry>`, `farm:mining`,
 # `farm:herbalism`), and mod-overseer holds a farming family where its aims
-# put it between hops and accepts the named form (mod-overseer#1521). A bare
+# put it between hops and accepts the named form (tracker-cedd0229). A bare
 # `farm` names nothing and the bridge refuses it (`_job_not_ready`).
 IMPLEMENTED = frozenset(
     {"quest", "dungeon", "train", "craft", "raid prep", "fish", "town run", "farm"}
@@ -279,7 +279,7 @@ def is_farm_job(job) -> bool:
     return text == "farm" or farm_order(text) is not None
 
 
-# The job a campaign waiting in town puts the family on (#265, mod-overseer#659).
+# The job a campaign waiting in town puts the family on (#265, tracker-5b5839a4).
 TOWN_RUN = "town run"
 
 # What each wired mode actually MAKES HAPPEN, named so `describe` can say it.
@@ -290,7 +290,7 @@ DRIVES = {
     "quest": "the quest drive runs as normal (mod_overseer.cpp, DriveQuests)",
     "dungeon": (
         "the leader's row arms the run coordinator - reset, stage, gather, "
-        "cross, clear, exit and the campaign loop (mod-overseer#88, #144)"
+        "cross, clear, exit and the campaign loop (tracker-da1b2fe7, tracker-f3c8be9f)"
     ),
     "train": (
         "trainjob.plan picks whoever has an outstanding trade and the bridge "
@@ -311,7 +311,7 @@ DRIVES = {
         "deposit gold above float to the guild bank"
     ),
     "fish": (
-        "mod_overseer.cpp's fishing drive (mod-overseer#448): a row whose job "
+        "mod_overseer.cpp's fishing drive (tracker-18cf95c6): a row whose job "
         "is 'fish' toggles the bots' own fishing AI, teaches Fishing from a "
         "trainer and records fish/skill events (mod_overseer.cpp, wantsFishing)"
     ),
@@ -321,14 +321,14 @@ DRIVES = {
         "survive, and bridge._farm_once walks the leader there and from one "
         "surveyed spawn to the next; the bots' own gather strategy picks the "
         "nodes, and the job ends itself on its count, its time box or its "
-        "deaths (mod-overseer#1521 holds the family between hops)"
+        "deaths (tracker-cedd0229 holds the family between hops)"
     ),
     "town run": (
         "the family stays together in town: the quest drive stands down, the "
         "leader carries `new rpg` only while a town errand or a catch-up walks "
         "it and a follower cut off from it is not sent off on its own "
         "(mod_overseer.cpp, LeaderCarriesNewRpg and CutOffFollowerRoams, "
-        "mod-overseer#659); the vendor, bank, mail and trainer passes do the "
+        "tracker-5b5839a4); the vendor, bank, mail and trainer passes do the "
         "rest, and the far walks (gathering, flights, the leveling route) wait"
     ),
 }
@@ -340,7 +340,7 @@ DRIVES = {
 # asks it to stop.
 #
 # EMPTY ON PURPOSE, and worth more empty than it was full. Its only entry was
-# `craft`, and by infra#3687 every clause of that entry had gone false. It
+# `craft`, and by tracker-8f586f3c every clause of that entry had gone false. It
 # said no command kind casts a tradeskill and then listed ten kinds; the live
 # `overseer_command.kind` ENUM carries twenty (auction, mail, repair, buy,
 # bind, hearth, summon, conjure, cast and guild were all added after that
@@ -366,7 +366,7 @@ GENERIC_BLOCK = (
 
 
 def can_set(mode: str) -> bool:
-    """Whether an order for `mode` may be written at all (infra#3338).
+    """Whether an order for `mode` may be written at all (tracker-f3ef4205).
 
     THE ONE PREDICATE EVERY WRITE PATH MUST PASS THROUGH, and the reason it is
     a function rather than a bare `in` is that the caller must have somewhere
@@ -394,7 +394,7 @@ def why_not(mode: str) -> str:
         )
     return (
         "Refusing to set job=%s: %s. Setting it would stand the quest drive "
-        "down and put nothing in its place (infra#3338) - the family would go "
+        "down and put nothing in its place (tracker-f3ef4205) - the family would go "
         "idle, not %s. Modes that drive something today: %s."
         % (mode, BLOCKED.get(mode, GENERIC_BLOCK), mode, ", ".join(sorted(IMPLEMENTED)))
     )
@@ -655,9 +655,9 @@ def describe(mode: str) -> str:
     if is_raid_job(mode):
         return (
             f"job set to {mode} - mod-overseer's raid run forms the raid from "
-            "overseer_raid_seat, walks it to the door and in (mod-overseer#634), "
+            "overseer_raid_seat, walks it to the door and in (tracker-48b82d46), "
             "holds it at the entrance until it is rested and then clears it, "
-            "recovering from a wipe (mod-overseer#640); only the head is "
+            "recovering from a wipe (tracker-bb9c0c82); only the head is "
             "walked to the door."
         )
     if farm_order(mode):
@@ -678,5 +678,5 @@ def describe(mode: str) -> str:
     return (
         f"job set to {mode} - {what}. NOT BUILT YET: this only stands the "
         f"quest drive down; nothing positive replaces it until {mode} is "
-        "wired in mod-overseer (see infra#2834)."
+        "wired in mod-overseer (see tracker-01fcba29)."
     )

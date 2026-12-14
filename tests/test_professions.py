@@ -653,7 +653,10 @@ class NoMagicTest(unittest.TestCase):
             any("1054" in b for b in blockers),
             "the undeployed-schema failure must stay named",
         )
-        self.assertTrue(any("2846" in b for b in blockers))
+        # The recorded private work item's provenance token; the blocker
+        # sentence that carries it was scrubbed (#4055 chunk 4), and the
+        # token is stable.
+        self.assertTrue(any("tracker-fe6d9b7e" in b for b in blockers))
 
     def test_the_transaction_is_no_longer_claimed_to_be_missing(self):
         """THE SAME REGRESSION AS test_the_aim_is_no_longer_claimed_to_be_missing,
