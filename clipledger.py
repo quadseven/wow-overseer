@@ -16,6 +16,7 @@ from typing import Callable, Iterable, Mapping
 from urllib.parse import quote
 
 import achievements
+import clipcutter
 import eventclips
 import eye
 
@@ -644,6 +645,19 @@ def delete_expired(cur, root: str) -> int:
                     exc.strerror or exc,
                 )
                 continue
+            poster = clipcutter.poster_name(name)
+            if poster:
+                try:
+                    os.unlink(os.path.join(root, poster))
+                except FileNotFoundError:
+                    pass  # a clip saved before posters, or one whose frame was never cut
+                except OSError as exc:
+                    log.warning(
+                        "expired clip %s: poster %s not removed: %s",
+                        r["id"],
+                        poster,
+                        exc.strerror or exc,
+                    )
         cur.execute(_TO_DELETED, (note, r["id"]))
         done += 1 if cur.rowcount else 0
     return done
@@ -892,13 +906,15 @@ def _collapse(clips: list) -> list:
     return out
 
 
-def shelf(rows: Iterable[Mapping], facts: Mapping | None = None) -> dict:
+def shelf(rows: Iterable[Mapping], facts: Mapping | None = None, posters=()) -> dict:
     """The /api/clips payload: ready rows with a file, newest event first, and
     the moments missed per day (`missed`). A clip of an item its character
     caught more than once carries `nth` and `of`. `facts` is loot_facts: a loot
     clip with an entry there also carries `entry`, `quality`, `icon` and
     `context`, and drops of one item in one place fold into a card with a
-    `count`."""
+    `count`. `posters` names the video files a poster frame sits beside;
+    only those clips carry `poster`, so a clip saved before posters keeps
+    the plain stage instead of a broken picture."""
     rows = list(rows)
     facts = facts or {}
     again = repeats(rows)
@@ -915,6 +931,11 @@ def shelf(rows: Iterable[Mapping], facts: Mapping | None = None) -> dict:
             "subject": subject(r),
             "at": _iso(r.get("event_at")),
             "url": clip_url(r["file_name"]),
+            **(
+                {"poster": clip_url(clipcutter.poster_name(r["file_name"]))}
+                if r["file_name"] in posters and clipcutter.poster_name(r["file_name"])
+                else {}
+            ),
             **(facts.get(r.get("event_key")) or {}),
             **(
                 {"nth": again[r["id"]][0], "of": again[r["id"]][1]}

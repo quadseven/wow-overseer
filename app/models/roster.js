@@ -15,11 +15,11 @@ export function byName(list) {
   return out;
 }
 
-// "ghost", "stuck", "online" or "offline", in that order of weight.
+// "stuck", "ghost", "online" or "offline", in that order of weight.
 export function stateOf(m) {
   if (!m) return "offline";
-  if (m.life === "ghost" || m.life === "dead") return "ghost";
   if (m.stuck) return "stuck";
+  if (m.life === "ghost" || m.life === "dead") return "ghost";
   return m.online ? "online" : "offline";
 }
 
@@ -42,6 +42,7 @@ export function roster(read) {
     if (!ok || !members.some((m) => typeof m.life === "string")) return null;
     return members.filter((m) => m.life === "ghost" || m.life === "dead");
   };
+  const stuck = () => (ok ? members.filter((m) => Boolean(m && m.stuck)) : null);
   return {
     ready: ok,
     members,
@@ -50,6 +51,8 @@ export function roster(read) {
     member: (name) => names.get(name) || null,
     ghosts,
     ghostNames: () => new Set((ghosts() || []).map((m) => m.name)),
+    stuck,
+    stuckNames: () => new Set((stuck() || []).map((m) => m.name)),
     inGuild: (guild) => (ok ? members.filter((m) => m.guild === guild) : null),
   };
 }

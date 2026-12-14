@@ -22,6 +22,7 @@ import unittest
 
 import classquest
 import questers
+import questledger
 from test_questers import ORC, PRIEST, ended, giver, mirra, quest, spawn
 
 STRANGLETHORN, BADLANDS = 33, 3
@@ -128,7 +129,10 @@ class WithNoRewardTheItemIsStillUnsourced(unittest.TestCase):
     def test_the_unsourced_reason_stands(self):
         cat = negolash_world(wing_reward=False)
         plan = questers.plan(cat, quester(), questers.Clock(), 0.0)
-        self.assertEqual(negolash_broken(plan), [questers.UNSOURCED_ITEM % WING])
+        self.assertEqual(
+            negolash_broken(plan),
+            [questledger.format_reason(questledger.BrokenKind.UNSOURCED_ITEM, WING)],
+        )
 
 
 if __name__ == "__main__":

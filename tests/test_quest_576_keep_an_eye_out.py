@@ -28,7 +28,7 @@ import classquest
 import questers
 from test_questers import giver, mirra, quest, spawn
 import test_questtickets_world_rows as world_rows
-from test_questtickets_world_rows import qc, qt, quest_row
+from test_questtickets_world_rows import qc, qt, quest_row, qw
 
 KEEP_AN_EYE_OUT = 576
 PREVIOUS = 595
@@ -157,7 +157,7 @@ class TheTicketExplainsTheReason(unittest.TestCase):
                 qc.ITEM_NAMES_SQL.format(ids=ids): [
                     {"entry": DIZZYS_EYE, "name": "Dizzy's Eye"}
                 ],
-                qc.DROP_SQL.format(ids=ids): [
+                qw.DROP_SQL.format(ids=ids): [
                     {"item": DIZZYS_EYE, "entry": entry} for entry in DROPPERS
                 ],
                 qc.REWARD_SQL.format(ids=ids): [],

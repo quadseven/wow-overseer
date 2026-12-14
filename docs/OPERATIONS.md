@@ -178,7 +178,7 @@ is counted once, including across watcher restarts.
 flags repeating per-character failure signatures:
 
 - `lava`: `stands in lava` or `is in lava again`, 5 or more times in 10 minutes
-  for one character (owning ticket `quadseven/mod-overseer#1573`).
+  for one character (owning ticket tracked privately).
 - `walk_restart`: `the walk has ended and restarted N times` with `N` of 5 or
   more for one character.
 - `refusal`: the same refusal text repeated 10 or more times in 60 minutes for
@@ -188,7 +188,11 @@ Each `(character, signature)` is reported at most once per signature window;
 `--state` (`LOG_WATCHER_STATE`) persists the last alert timestamp across runs.
 Log input comes from `--log-file` (`LOG_WATCHER_LOG_FILE`), `--log-helper`
 (`OVERSEER_REALM_LOGS`), or `kubectl logs` via `--namespace`
-(`LOG_WATCHER_NAMESPACE`). When `--github-comment`
+(`LOG_WATCHER_NAMESPACE`), or `--in-cluster` (`LOG_WATCHER_IN_CLUSTER=1`), which reads the
+worldserver log through the Kubernetes API with the pod's service account, so the image needs no
+`kubectl`. The service account needs `get` on `pods` and `pods/log` in its namespace and nothing
+else. `--api-url` (`LOG_WATCHER_API_URL`) points the same reader at a local `kubectl proxy`, with no
+token. When `--github-comment`
 (`LOG_WATCHER_GITHUB_COMMENT=1`) is set, each alert with an owning ticket
 updates one marked living comment in place; `--fleet-board`
 (`LOG_WATCHER_FLEET_BOARD`) posts one summary line per alert.

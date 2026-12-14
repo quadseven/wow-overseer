@@ -30,6 +30,22 @@ def row(note, spec="character Crag", target="Crag", ttl=1500):
     return {"spec": spec, "ttl": ttl, "target": target, "note": note}
 
 
+def confirmed(target="Crag"):
+    return {
+        "watcher": W,
+        "target": target,
+        "target_guild": "Cave",
+        "zone": "Gnomeregan",
+        "subzone": "Engineering Labs",
+        "map_id": RFK,
+        "instance_id": 4,
+        "attached": 1,
+        "attached_since": 1.0,
+        "last_replace_reason": "",
+        "refusal_reason": "",
+    }
+
+
 class TheBootAsksOnlyWhatTheWorldRuns(unittest.TestCase):
     def test_boot_is_the_two_lines_the_module_runs(self):
         self.assertEqual(d.BOOT_COMMANDS, (".gm on", ".gm visible off"))
@@ -118,13 +134,15 @@ class TheBudgetSaysWhenItRefills(unittest.TestCase):
         self.assertEqual(d.budget_refill_in(full, 100.0), 510)
 
 
-BESIDE = [spot("Crag", RFK, 4, 10.0), spot(W, RFK, 4, 12.0)]
-
-
 class TheStateTheCardDraws(unittest.TestCase):
-    def test_follow_is_arrived(self):
-        s = d.spectate_state(row("Crag: follow, within 35 yards of Crag"), BESIDE)
+    def test_follow_with_a_confirmed_row_is_arrived(self):
+        s = d.spectate_state(row("Crag: follow, within 35 yards of Crag"), confirmed())
         self.assertEqual(s["state"], "arrived")
+
+    def test_follow_without_a_confirmed_row_is_not_arrived(self):
+        s = d.spectate_state(row("Crag: follow, within 35 yards of Crag"))
+        self.assertEqual((s["state"], s["arrived"]), ("unconfirmed", False))
+        self.assertIn("not confirmed", s["reason"])
 
     def test_a_move_in_flight_is_moving(self):
         s = d.spectate_state(
@@ -164,11 +182,14 @@ class TheStateTheCardDraws(unittest.TestCase):
         self.assertEqual(d.spectate_state(None)["state"], "")
         self.assertFalse(d.spectate_state(None)["arrived"])
 
-    def test_only_arrived_sets_the_flag(self):
+    def test_only_a_confirmed_row_sets_the_flag(self):
         self.assertTrue(
-            d.spectate_state(row("Crag: follow, within 35 yards of Crag"), BESIDE)[
+            d.spectate_state(row("Crag: follow, within 35 yards of Crag"), confirmed())[
                 "arrived"
             ]
+        )
+        self.assertFalse(
+            d.spectate_state(row("Crag: follow, within 35 yards of Crag"))["arrived"]
         )
         self.assertFalse(d.spectate_state(row("Crag: appear, into x"))["arrived"])
         self.assertFalse(d.spectate_state(row("ordered", target=""))["arrived"])
@@ -192,9 +213,7 @@ class OrderToArrival(unittest.TestCase):
         done = d.decide(there, crag, now=124.0, booted_at=100.0)
         self.assertEqual(done.action, d.FOLLOW)
         self.assertEqual(
-            d.spectate_state(row("Crag: follow, " + done.reason), [crag, there])[
-                "state"
-            ],
+            d.spectate_state(row("Crag: follow, " + done.reason), confirmed())["state"],
             "arrived",
         )
 
@@ -217,51 +236,42 @@ class ARunWatchIsOnlyArrivedWhereTheWatcherStands(unittest.TestCase):
 
     def test_refused_moves_on_a_run_watch_are_failed_with_the_reason(self):
         note = "Gronk: failed, the world refused the move: kind='gm' is retired"
-        s = d.spectate_state(self.run_row(note), [spot(W, 0, 0, 1676.0, 1678.0, 121.0)])
+        s = d.spectate_state(self.run_row(note))
         self.assertEqual((s["state"], s["arrived"]), ("failed", False))
         self.assertEqual(s["reason"], "kind='gm' is retired")
         self.assertEqual(s["run"], 6257)
 
     def test_a_refusal_on_a_run_watch_carries_its_reason(self):
-        s = d.spectate_state(self.run_row("Gronk: refuse, the Watcher is offline"), [])
+        s = d.spectate_state(self.run_row("Gronk: refuse, the Watcher is offline"))
         self.assertEqual((s["state"], s["arrived"]), ("refused", False))
         self.assertEqual(s["reason"], "the Watcher is offline")
 
-    def test_a_stale_follow_note_is_not_arrival_when_the_watcher_is_elsewhere(self):
+    def test_a_stale_follow_note_is_not_arrival(self):
         note = "Gronk: follow, within 35 yards of Gronk"
-        gronk = spot("Gronk", **self.WORLD)
-        home = spot(W, 0, 0, 1676.0, 1678.0, 121.0)
-        s = d.spectate_state(self.run_row(note), [home, gronk])
+        s = d.spectate_state(self.run_row(note))
         self.assertFalse(s["arrived"])
-        self.assertNotEqual(s["state"], "arrived")
-        self.assertTrue(s["reason"])
+        self.assertEqual(s["state"], "unconfirmed")
+        self.assertIn("not confirmed", s["reason"])
 
-    def test_a_stale_follow_note_is_not_arrival_in_another_copy(self):
+    def test_a_confirmed_row_is_arrival_wherever_the_body_stands(self):
         note = "Gronk: follow, within 35 yards of Gronk"
-        gronk = spot("Gronk", **self.WORLD)
-        other = spot(W, 289, 99, 100.0, 100.0, 50.0)
-        self.assertFalse(
-            d.spectate_state(self.run_row(note), [other, gronk])["arrived"]
-        )
-
-    def test_a_missing_watcher_or_target_is_not_arrival(self):
-        note = "Gronk: follow, within 35 yards of Gronk"
-        gronk = spot("Gronk", **self.WORLD)
-        self.assertFalse(d.spectate_state(self.run_row(note), [gronk])["arrived"])
-        self.assertFalse(d.spectate_state(self.run_row(note), [])["arrived"])
-
-    def test_standing_beside_the_member_is_arrival(self):
-        note = "Gronk: follow, within 35 yards of Gronk"
-        gronk = spot("Gronk", **self.WORLD)
-        near = spot(W, 289, 12, 110.0, 100.0, 50.0)
-        s = d.spectate_state(self.run_row(note), [near, gronk])
+        s = d.spectate_state(self.run_row(note), confirmed("Gronk"))
         self.assertEqual((s["state"], s["arrived"]), ("arrived", True))
 
-    def test_too_far_on_the_same_copy_is_not_arrival(self):
+    def test_a_missing_watcher_or_target_is_not_arrival(self):
+        # No module row, an empty one, or one naming no target is not arrival.
         note = "Gronk: follow, within 35 yards of Gronk"
-        gronk = spot("Gronk", **self.WORLD)
-        far = spot(W, 289, 12, 400.0, 100.0, 50.0)
-        self.assertFalse(d.spectate_state(self.run_row(note), [far, gronk])["arrived"])
+        self.assertFalse(d.spectate_state(self.run_row(note))["arrived"])
+        self.assertFalse(d.spectate_state(self.run_row(note), {})["arrived"])
+        self.assertFalse(d.spectate_state(self.run_row(note), confirmed(""))["arrived"])
+
+    def test_too_far_on_the_same_copy_is_not_arrival(self):
+        # Same map and copy, but the module did not attach the viewpoint (the
+        # body too far for the far-sight read-back): not arrival.
+        note = "Gronk: follow, within 35 yards of Gronk"
+        unattached = dict(confirmed("Gronk"), map_id=289, instance_id=12, attached=0)
+        s = d.spectate_state(self.run_row(note), unattached)
+        self.assertEqual((s["state"], s["arrived"]), ("unconfirmed", False))
 
 
 if __name__ == "__main__":
@@ -333,9 +343,31 @@ class TheCardOnlySaysWatchingOnceItIsThere(unittest.TestCase):
             note="Crag: follow, within 35 yards of Crag",
             state="arrived",
             arrived=True,
+            watch={
+                "target": "Crag",
+                "target_guild": "Cave",
+                "zone": "Gnomeregan",
+                "subzone": "Engineering Labs",
+                "map": 90,
+                "instance": 1,
+                "attached": True,
+                "attached_since": 1.0,
+                "last_replace_reason": "",
+                "refusal_reason": "",
+            },
         )
         self.assertIn("Now watching Cave", m)
         self.assertIn("Following Crag", m)
+        self.assertIn("Watching Crag (Cave), Gnomeregan, Engineering Labs", m)
+
+    def test_a_follow_note_without_a_confirmed_row_is_not_watching(self):
+        m = card(
+            note="Crag: follow, within 35 yards of Crag",
+            state="unconfirmed",
+            arrived=False,
+        )
+        self.assertNotIn("Now watching", m)
+        self.assertIn("Waiting to watch", m)
 
 
 @needs_node

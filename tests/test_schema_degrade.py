@@ -345,7 +345,7 @@ class TheCommentThatCausedThisIsCorrected(unittest.TestCase):
     # test_the_citation_points_at_the_line_that_says_it, and the whole of
     # TheTwoImagesReallyAreBumpedIndependently that followed it, removed
     # here: both asserted against quadseven/infra's
-    # production/oke/manifests/wow/{30-db-import,50-worldserver}.yaml, which
+    # path/to/wow/{30-db-import,50-worldserver}.yaml, which
     # this repo does not carry (infra owns the deployment manifests and the
     # ac-playerbots-* images). Equivalent assertions should live in infra's
     # own wow/ render-test suite instead - see the tracking issue for this

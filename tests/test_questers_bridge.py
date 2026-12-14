@@ -14,6 +14,7 @@ import raidteams
 from test_guildsocial_bridge import bridge
 from test_questers import (
     ELWYNN,
+    NORTHSHIRE,
     NO_TRANSPORT,
     ORC,
     REDRIDGE,
@@ -68,6 +69,20 @@ def erland_world():
     )
 
 
+def argent_dawn_world():
+    return questers.catalogue(
+        [quest(5401, ELWYNN, 57, title="Argent Dawn Commission")],
+        [
+            giver(5401, "start", 1001, 100, 0, 0),
+            giver(5401, "end", 1001, 100, 0, 0),
+        ],
+        [],
+        [],
+        [started(5401, 100)],
+        [ended(5401, 100)],
+    )
+
+
 class Pass:
     """A bridge with only what the quester pass reads, and what it wrote."""
 
@@ -82,6 +97,8 @@ class Pass:
         judged=None,
         death_facts=None,
         death_error=None,
+        aims=None,
+        aim_error=None,
         active_steps=None,
         avoid_memos=None,
     ):
@@ -97,6 +114,8 @@ class Pass:
         self.judged = dict(judged or {})
         self.death_facts = death_facts or {"loops": {}, "recent": (), "leveling": None}
         self.death_error = death_error
+        self.aims = dict(aims or {})
+        self.aim_error = aim_error
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
@@ -143,6 +162,11 @@ class Pass:
             raise self.death_error
         return self.death_facts
 
+    def _roster_aims(self, _names):
+        if self.aim_error is not None:
+            raise self.aim_error
+        return dict(self.aims)
+
     def _write_memos(self, _clock, broken, _now):
         self.broken_written = {name: dict(rows) for name, rows in broken.items()}
 
@@ -169,6 +193,7 @@ class Pass:
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
                 _fetch_quester_death_facts=self._death_facts,
+                _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
@@ -253,6 +278,44 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(run.started, [])
         self.assertEqual(run.shared, [])
         self.assertIsNone(run.broken_written)
+
+    def test_the_roster_aim_reaches_the_plan_before_nearer_work(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+        ordinary = Pass([member]).run()
+        self.assertEqual(ordinary.started[0].key, 7)
+
+        aimed = Pass([member], aims={"Mirra": 1}).run()
+        (step,) = aimed.started
+        self.assertEqual(step.key, 1)
+        self.assertEqual(
+            [row.command for row in step.rows],
+            ["hunt-spawn creature:200 count:8 max:480"],
+        )
+
+    def test_an_unreadable_roster_aim_keeps_the_ordinary_order(self):
+        member = quester(
+            level=10,
+            zone_id=NORTHSHIRE,
+            quest_log={1: questers.STATUS_INCOMPLETE},
+            quest_progress={1: 0},
+            quest_objectives={1: {}},
+            quest_item_objectives={1: {}},
+        )
+
+        run = Pass(
+            [member],
+            aim_error=bridge.pymysql.err.OperationalError("test aim read failure"),
+        ).run(now=100.0)
+
+        (step,) = run.started
+        self.assertEqual(step.key, 7)
 
     def test_a_quest_waiting_for_a_hunt_slot_does_not_stall(self):
         # The item/dropper values mirror the ticket's world rows in the
@@ -585,6 +648,46 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(run.recorded, [])
         self.assertEqual(run.broken_written, {"Mirra": {2: questers.ENDER_MISSING}})
 
+    def test_a_no_objective_reward_hold_clears_its_stale_memo(self):
+        # Quest 5401 stays active and incomplete while its unique reward is
+        # owned: the plan holds it, so a no-objective row an earlier pass
+        # wrote must not be put back over the ledger's taken row.
+        member = quester(
+            level=57,
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        run = Pass(
+            [member],
+            cat=argent_dawn_world(),
+            broken={"Mirra": {5401: questers.NO_OBJECTIVES}},
+            ledger={("Mirra", 5401): "taken"},
+        ).run()
+
+        self.assertEqual(run.recorded, [])
+        self.assertEqual(run.broken_written, {"Mirra": {}})
+
+    def test_a_reward_held_quest_is_not_dropped_for_an_old_broken_row(self):
+        # The ledger may still say broken from a stale memo. The quester
+        # waits on the owned reward instead of abandoning the quest, which
+        # would only have it take the quest again and retry the same hand-in.
+        member = quester(
+            level=57,
+            quest_log={5401: questers.STATUS_INCOMPLETE},
+            owned_unique_rewards={5401: 12846},
+        )
+        run = Pass(
+            [member],
+            cat=argent_dawn_world(),
+            ledger={("Mirra", 5401): questers.LEDGER_BROKEN},
+            ledger_reasons={("Mirra", 5401): questers.NO_OBJECTIVES},
+        ).run()
+
+        commands = [row.command for step in run.started for row in step.rows]
+        self.assertEqual([c for c in commands if c.startswith("abandon")], [])
+        self.assertEqual(run.recorded, [])
+        self.assertEqual(run.broken_written, {"Mirra": {}})
+
     def test_a_world_fact_replaces_a_stale_stall_in_the_ledger(self):
         broken = questers.Broken(
             "Mirra", 3, "Report to Goldshire", questers.ENDER_MISSING, True
@@ -621,6 +724,48 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(
             [(b.quest, b.reason) for b in recorded], [(3, questers.ENDER_MISSING)]
         )
+
+    def test_a_held_unique_reward_quest_the_plan_no_longer_reports_is_cleared_not_broken(
+        self,
+    ):
+        # A quest whose fixed unique reward is already owned is held by the
+        # plan, not marked broken (#3547). A stale memo from an earlier
+        # refusal must be cleared instead of re-emitted as a broken ledger row.
+        recorded = []
+        state = types.SimpleNamespace(_quester_unledgered=0.0)
+        ledger = {}
+        held = {5401: questers.REWARD_REFUSAL}
+        member = quester(
+            name="Mirra",
+            quest_log={5401: 1},
+            owned_unique_rewards={5401: 12846},
+        )
+
+        async def inline_to_thread(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            mock.patch.object(bridge.asyncio, "to_thread", new=inline_to_thread),
+            mock.patch.object(
+                bridge,
+                "_record_quest_broken",
+                side_effect=lambda row: recorded.append(row) or True,
+            ),
+        ):
+            asyncio.run(
+                bridge.Bridge._quester_ledger(
+                    state,
+                    member,
+                    types.SimpleNamespace(broken=()),
+                    held,
+                    ledger,
+                    {},
+                    0.0,
+                )
+            )
+
+        self.assertEqual(held, {})
+        self.assertEqual(recorded, [])
 
     def test_a_broken_quest_the_ledger_lost_is_written_again(self):
         # The ledger's own pass reads only the log: while the quest is still
@@ -689,7 +834,7 @@ TAHOMI_KILLER = "Gordunni Mage-Lord"
 def feralas_deaths(
     name="Tahomi", level=42, ages=(60, 600, 1200, 1800, 2400, 3000, 3540)
 ):
-    # Seven level-42 deaths in Feralas inside an hour, the measured shape of a loop.
+    """Seven level-42 deaths in Feralas inside an hour, the measured shape of a loop."""
     return [
         {
             "name": name,
@@ -709,8 +854,8 @@ def loop_facts(rows, levels):
 
 
 class TheQuesterDeathAvoidance(unittest.TestCase):
-    # The quester pass publishes the zones a loop leaves avoided (#3642), as the
-    # family pass does, so native idle movement keeps a looping quester out of them.
+    """The quester pass publishes the zones a loop leaves avoided (#3642), as the
+    family pass does, so native idle movement keeps a looping quester out of them."""
 
     def test_a_looping_quester_keeps_its_zone_avoided_outside_it(self):
         tahomi = quester("Tahomi", level=42, map_id=1, zone_id=ELWYNN)

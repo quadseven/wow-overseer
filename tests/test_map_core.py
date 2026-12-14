@@ -66,3 +66,17 @@ class BuildPayloadTest(unittest.TestCase):
         self.assertEqual(p["dots"], [])
         self.assertEqual(p["unplaced"], 0)
         self.assertIsNone(p["freshest_seconds"])
+
+
+class StaticZoneNamesCacheTest(unittest.TestCase):
+    def test_map_server_zone_names_matches_recap_zone_names(self):
+        from _stub_modules import PYMYSQL, stub_modules
+
+        with stub_modules(pymysql=PYMYSQL):
+            import map_server
+            import recap
+
+        expected = recap.zone_names(map_server.GEO.continents)
+        self.assertEqual(map_server.ZONE_NAMES, expected)
+        self.assertEqual(map_server.ZONE_NAMES[618], "Winterspring")
+        self.assertEqual(map_server.ZONE_NAMES[361], "Felwood")

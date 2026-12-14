@@ -17,6 +17,12 @@ from . import gamedata, lint
 from .sqlgen import Builder, NowPlus, SeedError
 
 BACKPACK_SLOTS = range(23, 39)  # INVENTORY_SLOT_ITEM_START .. END
+# The grey vendor junk `free_slots` fills with: the stack the bag-floor
+# decrees already grant by this name. The seed reads its template row back
+# and refuses it unless the world still calls it grey, priced and unlimited,
+# so a template change makes a run INVALID rather than seeding a stack a
+# vendor will not buy, or a unique the core would not keep twice.
+FILLER_ITEM = "Tarnished Silver Necklace"
 PLAYER_FLAG_GHOST = 0x10
 SEVEN_DAYS = 7 * 24 * 3600
 TEN_YEARS = 10 * 365 * 24 * 3600
@@ -59,6 +65,7 @@ class Compiler:
         self.instances = {}  # alias -> (id, map)
         self._item_guid = None
         self._freed = {}
+        self._granted = {}
         self._item_guid_next = 0
 
     # -- resolution -------------------------------------------------------
@@ -424,6 +431,7 @@ class Compiler:
         self._skills_and_spells(m, s)
         self._free_backpack(m, s.get("free_backpack_slots"))
         self._items(m, s.get("items") or [])
+        self._fill_to_free_slots(m, s.get("free_slots"))
         for quest, state in (s.get("quests") or {}).items():
             self._quest(m, quest, state)
         if home is not None:
@@ -533,6 +541,27 @@ class Compiler:
             self._freed.setdefault(m.guid, set()).add(slot)
             room += 1
 
+    def _grant(self, m, row, count, bag, slot):
+        """One new item stack in one inventory slot of the world's own copy."""
+        if self._item_guid is None:
+            self._item_guid = self.r.max_item_guid()
+        self._item_guid += 1
+        ig = self._item_guid
+        self.plan.statements.append(
+            self.b.insert(
+                "item_instance",
+                {"guid": ig, "itemEntry": row["entry"], "owner_guid": m.guid, "creatorGuid": 0, "giftCreatorGuid": 0,
+                 "count": count, "duration": 0, "charges": "0 0 0 0 0 ", "flags": 0, "enchantments": "0 " * 36,
+                 "randomPropertyId": 0, "durability": row["max_durability"], "playedTime": 0},
+            )
+        )  # fmt: skip
+        self.plan.statements.append(
+            self.b.insert(
+                "character_inventory",
+                {"guid": m.guid, "bag": bag, "slot": slot, "item": ig},
+            )
+        )
+
     def _items(self, m, items):
         if not items:
             return
@@ -551,24 +580,64 @@ class Compiler:
                 n = min(left, stack)
                 left -= n
                 slot = free.pop(0)
-                if self._item_guid is None:
-                    self._item_guid = self.r.max_item_guid()
-                self._item_guid += 1
-                ig = self._item_guid
-                self.plan.statements.append(
-                    self.b.insert(
-                        "item_instance",
-                        {"guid": ig, "itemEntry": row["entry"], "owner_guid": m.guid, "creatorGuid": 0, "giftCreatorGuid": 0,
-                         "count": n, "duration": 0, "charges": "0 0 0 0 0 ", "flags": 0, "enchantments": "0 " * 36,
-                         "randomPropertyId": 0, "durability": row["max_durability"], "playedTime": 0},
-                    )
-                )  # fmt: skip
-                self.plan.statements.append(
-                    self.b.insert(
-                        "character_inventory",
-                        {"guid": m.guid, "bag": 0, "slot": slot, "item": ig},
-                    )
+                self._grant(m, row, n, 0, slot)
+                self._granted.setdefault(m.guid, set()).add(slot)
+
+    def _free_general_slots(self, m):
+        """[(bag, slot)] empty, backpack first, then the worn general bags.
+
+        The backpack read is the one `_items` uses, less the slots this seed
+        freed and plus the ones its grants just took, so `free_slots` counts
+        the state the world starts in rather than the copy it was read from.
+        A worn bag's contents are slots 0..ContainerSlots-1 (vclient draws
+        them at that index); a used slot outside that run, or a bag of no
+        size, is a state this seed will not guess at.
+        """
+        used = set(self.r.used_backpack_slots(m.guid)) - self._freed.get(m.guid, set())
+        used |= self._granted.get(m.guid, set())
+        empty = [(0, slot) for slot in BACKPACK_SLOTS if slot not in used]
+        for bag, size, taken in self.r.worn_general_bags(m.guid):
+            if size <= 0 or not taken <= set(range(size)):
+                raise SeedError(
+                    f"{m.name} wears a general bag of {size} slots holding "
+                    f"slots {sorted(taken)}, so its room cannot be read"
                 )
+            empty += [(bag, slot) for slot in range(size) if slot not in taken]
+        return empty
+
+    def _fill_to_free_slots(self, m, want):
+        """Fill the general bags with grey vendor junk down to `want` free slots.
+
+        The bag floor cannot be forced by freeing backpack slots: the copy a
+        run seeds drifts with play, so a decree that assumes full bags starts
+        INVALID. This runs after `free_backpack_slots` and `items`, so a
+        named grant keeps the slot it was given and only the room left over
+        is filled, one one-count stack per slot. It only ever fills: a count
+        above the room the character has is refused, never reached by
+        deleting what the copy carries.
+        """
+        if want is None:
+            return
+        empty = self._free_general_slots(m)
+        if want > len(empty):
+            raise SeedError(
+                f"{m.name} has {len(empty)} free general slots after its grants, "
+                f"so free_slots {want} cannot be reached by filling"
+            )
+        if want == len(empty):
+            return
+        row = self.one(self.r.items(FILLER_ITEM), f"item {FILLER_ITEM!r}")
+        if (
+            row.get("quality") != 0
+            or (row.get("sell_price") or 0) <= 0
+            or row.get("max_count")
+        ):
+            raise SeedError(
+                f"{FILLER_ITEM!r} is not grey, vendor-priced and unlimited in "
+                "this world, so it cannot fill a bag floor"
+            )
+        for bag, slot in empty[: len(empty) - want]:
+            self._grant(m, row, 1, bag, slot)
 
     def _quest_id(self, quest):
         if isinstance(quest, int):

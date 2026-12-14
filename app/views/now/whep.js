@@ -31,8 +31,12 @@ export function whepFailure(status) {
   return "The media server refused the connection (HTTP " + status + ").";
 }
 
-// `note(text, kind)` is told what is happening: kind is "live", "warn" or "".
-export function makePlayer(video, note) {
+// `note(text, kind, detail)` is told what is happening: kind is "live", "warn"
+// or "", and optional `detail` carries `{ code, status? }` for callers that
+// react to specific failures (existing 1- and 2-argument callers ignore it).
+// Optional `isPaused()` returns true when the operator paused the tile, so
+// incoming tracks stay paused instead of autoplaying.
+export function makePlayer(video, note, isPaused = null) {
   const player = { url: null, pc: null, session: null };
 
   async function exchange(pc, url) {
@@ -43,7 +47,11 @@ export function makePlayer(video, note) {
       headers: { "content-type": "application/sdp" },
       body: pc.localDescription.sdp,
     });
-    if (r.status !== 201) throw new Error(whepFailure(r.status));
+    if (r.status !== 201) {
+      const err = new Error(whepFailure(r.status));
+      err.whepStatus = r.status;
+      throw err;
+    }
     // Only reachable when the media server exposes Location across origins;
     // without it closing the PeerConnection ends the session.
     try {
@@ -56,8 +64,11 @@ export function makePlayer(video, note) {
   function watchConnection(pc) {
     pc.onconnectionstatechange = () => {
       if (player.pc !== pc) return;
-      if (pc.connectionState === "failed") note("The video connection failed: no media crossed between the browser and the box.", "warn");
-      else if (pc.connectionState === "disconnected") note("The video connection dropped.", "warn");
+      if (pc.connectionState === "failed") {
+        note("The video connection failed: no media crossed between the browser and the box.", "warn", { code: "webrtc_failed" });
+      } else if (pc.connectionState === "disconnected") {
+        note("The video connection dropped.", "warn", { code: "webrtc_disconnected" });
+      }
     };
   }
 
@@ -67,10 +78,15 @@ export function makePlayer(video, note) {
       // ontrack fires once per track; re-assigning the same stream would
       // restart loading and abort the play() below.
       if (video.srcObject !== e.streams[0]) video.srcObject = e.streams[0];
-      note("Live from " + name + "'s screen.", "live");
+      note("Live from " + name + "'s screen.", "live", { code: "live" });
+      if (typeof isPaused === "function" && isPaused()) {
+        if (typeof video.pause === "function" && !video.paused) video.pause();
+        return;
+      }
       // The autoplay attribute is not enough for a stream handed over after
       // load; a rejected play() is checked before it is believed.
       video.play().catch(() => {
+        if (typeof isPaused === "function" && isPaused()) return;
         if (!video.paused) return;
         note("The video is connected but this browser would not start it on its own. Press play on the picture.", "warn");
       });
@@ -101,7 +117,13 @@ export function makePlayer(video, note) {
       await exchange(pc, url);
     } catch (e) {
       if (player.pc !== pc) return;
-      note("Could not start the video: " + (e.message || e), "warn");
+      const status = e && typeof e.whepStatus === "number" ? e.whepStatus : undefined;
+      const detail = status === 404
+        ? { code: "http_404", status }
+        : status !== undefined
+          ? { code: "http_error", status }
+          : { code: "network_error" };
+      note("Could not start the video: " + (e.message || e), "warn", detail);
     }
   }
 

@@ -133,6 +133,24 @@ if __name__ == "__main__":
 
 CAP = guildroute.FAR_WALK_YARDS
 
+EASTERN_KINGDOMS = 0
+# Goldshire's inn, in Elwynn Forest: far from every Hillsbrad hub.
+GOLDSHIRE_INN = (-9459.0, 43.0)
+ELWYNN = 12
+
+
+def bound_in_elwynn(**over):
+    return member(
+        NAME,
+        level=guildlevel.LEVEL_CAP,
+        rewarded=frozenset(),
+        home_map=EASTERN_KINGDOMS,
+        home_x=GOLDSHIRE_INN[0],
+        home_y=GOLDSHIRE_INN[1],
+        home_zone=ELWYNN,
+        **over,
+    )
+
 
 def no_hub_world(*names):
     return guildlevel.world(QUESTS, [], roster=names, fact_rows=fact_rows())
@@ -297,3 +315,66 @@ class OutOfTheZone(unittest.TestCase):
         hillsbrad_spawns = {spawn_of("hillsbrad"), spawn_of("hillsbrad-a")}
         for step in result.steps:
             self.assertNotIn(step.key, hillsbrad_spawns)
+
+
+class CappedEscape(unittest.TestCase):
+    def test_a_capped_looper_hearths_then_walks_on_outside_the_loop(self):
+        # A level-60 member standing in its death loop's zone (Hillsbrad),
+        # bound at Goldshire, gets a hearth step whose rows carry the walk on
+        # to a flight master of another zone.
+        m = bound_in_elwynn()
+        step = guildjobs.death_loop_hearth(
+            m,
+            loop_of(level=guildlevel.LEVEL_CAP),
+            (),
+            plain_world(),
+            CAP,
+        )
+        self.assertEqual(len(step.rows), 2)
+        hearth, walk = step.rows
+        self.assertEqual(hearth.kind, "hearth")
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:"), walk)
+        spawn = int(walk.command.split()[1].split(":")[1])
+        self.assertNotIn(spawn, {spawn_of("hillsbrad"), spawn_of("hillsbrad-a")})
+
+    def test_a_capped_member_hearthed_out_gets_the_resume_walk(self):
+        # Hearthed out of its loop's zone within the resume window: the walk
+        # on to another zone's hub, never the loop's zone.
+        m = member(
+            NAME,
+            level=guildlevel.LEVEL_CAP,
+            rewarded=frozenset(),
+            home_map=EASTERN_KINGDOMS,
+            home_x=GOLDSHIRE_INN[0],
+            home_y=GOLDSHIRE_INN[1],
+            home_zone=ELWYNN,
+            map_id=EASTERN_KINGDOMS,
+            x=GOLDSHIRE_INN[0],
+            y=GOLDSHIRE_INN[1],
+            zone_id=ELWYNN,
+        )
+        recent = (
+            guildjobs.Recent(NAME, "hearth", 8, "applied"),
+            guildjobs.Recent(
+                NAME,
+                guildlevel.ACTION,
+                8,
+                "error",
+                refusal="character is held by another verb",
+                retryable=True,
+                reason="character is held by another verb",
+            ),
+        )
+        step = guildjobs.death_loop_resume(
+            m,
+            loop_of(level=guildlevel.LEVEL_CAP),
+            recent,
+            plain_world(),
+            CAP,
+        )
+        self.assertIsNotNone(step)
+        self.assertEqual(step.action, guildlevel.ACTION)
+        (walk,) = step.rows
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:"), walk)
+        spawn = int(walk.command.split()[1].split(":")[1])
+        self.assertNotIn(spawn, {spawn_of("hillsbrad"), spawn_of("hillsbrad-a")})

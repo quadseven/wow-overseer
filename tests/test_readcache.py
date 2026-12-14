@@ -9,6 +9,7 @@ against: the guild-route read behind /api/wealth and the per-member rescoring
 behind /api/raidgoals.
 """
 
+import contextlib
 import json
 import pathlib
 import sys
@@ -86,6 +87,37 @@ class TheCache(unittest.TestCase):
         cache.get("/a", build)
         cache.get("/a", build)
         self.assertEqual(build.calls, 2)
+
+    def test_discard_forgets_one_key_and_leaves_the_others(self):
+        self.cache.get("/a", Counter("a"))
+        self.cache.get("/b", Counter("b"))
+        self.cache.discard("/a")
+        self.assertEqual(sorted(self.cache._entries), ["/b"])
+        build = Counter("a")
+        self.assertEqual(self.cache.get("/a", build), "a 1")
+        self.assertEqual(build.calls, 1)
+        self.assertEqual(self.cache.get("/b", Counter("b")), "b 1")
+
+    def test_discard_detaches_an_in_flight_build(self):
+        started, release = threading.Event(), threading.Event()
+        cache = self.cache
+        result = []
+
+        def old():
+            started.set()
+            release.wait(5)
+            return "before order"
+
+        thread = threading.Thread(target=lambda: result.append(cache.get("/a", old)))
+        thread.start()
+        self.assertTrue(started.wait(5))
+        cache.discard("/a")
+        self.assertEqual(cache.get("/a", lambda: "after order"), "after order")
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, ["before order"])
+        self.assertEqual(cache.get("/a", lambda: "wrong"), "after order")
 
     def test_old_entries_go_and_the_count_is_capped(self):
         cache = readcache.ReadCache(5.0, max_entries=2, clock=self.clock)
@@ -182,6 +214,82 @@ class TheStaleWindow(unittest.TestCase):
         cache.get("/a", build)
         self.clock.now += 5.0
         self.assertEqual(cache.get("/a", build), "built 2")
+
+    def test_build_context_scopes_foreground_and_worker_refreshes_on_success_and_error(
+        self,
+    ):
+        events = []
+
+        @contextlib.contextmanager
+        def scope():
+            name = threading.current_thread().name
+            events.append(("enter", name))
+            try:
+                yield
+            finally:
+                events.append(("exit", name))
+
+        cache = readcache.ReadCache(
+            5.0, clock=self.clock, stale=20.0, build_context=scope
+        )
+        self.addCleanup(cache.close)
+
+        state = {"fail": False, "calls": 0}
+
+        def build():
+            state["calls"] += 1
+            if state["fail"]:
+                raise OSError("refresh failed")
+            return "v%d" % state["calls"]
+
+        # Foreground build enters and exits the context.
+        self.assertEqual(cache.get("/a", build), "v1")
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+
+        # Background refresh on success enters and exits on a worker thread.
+        events.clear()
+        self.clock.now += 10.0
+        self.assertEqual(cache.get("/a", build), "v1")
+        flight = cache._flights.get("/a")
+        if flight is not None:
+            self.assertTrue(flight.done.wait(5))
+        for _ in range(500):
+            if "/a" not in cache._flights:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+        self.assertTrue(events[0][1].startswith("readcache-refresh"))
+        self.assertEqual(events[0][1], events[1][1])
+        self.assertEqual(cache.get("/a", build), "v2")
+
+        # Background refresh on exception still exits cleanly on the worker thread.
+        events.clear()
+        state["fail"] = True
+        self.clock.now += 10.0
+        self.assertEqual(cache.get("/a", build), "v2")
+        flight = cache._flights.get("/a")
+        if flight is not None:
+            self.assertTrue(flight.done.wait(5))
+        for _ in range(500):
+            if "/a" not in cache._flights:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+        self.assertTrue(events[0][1].startswith("readcache-refresh"))
+        self.assertEqual(events[0][1], events[1][1])
+        # Old value is preserved after the failed refresh.
+        self.assertEqual(cache.peek("/a"), "v2")
+
+        # Foreground build on exception also exits cleanly.
+        events.clear()
+        with self.assertRaises(OSError):
+            cache.get("/boom", build)
+        self.assertEqual([kind for kind, _ in events], ["enter", "exit"])
+
+    def test_shared_reads_is_scoped_with_families_request(self):
+        self.assertEqual(
+            map_server.SHARED_READS._build_context, map_server.FAMILIES.request
+        )
 
 
 class OneFlight(unittest.TestCase):
@@ -421,7 +529,10 @@ class RosterAndStuckAreOneBuild(unittest.TestCase):
     PAYLOAD = {"members": [], "checked_at": 1, "basis": "b"}
 
     def test_stuck_reuses_the_rosters_build(self):
-        ctx = Context(read=None, server=None, shared=readcache.ReadCache(5.0))
+        shared = readcache.ReadCache(
+            5.0, open_reader=lambda: contextlib.nullcontext(None)
+        )
+        ctx = Context(read=None, server=None, shared=shared)
         with mock.patch.object(
             members, "_build_roster", return_value=self.PAYLOAD
         ) as build:

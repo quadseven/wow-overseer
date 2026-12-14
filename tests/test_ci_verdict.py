@@ -149,6 +149,15 @@ class WiringTest(unittest.TestCase):
                     f"if: needs.changes.outputs.{ci_verdict.OUTPUT} == 'true'", block
                 )
 
+    def test_unittest_is_a_three_shard_matrix_feeding_the_verdict(self):
+        # The job id stays `unittest`, so uses.needs.unittest.result is the
+        # matrix's aggregate result and a failed shard fails the verdict.
+        block = self.jobs["unittest"]
+        self.assertRegex(block, r"(?m)^    strategy:\s*$")
+        self.assertIn("fail-fast: false", block)
+        self.assertRegex(block, r"(?m)^        shard: \[1, 2, 3\]\s*$")
+        self.assertIn("--shards 3 --shard ${{ matrix.shard }}", block)
+
     def test_changes_exports_the_output_the_verdict_reads(self):
         block = self.jobs["changes"]
         self.assertIn(

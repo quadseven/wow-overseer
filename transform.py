@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import places
 
@@ -35,10 +35,138 @@ def _fraction(region: dict, x: float, y: float) -> tuple[float, float]:
     return u, v
 
 
+def _index_regions(continents: dict) -> dict[int, tuple[tuple[str, dict], ...]]:
+    exiles: dict[int, list[tuple[str, dict]]] = {}
+    own: dict[int, tuple[str, dict]] = {}
+    for key, region in continents.items():
+        parent = region.get("parent_map")
+        if parent is not None:
+            exiles.setdefault(parent, []).append((key, region))
+        try:
+            map_id = int(key)
+        except (TypeError, ValueError):
+            continue
+        if str(map_id) == key and region:
+            own[map_id] = (key, region)
+    out: dict[int, tuple[tuple[str, dict], ...]] = {}
+    for map_id in set(exiles) | set(own):
+        items = list(exiles.get(map_id, ()))
+        if map_id in own:
+            items.append(own[map_id])
+        out[map_id] = tuple(items)
+    return out
+
+
+def _index_zones_by_id(continents: dict) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for region in continents.values():
+        for z in region.get("zones", ()):
+            area_id = z.get("area_id")
+            if area_id is not None and area_id not in out:
+                out[area_id] = z["name"]
+    return out
+
+
+def _index_zones_by_map(
+    regions_by_map: dict[int, tuple[tuple[str, dict], ...]],
+) -> tuple[
+    dict[int, tuple[tuple[float, float, float, float, str], ...]], dict[int, str]
+]:
+    zones_by_map: dict[int, tuple[tuple[float, float, float, float, str], ...]] = {}
+    fallback_by_map: dict[int, str] = {}
+    for map_id, regions in regions_by_map.items():
+        fallback = None
+        boxes = []
+        idx = 0
+        for _, region in regions:
+            fallback = fallback or region.get("name")
+            for z in region.get("zones", ()):
+                area = (z["left"] - z["right"]) * (z["top"] - z["bottom"])
+                boxes.append(
+                    (
+                        area,
+                        idx,
+                        z["right"],
+                        z["left"],
+                        z["bottom"],
+                        z["top"],
+                        z["name"],
+                    )
+                )
+                idx += 1
+        if fallback:
+            fallback_by_map[map_id] = fallback
+        boxes.sort()
+        zones_by_map[map_id] = tuple(
+            (right, left, bottom, top, name)
+            for _, _, right, left, bottom, top, name in boxes
+        )
+    return zones_by_map, fallback_by_map
+
+
+def _index_instance_placements(
+    entrances: dict,
+    regions_by_map: dict[int, tuple[tuple[str, dict], ...]],
+    place_continent,
+) -> dict[int, tuple[str, float, float] | None]:
+    def _resolve(inst_map: int, seen: set[int]) -> tuple[str, float, float] | None:
+        if inst_map in seen:
+            return None
+        entrance = entrances.get(str(inst_map))
+        if not entrance:
+            return None
+        target = entrance["map"]
+        if target in CONTINENT_IDS:
+            if target not in regions_by_map:
+                return None
+            return place_continent(target, entrance["x"], entrance["y"])
+        seen.add(inst_map)
+        return _resolve(target, seen)
+
+    out: dict[int, tuple[str, float, float] | None] = {}
+    for key, entrance in entrances.items():
+        if not entrance:
+            continue
+        try:
+            inst_map = int(key)
+        except (TypeError, ValueError):
+            continue
+        if str(inst_map) == key and inst_map not in CONTINENT_IDS:
+            out[inst_map] = _resolve(inst_map, set())
+    return out
+
+
 @dataclass(frozen=True)
 class Geometry:
     continents: dict
     entrances: dict
+    _regions_by_map: dict[int, tuple[tuple[str, dict], ...]] = field(
+        init=False, repr=False, compare=False
+    )
+    _zones_by_id: dict[int, str] = field(init=False, repr=False, compare=False)
+    _zones_by_map: dict[int, tuple[tuple[float, float, float, float, str], ...]] = (
+        field(init=False, repr=False, compare=False)
+    )
+    _fallback_by_map: dict[int, str] = field(init=False, repr=False, compare=False)
+    _instance_placements: dict[int, tuple[str, float, float] | None] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        regions_by_map = _index_regions(self.continents)
+        zones_by_id = _index_zones_by_id(self.continents)
+        zones_by_map, fallback_by_map = _index_zones_by_map(regions_by_map)
+        object.__setattr__(self, "_regions_by_map", regions_by_map)
+        object.__setattr__(self, "_zones_by_id", zones_by_id)
+        object.__setattr__(self, "_zones_by_map", zones_by_map)
+        object.__setattr__(self, "_fallback_by_map", fallback_by_map)
+        object.__setattr__(
+            self,
+            "_instance_placements",
+            _index_instance_placements(
+                self.entrances, regions_by_map, self._place_continent
+            ),
+        )
 
     @classmethod
     def load(cls, static_dir: str) -> "Geometry":
@@ -50,15 +178,24 @@ class Geometry:
 
     def _regions_for(self, map_id: int):
         """Exile regions first (smaller, specific), then the map itself."""
-        for key, region in self.continents.items():
-            if region.get("parent_map") == map_id:
-                yield key, region
-        region = self.continents.get(str(map_id))
-        if region:
-            yield str(map_id), region
+        return self._regions_by_map.get(map_id, ())
 
     def to_fraction(self, map_id: int, x: float, y: float) -> tuple[float, float]:
         return _fraction(self.continents[str(map_id)], x, y)
+
+    def _place_continent(
+        self, map_id: int, x: float, y: float
+    ) -> tuple[str, float, float] | None:
+        fallback = None
+        for key, region in self._regions_by_map.get(map_id, ()):
+            if _inside(region, x, y):
+                return key, *_fraction(region, x, y)
+            fallback = (key, region)
+        if fallback is None:
+            return None
+        key, region = fallback
+        u, v = _fraction(region, x, y)
+        return key, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
 
     def place(self, map_id: int, x: float, y: float):
         """(region_key, u, v) for any character position, or None.
@@ -71,18 +208,8 @@ class Geometry:
         guessing.
         """
         if map_id in CONTINENT_IDS:
-            fallback = None
-            for key, region in self._regions_for(map_id):
-                if _inside(region, x, y):
-                    return key, *_fraction(region, x, y)
-                fallback = (key, region)
-            key, region = fallback
-            u, v = _fraction(region, x, y)
-            return key, min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
-        entrance = self.entrances.get(str(map_id))
-        if not entrance:
-            return None
-        return self.place(entrance["map"], entrance["x"], entrance["y"])
+            return self._place_continent(map_id, x, y)
+        return self._instance_placements.get(map_id)
 
     def zone_by_id(self, zone_id) -> str | None:
         """The zone the WORLD says a character is in, by its area id.
@@ -101,11 +228,7 @@ class Geometry:
             return None
         if not wanted:
             return None
-        for region in self.continents.values():
-            for z in region["zones"]:
-                if z.get("area_id") == wanted:
-                    return z["name"]
-        return None
+        return self._zones_by_id.get(wanted)
 
     def zone_name(self, map_id: int, x: float, y: float) -> str:
         """Smallest zone rectangle containing the point, or the region name.
@@ -118,14 +241,9 @@ class Geometry:
         (places.MAP_NAMES), "The Deadmines" for map 36. This said "an unknown
         place" for every one of them, and the event narration printed it.
         """
-        best = None
-        best_area = None
-        fallback = None
-        for _, region in self._regions_for(map_id):
-            fallback = fallback or region["name"]
-            for z in region["zones"]:
-                if _inside(z, x, y):
-                    area = (z["left"] - z["right"]) * (z["top"] - z["bottom"])
-                    if best_area is None or area < best_area:
-                        best, best_area = z["name"], area
-        return best or fallback or places.map_name(map_id)
+        for right, left, bottom, top, name in self._zones_by_map.get(map_id, ()):
+            if right <= y <= left and bottom <= x <= top:
+                return (
+                    name or self._fallback_by_map.get(map_id) or places.map_name(map_id)
+                )
+        return self._fallback_by_map.get(map_id) or places.map_name(map_id)

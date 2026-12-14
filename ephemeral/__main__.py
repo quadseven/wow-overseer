@@ -1,4 +1,4 @@
-"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due|rehearsal-report|grants-scope> ...`: the `eph` command line."""
+"""`python3 -m ephemeral <lint|acts|seed|judge|submit|dispatch|collect|report|withdraw|due|rehearsal-report|grants-scope|questdecree> ...`: the `eph` command line."""
 
 import argparse
 import json
@@ -227,6 +227,37 @@ def _rehearsal_report(args):
     return 0
 
 
+def _questdecree(args):
+    """Write and lint the at-level quest decree; print the ticket's Proof line."""
+    from . import questdecree
+
+    did = args.id or questdecree.decree_id(args.quest)
+    try:
+        text = questdecree.render(
+            issue=args.issue,
+            quest=args.quest,
+            title=args.title,
+            level=args.level,
+            who=args.who,
+            giver=args.giver,
+            fix=args.fix,
+            criterion=args.criterion,
+            repo=args.repo,
+            decree=did,
+        )
+        findings = questdecree.write(pathlib.Path(args.dir) / f"{did}.yaml", text)
+    except questdecree.QuestDecreeError as exc:
+        print(f"error: {exc}")
+        return 2
+    for f in findings:
+        print(f"{did}: {f}")
+    if findings:
+        return 1
+    print(f"wrote {args.dir}/{did}.yaml; put this line in #{args.issue}'s body:")
+    print(f"Proof: decree {did}")
+    return 0
+
+
 def _grants_scope(args):
     """Name each tracked deployment file that carries a grant flag; 1 if any."""
     import subprocess
@@ -322,7 +353,7 @@ def main(argv=None):
     s.add_argument(
         "--control-history",
         help="JSON list of past image sets, newest first, written by the deploy side "
-        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit"}])',
+        '([{"worldserver", "dbimport", "pin", "bridge", "bridge_commit", "dungeon_clear_commit"}])',
     )
     s.add_argument(
         "--control-worldserver", help="control worldserver image, name@sha256:..."
@@ -450,6 +481,28 @@ def main(argv=None):
     )
     gs.add_argument("--root", default=".", help="the repository to scan (default: .)")
     gs.set_defaults(func=_grants_scope)
+    qd = sub.add_parser(
+        "questdecree",
+        help="write the at-level quest decree for a quest ticket no live quester can take",
+    )
+    qd.add_argument("--issue", type=int, required=True, help="the quest ticket")
+    qd.add_argument("--quest", type=int, required=True, help="the quest id")
+    qd.add_argument("--title", required=True, help="the quest's title")
+    qd.add_argument("--level", type=int, required=True, help="the quest's level")
+    qd.add_argument("--who", required=True, help="a quester of the quest's faction")
+    qd.add_argument(
+        "--giver", required=True, help="the quest giver's exact creature name"
+    )
+    qd.add_argument("--fix", required=True, help="the fix's squash merge sha on main")
+    qd.add_argument(
+        "--criterion", required=True, help="the ticket's live box, as written"
+    )
+    qd.add_argument(
+        "--repo", default="quadseven/wow-overseer", help="the ticket's repo"
+    )
+    qd.add_argument("--id", help="decree id (default quest-<id>-at-quest-level)")
+    qd.add_argument("--dir", default="data/decrees", help="where to write it")
+    qd.set_defaults(func=_questdecree)
     args = parser.parse_args(argv)
     return args.func(args)
 

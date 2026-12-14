@@ -6,7 +6,7 @@ tools/ rather than at the top level because the bridge never imports it and
 the top level is what gets packed into the build's shared tarball, which is
 measured against a ConfigMap size budget (infra#3139). What it decides is
 the two ceilings in
-production/oke/manifests/wow-dev/config/ahbot.overrides.conf, and
+path/to/wow-dev/config/ahbot.overrides.conf, and
 tests/test_ahbot_ceiling.py asserts that file agrees with this one, so the
 numbers cannot be edited there in isolation.
 
@@ -171,7 +171,7 @@ def overrides(limits: Ceilings) -> Tuple[Tuple[str, str], ...]:
     """The conf keys this decision owns, as they must appear in the overrides.
 
     EVERY KEY HERE EXISTS IN mod_ahbot.conf.dist AT THE PINNED SHA. That is not
-    a style note: the seeder in production/oke/manifests/wow-dev/ahbot.yaml
+    a style note: the seeder in path/to/wow-dev/ahbot.yaml
     refuses to start the worldserver on a key the dist does not declare, because
     AzerothCore's parser accepts an unknown key silently and never reads it. A
     key invented here is a realm that will not boot, which is the good outcome;

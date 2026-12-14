@@ -15,3 +15,44 @@ extend-exclude = ["mod-overseer", ".loom", ".loom-answers"]
 # The replay tool belongs to the mod-overseer submodule; its formatting is
 # maintained in that repository and cannot be committed from this one.
 exclude = ["bridge.py", "map_server.py", "mod-overseer/tools/groundedstep-replay/replay_step.py"]
+
+[lint]
+# Review-bot parity: the review bot lints added Python lines
+# with the security (S), bug-risk (B) and async (ASYNC) families, minus the
+# four rules below. Selecting them here makes CI and the pre-commit hook
+# fail first, and the bot drops the rules a repo selects itself.
+extend-select = ["S", "B", "ASYNC"]
+extend-ignore = ["S101", "B008", "S603", "S607"]
+
+[lint.per-file-ignores]
+# The bot's test-file exceptions: assert, exec, fake secrets, seeded random.
+"**/tests/**" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+"**/test/**" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+"**/testing/**" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+"**/test_*.py" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+"**/*_test.py" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+"**/conftest.py" = ["S101", "S102", "S105", "S106", "S107", "S311"]
+# Baseline: the rules each file already broke when parity landed. New files
+# get none, and removing a fixed code from its line is how the list shrinks.
+"bag_upgrade.py" = ["B905"]
+"bridge.py" = ["B007", "B905", "S310", "S608"]
+"guildsocial.py" = ["S608"]
+"map_server.py" = ["S608"]
+"raidready.py" = ["S608"]
+"raidsupply.py" = ["B905"]
+"readcache.py" = ["S110"]
+"realmroller_act.py" = ["B905", "S310"]
+"tests/test_app_preload.py" = ["B905"]
+"tests/test_app_shell.py" = ["B905"]
+"tests/test_craft.py" = ["B905"]
+"tests/test_decree_order.py" = ["B905"]
+"tests/test_eph_forge_scrub.py" = ["S104"]
+"tests/test_eph_lint.py" = ["B905"]
+"tests/test_homeward_lead.py" = ["S307"]
+"tests/test_jev_player_facts.py" = ["B905"]
+"tools/log_watcher.py" = ["S310"]
+"tools/probe.py" = ["S608"]
+"tools/raid_consumables_from_dbc.py" = ["B023"]
+"tools/spell_bands_from_dbc.py" = ["B023"]
+"tools/verify_named_cohort.py" = ["S608"]
+"vendor_stall.py" = ["B905"]
