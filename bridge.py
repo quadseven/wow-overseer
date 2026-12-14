@@ -30838,16 +30838,15 @@ class Bridge(discord.Client):
                                pending: dict) -> bool | None:
         """Read whether a queued order holds this family (#3829).
 
-        Returns None for a family with no queue entry: the caller skips only
-        None, so that family stays a candidate, as before the split, because
-        an idle family with nothing queued is the one this pass serves.
-        Returns True when its head order rests in a timed or regroup hold,
-        and None to skip the family this pass (no hold reader, an empty
-        queue, an order that is runnable, or a read error that retries next
-        cycle). The caller skips only None.
+        Returns False for a family with no queue entry: it is still a
+        candidate, as before the split, because an idle family with nothing
+        queued is the one this pass serves. Returns True when its head order
+        rests in a timed or regroup hold, and None to skip the family this
+        pass (no hold reader, an empty queue, an order that is runnable, or a
+        read error that retries next cycle). The caller skips only None.
         """
         if key not in pending:
-            return None
+            return False
         order_hold = getattr(self, "_order_hold", None)
         if order_hold is None or not pending[key]:
             return None
