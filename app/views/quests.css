@@ -12,8 +12,8 @@
 
 /* ---- the door ----------------------------------------------------------------- */
 .qs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.qs-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--color-neutral-700); border-radius: 999px; color: var(--color-text); text-decoration: none; font-weight: 500; }
-.qs-chip:hover { box-shadow: 0 0 0 1px var(--color-neutral-500); }
+.qs-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--color-control-border); border-radius: 999px; color: var(--color-text); text-decoration: none; font-weight: 500; }
+.qs-chip:hover { border-color: var(--color-control-border-hover); }
 .qs-parties-note { margin: 0; }
 
 /* ---- parties ---------------------------------------------------------------- */
@@ -34,7 +34,10 @@
 .qs-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 /* Segments sit on the track with a 2px gap between them; the track itself
    is the not reached share, so it carries no segment of its own. */
-.qs-bar { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; background: var(--color-neutral-800); min-width: 60px; }
+.qs-bar { display: flex; gap: 2px; height: 12px; border-radius: 6px; overflow: hidden; background: var(--color-chart-track); box-shadow: inset 0 0 0 1px var(--color-chart-track-border); min-width: 60px; }
+@media (forced-colors: active) {
+  .qs-bar { border: 1px solid CanvasText; }
+}
 .qs-bar > span { display: block; height: 100%; }
 .qs-bar-ok { background: var(--ok); }
 .qs-bar-bad { background: var(--bad); }
@@ -56,10 +59,10 @@
 .qs-levels .row { flex-wrap: nowrap; }
 .qs-levels .input { width: 5.5em; }
 /* The count and the active filters stay on screen while the catalogue scrolls. */
-.qs-sticky { position: sticky; top: 44px; z-index: 3; background: var(--color-bg); display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; }
+.qs-sticky { position: sticky; top: var(--tabs-h); z-index: 3; background: var(--color-bg); display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; }
 @media (max-width: 759.98px) {
-  .qs-catalogue { scroll-margin-top: calc(60px + env(safe-area-inset-top)); }
-  .qs-sticky { top: calc(60px + env(safe-area-inset-top)); }
+  .qs-catalogue { scroll-margin-top: calc(var(--header-h) + env(safe-area-inset-top) + var(--scroll-pad-gap)); }
+  .qs-sticky { top: calc(var(--header-h) + env(safe-area-inset-top)); }
 }
 .qs-sticky p { margin: 0; }
 .qs-active { font-size: var(--fs-2); font-weight: 500; }
@@ -79,8 +82,6 @@
 }
 
 /* ---- one quest ------------------------------------------------------------------ */
-.qs-back { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: var(--color-neutral-400); text-decoration: none; align-self: flex-start; }
-.qs-back:hover { color: var(--color-text); }
 .qs-attempts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
 .qs-attempt { gap: 4px; }
 .qs-reason { margin: 0; font-size: var(--fs-2); color: var(--color-neutral-200); overflow-wrap: anywhere; }

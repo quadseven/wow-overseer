@@ -1,5 +1,5 @@
 import {
-  html, pageHead, sectionHead, notMeasured, value, item, state, pendingRead,
+  html, pageHead, sectionHead, cardHead, contextLink, notMeasured, value, item, state, pendingRead,
   readState, plural,
 } from "../ui.js";
 import { familyKeys } from "../families.js";
@@ -39,9 +39,9 @@ function syncLine(sync) {
 }
 
 function summary(data, sync) {
-  if (sync.state === "loading") return "";
+  if (sync.state === "loading") return { summary: "Reading gaming status...", tone: "" };
   const lead = sync.state === "error"
-    ? "Refresh failed, no gaming data available"
+    ? html`Refresh failed, gaming status is ${notMeasured()}`
     : sync.stale
       ? (sync.failed ? "Refresh failed, showing stale data" : "Daily refresh is overdue, showing stale data")
       : "";
@@ -64,14 +64,14 @@ function summary(data, sync) {
   if (counts.length) parts.push(counts.join(", "));
   if (lead) {
     const tail = parts.length ? ". " + parts.join(". ") : "";
-    return lead + tail + ".";
+    return { summary: html`${lead}${tail}.`, tone: sync.state === "error" ? "bad" : "warn" };
   }
-  if (!parts.length) return "No live runs or major moments reported.";
-  return parts.join(". ") + ".";
+  if (!parts.length) return { summary: "No live runs or major moments reported.", tone: "" };
+  return { summary: parts.join(". ") + ".", tone: "ok" };
 }
 
 function familySection(reads, families) {
-  const cards = families.map((f) => html`<article class="card"><div class="row"><span class="card-title">${f.family}</span>${f.href ? html`<a href="${f.href}">Family board</a>` : ""}</div>${f.members.map((m) => html`<div class="row"><span class="b">${m.name}</span><span>${value(m.level, (n) => "L" + n)} ${m.class}</span><span class="muted">${m.activity}</span></div>`)}</article>`);
+  const cards = families.map((f) => html`<article class="card"><div class="row">${cardHead(f.family, 3)}${f.href ? contextLink("Family board", "for " + f.family, f.href) : ""}</div>${f.members.map((m) => html`<div class="row"><span class="b">${m.name}</span><span>${value(m.level, (n) => "L" + n)} ${m.class}</span><span class="muted">${m.activity}</span></div>`)}</article>`);
   const waiting = reads.filter((r) => readState(r) !== "ready").map((r) => pendingRead(r, 1));
   if (!cards.length && !waiting.length) return state("empty", "No families reported", "The realm read returned an empty family list.");
   return html`<div class="grid">${cards}</div>${waiting}`;
@@ -81,7 +81,7 @@ function guildSection(realm, guilds) {
   const wait = pendingRead(realm, 2);
   if (wait) return wait;
   if (!guilds.length) return state("empty", "No guilds reported", "The realm read returned an empty guild list.");
-  return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row"><a class="card-title" href="${g.href}">${g.name}</a>${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}${g.needed === null ? "" : ", " + g.needed + " needed"}</span></article>`)}</div>`;
+  return html`<div class="grid">${guilds.map((g) => html`<article class="card"><div class="row">${cardHead(html`<a href="${g.href}">${g.name}</a>`, 3)}${g.family ? html`<span class="tag tag-neutral">${g.family}</span>` : ""}</div><span>${g.headline}</span><span class="muted">${value(g.size, (n) => plural(n, "member"))}${g.needed === null ? "" : ", " + g.needed + " needed"}</span></article>`)}</div>`;
 }
 
 function momentSection(loot, chronicle, moments) {
@@ -96,7 +96,7 @@ function recapSection(read, recap) {
   const wait = pendingRead(read, 1);
   if (wait) return wait;
   if (!recap) return state("empty", "No run recap", "The recap read has no live or last run to show.");
-  return html`<article class="card"><div class="row"><span class="card-title">${recap.headline}</span>${recap.live ? html`<span class="tag tag-accent">Live</span>` : ""}</div><span class="muted">${[recap.partyLine, recap.progressLine].filter(Boolean).join(" | ")}</span><div class="row"><span>${recap.dungeon}</span><span class="muted">${stamp(recap.at)}</span>${recap.href ? html`<a href="${recap.href}">Open run recap</a>` : ""}</div></article>`;
+  return html`<article class="card"><div class="row">${cardHead(recap.headline, 3)}${recap.live ? html`<span class="tag tag-accent">Live</span>` : ""}</div><span class="muted">${[recap.partyLine, recap.progressLine].filter(Boolean).join(" | ")}</span><div class="row"><span>${recap.dungeon}</span><span class="muted">${stamp(recap.at)}</span>${recap.href ? html`<a href="${recap.href}">Open run recap</a>` : ""}</div></article>`;
 }
 
 export default {
@@ -118,6 +118,6 @@ export default {
       recap: G.recap(recap, realm),
     };
     const sync = G.syncState(reads);
-    return html`${pageHead("Gaming", summary(data, sync))}<p class="muted">${syncLine(sync)}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
+    return html`${pageHead({ title: "Gaming", ...summary(data, sync) })}<p class="muted">${syncLine(sync)}</p>${sectionHead("1", "Families")}${familySection(familyReads, data.families)}${sectionHead("2", "Guilds")}${guildSection(realm, data.guilds)}${sectionHead("3", "Latest run")}${recapSection(recap, data.recap)}${sectionHead("4", "Major Moments")}${momentSection(loot, chronicle, data.moments)}`;
   },
 };

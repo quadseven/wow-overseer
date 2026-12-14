@@ -465,8 +465,11 @@ class ThePlayerLayout(unittest.TestCase):
     def test_the_live_badge_is_a_red_pill_at_the_top_left(self):
         self.assertIn("left: 8px", self.rule(".st-badge"))
         body = self.rule('.st-pic[data-state="live"] .st-badge')
-        self.assertIn("oklch(0.55 0.19 25)", body)
-        self.assertIn("color: #fff", body)
+        self.assertIn("var(--stream-badge-live-bg)", body)
+        self.assertIn("var(--stream-badge-live-text)", body)
+        tokens = (HERE / "app" / "tokens.css").read_text(encoding="utf-8")
+        self.assertIn("--stream-badge-live-bg: oklch(0.55 0.19 25);", tokens)
+        self.assertIn("--stream-badge-live-text: #ffffff;", tokens)
 
     def test_the_picture_has_a_bottom_scrim_under_its_controls(self):
         body = self.rule(".st-pic::after")

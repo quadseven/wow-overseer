@@ -7,8 +7,8 @@
 // written with replaceState so typing never loses the caret; a poll redraw
 // reads them back from the address bar.
 
-import { html, raw, notMeasured, pendingRead, state, duration, classVar } from "../ui.js";
-import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, head, flipSort, sortHead } from "./_members.js";
+import { html, raw, pageHead, readState, notMeasured, pendingRead, state, duration, classVar, filterField, plural, announceStatus } from "../ui.js";
+import { liveQuery, setQuery, gearRows, stateLabel, lifeTag, memberLink, sectionTabs, flipSort, sortHead } from "./_members.js";
 import { stateOf, stuckFor } from "../models/roster.js";
 import { guilds, guildSlugs } from "../families.js";
 import { charButton, notice as watchNotice, bind as bindWatch, CSS as WATCH_CSS, READ as WATCH_READ, OPERATOR as WATCH_OPERATOR } from "./_spectate.js";
@@ -206,7 +206,7 @@ function controls(roster, gg, q) {
   const emptyFlagged = all.filter((m) => (gear.get(m.name)?.flags || []).some((x) => /^\d+ empty$/.test(x))).length;
   return html`<div class="ro-triage"><p class="ro-summary"><b>${stuck} stuck</b> \u00b7 <b>${ghosts}</b> dead or ghost \u00b7 <b>${emptyFlagged}</b> flagged for empty slots \u00b7 of ${all.length}</p>
 <div class="ro-chips">${chip("Stuck", "stuck", f.stuck, stuck)}${chip("Ghosts", "ghost", f.ghost, ghosts)}${chip("Families", "family", f.family, fam)}${chip("Gear problems", "gear", f.gear, prob)}${rosterGuilds(all).map((g) => chip(g.name, g.slug, f.guild === g.slug))}${BANDS.map((b) => bandChip(b, f))}</div>
-<div class="row ro-controls"><label class="ro-filter"><i class="ph ph-funnel" aria-hidden="true"></i><input class="input" id="ro-filter" type="search" placeholder="Filter by name, class, zone" value="${q.q || ""}" aria-label="Filter members" autocomplete="off"></label>
+<div class="row ro-controls">${filterField({ id: "ro-filter", label: "Filter members", value: q.q || "", placeholder: "Filter by name, class, zone", icon: "ph ph-funnel", cls: "ro-filter", attrs: { autocomplete: "off" } })}
 <label class="ro-sort"><i class="ph ph-sort-descending" aria-hidden="true"></i><span class="sr-only">Sort members</span><select class="input" id="ro-sort" aria-label="Sort members">${SORTS.map(([k, label]) => html`<option value="${k}"${f.sort === k ? raw(" selected") : ""}>${label}</option>`)}</select></label></div>
 ${f.lvl ? html`<div class="row muted">Levels ${f.lvl[0]} to ${f.lvl[1]}<button type="button" class="btn btn-ghost" data-clear-lvl>clear</button></div>` : ""}</div>`;
 }
@@ -233,6 +233,16 @@ function xpNote(roster, xp) {
     measured + " of " + names.length + " members have a level change on record to measure it from; the rest are not measured.";
 }
 
+function pageSummary(roster) {
+  const stuck = (roster.members || []).filter((m) => m.stuck);
+  return { summary: pageLine(roster), tone: stuck.length ? "warn" : "ok" };
+}
+
+function pendingSummary(roster) {
+  if (readState(roster) === "loading") return { summary: "Reading roster status...", tone: "" };
+  return { summary: html`Roster status is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+}
+
 function camOf(ctx) { return { sp: ctx.get(WATCH_READ), op: ctx.get(WATCH_OPERATOR) }; }
 
 export default {
@@ -244,13 +254,17 @@ export default {
     const roster = ctx.get("/api/v2/roster");
     const gg = ctx.get("/api/guildgear");
     const wait = pendingRead(roster, 4);
-    if (wait) return html`${head("Members")}${sectionTabs("roster")}${wait}`;
+    if (wait) {
+      const { summary, tone } = pendingSummary(roster);
+      return html`${pageHead({ title: "Members", summary, tone })}${sectionTabs("roster")}${wait}`;
+    }
     const q = liveQuery();
     const f = filters(q);
     const all = roster.data.members || [];
     const matched = all.filter((m) => keep(m, f, gearRows(gg.data)));
     const xp = xpRates(ctx.get);
-    return html`${head("Members", matched.length + " of " + all.length, pageLine(roster.data))}${sectionTabs("roster")}${watchNotice()}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
+    const { summary, tone } = pageSummary(roster.data);
+    return html`${pageHead({ title: "Members", aside: matched.length + " of " + all.length, summary, tone })}${sectionTabs("roster")}${watchNotice()}<div class="ro-wrap">${controls(roster.data, gg.data, q)}<div data-region="roster">${body(roster.data, gg.data, xp, q, camOf(ctx), f, matched)}</div></div><p class="dim mb-s">${roster.data.basis || ""} ${xpNote(roster.data, xp)}</p>`;
   },
   after(main, ctx) {
     const roster = ctx.get("/api/v2/roster").data;
@@ -274,8 +288,9 @@ export default {
       });
       const total = (roster.members || []).length;
       const shown = (roster.members || []).filter((m) => keep(m, f, gearRows(gg))).length;
-      const aside = main.querySelector(".mb-aside");
+      const aside = main.querySelector(".page-head-aside");
       if (aside) aside.textContent = shown + " of " + total;
+      announceStatus(shown ? "Showing " + shown + " of " + plural(total, "member") : "No members match the current filters");
     };
     bindWatch(main);
     const input = main.querySelector("#ro-filter");

@@ -955,9 +955,10 @@ class TheWillFanout(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheOperatorStatusSummary(unittest.TestCase):
     def _summary(self, html_out):
-        start = html_out.index('<p class="summary">')
-        end = html_out.index("</p>", start)
-        return html_out[start:end]
+        match = re.search(r'<p class="summary[^"]*"[^>]*>.*?</p>', html_out)
+        if not match:
+            raise AssertionError("missing page-head summary")
+        return match.group(0)
 
     def test_locked_mode_summarizes_jobs_campaigns_and_queues(self):
         dec = json.loads(json.dumps(DECREE))
@@ -975,6 +976,8 @@ class TheOperatorStatusSummary(unittest.TestCase):
             }
         )
         line = self._summary(got["html"])
+        # Source: PR body acceptance criteria (the locked page is read-only); paired with the locked-mode fixture where the operator read has enabled false.
+        self.assertIn('class="page-head-aside">Read-only<', got["html"])
         self.assertIn("2 families", line)
         self.assertIn("2 standing jobs", line)
         self.assertIn("2 active campaigns", line)
@@ -996,6 +999,7 @@ class TheOperatorStatusSummary(unittest.TestCase):
             }
         )
         line = self._summary(got["html"])
+        self.assertIn('data-tone="bad"', line)
         self.assertIn("Decree console", line)
         self.assertIn("not measured", line)
 
@@ -1014,6 +1018,8 @@ class TheOperatorStatusSummary(unittest.TestCase):
         }
         got = render_with(reads)
         line = self._summary(got["html"])
+        self.assertIn('class="page-head-aside">Controls enabled<', got["html"])
+        self.assertIn('data-tone="ok"', line)
         self.assertIn("The family is questing in Stranglethorn Vale", line)
         self.assertIn("2 families", line)
         self.assertIn("Watcher watching watch Grug (Grug)", line)
@@ -1041,6 +1047,7 @@ class TheOperatorStatusSummary(unittest.TestCase):
             }
         )
         line = self._summary(got["html"])
+        self.assertIn('data-tone="bad"', line)
         self.assertIn("Agenda", line)
         self.assertIn("Decree console", line)
         self.assertIn("Watcher", line)

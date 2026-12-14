@@ -23,15 +23,15 @@
 .nchip {
   display: flex; gap: 6px; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 18px;
   text-decoration: none; font-size: var(--fs-2); color: var(--color-text); background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-divider);
+  box-shadow: inset 0 0 0 1px var(--color-control-border);
 }
-.nchip:hover { background: var(--color-neutral-900); color: var(--color-text); }
+.nchip:hover { background: var(--color-neutral-900); color: var(--color-text); box-shadow: inset 0 0 0 1px var(--color-control-border-hover); }
 .nchip[data-tone="stalled"], .nchip[data-tone="stuck"] { box-shadow: inset 0 0 0 1px var(--warn-line); }
 .nchip[data-tone="ghost"] { box-shadow: inset 0 0 0 1px var(--bad-line); }
 .nchip[data-tone="inside"], .nchip[data-tone="new"] { box-shadow: inset 0 0 0 1px var(--color-accent-700); }
 .nchip[data-tone="stalled"]:not([data-quiet]), .nchip[data-tone="stuck"]:not([data-quiet]) { background: color-mix(in srgb, var(--warn) 10%, var(--color-surface)); }
 .nchip[data-tone="ghost"]:not([data-quiet]) { background: color-mix(in srgb, var(--bad) 10%, var(--color-surface)); }
-.nchip[data-quiet] { color: var(--color-neutral-400); background: transparent; box-shadow: inset 0 0 0 1px var(--color-divider); }
+.nchip[data-quiet] { color: var(--color-neutral-400); background: transparent; box-shadow: inset 0 0 0 1px var(--color-control-border); }
 .nchip[data-quiet] i { color: var(--color-neutral-500); }
 
 /* ---- the page head: title, unified summary, and compact realm strip ---- */
@@ -100,7 +100,7 @@
 .rail-stage-btn {
   margin-left: auto; flex-shrink: 0; min-height: 44px; min-width: 44px;
   padding: 0 10px; border-radius: 8px;
-  border: 1px solid var(--color-divider); background: var(--color-bg);
+  border: 1px solid var(--color-control-border); background: var(--color-bg);
   color: var(--color-accent-300); font: inherit; font-size: var(--fs-1); font-weight: 500;
   cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
 }
@@ -173,16 +173,16 @@
 .st-pic[data-state="live"] .st-off { display: none; }
 .st-badge {
   position: absolute; top: 8px; left: 8px; z-index: 2; display: flex; gap: 5px; align-items: center; font-size: var(--fs-1);
-  font-weight: 500; letter-spacing: .06em; padding: 2px 7px; border-radius: 4px; background: rgba(14, 15, 24, .78);
-  color: #b2b6ca; pointer-events: none;
+  font-weight: 500; letter-spacing: .06em; padding: 2px 7px; border-radius: 4px; background: var(--stream-badge-bg);
+  color: var(--stream-badge-text); pointer-events: none;
 }
 .st-badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.st-pic[data-state="live"] .st-badge { background: oklch(0.55 0.19 25); color: #fff; }
-.st-pic[data-state="connecting"] .st-badge { color: oklch(0.82 0.11 80); }
-.st-pic[data-state="dark"] .st-badge { color: var(--warn); }
-.st-pic[data-stalled="1"] .st-badge { color: var(--warn); }
+.st-pic[data-state="live"] .st-badge { background: var(--stream-badge-live-bg); color: var(--stream-badge-live-text); }
+.st-pic[data-state="connecting"] .st-badge { background: var(--stream-badge-bg); color: var(--stream-badge-warn-text); }
+.st-pic[data-state="dark"] .st-badge { background: var(--stream-badge-bg); color: var(--stream-badge-warn-text); }
+.st-pic[data-stalled="1"] .st-badge { background: var(--stream-badge-bg); color: var(--stream-badge-warn-text); }
 .st-pic[data-paused="1"] .st-badge {
-  background: rgba(14, 15, 24, .88); color: #f3f5fe;
+  background: var(--stream-badge-bg); color: var(--stream-badge-text);
   box-shadow: inset 0 0 0 1px rgba(243, 245, 254, .28);
 }
 .st-cap { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -264,10 +264,10 @@
 .stage-strip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-neutral-500); flex: none; margin-right: 4px; }
 .stage-msg { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-retry {
-  flex: none; min-height: 44px; padding: 0 12px; border: 1px solid var(--color-divider); border-radius: 8px;
+  flex: none; min-height: 44px; padding: 0 12px; border: 1px solid var(--color-control-border); border-radius: 8px;
   background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--fs-1); font-weight: 500; cursor: pointer;
 }
-.stage-retry:hover { background: var(--color-neutral-900); }
+.stage-retry:hover { background: var(--color-neutral-900); border-color: var(--color-control-border-hover); }
 .stage[data-compact] .stage-slot, .stage[data-compact] .stage-switch { display: none; }
 .stage:not([data-compact]) .stage-strip { display: none; }
 @media (max-width: 759.98px) {
@@ -323,9 +323,9 @@
    amber when tried without a clear, a dim track when never tried. The
    frontier is the cell with the ring. */
 .lad-bar { display: flex; gap: 2px; height: 12px; }
-.lad-step { flex: 1; min-width: 0; border-radius: 3px; background: var(--color-neutral-800); position: relative; }
-.lad-step[data-state="cleared"] { background: var(--color-accent-500); }
-.lad-step[data-state="tried"] { background: color-mix(in srgb, var(--warn) 22%, transparent); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.lad-step { flex: 1; min-width: 0; border-radius: 3px; background: var(--color-chart-track); box-shadow: inset 0 0 0 1px var(--color-chart-track-border); position: relative; }
+.lad-step[data-state="cleared"] { background: var(--color-chart-fill); box-shadow: none; }
+.lad-step[data-state="tried"] { background: color-mix(in srgb, var(--warn) 22%, transparent); box-shadow: inset 0 0 0 1px var(--warn); }
 .lad-step[data-frontier] { box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 3.5px var(--color-accent-300); z-index: 1; }
 .lad-step[data-inside]::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--color-accent-300); }
 .lad-axis { display: flex; justify-content: space-between; align-items: center; flex-wrap: nowrap; white-space: nowrap; gap: 10px; font-size: var(--fs-0); color: var(--color-neutral-500); padding-top: 2px; }
@@ -459,8 +459,11 @@ a.np-row:hover { background: var(--color-neutral-900); color: var(--color-text);
 .runcard:hover { box-shadow: 0 0 0 1px var(--color-neutral-700); color: var(--color-text); }
 .runcard-top, .roll-top, .crow-top { display: flex; justify-content: space-between; gap: 8px; }
 .pips { display: flex; gap: 3px; }
-.pip { flex: 1; height: 6px; border-radius: 3px; background: var(--color-neutral-800); }
-.pip.on { background: var(--color-accent); }
+.pip { flex: 1; height: 6px; border-radius: 3px; background: var(--color-chart-track); box-shadow: inset 0 0 0 1px var(--color-chart-track-border); }
+.pip.on { background: var(--color-chart-fill); box-shadow: none; }
+@media (forced-colors: active) {
+  .st-badge, .lad-step, .pip { border: 1px solid CanvasText; }
+}
 .card.rows { padding: 4px 0; gap: 0; }
 .arow { display: flex; gap: 10px; align-items: center; padding: 10px 14px; min-height: 44px; text-decoration: none; color: var(--color-text); }
 .arow:hover { background: var(--color-neutral-900); color: var(--color-text); }

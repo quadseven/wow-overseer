@@ -33,27 +33,43 @@ APP = HERE / "app"
 APP_FILES = sorted(p for p in APP.rglob("*") if p.suffix in (".js", ".css"))
 
 
-def node_module(module, script, realm=None):
+def node_module(module, script, realm=None, setup=""):
     """Run `script` (ES module code) with `module` (a file in app/) imported
     as M. The app is copied whole beside a package.json saying it is ES
     modules, so a module's own imports resolve whatever node's version.
-    `realm`, when given, is an /api/realm payload families.js learns first."""
+    `realm`, when given, is an /api/realm payload families.js learns first.
+    `setup`, when given, runs before importing families.js and `module`."""
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "app"
         shutil.copytree(APP, root)
         (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
-        learn = ""
-        if realm is not None:
-            learn = "import * as F from %s;\nF.learn(%s);\n" % (
-                json.dumps((root / "families.js").as_uri()),
-                json.dumps(realm),
-            )
         dst = root / module
-        code = "%simport * as M from %s;\n%s" % (
-            learn,
-            json.dumps(dst.as_uri()),
-            script,
-        )
+        if setup:
+            learn = ""
+            if realm is not None:
+                learn = "const F = await import(%s);\nF.learn(%s);\n" % (
+                    json.dumps((root / "families.js").as_uri()),
+                    json.dumps(realm),
+                )
+            code = "const APP_ROOT = %s;\n%s\n%sconst M = await import(%s);\n%s" % (
+                json.dumps(root.as_uri() + "/"),
+                setup,
+                learn,
+                json.dumps(dst.as_uri()),
+                script,
+            )
+        else:
+            learn = ""
+            if realm is not None:
+                learn = "import * as F from %s;\nF.learn(%s);\n" % (
+                    json.dumps((root / "families.js").as_uri()),
+                    json.dumps(realm),
+                )
+            code = "%simport * as M from %s;\n%s" % (
+                learn,
+                json.dumps(dst.as_uri()),
+                script,
+            )
         out = subprocess.run(
             [shutil.which("node"), "--input-type=module", "-e", code],
             capture_output=True,
@@ -250,12 +266,16 @@ class TheTokens(unittest.TestCase):
         )
         self.assertIn("min-height: 48px", self.CSS[self.CSS.index(".tab {") :])
 
-    def test_script_focus_targets_have_no_outline(self):
+    def test_script_focus_targets_have_inset_outline(self):
         self.assertIn(
             ":focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 2px; }",
             self.CSS,
         )
         self.assertIn(
+            'main:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }',
+            self.CSS,
+        )
+        self.assertNotIn(
             'main:focus-visible, [tabindex="-1"]:focus-visible { outline: none; }',
             self.CSS,
         )
@@ -314,13 +334,13 @@ class TheServer(unittest.TestCase):
         views = APP / "views"
         now = (views / "now.js").read_text(encoding="utf-8")
         guild = (views / "guild.js").read_text(encoding="utf-8")
-        self.assertIn('"/api/v2/stuck", "/api/v2/roster"', now)
-        # Who is a ghost is the roster model's answer (test_app_models.py),
-        # read once per draw and handed to both the chip and the Attention
-        # list, so the two say one count (test_app_now_attention.py).
-        self.assertEqual(
-            now.count('rosterModel(ctx.get("/api/v2/roster")).ghosts()'), 1
-        )
+        self.assertIn('"/api/v2/roster"', now)
+        self.assertNotIn('"/api/v2/stuck"', now)
+        # Who is a ghost or stuck is the roster model's answer (test_app_models.py),
+        # read once per draw and handed to both the chip and the summary, so the
+        # two say one count (test_app_now_attention.py).
+        self.assertEqual(now.count("D.stuckFromRoster(r)"), 1)
+        self.assertEqual(now.count("r.ghosts()"), 1)
         self.assertNotIn("m.ghost === true", now)
         self.assertNotIn(
             "m.ghost === true", (views / "map.js").read_text(encoding="utf-8")

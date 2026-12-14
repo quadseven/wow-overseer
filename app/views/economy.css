@@ -1,9 +1,9 @@
 /* Economy: bags and gold, auction house, trades, skill levels, guild bank. */
 
-:root { --eco-gold: #f2c94c; --eco-gold-bar: #c9a13a; }
-:root[data-theme="light"] { --eco-gold: #7a5c00; --eco-gold-bar: #b08a1e; }
+:root { --eco-gold: #f2c94c; }
+:root[data-theme="light"] { --eco-gold: #7a5c00; }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) { --eco-gold: #7a5c00; --eco-gold-bar: #b08a1e; }
+  :root:not([data-theme="dark"]) { --eco-gold: #7a5c00; }
 }
 
 .eco { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -21,11 +21,14 @@
 .eco-trade-s .muted { font-weight: 400; font-size: var(--fs-1); }
 
 /* A thin usage bar: the fill width is the server's percent. */
-.eco-bar { flex: 1; display: block; height: 6px; border-radius: 3px; background: var(--color-neutral-800); overflow: hidden; min-width: 40px; }
-.eco-bar > span { display: block; height: 100%; background: var(--color-accent); }
+.eco-bar { flex: 1; display: block; height: 6px; border-radius: 3px; background: var(--color-chart-track); box-shadow: inset 0 0 0 1px var(--color-chart-track-border); overflow: hidden; min-width: 40px; }
+.eco-bar > span { display: block; height: 100%; background: var(--color-chart-fill); }
 .eco-bar.warn > span { background: var(--warn); }
-.eco-bar.gold > span { background: var(--eco-gold-bar); }
-.eco-bar.accent > span { background: var(--color-accent-600); }
+.eco-bar.gold > span { background: var(--color-chart-fill-gold); }
+.eco-bar.accent > span { background: var(--color-chart-fill); }
+@media (forced-colors: active) {
+  .eco-bar { border: 1px solid CanvasText; }
+}
 
 /* ---- bags and gold ---- */
 .eco-bags { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
@@ -33,7 +36,7 @@
 .eco-fill { display: flex; gap: 8px; align-items: center; font-size: var(--fs-1); color: var(--color-accent-300); }
 .eco-fill > span:last-child { white-space: nowrap; flex-shrink: 0; }
 .eco-list { padding: 4px 0; gap: 0; max-width: 900px; }
-.eco-list-title { padding: 10px 14px; font-size: var(--fs-2); font-weight: 500; }
+.eco-list-title { margin: 0; padding: 10px 14px; font-size: var(--fs-2); font-weight: 500; }
 .eco-list .eco-note { padding: 8px 14px; }
 .eco-route { display: grid; grid-template-columns: 110px minmax(0, 0.8fr) minmax(0, 1.6fr); gap: 10px; padding: 9px 14px; font-size: var(--fs-2); box-shadow: 0 -1px 0 var(--color-neutral-900); }
 .eco-route-empty { padding: 9px 14px; font-size: var(--fs-2); }
@@ -74,8 +77,11 @@
    they jump to when it starts folded. Sections 02 to 06 are folds whose
    summary carries the section head's shape. */
 .eco-anchors {
-  position: sticky; top: 44px; z-index: 3; background: var(--color-bg);
+  position: sticky; top: var(--tabs-h); z-index: 3; background: var(--color-bg);
   display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 0;
+}
+@media (max-width: 759.98px) {
+  .eco-anchors { top: calc(var(--header-h) + env(safe-area-inset-top) + var(--tabs-h)); }
 }
 .eco-jump { min-height: 44px; padding: 0 12px; font: inherit; cursor: pointer; }
 .eco-sectitle { display: inline-flex; gap: 10px; align-items: baseline; font-size: var(--fs-3); font-weight: 500; color: var(--color-text); margin-right: auto; }
@@ -142,9 +148,8 @@
 .eco-full .eco-bar { max-width: 320px; }
 .eco-empty { border-radius: 6px; background: var(--color-neutral-900); box-shadow: inset 0 0 0 1.5px var(--color-neutral-800); }
 .eco-more { display: flex; align-items: center; justify-content: center; font-size: var(--fs-0); color: var(--color-neutral-400); }
-.eco-bank-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
-.eco-bank-filter { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 180px; }
-.eco-bank-filter .input { flex: 1; min-height: 44px; }
+.eco-bank-tools { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 10px; }
+.eco-bank-filter { flex: 1 1 200px; min-width: 180px; }
 .eco-banklist { display: flex; flex-direction: column; max-width: 640px; }
 .eco-brow { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 0; box-shadow: 0 -1px 0 var(--color-neutral-900); font-size: var(--fs-2); }
 .eco-brow .num { margin-left: auto; }

@@ -6,6 +6,7 @@ last-viewed guild. Time is frozen so the read stamp is exact.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import unittest
@@ -302,8 +303,10 @@ class TheLastViewedGuild(unittest.TestCase):
 
 
 def extract_summary(rendered_html):
-    start = rendered_html.index('<p class="summary">') + len('<p class="summary">')
-    return rendered_html[start : rendered_html.index("</p>", start)]
+    match = re.search(r'<p class="summary[^"]*"[^>]*>(.*?)</p>', rendered_html)
+    if not match:
+        raise AssertionError("missing page-head summary")
+    return match.group(1)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")

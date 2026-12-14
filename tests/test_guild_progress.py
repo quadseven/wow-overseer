@@ -282,11 +282,20 @@ class TheReadinessStrip(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
 class TheSwitcherStaysOnAPhone(unittest.TestCase):
     def test_the_mobile_rules_keep_the_switcher_and_make_it_tappable(self):
-        css = (APP / "views" / "guild.css").read_text(encoding="utf-8")
-        self.assertNotIn(".g-pick { display: none; }", css)
-        mobile = css.split("@media (max-width: 759.98px)", 1)[1][:600]
-        self.assertIn(".g-pick", mobile)
-        self.assertIn("44px", mobile)
+        guild_css = (APP / "views" / "guild.css").read_text(encoding="utf-8")
+        app_css = (APP / "app.css").read_text(encoding="utf-8")
+        self.assertNotIn(".g-pick { display: none; }", guild_css)
+        self.assertIn(
+            ".page-head-actions a, .page-head-actions button { min-height: 44px; }",
+            app_css,
+        )
+        mobile = app_css.split(".page-head-actions a", 1)[1].split(
+            ".page-head .summary", 1
+        )[0]
+        self.assertIn("@media (max-width: 759.98px)", mobile)
+        self.assertIn(".page-head-actions .seg", mobile)
+        out = render()
+        self.assertIn('<div class="page-head-actions"><div class="seg g-pick"', out)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
@@ -519,8 +528,9 @@ class TheStuckAndBlockersCard(unittest.TestCase):
         )
         out = render(seed)
         # Summary reports stuck count when >= 1 guild member is stuck.
-        summary = out[out.index('class="summary g-summary"') : out.index("</header>")]
+        summary = out[out.index('<p class="summary') : out.index("</header>")]
         self.assertIn("2 stuck members", summary)
+        self.assertIn('data-tone="bad"', summary)
         # Card shows top blocker and only Cave's members, sorted longest-waiting first.
         card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
         self.assertIn("Top blocker: Bag room full (2 members, 4.0h)", card)
@@ -553,7 +563,7 @@ class TheStuckAndBlockersCard(unittest.TestCase):
             ],
         )
         out = render(seed)
-        summary = out[out.index('class="summary g-summary"') : out.index("</header>")]
+        summary = out[out.index('<p class="summary') : out.index("</header>")]
         self.assertIn("no stuck members", summary)
         card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
         self.assertIn("0 stuck now", card)
