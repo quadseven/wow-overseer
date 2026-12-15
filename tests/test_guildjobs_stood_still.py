@@ -135,10 +135,19 @@ class TheHearth(unittest.TestCase):
     def test_a_member_held_by_a_class_quest_is_not_hearthed(self):
         # Class quests in the log: a named hold, not a hearth.
         book = classquest.Book(
-            quests={123: classquest.Quest(
-                id=123, title="Test", klass=1, min_level=1, races=0,
-                prev=0, reward=0, display=0, group=0,
-            )}
+            quests={
+                123: classquest.Quest(
+                    id=123,
+                    title="Test",
+                    klass=1,
+                    min_level=1,
+                    races=0,
+                    prev=0,
+                    reward=0,
+                    display=0,
+                    group=0,
+                )
+            }
         )
         self.assertEqual(
             hearths(

@@ -79,17 +79,13 @@ class Classify(unittest.TestCase):
 
     def test_fighting_takes_precedence_over_bag_floor(self):
         self.assertEqual(
-            standstill.classify(
-                member(in_combat=True, free_slots=1), classes()
-            ),
+            standstill.classify(member(in_combat=True, free_slots=1), classes()),
             "fighting in place",
         )
 
     def test_bag_floor_takes_precedence_over_class_quest(self):
         self.assertEqual(
-            standstill.classify(
-                member(free_slots=2, quest_log={1: 1}), classes(1)
-            ),
+            standstill.classify(member(free_slots=2, quest_log={1: 1}), classes(1)),
             "bag floor",
         )
 
