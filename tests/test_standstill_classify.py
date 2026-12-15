@@ -1,6 +1,8 @@
 """Why a stood-still member is not moving: fighting in place, bag floor,
 class-quest hold, or no job offered."""
 
+from types import SimpleNamespace
+
 import guildjobs
 import standstill
 import unittest
@@ -27,68 +29,77 @@ def member(**over):
     return guildjobs.Member(**base)
 
 
+def classes(*quest_ids):
+    """A minimal classquest.Book stand-in: only quest ids named here are class
+    quests."""
+    return SimpleNamespace(quests={qid: None for qid in quest_ids})
+
+
 class Classify(unittest.TestCase):
     def test_fighting_in_place(self):
         self.assertEqual(
-            standstill.classify(member(in_combat=True), 70), "fighting in place"
+            standstill.classify(member(in_combat=True), classes()), "fighting in place"
         )
 
     def test_bag_floor(self):
         self.assertEqual(
-            standstill.classify(member(free_slots=3), 70), "bag floor"
+            standstill.classify(member(free_slots=3), classes()), "bag floor"
         )
 
     def test_bag_floor_at_floor_is_not_bag_floor(self):
         self.assertEqual(
-            standstill.classify(member(free_slots=4), 70), "no job offered"
+            standstill.classify(member(free_slots=4), classes()), "no job offered"
         )
 
     def test_bag_slots_unread_is_not_bag_floor(self):
         self.assertEqual(
-            standstill.classify(member(free_slots=None), 70), "no job offered"
+            standstill.classify(member(free_slots=None), classes()), "no job offered"
         )
 
     def test_class_quest_hold(self):
         self.assertEqual(
-            standstill.classify(member(quest_log={123: 1}), 70),
+            standstill.classify(member(quest_log={123: 1}), classes(123)),
             "class-quest hold",
         )
 
     def test_class_quest_hold_status_3(self):
         self.assertEqual(
-            standstill.classify(member(quest_log={456: 3}), 70),
+            standstill.classify(member(quest_log={456: 3}), classes(456)),
             "class-quest hold",
         )
 
     def test_no_job_offered(self):
         self.assertEqual(
-            standstill.classify(member(), 70), "no job offered"
+            standstill.classify(member(), classes()), "no job offered"
         )
 
     def test_fighting_takes_precedence_over_bag_floor(self):
         self.assertEqual(
-            standstill.classify(member(in_combat=True, free_slots=1), 70),
+            standstill.classify(
+                member(in_combat=True, free_slots=1), classes()
+            ),
             "fighting in place",
         )
 
     def test_bag_floor_takes_precedence_over_class_quest(self):
         self.assertEqual(
-            standstill.classify(member(free_slots=2, quest_log={1: 1}), 70),
+            standstill.classify(
+                member(free_slots=2, quest_log={1: 1}), classes(1)
+            ),
             "bag floor",
         )
 
     def test_class_quest_takes_precedence_over_no_job(self):
         self.assertEqual(
-            standstill.classify(member(quest_log={1: 1}), 70),
+            standstill.classify(member(quest_log={1: 1}), classes(1)),
             "class-quest hold",
         )
 
-    def test_still_for_is_accepted_but_unused(self):
+    def test_ordinary_quest_in_log_is_not_a_class_quest_hold(self):
+        # A quest in the log that is not a class quest does not hold the member.
         self.assertEqual(
-            standstill.classify(member(), 0), "no job offered"
-        )
-        self.assertEqual(
-            standstill.classify(member(), 500), "no job offered"
+            standstill.classify(member(quest_log={999: 1}), classes()),
+            "no job offered",
         )
 
 

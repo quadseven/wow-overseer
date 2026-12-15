@@ -824,16 +824,12 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
 
 def _standstill_cause(member: dict) -> str:
     """Why a stood-still member is not moving, read from its roster fields:
-    fighting in place, bag floor, class-quest hold, or no job offered."""
-    doing = str(member.get("doing") or "")
-    waiting = str(member.get("waiting") or "")
-    if doing == "Fighting":
-        return "fighting in place"
-    if doing.startswith("Last class quest hold") or "class quest" in waiting.lower():
-        return "class-quest hold"
-    if "bag" in waiting.lower() or "bag" in doing.lower():
-        return "bag floor"
-    return "no job offered"
+    fighting in place, bag floor, class-quest hold, or no job offered.
+
+    Delegates to standstill.classify, the same classifier the guild jobs
+    pass uses to decide a hearth, so the API and the pass can never disagree.
+    """
+    return standstill.classify(member, None)
 
 
 def standstill_entry(

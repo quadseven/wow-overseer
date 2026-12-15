@@ -6864,7 +6864,7 @@ def _quest_first(
     if step is not None:
         return (step, doing, quest_note, ""), quest_note
     quest_note = _join(quest_note, pet_note)
-    step = stood_still_step(m, still_for, recent, leveling)
+    step = stood_still_step(m, still_for, recent, leveling, classes)
     if step is not None:
         return (step, step.said, quest_note, ""), quest_note
     return None, quest_note
@@ -7044,7 +7044,7 @@ def _room_first(
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
-    step = stood_still_step(m, still_for, recent, leveling)
+    step = stood_still_step(m, still_for, recent, leveling, classes)
     if step is not None:
         return (step, step.said, "", ""), ""
     step, _doing, note = equip_room_step(
@@ -11192,7 +11192,7 @@ def _still_minutes_for(m) -> int:
     return standstill.STILL_MINUTES
 
 
-def stood_still_step(m, still_for, recent, leveling=None):
+def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     """The hearth of a member that has stood on one spot (standstill.track)
     for standstill.STILL_MINUTES with nothing asked of it, or None.
 
@@ -11201,6 +11201,9 @@ def stood_still_step(m, still_for, recent, leveling=None):
     roster family member (levelroute walks those), with no guild job row but
     its own hearth written for it while it stood, and no hearth inside the
     hearth cooldown.
+
+    `classes` is the classquest.Book: classify uses it to tell a class-quest
+    hold from an ordinary quest in the log.
 
     A member that passed every guard but is held by a cause other than "no job
     offered" gets no step: a class-quest hold is a named hold (its blocker is
@@ -11235,7 +11238,7 @@ def stood_still_step(m, still_for, recent, leveling=None):
         return None
     if _cooling(m, "hearth", recent):
         return None
-    cause = standstill.classify(m, minutes)
+    cause = standstill.classify(m, classes)
     if cause != "no job offered":
         return None
     return guildcorps.Step(
