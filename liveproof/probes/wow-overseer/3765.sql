@@ -4,35 +4,43 @@
 -- guild (Cave, Bonkers) shows above 91, then a first Fire Protection Potion
 -- (7257) and a first flask of the trips' three (Flask of the Titans 17635,
 -- Flask of Distilled Wisdom 17636, Flask of Supreme Power 17637) reach a
--- guild bank. Proven: top alchemy above 91 in either guild AND a Fire
--- Protection Potion AND one of those flasks present in either guild's
--- guild_bank_item rows. Disproven: top alchemy still at or under 91 while a
--- flask-trip cast row (overseer_command, kind 'cast', source 'flasktrip')
--- has sat on the realm for more than 24 hours - the runner is provably live
--- and the skill still flat. The trip row, not the bridge memo row
--- (deployinfo), is the deployment marker: the memo records any restart's
--- start and no commit, so it cannot tell a deployed fix from an unrelated
--- bounce, while a trip row only exists once the fix is live and is never
--- deleted. No evidence: anything else - the window still open, or the skill
--- rose and the deliveries have not landed yet.
+-- guild bank.
+-- Proven: top alchemy above 91 in either guild AND the trip runner has an
+-- applied cast (overseer_command, kind 'cast', source 'flasktrip', status
+-- 'applied') AND a guild bank holds one of those flasks made by a character
+-- with such a cast AND a guild bank holds a Fire Protection Potion made by a
+-- member of either guild. Requiring the maker (item_instance.creatorGuid)
+-- keeps bought, looted or traded stock out: a flask counts only when the
+-- runner's own crafter made it. The potion is read by maker, not by trip,
+-- because the entry potion's trip stands down until its reagent counts are
+-- verified (flasktrip.TRIPS), so it can reach the bank by a guild crafter's
+-- own hand.
+-- Disproven: none. The trip runner keeps its state in memory and writes a
+-- row only at CAST, its last gate, which needs rank 165 or more, so no row
+-- the realm keeps can say "the runner is live and alchemy is still flat".
+-- A broken deployment shows as no_evidence; the evidence keeps the bank's
+-- total flask and potion stock beside the made-by counts so a reader can
+-- see what was already there.
+-- No evidence: anything else.
 SELECT '3765' AS ticket,
-       CASE WHEN t.top_alchemy > 91 AND t.fpp > 0 AND t.flasks > 0
+       CASE WHEN t.top_alchemy > 91 AND t.trip_casts > 0
+                 AND t.trip_flasks > 0 AND t.guild_fpp > 0
             THEN 'proven'
-            WHEN t.top_alchemy <= 91 AND t.trip_casts > 0
-                 AND t.first_trip_age_h > 24
-            THEN 'disproven'
             ELSE 'no_evidence'
        END AS verdict,
        CONCAT('alchemy_cave=', t.cave_top,
               ' alchemy_bonkers=', t.bonkers_top,
               ' top_alchemy=', t.top_alchemy,
-              ' fire_protection_potion=', t.fpp,
-              ' flasks=', t.flasks,
-              ' trip_casts=', t.trip_casts,
-              ' first_trip_age_h=', t.first_trip_age_h) AS evidence
+              ' trip_casts_applied=', t.trip_casts,
+              ' first_trip_cast_age_h=', t.first_trip_age_h,
+              ' flasks_made_by_trip=', t.trip_flasks,
+              ' flasks_in_bank=', t.bank_flasks,
+              ' fire_protection_made_by_guild=', t.guild_fpp,
+              ' fire_protection_in_bank=', t.bank_fpp) AS evidence
 FROM (SELECT cave_top, bonkers_top,
              GREATEST(cave_top, bonkers_top) AS top_alchemy,
-             fpp, flasks, trip_casts, first_trip_age_h
+             trip_casts, first_trip_age_h, trip_flasks, bank_flasks,
+             guild_fpp, bank_fpp
       FROM (SELECT
               IFNULL((SELECT MAX(cs.value)
                         FROM acore_characters.character_skills cs
@@ -50,22 +58,51 @@ FROM (SELECT cave_top, bonkers_top,
                         WHERE g.name = 'Bonkers' AND cs.skill = 171),
                      0) AS bonkers_top,
               (SELECT COUNT(*)
+                 FROM acore_characters.overseer_command
+                 WHERE kind = 'cast' AND source = 'flasktrip'
+                   AND status = 'applied') AS trip_casts,
+              IFNULL((SELECT TIMESTAMPDIFF(HOUR, MIN(created_at), NOW())
+                        FROM acore_characters.overseer_command
+                        WHERE kind = 'cast' AND source = 'flasktrip'
+                          AND status = 'applied'), 0) AS first_trip_age_h,
+              (SELECT COUNT(*)
                  FROM acore_characters.guild_bank_item gbi
                  JOIN acore_characters.guild g ON g.guildid = gbi.guildid
                  JOIN acore_characters.item_instance ii
                    ON ii.guid = gbi.item_guid
-                 WHERE g.name IN ('Cave', 'Bonkers') AND ii.itemEntry = 7257) AS fpp,
+                 JOIN acore_characters.characters c
+                   ON c.guid = ii.creatorGuid
+                 WHERE g.name IN ('Cave', 'Bonkers')
+                   AND ii.itemEntry IN (17635, 17636, 17637)
+                   AND c.name IN (SELECT oc.target_name
+                                    FROM acore_characters.overseer_command oc
+                                    WHERE oc.kind = 'cast'
+                                      AND oc.source = 'flasktrip'
+                                      AND oc.status = 'applied')) AS trip_flasks,
               (SELECT COUNT(*)
                  FROM acore_characters.guild_bank_item gbi
                  JOIN acore_characters.guild g ON g.guildid = gbi.guildid
                  JOIN acore_characters.item_instance ii
                    ON ii.guid = gbi.item_guid
                  WHERE g.name IN ('Cave', 'Bonkers')
-                   AND ii.itemEntry IN (17635, 17636, 17637)) AS flasks,
+                   AND ii.itemEntry IN (17635, 17636, 17637)) AS bank_flasks,
               (SELECT COUNT(*)
-                 FROM acore_characters.overseer_command
-                 WHERE kind = 'cast' AND source = 'flasktrip') AS trip_casts,
-              IFNULL((SELECT TIMESTAMPDIFF(HOUR, MIN(created_at), NOW())
-                        FROM acore_characters.overseer_command
-                        WHERE kind = 'cast' AND source = 'flasktrip'), 0) AS first_trip_age_h
+                 FROM acore_characters.guild_bank_item gbi
+                 JOIN acore_characters.guild g ON g.guildid = gbi.guildid
+                 JOIN acore_characters.item_instance ii
+                   ON ii.guid = gbi.item_guid
+                 JOIN acore_characters.guild_member gm
+                   ON gm.guid = ii.creatorGuid
+                 JOIN acore_characters.guild mg
+                   ON mg.guildid = gm.guildid
+                 WHERE g.name IN ('Cave', 'Bonkers')
+                   AND mg.name IN ('Cave', 'Bonkers')
+                   AND ii.itemEntry = 7257) AS guild_fpp,
+              (SELECT COUNT(*)
+                 FROM acore_characters.guild_bank_item gbi
+                 JOIN acore_characters.guild g ON g.guildid = gbi.guildid
+                 JOIN acore_characters.item_instance ii
+                   ON ii.guid = gbi.item_guid
+                 WHERE g.name IN ('Cave', 'Bonkers')
+                   AND ii.itemEntry = 7257) AS bank_fpp
             ) s) t;
