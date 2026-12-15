@@ -655,6 +655,93 @@ class Retirement(unittest.TestCase):
         self.assertIn("2026-11-19 15:29:00", update["body"])
         log.info.assert_called_once()
 
+    def test_a_ticket_holding_a_pending_proof_is_not_retired(self):
+        # Quest 712's shape: an open awaiting-live-check ticket whose body
+        # carries a Proof: decree line and an unchecked Live criterion stays
+        # open with no retirement comment or closure.
+        issue = types.SimpleNamespace(
+            status=200,
+            json=lambda: {
+                "state": "open",
+                "labels": [
+                    {"name": "awaiting-live-check"},
+                    {"name": "area:questing"},
+                ],
+                "body": (
+                    "## What\n"
+                    "Proof: decree study-of-the-elements-rock-quest-712-aimed-hunt\n"
+                    "\n"
+                    "## Acceptance criteria\n"
+                    "- [ ] Live: A quester can finish this quest\n"
+                    "- [ ] Live: The ledger reason is gone or explained\n"
+                ),
+            },
+        )
+        store = Store(
+            [dict(row(712, ticket=2001), reason="the turn-in NPC would not take it")]
+        )
+        store.completed = lambda: [712]
+        store.completion = lambda quest: (1, None)
+        github, log = mock.Mock(), mock.Mock()
+        github.pages.return_value = []
+        github.call.return_value = issue
+        client = qt.Client(github, log)
+
+        self.assertEqual(qt.run(store, client, (), now=5000)["retired"], 0)
+        github.comment.assert_not_called()
+        closed = [
+            c
+            for c in github.call.call_args_list
+            if c.args[0] == "PATCH"
+            and c.args[1] == "/issues/2001"
+            and c.args[2] == {"state": "closed", "state_reason": "not_planned"}
+        ]
+        self.assertEqual(closed, [])
+        self.assertEqual(log.info.call_count, 1)
+        self.assertIn("pending proof", log.info.call_args.args[0])
+
+    def test_bridge_parser_agrees_with_runner_grammar(self):
+        # The bridge owns a copy of the due selector's proof grammar (the
+        # image ships questtickets.py but not the ephemeral package). Keep
+        # the two in agreement on every body shape so retirement and the due
+        # selector never disagree on which tickets wait on a live check.
+        from ephemeral.due import (
+            LABEL_WAITING as RUNNER_LABEL,
+            proof_decree as RUNNER_PROOF,
+        )
+
+        self.assertEqual(qt._LABEL_WAITING, RUNNER_LABEL)
+        bodies = [
+            ("Proof: decree study-of-the-elements-rock-quest-712-aimed-hunt", True),
+            ("Proof: decree abc", True),
+            ("Proof: decree  ", False),
+            ("proof: decree abc", False),
+            ("Proof: read a wowsql query", False),
+            ("", False),
+        ]
+        for body, expect in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(bool(qt._PROOF_DECREE_RE.search(body)), expect, body)
+                self.assertEqual(bool(RUNNER_PROOF(body)), expect, body)
+
+        # Full guard on the two classifiers, label and body, against an
+        # awaiting-live-check ticket with a valid pending proof.
+        issue = types.SimpleNamespace(
+            status=200,
+            json=lambda: {
+                "state": "open",
+                "labels": [{"name": "awaiting-live-check"}],
+                "body": (
+                    "## What\n"
+                    "Proof: decree study-of-the-elements-rock-quest-712-aimed-hunt\n"
+                    "\n"
+                    "## Acceptance criteria\n"
+                    "- [ ] Live: A quester can finish this quest\n"
+                ),
+            },
+        )
+        self.assertTrue(qt._holds_pending_proof(issue))
+
 
 class LoomClassification(unittest.TestCase):
     """The ticket body is read by Loom's criteria gate (quadseven/loom
