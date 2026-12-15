@@ -4,6 +4,7 @@ class-quest hold, or no job offered."""
 from types import SimpleNamespace
 
 import guildjobs
+import guildrun
 import standstill
 import unittest
 
@@ -69,9 +70,9 @@ class Classify(unittest.TestCase):
         )
 
     def test_no_job_offered(self):
-        # Spec default: nothing wrong with the member -> no job offered.
-        # free_slots is explicitly above the floor, not None, so the result
-        # does not depend on the code's None-guard.
+        # Ticket #4314: spec default - nothing wrong with the member -> "no job
+        # offered". free_slots=99 is above guildrun.BAG_ROOM_FREE_SLOTS (4), not
+        # None, so the result does not depend on the code's None-guard.
         self.assertEqual(
             standstill.classify(member(free_slots=99), classes()),
             "no job offered",
@@ -84,8 +85,13 @@ class Classify(unittest.TestCase):
         )
 
     def test_bag_floor_takes_precedence_over_class_quest(self):
+        # free_slots=2 < guildrun.BAG_ROOM_FREE_SLOTS (4): bag floor, even with
+        # a class quest in the log.
         self.assertEqual(
-            standstill.classify(member(free_slots=2, quest_log={1: 1}), classes(1)),
+            standstill.classify(
+                member(free_slots=guildrun.BAG_ROOM_FREE_SLOTS - 2, quest_log={1: 1}),
+                classes(1),
+            ),
             "bag floor",
         )
 
