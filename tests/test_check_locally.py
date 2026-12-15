@@ -74,8 +74,12 @@ class CheckLocallyTest(unittest.TestCase):
         # The script already proves its commands match CI. The lane must
         # enter through it too, rather than rely on ambient Python packages.
         contract = (ROOT / ".loom" / "validation.conf").read_text()
-        checks = [line for line in contract.splitlines() if line.startswith("check:")]
-        self.assertEqual(["check: bash scripts/check-locally.sh all"], checks)
+        checks = [line for line in contract.splitlines() if line.startswith(("check:", "lint:"))]
+        self.assertEqual([
+            "check: bash scripts/check-locally.sh all",
+            "lint: bash tools/check_docs.sh",
+            "lint: bash tools/sync_agents.sh",
+        ], checks)
 
     def test_script_exists(self):
         self.assertTrue(SCRIPT.is_file(), f"missing {SCRIPT.relative_to(ROOT)}")

@@ -7,7 +7,9 @@ closing `<!-- repo-specific end -->` marker, so check_docs prints OK.
 """
 
 import pathlib
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -31,6 +33,31 @@ class CheckDocsTest(unittest.TestCase):
             0,
             f"check_docs failed: {result.stdout}{result.stderr}",
         )
+
+    def test_check_docs_fails_on_broken_agents_md(self):
+        # An H1 in the repo-specific part must make check_docs fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            shutil.copy(ROOT / "CLAUDE.md", tmp_path / "CLAUDE.md")
+            (tmp_path / "AGENTS.md").write_text(
+                "<!-- repo-specific below -->\n"
+                "# bad H1 in repo part\n"
+                "## This repo\n"
+                "content\n"
+                "<!-- repo-specific end -->\n"
+            )
+            result = subprocess.run(
+                ["bash", str(SCRIPT)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(
+                result.returncode,
+                0,
+                "check_docs should fail on an H1 in the repo-specific part",
+            )
 
 
 if __name__ == "__main__":
