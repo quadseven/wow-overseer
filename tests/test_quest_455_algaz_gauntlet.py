@@ -111,6 +111,22 @@ class AlgazGauntlet(unittest.TestCase):
             (hand_in.move.kind, hand_in.move.quest), (classquest.TURN_IN, 455)
         )
 
+        (incomplete_but_done,) = questers.members_from_rows(
+            [character], [quest_log_row(questers.STATUS_INCOMPLETE, 8, 6)], []
+        )
+        hand_in = questers.plan(catalogue, incomplete_but_done, clock, 1200.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest), (classquest.TURN_IN, 455)
+        )
+
+        (none_but_done,) = questers.members_from_rows(
+            [character], [quest_log_row(0, 8, 6)], []
+        )
+        hand_in = questers.plan(catalogue, none_but_done, clock, 1200.0)
+        self.assertEqual(
+            (hand_in.move.kind, hand_in.move.quest), (classquest.TURN_IN, 455)
+        )
+
         old_ledger = {
             "quest": 455,
             "guid": 1,
