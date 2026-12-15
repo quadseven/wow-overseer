@@ -7044,7 +7044,7 @@ def _room_first(
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
-    step = stood_still_step(m, still_for, recent, leveling, classes)
+    step = stood_still_step(m, still_for, recent, leveling, book)
     if step is not None:
         return (step, step.said, "", ""), ""
     step, _doing, note = equip_room_step(
