@@ -182,6 +182,7 @@ class TheVerdictProtocol(unittest.TestCase):
         ql.BrokenKind.FAILED_EXPLAINED: "its objective creature 435 has no spawn",
         ql.BrokenKind.NO_OBJECTIVES: "",
         ql.BrokenKind.SCRIPTED_EVENT: "",
+        ql.BrokenKind.AREA_TRIGGER: "",
         ql.BrokenKind.GIVER_MISSING: "",
         ql.BrokenKind.ENDER_MISSING: "",
         ql.BrokenKind.OBJECT_ENDER_MISSING: "",
@@ -238,6 +239,9 @@ class TheVerdictProtocol(unittest.TestCase):
         ),
         ql.BrokenKind.SCRIPTED_EVENT: (
             "the quest completes only by a scripted event no lone quester drives"
+        ),
+        ql.BrokenKind.AREA_TRIGGER: (
+            "requires area-trigger credit that the lone-quester planner cannot earn"
         ),
         ql.BrokenKind.GIVER_MISSING: "the quest giver is not in the world",
         ql.BrokenKind.ENDER_MISSING: "the turn-in NPC is not in the world",

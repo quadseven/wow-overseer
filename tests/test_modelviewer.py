@@ -11,13 +11,32 @@ Ticket: infra#88.
 """
 
 import hashlib
+import http.client
 import os
+import pathlib
+import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import modelviewer
 from modelviewer import DiskCache, Store, classify
+
+try:
+    from tests import sandbox_caps
+    from tests._stub_modules import PYMYSQL, stub_modules
+except ImportError:
+    import sandbox_caps
+    from _stub_modules import PYMYSQL, stub_modules
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+with stub_modules(pymysql=PYMYSQL):
+    import map_server
 
 
 class WhatIsAllowed(unittest.TestCase):
@@ -337,11 +356,182 @@ class TheEndpoint(unittest.TestCase):
         self.assertIn("timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS", fetch)
         self.assertIn("except urllib.error.HTTPError", fetch)
 
+    def test_max_asset_bytes_is_32_mib_and_below_cache_cap(self):
+        self.assertEqual(modelviewer.MAX_ASSET_BYTES, 32 * 1024 * 1024)
+        self.assertLess(modelviewer.MAX_ASSET_BYTES, modelviewer.DEFAULT_CAP_BYTES)
+
     # test_the_cache_is_an_emptydir_on_the_pod removed here: it asserted
     # against quadseven/infra's path/to/wow/80-map.yaml,
     # which this repo does not carry (infra owns the deployment manifests).
     # An equivalent assertion should live in infra's own render-test suite
     # for that manifest instead - see the tracking issue for this split.
+
+
+def _start_server(test: unittest.TestCase, handler_cls) -> int:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def stop():
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    test.addCleanup(stop)
+    return server.server_address[1]
+
+
+@unittest.skipUnless(sandbox_caps.LOCALHOST, sandbox_caps.NO_LOCALHOST)
+class TheUpstreamFetch(unittest.TestCase):
+    """_fetch_upstream refuses redirects and caps response reads."""
+
+    def test_a_302_redirect_is_refused_without_contacting_target_and_returns_502(self):
+        canary_hits = []
+
+        class CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"secret-internal")
+
+            def log_message(self, format, *args):
+                pass
+
+        canary_port = _start_server(self, CanaryHandler)
+
+        class RedirectUpstream(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header(
+                    "Location", f"http://127.0.0.1:{canary_port}/internal-canary"
+                )
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        upstream_port = _start_server(self, RedirectUpstream)
+        app_port = _start_server(self, map_server.Handler)
+
+        status, body = map_server._fetch_upstream(
+            f"http://127.0.0.1:{upstream_port}/meta/item/1.json"
+        )
+        self.assertEqual((status, body), (302, b""))
+        self.assertEqual(canary_hits, [])
+
+        test_store = store(map_server._fetch_upstream)
+        with (
+            mock.patch.object(
+                modelviewer, "UPSTREAM", f"http://127.0.0.1:{upstream_port}/"
+            ),
+            mock.patch.object(map_server, "MODELS", test_store),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", app_port, timeout=5)
+            try:
+                conn.request("GET", "/modelviewer/meta/item/1.json")
+                resp = conn.getresponse()
+                resp.read()
+            finally:
+                conn.close()
+
+        self.assertEqual(resp.status, 502)
+        self.assertEqual(canary_hits, [])
+        self.assertIsNone(test_store.cache.get("meta/item/1.json"))
+
+    def test_oversized_responses_with_and_without_content_length_return_502(self):
+        cap = 64
+
+        class SizedUpstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                if self.path == "/meta/item/fixed.json":
+                    payload = b"x" * (cap + 1)
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/meta/item/chunked.json":
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    chunk = b"y" * 40
+                    for _ in range(2):
+                        self.wfile.write(
+                            f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n"
+                        )
+                    self.wfile.write(b"0\r\n\r\n")
+                elif self.path == "/meta/item/exact.json":
+                    payload = b"z" * cap
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        upstream_port = _start_server(self, SizedUpstream)
+        test_store = store(map_server._fetch_upstream)
+
+        with (
+            mock.patch.object(modelviewer, "MAX_ASSET_BYTES", cap),
+            mock.patch.object(
+                modelviewer, "UPSTREAM", f"http://127.0.0.1:{upstream_port}/"
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                map_server._fetch_upstream(
+                    f"http://127.0.0.1:{upstream_port}/meta/item/fixed.json"
+                )
+            with self.assertRaises(ValueError):
+                map_server._fetch_upstream(
+                    f"http://127.0.0.1:{upstream_port}/meta/item/chunked.json"
+                )
+
+            fixed = test_store.serve("meta/item/fixed.json")
+            self.assertEqual((fixed.status, fixed.cache_control), (502, "no-store"))
+            self.assertIsNone(test_store.cache.get("meta/item/fixed.json"))
+
+            chunked = test_store.serve("meta/item/chunked.json")
+            self.assertEqual((chunked.status, chunked.cache_control), (502, "no-store"))
+            self.assertIsNone(test_store.cache.get("meta/item/chunked.json"))
+
+            exact = test_store.serve("meta/item/exact.json")
+            self.assertEqual((exact.status, exact.body), (200, b"z" * cap))
+
+    def test_direct_200_and_404_responses_continue_to_work(self):
+        class DirectUpstream(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/meta/item/1.json":
+                    payload = b'{"ok":true}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        upstream_port = _start_server(self, DirectUpstream)
+        test_store = store(map_server._fetch_upstream)
+
+        with mock.patch.object(
+            modelviewer, "UPSTREAM", f"http://127.0.0.1:{upstream_port}/"
+        ):
+            ok = test_store.serve("meta/item/1.json")
+            self.assertEqual((ok.status, ok.body), (200, b'{"ok":true}'))
+            missing = test_store.serve("meta/item/2.json")
+            self.assertEqual(missing.status, 404)
 
 
 if __name__ == "__main__":

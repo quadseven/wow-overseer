@@ -42,10 +42,11 @@
 // written with replaceState so typing never loses the caret, and a row's link
 // carries them, so the way back from a quest lands on the same list.
 
-import { html, raw, isHttps, notMeasured, pendingRead, pageHead, sectionHead, state, memberHref, plural, ready } from "../ui.js";
+import { html, raw, isHttps, notMeasured, pendingRead, pageHead, readState, sectionHead, state, memberHref, plural, ready, announceStatus } from "../ui.js";
 import { liveQuery, setQuery } from "./_members.js";
 import { build } from "../router.js";
 import { since } from "../models/time.js";
+import { redrawWithFocus } from "../focus.js";
 
 const QUESTERS = "/api/v2/questers";
 const QUESTS = "/api/v2/quests";
@@ -323,21 +324,64 @@ function ticketLink(ticket) {
   return html` <a class="qs-s" href="${ticket.url}" target="_blank" rel="noopener">Ticket #${ticket.number}</a>`;
 }
 
+function questDetailSummary(x, list) {
+  const n = list.length;
+  const st = x.status;
+  if (st === "broken") {
+    const reason = (list.find((a) => a && a.state === "broken" && a.reason) || {}).reason;
+    const base = n ? "Broken after " + plural(n, "attempt") : "Marked broken with no recorded attempts";
+    return { summary: reason ? base + ": " + reason : base + ".", tone: "bad" };
+  }
+  if (st === "completed") {
+    return { summary: n ? "Completed across " + plural(n, "attempt") + "." : "Completed.", tone: "ok" };
+  }
+  if (st === "taken") {
+    return { summary: n ? "In progress, " + plural(n, "attempt") + " recorded." : "In progress.", tone: "" };
+  }
+  if (st === "abandoned") {
+    return { summary: n ? "Abandoned after " + plural(n, "attempt") + "." : "Abandoned.", tone: "warn" };
+  }
+  if (st === "not_reached") {
+    return { summary: n ? "Not reached yet, " + plural(n, "attempt") + " recorded." : "Not reached yet. No quester has attempted this quest.", tone: "" };
+  }
+  return { summary: html`Quest status is ${notMeasured()}.`, tone: "" };
+}
+
 function questPage(ctx) {
   // render() calls this only for a route with an id; #/quests uses the catalogue.
-  const back = html`<a class="qs-back" href="${build(["quests"], kept(ctx.query))}"><i class="ph ph-arrow-left" aria-hidden="true"></i>All quests</a>`;
+  const back = { href: build(["quests"], kept(ctx.query)), label: "All quests" };
   const read = ctx.get(questPath(ctx.params.id));
   // A read with no entry yet (null) is "loading" to pendingRead, so it returns
   // skeletons here and nothing below reads into a null `read`.
   const wait = pendingRead(read, 3);
-  if (wait) return html`${back}${pageHead("Quest " + ctx.params.id)}${wait}`;
+  if (wait) {
+    const loading = readState(read) === "loading";
+    return html`${pageHead({
+      title: "Quest " + ctx.params.id,
+      back,
+      summary: loading ? "Reading quest details..." : html`Quest status is ${notMeasured()}: the world did not answer.`,
+      tone: loading ? "" : "bad",
+    })}${wait}`;
+  }
   if (!read.data || read.data.error) {
-    return html`${back}${pageHead("Quest " + ctx.params.id)}${state("unmeasured", "This quest was not found", read.data && read.data.error ? "The server says: " + read.data.error + "." : "The server sent nothing for it.")}`;
+    return html`${pageHead({
+      title: "Quest " + ctx.params.id,
+      back,
+      summary: "Quest " + ctx.params.id + " was not found in the quest ledger.",
+      tone: "warn",
+    })}${state("unmeasured", "This quest was not found", read.data && read.data.error ? "The server says: " + read.data.error + "." : "The server sent nothing for it.")}`;
   }
   const x = read.data.quest || {};
   const list = read.data.attempts || [];
-  const line = html`${statusTag(x.status)} <span class="dim">L${levelText(x)} | ${zoneOf(x) || "zone not measured"} | ${x.faction ? sideName(x.faction) : "faction not measured"}</span>${ticketLink(x.ticket)}`;
-  return html`${back}${pageHead(x.title || "Quest " + ctx.params.id, line)}${sectionHead("", "Attempts", plural(list.length, "attempt"))}${list.length ? html`<ol class="qs-attempts">${list.map(attempt)}</ol>` : state("empty", "No attempts yet", "No quester has tried this quest.")}`;
+  const aside = html`${statusTag(x.status)} <span>L${levelText(x)} | ${zoneOf(x) || "zone not measured"} | ${x.faction ? sideName(x.faction) : "faction not measured"}</span>${ticketLink(x.ticket)}`;
+  const { summary: detailSummary, tone } = questDetailSummary(x, list);
+  return html`${pageHead({
+    title: x.title || "Quest " + ctx.params.id,
+    back,
+    aside,
+    summary: detailSummary,
+    tone,
+  })}${sectionHead("", "Attempts", plural(list.length, "attempt"))}${list.length ? html`<ol class="qs-attempts">${list.map(attempt)}</ol>` : state("empty", "No attempts yet", "No quester has tried this quest.")}`;
 }
 
 // ---- the page ---------------------------------------------------------------------------
@@ -347,6 +391,16 @@ function summary(data) {
   const n = (k) => (num(t[k]) || 0).toLocaleString("en-US");
   if (num(t.quests) === null) return "";
   return n("completed") + " quests completed and " + n("broken") + " found broken, of " + n("quests") + ".";
+}
+
+function questsSummary(read) {
+  const st = readState(read);
+  if (st === "loading") return { summary: "Reading quest coverage...", tone: "" };
+  if (st !== "ready") return { summary: html`Quest coverage is ${notMeasured()}: the world did not answer.`, tone: "bad" };
+  const text = summary(read.data);
+  if (!text) return { summary: html`Quest coverage is ${notMeasured()}.`, tone: "" };
+  const broken = num((read.data.totals || {}).broken) || 0;
+  return { summary: text, tone: broken > 0 ? "warn" : "ok" };
 }
 
 // The door to the actionable sets: the broken and the taken, counted off the
@@ -379,7 +433,8 @@ export default {
     const wait = pendingRead(quests, 4);
     const cover = wait || (ok ? coverage(quests.data) : state("unmeasured", "Quests not measured", "The quests read answered with no catalogue."));
     const cat = ok ? html`${controls(quests.data, q)}<div data-region="catalogue">${catalogueBody(quests.data, q)}</div>` : wait || "";
-    return html`<div class="qs">${pageHead("Quests", ok ? summary(quests.data) : "")}${ok ? chips(quests.data) : ""}${sectionHead("", "Quester parties")}<p class="dim qs-s qs-parties-note">Two dedicated parties proving every quest can be played, one per guild.</p>${parties(ctx.get(QUESTERS))}${sectionHead("", "Coverage")}${cover}${sectionHead("", "Catalogue")}<section class="qs-catalogue" tabindex="-1" id="quest-catalogue" aria-label="Quest catalogue">${cat}</section></div>`;
+    const head = pageHead({ title: "Quests", ...questsSummary(quests) });
+    return html`<div class="qs">${head}${ok ? chips(quests.data) : ""}${sectionHead("", "Quester parties")}<p class="dim qs-s qs-parties-note">Two dedicated parties proving every quest can be played, one per guild.</p>${parties(ctx.get(QUESTERS))}${sectionHead("", "Coverage")}${cover}${sectionHead("", "Catalogue")}<section class="qs-catalogue" tabindex="-1" id="quest-catalogue" aria-label="Quest catalogue">${cat}</section></div>`;
   },
   after(main, ctx) {
     if (ctx.params.id) return;
@@ -387,9 +442,22 @@ export default {
     const data = ctx.get(QUESTS).data;
     const region = main.querySelector("[data-region=catalogue]");
     if (!data || !region) return;
+    const announceCount = (q) => {
+      const all = data.quests || [];
+      const match = all.filter((x) => keep(x, filters(q))).length;
+      announceStatus(
+        match
+          ? "Showing " + match.toLocaleString("en-US") + " of " + all.length.toLocaleString("en-US") + " quests"
+          : "No quests match the current filters",
+      );
+    };
     // Both redraws run whole on the browser's one thread, reading the URL that
     // setQuery has just written; limitFor() keys `shown` to those filters.
-    const redraw = (q) => { region.innerHTML = catalogueBody(data, q).s; };
+    const redraw = (q) => {
+      // nosemgrep: elder-js-unescaped-html-sink -- catalogueBody escapes every dynamic value via ui.js html tag
+      region.innerHTML = catalogueBody(data, q).s;
+      announceCount(q);
+    };
     const val = (id) => { const el = main.querySelector("#" + id); return el ? el.value : ""; };
     const levels = () => { const lo = val("qs-lo"), hi = val("qs-hi"); return lo || hi ? lo + "-" + hi : ""; };
     const on = (id, ev, fn) => { const el = main.querySelector("#" + id); if (el) el.addEventListener(ev, fn); };
@@ -415,6 +483,7 @@ export default {
     const redrawAll = (q, focus) => {
       main.querySelector(".qs-catalogue").innerHTML = html`${controls(data, q)}<div data-region="catalogue">${catalogueBody(data, q)}</div>`.s;
       this.after(main, ctx);
+      announceCount(q);
       const el = focus && main.querySelector("#" + focus);
       if (el) el.focus({ preventScroll: true });
     };
@@ -445,8 +514,16 @@ export default {
     on("qs-faction", "change", () => redrawAll(setQuery({ faction: val("qs-faction"), zone: "" }), "qs-faction"));
     region.addEventListener("click", (e) => {
       if (e.target.closest("[data-more]")) {
+        const prevShown = shown.n;
         shown.n += step();
-        redraw(liveQuery());
+        redrawWithFocus(region, () => redraw(liveQuery()), {
+          target: () => {
+            const items = narrow
+              ? region.querySelectorAll(".qs-qcards > a.qs-qcard")
+              : region.querySelectorAll(".qs-table tbody tr a");
+            return items[prevShown] || region.querySelector("[data-more]") || region;
+          },
+        });
       } else if (e.target.closest("[data-clear]")) {
         redrawAll(setQuery({ faction: "", zone: "", lvl: "", status: "", q: "" }), "qs-q");
       }

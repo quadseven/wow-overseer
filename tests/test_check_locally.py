@@ -40,6 +40,17 @@ def job_with(job, key):
     raise AssertionError(f"check.yml has no quoted {key} in its {job} job")
 
 
+# The hosted unittest job's matrix selector (#3853): CI runs one shard per
+# job, the local wrapper runs every module and drops this suffix.
+HOSTED_SHARD = re.compile(
+    r"\s+--shards\s+\d+\s+--shard\s+\$\{\{ matrix\.shard \}\}\s*$"
+)
+
+
+def without_hosted_shard(command):
+    return HOSTED_SHARD.sub("", command)
+
+
 def printed():
     """{label: value} from the script's `print` mode."""
     result = subprocess.run(
@@ -72,7 +83,11 @@ class CheckLocallyTest(unittest.TestCase):
     def test_runs_check_yml_unittest_command_verbatim(self):
         expected = job_with("unittest", "test-cmd")
         self.assertIn("unittest", expected)
-        self.assertEqual(printed().get("unittest"), expected)
+        self.assertIn("--shards 3 --shard ${{ matrix.shard }}", expected)
+        self.assertEqual(printed().get("unittest"), without_hosted_shard(expected))
+
+    def test_print_drops_the_hosted_shard_selector(self):
+        self.assertNotIn("--shard", printed().get("unittest"))
 
     def test_lints_with_check_yml_ruff_version(self):
         version = job_with("lint", "ruff-version")

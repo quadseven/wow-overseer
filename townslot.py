@@ -1,6 +1,6 @@
 """Whose turn it is at the family's one travel column, and for how long.
 
-THE COLUMN IS ONE SLOT AND SEVEN PASSES WRITE IT (infra#3703).
+THE COLUMN IS ONE SLOT AND SEVEN PASSES WRITE IT (tracker-8cabd791).
 `overseer_roster.travel_npc` is one string per character and it is the only
 thing in this system that makes anybody walk to a counter. The sell pass wants
 a vendor, the town trip wants a repairer, the bank pass wants a banker, the
@@ -8,7 +8,7 @@ guild bank pass wants the vault, the auction pass wants an auctioneer, the
 forge pass wants a forge and craft_supply wants one named reagent vendor.
 Every one of them writes that column through `bridge._write_trade_errand`,
 whose economy guard retasks only an IDLE traveller - which is correct, it is
-what stops an economy pass erasing a profession errand (mod-overseer#438) -
+what stops an economy pass erasing a profession errand (tracker-19007087) -
 and which means whichever pass writes first holds the column and every other
 pass is refused until it clears.
 
@@ -26,7 +26,7 @@ WHAT WENT WRONG WITHOUT THIS. Measured on wow-dev 2026-09-14, minutes apart:
     01:38:37 auction: leader=Grug could not be aimed at an auctioneer - the
              column already holds 'at:1:-7203.1,-3821.1,8.6' and an economy
              errand may only retask an idle traveller, so this pass is starved
-             until that one clears (infra#3703)
+             until that one clears (tracker-8cabd791)
 
 Nothing there is broken. Each pass did exactly what it should and one of them
 lost, for the whole of its cycle, on the timing of who ran first. Over a day
@@ -66,7 +66,7 @@ THE THREE RULES, IN THE ORDER THEY MATTER.
      has stopped asking.
 
      AND THE ORDER IS THE WAIT ITSELF, NOT THE FRESHNESS OF THE LAST ASK
-     (infra#4208). Those are two different questions and the second one is
+     (tracker-4c60d7e5). Those are two different questions and the second one is
      only ever asked about the passes being yielded TO. `_ahead_of` asked it
      about the ASKER as well, so a pass whose cycle is longer than the
      freshness window was ranked behind every other waiter however long it
@@ -134,7 +134,7 @@ ORPHAN_LEASE_SECONDS = 1200.0
 # minutes is enough; an aim nobody re-asserts is stale and is handed back.
 ORPHAN_GROUND_GRACE_SECONDS = 120.0
 
-# THE SAME, FOR A WALK THAT LEAVES TOWN (infra#4183).
+# THE SAME, FOR A WALK THAT LEAVES TOWN (tracker-7b0cca2d).
 #
 # LEASE_SECONDS is dimensioned for a town errand and says so: "121 yards apart
 # in the same town ... 300 is four and a half of those walks". A gathering trip
@@ -162,7 +162,7 @@ ORPHAN_GROUND_GRACE_SECONDS = 120.0
 # holder of the family's one column, and the guild bank pass has already been
 # measured waiting over twenty minutes for it.
 #
-# IT IS A LEASE AND NOT AN EXEMPTION, which is the distinction infra#3703
+# IT IS A LEASE AND NOT AN EXEMPTION, which is the distinction tracker-8cabd791
 # exists to keep. A gathering aim is a ground aim, so `_is_economy_aim` calls
 # it releasable and it stays preemptible - at 450 seconds by a starved pass,
 # and immediately by an urgent one, because `Slot.want` zeroes every lease
@@ -248,7 +248,7 @@ WANT_FRESH_SECONDS = 900.0
 STARVED_SECONDS = 3600.0
 
 # WHY THERE IS NO GRACE ON THE HANDOVER, WHICH WAS MEASURED RATHER THAN
-# ASSUMED (infra#4208).
+# ASSUMED (tracker-4c60d7e5).
 #
 # When a lease lapses and somebody has been starved longer than the pass that
 # is asking, the asker is refused and the column is kept for the pass whose
@@ -286,18 +286,18 @@ STARVED_SECONDS = 3600.0
 # mechanism with nothing behind it.
 
 # HOW LONG AN URGENT PASS THAT ACHIEVED NOTHING WAITS BEFORE IT MAY PREEMPT
-# AGAIN (infra#4191).
+# AGAIN (tracker-658926c2).
 #
 # `Slot.want` zeroes every lease for an urgent caller and `_free_column` /
 # `_held_column` let it skip the queue, because a full bag blocks loot and
 # waiting 300 seconds to fix that throws drops away. Both are right. What was
-# missing is the counterpart to infra#3703's rule: an errand that cannot
+# missing is the counterpart to tracker-8cabd791's rule: an errand that cannot
 # finish must not hold the column for ever. #3703 bounds an ORDINARY holder
 # with a lease; nothing bounded an urgent one, so a pass justified by a
 # pressure it is structurally unable to relieve re-took the traveller every
 # cycle, indefinitely.
 #
-# Measured on wow-dev over 20 minutes (infra#4191): the vendor pass took the
+# Measured on wow-dev over 20 minutes (tracker-658926c2): the vendor pass took the
 # column urgently on three consecutive cycles, found no vendor within reach
 # each time, sold nothing, and the family moved 21 yards. `gather` won the
 # column once and lost it 28 seconds later.
@@ -305,7 +305,7 @@ STARVED_SECONDS = 3600.0
 # THE SHAPE IS THE ONE THE PACKAGE ALREADY USES for a repeated action that
 # keeps not working: `SHARE_RETRY_MINUTES * 2**n` capped at
 # `SHARE_BACKOFF_CAP_HOURS`, where "a delivered share resets the streak"
-# (infra#2892, 167 identical attempts). Same three parts here - double on
+# (tracker-d55e6e1b, 167 identical attempts). Same three parts here - double on
 # each fruitless grant, cap it, and let a grant that actually did something
 # clear the streak.
 #
@@ -319,7 +319,7 @@ STARVED_SECONDS = 3600.0
 # still gets the ordinary lease and its ordinary place in line. It loses only
 # the right to cut in front of everything else on the strength of a pressure
 # it has repeatedly failed to relieve. That is the difference between a bound
-# and a ban, and it is the same difference infra#3703 drew.
+# and a ban, and it is the same difference tracker-8cabd791 drew.
 URGENT_BACKOFF_SECONDS = 300.0
 URGENT_BACKOFF_CAP_SECONDS = ORPHAN_LEASE_SECONDS
 
@@ -387,7 +387,7 @@ RAW_POINT_CEILING_SECONDS = 900.0
 #     per CAMPAIGN_STOP_EVERY_SECONDS is allowed, again only into a free
 #     column. The campaign's own aims are never touched: mod-overseer's
 #     coordinator defers staging while an errand stands in the column
-#     (mod-overseer#632 orders a head's travel column, and the town stop sits
+#     (tracker-d6857d6d orders a head's travel column, and the town stop sits
 #     under the campaign's approach there too).
 #
 # THE VENDOR IS ONE TOO, and it was the one a campaign starved. Health on
@@ -413,13 +413,22 @@ CAMPAIGN_STOP_EVERY_SECONDS = 1800.0
 
 
 # THE WALKS THAT LEAVE TOWN, which wait while the family's campaign waits in
-# town for bag room (mod-overseer#659). The bridge's own claimant names:
+# town for bag room (tracker-5b5839a4). The bridge's own claimant names:
 # bridge.GATHER_CLAIMANT, FLIGHT_CLAIMANT, LEVEL_CLAIMANT and ATTUNE_CLAIMANT.
 # A gathering field, a flight master to learn, a leveling hub and Lothos
 # Riftwaker (attunestep.py) are each a walk out of town, and a family waiting
 # on a vendor meets there instead of scattering; the vendor, bank, mail,
 # auction and trainer passes keep their turns.
 AWAY_CLAIMANTS = frozenset({"gather", "flight", "level", "attunement"})
+
+# THE PASSES THAT YIELD THE COLUMN TO A BAG-ROOM TRIP (#170, #4185). A
+# gathering walk hands the column to the vendor and bank trips while a member
+# is at the bag floor, so taking it off a vendor walk that is still closing
+# on its counter only hands it to a pass that defers to that walk: on the dev
+# realm the vendor walk lost the column at 892s and no family sold anything.
+# Against these a bag-room holder that gained ground inside STALL_SECONDS
+# keeps the column past its lease; one that stopped closing still yields.
+YIELDS_TO_BAG_ROOM = frozenset({"gather"})
 
 
 def is_town_stop(claimant: str, distance: float | None) -> bool:
@@ -461,7 +470,7 @@ SLOT_GIVE_UP = "give up"
 # is in here and writes nothing: the column already says what the caller wanted
 # it to say, and re-writing it makes mod-overseer's aim book erase its own state
 # and read a standing errand as a brand new one, releasing and re-taking the
-# counter hold every time (infra#3708).
+# counter hold every time (tracker-8352ce91).
 GRANTED = (SLOT_TAKE, SLOT_HOLD, SLOT_PREEMPT, SLOT_CLEAR)
 
 
@@ -572,7 +581,7 @@ def lease_for(
 
     `long_leases` is {claimant: seconds} for the passes whose walk is longer
     than a town errand's, and it is keyed on the CLAIMANT rather than on the
-    aim (infra#4183). The aim cannot carry it: a gathering aim and a forge aim
+    aim (tracker-7b0cca2d). The aim cannot carry it: a gathering aim and a forge aim
     are both `at:<map>:<x>,<y>,<z>` and nothing in the string says which walk
     it is. The claimant is the pass that asked, which is exactly the thing
     whose trip length is known.
@@ -811,7 +820,7 @@ def _ahead_of(claimant: str, wants, now: float, want_fresh: float) -> list:
     """The live wants that outrank `claimant`'s own.
 
     RANKED BY THIS PASS'S OWN RECORDED WAIT, NOT BY WHETHER ITS LAST ASK IS
-    STILL FRESH (infra#4208). Freshness answers "is this loop still asking?",
+    STILL FRESH (tracker-4c60d7e5). Freshness answers "is this loop still asking?",
     which is the right filter for the passes being yielded TO. It is the wrong
     filter for the pass DOING the asking, because a pass that is asking right
     now is by definition still asking.
@@ -1000,7 +1009,7 @@ def decide(
     if holder is not None and holder.aim in tuple(retaskable or ()):
         # A REFINEMENT, AND THE UPDATE WOULD ALLOW IT. `_retaskable_from` lets
         # a named creature entry be written over a plain `vendor` because they
-        # are the same errand at two resolutions (infra#3692), and refusing
+        # are the same errand at two resolutions (tracker-eec6bf18), and refusing
         # that here would leave that fix inert exactly as an idle-only guard
         # would have. The lease is INHERITED rather than restarted: two passes
         # refining each other's aims must not be able to launder a lease
@@ -1226,7 +1235,7 @@ def _held_column(
     out, and no other pass may have been starved longer unless its bounded
     priority turn has arrived. Any one of them missing is a wait.
 
-    THE THIRD ONE RANKS ON THE WAIT AND NOT ON THE ASK (infra#4208). `ahead`
+    THE THIRD ONE RANKS ON THE WAIT AND NOT ON THE ASK (tracker-4c60d7e5). `ahead`
     comes from `_ahead_of`, which compares every live want against this
     claimant's own recorded `waiting_since`, so nothing in it can be a pass
     that started waiting later. When that was not true, two passes each got
@@ -1257,7 +1266,7 @@ def _held_column(
     if not releasable(holder.aim) and not stale_stop:
         # NOT OURS TO HAND BACK, SO NOT OURS TO TAKE. A profession trainer
         # errand is a standing plan that outlives a town run and carries
-        # `learn_skill` with it; blanking one is mod-overseer#438's bug, and
+        # `learn_skill` with it; blanking one is tracker-19007087's bug, and
         # `_release_trade_errand` refuses it for the same reason one step
         # later. A pass waits here however long it takes.
         return Decision(
@@ -1320,7 +1329,7 @@ def _held_column(
             character=character,
         )
 
-    issue = "infra#3728" if clearing else "infra#3703"
+    issue = "tracker-2ecc0e42" if clearing else "tracker-8cabd791"
     return Decision(
         verdict=SLOT_CLEAR if clearing else SLOT_PREEMPT,
         reason="%s takes the traveller %s from %s: %r has held the family's "
@@ -1599,7 +1608,7 @@ class Slot:
         self.orphan_lease = float(orphan_lease)
         self.want_fresh = float(want_fresh)
         self.releasable = releasable
-        # {claimant: seconds} for passes whose walk leaves town (infra#4183).
+        # {claimant: seconds} for passes whose walk leaves town (tracker-7b0cca2d).
         # Empty by default, so a caller that names none behaves exactly as it
         # did before this existed.
         self.long_leases = dict(long_leases or {})
@@ -1611,7 +1620,7 @@ class Slot:
         self._wants: dict = {}
         self._served: dict = {}
         # {claimant: (consecutive fruitless urgent grants, suppressed until)}
-        # for infra#4191. Empty for every pass that never claims urgency, and
+        # for tracker-658926c2. Empty for every pass that never claims urgency, and
         # cleared the moment one of them achieves something.
         self._fruitless: dict = {}
         # The pass that owns the traveller for a stated reason (#225), or None.
@@ -1633,6 +1642,9 @@ class Slot:
         self._yielded: set = set()
         # {(claimant, aim): (best distance, when)} for walks with a distance.
         self._progress: dict = {}
+        # {(claimant, aim): (best yards, when)} from `closing_yards` (#4185),
+        # which says a walk is closing and never arms a give-up.
+        self._closing: dict = {}
         # {(claimant, aim): when given up} for walks that could not land.
         self._spent: dict = {}
         # {(claimant, aim): give-ups in a row}, which grow the refusal.
@@ -2118,6 +2130,7 @@ class Slot:
         priority_after: float | None = None,
         distance: float | None = None,
         trainer_route: bool = False,
+        closing_yards: float | None = None,
     ) -> Decision:
         """Decide, and register the wait if the answer is no.
 
@@ -2127,6 +2140,10 @@ class Slot:
         `distance` is how many yards the leader stands from a ground aim, for
         a pass that can say. It is what lets an owner give up a walk the world
         cannot finish (#227); a pass that passes None is never given up on.
+
+        `closing_yards` is how far the leader stands from the counter a far
+        walk heads for (#4185). It only says whether the walk is closing, for
+        `_closing_holds`; it never gives the walk up.
         """
         self.holder = _reconcile(self.holder, leader=leader, column=column, now=now)
         # A pass may refine a generic errand into this precise aim. The give-up
@@ -2166,7 +2183,7 @@ class Slot:
         if gate is not None:
             return gate
         # AN URGENT PASS THAT KEEPS ACHIEVING NOTHING STOPS BEING URGENT, for
-        # as long as its backoff runs (infra#4191). This is deliberately the
+        # as long as its backoff runs (tracker-658926c2). This is deliberately the
         # first thing that happens to `urgent`, so everything below - the
         # zeroed leases, the skipped queue - reads the bounded answer rather
         # than the claimed one. A pass in backoff is not refused; it falls
@@ -2186,7 +2203,7 @@ class Slot:
         lease = 0.0 if urgent else self.lease
         orphan_lease = 0.0 if urgent else self.orphan_lease
         # ZEROED WITH THE OTHER TWO, and that is the whole reason a long lease
-        # is safe to grant (infra#4183). A gathering walk is the longest hold
+        # is safe to grant (tracker-7b0cca2d). A gathering walk is the longest hold
         # on this column, so the one thing that must still cut through it is a
         # full bag blocking loot. Leaving it out here would make the longer
         # lease an exemption rather than a lease.
@@ -2221,11 +2238,49 @@ class Slot:
             releasable=releasable,
             stop=stop,
         )
+        if decision.verdict == SLOT_PREEMPT and self._closing_holds(claimant, now):
+            decision = Decision(
+                verdict=SLOT_WAIT,
+                reason="%s waits: %s's %r on %s is past its lease but still "
+                "closing on its counter, and %s yields the column to that trip "
+                "anyway (#4185)"
+                % (
+                    claimant,
+                    self.holder.claimant,
+                    self.holder.aim,
+                    character,
+                    claimant,
+                ),
+                claimant=claimant,
+                aim=aim,
+                character=character,
+            )
+        if decision.granted and closing_yards is not None:
+            self._note_closing(decision, float(closing_yards), now)
         if decision.verdict == SLOT_WAIT and decision.aim:
             self._note_wait(claimant, now)
         if decision.verdict == SLOT_HOLD and distance is not None:
             return self._measure(decision, float(distance), now)
         return decision
+
+    def _note_closing(self, decision: Decision, yards: float, now: float) -> None:
+        """Keep the nearest reading of a granted walk and when it was (#4185)."""
+        key = (decision.claimant, decision.aim)
+        best = self._closing.get(key)
+        if decision.writes or best is None or yards <= best[0] - PROGRESS_YARDS:
+            self._closing[key] = (yards, now)
+
+    def _closing_holds(self, claimant: str, now: float) -> bool:
+        """Whether the holder's bag-room walk still keeps the column from
+        `claimant`: it yields to that trip, and the walk gained ground inside
+        STALL_SECONDS (#4185)."""
+        holder = self.holder
+        if claimant not in YIELDS_TO_BAG_ROOM or holder is None:
+            return False
+        if holder_rank(holder) != 0:
+            return False
+        best = self._closing.get((holder.claimant, holder.aim))
+        return best is not None and now - best[1] < STALL_SECONDS
 
     def _earned(self, claimant: str, priority_after: float | None, now: float) -> bool:
         """Whether `claimant` has waited its `priority_after` bound (#1452)."""
@@ -2486,7 +2541,7 @@ class Slot:
         self._served[name] = now
 
     def adopt(self, *, claimant: str, character: str, aim: str, now: float) -> None:
-        """Record a write this ledger did not arbitrate (infra#4194).
+        """Record a write this ledger did not arbitrate (tracker-56c3254c).
 
         NOT A CLAIM, AND DELIBERATELY NOT ONE. `want` decides whose turn it is;
         this says only "that value in the column is mine" about a write that
@@ -2548,6 +2603,6 @@ def report(decision: Decision) -> str:
     own version of "could not be aimed", three of them said only "already on
     somebody else's errand", and none of them said for how long or what would
     end it - so a starved pass and a broken one read identically in the log,
-    which is what made infra#3703 take a night of measuring to see at all.
+    which is what made tracker-8cabd791 take a night of measuring to see at all.
     """
     return "town slot: %s" % decision.reason

@@ -218,6 +218,14 @@ The bar holds at every stage. A spec for a deployed service states replicas, spr
 
 <!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
 <!-- repo-specific below -->
+<!-- BEGIN fleet-rules v1.4.0 (managed by Pulumi): this block is replaced on every provisioning run. Edit below the END line. -->
+## Fleet rules
+
+This repo follows the fleet rules, version 1.4.0. Sessions with the fleet plugin load them; any other engine reads the fleet's `FLEET.md` at that version.
+
+When a pitfall costs a retry or a wrong turn, add one line under `## Pitfalls` below in the same PR, plus a regression test or check where code can catch it. When this file or `README.md` is wrong, stale or missing a needed step (a wrong name, a dead path, a command that fails, a status no longer true), fix it in the same PR and update its "Last checked against the code" date when it has one. File an improvement outside the task as a ticket under the repo's epic.
+<!-- END fleet-rules -->
+
 
 # wow-overseer
 
@@ -251,12 +259,13 @@ The realm's worldserver compiles a core and six upstream modules, each pinned to
 - `mod-overseer/`: pinned submodule, read as text by tests only. `services/strands-decider/`: a separate image.
 - `patches/`: test copies of realm patches and the Majordomo series; the realm applies patches only from the infrastructure repo's tree (`docs/HISTORY.md`). `UPSTREAM-PINS.env`: a test fixture, not a build input.
 - `docs/ROLLS.md`: the ship procedure. `docs/agents/area-taxonomy.md`: the label taxonomy.
+- `docs/screenshots/`: tracked output, the live site as rendered. Producer: a daily job in the operator's cluster captures the first screen of the main pages at a desktop and a phone viewport, masks text that looks like an address, hostname or token, blanks every canvas, video, frame and non-icon image (they show as empty background, not a site bug), and opens a refresh PR only when a page changed visually. Consumer: automated contributors that read this repo but cannot reach the site; no code reads it. `docs/screenshots/README.md` gives each image's capture time and app build, so an image can be days old. Never edit these files by hand.
 - `logs/review-ledger.jsonl`: tracked output. Producer: an agent that settles an AI review finding on a PR appends one line with the finding and its verdict. Consumer: a reviewer greps it for past verdicts; no code reads it.
 - `reports/`: local output of `tools/realm_state_audit.py`, which snapshots realm state from the site API. Nothing in the repo reads a report, so none is tracked. `.gitignore` keeps new files in `logs/` and `reports/` local.
 
 ## Build, test, lint
 
-`scripts/check-locally.sh` is the local check. It reads `test-cmd` straight out of `.github/workflows/check.yml`, so it cannot drift from CI. It needs `uv` and a `python3` of at least 3.12.
+`scripts/check-locally.sh` is the local check. It reads `test-cmd` straight out of `.github/workflows/check.yml`, so it cannot drift from CI. The hosted `unittest` job runs three deterministic, disjoint module shards; the script strips that hosted selector and runs the complete suite locally. It needs `uv` and a `python3` of at least 3.12.
 
     scripts/check-locally.sh        # the unittest job: pin checks, compile check, suite; a few minutes
     scripts/check-locally.sh lint   # the lint job: pinned ruff check and format check
@@ -271,7 +280,7 @@ A new worktree has no submodule. The script initializes `mod-overseer` and warns
 
 Required by ruleset on `main`: a PR, `Grug - Chief` and `Grug - Elder`. Force pushes and branch deletion are refused. Approvals are not required.
 
-Not required, but the merge gate below binds them: `check verdict`, `unittest / check`, `lint / check`, `overseer image (build + publish)`, `leak-scan`, and CodeQL. `check.yml` runs on every pull request so that `check verdict` can be required. Its `changes` job runs `unittest` and `lint` only when the pull request touches a listed path: Python and JSON anywhere, `app/`, `docs/`, `data/`, `scripts/`, `tests/`, `.loom/`, top-level HTML, CSS and JS, `README.md`, `AGENTS.md`, the `Dockerfile` and both workflows, so a change to a file a test reads as text still runs the tests. `check verdict` passes only when every job succeeded, or with a logged skip when no listed path changed. The push filter on `main` and the `changes` job's `SUITE_PATHS` are one list, glob for glob. `build.yml` carries a path filter and runs for every source the `Dockerfile` copies. A change outside both lists, such as a Markdown file elsewhere, runs neither suite; run the tests that read it yourself. `tests/test_workflow_paths.py` fails if a filter drops a file a test reads or a `Dockerfile` copies, or if `SUITE_PATHS` drifts from the push filter. `tests/test_check_locally.py` requires this file to name `scripts/check-locally.sh`.
+Not required, but the merge gate below binds them: `check verdict`, `unittest / check`, `lint / check`, `overseer image (build + publish)`, `leak-scan`, and CodeQL. `check.yml` runs on every pull request so that `check verdict` can be required. Its `changes` job runs `unittest` and `lint` only when the pull request touches a listed path: Python and JSON anywhere, `app/`, `docs/`, `data/`, `scripts/`, `tests/`, `.loom/`, top-level HTML, CSS and JS, `README.md`, `AGENTS.md`, the `Dockerfile` and both workflows, so a change to a file a test reads as text still runs the tests. `unittest` is a three-shard matrix over deterministic, disjoint module sets; its aggregate job result is the single required job, so any failed shard fails `check verdict`, which passes only when every job succeeded, or with a logged skip when no listed path changed. The push filter on `main` and the `changes` job's `SUITE_PATHS` are one list, glob for glob. `build.yml` carries a path filter and runs for every source the `Dockerfile` copies. A change outside both lists, such as a Markdown file elsewhere, runs neither suite; run the tests that read it yourself. `tests/test_workflow_paths.py` fails if a filter drops a file a test reads or a `Dockerfile` copies, or if `SUITE_PATHS` drifts from the push filter. `tests/test_check_locally.py` requires this file to name `scripts/check-locally.sh`.
 
 ## Traps
 
@@ -313,3 +322,19 @@ The section `How work moves here` above is synced. These lines are where this re
 
 - Leak scan: exceptions are in `allowed-repo-refs` in `check.leak-scan.yml`.
 - Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
+
+## Pitfalls
+
+Each line comes from review findings and failed CI runs on pull requests opened from 2026-11-28 to 2026-12-12: the trap, what it looks like, the fix, and pull requests it cost.
+
+- Formatter skipped on a new test file: `lint / check` fails at `Would reformat: tests/<file>.py` (13 runs on 9 PRs: #4072, #4094, #4233, #4237). Run `scripts/check-locally.sh all` before every push, not only the suite.
+- Only the new test module run: repo-wide guard tests then fail the push (the vendor-pass complexity cap, the bare driver import check, the SQL constant parse, the no-private-server-names check, the decree order; 8 PRs: #4094, #4132, #4178, #4231). Run the whole suite with `scripts/check-locally.sh`.
+- Red main inherited: `check verdict` is not ruleset-required, so a red merge turns main red and every open PR then fails a test it never touched (main failed `check` 8 times; one renamed constant failed 12 PRs, #4065 to #4077). When a failure sits in a module the diff does not touch, read main first with `gh run list -R quadseven/wow-overseer --branch main --workflow check.yml --limit 3`, and never merge over a red `check verdict`.
+- Elder lints with bugbear, security and async rules the lint job did not select, so a loop variable a closure does not bind (B023), an unused loop variable (B007), SQL built from strings (S608) or `try`-`except`-`pass` (S110) landed as a finding after CI was green (57 findings on 25 PRs: #3842, #3862, #4001, #4107). `ruff.toml` now selects the same S, B and ASYNC rules with Elder's ignores and test-file exceptions, so `scripts/check-locally.sh lint` and the lint job fail on them first; a file listed in its per-file baseline still passes the codes listed there, so fix those by hand, or `noqa` with a reason, and drop the code from the baseline once the file is clean.
+- Test oracle taken from the code under test: a string lifted from `bridge.py` and checked with `assertIn`, a byte cap measured from the same fixture, or a label made by running the function cannot fail on a wrong implementation, and Elder flags `unsourced-test-oracle` (82 findings on 46 PRs: #3429, #4109, #4134, #4143). Derive each expected value from the ticket, a documented constant or a hand-worked example, and drive the behavior instead of grepping source text.
+- Claims the diff does not back: a PR body, docstring or comment that says more than the code (a byte count no test produces, "no code changes" over code, "layout unchanged" over a CSS change) draws `unsupported-claim` or `doc-code-claim-drift` (105 findings on about 66 PRs: #3417, #4160, #4232). Quote only output run on this head, and reread each docstring the diff touches against the code under it.
+- Live realm data in committed text: a dated realm measurement, a run id or a real character name in a comment, test, fixture or decree is flagged under the public-repo rule (32 findings on 22 PRs: #3425, #3463, #3518, #3804). Keep the mechanism, cite the ticket as `#N`, and use an invented name.
+- Unescaped HTML in `app/`: a non-literal value written with `innerHTML` or `insertAdjacentHTML` draws `elder-js-unescaped-html-sink` (22 findings on 13 PRs: #3397, #3405, #4132, #4147). Set `textContent`, or build the markup with the `html` tag or `esc` from `app/ui.js`, and mark a value already escaped with `// nosemgrep: elder-js-unescaped-html-sink` and the reason.
+- Swallowed failures: `except Exception:` that returns an empty default, or a bare `return` on a skip, makes a fault look like an empty answer (50 findings on about 30 PRs, 14 in `bridge.py`: #3870, #3948, #4148). Catch the exceptions the call can raise, log the rest with `log.exception`, and let the caller tell a failure from nothing.
+- Removed or flipped assertions the ticket does not name draw `weakened-test` (36 findings on 25 PRs: #3788, #3842, #4228). Name each removed test in the PR body with the ticket line that removes its behavior.
+- A pin sweep that greps whole references misses the pins that assert bare digits: an `assertIn` on a four-digit number alone kept failing after a scrub replaced the reference it named with a provenance token (2 hits on chunk 4 of #4055, plus one edit made against a coincidental match whose runtime source was a different file). Sweep test literals for the number alone and read each hit's runtime source before editing it.

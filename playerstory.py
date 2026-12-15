@@ -12,7 +12,7 @@ The ship workflow runs it as `python3 playerstory.py < rows.json`.
 
 import re
 
-_HEADING = re.compile(r"^#{2,3}[ \t]+player[ \t]+story[ \t]*:?[ \t]*$", re.I | re.M)
+_HEADING = re.compile(r"^#{2,3}[ \t]+player[ \t]+story[ \t]*:?[ \t\r]*$", re.I | re.M)
 _NEXT_HEADING = re.compile(r"^#{1,6}[ \t]", re.M)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 

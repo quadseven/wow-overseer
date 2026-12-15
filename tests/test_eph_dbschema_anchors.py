@@ -112,6 +112,72 @@ class CheckSelectTest(unittest.TestCase):
             [],
         )
 
+    def test_repeated_check_select_returns_fresh_list(self):
+        schema = dbschema.Schema.from_rows([("acore_characters", "t", "a")])
+        bad_sql = "SELECT missing FROM t"
+        first = dbschema.check_select(bad_sql, schema)
+        self.assertEqual(len(first), 1)
+        first.append("caller mutation")
+        second = dbschema.check_select(bad_sql, schema)
+        self.assertIsNot(first, second)
+        self.assertEqual(second, ["no referenced table has a column 'missing'"])
+
+        good_sql = "SELECT a FROM t"
+        clean_first = dbschema.check_select(good_sql, schema)
+        self.assertEqual(clean_first, [])
+        clean_first.append("caller mutation")
+        clean_second = dbschema.check_select(good_sql, schema)
+        self.assertIsNot(clean_first, clean_second)
+        self.assertEqual(clean_second, [])
+
+    def test_cache_respects_changing_known_vars_for_same_sql(self):
+        schema = dbschema.Schema.from_rows([("acore_characters", "t", "a")])
+        sql = "SELECT a FROM t WHERE a = @x"
+        self.assertEqual(dbschema.check_select(sql, schema), [])
+        self.assertEqual(dbschema.check_select(sql, schema, lambda n: n == "x"), [])
+        self.assertEqual(
+            dbschema.check_select(sql, schema, lambda n: n == "other"),
+            ["unknown variable @x"],
+        )
+        self.assertEqual(dbschema.check_select(sql, schema, lambda n: n == "x"), [])
+
+        mixed_sql = "SELECT missing FROM t WHERE a = @x"
+        self.assertEqual(
+            dbschema.check_select(mixed_sql, schema, lambda n: n == "other"),
+            [
+                "no referenced table has a column 'missing'",
+                "unknown variable @x",
+            ],
+        )
+        self.assertEqual(
+            dbschema.check_select(mixed_sql, schema, lambda n: n == "x"),
+            ["no referenced table has a column 'missing'"],
+        )
+
+    def test_cache_is_isolated_across_schema_instances(self):
+        schema_a = dbschema.Schema.from_rows([("acore_characters", "t", "a")])
+        schema_b = dbschema.Schema.from_rows([("acore_characters", "t", "b")])
+        sql = "SELECT a FROM t"
+        self.assertEqual(dbschema.check_select(sql, schema_a), [])
+        self.assertEqual(
+            dbschema.check_select(sql, schema_b),
+            ["no referenced table has a column 'a'"],
+        )
+        self.assertEqual(dbschema.check_select(sql, schema_a), [])
+
+    def test_schema_subclass_bypasses_cache_when_tables_mutate(self):
+        class MutableSchema(dbschema.Schema):
+            pass
+
+        schema = MutableSchema({"acore_characters": {"t": ["a"]}})
+        sql = "SELECT a FROM t"
+        self.assertEqual(dbschema.check_select(sql, schema), [])
+        schema.tables["acore_characters"]["t"] = ["b"]
+        self.assertEqual(
+            dbschema.check_select(sql, schema),
+            ["no referenced table has a column 'a'"],
+        )
+
 
 class AnchorsTest(unittest.TestCase):
     GOOD = {

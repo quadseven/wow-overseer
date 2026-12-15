@@ -4,10 +4,10 @@
 # walked 157 yards past Anvilrage guards to the Shrine.
 # Zug carries Dark Iron Legacy (3802) and Ironfel (10999), the carrier state the Shrine step acts on. Ironfel
 # is granted into the one backpack slot the world's copy frees, because a decree cannot reach the state of a
-# carrier who already looted it any other way. The family starts at the Blackrock Depths entrance with no
-# bind to an existing Blackrock Depths instance, so the run enters a fresh one where Fineous is alive.
-# No instance is arranged: an arranged instance needs a boss credit, and the control run is expected to
-# walk to the Shrine and die before any boss, which would make it INVALID rather than FAIL.
+# carrier who already looted it any other way. The family starts at the Blackrock Mountain graveyard, outside map 230.
+# Area trigger 1466 teleports to map 230, so using it as a fresh-instance entrance seed left the cast inside an
+# unarranged instance; no BRD run could start. From the outside anchor, the dungeon job opens a fresh instance where
+# Fineous is alive. No instance is arranged: a boss-credit precondition would make the intended control invalid.
 # Scope: Fineous sits deep in the dungeon, past Gerstahn, the Ring of Law and the Grim Guzzler, so a
 # 25 minute window from the entrance cannot reach him; any Shrine walk line in the window is premature.
 # The walk line is module log text and is only forbidden here (count 0), which needs no pin. The health and
@@ -26,14 +26,14 @@ cast:
     set:
       alive: true
       health_pct: 100
-      at: {areatrigger: 1466}
+      at: {graveyard: 1469}
       quests: {3802: incomplete}
       free_backpack_slots: 1
       items:
         - {name: "Ironfel"}
     ceiling: "the active Dark Iron Legacy state and one Ironfel in the one backpack slot the world's copy frees; no level, gold or gear"
   - who: family:zug
-    set: {alive: true, health_pct: 100, at: {areatrigger: 1466}}
+    set: {alive: true, health_pct: 100, at: {graveyard: 1469}}
     ceiling: "nothing granted but position"
 arrange:
   - group: {members: [family:zug, Zug], leader: Zug}
@@ -67,6 +67,16 @@ observe:
       SELECT COUNT(*) FROM character_instance ci JOIN instance i ON i.id = ci.instance
       WHERE ci.guid IN (@cast) AND i.map = 230
     expect: {scalar: "= 0"}
+  - name: carrier-starts-outside-near-the-door
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM characters c
+      JOIN acore_world.areatrigger a ON a.entry = 1466 AND a.map = c.map
+      WHERE c.guid = @Zug AND c.health > 0
+        AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) > 100
+        AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) < 600
+    expect: {scalar: "= 1"}
   - name: a-brd-run-started-for-the-family
     role: precondition
     when: end

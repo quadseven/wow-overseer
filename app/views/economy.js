@@ -4,10 +4,11 @@
 // /api/client/guildbank for the vaults. Which family, character, trade and
 // guild is shown lives in the URL query, so every state can be linked.
 
-import { html, raw, isHttps, pageHead, sectionHead, tabs, item, notMeasured, gold, plural, duration, pendingRead, state, classVar, memberHref, member } from "../ui.js";
+import { html, raw, isHttps, pageHead, sectionHead, cardHead, contextLink, tabs, item, notMeasured, gold, plural, duration, pendingRead, readState, state, classVar, memberHref, member, filterField, announceStatus } from "../ui.js";
 import { build } from "../router.js";
 import { familyKeys } from "../families.js";
 import { since, fromClock } from "../models/time.js";
+import { jumpToTarget } from "../focus.js";
 
 const TABS = [
   ["gold", "Bags and gold"],
@@ -16,11 +17,6 @@ const TABS = [
   ["professions", "Skill levels"],
   ["bank", "Guild bank"],
 ];
-const SUMMARY = {
-  trades: "Who holds which trade, how much of it they know, and what is still missing.",
-  professions: "Every crafter in the two guilds, highest skill first.",
-  bank: "Each guild's vault: its tabs, how full they are, and what is in them.",
-};
 const WEALTH = "/api/wealth";
 const TRADES = "/api/trades";
 const ROWS_SHOWN = 40;
@@ -31,6 +27,7 @@ const folds = new Map();
 const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 // The server writes clauses; the page shows them as sentences.
 const sentence = (t) => { const x = cap(String(t || "").trim()); return !x || /[.!?]$/.test(x) ? x : x + "."; };
+const isNum = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
 const pct = (n) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
 const ecoHref = (tab, query) => build(tab === "gold" ? ["economy"] : ["economy", tab], query || {});
 const skillPath = (skill, family) => TRADES + "?skill=" + encodeURIComponent(skill) + "&family=" + encodeURIComponent(family);
@@ -97,7 +94,7 @@ function vendorRoute(members) {
   const body = rows.length
     ? rows.map(({ m, pile }) => html`<div class="eco-route"><span>${member({ name: m.name, cls: m.class })}</span><span>${pile.count} of junk</span><span class="muted">${sentence(pile.route)}${pile.blocker ? html` <span class="warn">${sentence("held: " + pile.blocker)}</span>` : ""}</span></div>`)
     : html`<div class="eco-route-empty muted">Nobody is carrying junk for a vendor right now.</div>`;
-  return html`<div class="card eco-list"><div class="eco-list-title">Junk waiting for a vendor</div>${body}<div class="eco-note">Which town the next vendor trip stops in is not measured.</div></div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Junk waiting for a vendor</h2>${body}<div class="eco-note">Which town the next vendor trip stops in is not measured.</div></div>`;
 }
 
 // The bags that need a vendor first: at least 85 per cent full, worst first.
@@ -110,7 +107,7 @@ function attentionList(members) {
     .slice()
     .sort((a, b) => pct(b.room.percent) - pct(a.room.percent));
   if (!rows.length) return "";
-  return html`<div class="card eco-list"><div class="eco-list-title">Bags needing attention</div>${rows.map((m) => html`<a class="eco-rich" href="${memberHref(m.name, "bags")}"><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span>${bar(m.room.percent, "warn")}<span class="num">${pct(m.room.percent)}% full</span></a>`)}</div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Bags needing attention</h2>${rows.map((m) => html`<a class="eco-rich" href="${memberHref(m.name, "bags")}"><span class="eco-name" style="color:${classVar(m.class)}">${m.name}</span>${bar(m.room.percent, "warn")}<span class="num">${pct(m.room.percent)}% full</span></a>`)}</div>`;
 }
 
 function sideTotal(p, side) {
@@ -138,7 +135,7 @@ function richList(members) {
   const rest = rows.length > RICH_SHOWN
     ? fold("rich|more", plural(rows.length - RICH_SHOWN, "more purse"), html`${rows.slice(RICH_SHOWN).map(row)}`)
     : "";
-  return html`<div class="card eco-list"><div class="eco-list-title">Purses, richest first</div>${rows.slice(0, RICH_SHOWN).map(row)}${rest}</div>`;
+  return html`<div class="card eco-list"><h2 class="eco-list-title">Purses, richest first</h2>${rows.slice(0, RICH_SHOWN).map(row)}${rest}</div>`;
 }
 
 // Totals first, then the bags that need attention, then the junk, and only
@@ -221,8 +218,14 @@ function craftGroup(key, list, idx, g) {
 
 function groupLinks(prof, hrefOpen) {
   const c = prof.counts || {};
+  const name = cap(prof.name);
   const rows = [["Known", c.known, "ok"], ["Ready to learn now", c.learnable, "accent"], ["Needs more skill", c.skill, "muted"]];
-  return rows.map(([label, n, color]) => html`<a class="eco-group-link" href="${hrefOpen}"><span>${label}</span><span class="${color} num">${n === undefined ? notMeasured() : n}</span></a>`);
+  return rows.map(([label, n, color]) => contextLink(
+    html`<span>${label}</span><span class="${color} num">${n === undefined ? notMeasured() : n}</span>`,
+    "in " + name,
+    hrefOpen,
+    { cls: "eco-group-link" },
+  ));
 }
 
 function profCard(fam, prof, ctx, get) {
@@ -243,10 +246,11 @@ function profCard(fam, prof, ctx, get) {
   if (!isOpen) body = html`<div class="eco-groups">${groupLinks(prof, hrefOpen)}</div>`;
   else if (!list) body = html`<div class="eco-groups">${pendingRead(read, 1) || state("unmeasured", "The crafts for this trade are not measured.")}</div>`;
   else body = html`<div class="eco-groups">${(view.groups || []).map((g) => craftGroup(fam.family + "|" + prof.skill + "|" + g.state, list, idx, g))}</div><span class="eco-meta">${list.reagents_line}</span>`;
+  const name = cap(prof.name);
   return html`<div class="card eco-prof${ready ? " ready" : ""}" id="trade-${prof.skill}">
-<div class="eco-line"><span class="eco-trade">${cap(prof.name)}</span><span class="num${percent >= 75 ? " ok" : ""}">${percent}%</span></div>
+<div class="eco-line">${cardHead(name, 3, "eco-trade")}<span class="num${percent >= 75 ? " ok" : ""}">${percent}%</span></div>
 <span class="eco-sub">${sentence(brief)}</span>${bar(percent, "accent")}${body}
-${isOpen ? html`<a class="eco-shut" href="${hrefShut}">Hide the crafts</a>` : html`<a class="eco-shut" href="${hrefOpen}">Show the crafts</a>`}</div>`;
+${isOpen ? contextLink("Hide the crafts", "for " + name, hrefShut, { cls: "eco-shut" }) : contextLink("Show the crafts", "for " + name, hrefOpen, { cls: "eco-shut" })}</div>`;
 }
 
 function hundred(fam, ctx, get) {
@@ -364,7 +368,7 @@ function professionsTab(p) {
   const cards = Array.from(byTrade, ([name, list]) => ({ name, list: list.sort((a, b) => b.value - a.value) }))
     .filter((c) => c.list.length).sort((a, b) => b.list.length - a.list.length || a.name.localeCompare(b.name));
   const row = (h) => html`<div class="eco-skill"><span>${member({ name: h.who })}</span>${bar((100 * h.value) / (h.max || 1), "accent")}<span class="num" title="${h.value + " of " + h.max}">${h.value}<span class="muted">/${h.max}</span></span></div>`;
-  return html`<div class="eco-skills">${cards.map((c) => html`<div class="card"><div class="eco-line"><span class="eco-trade">${cap(c.name)}</span><span class="eco-meta">${plural(c.list.length, "crafter")}</span></div>
+  return html`<div class="eco-skills">${cards.map((c) => html`<div class="card"><div class="eco-line">${cardHead(cap(c.name), 2, "eco-trade")}<span class="eco-meta">${plural(c.list.length, "crafter")}</span></div>
 ${c.list.slice(0, 6).map(row)}${c.list.length > 6 ? fold("skill|" + c.name, plural(c.list.length - 6, "more crafter"), html`${c.list.slice(6).map(row)}`) : ""}</div>`)}</div>
 <p class="eco-note">The bar is each crafter's skill against the cap of the training they hold.</p>`;
 }
@@ -464,18 +468,23 @@ function bankList(cells, marks) {
   return html`<div class="eco-banklist">${bankListRows(cells).map((r) => html`<div class="eco-brow" data-bank-row>${item({ entry: r.cell.entry, name: r.cell.name, quality: r.cell.quality, icon: r.cell.icon, mark: marks.get(r.cell.entry) })}${r.cell.category ? html`<span class="eco-meta">${r.cell.category}</span>` : ""}<span class="num">${r.count}</span></div>`)}</div>`;
 }
 
+function selectBankRead(ctx, get) {
+  const reads = familyKeys().map((n) => get(bankPath(n)));
+  const readyReads = reads.filter((r) => r && r.data && r.data.guild);
+  const onPage = !!ctx.params && ctx.params.tab === "bank";
+  const wanted = (ctx.query.guild || (onPage ? savedBankGuild() : "") || "").toLowerCase();
+  const chosen = readyReads.find((r) => r.data.guild.toLowerCase() === wanted) || readyReads[0] || null;
+  return { reads, ready: readyReads, onPage, chosen };
+}
+
 // Also the Now tiles' Guild bank panel (now/panel.js). The panel host
 // passes its own ctx (params.tab "guildbank"): it gets the grid as it
 // always has, without the page's tools, and it neither reads nor writes
 // the last-viewed guild.
 export function bankTab(ctx, get) {
-  const reads = familyKeys().map((n) => get(bankPath(n)));
+  const { reads, ready, onPage, chosen } = selectBankRead(ctx, get);
   if (!reads.length) return state("unmeasured", "Which families the realm has is not measured yet.");
-  const ready = reads.filter((r) => r.data && r.data.guild);
   if (!ready.length) return pendingRead(reads[0], 3) || state("empty", "Neither family is in a guild.");
-  const onPage = !!ctx.params && ctx.params.tab === "bank";
-  const wanted = (ctx.query.guild || (onPage ? savedBankGuild() : "") || "").toLowerCase();
-  const chosen = ready.find((r) => r.data.guild.toLowerCase() === wanted) || ready[0];
   const bank = chosen.data;
   const g = bank.guild.toLowerCase();
   if (onPage) saveBankGuild(g);
@@ -493,7 +502,7 @@ export function bankTab(ctx, get) {
   const cells = rawCells.filter(Boolean);
   const empties = Math.max(0, (at.total || rawCells.length) - cells.length);
   const marks = bankMarks(cells);
-  const tools = onPage && cells.length ? html`<div class="eco-bank-tools"><div class="seg" role="group" aria-label="Bank view"><button type="button" data-bank-mode="grid" aria-pressed="${bankUI.mode === "grid" ? "true" : "false"}">Grid</button><button type="button" data-bank-mode="list" aria-pressed="${bankUI.mode === "list" ? "true" : "false"}">List</button></div><label class="eco-bank-filter"><i class="ph ph-funnel" aria-hidden="true"></i><input class="input" type="search" data-bank-q placeholder="Filter by item name" value="${bankUI.q}"></label></div>` : "";
+  const tools = onPage && cells.length ? html`<div class="eco-bank-tools"><div class="seg" role="group" aria-label="Bank view"><button type="button" data-bank-mode="grid" aria-pressed="${bankUI.mode === "grid" ? "true" : "false"}">Grid</button><button type="button" data-bank-mode="list" aria-pressed="${bankUI.mode === "list" ? "true" : "false"}">List</button></div>${filterField({ id: "eco-bank-filter", label: "Filter items", value: bankUI.q, placeholder: "Filter by item name", icon: "ph ph-funnel", cls: "eco-bank-filter", attrs: { "data-bank-q": true } })}</div>` : "";
   const drawn = !cells.length
     ? state("empty", "This tab is empty.")
     : onPage
@@ -527,12 +536,196 @@ function body(ctx) {
   return professionsTab(main.data);
 }
 
+function warnText(text) {
+  return html`<span class="eco-summary-warn">${text}</span>`;
+}
+
+function goldSummary(read) {
+  const st = readState(read);
+  if (st === "loading") return { summary: "Reading purses and bags.", tone: "" };
+  if (st !== "ready") return { summary: html`Bag room is ${notMeasured()}.`, tone: "bad" };
+  const f = read.data && read.data.family && read.data.family.finding;
+  if (!f || (!f.lead && !f.detail)) return { summary: html`Bag room is ${notMeasured()}.`, tone: "" };
+  const lead = f.lead ? sentence(f.lead) : "";
+  const detail = f.detail ? sentence(f.detail) : "";
+  const warn = f.tone === "alarm" || f.tone === "caution";
+  const tone = f.tone === "alarm" ? "bad" : f.tone === "caution" ? "warn" : "ok";
+  if (lead && detail) return { summary: html`${warn ? warnText(lead) : lead} ${detail}`, tone };
+  const only = lead || detail;
+  return { summary: warn ? warnText(only) : only, tone };
+}
+
+function auctionSummary(read) {
+  const st = readState(read);
+  if (st === "loading") return { summary: "Reading auction listings.", tone: "" };
+  const a = st === "ready" && read.data && read.data.auctions;
+  if (!a || !Array.isArray(a.listings)) {
+    return { summary: html`Auction listings are ${notMeasured()}.`, tone: st === "ready" ? "" : "bad" };
+  }
+  const rows = a.listings;
+  if (!rows.length) {
+    return {
+      summary: a.any
+        ? "Nothing listed by the family right now."
+        : sentence((a.empty && a.empty.lead) || "No active family listings."),
+      tone: "",
+    };
+  }
+  const withBid = rows.filter((r) => r && r.has_bid).length;
+  const bidClause = withBid ? ", " + (withBid === 1 ? "1 with a bid" : withBid + " with bids") : "";
+  const head = plural(rows.length, "active family listing") + bidClause + ".";
+  const nowSec = Date.now() / 1000;
+  const expiring = rows
+    .map((r) => (r && isNum(r.expires_at) ? Number(r.expires_at) - nowSec : null))
+    .filter((secs) => secs !== null && secs > 0 && secs < 3600);
+  if (!expiring.length) return { summary: head, tone: "ok" };
+  const soon = expiring.length === 1
+    ? "1 listing expires in " + duration(Math.min(...expiring)) + "."
+    : plural(expiring.length, "listing") + " expire under 1h.";
+  return { summary: html`${head} ${warnText(soon)}`, tone: "warn" };
+}
+
+function tradesSummary(read, query) {
+  const st = readState(read);
+  if (st === "loading") return { summary: "Reading family trades.", tone: "" };
+  if (st !== "ready" || !read.data) return { summary: html`Family trades are ${notMeasured()}.`, tone: "bad" };
+  const fam = chosenFamily(read.data, query || {});
+  if (!fam) return { summary: html`Family trades are ${notMeasured()}.`, tone: "" };
+  const famName = fam.heading || fam.family || "Selected family";
+  const hasTrades = Array.isArray(fam.trades);
+  const hasGaps = Array.isArray(fam.gaps);
+  const profs = fam.goal && Array.isArray(fam.goal.professions) ? fam.goal.professions : null;
+  if (!hasTrades && !hasGaps && !profs) return { summary: html`${famName}: trade status is ${notMeasured()}.`, tone: "" };
+  if (hasTrades && !fam.trades.length && (!hasGaps || !fam.gaps.length)) {
+    return {
+      summary: fam.empty_note ? sentence(fam.empty_note) : "No trades recorded for " + famName + ".",
+      tone: "",
+    };
+  }
+  const gaps = hasGaps ? fam.gaps.length : null;
+  let learnable = null;
+  if (profs) {
+    const measured = profs.filter((pr) => pr && pr.counts && isNum(pr.counts.learnable));
+    if (measured.length || !profs.length) {
+      learnable = measured.reduce((n, pr) => n + Number(pr.counts.learnable), 0);
+    }
+  }
+  let missing = null;
+  if (hasTrades) {
+    const measured = fam.trades.filter((t) => t && isNum(t.missing_count));
+    if (measured.length) missing = measured.reduce((n, t) => n + Number(t.missing_count), 0);
+  }
+  if (gaps === null && learnable === null && missing === null) {
+    return { summary: html`${famName}: trade status is ${notMeasured()}.`, tone: "" };
+  }
+  const attention = [];
+  if (gaps) attention.push(plural(gaps, "unheld trade"));
+  if (learnable) attention.push(plural(learnable, "craft") + " ready to learn now");
+  const tail = [];
+  if (gaps === 0 && !attention.length) tail.push("all trades held");
+  if (missing !== null) {
+    tail.push(missing ? plural(missing, "missing recipe") : "all listed recipes known");
+  }
+  if (attention.length) {
+    const warnPart = warnText(attention.join(", ") + ".");
+    return {
+      summary: tail.length ? html`${famName}: ${warnPart} ${sentence(tail.join(", "))}` : html`${famName}: ${warnPart}`,
+      tone: "warn",
+    };
+  }
+  return { summary: famName + ": " + tail.join(", ") + ".", tone: gaps === 0 ? "ok" : "" };
+}
+
+function professionsSummary(read) {
+  const st = readState(read);
+  if (st === "loading") return { summary: "Reading crafter skill levels.", tone: "" };
+  if (st !== "ready" || !read.data) return { summary: html`Crafter skill levels are ${notMeasured()}.`, tone: "bad" };
+  const fams = read.data.families && read.data.families.length ? read.data.families : [read.data];
+  if (!fams.some((f) => f && Array.isArray(f.trades))) {
+    return { summary: html`Crafter skill levels are ${notMeasured()}.`, tone: "" };
+  }
+  const byTrade = new Map();
+  fams.forEach((f) => (f && Array.isArray(f.trades) ? f.trades : []).forEach((t) => {
+    if (!t || !t.name) return;
+    const list = byTrade.get(t.name) || [];
+    (t.holders || []).forEach((h) => list.push(h));
+    byTrade.set(t.name, list);
+  }));
+  if (!byTrade.size) return { summary: "No crafters recorded across guilds.", tone: "" };
+  let active = 0;
+  let heldTrades = 0;
+  let unheldTrades = 0;
+  let capped = 0;
+  byTrade.forEach((list) => {
+    if (!list.length) {
+      unheldTrades += 1;
+      return;
+    }
+    heldTrades += 1;
+    active += list.length;
+    list.forEach((h) => {
+      if (h && isNum(h.value) && isNum(h.max) && Number(h.max) > 0 && Number(h.value) >= Number(h.max)) {
+        capped += 1;
+      }
+    });
+  });
+  const attention = [];
+  if (capped) attention.push(plural(capped, "crafter") + " capped at current training max");
+  if (unheldTrades) attention.push(plural(unheldTrades, "unheld trade"));
+  if (!active) {
+    return attention.length
+      ? { summary: html`No active crafters. ${warnText(sentence(attention.join(", ")))}`, tone: "warn" }
+      : { summary: "No active crafters recorded.", tone: "" };
+  }
+  const head = plural(active, "active crafter") + " across " + plural(heldTrades, "trade") + ".";
+  return attention.length
+    ? { summary: html`${head} ${warnText(sentence(attention.join(", ")))}`, tone: "warn" }
+    : { summary: head, tone: "ok" };
+}
+
+function bankSummary(ctx) {
+  const { reads, ready, chosen } = selectBankRead(ctx, ctx.get);
+  if (!reads.length) return { summary: html`Guild bank status is ${notMeasured()}.`, tone: "" };
+  if (!ready.length) {
+    if (reads.some((r) => readState(r) === "loading")) return { summary: "Reading guild bank.", tone: "" };
+    if (reads.every((r) => { const s = readState(r); return s === "failed" || s === "refused"; })) {
+      return { summary: html`Guild bank status is ${notMeasured()}.`, tone: "bad" };
+    }
+    return { summary: "Neither family is in a guild.", tone: "" };
+  }
+  const bank = chosen.data;
+  if (!Array.isArray(bank.tabs)) return { summary: html`${bank.guild} vault status is ${notMeasured()}.`, tone: "" };
+  const bankTabs = bank.tabs.filter(Boolean);
+  if (!bankTabs.length) {
+    return {
+      summary: bank.note
+        ? bank.guild + ": " + String(bank.note).trim().replace(/\.?$/, ".")
+        : bank.guild + " has not bought a bank tab yet.",
+      tone: "",
+    };
+  }
+  const hasUsed = bankTabs.every((t) => isNum(t.used));
+  if (!hasUsed) return { summary: html`${bank.guild} vault has ${plural(bankTabs.length, "tab")}; stack counts are ${notMeasured()}.`, tone: "" };
+  const stacks = bankTabs.reduce((n, t) => n + Number(t.used), 0);
+  const head = bank.guild + " vault: " + plural(stacks, "stack") + " across " + plural(bankTabs.length, "tab") + ".";
+  const nearFull = bankTabs.filter((t) => isNum(t.total) && Number(t.total) > 0 && Math.round((100 * Number(t.used)) / Number(t.total)) >= ATTENTION_PCT);
+  if (!nearFull.length) return { summary: head, tone: "ok" };
+  if (nearFull.length === 1) {
+    const fullTab = nearFull[0];
+    const p = Math.round((100 * Number(fullTab.used)) / Number(fullTab.total));
+    return { summary: html`${head} ${warnText(fullTab.name + " is " + p + "% full.")}`, tone: "warn" };
+  }
+  return { summary: html`${head} ${warnText(plural(nearFull.length, "tab") + " at or above " + ATTENTION_PCT + "% full.")}`, tone: "warn" };
+}
+
 function summary(ctx) {
   const t = ctx.params.tab;
-  if (t !== "gold" && t !== "auction") return SUMMARY[t];
-  const w = ctx.get(WEALTH).data;
-  const f = w && w.family && w.family.finding;
-  return f ? f.lead + ". " + f.detail : "Purses, bags and auctions, as the world last saved them.";
+  if (t === "gold") return goldSummary(ctx.get(WEALTH));
+  if (t === "auction") return auctionSummary(ctx.get(WEALTH));
+  if (t === "trades") return tradesSummary(ctx.get(TRADES), ctx.query);
+  if (t === "professions") return professionsSummary(ctx.get(TRADES));
+  if (t === "bank") return bankSummary(ctx);
+  return { summary: html`Economy status is ${notMeasured()}.`, tone: "" };
 }
 
 export default {
@@ -542,7 +735,7 @@ export default {
   title: (ctx) => (TABS.find((x) => x[0] === ctx.params.tab) || TABS[0])[1],
   render(ctx) {
     const row = tabs("Economy views", TABS.map(([k, label]) => ({ label, href: ecoHref(k), current: k === ctx.params.tab })));
-    return html`${pageHead("Economy", summary(ctx))}${row}<div class="eco">${body(ctx)}</div>`;
+    return html`${pageHead({ title: "Economy", ...summary(ctx) })}${row}<div class="eco">${body(ctx)}</div>`;
   },
   after(main) {
     main.querySelectorAll("details[data-fold]").forEach((d) => {
@@ -556,14 +749,14 @@ export default {
           t.open = true;
           folds.set(t.getAttribute("data-fold"), true);
         }
-        t.scrollIntoView();
+        jumpToTarget(t);
       });
     });
     const box = main.querySelector("[data-bank]");
     if (!box) return;
     // The filter works on what is already drawn: it hides cells and rows
     // in place, so typing never loses the input to a redraw.
-    const applyBank = () => {
+    const applyBank = (announce) => {
       const query = bankUI.q.trim().toLowerCase();
       let hits = 0;
       box.querySelectorAll("[data-bank-cell], [data-bank-row]").forEach((el) => {
@@ -580,10 +773,20 @@ export default {
       if (grid) grid.hidden = bankUI.mode !== "grid";
       if (list) list.hidden = bankUI.mode !== "list";
       box.querySelectorAll("[data-bank-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute("data-bank-mode") === bankUI.mode)));
+      if (announce) {
+        const activeSel = bankUI.mode === "list" ? "[data-bank-row]" : "[data-bank-cell]";
+        const activeEls = Array.from(box.querySelectorAll(activeSel));
+        const activeHits = activeEls.filter((el) => !el.classList.contains("eco-hide")).length;
+        announceStatus(
+          query
+            ? (activeHits ? "Showing " + plural(activeHits, "matching item") + " of " + activeEls.length : 'No bank items match "' + bankUI.q.trim() + '"')
+            : "Showing all " + plural(activeEls.length, "bank item"),
+        );
+      }
     };
-    box.querySelectorAll("[data-bank-mode]").forEach((b) => b.addEventListener("click", () => { bankUI.mode = b.getAttribute("data-bank-mode"); applyBank(); }));
+    box.querySelectorAll("[data-bank-mode]").forEach((b) => b.addEventListener("click", () => { bankUI.mode = b.getAttribute("data-bank-mode"); applyBank(false); }));
     const input = box.querySelector("[data-bank-q]");
-    if (input) input.addEventListener("input", () => { bankUI.q = input.value; applyBank(); });
-    applyBank();
+    if (input) input.addEventListener("input", () => { bankUI.q = input.value; applyBank(true); });
+    applyBank(false);
   },
 };

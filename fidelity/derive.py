@@ -15,12 +15,18 @@ dungeon on its last boss with others still standing.
 The credited record in a Chronicle capture is the run table's tally
 (`bosses_done` of `bosses_total`). A run with no tally says nothing about
 what was credited, so nothing is derived for it.
+
+The goal surface is the one place that rule does not decide the claim:
+`cleared` there counts runs that ended `cleared`, which is what the goal
+page reports, and is not a credited full clear.
 """
 
 from __future__ import annotations
 
 CLEARED = "cleared"
 RUN = "run"
+GOAL = "goal"
+WENT_IN = (CLEARED, "wiped", "abandoned", "timed out", "stalled")
 WON_BY_COUNCIL = "won by loot council"
 ITEM_KINDS = ("item_loot", "item_equip")
 
@@ -45,7 +51,10 @@ def _is_run_row(row) -> bool:
 
 def claims(fx) -> dict:
     """The claims the capture's credited record supports, for the fixture's
-    surface: per run for a chronicle, per gear item for a run."""
+    surface: per run for a chronicle, per gear item for a run, the run
+    tallies for a goal window."""
+    if fx.surface == GOAL:
+        return _goal_claims(fx)
     if fx.surface == RUN:
         return _run_claims(fx)
     return _chronicle_claims(fx)
@@ -112,3 +121,35 @@ def _chronicle_claims(fx) -> dict:
             (detail + ": " if detail else "") + "the capture holds no credited tally"
         )
     return {"runs": [seen[run] for run in sorted(seen)]}
+
+
+def _goal_claims(fx) -> dict:
+    """The goal page's run tallies counted from the captured run rows alone.
+
+    A capture with no run read says nothing about the window and is refused;
+    a run read with no rows is a real empty window and tallies zero.
+    """
+    reads = [read for read in fx.reads if "overseer_guild_run" in read.sql]
+    if not reads:
+        raise NoCreditedRecord("the capture holds no run read")
+    rows = [row for read in reads for row in read.rows if isinstance(row, dict)]
+
+    def count(outcome: str) -> int:
+        return sum(1 for row in rows if row.get("outcome") == outcome)
+
+    entered = sum(1 for row in rows if row.get("outcome") in WENT_IN)
+    cleared = count(CLEARED)
+    return {
+        "runs": {
+            "formed": len(rows),
+            "refused": count("refused"),
+            "not_entered": count("not entered"),
+            "in_flight": sum(1 for row in rows if row.get("state") != "ended"),
+            "entered": entered,
+            "cleared": cleared,
+            "wiped": count("wiped"),
+            "abandoned": count("abandoned"),
+            "timed_out": count("timed out"),
+            "clears_per_attempt": round(cleared / entered, 2) if entered else None,
+        }
+    }

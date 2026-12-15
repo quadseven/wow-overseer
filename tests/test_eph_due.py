@@ -1,6 +1,7 @@
 """`eph due` lists open waiting issues whose Proof line names a runnable decree."""
 
 import base64
+import hashlib
 import json
 import pathlib
 import tempfile
@@ -41,6 +42,17 @@ def decree(did, issue, repo=REPO):
 
 def issue(n, body, created_at=""):
     return {"number": n, "body": body, "created_at": created_at}
+
+
+def versioned_batch(results_dir, did, name, decree_text, outcome):
+    """One batch record naming the hash submit recorded; None leaves it pending."""
+    d = pathlib.Path(results_dir) / did
+    d.mkdir(exist_ok=True)
+    (d / f"batch-{name}.json").write_text(
+        json.dumps({"decree_sha256": hashlib.sha256(decree_text.encode()).hexdigest()})
+    )
+    if outcome is not None:
+        (d / f"decision-{name}.json").write_text(json.dumps({"outcome": outcome}))
 
 
 class DueTest(unittest.TestCase):
@@ -153,6 +165,38 @@ class DueTest(unittest.TestCase):
             "{"
         )
         self.assertEqual(self.alpha_due(), [])
+
+    def test_a_decided_batch_of_an_older_decree_version_comes_due_again(self):
+        # The control PASSed the old act; the rewritten decree has never run.
+        versioned_batch(
+            self.cfg.results_dir, "alpha", "b0",
+            decree("alpha", 5) + "# the old act\n", "non-discriminating",
+        )  # fmt: skip
+        self.assertEqual(self.alpha_due(), [(REPO, 5, "alpha")])
+
+    def test_a_decided_batch_of_the_current_version_keeps_its_slot(self):
+        versioned_batch(
+            self.cfg.results_dir,
+            "alpha",
+            "b0",
+            decree("alpha", 5),
+            "non-discriminating",
+        )
+        self.assertEqual(self.alpha_due(), [])
+
+    def test_a_pending_batch_of_an_older_version_keeps_its_slot(self):
+        versioned_batch(
+            self.cfg.results_dir, "alpha", "b0", decree("alpha", 5) + "# old\n", None
+        )
+        self.assertEqual(self.alpha_due(), [])
+
+    def test_unclear_batches_of_an_older_version_do_not_spend_the_limit(self):
+        for i in range(due.MAX_UNCLEAR_BATCHES):
+            versioned_batch(
+                self.cfg.results_dir, "alpha", f"b{i}",
+                decree("alpha", 5) + "# old\n", "unclear",
+            )  # fmt: skip
+        self.assertEqual(self.alpha_due(), [(REPO, 5, "alpha")])
 
     def test_order_is_kept_and_pull_requests_skipped(self):
         issues = [
@@ -294,3 +338,12 @@ class SubmitDueTest(unittest.TestCase):
         self.assertEqual(self.run_due(0, self.fake_submit()), ([], []))
         done, _ = self.run_due(9, self.fake_submit())
         self.assertEqual(len(done), 3)
+
+    def test_an_older_decided_batch_is_not_a_racing_submission(self):
+        versioned_batch(
+            self.cfg.results_dir, "alpha", "b0",
+            decree("alpha", 1) + "# the old act\n", "disproven",
+        )  # fmt: skip
+        done, skipped = self.run_due(1, self.fake_submit())
+        self.assertEqual([d[2] for d in done], ["alpha"])
+        self.assertEqual(skipped, [])

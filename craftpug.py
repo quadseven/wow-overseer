@@ -26,9 +26,12 @@ two passes over the same facts read the same answer.
 
 A LEADER MAY HAVE A GAP JOB. The helpers must be free, but the master crafter
 may carry a profession-loop job word - the trip IS their gap work, and the
-runner that a later slice wires into the bridge is what replaces the word.
-This module decides the group; it writes no jobs, sets no parties and touches
-no rows (the deathparty shape: planner first, runner the next slice).
+bridge runner keeps that word where it is: the profession loop owns the job
+column in the gap, and a second writer on it is the collision class #3743
+already paid for, so the runner forms the group and lets the loop's own
+TRAIN, GATHER and recipe passes drive the step's work. This module decides
+the group; it writes no jobs, sets no parties and touches no rows (the
+deathparty shape: planner first, runner the next slice).
 
 PURE: facts in, one Action out. No MySQL, no clock (the caller passes `now`
 as a fact), no Discord, no job writes.
@@ -132,9 +135,14 @@ class Action:
     why: str = ""
 
 
-def _master_crafter(facts: Facts, taken: frozenset) -> str | None:
+def master_crafter(facts: Facts, taken=()) -> str | None:
     """The family's highest trade value that may still lead: not the head,
-    not on a raid job, not already on another trip. Ties break by name."""
+    not on a raid job, not already on another trip. Ties break by name.
+
+    PUBLIC so the bridge runner reads the same subject `plan` would pick
+    without restating the rule (the runner needs the subject BEFORE the plan,
+    because the trip step it feeds the plan is the subject's own)."""
+    taken = frozenset(taken or ())
     best = None
     for name, value in (facts.trades or {}).items():
         name = str(name)
@@ -234,7 +242,7 @@ def plan(facts: Facts, state: TripState | None = None, taken=()) -> Action:
             why="no gap holds and no trip is live, so nothing forms: the "
             "family jobs are the raid heads', not this module's",
         )
-    leader = _master_crafter(facts, taken)
+    leader = master_crafter(facts, taken)
     if leader is None:
         return Action(
             NONE,

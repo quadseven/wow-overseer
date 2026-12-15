@@ -1,0 +1,48 @@
+# Quest 385 "Crocolisk Hunting": Durga, held at the quest's level (15) with the
+# quest in its log, starts beside Marek Ironheart and works it to a hand-in. Written
+# by `python3 -m ephemeral questdecree` for #3166: no live quester is in
+# this quest's band, so only a proving world can show the live box.
+decree: v1
+id: quest-385-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3166, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "673fdca84378b26d826a725df71059ab4f7597e2"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 45m
+cast:
+  - who: Durga
+    set: {alive: true, level: 15, quests: {385: incomplete}, at: {creature: "Marek Ironheart"}, free_backpack_slots: 2}
+    ceiling: "level 15 to 15, quest 385 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Durga, quest: 385}
+  - at: 0s
+    roster: {who: Durga, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-385-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Durga AND quest = 385 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-385-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 385 AND guid = @Durga AND state = 'completed'
+    expect: {scalar: ">= 1"}

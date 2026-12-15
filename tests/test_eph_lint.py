@@ -836,6 +836,30 @@ class ShippedDecreesTest(unittest.TestCase):
             self.assertNotIn(chr(0x2014), path.read_text(encoding="utf-8"), path.name)
 
 
+class FreeSlotsLintTest(unittest.TestCase):
+    def test_free_slots_is_accepted_with_a_ceiling(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 0
+        d["cast"][0]["ceiling"] = "grey vendor-junk filler in the throwaway copy"
+        self.assertEqual(errors(d), [])
+
+    def test_free_slots_needs_a_ceiling_because_the_filler_is_a_grant(self):
+        d = doc()
+        d["cast"][0]["set"]["free_slots"] = 0
+        self.assertIn("ceiling", rules(d))
+
+    def test_free_slots_must_be_a_whole_count_of_zero_or_more(self):
+        for bad in (-1, "0", True, 1.5):
+            with self.subTest(bad=bad):
+                d = doc()
+                d["cast"][0]["set"]["free_slots"] = bad
+                d["cast"][0]["ceiling"] = "grey vendor-junk filler"
+                found = [
+                    f for f in errors(d) if f.path == "decree.cast[0].set.free_slots"
+                ]
+                self.assertEqual(len(found), 1)
+
+
 class CliTest(unittest.TestCase):
     def test_exit_codes(self):
         from ephemeral.__main__ import main

@@ -102,7 +102,7 @@ RUNS_SQL = (
 # THE DOOR FROM THE RUN'S OWN TIMELINE, on a realm whose ledger has no
 # `portal_keyword` yet (the column comes with a worldserver roll). Every
 # timeline row names the portal the run went through, so the first one is the
-# run's door. The two tables sit in different collation groups (infra#3173);
+# run's door. The two tables sit in different collation groups (tracked privately);
 # they meet only on the integer run id, and the one string test is written in
 # the timeline's own collation. Without this, RUNS_SQL failed on such a realm,
 # the stall reads came back empty, and nothing was ever stuck: on the dev

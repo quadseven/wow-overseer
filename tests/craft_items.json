@@ -254,6 +254,11 @@
     "name": "Copper Ore",
     "subclass": 7
   },
+  "2771": {
+    "class": 7,
+    "name": "Tin Ore",
+    "subclass": 7
+  },
   "2835": {
     "class": 7,
     "name": "Rough Stone",
@@ -267,6 +272,11 @@
   "2838": {
     "class": 7,
     "name": "Heavy Stone",
+    "subclass": 7
+  },
+  "2840": {
+    "class": 7,
+    "name": "Copper Bar",
     "subclass": 7
   },
   "2880": {
@@ -323,6 +333,11 @@
     "class": 7,
     "name": "Leaded Vial",
     "subclass": 11
+  },
+  "3576": {
+    "class": 7,
+    "name": "Tin Bar",
+    "subclass": 7
   },
   "3730": {
     "class": 7,

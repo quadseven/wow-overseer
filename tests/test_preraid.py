@@ -341,6 +341,21 @@ class TheAttunementAndTheKey(unittest.TestCase):
             preraid.progress(self.NAMES, done, [], [])["blackrock-depths"].needed
         )
 
+    def test_a_member_without_the_quest_or_with_a_fragment_must_walk_to_lothos(self):
+        """Taking the quest and handing in the fragment are both Lothos
+        Riftwaker's (#4092); a holder still seeking the fragment is not."""
+        nobody = preraid.progress(self.NAMES, [], [], [])["blackrock-depths"]
+        self.assertTrue(nobody.lothos)
+        held = [{"name": n, "quest": 7848, "status": 3} for n in self.NAMES]
+        seeking = preraid.progress(self.NAMES, [], held, [])["blackrock-depths"]
+        self.assertFalse(seeking.lothos)
+        carried = [{"name": "Og", "entry": preraid.CORE_FRAGMENT, "count": 1}]
+        carrying = preraid.progress(self.NAMES, [], held, carried)["blackrock-depths"]
+        self.assertTrue(carrying.lothos)
+        done = [{"name": n, "quest": 7848} for n in self.NAMES]
+        attuned = preraid.progress(self.NAMES, done, [], [])["blackrock-depths"]
+        self.assertFalse(attuned.lothos)
+
     def test_the_key_pieces_drop_for_anybody_so_the_lower_spire_advances_it(self):
         items = [{"name": "Grug", "entry": 12336, "count": 1}]
         moved = preraid.progress(self.NAMES, [], [], items)["lower-blackrock-spire"]

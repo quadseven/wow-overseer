@@ -289,6 +289,46 @@ class DiskTest(Base):
         self.tick()
         self.assertTrue(self.suspended("333333-c1"))
 
+    def test_a_fixed_floor_admits_a_large_node_under_the_percentage(self):
+        # 20% of a big disk reserves too much. A 10 GiB floor on
+        # this 100 GiB node admits a world that leaves 12.25 GiB free.
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a1a1a1-c1", "control")
+        self.free(node_a=0.15)
+        self.tick()
+        self.assertFalse(self.suspended("a1a1a1-c1"))
+
+    def test_a_fixed_floor_still_refuses_under_its_size(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 10, 5
+        self.add("a2a2a2-c1", "control")
+        self.free(node_a=0.10)  # 7.25 GiB would be left
+        self.tick()
+        self.assertTrue(self.suspended("a2a2a2-c1"))
+        self.assertTrue(any("floor of 10 GiB" in line for line in self.logs))
+
+    def test_the_hard_percentage_wins_over_a_small_fixed_floor(self):
+        self.cfg.min_free_gib, self.cfg.min_free_hard_percent = 2, 12
+        self.add("a3a3a3-c1", "control")
+        self.free(node_a=0.13)  # 10.25 GiB left, under the 12 GiB hard floor
+        self.tick()
+        self.assertTrue(self.suspended("a3a3a3-c1"))
+
+    def test_the_floor_settings_are_validated(self):
+        from ephemeral import runcfg
+
+        raw = {
+            "results_dir": "/r", "source_namespace": "s",
+            "tools_image": "t@sha256:" + "a" * 64,
+            "template_images": {"lean": "x", "full": "y"},
+            "nodes": {"n": {"claim": "c", "max_worlds": 1}},
+        }  # fmt: skip
+        self.assertEqual(runcfg.from_dict(raw).min_free_gib, 0)
+        self.assertEqual(runcfg.from_dict({**raw, "min_free_gib": 40}).min_free_gib, 40)
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_gib": -1})
+        with self.assertRaises(runcfg.ConfigError):
+            runcfg.from_dict({**raw, "min_free_hard_percent": 30})
+
     def test_refuses_when_stats_cannot_be_read(self):
         del self.c.node_stats["node-a"]
         self.add("444444-c1", "control")

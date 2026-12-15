@@ -209,3 +209,28 @@ PRIVACY_HEADERS = (
     ("Referrer-Policy", "no-referrer"),
     ("X-Robots-Tag", "noindex, nofollow"),
 )
+
+# Baseline browser security headers sent on every response alongside
+# PRIVACY_HEADERS: stop MIME-sniffing, refuse framing, and restrict script
+# execution to same-origin files (no inline scripts or eval).
+CONTENT_SECURITY_POLICY = "; ".join(
+    (
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob: https://wow.zamimg.com",
+        "media-src 'self' blob:",
+        "font-src 'self'",
+        "connect-src 'self' https:",
+        "worker-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+    )
+)
+
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
+)

@@ -282,11 +282,20 @@ class TheReadinessStrip(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
 class TheSwitcherStaysOnAPhone(unittest.TestCase):
     def test_the_mobile_rules_keep_the_switcher_and_make_it_tappable(self):
-        css = (APP / "views" / "guild.css").read_text(encoding="utf-8")
-        self.assertNotIn(".g-pick { display: none; }", css)
-        mobile = css.split("@media (max-width: 759.98px)", 1)[1][:600]
-        self.assertIn(".g-pick", mobile)
-        self.assertIn("44px", mobile)
+        guild_css = (APP / "views" / "guild.css").read_text(encoding="utf-8")
+        app_css = (APP / "app.css").read_text(encoding="utf-8")
+        self.assertNotIn(".g-pick { display: none; }", guild_css)
+        self.assertIn(
+            ".page-head-actions a, .page-head-actions button { min-height: 44px; }",
+            app_css,
+        )
+        mobile = app_css.split(".page-head-actions a", 1)[1].split(
+            ".page-head .summary", 1
+        )[0]
+        self.assertIn("@media (max-width: 759.98px)", mobile)
+        self.assertIn(".page-head-actions .seg", mobile)
+        out = render()
+        self.assertIn('<div class="page-head-actions"><div class="seg g-pick"', out)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
@@ -416,6 +425,180 @@ class TheJumpRows(unittest.TestCase):
         ]:
             self.assertIn('data-jump="' + target + '"', out)
             self.assertIn('id="' + target + '"', out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's views")
+class TheStuckAndBlockersCard(unittest.TestCase):
+    def _seed_with_stuck(
+        self, stuck_members, checked_at=1_790_000_000, roster_members=None
+    ):
+        seed = dict(SEED)
+        seed["/api/v2/stuck"] = {
+            "checked_at": checked_at,
+            "members": stuck_members,
+        }
+        if roster_members is not None:
+            seed["/api/v2/roster"] = {
+                "checked_at": checked_at,
+                "members": roster_members,
+            }
+        return seed
+
+    def test_progress_tab_reads_include_stuck_endpoint(self):
+        view_uri = (APP / "views" / "guild.js").as_uri()
+        code = (
+            "globalThis.window = {setTimeout: (f) => f(), addEventListener() {},"
+            " matchMedia: () => ({matches: false})};\n"
+            "globalThis.location = {hash: '#/guilds/cave'};\n"
+            "globalThis.document = {querySelector: () => null, addEventListener() {}};\n"
+            "globalThis.history = {replaceState() {}};\n"
+            "const FAM = await import(new URL('../families.js', %s).href);\n"
+            "FAM.learn(%s);\n"
+            "const V = (await import(%s)).default;\n"
+            "console.log(JSON.stringify(V.reads({params: {guild: 'cave', tab: 'progress'}})));\n"
+        ) % (json.dumps(view_uri), json.dumps(REALM), json.dumps(view_uri))
+        out = subprocess.run(
+            [shutil.which("node"), "--input-type=module", "-e", code],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        reads = json.loads(out.stdout)
+        self.assertIn("/api/v2/stuck", reads)
+
+    def test_card_shows_top_blocker_and_sorted_guild_stuck_rows_with_details(self):
+        now = 1_790_000_000
+        seed = self._seed_with_stuck(
+            stuck_members=[
+                {
+                    "name": "Ugga",
+                    "step": "vendor trip",
+                    "blocker": "Bag room full",
+                    "since": now - 3600,
+                    "kind": "hold",
+                    "follows": "",
+                },
+                {
+                    "name": "Grug",
+                    "step": "walking",
+                    "blocker": "Bag room full",
+                    "since": now - 10800,
+                    "kind": "stall",
+                    "follows": "",
+                    "note": {
+                        "kind": "stall",
+                        "last_refusal": "vendor refused sale walk",
+                        "since": now - 10800,
+                    },
+                },
+                {
+                    "name": "Outsider",
+                    "step": "questing",
+                    "blocker": "Other guild blocker",
+                    "since": now - 50000,
+                    "kind": "hold",
+                    "follows": "",
+                },
+            ],
+            checked_at=now,
+            roster_members=[
+                {
+                    "name": "Grug",
+                    "guild": "Cave",
+                    "class": "Warrior",
+                    "zone": "Ironforge",
+                    "stuck": True,
+                    "online": True,
+                    "life": "alive",
+                    "since": now - 10800,
+                },
+                {
+                    "name": "Ugga",
+                    "guild": "Cave",
+                    "class": "Priest",
+                    "zone": "Westfall",
+                    "stuck": True,
+                    "online": True,
+                    "life": "alive",
+                    "since": now - 3600,
+                },
+            ],
+        )
+        out = render(seed)
+        # Summary reports stuck count when >= 1 guild member is stuck.
+        summary = out[out.index('<p class="summary') : out.index("</header>")]
+        self.assertIn("2 stuck members", summary)
+        self.assertIn('data-tone="bad"', summary)
+        # Card shows top blocker and only Cave's members, sorted longest-waiting first.
+        card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
+        self.assertIn("Top blocker: Bag room full (2 members, 4.0h)", card)
+        self.assertIn('href="#/m/Grug"', card)
+        self.assertIn('href="#/m/Ugga"', card)
+        self.assertNotIn("Outsider", card)
+        self.assertLess(card.index("Grug"), card.index("Ugga"))
+        self.assertIn("in Ironforge", card)
+        self.assertIn("in Westfall", card)
+        self.assertIn("3h 0m", card)
+        self.assertIn("1h 0m", card)
+        self.assertIn("Note: vendor refused sale walk", card)
+
+    def test_zero_stuck_guild_members_shows_quiet_empty_row_and_summary(
+        self,
+    ):
+        seed = self._seed_with_stuck(
+            stuck_members=[],
+            roster_members=[
+                {
+                    "name": "Grug",
+                    "guild": "Cave",
+                    "class": "Warrior",
+                    "zone": "Ironforge",
+                    "stuck": False,
+                    "online": True,
+                    "life": "alive",
+                    "since": None,
+                }
+            ],
+        )
+        out = render(seed)
+        summary = out[out.index('<p class="summary') : out.index("</header>")]
+        self.assertIn("no stuck members", summary)
+        card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
+        self.assertIn("0 stuck now", card)
+        self.assertIn("Nobody in Cave is stuck right now.", card)
+
+    def test_missing_since_and_zone_render_gracefully(self):
+        seed = self._seed_with_stuck(
+            stuck_members=[
+                {
+                    "name": "Grug",
+                    "step": "waiting in town",
+                    "blocker": "",
+                    "since": None,
+                    "kind": "hold",
+                    "follows": "",
+                }
+            ],
+            roster_members=[
+                {
+                    "name": "Grug",
+                    "guild": "Cave",
+                    "class": "Warrior",
+                    "zone": None,
+                    "stuck": True,
+                    "online": True,
+                    "life": "alive",
+                    "since": None,
+                }
+            ],
+        )
+        out = render(seed)
+        card = out[out.index("Stuck and blockers") : out.index("Deaths and ghosts")]
+        self.assertIn("waiting in town", card)
+        self.assertIn("not measured", card)
+        self.assertNotIn("in null", card)
 
 
 if __name__ == "__main__":

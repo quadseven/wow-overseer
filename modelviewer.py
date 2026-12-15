@@ -138,6 +138,9 @@ USER_AGENT = (
 UPSTREAM_TIMEOUT_SECONDS = 20
 
 DEFAULT_CAP_BYTES = 512 * 1024 * 1024
+# Per-asset fetch cap: well above legitimate WotLK model files and below
+# DEFAULT_CAP_BYTES, so an oversized upstream response cannot exhaust memory.
+MAX_ASSET_BYTES = 32 * 1024 * 1024
 
 
 def default_cache_dir() -> str:

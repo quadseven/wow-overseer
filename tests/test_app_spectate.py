@@ -22,7 +22,7 @@ API_STUB = (
 )
 WHEP_STUB = (
     "export function makePlayer(video, note) {"
-    " const p = { starts: [], stops: 0,"
+    " const p = { starts: [], stops: 0, note,"
     " start(n, u) { p.starts.push([n, u]); }, stop() { p.stops += 1; } };"
     " (globalThis.players ||= []).push(p); return p; }\n"
 )
@@ -30,6 +30,7 @@ WHEP_STUB = (
 FILES = {
     "views/_spectate.js": None,
     "views/now/whep.js": WHEP_STUB,
+    "focus.js": None,
     "ui.js": None,
     "api.js": API_STUB,
 }
@@ -327,6 +328,276 @@ class ThePicture(unittest.TestCase):
             + "console.log(JSON.stringify({stops: globalThis.players[0].stops}));\n"
         )
         self.assertEqual(out["stops"], 1)
+
+
+RECOVERY_ENV = (
+    'const S = await import("./views/_spectate.js");\n'
+    "const timers = { timeouts: [], intervals: [], clearedT: [], clearedI: [], nextId: 1 };\n"
+    "globalThis.setTimeout = (fn, ms) => { const id = timers.nextId++; timers.timeouts.push({ id, fn, ms, cleared: false }); return id; };\n"
+    "globalThis.clearTimeout = (id) => { timers.clearedT.push(id); const t = timers.timeouts.find((x) => x.id === id); if (t) t.cleared = true; };\n"
+    "globalThis.setInterval = (fn, ms) => { const id = timers.nextId++; timers.intervals.push({ id, fn, ms, cleared: false }); return id; };\n"
+    "globalThis.clearInterval = (id) => { timers.clearedI.push(id); const t = timers.intervals.find((x) => x.id === id); if (t) t.cleared = true; };\n"
+    "const made = [];\n"
+    "function mkEl(tag) {\n"
+    "  const attrs = {}; const listeners = {};\n"
+    "  const e = {\n"
+    "    tag, attrs, listeners, children: [], hidden: false, textContent: '', style: {},\n"
+    "    setAttribute(k, v) { attrs[k] = String(v); },\n"
+    "    getAttribute(k) { return attrs[k]; },\n"
+    "    append(...ns) { this.children.push(...ns); },\n"
+    "    addEventListener(t, fn) { (listeners[t] ||= []).push(fn); },\n"
+    "  };\n"
+    "  made.push(e); return e;\n"
+    "}\n"
+    "globalThis.document = { createElement: mkEl, querySelectorAll: () => [] };\n"
+    "const slot = (url) => ({ getAttribute: () => url, append(...n) { this.got = n; }, querySelector: () => null });\n"
+    "const mainWith = (s) => ({ querySelectorAll: () => [], querySelector: () => s });\n"
+    "const byAttr = (a) => made.find((e) => a in e.attrs);\n"
+    "const fireNextTimeout = () => { const t = timers.timeouts.find((x) => !x.cleared); if (!t) return false; t.cleared = true; t.fn(); return true; };\n"
+)
+
+
+@needs_node
+class TheRecoveryStateMachine(unittest.TestCase):
+    def test_http_404_runs_bounded_backoff_posts_recover_once_and_exhausts(self):
+        out = run(
+            RECOVERY_ENV
+            + "globalThis.answer = { ok: true, status: 200, body: { ok: true, recovering: true, queued: true, retry_in: 30, estimate_seconds: 30 } };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "const snapshots = [];\n"
+            "for (let i = 0; i < 6; i++) {\n"
+            "  p.note('Could not start the video: 404', 'warn', { code: 'http_404', status: 404 });\n"
+            "  const rec = byAttr('data-spectate-recovery');\n"
+            "  const txt = byAttr('data-spectate-rec-text');\n"
+            "  const att = byAttr('data-spectate-rec-attempt');\n"
+            "  const bar = byAttr('role');\n"
+            "  const btn = byAttr('data-spectate-retry');\n"
+            "  snapshots.push({ hidden: rec.hidden, text: txt.textContent, attempt: att.textContent, barHidden: bar.hidden, valuenow: bar.attrs['aria-valuenow'], btnHidden: btn.hidden });\n"
+            "  if (i < 5) fireNextTimeout();\n"
+            "}\n"
+            "console.log(JSON.stringify({\n"
+            "  delays: timers.timeouts.map((t) => t.ms),\n"
+            "  posts: globalThis.posts,\n"
+            "  starts: p.starts.length,\n"
+            "  stops: p.stops,\n"
+            "  snapshots,\n"
+            "  barRole: byAttr('role').attrs,\n"
+            "}));\n"
+        )
+        self.assertEqual(out["delays"], [3000, 6000, 12000, 20000, 25000])
+        self.assertEqual(out["posts"], [["/api/spectate", {"recover": True}]])
+        # Initial start + 5 retry starts, each preceded by stop()
+        self.assertEqual(out["starts"], 6)
+        self.assertEqual(out["stops"], 5)
+        self.assertEqual(out["barRole"]["role"], "progressbar")
+        self.assertEqual(out["barRole"]["aria-valuemin"], "0")
+        self.assertEqual(out["barRole"]["aria-valuemax"], "100")
+        self.assertEqual(out["snapshots"][0]["text"], "Watcher reconnecting, about 3 s")
+        self.assertEqual(out["snapshots"][0]["attempt"], "Attempt 1 of 5")
+        self.assertFalse(out["snapshots"][0]["barHidden"])
+        self.assertTrue(out["snapshots"][0]["btnHidden"])
+        self.assertEqual(
+            out["snapshots"][2]["text"], "Watcher reconnecting, about 12 s"
+        )
+        self.assertEqual(out["snapshots"][2]["attempt"], "Attempt 3 of 5")
+        # After 5 retries exhaust, progress bar hides and Retry stream button appears
+        last = out["snapshots"][5]
+        self.assertFalse(last["hidden"])
+        self.assertTrue(last["barHidden"])
+        self.assertFalse(last["btnHidden"])
+        self.assertIn("5 attempts", last["text"])
+
+    def test_retry_stream_button_starts_a_fresh_recovery_episode(self):
+        out = run(
+            RECOVERY_ENV
+            + "globalThis.answer = { ok: true, status: 200, body: { ok: true } };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "for (let i = 0; i < 6; i++) {\n"
+            "  p.note('dropped', 'warn', { code: 'webrtc_failed' });\n"
+            "  if (i < 5) fireNextTimeout();\n"
+            "}\n"
+            "const btn = byAttr('data-spectate-retry');\n"
+            "btn.listeners.click[0]();\n"
+            "p.note('dropped again', 'warn', { code: 'webrtc_disconnected' });\n"
+            "console.log(JSON.stringify({\n"
+            "  posts: globalThis.posts.length,\n"
+            "  starts: p.starts.length,\n"
+            "  stops: p.stops,\n"
+            "  text: byAttr('data-spectate-rec-text').textContent,\n"
+            "  attempt: byAttr('data-spectate-rec-attempt').textContent,\n"
+            "  btnHidden: btn.hidden,\n"
+            "}));\n"
+        )
+        self.assertEqual(out["posts"], 2)
+        self.assertEqual(out["starts"], 7)
+        self.assertEqual(out["stops"], 6)
+        self.assertEqual(out["text"], "Watcher reconnecting, about 3 s")
+        self.assertEqual(out["attempt"], "Attempt 1 of 5")
+        self.assertTrue(out["btnHidden"])
+
+    def test_http_403_from_recover_still_runs_local_whep_retries(self):
+        out = run(
+            RECOVERY_ENV
+            + "globalThis.answer = { ok: false, status: 403, body: null, failed: '' };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "const fired = fireNextTimeout();\n"
+            "console.log(JSON.stringify({ fired, starts: p.starts.length, stops: p.stops, posts: globalThis.posts.length }));\n"
+        )
+        self.assertTrue(out["fired"])
+        self.assertEqual(out["starts"], 2)
+        self.assertEqual(out["stops"], 1)
+        self.assertEqual(out["posts"], 1)
+
+    def test_live_and_stop_picture_clear_all_timers_and_hide_recovery_ui(self):
+        out = run(
+            RECOVERY_ENV
+            + "globalThis.answer = { ok: true, status: 200, body: { ok: true } };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "p.note('dropped', 'warn', { code: 'webrtc_disconnected' });\n"
+            "const beforeLive = { t: timers.timeouts.filter((x) => !x.cleared).length, i: timers.intervals.filter((x) => !x.cleared).length };\n"
+            "p.note('Live from the camera.', 'live', { code: 'live' });\n"
+            "const afterLive = { t: timers.timeouts.filter((x) => !x.cleared).length, i: timers.intervals.filter((x) => !x.cleared).length, recHidden: byAttr('data-spectate-recovery').hidden };\n"
+            "p.note('failed', 'warn', { code: 'webrtc_failed' });\n"
+            "S.stopPicture();\n"
+            "const afterStop = { t: timers.timeouts.filter((x) => !x.cleared).length, i: timers.intervals.filter((x) => !x.cleared).length, recHidden: byAttr('data-spectate-recovery').hidden };\n"
+            "console.log(JSON.stringify({ beforeLive, afterLive, afterStop }));\n"
+        )
+        self.assertEqual(out["beforeLive"], {"t": 1, "i": 1})
+        self.assertEqual(out["afterLive"], {"t": 0, "i": 0, "recHidden": True})
+        self.assertEqual(out["afterStop"], {"t": 0, "i": 0, "recHidden": True})
+
+    def test_tick_timer_clears_on_countdown_end_teardown_and_exhaustion_without_leaking(
+        self,
+    ):
+        out = run(
+            "const pageListeners = {};\n"
+            "globalThis.window = { addEventListener(t, fn) { (pageListeners[t] ||= []).push(fn); } };\n"
+            + RECOVERY_ENV
+            + "globalThis.answer = { ok: true, status: 200, body: { ok: true } };\n"
+            + "S.bind(mainWith(slot('%s')));\n" % STREAM
+            + "const p = globalThis.players[0];\n"
+            "const activeIntervals = () => timers.intervals.filter((x) => !x.cleared).length;\n"
+            "const tickActive = () => { const iv = timers.intervals.find((x) => !x.cleared); if (iv) iv.fn(); };\n"
+            # 1. Countdown ticks down from 3 -> 2 -> 1 and self-clears tickTimer at <= 1
+            "p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "const txt = byAttr('data-spectate-rec-text');\n"
+            "tickActive();\n"
+            "const afterTick1 = { text: txt.textContent, active: activeIntervals() };\n"
+            "tickActive();\n"
+            "const afterTick2 = { text: txt.textContent, active: activeIntervals(), clearedCount: timers.clearedI.length };\n"
+            # 2. Exhausting all 5 attempts leaves zero active intervals
+            "fireNextTimeout();\n"
+            "for (let i = 1; i < 6; i++) {\n"
+            "  p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "  if (i < 5) fireNextTimeout();\n"
+            "}\n"
+            "const afterExhaust = { active: activeIntervals(), btnHidden: byAttr('data-spectate-retry').hidden };\n"
+            # 3. Starting a fresh episode via Retry stream and ending with a non-recoverable error clears tickTimer
+            "byAttr('data-spectate-retry').listeners.click[0]();\n"
+            "p.note('404', 'warn', { code: 'http_404', status: 404 });\n"
+            "const beforeNonRec = activeIntervals();\n"
+            "p.note('Server error 502', 'warn', { code: 'http_error', status: 502 });\n"
+            "const afterNonRec = activeIntervals();\n"
+            # 4. stopPicture() clears tickTimer
+            "p.note('dropped', 'warn', { code: 'webrtc_disconnected' });\n"
+            "const beforeStop = activeIntervals();\n"
+            "S.stopPicture();\n"
+            "const afterStop = activeIntervals();\n"
+            # 5. pagehide listener clears tickTimer and stops picture
+            "S.bind(mainWith(slot('%s')));\n"
+            % STREAM
+            + "p.note('failed', 'warn', { code: 'webrtc_failed' });\n"
+            "const beforePagehide = activeIntervals();\n"
+            "(pageListeners.pagehide || []).forEach((fn) => fn());\n"
+            "const afterPagehide = activeIntervals();\n"
+            "console.log(JSON.stringify({\n"
+            "  afterTick1, afterTick2, afterExhaust,\n"
+            "  beforeNonRec, afterNonRec, beforeStop, afterStop,\n"
+            "  beforePagehide, afterPagehide,\n"
+            "  totalIntervals: timers.intervals.length,\n"
+            "  clearedIntervals: timers.clearedI.length,\n"
+            "}));\n"
+        )
+        self.assertEqual(
+            out["afterTick1"], {"text": "Watcher reconnecting, about 2 s", "active": 1}
+        )
+        self.assertEqual(
+            out["afterTick2"],
+            {
+                "text": "Watcher reconnecting, about 1 s",
+                "active": 0,
+                "clearedCount": 1,
+            },
+        )
+        self.assertEqual(out["afterExhaust"], {"active": 0, "btnHidden": False})
+        self.assertEqual((out["beforeNonRec"], out["afterNonRec"]), (1, 0))
+        self.assertEqual((out["beforeStop"], out["afterStop"]), (1, 0))
+        self.assertEqual((out["beforePagehide"], out["afterPagehide"]), (1, 0))
+        self.assertGreaterEqual(out["clearedIntervals"], out["totalIntervals"])
+
+
+@needs_node
+class WhepStructuredNotes(unittest.TestCase):
+    def test_make_player_emits_structured_codes_and_preserves_text(self):
+        out = run_node(
+            {"whep.js": app_file("views/now/whep.js")},
+            'import { makePlayer } from "./whep.js";\n'
+            "globalThis.location = { protocol: 'https:' };\n"
+            "const pcs = [];\n"
+            "globalThis.RTCPeerConnection = class {\n"
+            "  constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'new'; pcs.push(this); }\n"
+            "  addTransceiver() {}\n"
+            "  async createOffer() { return { sdp: 'v=0' }; }\n"
+            "  async setLocalDescription(d) { this.localDescription = d; }\n"
+            "  async setRemoteDescription(d) { this.remoteDescription = d; }\n"
+            "  close() {}\n"
+            "};\n"
+            "const notes = [];\n"
+            "const video = { srcObject: null, paused: false, play: () => Promise.resolve() };\n"
+            "const p = makePlayer(video, (text, kind, detail) => notes.push({ text, kind, detail }));\n"
+            "globalThis.fetch = async () => ({ status: 404, headers: { get: () => null }, text: async () => '' });\n"
+            "await p.start('Watcher', 'https://stream.example.test/watcher');\n"
+            "p.stop();\n"
+            "globalThis.fetch = async () => ({ status: 502, headers: { get: () => null }, text: async () => '' });\n"
+            "await p.start('Watcher', 'https://stream.example.test/watcher');\n"
+            "p.stop();\n"
+            "globalThis.fetch = async () => { throw new TypeError('offline'); };\n"
+            "await p.start('Watcher', 'https://stream.example.test/watcher');\n"
+            "p.stop();\n"
+            "globalThis.fetch = async () => ({ status: 201, headers: { get: () => null }, text: async () => 'v=0' });\n"
+            "await p.start('Watcher', 'https://stream.example.test/watcher');\n"
+            "const livePc = pcs[pcs.length - 1];\n"
+            "livePc.ontrack({ streams: [{}] });\n"
+            "livePc.connectionState = 'disconnected'; livePc.onconnectionstatechange();\n"
+            "livePc.connectionState = 'failed'; livePc.onconnectionstatechange();\n"
+            "console.log(JSON.stringify({ notes }));\n",
+        )
+        details = [
+            (n["kind"], n.get("detail")) for n in out["notes"] if n.get("detail")
+        ]
+        self.assertEqual(
+            details,
+            [
+                ("warn", {"code": "http_404", "status": 404}),
+                ("warn", {"code": "http_error", "status": 502}),
+                ("warn", {"code": "network_error"}),
+                ("live", {"code": "live"}),
+                ("warn", {"code": "webrtc_disconnected"}),
+                ("warn", {"code": "webrtc_failed"}),
+            ],
+        )
+        # Existing 404 warning copy is preserved
+        four_oh_four = [
+            n["text"]
+            for n in out["notes"]
+            if (n.get("detail") or {}).get("code") == "http_404"
+        ][0]
+        self.assertIn("encoder has not started publishing", four_oh_four)
 
 
 class TheWiring(unittest.TestCase):
