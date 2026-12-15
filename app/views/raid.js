@@ -15,7 +15,7 @@
 //
 // View state lives in the URL: ?view=group|gate&gate=<key>.
 
-import { html, raw, pageHead, item, member, memberHref, notMeasured, pendingRead, readState, state, plural, classVar } from "../ui.js";
+import { html, raw, pageHead, cardHead, responsiveTable, item, member, memberHref, notMeasured, pendingRead, readState, state, plural, classVar } from "../ui.js";
 import { guildSlugs, guildName } from "../families.js";
 
 const TEAMS = (g) => "/api/v2/raidteams?guild=" + encodeURIComponent(g);
@@ -157,7 +157,7 @@ function gateTable(ctx, gates, teams, raiders, view, picked) {
       : html`${c.pass} pass<span class="dim"> | ${c.fail} short${c.unread ? " | " + c.unread + " not measured" : ""} (of ${seated} seated)</span>`;
     return html`<a class="gate" href="${href}"${on ? raw(' aria-current="true"') : ""}><span class="gate-label">${g.label}<span class="gate-rule">${g.rule}</span></span><span class="gate-count ${t}">${count}</span><span class="gate-bar" aria-hidden="true"><span style="width:${pct}%" data-tone="${t}"></span></span></a>`;
   });
-  return html`<div class="card raid-gates"><span class="card-title">Readiness gates</span><span class="muted">Who clears each bar. Pick one to see who falls short.</span><div class="gate-list">${rows}</div></div>`;
+  return html`<div class="card raid-gates">${cardHead("Readiness gates", 2)}<span class="muted">Who clears each bar. Pick one to see who falls short.</span><div class="gate-list">${rows}</div></div>`;
 }
 
 function viewSwitch(ctx, view, picked) {
@@ -239,7 +239,7 @@ function groupsView(ctx, card, teams, raiders, gates) {
     ? "Short " + plural(gaps.tanks || 0, "tank") + ", " + plural(gaps.healers || 0, "healer") + " and " + (gaps.damage || 0) + " damage. Open seats stay open; they are never filled with characters the guild does not have."
     : "Every approved seat has its member. Open seats would stay open; they are never filled with characters the guild does not have.";
   const cards = (teams.seats || []).map((group, i) => {
-    return html`<div class="card raid-group"><span class="group-label">Group ${i + 1}${i === 0 ? " | the family" : ""}</span><span class="group-sub">${groupSubtotal(group, teams, raiders, gates)}</span>${group.map((s) => seatRow(ctx, s, teams, raiders, gates))}</div>`;
+    return html`<div class="card raid-group"><h3 class="group-label">Group ${i + 1}${i === 0 ? " | the family" : ""}</h3><span class="group-sub">${groupSubtotal(group, teams, raiders, gates)}</span>${group.map((s) => seatRow(ctx, s, teams, raiders, gates))}</div>`;
   });
   return html`<span class="role-line">${roleLine(teams, raiders)}</span><span class="${short ? "warn" : "muted"}">${gapLine}</span>${card.gap_line ? html`<span class="muted">${card.gap_line}</span>` : ""}<div class="raid-groups">${cards}</div>`;
 }
@@ -287,13 +287,18 @@ function attuneVerdict(card, road) {
 function attuneCard(card, road) {
   const a = card.attunement || {};
   const verdict = attuneVerdict(card, road);
-  return html`<div class="card raid-block"><span class="card-title">Attunement to the Core</span>${verdict ? html`<span class="attune-verdict">${verdict}</span>` : ""}${a.line ? html`<span class="muted">${a.line}</span>` : ""}<div class="row">${(a.members || []).map((m) => html`<span class="tag ${m.status === "attuned" ? "tag-outline" : "tag-neutral"}">${m.line}</span>`)}</div><ol class="raid-steps">${(a.steps || []).map((s) => html`<li>${s}</li>`)}</ol>${a.unproven ? html`<span class="small dim">${a.unproven}</span>` : ""}${a.bots ? html`<span class="small dim">${a.bots}</span>` : ""}<span class="card-title raid-sub">The raid run</span>${card.run_line ? html`<span class="muted">${card.run_line}</span>` : ""}${card.clearing_line ? html`<span class="small dim">${card.clearing_line}</span>` : ""}${card.first_kill && card.first_kill.line ? html`<span class="small dim">${card.first_kill.line}</span>` : ""}${card.healer_levels && card.healer_levels.line ? html`<span class="small dim">${card.healer_levels.line}</span>` : ""}${card.healer_levels && card.healer_levels.projection ? html`<span class="small dim">${card.healer_levels.projection.line}</span>` : ""}</div>`;
+  return html`<div class="card raid-block">${cardHead("Attunement to the Core", 2)}${verdict ? html`<span class="attune-verdict">${verdict}</span>` : ""}${a.line ? html`<span class="muted">${a.line}</span>` : ""}<div class="row">${(a.members || []).map((m) => html`<span class="tag ${m.status === "attuned" ? "tag-outline" : "tag-neutral"}">${m.line}</span>`)}</div><ol class="raid-steps">${(a.steps || []).map((s) => html`<li>${s}</li>`)}</ol>${a.unproven ? html`<span class="small dim">${a.unproven}</span>` : ""}${a.bots ? html`<span class="small dim">${a.bots}</span>` : ""}${cardHead("The raid run", 3, "raid-sub")}${card.run_line ? html`<span class="muted">${card.run_line}</span>` : ""}${card.clearing_line ? html`<span class="small dim">${card.clearing_line}</span>` : ""}${card.first_kill && card.first_kill.line ? html`<span class="small dim">${card.first_kill.line}</span>` : ""}${card.healer_levels && card.healer_levels.line ? html`<span class="small dim">${card.healer_levels.line}</span>` : ""}${card.healer_levels && card.healer_levels.projection ? html`<span class="small dim">${card.healer_levels.projection.line}</span>` : ""}</div>`;
 }
 
-// A table on desktop, one card per row on phone: every cell carries its
-// column's name for the phone layout to print above it.
+// A native table on desktop and a semantic mobile card list on phone.
 function table(columns, rows, cell) {
-  return html`<table class="table raid-table"><thead><tr>${columns.map((c) => html`<th scope="col">${c}</th>`)}</tr></thead><tbody>${rows.map((r, ri) => html`<tr>${columns.map((c, i) => html`<td data-label="${c}">${cell(r, i, ri)}</td>`)}</tr>`)}</tbody></table>`;
+  return responsiveTable({
+    cls: "raid-table",
+    cardCls: "raid-cards",
+    wrapCls: "raid-table-wrap",
+    columns: columns.map((c) => ({ label: c })),
+    rows: rows.map((r, ri) => ({ cells: columns.map((_, i) => cell(r, i, ri)) })),
+  });
 }
 
 function raidersFold(card, teams) {
@@ -448,7 +453,7 @@ function consumablesSection(card) {
 function tierSection(card) {
   const gl = card.goals || {};
   const others = (gl.others || []).filter((o) => !o.modelled);
-  return detailFold("The rest of the tier", gl.others_line || "", html`<div class="raid-tier">${others.map((o) => html`<div class="card"><span class="card-title">${o.name}</span><span class="muted">${o.line}</span></div>`)}</div>`);
+  return detailFold("The rest of the tier", gl.others_line || "", html`<div class="raid-tier">${others.map((o) => html`<div class="card">${cardHead(o.name, 3)}<span class="muted">${o.line}</span></div>`)}</div>`);
 }
 
 function basis(goals, card) {
@@ -508,11 +513,11 @@ function verdictBlocker(ctx, b, gates) {
 // not ready, and a green tile above a gate at zero said otherwise.
 function verdictCard(ctx, card, teams, raiders, gates, roadRead) {
   const wait = pendingRead(roadRead, 2);
-  if (wait) return html`<section class="card raid-verdict"><span class="card-title">Road to Ragnaros</span>${wait}</section>`;
+  if (wait) return html`<section class="card raid-verdict">${cardHead("Road to Ragnaros", 2)}${wait}</section>`;
   const d = roadRead.data;
   const name = guildName(ctx.params.guild) || cap(ctx.params.guild);
   if (!d || !d.milestones) {
-    return html`<section class="card raid-verdict"><span class="verdict-line">${card.headline}</span>${card.roster_line ? html`<span class="muted">${card.roster_line}</span>` : ""}${card.gear_line ? html`<span class="muted">${card.gear_line}</span>` : ""}</section>`;
+    return html`<section class="card raid-verdict"><h2 class="verdict-line">${card.headline}</h2>${card.roster_line ? html`<span class="muted">${card.roster_line}</span>` : ""}${card.gear_line ? html`<span class="muted">${card.gear_line}</span>` : ""}</section>`;
   }
   const byKey = milestonesByKey(d);
   const total = (teams ? (teams.seats || []).flat().length : 0) || (byKey.A && byKey.A.want) || (card.raiders || []).length;
@@ -526,7 +531,7 @@ function verdictCard(ctx, card, teams, raiders, gates, roadRead) {
   const fig = (value, label) => html`<div class="verdict-fig"><span class="v">${value}</span><span class="k">${label}</span></div>`;
   const figVal = (m) => (m && m.measured ? m.have + " of " + m.want : notMeasured());
   const top3 = blockers.slice(0, 3);
-  return html`<section class="card raid-verdict"><span class="verdict-line">${canRaid ? name + " can raid" : name + " cannot raid yet"}</span>${!canRaid && top ? html`<span class="verdict-reason">Biggest reason: ${top.text}.</span>` : ""}<div class="road-total"><span>${pct == null ? notMeasured() : html`<span class="road-total-n">${pct}%</span>`}<span class="muted"> on the road to Ragnaros</span></span>${bar}</div><span class="verdict-how">${d.total.how}</span><div class="verdict-figs">${fig(seated == null ? notMeasured() : seated + " of " + total, "Seats placed")}${fig(figVal(byKey.C), "At level 60")}${fig(figVal(byKey.E), "Attuned")}${fig(ready + " of " + total, "Ready tonight")}</div>${top3.length ? html`<div class="verdict-blockers">${top3.map((b) => verdictBlocker(ctx, b, gates))}</div>` : ""}</section>`;
+  return html`<section class="card raid-verdict"><h2 class="verdict-line">${canRaid ? name + " can raid" : name + " cannot raid yet"}</h2>${!canRaid && top ? html`<span class="verdict-reason">Biggest reason: ${top.text}.</span>` : ""}<div class="road-total"><span>${pct == null ? notMeasured() : html`<span class="road-total-n">${pct}%</span>`}<span class="muted"> on the road to Ragnaros</span></span>${bar}</div><span class="verdict-how">${d.total.how}</span><div class="verdict-figs">${fig(seated == null ? notMeasured() : seated + " of " + total, "Seats placed")}${fig(figVal(byKey.C), "At level 60")}${fig(figVal(byKey.E), "Attuned")}${fig(ready + " of " + total, "Ready tonight")}</div>${top3.length ? html`<div class="verdict-blockers">${top3.map((b) => verdictBlocker(ctx, b, gates))}</div>` : ""}</section>`;
 }
 
 function roadRow(m, counted, attempts) {
@@ -561,7 +566,7 @@ const ROAD_GROUPS = [
 
 function roadCard(ctx, read, gates) {
   const wait = pendingRead(read, 2);
-  if (wait) return html`<section class="card raid-road"><span class="card-title">The road to Ragnaros</span>${wait}</section>`;
+  if (wait) return html`<section class="card raid-road">${cardHead("The road to Ragnaros", 2)}${wait}</section>`;
   const d = read.data;
   if (!d || !d.milestones) return "";
   const byKey = milestonesByKey(d);
@@ -576,12 +581,12 @@ function roadCard(ctx, read, gates) {
       ? html`Ragnaros attempts: ${plural(a.entered, "run")} went in, ${plural(a.wiped, "wipe")}, best ${best}.`
       : "No Molten Core attempt yet.";
   const sixty = d.projected_60 ? " Level 60 for the 30th seat is projected for " + d.projected_60 + "." : "";
-  const groups = ROAD_GROUPS.map(([head, keys]) => html`<p class="road-group-head">${head}</p><div class="road-rows">${keys.map((k) => (byKey[k] ? roadRow(byKey[k], counted, a) : ""))}</div>`);
+  const groups = ROAD_GROUPS.map(([head, keys]) => html`<h3 class="road-group-head">${head}</h3><div class="road-rows">${keys.map((k) => (byKey[k] ? roadRow(byKey[k], counted, a) : ""))}</div>`);
   const sorted = sortedBlockers(d);
   const blockers = sorted.length
     ? html`<div class="road-blockers">${sorted.map((b) => roadBlocker(ctx, b, d.milestones, gates))}</div>`
     : html`<span class="muted">No measured blocker.</span>`;
-  return html`<section class="card raid-road"><span class="card-title">The road to Ragnaros</span>${groups}<p class="road-group-head">The attempt</p><div class="road-rows">${byKey.H ? roadRow(byKey.H, counted, a) : ""}</div><span class="muted">${attempts}${sixty}</span><span class="card-title">Blockers, most seats first</span>${blockers}</section>`;
+  return html`<section class="card raid-road">${cardHead("The road to Ragnaros", 2)}${groups}<h3 class="road-group-head">The attempt</h3><div class="road-rows">${byKey.H ? roadRow(byKey.H, counted, a) : ""}</div><span class="muted">${attempts}${sixty}</span>${cardHead("Blockers, most seats first", 3)}${blockers}</section>`;
 }
 
 // ---- the page --------------------------------------------------------------------

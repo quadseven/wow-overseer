@@ -17974,6 +17974,13 @@ class Bridge(discord.Client):
         as `repair` about five minutes after the column was cleared by hand.
         """
         leader_town = await asyncio.to_thread(_fetch_town, leader)
+        # Use the same reach for stall recovery and AIM/HOLD. A leader still
+        # closing the gap cannot have already spent its time at the counter.
+        at_counter = await asyncio.to_thread(
+            globals().get("_leader_at_sell_counter",
+                          lambda _name, town: bool(town.vendor)),
+            leader, leader_town,
+        )
         outstanding = await asyncio.to_thread(_outstanding_sales, names)
         free_slots = await asyncio.to_thread(_fetch_free_slots, names)
         pressure = bag_pressure.family_town_run_needed(free_slots)
@@ -18019,7 +18026,7 @@ class Bridge(discord.Client):
                 _fetch_vendor_wait_seconds, names)
             decision = vendor_stall.decide(
                 pressure=pressure,
-                at_counter=bool(leader_town.vendor),
+                at_counter=at_counter,
                 sales_outstanding=outstanding,
                 movement_readable=stall.readable,
                 movement_progressed=stall.progressed,
@@ -18052,18 +18059,14 @@ class Bridge(discord.Client):
             )
             if recovered:
                 return recovered
-        # IN THE TOWN BOX BUT OUT OF SELL REACH IS NOT AT THE COUNTER (#4222):
-        # AIM, so the vendor keyword walks the leader the last yards. Looked
-        # up: the economy tests load this pass in isolation.
         step = bag_pressure.vendor_errand_step(
-            await asyncio.to_thread(
-                globals().get("_leader_at_sell_counter",
-                              lambda _name, town: bool(town.vendor)),
-                leader, leader_town),
+            at_counter,
             outstanding,
             pressure=pressure,
             sale_counts=_vendor_sale_counts(served),
         )
+        # The module can finish its walk inside the town box before the
+        # leader reaches sale distance. Its hand-back clock uses that box.
         step = bag_pressure.bound_pressure_hold(
             step, leader, time.monotonic(), leader_town.vendor, current_aim,
             outstanding, intent,
@@ -18080,7 +18083,7 @@ class Bridge(discord.Client):
             log.warning(
                 "economy: vendor aim held with bag pressure but no sell rows "
                 "outstanding; leader=%s counter=%s free_slots=%s pressure=%s",
-                leader, bool(leader_town.vendor),
+                leader, at_counter,
                 sorted((str(name), int(slots))
                        for name, slots in free_slots.items()),
                 True,
@@ -18094,22 +18097,15 @@ class Bridge(discord.Client):
                 "an unreadable number of" if outstanding < 0 else outstanding,
             )
         elif step == bag_pressure.VENDOR_ERRAND_RELEASE:
-            # THE AIM IS FOR WALKING, AND THIS CHARACTER HAS ARRIVED. It is the
-            # module's COUNTER HOLD that keeps it at the merchant while rows
-            # execute, not the column - mod-overseer takes that hold and
-            # releases the errand in the same breath, and says why: "the
-            # release IS the signal ... a character not already pinned by then
-            # has an AI tick in which to roll RPG_IDLE into something that
-            # walks". So an aim left on a character already standing at the
-            # counter buys nothing and costs the quest drive everything.
+            # Hand back the vendor aim once sales settle or the module-finished
+            # deadline expires. The module owns the hold while rows execute.
             released = await asyncio.to_thread(
                 _release_trade_errand, leader, "vendor",
             )
             if released:
                 log.info(
-                    "economy: leader=%s has answered every sale the last vendor "
-                    "trip queued, so the errand is handed back and the family "
-                    "walks again", leader,
+                    "economy: leader=%s handed back the vendor errand so the "
+                    "family can walk again", leader,
                 )
             else:
                 # Not a failure. The column belongs to somebody else now - a
@@ -37749,17 +37745,48 @@ def _run_wipe_context(runs: list[dict]) -> dict:
     }
 
 
+# The inside roster is bound in one IN clause per death read; a roster larger
+# than this makes a single statement too wide, so the list is read in bounded
+# batches and the rows are re-issued in id order.
+_DEATH_READ_BATCH = 100
+
+
 def _run_wipe_read_deaths(cur, names: list[str]) -> list[dict]:
-    """Read the slow-window death facts for the current inside members."""
-    holes = ",".join(["%s"] * len(names))
-    cur.execute(
-        "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-        "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
-        "WHERE character_name IN ({holes}) "
-        "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
-        (*names, deathloop.SLOW_READ_SECONDS),
-    )
-    return list(cur.fetchall())
+    """Read the slow-window death facts for the current inside members.
+
+    The name list is read in bounded batches so a big inside roster never
+    produces one statement with hundreds of placeholders. Each batch keeps the
+    same WHERE clause and ORDER BY id, and the combined rows are re-sorted by
+    id so the caller sees exactly the rows a single read would, in the same
+    order, with the same filters.
+    """
+    if not names:
+        return []
+    # Dedupe while preserving first occurrence: an IN clause matches a row once
+    # no matter how often a name is listed, so duplicates add nothing and must
+    # not be fetched twice across batch boundaries.
+    seen: set[str] = set()
+    unique_names: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            unique_names.append(name)
+    rows: list[dict] = []
+    for start in range(0, len(unique_names), _DEATH_READ_BATCH):
+        batch = unique_names[start : start + _DEATH_READ_BATCH]
+        holes = ",".join(["%s"] * len(batch))
+        cur.execute(
+            "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, id FROM overseer_death "
+            "WHERE character_name IN ({holes}) "
+            "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id".format(holes=holes),
+            (*batch, deathloop.SLOW_READ_SECONDS),
+        )
+        rows.extend(list(cur.fetchall()))
+    rows.sort(key=lambda row: row.get("id", 0))
+    for row in rows:
+        row.pop("id", None)
+    return rows
 
 
 def _run_wipe_scoped_deaths(death_rows: list[dict], context: dict) -> list[dict]:
@@ -39709,11 +39736,10 @@ def _insert_when_at_counter(insert, towns):
 
 
 def _leader_at_sell_counter(name: str, town) -> bool:
-    """`_at_sell_counter` for the vendor errand step, failing soft (#4222).
+    """Read sell reach for errand and queue decisions, failing soft (#4222).
 
-    A failed read falls back to the town box. That only decides HOLD against
-    AIM for the leader's walk; every sell row is still gated on the reach at
-    the write, so a fallback cannot write a doomed row.
+    A failed read falls back to the town box for the preliminary decision.
+    The write guard still checks the holder's reach.
     """
     try:
         return _at_sell_counter(name, town)
@@ -39842,14 +39868,8 @@ async def _queue_vendor_sales(
 
     Returns how many rows were inserted, which `_report_vendor_claim` reads.
 
-    THE HOLDER GATE IS PER HOLDER (infra#3464): each seller's own DoSell
-    answers on its own range, so each holder's rows wait for that holder to be
-    standing at the counter, or for the leader it follows to be walking there
-    on this pass's aim (`aimed`). `bag_pressure.vendor_holders_to_queue` and
-    `bag_pressure.counter_holders` decide who; this reads where everybody is
-    and writes what `item_plan` lets through. Lifted out of `_vendor_once`
-    (wow-overseer#977); the two "no vendor within reach" branches it used to
-    carry logged the same line and both skipped the holder, so they are one.
+    Each holder must be in sell reach, whether the leader is still walking
+    or has reached the counter. The writer rechecks reach after planning.
     """
     by_holder: dict[str, list] = {}
     for candidate in candidates:
@@ -39864,17 +39884,19 @@ async def _queue_vendor_sales(
     considered = 0
     served: list = []
     holder_town = {}
-    leader_town = await asyncio.to_thread(_fetch_town, leader)
-    holder_town[leader] = leader_town
-    leader_at_counter = bool(leader_town.vendor)
-    for holder in sorted(by_holder) + sorted(route_only):
+    at_counter = {}
+    counter_read = globals().get("_leader_at_sell_counter",
+                                 lambda _name, town: bool(town.vendor))
+    for holder in sorted(set(by_holder) | route_only | {leader}):
         town = await asyncio.to_thread(_fetch_town, holder)
         holder_town[holder] = town
+        at_counter[holder] = await asyncio.to_thread(counter_read, holder, town)
+    leader_at_counter = at_counter[leader]
     queue_holders = set(bag_pressure.vendor_holders_to_queue(
         tuple(candidates) + tuple(sale.candidate for sale in route_sales),
         leader=leader,
         leader_at_counter=leader_at_counter,
-        holder_at_counter=lambda holder: bool(holder_town[holder].vendor),
+        holder_at_counter=at_counter.__getitem__,
         # `aimed` is True only while the leader carries this pass's own
         # vendor aim: taken or held this pass. Refused, it walks nowhere
         # and its rows would answer `vendor not in range` (#297).
@@ -39885,7 +39907,7 @@ async def _queue_vendor_sales(
     ))
     queue_holders = bag_pressure.counter_holders(
         queue_holders, mode, leader_at_counter,
-        lambda holder: bool(holder_town[holder].vendor),
+        at_counter.__getitem__,
     )
     # Looked up: the economy tests load this pass in isolation, without
     # the route helper defined.
@@ -39901,7 +39923,6 @@ async def _queue_vendor_sales(
     stranded = 0
     for holder in sorted(by_holder):
         holder_candidates = tuple(by_holder[holder])
-        town = holder_town[holder]
         if holder not in queue_holders:
             # A STACK THE WORLD ALREADY ANSWERED IS NOT A VENDOR WAIT (#1261).
             # The line below is the `no_vendor` step the stuck read names
@@ -39934,10 +39955,10 @@ async def _queue_vendor_sales(
         # (infra#3330).
         #
         # A HOLDER STANDING AT A VENDOR IS NOT HELD BACK FOR RANGE (#149).
-        # `town.vendor` is this holder's own reading, so a range refusal
+        # This is this holder's own reading, so a range refusal
         # from somewhere else no longer describes where it stands.
         plan = item_plan.plan(holder_candidates, attempts,
-                              at_vendor=bool(town.vendor))
+                              at_vendor=at_counter[holder])
         considered += len(holder_candidates)
         if plan.write:
             # A MEMBER JUST REFUSED `vendor not in range` WAITS (#1962): 126

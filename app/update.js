@@ -15,7 +15,7 @@
 // feeds the same check.
 
 import { load, onChange, peek } from "./api.js";
-import { html } from "./ui.js";
+import { html, announceStatus } from "./ui.js";
 
 const REALM = "/api/realm";
 const CHECK_MS = 5 * 60 * 1000;
@@ -85,7 +85,6 @@ function showToast() {
   if (toast || typeof document === "undefined") return;
   toast = document.createElement("div");
   toast.className = "update-toast";
-  toast.setAttribute("role", "status");
   // nosemgrep: elder-js-unescaped-html-sink -- static markup escaped via ui.js html tag
   toast.innerHTML = html`<button type="button" class="update-btn" data-update="reload"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i><span>Updated, tap to refresh</span></button><button type="button" class="update-dismiss" data-update="dismiss" aria-label="Dismiss update notice"><i class="ph ph-x" aria-hidden="true"></i></button>`.s;
   toast.addEventListener("focusin", (e) => {
@@ -105,6 +104,7 @@ function showToast() {
   };
   document.addEventListener("keydown", toastKeydown);
   document.body.appendChild(toast);
+  announceStatus("Application updated. Activate refresh to load the new version.", { immediate: true });
 }
 
 function typing() {

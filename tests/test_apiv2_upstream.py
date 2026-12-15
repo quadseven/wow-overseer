@@ -198,6 +198,82 @@ class Reading(unittest.TestCase):
         text = json.dumps(settle(board(Wire(), [1.0])))
         self.assertTrue(text.isascii())
 
+    def test_dungeon_clear_tracks_prod_branch_and_upstream_row(self):
+        wire = Wire()
+        pins = {"mod-dungeon-clear": (PIN, "realm")}
+        rows = by_name(settle(board(wire, [1.0]), pins=pins))
+        ours = rows["mod-dungeon-clear"]
+        self.assertEqual(ours["repo"], "quadseven/mod-dungeon-clear")
+        self.assertEqual(ours["branch"], "quadseven/prod")
+        self.assertEqual(ours["role"], "ours")
+        self.assertEqual(ours["pinned"], PIN[:12])
+        self.assertEqual(
+            ours["url"],
+            "https://github.com/quadseven/mod-dungeon-clear/compare/%s...quadseven/prod"
+            % PIN[:12],
+        )
+        self.assertIn(
+            "quadseven/mod-dungeon-clear/compare/%s...quadseven/prod?per_page=250&page=1"
+            % PIN,
+            wire.calls,
+        )
+
+        up = rows["mod-dungeon-clear-upstream"]
+        self.assertEqual(up["repo"], "jrad7/mod-dungeon-clear")
+        self.assertEqual(up["branch"], "master")
+        self.assertEqual(up["role"], "module")
+        self.assertEqual(up["pinned"], PIN[:12])
+        self.assertEqual(
+            up["url"],
+            "https://github.com/jrad7/mod-dungeon-clear/compare/%s...master" % PIN[:12],
+        )
+        self.assertIn(
+            "jrad7/mod-dungeon-clear/compare/%s...master?per_page=250&page=1" % PIN,
+            wire.calls,
+        )
+
+    def test_playerbots_fork_row_shares_pin_and_keeps_upstream_name(self):
+        wire = Wire()
+        pins = {"mod-playerbots": (PIN, "realm")}
+        rows = by_name(settle(board(wire, [1.0]), pins=pins))
+        up = rows["mod-playerbots"]
+        self.assertEqual(up["repo"], "mod-playerbots/mod-playerbots")
+        self.assertEqual(up["branch"], "master")
+        self.assertEqual(up["role"], "module")
+        self.assertEqual(up["pinned"], PIN[:12])
+
+        ours = rows["mod-playerbots-ours"]
+        self.assertEqual(ours["repo"], "quadseven/mod-playerbots")
+        self.assertEqual(ours["branch"], "master")
+        self.assertEqual(ours["role"], "ours")
+        self.assertEqual(ours["pinned"], PIN[:12])
+        self.assertEqual(
+            ours["url"],
+            "https://github.com/quadseven/mod-playerbots/compare/%s...master"
+            % PIN[:12],
+        )
+        self.assertIn(
+            "quadseven/mod-playerbots/compare/%s...master?per_page=250&page=1" % PIN,
+            wire.calls,
+        )
+
+    def test_components_have_unique_names_and_stay_within_rate_budget(self):
+        # Independent oracle: GitHub's unauthenticated REST API rate limit is
+        # 60 requests/hour, and Board refreshes at most once per hour (TTL=3600).
+        github_unauthenticated_hourly_limit = 60
+        names = [spec["name"] for spec in upstream.COMPONENTS]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(len(names), 10)
+        self.assertEqual(upstream.TTL, 3600)
+
+        # Worst-case refresh: every component pinned and ahead_by > PER_PAGE
+        # (spanning 4 pages) so compare() fetches both page 1 and the last page.
+        wire = Wire(default=(200, compare_body(ahead=1000), {}))
+        all_pins = {spec["pin"]: (PIN, "realm") for spec in upstream.COMPONENTS}
+        settle(board(wire, [1.0]), pins=all_pins)
+        self.assertEqual(len(wire.calls), 20)
+        self.assertLessEqual(len(wire.calls), github_unauthenticated_hourly_limit)
+
 
 class NeverBlocks(unittest.TestCase):
     def test_a_cold_ask_answers_checking_without_calling_github(self):
@@ -306,8 +382,16 @@ class Failures(unittest.TestCase):
         wire = Wire(**{"mod-playerbots/mod-playerbots": (404, None, {})})
         rows = by_name(settle(board(wire, [1.0])))
         self.assertEqual(rows["mod-playerbots"]["status"], "not measured")
+        self.assertEqual(rows["mod-playerbots-ours"]["status"], "behind")
         self.assertEqual(rows["mod-ollama-chat"]["status"], "behind")
         self.assertEqual(rows["core"]["status"], "behind")
+
+    def test_a_fork_only_dungeon_clear_pin_marks_only_upstream_not_measured(self):
+        wire = Wire(**{"jrad7/mod-dungeon-clear": (404, None, {})})
+        pins = {"mod-dungeon-clear": (PIN, "realm")}
+        rows = by_name(settle(board(wire, [1.0]), pins=pins))
+        self.assertEqual(rows["mod-dungeon-clear-upstream"]["status"], "not measured")
+        self.assertEqual(rows["mod-dungeon-clear"]["status"], "behind")
 
 
 class Pins(unittest.TestCase):

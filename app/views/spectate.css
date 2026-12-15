@@ -19,3 +19,11 @@
 .sp-live-act { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
 .sp-live-act .sp-btn { min-height: 44px; }
 .sp-deaths { font-weight: 500; }
+.sp-rec { display: grid; gap: 6px; padding-top: 2px; }
+.sp-rec[hidden], .sp-rec-bar[hidden], .sp-retry[hidden] { display: none; }
+.sp-rec-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sp-rec-text { font-size: var(--fs-2); color: var(--color-text); font-variant-numeric: tabular-nums; }
+.sp-rec-attempt { font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+.sp-rec-bar { width: 100%; height: 6px; background: var(--color-chart-track); border: 1px solid var(--color-chart-track-border); border-radius: 999px; overflow: hidden; }
+.sp-rec-fill { height: 100%; width: 0%; background: var(--color-chart-fill); border-radius: 999px; transition: width 0.3s ease; }
+.sp-retry { justify-self: start; min-height: 44px; }

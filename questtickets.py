@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -771,6 +772,43 @@ def _similar(client, heading: str):
         return similar_issues.Verdict(None)
 
 
+# The proof line an awaiting-live-check ticket names, and the label the due
+# selector reads. The bridge image ships only its own module list (see the
+# Dockerfile COPY block and tests/test_image_closure.py), so questtickets
+# cannot import ephemeral.due at runtime. These two constants mirror
+# ephemeral.due.LABEL_WAITING and ephemeral.due.PROOF_RE / proof_decree
+# exactly, and tests/test_questtickets.py asserts they agree with the runner
+# grammar on the same bodies, so retirement and the due selector keep
+# agreeing on which tickets wait on a live check.
+_LABEL_WAITING = "awaiting-live-check"
+_PROOF_DECREE_RE = re.compile(
+    r"^[ 	]*Proof:[ 	]+decree[ 	]+[a-z0-9][a-z0-9-]*[ 	]*$", re.M
+)
+
+
+def _holds_pending_proof(issue) -> bool:
+    """True when an open ticket carries an active proof that must settle
+    before retirement: an awaiting-live-check ticket whose body carries a
+    `Proof: decree` line and an unchecked `Live:` criterion. Missing body or
+    labels read as not protected, so ordinary tickets are unaffected."""
+    data = issue.json() if hasattr(issue, "json") else dict(issue)
+    labels = data.get("labels") or []
+    names = []
+    for label in labels:
+        if isinstance(label, dict):
+            names.append(str(label.get("name", "")))
+        else:
+            names.append(str(label))
+    if _LABEL_WAITING not in names:
+        return False
+    body = data.get("body") or ""
+    if not _PROOF_DECREE_RE.search(body):
+        return False
+    if not re.search(r"(?m)^- \[ \]\s+Live:", body):
+        return False
+    return True
+
+
 class Client:
     """Files and retires issues. The epic link is best kept
     apart: the issue exists by then, so a refused link never files twice. It
@@ -852,6 +890,14 @@ class Client:
         path = f"/issues/{number}"
         issue = self.github.call("GET", path, ok=(200, 404))
         if issue.status == 404 or issue.json()["state"] != "open":
+            return False
+        if _holds_pending_proof(issue):
+            if self.log:
+                self.log.info(
+                    "questtickets: #%d for quest %d holds a pending proof; not retired",
+                    number,
+                    quest,
+                )
             return False
         questers = "quester" if count == 1 else "questers"
         when = (

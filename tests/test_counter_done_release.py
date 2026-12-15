@@ -133,11 +133,14 @@ class BoundPressureHold(unittest.TestCase):
             bag_pressure.VENDOR_ERRAND_HOLD,
         )
 
-    def test_only_a_hold_is_turned_into_a_release(self):
-        self.ask(1000.0)
+    def test_an_aim_is_released_after_the_module_finished_bound(self):
+        self.assertEqual(
+            self.ask(1000.0, step=bag_pressure.VENDOR_ERRAND_AIM),
+            bag_pressure.VENDOR_ERRAND_AIM,
+        )
         self.assertEqual(
             self.ask(1000.0 + LIMIT, step=bag_pressure.VENDOR_ERRAND_AIM),
-            bag_pressure.VENDOR_ERRAND_AIM,
+            bag_pressure.VENDOR_ERRAND_RELEASE,
         )
 
 

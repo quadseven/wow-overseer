@@ -42,7 +42,7 @@
 .g-card { gap: 8px; }
 .g-card-head, .g-list-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .g-card-head .muted, .g-list-head .muted { font-size: var(--fs-1); }
-.g-card-title { font-size: var(--fs-2); font-weight: 500; }
+.g-card-title { margin: 0; font-size: var(--fs-2); font-weight: 500; }
 .g-spark .spark { height: 96px; }
 .g-axis { display: flex; justify-content: space-between; font-size: var(--fs-1); color: var(--color-neutral-400); }
 .g-note { font-size: var(--fs-1); color: var(--color-neutral-400); text-wrap: pretty; }

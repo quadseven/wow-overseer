@@ -16,7 +16,7 @@
 // /api/frame is the one POST route with no form: it is how the stream agent
 // uploads a picture, not something a person does.
 
-import { html, raw, esc, pageHead, readState, sectionHead, state, skeletons, plural, notMeasured, ready, formField } from "../ui.js";
+import { html, raw, esc, pageHead, readState, sectionHead, cardHead, state, skeletons, plural, notMeasured, ready, formField } from "../ui.js";
 import { post, refreshNow } from "../api.js";
 
 // What each action sends. `fixed` is merged into every body; `fields` are the
@@ -258,7 +258,7 @@ function prioritiesCard(d, agendaRead) {
       ? html`<p class="unmeasured">What the family is doing now did not answer (${agendaRead.error.message || "no answer"}).</p>`
       : html`<p class="unmeasured">What the family is doing now is not read yet.</p>`;
   const said = p ? html`<p class="op-hint">${p.state_says}</p>` : "";
-  return html`<div class="card op-card op-pri"><div class="op-pri-side"><div class="op-form-title">Doing now</div>${now}<p class="op-hint">${(p && p.takes_effect) || ""}</p>${said}</div><div class="op-pri-main">${formOf("priorities", "Family priorities", sectionDoes(d, "priorities"), d)}${formOf("unrank", "Reset to default", "Puts the default order back through the same save.", d)}</div></div>`;
+  return html`<div class="card op-card op-pri"><div class="op-pri-side">${cardHead("Doing now", 3, "op-form-title")}${now}<p class="op-hint">${(p && p.takes_effect) || ""}</p>${said}</div><div class="op-pri-main">${formOf("priorities", "Family priorities", sectionDoes(d, "priorities"), d)}${formOf("unrank", "Reset to default", "Puts the default order back through the same save.", d)}</div></div>`;
 }
 
 // A select when the console read says what the choices are, a text box when it
@@ -494,7 +494,7 @@ function formOf(id, title, lede, dec, dir) {
   const st = form(id);
   const a = ACTIONS[id];
   st.title = title; st.lede = lede;
-  return html`<form class="op-form" data-op="${id}" data-path="${a.path}" novalidate${st.phase === "sending" ? raw(' aria-busy="true"') : ""}><div class="op-form-title">${title}</div>${lede ? html`<p class="op-lede">${lede}</p>` : ""}${a.fields.map((f) => control(id, f, dec, dir))}<div class="op-footer" data-op-footer="${id}"><div class="op-footer-body" data-op-footer-body="${id}">${footerBody(id, st, dec)}</div><div class="sr-only" data-op-status="${id}" role="status" aria-live="polite" aria-atomic="true">${liveStatusText(id, st, dec)}</div></div></form>`;
+  return html`<form class="op-form" data-op="${id}" data-path="${a.path}" novalidate${st.phase === "sending" ? raw(' aria-busy="true"') : ""}>${cardHead(title, 3, "op-form-title")}${lede ? html`<p class="op-lede">${lede}</p>` : ""}${a.fields.map((f) => control(id, f, dec, dir))}<div class="op-footer" data-op-footer="${id}"><div class="op-footer-body" data-op-footer-body="${id}">${footerBody(id, st, dec)}</div><div class="sr-only" data-op-status="${id}" role="status" aria-live="polite" aria-atomic="true">${liveStatusText(id, st, dec)}</div></div></form>`;
 }
 
 // ---- the console state (GET /api/decree) ---------------------------------------------
@@ -546,9 +546,9 @@ function watcherState(read) {
 function lockCard(op) {
   if (op.data === undefined && !op.error) return skeletons(1);
   if (op.data === undefined) {
-    return html`<div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple" aria-hidden="true"></i>Off on this deployment</span><span class="muted">The operator setting could not be read, so the controls stay locked. <button type="button" class="btn btn-ghost" data-action="retry">Retry</button></span></div>`;
+    return html`<div class="card op-lock">${cardHead(html`<i class="ph ph-lock-simple" aria-hidden="true"></i>Off on this deployment`, 2, "op-lock-title")}<span class="muted">The operator setting could not be read, so the controls stay locked. <button type="button" class="btn btn-ghost" data-action="retry">Retry</button></span></div>`;
   }
-  return html`<div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple" aria-hidden="true"></i>Off on this deployment</span><span class="muted">Talking to a character, decrees, starting and stopping streams, and pointing the Watcher all queue commands the realm acts on. The rest of this app is read-only. These live on this separate route, which only works when the operator setting is turned on on the server.</span></div>`;
+  return html`<div class="card op-lock">${cardHead(html`<i class="ph ph-lock-simple" aria-hidden="true"></i>Off on this deployment`, 2, "op-lock-title")}<span class="muted">Talking to a character, decrees, starting and stopping streams, and pointing the Watcher all queue commands the realm acts on. The rest of this app is read-only. These live on this separate route, which only works when the operator setting is turned on on the server.</span></div>`;
 }
 
 const LOCKED_CARDS = [
@@ -619,7 +619,7 @@ function lockedView(op, dec) {
   const d = dec.data || {};
   const cards = wait || html`<div class="grid">${LOCKED_CARDS.map((c) => {
     const lines = (d.families || []).map((f) => f[c.key] && f[c.key].line).filter(Boolean);
-    return html`<div class="card op-locked-card"><span class="card-title">${c.title}</span>${lines.length ? lines.map((l) => html`<span class="muted">${l}</span>`) : html`<span class="unmeasured">Current state not measured</span>`}<span class="op-hint">${sectionDoes(d, c.key)}</span><button type="button" class="btn btn-primary" disabled><i class="ph ph-lock-simple" aria-hidden="true"></i>${c.send}</button></div>`;
+    return html`<div class="card op-locked-card">${cardHead(c.title, 2)}${lines.length ? lines.map((l) => html`<span class="muted">${l}</span>`) : html`<span class="unmeasured">Current state not measured</span>`}<span class="op-hint">${sectionDoes(d, c.key)}</span><button type="button" class="btn btn-primary" disabled><i class="ph ph-lock-simple" aria-hidden="true"></i>${c.send}</button></div>`;
   })}</div>`;
   const aside = op.data === undefined && !op.error ? "" : "Read-only";
   return html`${pageHead({ title: "Operator actions", aside, ...operatorSummary(false, dec) })}${lockCard(op)}${dec.error && dec.data ? state("stale", "Showing the last answer", "The decree read failed; the cards below are from earlier.") : ""}${cards}`;
@@ -632,10 +632,10 @@ function onView(dec, dirRead, agendaRead) {
   // Sections run in the order a phone reaches for them: Talk and Travel
   // first, the decree console behind them, the Watcher last.
   return html`${pageHead({ title: "Operator actions", aside: "Controls enabled", ...operatorSummary(true, dec, dirRead, agendaRead) })}
-<div class="card op-lock"><span class="card-title op-lock-title"><i class="ph ph-lock-simple-open" aria-hidden="true"></i>On for this deployment</span><span class="muted">The operator setting is on, so these controls send orders to the realm. Every action asks you to confirm before it sends. The server checks each order and its answer is shown as it was given.</span></div>
-<section class="op-sec" aria-labelledby="op-h-talk">${sectionHead("01", html`<span id="op-h-talk">Talk to a character</span>`)}<div class="op-grid"><div class="card op-card">${formOf("chat", "One character", "Your words are kept even if the character does not answer.", d)}</div></div></section>
-<section class="op-sec" aria-labelledby="op-h-travel">${sectionHead("02", html`<span id="op-h-travel">Travel</span>`)}<div class="op-grid"><div class="card op-card">${formOf("aim", "Send them somewhere", (d && d.travel && d.travel.caveat) || sectionDoes(d, "travel"), d)}${formOf("standdown", "Stand them down", "", d)}</div></div></section>
-<section class="op-sec" aria-labelledby="op-h-decree">${sectionHead("03", html`<span id="op-h-decree">Decree console</span>`)}${consoleState(dec)}
+<div class="card op-lock">${cardHead(html`<i class="ph ph-lock-simple-open" aria-hidden="true"></i>On for this deployment`, 2, "op-lock-title")}<span class="muted">The operator setting is on, so these controls send orders to the realm. Every action asks you to confirm before it sends. The server checks each order and its answer is shown as it was given.</span></div>
+<section class="op-sec" aria-labelledby="op-h-talk">${sectionHead("01", "Talk to a character", null, { id: "op-h-talk" })}<div class="op-grid"><div class="card op-card">${formOf("chat", "One character", "Your words are kept even if the character does not answer.", d)}</div></div></section>
+<section class="op-sec" aria-labelledby="op-h-travel">${sectionHead("02", "Travel", null, { id: "op-h-travel" })}<div class="op-grid"><div class="card op-card">${formOf("aim", "Send them somewhere", (d && d.travel && d.travel.caveat) || sectionDoes(d, "travel"), d)}${formOf("standdown", "Stand them down", "", d)}</div></div></section>
+<section class="op-sec" aria-labelledby="op-h-decree">${sectionHead("03", "Decree console", null, { id: "op-h-decree" })}${consoleState(dec)}
 ${prioritiesCard(d, agendaRead)}
 <div class="op-grid">
 <div class="card op-card">${formOf("job", "Standing job", sectionDoes(d, "job"), d)}</div>
@@ -643,9 +643,9 @@ ${prioritiesCard(d, agendaRead)}
 <div class="card op-card">${formOf("guildrun", "Guild finder run", sectionDoes(d, "guildrun"), d)}</div>
 <div class="card op-card">${formOf("cap", "Campaign counter", sectionDoes(d, "campaign"), d)}${formOf("restart", "Start the count again", "Sets the runs done back to the start on every member of the family.", d)}</div>
 <div class="card op-card">${formOf("queue", "Dungeon queue", sectionDoes(d, "queue"), d)}${formOf("unqueue", "Clear the queue", "", d)}</div>
-<div class="card op-card">${willReady ? formOf("will", "Speak to the family", "Every one of them hears it and answers in their own words, oldest first.", d) : html`<div class="op-form-title">Speak to the family</div>${state("unmeasured", "Waiting for the console", "Who hears the decree comes from the decree console read, which has not answered.")}`}</div>
+<div class="card op-card">${willReady ? formOf("will", "Speak to the family", "Every one of them hears it and answers in their own words, oldest first.", d) : html`${cardHead("Speak to the family", 3, "op-form-title")}${state("unmeasured", "Waiting for the console", "Who hears the decree comes from the decree console read, which has not answered.")}`}</div>
 </div></section>
-<section class="op-sec" aria-labelledby="op-h-watcher">${sectionHead("04", html`<span id="op-h-watcher">The Watcher</span>`)}${watcherState(dirRead)}<div class="op-grid"><div class="card op-card">${formOf("director", "Point the Watcher", "", d, dir)}</div></div></section>
+<section class="op-sec" aria-labelledby="op-h-watcher">${sectionHead("04", "The Watcher", null, { id: "op-h-watcher" })}${watcherState(dirRead)}<div class="op-grid"><div class="card op-card">${formOf("director", "Point the Watcher", "", d, dir)}</div></div></section>
 <p class="op-hint op-foot">The stream agent's picture upload (POST /api/frame) is not an operator action and has no form here.</p>`;
 }
 

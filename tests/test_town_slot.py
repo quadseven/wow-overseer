@@ -593,4 +593,10 @@ class TheStarvationLineIsGreppable(unittest.TestCase):
     def test_the_preemption_sentence_cites_the_issue(self):
         """So the line that proves this shipped can be found by issue number."""
         module = (PACKAGE / "townslot.py").read_text(encoding="utf-8")
-        self.assertIn('issue = "infra#3728" if clearing else "infra#3703"', module)
+        # The provenance tokens that replaced the recorded private work
+        # items in that line (#4055 chunk 4) are stable, so the pin still
+        # fails if the recorded why is deleted.
+        self.assertIn(
+            'issue = "tracker-2ecc0e42" if clearing else "tracker-8cabd791"',
+            module,
+        )

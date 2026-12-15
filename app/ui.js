@@ -212,8 +212,72 @@ export function pageHead(title, summary, extra, cls) {
   return html`<header class="${headerCls}">${pageHeadBack(opts.back)}${titleBlock}${summaryBlock}${opts.extra || ""}</header>`;
 }
 
-export function sectionHead(idx, title, aside) {
-  return html`<div class="section-head">${idx ? html`<span class="idx">${idx}</span>` : ""}<h2>${title}</h2>${aside ? html`<span class="aside">${aside}</span>` : ""}</div>`;
+function clampHeading(level, fallback) {
+  const n = Number(level);
+  return Number.isFinite(n) ? Math.min(4, Math.max(2, Math.trunc(n))) : fallback;
+}
+
+export function sectionHead(idx, title, aside, opts) {
+  const lvl = clampHeading(opts && opts.level, 2);
+  const idAttr = opts && opts.id ? raw(' id="' + esc(opts.id) + '"') : "";
+  return html`<div class="section-head">${idx ? html`<span class="idx">${idx}</span>` : ""}${raw("<h" + lvl)}${idAttr}>${title}${raw("</h" + lvl + ">")}${aside ? html`<span class="aside">${aside}</span>` : ""}</div>`;
+}
+
+export function cardHead(title, level, cls) {
+  const lvl = clampHeading(level, 3);
+  const c = cls ? "card-title " + cls : "card-title";
+  return html`${raw("<h" + lvl)} class="${c}">${title}${raw("</h" + lvl + ">")}`;
+}
+
+export function contextLink(label, context, href, opts) {
+  const o = opts || {};
+  const cls = o.cls ? raw(' class="' + esc(o.cls) + '"') : "";
+  const extra = o.attrs ? raw(Object.entries(o.attrs).map(([k, v]) => {
+    const key = String(k).replace(/[^a-z0-9-]/gi, "");
+    if (!key || v === false || v === null || v === undefined) return "";
+    return v === true ? " " + key : " " + key + '="' + esc(v) + '"';
+  }).join("")) : "";
+  return html`<a href="${href}"${cls}${extra}>${label}${context ? html`<span class="sr-only"> ${context}</span>` : ""}</a>`;
+}
+
+export function responsiveTable(opts) {
+  const o = opts || {};
+  const cols = o.columns || [];
+  const rows = o.rows || [];
+  const rh = o.rowHeader === false ? -1 : (Number.isInteger(o.rowHeader) ? o.rowHeader : 0);
+  const tCls = ["table", "rt-table", o.cls || ""].filter(Boolean).join(" ");
+  const cCls = ["rt-cards", o.cardCls || ""].filter(Boolean).join(" ");
+  const wCls = ["rt-wrap", o.wrapCls || ""].filter(Boolean).join(" ");
+  const cap = o.caption ? html`<caption class="sr-only">${o.caption}</caption>` : "";
+  const head = cols.map((c) => html`<th scope="col"${c.cls ? raw(' class="' + esc(c.cls) + '"') : ""}>${c.label}</th>`);
+  const body = rows.map((r) => {
+    const cells = Array.isArray(r) ? r : (r.cells || []);
+    const rCls = !Array.isArray(r) && r.cls ? raw(' class="' + esc(r.cls) + '"') : "";
+    const rAttrs = !Array.isArray(r) && r.attrs ? r.attrs : "";
+    return html`<tr${rCls}${rAttrs}>${cells.map((cell, i) => {
+      const c = cols[i] || {};
+      const cc = c.cellCls || c.cls;
+      const clsAttr = cc ? raw(' class="' + esc(cc) + '"') : "";
+      return i === rh ? html`<th scope="row"${clsAttr}>${cell}</th>` : html`<td${clsAttr}>${cell}</td>`;
+    })}</tr>`;
+  });
+  const cards = rows.map((r) => {
+    const cells = Array.isArray(r) ? r : (r.cells || []);
+    const rCls = !Array.isArray(r) && r.cardCls ? " " + r.cardCls : "";
+    const rAttrs = !Array.isArray(r) && r.attrs ? r.attrs : "";
+    const title = !Array.isArray(r) && r.cardTitle !== undefined ? r.cardTitle : (rh >= 0 ? cells[rh] : "");
+    const meta = !Array.isArray(r) && r.cardMeta ? r.cardMeta : "";
+    const items = [];
+    cells.forEach((cell, i) => {
+      const c = cols[i] || {};
+      if (c.hideOnCard) return;
+      if (!Array.isArray(r) && r.cardTitle === undefined && i === rh) return;
+      if (cell === "" || cell === null || cell === undefined) return;
+      items.push(html`<div class="rt-pair"><dt>${c.cardLabel || c.label}</dt><dd>${cell}</dd></div>`);
+    });
+    return html`<li class="card rt-card${rCls}"${rAttrs}>${(title || meta) ? html`<div class="rt-card-head"><span class="rt-card-title">${title}</span>${meta}</div>` : ""}<dl class="rt-dl">${items}</dl></li>`;
+  });
+  return html`<div class="${wCls}"><table class="${tCls}">${cap}<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table><ul class="${cCls}">${cards}</ul></div>`;
 }
 
 // A tab row. `items` are {label, href, current}; the row sticks under the
@@ -452,6 +516,37 @@ export function formField(opts) {
 //   failed    nothing has answered and the last ask failed
 //   refused   the server answered, but with no payload or an error body
 //   ready     a payload to draw (kept even while a later poll fails)
+
+let statusTimer = null;
+let statusRepeatTimer = null;
+
+export function clearStatusAnnouncement() {
+  if (statusTimer !== null) { clearTimeout(statusTimer); statusTimer = null; }
+  if (statusRepeatTimer !== null) { clearTimeout(statusRepeatTimer); statusRepeatTimer = null; }
+}
+
+export function announceStatus(message, opts) {
+  clearStatusAnnouncement();
+  const text = String(message || "").trim();
+  if (!text || typeof document === "undefined" || !document.querySelector) return;
+  const emit = () => {
+    statusTimer = null;
+    const el = document.querySelector('[data-slot="live-status"]');
+    if (!el) return;
+    if (el.textContent === text) {
+      el.textContent = "";
+      statusRepeatTimer = setTimeout(() => {
+        statusRepeatTimer = null;
+        el.textContent = text;
+      }, 20);
+    } else {
+      el.textContent = text;
+    }
+  };
+  const delay = opts && opts.immediate ? 0 : (opts && Number.isFinite(opts.delay) ? opts.delay : 250);
+  if (delay <= 0) emit();
+  else statusTimer = setTimeout(emit, delay);
+}
 
 export function readState(read) {
   if (!read || read.data === undefined) return read && read.error ? "failed" : "loading";

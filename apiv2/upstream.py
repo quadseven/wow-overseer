@@ -19,9 +19,10 @@ NEVER BLOCKS A PAGE. The handler answers from a cache at once. When the cache
 is older than an hour (or the pins changed) it starts one background refresh
 and answers with what it has. A cold cache answers "checking" with the pins
 and no counts. GitHub is asked without a token, so the budget is 60 requests
-an hour; one refresh is at most about 16, once an hour. When GitHub says the
-limit is reached, nothing more is asked until its reset time, and the rows
-keep their last good reading marked stale, or read "not measured".
+an hour; one refresh makes at most 20 (10 components x at most 2 pages each:
+page 1, plus the last page when ahead_by > 250), once an hour. When GitHub
+says the limit is reached, nothing more is asked until its reset time, and the
+rows keep their last good reading marked stale, or read "not measured".
 
 Read-only: the realm is only read, and nothing here writes anywhere.
 """
@@ -75,6 +76,14 @@ COMPONENTS = (
         "pin": "mod-playerbots",
     },
     {
+        "name": "mod-playerbots-ours",
+        "label": "mod-playerbots (ours)",
+        "role": "ours",
+        "repo": "quadseven/mod-playerbots",
+        "branch": "master",
+        "pin": "mod-playerbots",
+    },
+    {
         "name": "mod-ollama-chat",
         "label": "mod-ollama-chat",
         "role": "module",
@@ -103,6 +112,14 @@ COMPONENTS = (
         "label": "mod-dungeon-clear (ours)",
         "role": "ours",
         "repo": "quadseven/mod-dungeon-clear",
+        "branch": "quadseven/prod",
+        "pin": "mod-dungeon-clear",
+    },
+    {
+        "name": "mod-dungeon-clear-upstream",
+        "label": "mod-dungeon-clear (upstream)",
+        "role": "module",
+        "repo": "jrad7/mod-dungeon-clear",
         "branch": "master",
         "pin": "mod-dungeon-clear",
     },

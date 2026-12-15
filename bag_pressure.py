@@ -151,7 +151,7 @@ def is_darkmoon(name) -> bool:
 
 
 def owner_keeps(name: str, keep_names) -> bool:
-    """Has the owner marked this item by name as never-dispose (infra#3449)?
+    """Has the owner marked this item by name as never-dispose (tracker-009c6e25)?
 
     A LIST OF NAMES, NOT OF GUIDS, and deliberately. The owner types this,
     and a guid is a number that changes every time an item is re-looted while
@@ -396,7 +396,7 @@ def destroy_candidates(
     sell price goes down the ordinary sell path. One with NO price can never
     leave the bags that way: the core's sale refuses SellPrice 0. The world
     executor destroys such a stack on a `destroy guid:<n> count:<n>` row
-    (mod-overseer#614), re-checking the holder's quest log itself.
+    (tracker-bb9e82a5), re-checking the holder's quest log itself.
 
     NARROW ON PURPOSE. Only class 12, only a row that explicitly says
     `quest_item` is false (a missing flag keeps the stack), only a price of
@@ -474,7 +474,7 @@ def vendor_holders_to_queue(
     the SELLER's own range, so the leader standing at the counter does not make
     a follower's rows work. The world refuses a sale from a seller out of reach
     at once and does not hold the row until the seller catches up
-    (mod-overseer#230 stopped that). Measured on wow-dev 2026-11-08: the
+    (tracker-f0240794 stopped that). Measured on wow-dev 2026-11-08: the
     leader of one family sold at a counter in a city while four followers
     1,600 to 4,300 yards away were written the same pass and all four answered
     `vendor not in range`, again every few minutes (wow-overseer#1962: 133
@@ -491,7 +491,7 @@ def vendor_holders_to_queue(
     `vendor not in range`, until the item memory refused those items outright.
 
     AND WALKING TO ONE IS NOT ENOUGH EITHER (#4222). The world refuses a sale
-    out of reach at once and holds nothing (mod-overseer#230), so a row
+    out of reach at once and holds nothing (tracker-f0240794), so a row
     written on the way is a refusal: Jug's nine on wow-dev 2026-12-12 came
     back `vendor not in range` at 66.7 yards. `leader_walking` no longer
     queues anything; the next pass writes the rows once the leader stands at
@@ -538,7 +538,7 @@ def leader_leaving(current_aim, aimed: bool) -> bool:
 # THE MODULE'S SELL REACH (#4222). DoSell refuses `vendor not in range` unless
 # the core's GetNPCIfCanInteractWith passes for a vendor, and that gate is
 # INTERACTION_DISTANCE, five yards. It refuses at once and holds nothing
-# (mod-overseer#230). The town box (bridge TOWN_COUNTER_YARDS, 8) is wider on
+# (tracker-f0240794). The town box (bridge TOWN_COUNTER_YARDS, 8) is wider on
 # purpose for the buy, bank and repair passes and stays as it is; only a sell
 # row waits for this. Measured on wow-dev 2026-12-12: Grug read 7.3 yards from
 # Kyra Boucher, inside the town box, and all six rows written there were
@@ -600,7 +600,7 @@ def family_town_run_needed(
     Unknown and negative readings fail closed, so a broken read cannot send
     the family on a blind trip.
 
-    `sellable` IS THE "COULD A VENDOR EVEN HELP?" HALF (infra#4190), and
+    `sellable` IS THE "COULD A VENDOR EVEN HELP?" HALF (tracker-e3de33e8), and
     without it this predicate asks only half the question. Measured live
     2026-09-19: Og sat at 0 free slots of 62 while carrying 20 recipes, 16
     quest items, 7 green armour pieces and 6 gems - every one of them
@@ -608,7 +608,7 @@ def family_town_run_needed(
     vendor would accept lifts him to 1, still under a trigger of 3, so the
     pressure he raised could never be answered and never cleared. The vendor
     pass took the travel column on that pressure every cycle, wrote no sale,
-    and starved gathering for hours; infra#4191 had to bound the urgent path
+    and starved gathering for hours; tracker-658926c2 had to bound the urgent path
     precisely because this predicate kept re-arming it.
 
     So a member only counts when a vendor trip could actually lift them past
@@ -672,7 +672,7 @@ def family_sale_slots(free_slots: dict, sellable: dict) -> int:
     A family that is not at the floor frees nothing: there is nothing to
     relieve then. A member nobody can relieve - one who carries nothing a
     vendor will buy - contributes nothing, which is the half that kept the
-    vendor pass off a column it could not use (infra#4190).
+    vendor pass off a column it could not use (tracker-e3de33e8).
 
     A member the vendor cannot lift past the trigger contributes nothing
     either: selling his stacks leaves him at the floor, so the trip frees the
@@ -824,7 +824,7 @@ def vendor_cannot_clear(
 # campaign was let go at three and taken back only when every member had room
 # for a run's worth of loot: eight free slots each.
 #
-# THE WAIT'S BAND IS ONE SLOT WIDE NOW (#2116). mod-overseer#1443 (live since roll 103,
+# THE WAIT'S BAND IS ONE SLOT WIDE NOW (#2116). tracker-b7ac1234 (live since roll 103,
 # 2026-11-08) ended the walk-out: a member with no bag room leaves the drop and
 # the run keeps clearing, so loot taking a member back to three costs a drop,
 # not the run. The module still refuses to open a run while any member has three
@@ -1081,7 +1081,7 @@ def vendor_pass_mode(trip_worth: bool, withheld: bool, in_run: bool) -> str:
     trip owns the aim (`townslot.Slot.reserve`) and walks the family to a
     vendor that stocks a bag. Every vendor buys, so the sales are written
     there. A trip this pass cannot justify is still not taken, which keeps
-    infra#4190's reason for the gate intact.
+    tracker-e3de33e8's reason for the gate intact.
 
     AND A QUIET CYCLE SELLS AT THE COUNTER TOO (the tidy order, 2026-09-27).
     The trigger decides whether the family WALKS to a vendor, never whether a
@@ -1089,7 +1089,7 @@ def vendor_pass_mode(trip_worth: bool, withheld: bool, in_run: bool) -> str:
     first family carried 67 sellable stacks at 12 to 21 free slots each, and
     every cycle logged "no vendor trip is worth taking" while members passed
     vendors on other errands. Counter mode takes no trip and claims no column,
-    so the gate's reason (infra#4190) still holds; `withheld` now changes
+    so the gate's reason (tracker-e3de33e8) still holds; `withheld` now changes
     nothing this function returns and is kept for the callers' logging.
     """
     if trip_worth:
@@ -1164,13 +1164,13 @@ def vendor_errand_step(
     pressure: bool = False,
     sale_counts: dict[str, int | None] | None = None,
 ) -> str:
-    """What to do with the leader's `travel_npc` this pass (infra#3708).
+    """What to do with the leader's `travel_npc` this pass (tracker-8352ce91).
 
     THE ERRAND HAD NO TERMINAL PATH, AND THAT IS THE WHOLE BUG. `travel_npc` was
     written by the economy and cleared by nobody, so `TravelHoldsTheWheel` stood
     the quest drive down for ever: measured 2026-09-13, all five inside one shop
     in Gadgetzan for over half an hour, with the guild bank pass refused the
-    column every cycle (infra#3703). mod-overseer will not clear it and refuses
+    column every cycle (tracker-8cabd791). mod-overseer will not clear it and refuses
     on purpose - see `bridge._release_trade_errand` for that half.
 
     RELEASED ON COMPLETION, NEVER ON SUSPICION, which is the distinction a first
@@ -1222,7 +1222,7 @@ def vendor_errand_step(
 # module reads the standing aim as a new walk every poll, the watch counting
 # each as a restart. Under bag pressure `vendor_errand_step` holds, because the
 # followers' sales may not be written yet; this is the bound on that hold, the
-# same shape as the 120 second lease (infra#3703): an errand that cannot finish
+# same shape as the 120 second lease (tracker-8cabd791): an errand that cannot finish
 # must not hold the one travel column for ever.
 COUNTER_DONE_RELEASE_SECONDS = 120.0
 
@@ -1236,11 +1236,11 @@ def counter_done_step(
 ) -> tuple[float | None, bool]:
     """(clock, release) for a vendor errand the module says is done.
 
-    The clock starts when the leader is at the counter, nothing is queued
-    against it and the module has reported the errand finished, and it is
-    kept through a flicker of the module's own report (the walk re-armed and
-    finished again). Any queued sale, an unreadable queue (-1) or a leader off
-    the counter clears it. RELEASE only once the clock has run
+    The clock starts when the leader is in the town box, nothing is queued
+    and the module has reported the errand finished. It survives a flicker
+    of that report (the walk re-armed and finished again). Any queued sale,
+    an unreadable queue (-1) or a leader leaving the town box clears it.
+    RELEASE only once the clock has run
     COUNTER_DONE_RELEASE_SECONDS. Never on one reading: nothing in this
     function releases for LOOKING finished.
     """
@@ -1266,14 +1266,12 @@ def bound_pressure_hold(
     outstanding: int,
     intent: dict,
 ) -> str:
-    """THE BOUND ON THE PRESSURE HOLD. The module calls the errand done on
-    arrival and may not clear the column; the bridge holds the aim under bag
-    pressure; so a leader at a counter with nothing queued would hold the one
-    travel column, and have the module read it as a new walk every poll, for
-    ever. See COUNTER_DONE_RELEASE_SECONDS. The release itself stays the pass's
-    one existing release: this only turns a hold into it once the bound has
-    run. The module's own record that it has finished the walk is its intent
-    row no longer holding the leader for the economy errand.
+    """Bound a vendor aim after the module reports arrival.
+
+    The town box witnesses the module's arrival even beyond sell reach.
+    Once the module has left the economy intent and the empty queue's clock
+    expires, hand back the aim whether settlement is holding or asking to
+    close the last yards.
     """
     # A clock nobody has asked about for this long belongs to a leader that has
     # gone, so the map cannot grow with leaders that come and go.
@@ -1294,7 +1292,7 @@ def bound_pressure_hold(
         _COUNTER_DONE_SINCE.pop(leader, None)
         return step
     _COUNTER_DONE_SINCE[leader] = since
-    if not (release and step == VENDOR_ERRAND_HOLD):
+    if not (release and step in (VENDOR_ERRAND_HOLD, VENDOR_ERRAND_AIM)):
         return step
     _COUNTER_DONE_SINCE.pop(leader, None)
     return VENDOR_ERRAND_RELEASE
@@ -1445,14 +1443,14 @@ def step_after_yield(step: str) -> str:
 def stranded_errand_step(
     sales_outstanding: int, bag_pressure_hold: bool = False
 ) -> str:
-    """What to do with a `vendor` aim nobody is walking to a vendor (infra#3746).
+    """What to do with a `vendor` aim nobody is walking to a vendor (tracker-0f653edc).
 
     THE ERRAND THAT IS RELEASED BY NOBODY. `vendor_errand_step` above settles
     the errand the LEADER carries, and `bridge._settle_vendor_errand` hands it
     back by naming `_head_now()`. A `vendor` aim that ends up on a FOLLOWER is
     therefore released by nothing at all: the release names a character that is
     not the one carrying the column, so the UPDATE matches no row. Measured on
-    wow-dev 2026-09-13 20:20, with infra#3717 deployed, `overseer_roster` held
+    wow-dev 2026-09-13 20:20, with tracker-1d25033d deployed, `overseer_roster` held
     `Bork | lead=0 | travel_npc=vendor` while Grug led - and at 20:45 it still
     did, with Bork's own sell queue holding 0 `pending` and 0 `claimed` rows
     against 358 `delivered`.
@@ -1467,7 +1465,7 @@ def stranded_errand_step(
     drive down for ever, exactly as the leader's was. mod-overseer will not
     clear it either: `vendor` is one of the four aims `IsMaintenanceErrand`
     covers, so `TravelAimBook::Release` reaches "errand done, releasing" and
-    then skips the column write (the infra#3655 fence). The bridge is the only
+    then skips the column write (the tracker-69680773 fence). The bridge is the only
     side that can, and it was naming the wrong character.
 
     NO `at_counter` ARGUMENT, AND THE ABSENCE IS THE POINT. Arrival is the
@@ -1482,11 +1480,11 @@ def stranded_errand_step(
     asking where it is standing would be asking a question whose answer cannot
     change what should happen.
 
-    WHICH LEAVES EXACTLY ONE HONEST SIGNAL, AND IT IS THE SAME ONE infra#3717
+    WHICH LEAVES EXACTLY ONE HONEST SIGNAL, AND IT IS THE SAME ONE tracker-1d25033d
     ARGUED FOR: that character's own `kind='sell'` queue going quiet. NOT a
     timeout, NOT "the column looks stale", NOT "the family is not in town" -
     every one of those releases an errand for LOOKING finished, which is the
-    half of this the coordinator corrected on infra#3708 and which would break
+    half of this the coordinator corrected on tracker-8352ce91 and which would break
     the working half all over again. `bridge._outstanding_sales` returns -1 for
     "could not read", and a hold on any non-zero covers that with no special
     case: not knowing is a reason to hold.
@@ -1962,11 +1960,11 @@ def _yards(ax, ay, bx, by) -> float:
 
 
 def bind_pending(standing: dict, leader: str) -> tuple:
-    """Names whose campaign bind may not have landed yet (#206, mod-overseer#583).
+    """Names whose campaign bind may not have landed yet (#206, tracker-3be3976f).
 
     A dungeon campaign walks each member to the campaign's inn and holds it
     there to bind, and a vendor aim taken meanwhile cancels that hold
-    (mod-overseer#583). The bridge cannot read the campaign's inn, so it asks
+    (tracker-3be3976f). The bridge cannot read the campaign's inn, so it asks
     the question it can answer: a member on a dungeon job whose home is not in
     the town the leader stands in may still be waiting for that bind. Once
     character_homebind shows this town, the bind has landed and a town errand
@@ -2017,7 +2015,7 @@ def _trip_blocked(leader: str, standing: dict, in_run: bool) -> str:
     if pending:
         return (
             "%s on a dungeon job and not yet bound in this town; the bag trip "
-            "waits for the campaign bind to land (mod-overseer#583)"
+            "waits for the campaign bind to land (tracker-3be3976f)"
             % ", ".join(pending)
         )
     here = standing.get(leader)
@@ -2178,7 +2176,7 @@ def gear_candidates(
     keep_names=(),
     spare=frozenset(),
 ) -> tuple[SellCandidate, ...]:
-    """Carried equipment whose only honest route is a vendor (infra#3330).
+    """Carried equipment whose only honest route is a vendor (tracker-5272ad60).
 
     `disposition.decide` makes every judgement; this is the adapter that turns
     world rows into the items it wants and drops the rows it cannot describe.
@@ -2188,7 +2186,7 @@ def gear_candidates(
 
     THE SIBLING-UPGRADE QUESTION IS STILL NOT ANSWERED HERE, and still must
     not be - but it is now ANSWERABLE, and `fits` is where the answer arrives
-    (infra#3449). It maps item guid to one of disposition's FIT_* values, as
+    (tracker-009c6e25). It maps item guid to one of disposition's FIT_* values, as
     `gear.claims` computed them from the same class- and role-aware opinion
     that decides hand-offs. One opinion, consulted twice, rather than a second
     one grown next to it.
@@ -2226,7 +2224,7 @@ def gear_candidates(
                 required_level=int(row["required_level"]),
                 sell_price=int(row["sell_price"]),
                 # Handed straight through so disposition's trade-tool gate
-                # can read them (infra#3709); missing on an older world image
+                # can read them (tracker-e52c7bb4); missing on an older world image
                 # means 0, which is "not a tool" and leaves this path exactly
                 # as it was.
                 item_class=item_class,
@@ -2320,7 +2318,7 @@ def corps_bags_kept(rows: Iterable[dict]) -> frozenset:
 def bag_candidates(
     rows: Iterable[dict], equipped_slots: dict, keep_names=()
 ) -> tuple[SellCandidate, ...]:
-    """Redundant carried bags whose only honest route is a vendor (infra#4163).
+    """Redundant carried bags whose only honest route is a vendor (tracker-46b5833a).
 
     A carried Container (item_class 1) is a candidate only when it is
     unbound AND would be no better than every bag its holder already has
@@ -2537,7 +2535,7 @@ def epic_kept_line(row: dict, holder: str, wanted_by=None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# THE FAMILY-FIT GATE, TRANSLATED (infra#3449)
+# THE FAMILY-FIT GATE, TRANSLATED (tracker-009c6e25)
 #
 # gear.py answers in names because that is what a hand-off needs: WHO should
 # get it. disposition asks a coarser question - is disposal off the table -
@@ -3171,16 +3169,16 @@ def family_gifts(
 ):
     """The carried pieces a sibling should be handed, and who should have them.
 
-    THE OTHER HALF OF THE SAME PASS, AND THE BIGGER ONE (infra#3464). The
+    THE OTHER HALF OF THE SAME PASS, AND THE BIGGER ONE (tracker-54ec8bfe). The
     family-fit gate has answered FIT_SIBLING about a carried piece since
-    infra#3450, and `gear_candidates` above deliberately drops every verdict
+    tracker-69662137, and `gear_candidates` above deliberately drops every verdict
     that is not VENDOR because a sale was the only thing the caller could
     write. On the measurement that shipped with that gate, 35 of 101 carried
     weapons and armour were upgrades a sibling should be wearing against 25
     that were nobody's - so the larger answer was the one being computed and
     thrown away every cycle, and the bag kept it.
 
-    `gear.plan` has been the writer for exactly this since mod-overseer#14 and
+    `gear.plan` has been the writer for exactly this since tracker-f32939f1 and
     has never had a production call site: bridge.py did not import gear at
     all, and the kind='give' rows on the realm come from materials.py and
     bag_upgrade.py. This is that call site, and it is an adapter and nothing
@@ -3655,7 +3653,7 @@ def guild_route(holder, taker, guid, entry, name, gain, family, reason):
 def recipe_gifts(
     gear_rows, holders_by_skill, keep_names=(), position_rows=None, free_slots=None
 ):
-    """The carried recipes that belong in another member's bag (infra#3731).
+    """The carried recipes that belong in another member's bag (tracker-a5cf68aa).
 
     THE THIRD HAND-OFF, AND THE ONE NOTHING WAS EVEN ASKING ABOUT. `gear.plan`
     moves a piece somebody would WEAR and `family_fits` guards what may be
