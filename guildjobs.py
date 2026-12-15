@@ -11200,7 +11200,15 @@ def stood_still_step(m, still_for, recent, leveling=None):
     continent or in the starting lands (never inside an instance), that is no
     roster family member (levelroute walks those), with no guild job row but
     its own hearth written for it while it stood, and no hearth inside the
-    hearth cooldown."""
+    hearth cooldown.
+
+    A member that passed every guard but is held by a cause other than "no job
+    offered" gets no step: a class-quest hold is a named hold (its blocker is
+    in class_holds), a bag floor is a bounded escape (the bag step already
+    tried and will retry), and fighting in place is already held by the
+    in_combat guard above. Only "no job offered" hearths home, an onward job
+    that lets its own AI start again.
+    """
     minutes = int(still_for or 0)
     if minutes < _still_minutes_for(m):
         return None
@@ -11227,13 +11235,16 @@ def stood_still_step(m, still_for, recent, leveling=None):
         return None
     if _cooling(m, "hearth", recent):
         return None
+    cause = standstill.classify(m, minutes)
+    if cause != "no job offered":
+        return None
     return guildcorps.Step(
         m.name,
         "hearth",
         0,
         "%s hearths home: it has stood within %d yards of one spot for %d minutes "
-        "at level %d with nothing asked of it"
-        % (m.name, int(standstill.STILL_YARDS), minutes, int(m.level)),
+        "at level %d with nothing asked of it (%s)"
+        % (m.name, int(standstill.STILL_YARDS), minutes, int(m.level), cause),
         rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
     )
 

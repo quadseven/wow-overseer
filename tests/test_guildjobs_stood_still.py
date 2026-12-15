@@ -122,7 +122,27 @@ class TheHearth(unittest.TestCase):
         self.assertEqual(step.rows[0].source, "guildjobs:hearth:Highlights")
         self.assertIn("stood", step.said)
         self.assertIn("70 minutes", step.said)
+        self.assertIn("no job offered", step.said)
         self.assertEqual(result.lines["Highlights"], step.said)
+
+    def test_a_member_at_the_bag_floor_is_not_hearthed(self):
+        # Bags below the free-slot floor: a bounded escape, not a hearth.
+        self.assertEqual(
+            hearths(plan([member(free_slots=3)], still={"Highlights": 70})), []
+        )
+
+    def test_a_member_held_by_a_class_quest_is_not_hearthed(self):
+        # Class quests in the log: a named hold, not a hearth.
+        self.assertEqual(
+            hearths(plan([member(quest_log={123: 1})], still={"Highlights": 70})),
+            [],
+        )
+
+    def test_a_member_fighting_in_place_is_not_hearthed(self):
+        # In combat: bounded escape, the in_combat guard already says no.
+        self.assertEqual(
+            hearths(plan([member(in_combat=True)], still={"Highlights": 120})), []
+        )
 
     def test_not_before_the_hour(self):
         self.assertEqual(hearths(plan([member()], still={"Highlights": 50})), [])

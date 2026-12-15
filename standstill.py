@@ -30,6 +30,7 @@ import math
 from dataclasses import dataclass
 
 import classic
+import guildrun
 import situation
 
 # Less than this from where it was first read is the same spot: a bot shuffling
@@ -141,6 +142,24 @@ def minutes(anchors, name, now) -> int:
 def all_minutes(anchors, now) -> dict:
     """name -> minutes stood, for every anchored member."""
     return {name: minutes(anchors, name, now) for name in anchors or {}}
+
+
+def classify(m, still_for: int | float) -> str:
+    """Why a stood-still member is not moving: fighting in place, bag floor,
+    class-quest hold, or no job offered.
+
+    `still_for` is whole minutes the member has stood on its anchor. The order
+    matters: a member in combat is fighting in place even if its bags are also
+    full; a member below the bag floor cannot be sent on a job; a member with
+    class quests in its log is held by them; anything else is no job offered.
+    """
+    if getattr(m, "in_combat", False):
+        return "fighting in place"
+    if m.free_slots is not None and int(m.free_slots) < guildrun.BAG_ROOM_FREE_SLOTS:
+        return "bag floor"
+    if m.quest_log:
+        return "class-quest hold"
+    return "no job offered"
 
 
 def memo_entries(

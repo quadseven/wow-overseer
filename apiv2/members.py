@@ -822,6 +822,20 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
     }
 
 
+def _standstill_cause(member: dict) -> str:
+    """Why a stood-still member is not moving, read from its roster fields:
+    fighting in place, bag floor, class-quest hold, or no job offered."""
+    doing = str(member.get("doing") or "")
+    waiting = str(member.get("waiting") or "")
+    if doing == "Fighting":
+        return "fighting in place"
+    if doing.startswith("Last class quest hold") or "class quest" in waiting.lower():
+        return "class-quest hold"
+    if "bag" in waiting.lower() or "bag" in doing.lower():
+        return "bag floor"
+    return "no job offered"
+
+
 def standstill_entry(
     member: dict, anchor: dict | None, now_at: int | None
 ) -> dict | None:
@@ -840,9 +854,10 @@ def standstill_entry(
         return None
     place = member.get("zone") or zone_of(anchor, None)
     where = f" in {place}" if place else ""
+    cause = _standstill_cause(member)
     return {
         "step": f"Standing still{where}",
-        "blocker": f"Stood still{where} for {agenda.span(dwell)}.",
+        "blocker": f"Stood still{where} for {agenda.span(dwell)}: {cause}.",
         "since": since,
         "kind": "standstill",
     }
