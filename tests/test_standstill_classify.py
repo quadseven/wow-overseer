@@ -69,8 +69,12 @@ class Classify(unittest.TestCase):
         )
 
     def test_no_job_offered(self):
+        # Spec default: nothing wrong with the member -> no job offered.
+        # free_slots is explicitly above the floor, not None, so the result
+        # does not depend on the code's None-guard.
         self.assertEqual(
-            standstill.classify(member(), classes()), "no job offered"
+            standstill.classify(member(free_slots=99), classes()),
+            "no job offered",
         )
 
     def test_fighting_takes_precedence_over_bag_floor(self):
