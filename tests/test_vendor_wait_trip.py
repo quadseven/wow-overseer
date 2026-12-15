@@ -6,7 +6,7 @@ import logging
 import pathlib
 import types
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import bag_pressure
 import item_plan
@@ -42,6 +42,7 @@ class VendorCounterRange(unittest.IsolatedAsyncioTestCase):
         )
 
     def setUp(self):
+        self.enterContext(patch.dict(bag_pressure._COUNTER_DONE_SINCE, clear=True))
         self.now = 2000.0
         self.names = ["Seller", "Follower"]
         # Both sellers are inside the eight-yard box on every axis. The
@@ -101,8 +102,43 @@ class VendorCounterRange(unittest.IsolatedAsyncioTestCase):
             self.env["_apply_vendor_stall_decision"], self.bridge
         )
 
+    async def test_module_finished_outside_sell_reach_releases_on_the_counter_bound(
+        self,
+    ):
+        self.env["_fetch_family_intents"] = lambda: {
+            "Seller": {"current_kind": "quest", "current_for": 60},
+        }
+        self.env["_fetch_vendor_position"] = lambda name: None
+        settle = self.env["_settle_vendor_errand"]
+        self.assertEqual(
+            bag_pressure.VENDOR_ERRAND_AIM,
+            await settle(self.bridge, self.names, "Seller"),
+        )
+        self.now += bag_pressure.COUNTER_DONE_RELEASE_SECONDS - 1
+        self.assertEqual(
+            bag_pressure.VENDOR_ERRAND_AIM,
+            await settle(self.bridge, self.names, "Seller"),
+        )
+        self.release.assert_not_called()
+
+        self.now += 1
+        step = await settle(self.bridge, self.names, "Seller")
+        self.assertEqual(bag_pressure.VENDOR_ERRAND_RELEASE, step)
+        self.release.assert_called_once_with("Seller", "vendor")
+        self.assertFalse(
+            await self.env["_take_vendor_aim"](self.bridge, step, "Seller")
+        )
+        self.claim.assert_not_called()
+
     async def test_old_seller_wait_allows_last_yards_while_leader_is_progressing(self):
         self.bridge._vendor_movement["Seller"] = vendor_stall.Movement(1, -2, 0, 0, 0)
+        step = await self.env["_settle_vendor_errand"](
+            self.bridge, self.names, "Seller"
+        )
+        self.assertEqual(bag_pressure.VENDOR_ERRAND_AIM, step)
+        self.now += bag_pressure.COUNTER_DONE_RELEASE_SECONDS + 1
+        self.env["_fetch_vendor_position"] = lambda name: (1, 2, 0, 0)
+        self.offsets["Seller"] = (4.08, 5.44, 0)
         step = await self.env["_settle_vendor_errand"](
             self.bridge, self.names, "Seller"
         )

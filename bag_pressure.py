@@ -1236,11 +1236,11 @@ def counter_done_step(
 ) -> tuple[float | None, bool]:
     """(clock, release) for a vendor errand the module says is done.
 
-    The clock starts when the leader is at the counter, nothing is queued
-    against it and the module has reported the errand finished, and it is
-    kept through a flicker of the module's own report (the walk re-armed and
-    finished again). Any queued sale, an unreadable queue (-1) or a leader off
-    the counter clears it. RELEASE only once the clock has run
+    The clock starts when the leader is in the town box, nothing is queued
+    and the module has reported the errand finished. It survives a flicker
+    of that report (the walk re-armed and finished again). Any queued sale,
+    an unreadable queue (-1) or a leader leaving the town box clears it.
+    RELEASE only once the clock has run
     COUNTER_DONE_RELEASE_SECONDS. Never on one reading: nothing in this
     function releases for LOOKING finished.
     """
@@ -1266,14 +1266,12 @@ def bound_pressure_hold(
     outstanding: int,
     intent: dict,
 ) -> str:
-    """THE BOUND ON THE PRESSURE HOLD. The module calls the errand done on
-    arrival and may not clear the column; the bridge holds the aim under bag
-    pressure; so a leader at a counter with nothing queued would hold the one
-    travel column, and have the module read it as a new walk every poll, for
-    ever. See COUNTER_DONE_RELEASE_SECONDS. The release itself stays the pass's
-    one existing release: this only turns a hold into it once the bound has
-    run. The module's own record that it has finished the walk is its intent
-    row no longer holding the leader for the economy errand.
+    """Bound a vendor aim after the module reports arrival.
+
+    The town box witnesses the module's arrival even beyond sell reach.
+    Once the module has left the economy intent and the empty queue's clock
+    expires, hand back the aim whether settlement is holding or asking to
+    close the last yards.
     """
     # A clock nobody has asked about for this long belongs to a leader that has
     # gone, so the map cannot grow with leaders that come and go.
@@ -1294,7 +1292,7 @@ def bound_pressure_hold(
         _COUNTER_DONE_SINCE.pop(leader, None)
         return step
     _COUNTER_DONE_SINCE[leader] = since
-    if not (release and step == VENDOR_ERRAND_HOLD):
+    if not (release and step in (VENDOR_ERRAND_HOLD, VENDOR_ERRAND_AIM)):
         return step
     _COUNTER_DONE_SINCE.pop(leader, None)
     return VENDOR_ERRAND_RELEASE

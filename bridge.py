@@ -18065,8 +18065,10 @@ class Bridge(discord.Client):
             pressure=pressure,
             sale_counts=_vendor_sale_counts(served),
         )
+        # The module can finish its walk inside the town box before the
+        # leader reaches sale distance. Its hand-back clock uses that box.
         step = bag_pressure.bound_pressure_hold(
-            step, leader, time.monotonic(), at_counter, current_aim,
+            step, leader, time.monotonic(), leader_town.vendor, current_aim,
             outstanding, intent,
         )
         if (step == bag_pressure.VENDOR_ERRAND_HOLD
@@ -18095,22 +18097,15 @@ class Bridge(discord.Client):
                 "an unreadable number of" if outstanding < 0 else outstanding,
             )
         elif step == bag_pressure.VENDOR_ERRAND_RELEASE:
-            # THE AIM IS FOR WALKING, AND THIS CHARACTER HAS ARRIVED. It is the
-            # module's COUNTER HOLD that keeps it at the merchant while rows
-            # execute, not the column - mod-overseer takes that hold and
-            # releases the errand in the same breath, and says why: "the
-            # release IS the signal ... a character not already pinned by then
-            # has an AI tick in which to roll RPG_IDLE into something that
-            # walks". So an aim left on a character already standing at the
-            # counter buys nothing and costs the quest drive everything.
+            # Hand back the vendor aim once sales settle or the module-finished
+            # deadline expires. The module owns the hold while rows execute.
             released = await asyncio.to_thread(
                 _release_trade_errand, leader, "vendor",
             )
             if released:
                 log.info(
-                    "economy: leader=%s has answered every sale the last vendor "
-                    "trip queued, so the errand is handed back and the family "
-                    "walks again", leader,
+                    "economy: leader=%s handed back the vendor errand so the "
+                    "family can walk again", leader,
                 )
             else:
                 # Not a failure. The column belongs to somebody else now - a
