@@ -11198,21 +11198,22 @@ def _hearth_guards_pass(m, still_for, recent, leveling) -> bool:
     A member hearths only when online, alive and out of combat, below the level
     cap, in the open (not an instance), not on a roster family, not following a
     leader, and with no recent non-hearth errand younger than its stand minutes.
+
+    Bad or missing member data fails closed: no hearth, no crash.
     """
-    minutes = int(still_for or 0)
-    if not (m.online and m.alive and not m.in_combat):
-        return False
-    if int(m.level) >= guildlevel.LEVEL_CAP:
-        return False
-    if m.name in getattr(leveling, "roster", ()):
-        return False
-    # A grouped follower stands where its leader stands. Hearthing it home
-    # undid its level crossing: Eggrok followed a bot outside the guild on
-    # Kalimdor, stood 71 minutes, was hearthed back to the Azuremyst isle,
-    # crossed again, and did so five times in a day.
-    if getattr(m, "follows", False):
-        return False
-    if not _in_the_open(m):
+    try:
+        minutes = int(still_for or 0)
+        if not (m.online and m.alive and not m.in_combat):
+            return False
+        if int(m.level) >= guildlevel.LEVEL_CAP:
+            return False
+        if m.name in getattr(leveling, "roster", ()):
+            return False
+        if getattr(m, "follows", False):
+            return False
+        if not _in_the_open(m):
+            return False
+    except (TypeError, ValueError, AttributeError):
         return False
     # Its own hearth is held by the hearthstone's cooldown, not by the stand: a
     # hearth refused for a cast or a fight is asked again an hour on.
