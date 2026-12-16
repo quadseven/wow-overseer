@@ -1,5 +1,5 @@
 """Why a stood-still member is not moving: fighting in place, bag floor,
-class-quest hold, or no job offered."""
+class-quest hold, or no job offered. Ticket #4314."""
 
 from types import SimpleNamespace
 
