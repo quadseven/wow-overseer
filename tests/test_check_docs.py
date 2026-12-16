@@ -58,6 +58,7 @@ class CheckDocsTest(unittest.TestCase):
                 0,
                 "check_docs should fail on an H1 in the repo-specific part",
             )
+            self.assertIn("H1", result.stderr)
 
 
 if __name__ == "__main__":

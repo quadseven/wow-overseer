@@ -11,6 +11,9 @@
 
 set -euo pipefail
 
+if [ -n "${1:-}" ]; then
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "sync_agents: SHA must be 40 hex chars" >&2; exit 1; }
+fi
 SHA="${1:-c4c758b29f066db831d4133959cddc691f110f15}"
 REPO="quadseven/infra-public"
 TPL_PATH="templates/public-repo/AGENTS.md"

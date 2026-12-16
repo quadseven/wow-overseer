@@ -302,6 +302,7 @@ The Discord bridge and live website for a World of Warcraft realm run by bots. `
 - `mod-overseer/`: pinned submodule, read as text by tests only. `services/strands-decider/`: a separate image.
 - `patches/`: test copies of realm patches and the Majordomo series; the realm applies patches only from the infrastructure repo's tree (`docs/HISTORY.md`). `UPSTREAM-PINS.env`: a test fixture, not a build input.
 - `docs/ROLLS.md`: the ship procedure. `docs/agents/area-taxonomy.md`: the label taxonomy.
+- `docs/screenshots/`: tracked output, the live site as rendered. Producer: a daily job in the operator's cluster captures the first screen of the main pages at a desktop and a phone viewport, masks text that looks like an address, hostname or token, blanks every canvas, video, frame and non-icon image (they show as empty background, not a site bug), and opens a refresh PR only when a page changed visually. Consumer: automated contributors that read this repo but cannot reach the site; no code reads it. `docs/screenshots/README.md` gives each image's capture time and app build, so an image can be days old. Never edit these files by hand.
 - `logs/review-ledger.jsonl`: tracked output. Producer: an agent that settles an AI review finding on a PR appends one line with the finding and its verdict. Consumer: a reviewer greps it for past verdicts; no code reads it.
 - `reports/`: local output of `tools/realm_state_audit.py`, which snapshots realm state from the site API. Nothing in the repo reads a report, so none is tracked. `.gitignore` keeps new files in `logs/` and `reports/` local.
 
@@ -395,7 +396,7 @@ Merging deploys nothing. A push to `main` publishes `ghcr.io/quadseven/wow-overs
 
 ## How work moves here
 
-This section is this repo's own notes; the shared block above the marker is what the sync replaces.
+This section is this repo's own; only the block above the marker is synced from `quadseven/infra-public`.
 
 Work moves through this repo as tickets and pull requests. A ticket is claimed with `claim:<name>`, worked on, then opened as a PR. The PR must pass `Grug - Chief` (PR body shape), `Grug - Elder` (code review), CI checks, and leak-scan before merging. Merges go through the repo's merge gate; `--admin` is never used. Approved PRs are merged by the author or the merge gate script.
 
