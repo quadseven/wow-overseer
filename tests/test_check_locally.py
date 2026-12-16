@@ -79,7 +79,6 @@ class CheckLocallyTest(unittest.TestCase):
         self.assertEqual(
             [
                 "check: bash scripts/check-locally.sh all",
-                "check: bash tools/sync_agents.sh",
                 "lint: bash tools/check_docs.sh",
                 "lint: bash tools/sync_agents.sh",
             ],
