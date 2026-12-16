@@ -4,7 +4,6 @@ class-quest hold, or no job offered."""
 from types import SimpleNamespace
 
 import guildjobs
-import guildrun
 import standstill
 import unittest
 
@@ -71,7 +70,7 @@ class Classify(unittest.TestCase):
 
     def test_no_job_offered(self):
         # Ticket #4314: spec default - nothing wrong with the member -> "no job
-        # offered". free_slots=99 is above guildrun.BAG_ROOM_FREE_SLOTS (4), not
+        # offered". free_slots=99 is well above the free-slot floor and is not
         # None, so the result does not depend on the code's None-guard.
         self.assertEqual(
             standstill.classify(member(free_slots=99), classes()),
@@ -85,13 +84,10 @@ class Classify(unittest.TestCase):
         )
 
     def test_bag_floor_takes_precedence_over_class_quest(self):
-        # free_slots=2 < guildrun.BAG_ROOM_FREE_SLOTS (4): bag floor, even with
+        # free_slots=2 is below the bag free-slot floor: bag floor even with
         # a class quest in the log.
         self.assertEqual(
-            standstill.classify(
-                member(free_slots=guildrun.BAG_ROOM_FREE_SLOTS - 2, quest_log={1: 1}),
-                classes(1),
-            ),
+            standstill.classify(member(free_slots=2, quest_log={1: 1}), classes(1)),
             "bag floor",
         )
 
@@ -102,7 +98,9 @@ class Classify(unittest.TestCase):
         )
 
     def test_ordinary_quest_in_log_is_not_a_class_quest_hold(self):
-        # A quest in the log that is not a class quest does not hold the member.
+        # Ticket #4314: a quest in the log that is not a class quest does not
+        # hold the member -> the spec default "no job offered". Quest 999 is
+        # not in classes(), so it is an ordinary quest, not a class quest.
         self.assertEqual(
             standstill.classify(member(quest_log={999: 1}), classes()),
             "no job offered",

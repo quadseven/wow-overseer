@@ -11239,11 +11239,10 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     hold from an ordinary quest in the log.
 
     A member that passed every guard but is held by a cause other than "no job
-    offered" gets no step: a class-quest hold is a named hold (its blocker is
-    in class_holds), a bag floor is a bounded escape (the bag step already
-    tried and will retry), and fighting in place is already held by the
-    in_combat guard above. Only "no job offered" hearths home, an onward job
-    that lets its own AI start again.
+    offered" gets a hold step naming the cause: a class-quest hold is a named
+    hold, a bag floor is a bounded escape, and fighting in place is already held
+    by the in_combat guard above. Only "no job offered" hearths home, an onward
+    job that lets its own AI start again.
     """
     minutes = int(still_for or 0)
     if minutes < _still_minutes_for(m):
@@ -11254,7 +11253,13 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
         return None
     cause = standstill.classify(m, classes)
     if cause != "no job offered":
-        return None
+        return guildcorps.Step(
+            m.name,
+            "hold",
+            0,
+            "%s stands still: %s" % (m.name, cause),
+            rows=(guildcorps.Row("hold", "name", cause, source_for("hold", m.name)),),
+        )
     return guildcorps.Step(
         m.name,
         "hearth",

@@ -173,7 +173,10 @@ def classify(m, classes) -> str:
     free_slots = _field(m, "free_slots")
     if free_slots is not None and int(free_slots) < guildrun.BAG_ROOM_FREE_SLOTS:
         return "bag floor"
-    class_quest_ids = classes.quests if classes is not None else {}
+    if classes is not None:
+        class_quest_ids = classes.quests
+    else:
+        class_quest_ids = {}
     quest_log = _field(m, "quest_log") or {}
     if any(qid in class_quest_ids for qid in quest_log):
         return "class-quest hold"
@@ -181,7 +184,7 @@ def classify(m, classes) -> str:
     waiting = str(_field(m, "waiting", ""))
     if doing.startswith("Last class quest hold") or "class quest" in waiting.lower():
         return "class-quest hold"
-    if "bag" in waiting.lower() or "bag" in doing.lower():
+    if "bag" in waiting.lower():
         return "bag floor"
     return "no job offered"
 
