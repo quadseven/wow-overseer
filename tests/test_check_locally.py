@@ -75,8 +75,7 @@ class CheckLocallyTest(unittest.TestCase):
         # enter through it too, rather than rely on ambient Python packages.
         contract = (ROOT / ".loom" / "validation.conf").read_text()
         checks = [
-            line
-            for line in contract.splitlines()
+            line for line in contract.splitlines()
             if line.startswith(("check:", "lint:"))
         ]
         self.assertEqual([
