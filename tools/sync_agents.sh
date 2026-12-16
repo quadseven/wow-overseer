@@ -74,7 +74,7 @@ fi
 # Keep everything from the FIRST exact marker line at column zero to EOF
 # as the repo part. Anchor to column zero (^ in the regex) so an indented
 # marker inside a code fence does not count.
-repo_part="$(sed -n "/^${MARKER}$/,\$p" "$AGENTS")"
+repo_part="$(sed -n "/^${MARKER}$/,\$p" "$AGENTS" | tail -n +2)"
 
 if ! { printf '%s\n' "$synced"; printf '%s\n' "$repo_part"; } > "$AGENTS"; then
   echo "sync_agents: failed to write $AGENTS" >&2

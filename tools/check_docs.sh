@@ -36,7 +36,7 @@ if printf '%s\n' "$repo_part" | grep -qE '^# '; then
 fi
 
 # 3. Repo-specific part has exactly six H2 headings, in order
-h2_headings="$(printf '%s\n' "$repo_part" | grep -E '^## ' | sed 's/^## //')"
+h2_headings="$(printf '%s\n' "$repo_part" | grep -E '^## ' | sed 's/^## //' || true)"
 expected="This repo
 Read this before changing bot behaviour
 Build, test, lint
