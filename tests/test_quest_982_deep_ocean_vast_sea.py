@@ -150,11 +150,14 @@ class DeepOceanVastSeaHasSpawnedSources(unittest.TestCase):
 
     def test_short_of_both_it_uses_the_nodes(self):
         cat = deep_ocean_world()
-        move = questers.plan(
+        plan = questers.plan(
             cat, holder(), questers.Clock(), 0.0, last_quest=DEEP_OCEAN
-        ).move
+        )
+        self.assertIsNotNone(plan)
+        move = plan.move
         self.assertEqual(move.kind, classquest.USE)
         self.assertEqual(move.quest, DEEP_OCEAN)
+        # spark-nemotron-2: plan null-guard added per grug review
 
     def test_with_both_it_hands_it_in(self):
         cat = deep_ocean_world()
@@ -162,7 +165,9 @@ class DeepOceanVastSeaHasSpawnedSources(unittest.TestCase):
             quest_progress={DEEP_OCEAN: 4},
             quest_item_objectives={DEEP_OCEAN: {LOCKBOX_1: 1, LOCKBOX_2: 1}},
         )
-        move = questers.plan(cat, done, questers.Clock(), 0.0).move
+        plan = questers.plan(cat, done, questers.Clock(), 0.0)
+        self.assertIsNotNone(plan)
+        move = plan.move
         self.assertEqual((move.kind, move.quest), (classquest.TURN_IN, DEEP_OCEAN))
 
 
