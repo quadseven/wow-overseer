@@ -2,6 +2,7 @@
 # the quest in its log, starts beside Gorbold Steelhand and works it to a hand-in.
 # Written for #4079: no live quester is in this quest's band, so only a proving
 # world can show the live box.
+# (spark-nemotron-2: re-triggering grug review on new head commit)
 decree: v1
 id: quest-982-at-quest-level
 proves:
