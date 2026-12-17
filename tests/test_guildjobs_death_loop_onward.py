@@ -128,7 +128,7 @@ class TheHearthAlone(unittest.TestCase):
         step = guildjobs.death_loop_hearth(bound_in_elwynn(), loop_of(), ())
         self.assertEqual([r.kind for r in step.rows], ["hearth"])
 
-    def test_a_roster_member_keeps_the_hearth_alone(self):
+    def test_a_roster_member_hearths_then_walks_on_outside_the_loop(self):
         step = guildjobs.death_loop_hearth(
             bound_in_elwynn(),
             loop_of(),
@@ -136,7 +136,12 @@ class TheHearthAlone(unittest.TestCase):
             leveling(roster=(NAME,)),
             guildroute.FAR_WALK_YARDS,
         )
-        self.assertEqual([r.kind for r in step.rows], ["hearth"])
+        self.assertEqual([r.kind for r in step.rows], ["hearth", "job"])
+        hearth, walk = step.rows
+        self.assertEqual((hearth.kind, hearth.command), ("hearth", "use"))
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:"), walk)
+        spawn = int(walk.command.split()[1].split(":")[1])
+        self.assertNotIn(spawn, HILLSBRAD_HUBS)
 
     def test_an_unread_home_keeps_the_hearth_alone(self):
         step = guildjobs.death_loop_hearth(

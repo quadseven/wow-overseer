@@ -124,6 +124,29 @@ class TheRosterEscape(unittest.TestCase):
         )
         self.assertEqual(len(level_steps(result)), 1)
 
+    def test_a_roster_member_in_a_death_loop_hearths_with_an_onward_walk(self):
+        # A roster member that can hearth still gets the walk on to another
+        # zone, so it does not hearth home and wander back into the loop's zone.
+        m = member(
+            NAME,
+            rewarded=frozenset(),
+            home_map=0,
+            home_x=-9459.0,
+            home_y=43.0,
+            home_zone=12,
+        )
+        result = plan(
+            [m],
+            roster_world(NAME),
+            loops={NAME: loop_of()},
+        )
+        hearths = [s for s in result.steps if s.action == "hearth"]
+        self.assertEqual(len(hearths), 1)
+        walk_rows = [
+            r for r in hearths[0].rows if r.command.startswith("walk-to-spawn ")
+        ]
+        self.assertEqual(len(walk_rows), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -258,7 +281,8 @@ class OneLoggedReasonPerBranch(unittest.TestCase):
 
     def test_roster_member(self):
         # Hearthed out to Goldshire within the resume window, on the roster:
-        # the walk on refuses a roster member, and that is the logged reason.
+        # the walk on now issues for roster members too, so they are walked to
+        # a hub of another zone instead of left to wander back into the loop.
         m = member(
             NAME,
             rewarded=frozenset(),
@@ -275,8 +299,9 @@ class OneLoggedReasonPerBranch(unittest.TestCase):
             m, loop_of(), roster_world(NAME), recent, CAP, supply={}
         )
         self.assertIsNotNone(found)
-        self.assertIsNone(found[0])
-        self.assertIn("roster member", line_of(found))
+        self.assertIsNotNone(found[0])
+        self.assertEqual(found[0].action, "level")
+        self.assertIn("walks on to the flight master at", found[0].said)
 
     def test_campaign_member(self):
         recent = hearth_cooling()
