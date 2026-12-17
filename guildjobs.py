@@ -11238,11 +11238,16 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     `classes` is the classquest.Book: classify uses it to tell a class-quest
     hold from an ordinary quest in the log.
 
-    A member that passed every guard but is held by a cause other than "no job
-    offered" gets a hold step naming the cause: a class-quest hold is a named
-    hold, a bag floor is a bounded escape, and fighting in place is already held
-    by the in_combat guard above. Only "no job offered" hearths home, an onward
-    job that lets its own AI start again.
+    A member held by a cause other than "no job offered" keeps no hearth while
+    its own rungs can still act, and this rung returns None so the rungs below
+    run: a class-quest hold is a named hold, the bag floor's room step is a
+    bounded escape, and fighting in place is already held by the in_combat
+    guard. The stuck digest names the cause from the roster
+    (apiv2.members.standstill_entry reads the same classifier). A member still
+    on its spot after standstill.SEAT_STILL_MINUTES, the longest wait any pass
+    gives a member by design, has had every rung's chance and hearths whatever
+    its cause: the way out comes first and no pass is lost (_room_first's
+    docstring has the why).
     """
     minutes = int(still_for or 0)
     if minutes < _still_minutes_for(m):
@@ -11252,14 +11257,8 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     if _cooling(m, "hearth", recent):
         return None
     cause = standstill.classify(m, classes)
-    if cause != "no job offered":
-        return guildcorps.Step(
-            m.name,
-            "hold",
-            0,
-            "%s stands still: %s" % (m.name, cause),
-            rows=(guildcorps.Row("hold", "name", cause, source_for("hold", m.name)),),
-        )
+    if cause != "no job offered" and minutes < standstill.SEAT_STILL_MINUTES:
+        return None
     return guildcorps.Step(
         m.name,
         "hearth",
