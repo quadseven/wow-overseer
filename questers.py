@@ -339,10 +339,7 @@ STALLED = questledger.STALLED
 NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
 SCRIPTED_EVENT = questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT)
 AREA_TRIGGER = questledger.format_reason(questledger.BrokenKind.AREA_TRIGGER)
-REP_GATE = (
-    "a completion faction gate the quester does not meet; "
-    "the quest is not objective-free, it is reputation-gated"
-)
+REP_GATE = questledger.format_reason(questledger.BrokenKind.REP_GATE)
 GIVER_MISSING = questledger.format_reason(questledger.BrokenKind.GIVER_MISSING)
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
 # for objective credit. Questers can hunt and use quest verbs, but cannot speak
@@ -2184,20 +2181,13 @@ def _reputation_ok(member, facts: Facts) -> bool:
 
 def _completion_rep_blocked(member, facts: Facts) -> bool:
     """True when a completion-gate faction requirement stands unmet:
-    RequiredFactionId1/Value1 or RequiredFactionId2/Value2 from quest_template."""
-    if facts.completion_rep1 and member.reputation is not None:
-        if (
-            member.reputation.get(facts.completion_rep1[0], 0)
-            < facts.completion_rep1[1]
-        ):
-            return True
-    if facts.completion_rep2 and member.reputation is not None:
-        if (
-            member.reputation.get(facts.completion_rep2[0], 0)
-            < facts.completion_rep2[1]
-        ):
-            return True
-    return False
+    RequiredFactionId1/Value1 or RequiredFactionId2/Value2 from quest_template.
+    member.reputation holds raw standing (not rank), the same scale as
+    RequiredFactionValue1/2."""
+    return any(
+        member.reputation.get(f, 0) < v
+        for f, v in filter(None, (facts.completion_rep1, facts.completion_rep2))
+    )
 
 
 def in_reach(cat: Catalogue, member, zone, broken=frozenset()) -> list:
@@ -2735,11 +2725,17 @@ def _broken_reason(
             return SCRIPTED_EVENT
         # A quest whose only unmet gate is a completion faction requirement
         # is not objective-free: reputation stands in the way, not a missing
-        # hunt or item (#4378). When the standing is met, nothing is broken.
-        if member is not None and (facts.completion_rep1 or facts.completion_rep2):
-            if _completion_rep_blocked(member, facts):
-                return REP_GATE
-            return ""
+        # hunt or item (#4378). member.reputation holds raw standing (not
+        # rank), the same scale as RequiredFactionValue1/2. When the standing
+        # is met or unknown, fall through to the normal verdict; when it is
+        # unmet, report REP_GATE instead of NO_OBJECTIVES.
+        if (
+            member is not None
+            and member.reputation is not None
+            and (facts.completion_rep1 or facts.completion_rep2)
+            and _completion_rep_blocked(member, facts)
+        ):
+            return REP_GATE
         return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""

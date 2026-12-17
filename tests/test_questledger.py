@@ -183,6 +183,7 @@ class TheVerdictProtocol(unittest.TestCase):
         ql.BrokenKind.NO_OBJECTIVES: "",
         ql.BrokenKind.SCRIPTED_EVENT: "",
         ql.BrokenKind.AREA_TRIGGER: "",
+        ql.BrokenKind.REP_GATE: "",
         ql.BrokenKind.GIVER_MISSING: "",
         ql.BrokenKind.ENDER_MISSING: "",
         ql.BrokenKind.OBJECT_ENDER_MISSING: "",
@@ -242,6 +243,10 @@ class TheVerdictProtocol(unittest.TestCase):
         ),
         ql.BrokenKind.AREA_TRIGGER: (
             "requires area-trigger credit that the lone-quester planner cannot earn"
+        ),
+        ql.BrokenKind.REP_GATE: (
+            "a completion faction gate the quester does not meet; "
+            "the quest is not objective-free, it is reputation-gated"
         ),
         ql.BrokenKind.GIVER_MISSING: "the quest giver is not in the world",
         ql.BrokenKind.ENDER_MISSING: "the turn-in NPC is not in the world",
