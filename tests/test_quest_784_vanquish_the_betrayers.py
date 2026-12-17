@@ -249,9 +249,7 @@ class TheQuestAtItsWorldLevels(unittest.TestCase):
         # hours of play and more file no broken row and drop nothing. The
         # ticket's historical stall rows predate this protection.
         cat = level_world()
-        member = quester(
-            questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=5
-        )
+        member = quester(questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=5)
         clock = questers.Clock()
         last = 0
         for minute in range(0, 241, 5):
@@ -264,9 +262,7 @@ class TheQuestAtItsWorldLevels(unittest.TestCase):
         # Benedict spawns at level 8 and a level-6 holder's ceiling is 9,
         # so the last objective is hunted at count 1, toward its spawn.
         cat = level_world()
-        member = quester(
-            questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=6
-        )
+        member = quester(questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=6)
         move = questers.plan(cat, member, questers.Clock(), 0.0).move
         self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
         self.assertEqual(move.spot.entry, BENEDICT)
