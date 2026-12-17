@@ -688,6 +688,76 @@ class TheRiskRead(unittest.TestCase):
         )
 
 
+def rover_deaths(n, every=100, start=2, level=21):
+    """`n` deaths cycling Redridge, Wetlands and Elwynn, `every` minutes apart.
+
+    No zone can reach the hourly or the day rule on its own: three zones, and
+    each zone sees a death only every 300 minutes."""
+    return [
+        death(start + i * every, zone=(REDRIDGE, WETLANDS, ELWYNN)[i % 3], level=level)
+        for i in range(n)
+    ]
+
+
+class ARoverLeavesEveryZoneItDiedInAvoided(unittest.TestCase):
+    """A member dying a dozen times a day across zones at one level (#4341).
+
+    Measured on the dev realm on 2026-12-17: a level-53 member died 20 times
+    in a day spread over six zones - six in Western Plaguelands, four each in
+    Searing Gorge and Blasted Lands, two each elsewhere - never twelve in one,
+    and the level 52->53 gain had reset each zone's same-level window. The
+    judgement returned no zones, the memo plan dropped its death_avoid_zones
+    row, and both gates the contract shipped - the life loop's withhold and
+    the module's avoidedZones chooser - had an empty set while the member kept
+    dying in every one of the zones. The day's rule reads the member's whole
+    death list too: every zone that took one of the streak's deaths is held
+    out. The listing stays zone-keyed: no loop is named, nothing changes in
+    the stuck read."""
+
+    def test_a_dozen_deaths_across_three_zones_at_one_level_is_avoided(self):
+        rows = rover_deaths(12)
+        self.assertEqual({}, deathloop.loops(rows, {"Clunk": 21}, slow=True))
+        self.assertEqual(
+            deathloop.avoided_zones(rows, {"Clunk": 21}),
+            {"Clunk": {REDRIDGE, WETLANDS, ELWYNN}},
+        )
+
+    def test_eleven_deaths_is_not(self):
+        self.assertEqual(deathloop.avoided_zones(rover_deaths(11), {"Clunk": 21}), {})
+
+    def test_a_level_gained_clears_it(self):
+        rows = rover_deaths(12)
+        self.assertEqual(deathloop.avoided_zones(rows, {"Clunk": 22}), {})
+        # A death at the newer level ends the streak, like the slow rule: the
+        # older same-level deaths behind it do not count.
+        rows = [death(2, level=22)] + rover_deaths(12, start=10)
+        self.assertEqual(deathloop.avoided_zones(rows, {"Clunk": 22}), {})
+
+    def test_deaths_outside_the_day_do_not_count(self):
+        day = deathloop.SLOW_WINDOW_SECONDS // MINUTE
+        outside = rover_deaths(12, every=100, start=day + 1)
+        self.assertEqual(deathloop.avoided_zones(outside, {"Clunk": 21}), {})
+        half = rover_deaths(8, every=100, start=2) + rover_deaths(
+            4, every=100, start=day + 1
+        )
+        self.assertEqual(deathloop.avoided_zones(half, {"Clunk": 21}), {})
+
+    def test_a_single_zone_dozen_names_just_that_zone(self):
+        rows = deaths(12, every=100, start=2, level=21)
+        self.assertEqual(
+            deathloop.avoided_zones(rows, {"Clunk": 21}), {"Clunk": {REDRIDGE}}
+        )
+
+    def test_a_rover_keeps_the_per_zone_rules_judgements(self):
+        # Five in an hour in one zone still avoids exactly that zone, plus the
+        # rover's day total names the others it died in.
+        rows = deaths(5, every=8, start=2, level=21) + rover_deaths(
+            7, every=100, start=60
+        )
+        zones = deathloop.avoided_zones(rows, {"Clunk": 21})
+        self.assertEqual(zones, {"Clunk": {REDRIDGE, WETLANDS, ELWYNN}})
+
+
 class ThePlannerIntervenesAtRisk(unittest.TestCase):
     def test_an_at_risk_member_in_the_risk_zone_gets_the_intervention_first(self):
         risk = deathloop.risks(deaths(2, level=17), {"Clunk": 17})
