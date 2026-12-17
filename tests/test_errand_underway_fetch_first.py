@@ -47,7 +47,11 @@ def errand(**changes):
         why=townerrand.BAG_PRESSURE_WHY,
         hub={"map_id": 1, "pos_x": 1657.9, "pos_y": -4433.0, "pos_z": 17.5},
     )
-    return townerrand.aimed(state) if changes.pop("aimed", True) else state
+    if changes.pop("aimed", True):
+        # The aim went into the column at 01:01:16; `aimed` records when it
+        # was first written.
+        return townerrand.aimed(state, float(ERRAND_AIMED))
+    return state
 
 
 class TheErrandUnderWay(unittest.TestCase):
