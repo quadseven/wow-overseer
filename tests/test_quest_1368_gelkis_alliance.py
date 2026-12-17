@@ -7,12 +7,14 @@ at value 3000) -- a completion gate the quester does not model. The quester's
 _broken_reason returns NO_OBJECTIVES after two hours because the quest has no
 hunt/item/gameobject objectives, not because the quest is truly unfinishable.
 The honest answer is "the quester doesn't model faction requirements", a
-quester gap to ticket, not a broken quest.
+quester gap to ticket (wow-overseer#4378), not a broken quest.
 
 The giver/ender entries are fixture-only (synthetic ids): creature_queststarter
 and creature_questender have no rows for quest 1368, and the ticket lists no
 giver, ender or spawn rows. The names Gurda Wildmane (5412) and Uthek the Wise
-(5397) come from outside the ticket and are not used here.
+(5397) come from outside the ticket and are not used here. The real starter is
+probably an item or a gameobject (gameobject_queststarter, or an item's
+startquest) -- one line for a reader, not a fixture claim.
 
 Proof of the faction gate (read-only SQL on the dev realm):
   SELECT RequiredFactionId1, RequiredFactionValue1 FROM acore_world.quest_template WHERE ID=1368
@@ -46,9 +48,6 @@ def gelkis_alliance_world():
         title="Gelkis Alliance",
     )
     row["npc_count1"] = 0
-    # The live row's completion gate the quester does not model.
-    row["required_faction_id1"] = 92
-    row["required_faction_value1"] = 3000
     return world(
         extra_quests=[row],
         extra_givers=[
