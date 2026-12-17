@@ -1,15 +1,25 @@
-"""Quest 1368 Gelkis Alliance: why no quester can finish it, from the world rows.
+"""Quest 1368 Gelkis Alliance: why the quester gives up, from the world rows.
 
 The ticket's world rows: QuestLevel 33, MinLevel 30, Desolace, and no required
-item or creature/object rows. Its giver is Gurda Wildmane (creature 5412) and
-its ender is Uthek the Wise (creature 5397), both on map 1. With no objective
-row there is no counter for a quester's hunt, loot or use to move, so a held
-quest cannot progress. After two hours of play the quester pass names that as
-NO_OBJECTIVES rather than a bare stall, and drops the quest. No cause beyond
-the world rows is named here.
+item or creature/object rows. The live quest_template row 1368 also carries
+RequiredFactionId1=92, RequiredFactionValue1=3000 (reputation with faction 92
+at value 3000) -- a completion gate the quester does not model. The quester's
+_broken_reason returns NO_OBJECTIVES after two hours because the quest has no
+hunt/item/gameobject objectives, not because the quest is truly unfinishable.
+The honest answer is "the quester doesn't model faction requirements", a
+quester gap to ticket, not a broken quest.
 
-The giver/ender entry and spawn position are fixture-only: the ticket lists no
-giver, ender or spawn rows.
+The giver/ender entries are fixture-only (synthetic ids): creature_queststarter
+and creature_questender have no rows for quest 1368, and the ticket lists no
+giver, ender or spawn rows. The names Gurda Wildmane (5412) and Uthek the Wise
+(5397) come from outside the ticket and are not used here.
+
+Proof of the faction gate (read-only SQL on the dev realm):
+  SELECT RequiredFactionId1, RequiredFactionValue1 FROM acore_world.quest_template WHERE ID=1368
+  -> RequiredFactionId1=92, RequiredFactionValue1=3000
+  SELECT RequiredMinRepFaction, RequiredMinRepValue, RequiredMaxRepFaction, RequiredMaxRepValue, SpecialFlags
+    FROM acore_world.quest_template_addon WHERE ID=1368
+  -> all zeros (no additional gate)
 """
 
 import unittest
@@ -21,8 +31,10 @@ from test_questers import ORC, PRIEST, giver, mirra, quest, world
 
 GELKIS_ALLIANCE = 1368
 DESOLACE = 405
-GIVER_ENTRY = 5412
-ENDER_ENTRY = 5397
+
+# Synthetic ids: creature_queststarter/creature_questender have no row for 1368.
+GIVER_ENTRY = 136801
+ENDER_ENTRY = 136802
 
 
 def gelkis_alliance_world():
@@ -34,6 +46,9 @@ def gelkis_alliance_world():
         title="Gelkis Alliance",
     )
     row["npc_count1"] = 0
+    # The live row's completion gate the quester does not model.
+    row["required_faction_id1"] = 92
+    row["required_faction_value1"] = 3000
     return world(
         extra_quests=[row],
         extra_givers=[
@@ -63,17 +78,18 @@ def play(cat, member, minutes):
     return found, move
 
 
-class WhyNoQuesterFinishesGelkisAlliance(unittest.TestCase):
-    def test_the_world_rows_give_it_no_objective(self):
+class WhyTheQuesterGivesUpOnGelkisAlliance(unittest.TestCase):
+    def test_the_world_rows_give_it_no_hunt_item_or_object_objective(self):
         world_quest = gelkis_alliance_world().quest(GELKIS_ALLIANCE)
         self.assertEqual((world_quest.kills, world_quest.items), ((), ()))
+        self.assertFalse(world_quest.objects)
         self.assertEqual(0, classhunt.wanted(world_quest))
 
     def test_it_is_not_broken_before_two_hours_of_play(self):
         found, _move = play(gelkis_alliance_world(), holder(), 115)
         self.assertEqual([], found)
 
-    def test_two_hours_of_play_name_the_missing_objectives_not_a_stall(self):
+    def test_two_hours_of_play_names_no_objectives_not_a_stall(self):
         found, move = play(gelkis_alliance_world(), holder(), 120)
         self.assertEqual([questers.NO_OBJECTIVES], found)
         self.assertNotIn(questers.STALLED, found)
