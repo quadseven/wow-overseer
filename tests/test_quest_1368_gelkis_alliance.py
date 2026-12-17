@@ -57,9 +57,7 @@ def holder():
 def play(cat, member, minutes):
     clock, found, move = questers.Clock(), [], None
     for minute in range(0, minutes + 1, 5):
-        p = questers.plan(
-            cat, member, clock, minute * 60.0, last_quest=GELKIS_ALLIANCE
-        )
+        p = questers.plan(cat, member, clock, minute * 60.0, last_quest=GELKIS_ALLIANCE)
         found += [b.reason for b in p.broken if b.quest == GELKIS_ALLIANCE]
         move = p.move or move
     return found, move
@@ -79,9 +77,7 @@ class WhyNoQuesterFinishesGelkisAlliance(unittest.TestCase):
         found, move = play(gelkis_alliance_world(), holder(), 120)
         self.assertEqual([questers.NO_OBJECTIVES], found)
         self.assertNotIn(questers.STALLED, found)
-        self.assertEqual(
-            (move.kind, move.quest), (classquest.ABANDON, GELKIS_ALLIANCE)
-        )
+        self.assertEqual((move.kind, move.quest), (classquest.ABANDON, GELKIS_ALLIANCE))
 
 
 if __name__ == "__main__":
