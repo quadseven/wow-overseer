@@ -732,11 +732,6 @@ class SkillGoalIssuesNoCombatStrategyTest(unittest.TestCase):
         )
 
     def test_the_drive_carries_the_facts_the_planner_needs(self):
-        """{
-            "arg": "",
-            "return": ""
-        }
-        """
         drive = next(
             a for a in reconcile(_skill_row(), 40) if isinstance(a, goals.DriveSkill)
         )

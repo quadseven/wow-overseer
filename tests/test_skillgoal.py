@@ -350,7 +350,6 @@ class GatheringPathTest(unittest.TestCase):
         self.assertIn("no zone on map 1", got.blocked)
 
     def test_no_survey_is_distinct_from_the_world_saying_no(self):
-        """{}"""
         got = plan(
             skill_name="mining",
             skill_id=goals.SKILL_IDS["mining"],
