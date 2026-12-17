@@ -3500,3 +3500,77 @@ class SpellFocusUseItem(unittest.TestCase):
         self.assertIn(p.move.spot.entry, (2989, 2990))
         reasons = [b.reason for b in p.broken if b.quest == 746]
         self.assertNotIn(questers.STALLED_UNSOURCED, reasons)
+
+
+class AReputationCompletionGate(unittest.TestCase):
+    """A quest whose only gate is a completion faction requirement
+    (RequiredFactionId1/Value1) is not judged NO_OBJECTIVES (#4378)."""
+
+    def _faction_quest(self, qid=1368, faction=92, value=3000):
+        row = quest(qid, ELWYNN, 4, title="Gelkis Alliance")
+        row["completion_faction_id1"] = faction
+        row["completion_faction_value1"] = value
+        row["npc_count1"] = 0
+        return row
+
+    def _faction_world(self, faction=92, value=3000):
+        row = self._faction_quest(faction=faction, value=value)
+        return world(
+            extra_quests=[row],
+            extra_givers=[
+                giver(1368, "start", 2001, 100, 0, 0),
+                giver(1368, "end", 2001, 100, 0, 0),
+            ],
+            extra_starts=[started(1368, 100)],
+            extra_ends=[ended(1368, 100)],
+        )
+
+    def test_not_no_objectives_when_faction_not_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        self.assertEqual(cat.facts[1368].completion_rep1, (92, 3000))
+        mirra_unmet = mirra(reputation={92: 0})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_unmet,
+            )
+        self.assertEqual(reason, questers.REP_GATE)
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_not_no_objectives_when_faction_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        mirra_met = mirra(reputation={92: 3000})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_met,
+            )
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertEqual(reason, "")
+
+    def test_no_objectives_when_no_faction_gate(self):
+        cat = self._faction_world(faction=0, value=0)
+        world_quest = cat.quest(1368)
+        self.assertIsNone(cat.facts[1368].completion_rep1)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+            )
+        self.assertEqual(reason, questers.NO_OBJECTIVES)

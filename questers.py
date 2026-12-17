@@ -339,6 +339,10 @@ STALLED = questledger.STALLED
 NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
 SCRIPTED_EVENT = questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT)
 AREA_TRIGGER = questledger.format_reason(questledger.BrokenKind.AREA_TRIGGER)
+REP_GATE = (
+    "a completion faction gate the quester does not meet; "
+    "the quest is not objective-free, it is reputation-gated"
+)
 GIVER_MISSING = questledger.format_reason(questledger.BrokenKind.GIVER_MISSING)
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
 # for objective credit. Questers can hunt and use quest verbs, but cannot speak
@@ -545,6 +549,10 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "q.RequiredFactionId1 AS completion_faction_id1, "
+    "q.RequiredFactionValue1 AS completion_faction_value1, "
+    "q.RequiredFactionId2 AS completion_faction_id2, "
+    "q.RequiredFactionValue2 AS completion_faction_value2, "
     "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
     "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
@@ -937,6 +945,10 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # (faction, value) of RequiredFactionId1/Value1 and RequiredFactionId2/Value2,
+    # the completion-gate reputation a held quest needs (SatisfyQuestReputation).
+    completion_rep1: tuple | None = None
+    completion_rep2: tuple | None = None
     # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
     required_skill: int = 0
     required_skill_points: int = 0
@@ -1078,6 +1090,8 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            completion_rep1=_completion_rep(r, 1),
+            completion_rep2=_completion_rep(r, 2),
             required_skill=_int(r.get("required_skill")),
             required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r)
@@ -1171,6 +1185,13 @@ def friendly_starters(cat: Catalogue, member, quest) -> tuple:
 def _rep(row, end):
     faction = _int(row.get(end + "_rep_faction"))
     return (faction, _int(row.get(end + "_rep_value"))) if faction else None
+
+
+def _completion_rep(row, n):
+    faction = _int(row.get("completion_faction_id%d" % n))
+    return (
+        (faction, _int(row.get("completion_faction_value%d" % n))) if faction else None
+    )
 
 
 @dataclass(frozen=True)
@@ -2161,6 +2182,24 @@ def _reputation_ok(member, facts: Facts) -> bool:
     )
 
 
+def _completion_rep_blocked(member, facts: Facts) -> bool:
+    """True when a completion-gate faction requirement stands unmet:
+    RequiredFactionId1/Value1 or RequiredFactionId2/Value2 from quest_template."""
+    if facts.completion_rep1 and member.reputation is not None:
+        if (
+            member.reputation.get(facts.completion_rep1[0], 0)
+            < facts.completion_rep1[1]
+        ):
+            return True
+    if facts.completion_rep2 and member.reputation is not None:
+        if (
+            member.reputation.get(facts.completion_rep2[0], 0)
+            < facts.completion_rep2[1]
+        ):
+            return True
+    return False
+
+
 def in_reach(cat: Catalogue, member, zone, broken=frozenset()) -> list:
     """The quest ids of `zone` the quester may take now, in id order."""
     return [
@@ -2546,6 +2585,7 @@ def failures(
             object_gone,
             prog,
             _vendor_item(quest, member.quest_item_objectives.get(qid, {})),
+            member,
         )
         if questledger.is_stall(reason) and _only_instance_chest_source(
             member, qid, quest
@@ -2605,6 +2645,7 @@ def _broken_reason(
     object_gone=frozenset(),
     progress=0,
     vendor_item=0,
+    member=None,
 ) -> str:
     """Why a quest the quester holds is broken, "" when it is not (yet). A
     complete quest's objectives cannot move, so stillness never stalls it:
@@ -2692,6 +2733,13 @@ def _broken_reason(
     ):
         if facts.scripted_event:
             return SCRIPTED_EVENT
+        # A quest whose only unmet gate is a completion faction requirement
+        # is not objective-free: reputation stands in the way, not a missing
+        # hunt or item (#4378). When the standing is met, nothing is broken.
+        if member is not None and (facts.completion_rep1 or facts.completion_rep2):
+            if _completion_rep_blocked(member, facts):
+                return REP_GATE
+            return ""
         return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
