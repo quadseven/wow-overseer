@@ -990,9 +990,13 @@ BAG_HOLD_REASON_SECONDS = 30 * 60
 # banker/vendor wait longer than 2 hours.
 BAG_HOLD_FORGET_SECONDS = 2 * 3600
 
-# A reading this much older than the last one starts the hold again: the
-# queue reads the bags every minute while it holds, so a gap this long is a
-# hold that ended (a run, a restart of the queue) and not one still going.
+# A reading this much older than the last one is a gap, not a cadence. A
+# gap starts the hold again only when the old hold had already released or
+# none of the held members is still at the floor: a slow queue pass, or a family on
+# another town errand whose bags the gate never read, is not evidence the
+# hold ended (#3615). The gate reads the bags before it admits a family
+# and a reading with nobody at the floor clears the hold, so an unreleased
+# hold whose member is still at the floor is the same hold.
 BAG_HOLD_GAP_SECONDS = 600.0
 
 
@@ -1039,9 +1043,13 @@ def bag_hold_progress(
     }
     if not held:
         return None
-    if previous is None or now - previous.seen > BAG_HOLD_GAP_SECONDS:
+    if previous is None:
         return BagHoldProgress(best=tuple(sorted(held.items())), since=now, seen=now)
     before = dict(previous.best)
+    if now - previous.seen > BAG_HOLD_GAP_SECONDS and (
+        previous.released or not set(held).intersection(before)
+    ):
+        return BagHoldProgress(best=tuple(sorted(held.items())), since=now, seen=now)
     gained = any(free > before.get(name, free) for name, free in held.items())
     best = {name: max(free, before.get(name, free)) for name, free in held.items()}
     since = now if gained else previous.since

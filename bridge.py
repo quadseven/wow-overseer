@@ -4216,8 +4216,11 @@ def _bag_hold_stuck(names, free_slots: dict, claim_store) -> tuple:
         # no town pass made room is forgotten: the family is no longer held at
         # the bag floor, the stuck list stops reporting it, and the family is
         # free to take another route (banker, mailbox, or next town). This is
-        # the #872 bound - no banker/vendor wait longer than 2 hours.
-        if (hold.released
+        # the #872 bound - no banker/vendor wait longer than 2 hours. Only
+        # a hold an earlier reading already released is forgotten (#3615):
+        # a first reading after a very long gap releases and sends the
+        # family questing, rather than being discarded in the same breath.
+        if (prior is not None and prior.released and hold.released
                 and now - hold.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS):
             hold_why = globals().get("_bag_hold_why")
             reason = hold_why(names) if hold_why else ""
@@ -39096,10 +39099,28 @@ async def _run_itemplan_disenchant(itemplan_disenchant_run, names, family, rows,
 async def _run_itemplan_auction(itemplan_auction, names, family, rows,
                                free_slots, gear_rows, worn_rows,
                                cohort=None) -> None:
-    """Call the auction route executor when this economy pass exposes it."""
-    if itemplan_auction is not None:
+    """Call the auction route executor when this economy pass exposes it.
+
+    A database timeout anywhere in this optional route is named and the
+    caller carries on (#3615): the route runs before the vendor pass
+    judges its mode or queues sales, so one slow auctioneer read used to
+    end the whole pass with a seller standing at a counter, and the
+    quester caller gets the same rule. The timeout test cannot prove the
+    statement was a read, so an auction-row insert that timed out may or
+    may not have landed; the next cycle's recent-keys read is what keeps
+    a landed row from being written twice. Every other failure, database
+    or programmer, propagates with its traceback.
+    """
+    if itemplan_auction is None:
+        return
+    try:
         await itemplan_auction(names, family, rows, free_slots, gear_rows,
                                worn_rows, cohort)
+    except pymysql.err.MySQLError as exc:
+        if not readtimeout.is_read_timeout(exc):
+            raise
+        log.warning("itemplan auction: the database timed out (%s); the "
+                    "economy pass carries on without the route", exc)
 
 
 def _auction_candidates(report, by_key: dict, row_by_key: dict, extras) -> list:
