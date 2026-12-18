@@ -20435,7 +20435,24 @@ class Bridge(discord.Client):
             )
             for r in given
         ]
-        await self._write_guild_gifts(gifts)
+        # THE GIFT WRITE IS AN OPTIONAL ROUTE IN THIS PASS, AND IT GETS
+        # THE AUCTION ROUTE'S RULE (#4391, the rule #3615 set in
+        # `_run_itemplan_auction`): its holder-walk read re-raises a
+        # database read timeout, and one slow read used to end the whole
+        # vendor pass here, before the gear hand-off, the equip pass or a
+        # single sale queued below - measured live on 2026-12-18 for
+        # family Zug, whose leader stood on 1 free slot with stacks a
+        # vendor would buy. The timeout cannot prove a gift insert did
+        # not land; the writer's own recent-keys read is what keeps a
+        # landed gift from being written twice next pass. Every other
+        # failure, database or programmer, propagates with its traceback.
+        try:
+            await self._write_guild_gifts(gifts)
+        except pymysql.err.MySQLError as exc:
+            if not readtimeout.is_read_timeout(exc):
+                raise
+            log.warning("clearance gifts: the database timed out (%s); "
+                        "the vendor pass carries on without the gifts", exc)
         pressed = {r.stack.holder for r in given
                    if 0 <= int(free_slots.get(r.stack.holder, -1))
                    <= bag_pressure.TOWN_RUN_FREE_SLOTS}
