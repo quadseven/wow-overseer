@@ -33,6 +33,31 @@ class AvoidedZonePlan(unittest.TestCase):
             (("Idle", {"zones": [51]}, 1000 + deathavoid.KEEP_SECONDS),), out.writes
         )
 
+    def test_a_rover_across_zones_writes_the_whole_set(self):
+        """#4341: the memo carries every zone a day of same-level deaths took.
+
+        Measured on the dev realm on 2026-12-17: a member dying 20 times in a
+        day over six zones, never twelve in one, had its memo dropped and both
+        gates the contract ships left with an empty set."""
+        rows = [
+            {
+                "name": "Rover",
+                "zone": (51, 28, 25)[i % 3],
+                "map": 0,
+                "level": 53,
+                "killer": "Grind",
+                "age": 60 + i * 6000,
+            }
+            for i in range(12)
+        ]
+        zones = deathloop.avoided_zones(rows, {"Rover": 53})
+        self.assertEqual({"Rover": {25, 28, 51}}, zones)
+        out = deathavoid.plan(zones, ["Rover"], {}, 1000)
+        self.assertEqual(
+            (("Rover", {"zones": [25, 28, 51]}, 1000 + deathavoid.KEEP_SECONDS),),
+            out.writes,
+        )
+
     def test_a_contract_stands_through_a_restart_and_a_late_family_pass(self):
         """#3664: the memo written before a restart must still cover the gap.
 

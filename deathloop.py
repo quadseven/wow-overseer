@@ -362,6 +362,42 @@ def risks(rows, levels=None) -> dict:
     return out
 
 
+def _rover_zones(deaths, level_now) -> set:
+    """The zones a day of same-level deaths spread over zones leaves avoided.
+
+    A ROVER (#4341). Measured on the dev realm on 2026-12-17: a level-53
+    member died 20 times in a day over six zones - six in Western
+    Plaguelands, four each in Searing Gorge and Blasted Lands, two each in
+    Blackrock Mountain, Burning Steppes and Badlands - never twelve in one,
+    and the level 52->53 gain had reset each zone's same-level window. So the
+    per-zone rules below returned nothing, the memo plan dropped its
+    death_avoid_zones row, and both gates the contract ships - the life loop's
+    withhold for a member standing in an avoided zone and the module's
+    avoidedZones chooser - were left an empty set while the member went on
+    dying in every one of the zones (138 deaths in four days). The day's rule
+    reads the member's whole death list too: the streak of deaths at the
+    newest death's level (ended by the first death at another level, like the
+    slow rule counts) within SLOW_WINDOW_SECONDS of the newest one, at
+    SLOW_MIN_DEATHS or more, holds out every zone that took one of them. The
+    streak's anchor is the member's newest death, AVOID_SECONDS old at most -
+    a day without a death anywhere ends it - and the member's level now
+    differing from the streak's clears it, as a level gain clears every rule
+    here. Pure."""
+    newest = deaths[0]
+    if newest.age > AVOID_SECONDS:
+        return set()
+    if level_now is not None and int(level_now) != newest.level:
+        return set()
+    streak = []
+    for d in deaths:
+        if d.level != newest.level or d.age - newest.age > SLOW_WINDOW_SECONDS:
+            break
+        streak.append(d)
+    if len(streak) < SLOW_MIN_DEATHS:
+        return set()
+    return {d.zone for d in streak if d.zone}
+
+
 def avoided_zones(rows, levels=None) -> dict:
     """name -> the zones a formed loop leaves avoided until a level gain.
 
@@ -371,7 +407,11 @@ def avoided_zones(rows, levels=None) -> dict:
     (the member's level now differs from the loop's) clears the avoidance, and
     so does AVOID_SECONDS without a death in the zone. The slow rule counts
     too (#3664): a member dying a dozen times a day in one zone, never five in
-    an hour, is still held out of it for the same bound."""
+    an hour, is still held out of it for the same bound. And the rover rule
+    (#4341) counts the member's whole day: a dozen same-level deaths spread
+    over zones - none of them twelve in one, so no per-zone rule fires - hold
+    out every zone that took one. The stuck listing stays zone-keyed: this
+    widens only what the contract holds out, never what a reader lists."""
     levels = levels or {}
     out = {}
     for name, deaths in _deaths_of(rows).items():
@@ -387,7 +427,7 @@ def avoided_zones(rows, levels=None) -> dict:
                 _zone_loop(name, zone_deaths, levels.get(name)) is not None
                 or _slow_zone_loop(name, zone_deaths, levels.get(name)) is not None
             )
-        }
+        } | _rover_zones(deaths, levels.get(name))
         if zones:
             out[name] = zones
     return out
