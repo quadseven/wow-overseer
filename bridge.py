@@ -41217,6 +41217,35 @@ def _expected_auction_copper(holder: str, row: dict):
         return None
 
 
+def _failed_listing_count(row: dict):
+    """How many auction listings of this instance were applied and came back
+    unsold: the `list` commands the core carried out for its guid, counted
+    the way the item plan counts them (`itemplan_data.LISTING_HISTORY_SQL`).
+    None when the read fails, which keeps the item shelved rather than
+    vendored on a guess (the `failed_listings` judge of `lootpolicy.decide`,
+    #3731)."""
+    try:
+        guid = int(row.get("item_guid") or 0)
+        if guid <= 0:
+            return None
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS listings FROM overseer_command "
+                "WHERE kind = 'auction' AND command LIKE 'list guid:%%' "
+                "AND status IN ('applied', 'delivered') "
+                "AND SUBSTRING_INDEX(SUBSTRING_INDEX(command, 'guid:', -1), "
+                "' ', 1) = %s",
+                (str(guid),),
+            )
+            found = cur.fetchone()
+        return int(found["listings"]) if found else None
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: cannot read the listing history of %s, "
+                      "so it is shelved",
+                      row.get("name") or row.get("item_guid"))
+        return None
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -41239,6 +41268,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         upgrade=lambda item: _rare_wanted_by(holder, item),
         auction_value=lambda item: _expected_auction_copper(holder, item),
         enchanters=guild_enchanters,
+        failed_listings=lambda item: _failed_listing_count(item),
     )
 
 
