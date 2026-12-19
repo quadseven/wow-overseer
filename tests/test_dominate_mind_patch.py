@@ -163,7 +163,9 @@ class DominateMindPinnedSourceTest(unittest.TestCase):
             check=True,
         ).stdout
 
-    def test_the_unpatched_pin_has_no_charmed_teammate_rule_in_the_candidate_check(self):
+    def test_the_unpatched_pin_has_no_charmed_teammate_rule_in_the_candidate_check(
+        self,
+    ):
         body = self.pinned_file(TARGET)
         possible = body.split("bool AttackersValue::IsPossibleTarget", 1)[1]
         possible = possible.split("bool AttackersValue::IsValidTarget", 1)[0]

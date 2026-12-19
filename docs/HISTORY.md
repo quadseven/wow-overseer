@@ -40,7 +40,16 @@ build here reads any of them (`.dockerignore` drops the directory):
   The realm tree already carries the Shazzrah Gate retake as its patch
   `0055`, and the two conflict.
 - `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
-  Impending Doom first (#2107). Not yet in the realm tree.
+  Impending Doom first (#2107). The realm tree carries it as `0062`, with
+  identical content.
+- `0026`: a mind-controlled teammate (Dominate Mind from Lucifron's Flamewaker
+  Protectors) is never an attack or taunt target: `AttackersValue::IsPossibleTarget`
+  refuses a charmed player of the bot's own team (#2107). Not yet in the realm
+  tree. It applies to the pin and after the realm series.
+- `0054`, `0055`: byte-identical copies of the realm patches of the same names,
+  Gehennas' Curse first for a curse dispel and the Shazzrah Gate main-tank
+  retake with its 3000 ms window (#2107). They are the realm's own, so the
+  tests read them and an opt-in check compares them with the realm tree.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

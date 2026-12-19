@@ -1,0 +1,39 @@
+Subject: [PATCH] Molten Core: a mind-controlled teammate is never an attack target
+
+WHY THIS PATCH EXISTS
+
+Lucifron's two Flamewaker Protectors (creature 12119) cast Dominate Mind
+(spell 20604). The charmed raider turns hostile to the bots for the length
+of the charm. The pinned mod-playerbots (40884e9) already refuses it for
+healing (PartyMemberToHeal requires !player->IsCharmed()) and drops it once
+it has become the current target (InvalidTargetValue). The candidate list is
+the gap: AttackersValue::IsPossibleTarget feeds the damage, tank and taunt
+target values and has no rule for a charmed player, so a PvP-flagged one
+passes every check there and can be picked.
+
+WHAT IT CHANGES
+
+AttackersValue::IsPossibleTarget returns false for a charmed player of the
+bot's own team, matched by original team (GetTeamId(true)) as
+InvalidTargetValue does, because the charm swaps the faction. The rule sits
+ahead of the relationship, PvP, unflagged-player and creature checks. Enemy
+players, charmed enemies and every creature are untouched.
+
+---
+diff --git a/src/Ai/Base/Value/AttackersValue.cpp b/src/Ai/Base/Value/AttackersValue.cpp
+index ffb9574..01773af 100644
+--- a/src/Ai/Base/Value/AttackersValue.cpp
++++ b/src/Ai/Base/Value/AttackersValue.cpp
+@@ -161,6 +161,12 @@ bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range
+         attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_MAGIC))
+         return false;
+ 
++    // A mind-controlled teammate (Dominate Mind from Lucifron's Flamewaker Protectors) turns hostile to the bots for
++    // as long as the charm lasts, but it is still a raid member: never an attack or taunt target.
++    if (attacker->IsPlayer() && attacker->IsCharmed() &&
++        attacker->ToPlayer()->GetTeamId(true) == bot->GetTeamId(true))
++        return false;
++
+     // Relationship checks
+     if (attacker->IsFriendlyTo(bot))
+         return false;
