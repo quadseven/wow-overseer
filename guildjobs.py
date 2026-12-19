@@ -7641,19 +7641,18 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
     """(walk row, place) from the member's hearth home to a hub flight master
     outside the current loop and earlier avoided zones, or None.
 
-    None without a world read, for a roster family member (levelroute walks
-    those), with the home unread, when the hub is reached only by a crossing or
-    an orb, when the member's home is already at the hub, or when a level walk
-    to that hub has killed it (deadly_hub_note). A member at the level cap
-    whose chooser refuses falls back to a capped hub choice (_capped_hub_choice).
-    The row is written as a level walk (guildlevel.ACTION), so the level
-    cooldown and the deadly-way read see it."""
+    None without a world read, with the home unread, when the hub is reached
+    only by a crossing or an orb, when the member's home is already at the
+    hub, or when a level walk to that hub has killed it (deadly_hub_note).
+    A member at the level cap whose chooser refuses falls back to a capped
+    hub choice (_capped_hub_choice). The row is written as a level walk
+    (guildlevel.ACTION), so the level cooldown and the deadly-way read see
+    it. Roster family members are included: levelroute only puts the loop's
+    zone last, never out, so the death loop's escape must walk them on."""
     if world is None or loop is None:
         return None
     if cap is None:
         cap = guildcorps.NEAR
-    if m.name in world.roster:
-        return None
     home_map = getattr(m, "home_map", None)
     home_x = getattr(m, "home_x", None)
     home_y = getattr(m, "home_y", None)
