@@ -43,7 +43,9 @@ def crate(guid, x, y, map_id=EASTERN_KINGDOMS):
 
 
 def sticky_world(crates=CRATES, crate_map=EASTERN_KINGDOMS):
-    row = quest(STICKY, HINTERLANDS, 48, min_level=42, prev=650, title="A Sticky Situation")
+    row = quest(
+        STICKY, HINTERLANDS, 48, min_level=42, prev=650, title="A Sticky Situation"
+    )
     row.update(item1=HONEY_RIPPLE, item_count1=10)
     # A creature-given quest in the same zone keeps the zone on the classic list.
     filler = quest(FILLER, HINTERLANDS, 45, title="Filler")
