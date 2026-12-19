@@ -623,6 +623,21 @@ class TheWayOutComesFirstAndNoPassIsLost(unittest.TestCase):
         )
         self.assertEqual([s.action for s in plan.steps], ["hearth"])
 
+    def test_a_member_at_the_bag_floor_below_the_long_wait_makes_room(self):
+        """A member at the bag floor keeps no stood-still hearth while its room
+        step can still act (#4314): the sale is the bounded escape, and a hold
+        in its place would shadow the room step and park the upgrade. Only the
+        long wait hearths it (the test above)."""
+        m = bonk(quests_done=frozenset({1505}), carried=(grey(1),))
+        plan = class_plan(
+            [m],
+            classes=None,
+            equip_room={"Bonk": (1, ROOM_WORDS, 0)},
+            still={"Bonk": standstill.STILL_MINUTES + 10},
+        )
+        self.assertEqual(room_steps(plan), [plan.steps[0]])
+        self.assertNotEqual([s.action for s in plan.steps], ["hearth"])
+
     def test_a_cooling_room_step_leaves_the_pass_to_the_class_quest(self):
         """The red test: on the first fix a cooling room step returned no step
         at all, so the member idled 20 minutes after each sale."""

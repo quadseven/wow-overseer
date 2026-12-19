@@ -30,6 +30,7 @@ import math
 from dataclasses import dataclass
 
 import classic
+import guildrun
 import situation
 
 # Less than this from where it was first read is the same spot: a bot shuffling
@@ -141,6 +142,51 @@ def minutes(anchors, name, now) -> int:
 def all_minutes(anchors, now) -> dict:
     """name -> minutes stood, for every anchored member."""
     return {name: minutes(anchors, name, now) for name in anchors or {}}
+
+
+def _field(m, name, default=None):
+    """Read `name` from a guildjobs.Member (attribute) or a roster dict (key)."""
+    val = getattr(m, name, None)
+    if val is None and hasattr(m, "get"):
+        val = m.get(name, default)
+    return val
+
+
+def classify(m, classes) -> str:
+    """Why a stood-still member is not moving: fighting in place, bag floor,
+    class-quest hold, or no job offered.
+
+    `m` is either a guildjobs.Member (with in_combat/free_slots/quest_log
+    attributes) or a roster dict (with doing/waiting strings). `classes` is
+    the classquest.Book: only quests in it are class quests, so a member is
+    held by a class-quest hold only when its quest_log names one of them.
+    The order matters: a member in combat is fighting in place even if its
+    bags are also full; a member below the bag floor cannot be sent on a job;
+    a member with class quests in its log is held by them; anything else is
+    no job offered.
+    """
+    in_combat = _field(m, "in_combat")
+    if in_combat is None:
+        in_combat = _field(m, "doing", "") == "Fighting"
+    if in_combat:
+        return "fighting in place"
+    free_slots = _field(m, "free_slots")
+    if free_slots is not None and int(free_slots) < guildrun.BAG_ROOM_FREE_SLOTS:
+        return "bag floor"
+    if classes is not None:
+        class_quest_ids = classes.quests
+    else:
+        class_quest_ids = {}
+    quest_log = _field(m, "quest_log") or {}
+    if any(qid in class_quest_ids for qid in quest_log):
+        return "class-quest hold"
+    doing = str(_field(m, "doing", ""))
+    waiting = str(_field(m, "waiting", ""))
+    if doing.startswith("Last class quest hold") or "class quest" in waiting.lower():
+        return "class-quest hold"
+    if "bag" in waiting.lower():
+        return "bag floor"
+    return "no job offered"
 
 
 def memo_entries(
