@@ -30233,12 +30233,21 @@ class Bridge(discord.Client):
                     else:
                         yielded = key in globals().get("_PROF_LOOP_YIELD", ())
                         turn = turns.get(key)
-                        if yielded and turn is not None and not turn.over:
-                            deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
-                            if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                        if yielded:
+                            # A LIVE turn is stale two hours after it began; a
+                            # FINISHED one two hours after it ended or the last
+                            # run did (#2413). Never with a run inside.
+                            names = list(fam["names"])
+                            last = await asyncio.to_thread(
+                                _fetch_last_run_end, names)
+                            now = time.time()
+                            if (tradeturn.yield_stale(last, turn, now)
+                                    and not await self._mid_run(names)):
                                 _PROF_LOOP_YIELD.discard(key)
-                                log.info("trade handoff: %s queue -> trade; deadline %.0f",
-                                         campaignqueue._family(key), deadline)
+                                log.info("trade handoff: %s queue -> trade; "
+                                         "the yield outlasted %d seconds",
+                                         campaignqueue._family(key),
+                                         tradeturn.OWNED_CEILING_SECONDS)
                                 yielded = False
                         if yielded:
                             # A run inside, or a queued slice still within its

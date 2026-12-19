@@ -126,6 +126,20 @@ def ceiling_due(last_run_end, turn: Turn | None, now: float) -> bool:
     return anchor > 0 and now - anchor >= OWNED_CEILING_SECONDS
 
 
+def yield_stale(last_run_end, turn: Turn | None, now: float) -> bool:
+    """Whether a queue's yield has held a family past the ownership ceiling.
+
+    A LIVE turn is stale OWNED_CEILING_SECONDS after it began (#3867). A
+    FINISHED or missing turn is stale when `ceiling_due` holds: a stored yield
+    for a queued run that never opens must not block the next turn for ever
+    (#2413, Grug and Zug on 2026-12-19: both yielded, both last turns finished,
+    no turn in three days). The caller still checks that no run is inside.
+    """
+    if turn is not None and not turn.over:
+        return now >= turn.started + OWNED_CEILING_SECONDS
+    return ceiling_due(last_run_end, turn, now)
+
+
 def needs_facts(last_run_end, turn: Turn | None, now: float | None = None) -> bool:
     """Whether a new turn could start, so the caller must read the run state
     and the trades. False while a turn is live or already taken."""
