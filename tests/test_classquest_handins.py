@@ -86,7 +86,9 @@ class TheLeftoverHandIn(unittest.TestCase):
         self.assertIn("Cenarion Aid", blocked[0])
 
     def test_the_guild_job_writes_the_turnin_row(self):
-        m = priest(x=AID_ENDER["x"] + 10.0, y=AID_ENDER["y"], map_id=AID_ENDER["map_id"])
+        m = priest(
+            x=AID_ENDER["x"] + 10.0, y=AID_ENDER["y"], map_id=AID_ENDER["map_id"]
+        )
         steps = class_steps(class_plan([m], aid_book()))
         self.assertEqual(len(steps), 1)
         self.assertEqual(steps[0].rows[0].command, "turnin quest:%d" % CENARION_AID)
