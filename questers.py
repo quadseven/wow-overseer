@@ -2444,9 +2444,19 @@ def _unused_use_spots(member, qid, quest, object_left=frozenset()) -> tuple:
     any map, that a crossing to them is priced on (`_hunt`, `_unhuntable`). An
     objective it has counted enough of, and a spawn it leaves for now, are not
     among them. A quest whose only objectives are gameobjects on the other
-    continent was never crossed to (quest 900, #3952)."""
+    continent was never crossed to (quest 900, #3952).
+
+    A CHEST THAT HOLDS AN ITEM IS CROSSED TO TOO (#2553). `chest_spots` is
+    the chests on the quester's own map; a quest whose only source is a chest
+    on the other continent (quest 77's supply crates, in The Hinterlands) was
+    never crossed to, so Gorvash held it in Winterspring for good. The chests
+    of an item the quester is still short of count here as well."""
     progress = member.quest_objectives.get(qid, {})
-    spots = []
+    spots = [
+        spot
+        for _use, spot in chest_spots(member, qid, quest)
+        if spot.guid not in object_left
+    ]
     for use in quest.uses:
         if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
             continue
