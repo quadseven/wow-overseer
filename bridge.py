@@ -6111,13 +6111,9 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             libram_marks = ", ".join(["%s"] * len(librams))
             try:
                 cur.execute(
-                    "SELECT c.name AS name, ii.itemEntry AS entry, "  # noqa: S608
-                    "SUM(ii.count) AS cnt "
-                    "FROM characters c "
-                    "JOIN character_inventory ci ON ci.guid = c.guid "
-                    "JOIN item_instance ii ON ii.guid = ci.item "
-                    f"WHERE c.name IN ({holes}) AND ii.itemEntry IN ({libram_marks}) "
-                    "GROUP BY c.name, ii.itemEntry",
+                    dungeonquests.CARRIED_LIBRAMS_SQL.format(
+                        holes=holes, librams=libram_marks
+                    ),
                     (*names, *librams),
                 )
                 for row in cur.fetchall():
