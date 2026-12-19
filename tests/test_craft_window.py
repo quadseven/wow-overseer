@@ -177,6 +177,107 @@ class ThePlanner(unittest.TestCase):
         self.assertEqual(cr.CRAFT_WINDOW_LOG_KEEP, len(state.log))
 
 
+BEFORE = {"mining": 43, "blacksmithing": 24}
+
+
+def with_points(points):
+    return cr.CraftWindowFacts(roster=HOME.roster, points=points)
+
+
+class ThePointsProof(unittest.TestCase):
+    """Box 4 of #2369: the log row of a window carries the crafter's Mining
+    and Blacksmithing points before and after it, and names a window with no
+    gain as a failure with its time range."""
+
+    def _close(self, before, after, at=None):
+        standing = cr.plan_craft_window(fresh(), with_points(before), NOW).state
+        end = NOW + cr.CRAFT_WINDOW_MAX_SECONDS
+        return cr.plan_craft_window(
+            standing, with_points(after), end if at is None else at
+        )
+
+    def test_the_open_row_keeps_its_five_keys_and_the_state_keeps_the_baseline(self):
+        got = cr.plan_craft_window(fresh(), with_points(BEFORE), NOW)
+        self.assertEqual(
+            {"family", "phase", "start", "end", "reason"}, set(got.row)
+        )
+        self.assertEqual(BEFORE, got.state.points_start)
+
+    def test_a_window_that_gains_points_closes_with_a_gain_verdict(self):
+        after = {"mining": 47, "blacksmithing": 25}
+        row = self._close(BEFORE, after).row
+        self.assertEqual(BEFORE, row["points_before"])
+        self.assertEqual(after, row["points_after"])
+        self.assertEqual(5, row["gain"])
+        self.assertEqual(cr.CRAFT_WINDOW_VERDICT_GAIN, row["verdict"])
+        self.assertEqual(NOW, row["start"])
+        self.assertEqual(NOW + cr.CRAFT_WINDOW_MAX_SECONDS, row["end"])
+
+    def test_a_window_with_no_gain_is_named_a_failure_with_its_time_range(self):
+        row = self._close(BEFORE, dict(BEFORE)).row
+        self.assertEqual(0, row["gain"])
+        self.assertEqual(cr.CRAFT_WINDOW_VERDICT_NO_GAIN, row["verdict"])
+        self.assertEqual(NOW, row["start"])
+        self.assertEqual(NOW + cr.CRAFT_WINDOW_MAX_SECONDS, row["end"])
+
+    def test_a_missing_read_on_either_side_is_unread_never_a_gain(self):
+        for before, after in (
+            (None, BEFORE),
+            (BEFORE, None),
+            (None, None),
+            ({"mining": 43}, BEFORE),
+            (BEFORE, {"mining": 50}),
+        ):
+            with self.subTest(before=before, after=after):
+                row = self._close(before, after).row
+                self.assertEqual(cr.CRAFT_WINDOW_VERDICT_UNREAD, row["verdict"])
+                self.assertIsNone(row["gain"])
+
+    def test_an_early_exit_and_a_late_tick_both_carry_the_points(self):
+        after = {"mining": 44, "blacksmithing": 24}
+        standing = cr.plan_craft_window(fresh(), with_points(BEFORE), NOW).state
+        gone = cr.plan_craft_window(
+            standing, cr.CraftWindowFacts(roster=frozenset(), points=after), NOW + 60
+        ).row
+        self.assertEqual(cr.CRAFT_WINDOW_REASON_GONE, gone["reason"])
+        self.assertEqual(1, gone["gain"])
+        late = self._close(BEFORE, after, NOW + cr.CRAFT_WINDOW_MAX_SECONDS + 500).row
+        self.assertEqual(NOW + cr.CRAFT_WINDOW_MAX_SECONDS, late["end"])
+        self.assertEqual(1, late["gain"])
+
+    def test_a_skill_that_fell_is_not_a_gain(self):
+        row = self._close(BEFORE, {"mining": 40, "blacksmithing": 24}).row
+        self.assertEqual(cr.CRAFT_WINDOW_VERDICT_NO_GAIN, row["verdict"])
+        self.assertEqual(-3, row["gain"])
+
+    def test_the_baseline_round_trips_the_memo_and_the_page(self):
+        planned = cr.plan_craft_window(fresh(), with_points(BEFORE), NOW)
+        value = json.loads(json.dumps(cr.craft_window_encode(planned.state)))
+        self.assertEqual(
+            BEFORE, cr.craft_window_decode(FAMILY, value).points_start
+        )
+        page = cr.craft_window_page(
+            [{"subject": FAMILY, "value": value, "since": NOW}], NOW + 10
+        )
+        self.assertEqual(BEFORE, page[0]["points_start"])
+
+    def test_an_old_memo_without_points_still_decodes_and_closes_unread(self):
+        old = {"crafter": CRAFTER, "started": NOW, "ends": NOW + 60,
+               "last_end": None, "log": []}
+        state = cr.craft_window_decode(FAMILY, old)
+        self.assertIsNone(state.points_start)
+        row = cr.plan_craft_window(state, with_points(BEFORE), NOW + 61).row
+        self.assertEqual(cr.CRAFT_WINDOW_VERDICT_UNREAD, row["verdict"])
+
+    def test_junk_points_in_a_memo_decode_to_none(self):
+        for junk in ("x", [1], {"mining": "a", "blacksmithing": 1}, {"mining": True}):
+            with self.subTest(junk=junk):
+                value = {"started": NOW, "ends": NOW + 60, "points_start": junk}
+                self.assertIsNone(
+                    cr.craft_window_decode(FAMILY, value).points_start
+                )
+
+
 class TheSwitch(unittest.TestCase):
     def test_off_unless_explicitly_on(self):
         self.assertFalse(cr.craft_window_enabled({}))
