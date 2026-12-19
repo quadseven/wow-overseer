@@ -198,9 +198,7 @@ class ThePointsProof(unittest.TestCase):
 
     def test_the_open_row_keeps_its_five_keys_and_the_state_keeps_the_baseline(self):
         got = cr.plan_craft_window(fresh(), with_points(BEFORE), NOW)
-        self.assertEqual(
-            {"family", "phase", "start", "end", "reason"}, set(got.row)
-        )
+        self.assertEqual({"family", "phase", "start", "end", "reason"}, set(got.row))
         self.assertEqual(BEFORE, got.state.points_start)
 
     def test_a_window_that_gains_points_closes_with_a_gain_verdict(self):
@@ -253,17 +251,20 @@ class ThePointsProof(unittest.TestCase):
     def test_the_baseline_round_trips_the_memo_and_the_page(self):
         planned = cr.plan_craft_window(fresh(), with_points(BEFORE), NOW)
         value = json.loads(json.dumps(cr.craft_window_encode(planned.state)))
-        self.assertEqual(
-            BEFORE, cr.craft_window_decode(FAMILY, value).points_start
-        )
+        self.assertEqual(BEFORE, cr.craft_window_decode(FAMILY, value).points_start)
         page = cr.craft_window_page(
             [{"subject": FAMILY, "value": value, "since": NOW}], NOW + 10
         )
         self.assertEqual(BEFORE, page[0]["points_start"])
 
     def test_an_old_memo_without_points_still_decodes_and_closes_unread(self):
-        old = {"crafter": CRAFTER, "started": NOW, "ends": NOW + 60,
-               "last_end": None, "log": []}
+        old = {
+            "crafter": CRAFTER,
+            "started": NOW,
+            "ends": NOW + 60,
+            "last_end": None,
+            "log": [],
+        }
         state = cr.craft_window_decode(FAMILY, old)
         self.assertIsNone(state.points_start)
         row = cr.plan_craft_window(state, with_points(BEFORE), NOW + 61).row
@@ -273,9 +274,7 @@ class ThePointsProof(unittest.TestCase):
         for junk in ("x", [1], {"mining": "a", "blacksmithing": 1}, {"mining": True}):
             with self.subTest(junk=junk):
                 value = {"started": NOW, "ends": NOW + 60, "points_start": junk}
-                self.assertIsNone(
-                    cr.craft_window_decode(FAMILY, value).points_start
-                )
+                self.assertIsNone(cr.craft_window_decode(FAMILY, value).points_start)
 
 
 class TheSwitch(unittest.TestCase):
@@ -494,6 +493,156 @@ class TheQueueAndTravelRelease(unittest.TestCase):
                 start = self.source.index(reader)
                 body = self.source[start : start + 4000]
                 self.assertNotIn("_craft_window_tick", body)
+
+
+class _SkillErr(Exception):
+    pass
+
+
+class _TickCursor:
+    """Answers the tick's reads by SQL text: the skills read, the live-run
+    leaders, and nothing else."""
+
+    def __init__(self, db):
+        self.db = db
+        self.rows = []
+
+    def execute(self, sql, args=None):
+        if "character_skills" in sql:
+            if self.db["skills_fail"]:
+                raise _SkillErr("skills read failed")
+            self.rows = [
+                {"skill": skill, "value": value}
+                for skill, value in self.db["skills"].items()
+            ]
+        else:
+            self.rows = []
+
+    def fetchall(self):
+        return self.rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _TickConn:
+    def __init__(self, db):
+        self.db = db
+
+    def cursor(self):
+        return _TickCursor(self.db)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TheTickSeam(unittest.TestCase):
+    """The real `_craft_window_points` and `_craft_window_tick`, exec'd with a
+    fake store: one tick opens the window and keeps the baseline in the memo,
+    a later tick closes it with the gain, and a failed skill read moves
+    nothing but the verdict."""
+
+    def setUp(self):
+        self.db = {
+            "skills": {186: 43, 164: 24},
+            "skills_fail": False,
+            "memo": None,
+            "writes": [],
+        }
+        db = self.db
+
+        def memo_upsert(kind, subject, value, since, expires):
+            db["memo"] = value
+            db["writes"].append((kind, subject, value))
+
+        ns = {
+            "craft_rhythm": cr,
+            "log": types.SimpleNamespace(
+                info=lambda *a, **k: None,
+                warning=lambda *a, **k: None,
+                exception=lambda *a, **k: None,
+            ),
+            "_connect": lambda: _TickConn(db),
+            "pymysql": types.SimpleNamespace(
+                err=types.SimpleNamespace(MySQLError=_SkillErr),
+            ),
+            "_craft_window_memos": lambda: {FAMILY: db["memo"]} if db["memo"] else {},
+            "_fetch_queue_roster": lambda: [
+                {"name": n, "family": FAMILY} for n in ("Grug", "Og", "Ugga")
+            ],
+            "_LIVE_RUN_LEADERS_SQL": "SELECT leader_name FROM runs",
+            "_guild_run_members_out": lambda: set(),
+            "_jobs_of": lambda names: {},
+            "_town_errand_active": lambda names: False,
+            "_memo_upsert": memo_upsert,
+            "CRAFT_WINDOW_MEMO_KIND": cr.CRAFT_WINDOW_MEMO_KIND,
+        }
+        for name in ("_craft_window_points", "_craft_window_tick"):
+            module = ast.Module(body=[_bridge_function(name)], type_ignores=[])
+            exec(compile(module, "bridge.py", "exec"), ns)  # noqa: S102
+        self.ns = ns
+        self._env = dict(cr.os.environ)
+        cr.os.environ[cr.CRAFT_WINDOW_ENV] = "on"
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        cr.os.environ.clear()
+        cr.os.environ.update(self._env)
+
+    def test_the_points_read_names_both_skills_and_the_crafter(self):
+        self.assertEqual(
+            {"mining": 43, "blacksmithing": 24},
+            self.ns["_craft_window_points"]("Grug"),
+        )
+        self.db["skills"].pop(164)
+        self.assertIsNone(self.ns["_craft_window_points"]("Grug"))
+        self.db["skills_fail"] = True
+        self.assertIsNone(self.ns["_craft_window_points"]("Grug"))
+
+    def test_open_then_close_logs_the_gain_from_the_two_reads(self):
+        tick = self.ns["_craft_window_tick"]
+        tick(NOW)
+        self.assertEqual(
+            {"mining": 43, "blacksmithing": 24}, self.db["memo"]["points_start"]
+        )
+        self.db["skills"] = {186: 46, 164: 25}
+        end = NOW + cr.CRAFT_WINDOW_MAX_SECONDS
+        tick(end + 30)
+        row = self.db["memo"]["log"][-1]
+        self.assertEqual(4, row["gain"])
+        self.assertEqual("gain", row["verdict"])
+        self.assertEqual((NOW, end), (row["start"], row["end"]))
+        self.assertEqual(2, len(self.db["writes"]))
+
+    def test_a_window_with_no_gain_is_logged_as_the_failure(self):
+        tick = self.ns["_craft_window_tick"]
+        tick(NOW)
+        tick(NOW + cr.CRAFT_WINDOW_MAX_SECONDS)
+        row = self.db["memo"]["log"][-1]
+        self.assertEqual("no gain", row["verdict"])
+
+    def test_a_failed_skill_read_still_moves_the_window_and_says_unread(self):
+        tick = self.ns["_craft_window_tick"]
+        self.db["skills_fail"] = True
+        tick(NOW)
+        self.assertIsNone(self.db["memo"]["points_start"])
+        self.assertEqual(1, len(self.db["writes"]))
+        self.db["skills_fail"] = False
+        tick(NOW + cr.CRAFT_WINDOW_MAX_SECONDS)
+        row = self.db["memo"]["log"][-1]
+        self.assertEqual("unread", row["verdict"])
+        self.assertIsNone(row["gain"])
+
+    def test_the_switch_off_reads_and_writes_nothing(self):
+        cr.os.environ[cr.CRAFT_WINDOW_ENV] = "off"
+        self.assertEqual([], self.ns["_craft_window_tick"](NOW))
+        self.assertEqual([], self.db["writes"])
 
 
 if __name__ == "__main__":

@@ -4681,6 +4681,32 @@ def _craft_window_withholds(names, keyword):
     return reason
 
 
+def _craft_window_points(crafter):
+    """The crafter's Mining and Blacksmithing points now, as
+    {"mining": n, "blacksmithing": n}, or None when the read fails or a skill
+    has no row (box 4 of #2369). One read-only SELECT; `character_skills` is
+    the last save, which is what the professions page shows too. A None never
+    stops a window from moving: it only makes the log row say `unread`."""
+    skills = craft_rhythm.CRAFT_WINDOW_POINT_SKILLS
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT k.skill, k.value FROM characters c "
+                "JOIN character_skills k ON k.guid = c.guid "
+                "WHERE c.name = %s AND k.skill IN (%s, %s)",
+                (crafter, *skills.values()),
+            )
+            rows = cur.fetchall()
+    except pymysql.err.MySQLError:
+        log.exception("craft window: %s's points could not be read; the "
+                      "window row will say unread", crafter)
+        return None
+    by_id = {int(r["skill"]): int(r["value"]) for r in rows}
+    return craft_rhythm.craft_window_points(
+        {name: by_id.get(skill) for name, skill in skills.items()}
+    )
+
+
 def _craft_window_tick(now=None) -> list:
     """Advance every scheduled family's craft window once (#2369).
 
@@ -4730,6 +4756,7 @@ def _craft_window_tick(now=None) -> list:
             in_run=family in live or crafter in guild_out,
             armed=armed,
             town_active=_town_errand_active(members),
+            points=_craft_window_points(crafter),
         )
         step = craft_rhythm.plan_craft_window(old, facts, now)
         if step.row is not None:
