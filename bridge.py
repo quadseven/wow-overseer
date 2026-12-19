@@ -26861,6 +26861,7 @@ class Bridge(discord.Client):
                 if standing and signal is not None:
                     intent = await asyncio.to_thread(signal, leader)
                 if (intent is not None and clear is not None
+                        and now - state.go_aimed_at >= TOWN_ERRAND_SETTLE_SECONDS
                         and townerrand.walk_ended(
                             standing, _hub_aim(hub), *intent)):
                     await asyncio.to_thread(clear, leader, standing)
@@ -26868,7 +26869,7 @@ class Bridge(discord.Client):
                 else:
                     aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
-                state = townerrand.aimed(state)
+                state = townerrand.aimed(state, now)
         if _TOWN_ERRANDS.get(key) is not stored:
             # RELEASED WHILE THIS PASS RAN (#3731). Written back, the released
             # errand kept the family's one travel column with nobody at the

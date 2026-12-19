@@ -257,6 +257,10 @@ class State:
     # how many times the aim was found cleared since the leader last gained
     # GO_PROGRESS_YARDS (#2151): a walk that restarts is not a walk.
     go_aimed: bool = False
+    # When the aim was first written on this walk: `walk_eded()` may not treat
+    # a standing aim as a finished walk until this has settled, so a freshly
+    # written aim is not mistaken for one that ended (#4312).
+    go_aimed_at: float = 0.0
     go_restarts: int = 0
     # How a bag-room errand makes room: '' is the vendor, else ROUTE_BANKER or
     # ROUTE_VAULT (`bank_route`). The hub is then that counter, not a mailbox.
@@ -1062,10 +1066,14 @@ def choose_aim(
     return dict(stop)
 
 
-def aimed(state: State) -> State:
+def aimed(state: State, now: float) -> State:
     """The errand once its aim for the leader was written: from now on a
-    cleared column is a walk that ended, not one that never began."""
-    return state if state.go_aimed else replace(state, go_aimed=True)
+    cleared column is a walk that ended, not one that never began. `now`
+    records when the aim was first written, so `walk_eded()` can wait for the
+    aim to settle before mistaking a fresh walk for a finished one."""
+    if state.go_aimed:
+        return state
+    return replace(state, go_aimed=True, go_aimed_at=now)
 
 
 def hearthing(state: State, now: float) -> State:
