@@ -242,6 +242,14 @@ SELL_COOLDOWN_MINUTES = 20
 # Four hours keeps a day under ten asks (24*60/240 = 6), matching the corps
 # collect and shop backoffs (guildcorps.FULL_BAGS_COLLECT_MINUTES).
 BAG_HUNT_RETRY_MINUTES = 4 * 60
+# The free general slots a read must show to end that wait early (#3021): the
+# slot the hunted item needs, and the room for what else the corpse carries
+# (a quest-item kill looted its cloth first and left the item on the body).
+# SELL_FLOOR free slots is where a sale starts, so this many after one is a
+# sale that made room. It ends the wait only when this is the one refusal in
+# the window: a second refusal means the core and the read disagree, and that
+# one keeps the whole window.
+BAG_HUNT_RELEASE_SLOTS = 4
 # A quester's crossing row has its own source action (quest takes, hand-ins
 # and hunts are ACTION), so it shares the one crossing clock and the walls of
 # the class quest's and the level step's crossings (guildjobs.CROSS_ACTIONS).
@@ -1859,10 +1867,13 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
 def bags_full_hunt(name, tried, free_slots=None) -> bool:
     """Whether a full-bag hunt refusal still holds this quester.
 
-    The free-slot read cannot release this hold: the core has already refused
-    the hunt for bag room, which can disagree with the bridge's slot count.
     The sale step gets a chance to make room, then the bounded retry prevents
-    the same refusal from recurring every pass.
+    the same refusal from recurring every pass. A read of
+    BAG_HUNT_RELEASE_SLOTS free general slots or more ends the hold early, but
+    only for the first refusal in the window: the core has already refused the
+    hunt for bag room, which can disagree with the bridge's slot count, and a
+    second refusal inside the window keeps the full retry window whatever the
+    read says. A smaller read never releases it.
     """
     refusals_seen = 0
     for a in tried or ():
@@ -1871,6 +1882,12 @@ def bags_full_hunt(name, tried, free_slots=None) -> bool:
         if classhunt.is_hunt_row(a.command) and classhunt.BAGS_FULL_REASON in a.reason:
             refusals_seen += 1
     if not refusals_seen:
+        return False
+    if (
+        refusals_seen == 1
+        and free_slots is not None
+        and int(free_slots) >= BAG_HUNT_RELEASE_SLOTS
+    ):
         return False
     return True
 
