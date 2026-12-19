@@ -4694,7 +4694,7 @@ def _craft_window_points(crafter):
                 "SELECT k.skill, k.value FROM characters c "
                 "JOIN character_skills k ON k.guid = c.guid "
                 "WHERE c.name = %s AND k.skill IN (%s, %s)",
-                (crafter, *skills.values()),
+                (crafter, skills["mining"], skills["blacksmithing"]),
             )
             rows = cur.fetchall()
     except pymysql.err.MySQLError:
