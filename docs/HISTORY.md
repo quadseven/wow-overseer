@@ -41,6 +41,14 @@ build here reads any of them (`.dockerignore` drops the directory):
   `0055`, and the two conflict.
 - `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
   Impending Doom first (#2107). Not yet in the realm tree.
+- `0026` to `0029`: guild chat realism (#1642). Suggest-faction broadcasts
+  name a faction the speaker actually has below exalted and its real rank
+  word; guilded bots no longer speak the four guild-seeking suggest rows;
+  the spec formatter answers in plain words instead of link fragments with
+  no link head; guild broadcasts of the global-chance suggest message hold
+  a per-speaker window, `Playerbots.BroadcastGuildCooldownSeconds`
+  (default 300, 0 disables). Written here; the tests apply the four to the
+  pinned fork in order. Not yet in the realm tree.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

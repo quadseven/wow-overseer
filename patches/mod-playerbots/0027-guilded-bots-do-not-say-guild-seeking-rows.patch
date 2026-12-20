@@ -1,0 +1,134 @@
+Subject: [PATCH] a guilded speaker never says a guild-seeking suggest row
+
+WHY THIS PATCH EXISTS
+
+The suggest broadcasts (suggest_something, suggest_something_toxic,
+suggest_toxic_links) fired without any check that the line fits the speaker's
+state (issue 1642). Rows 741, 743, 801 and 816 seek a guild - "is looking for
+guild", "wants to join a good guild", "any guilds willing to carry", "any
+leveling guilds out there" - and a guilded bot said them in guild chat. The
+live row prune (#1640) removes those four rows; a guilded speaker must stay
+quiet on the premise regardless of what the table carries.
+
+WHAT IT DOES
+
+SuggestRowFitsSpeaker reads the resolved text: a row whose text carries a
+guild-seeking premise is not said by a speaker that is in a guild. The gate
+runs in all three suggest broadcasters, so the check covers any row carrying
+the premise rather than deleting rows one at a time.
+
+WHEN THIS PATCH SHOULD BE DELETED
+
+When the fork's suggest broadcasters check the resolved row against the
+speaker's state themselves.
+
+
+diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
+index 32ec044..9f69855 100644
+--- a/src/Util/BroadcastHelper.cpp
++++ b/src/Util/BroadcastHelper.cpp
+@@ -13,6 +13,7 @@
+ #include "SharedDefines.h"
+ 
+ #include <algorithm>
++#include <cctype>
+ 
+ BroadcastHelper::BroadcastHelper() {}
+ 
+@@ -893,6 +894,36 @@ bool BroadcastHelper::BroadcastSuggestSell(PlayerbotAI* botAI, ItemTemplate cons
+     return false;
+ }
+ 
++namespace
++{
++    // The guild-seeking premises the suggestion rows carry (#1642). Matched
++    // lowercase against the resolved text, so the check is a state check on
++    // the row a speaker is about to say, not a delete-list of row ids.
++    char const* const guildSeekingPremises[] = {
++        "is looking for guild",
++        "wants to join a good guild",
++        "any guilds willing to carry",
++        "any leveling guilds out there",
++    };
++}
++
++bool BroadcastHelper::SuggestRowFitsSpeaker(std::string const& text, Player* bot)
++{
++    if (!bot->GetGuildId())
++        return true;
++
++    std::string lowered = text;
++    std::transform(
++        lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
++    for (char const* premise : guildSeekingPremises)
++    {
++        if (lowered.find(premise) != std::string::npos)
++            return false;
++    }
++
++    return true;
++}
++
+ bool BroadcastHelper::BroadcastSuggestSomething(PlayerbotAI* botAI, Player* bot)
+ {
+     if (!sPlayerbotAIConfig.EnableBroadcasts)
+@@ -910,9 +941,13 @@ bool BroadcastHelper::BroadcastSuggestSomething(PlayerbotAI* botAI, Player* bot)
+         placeholders["%my_race"] = botAI->GetChatHelper()->FormatRace(bot->getRace());
+         placeholders["%my_level"] = std::to_string(bot->GetLevel());
+ 
++        std::string const text = PlayerbotTextMgr::instance().GetBotText("suggest_something", placeholders);
++        if (!SuggestRowFitsSpeaker(text, bot))
++            return false;
++
+         return BroadcastToChannelWithGlobalChance(
+             botAI,
+-            PlayerbotTextMgr::instance().GetBotText("suggest_something", placeholders),
++            text,
+             { {TO_GUILD, 10}, {TO_WORLD, 70}, {TO_GENERAL, 100} }
+         );
+     }
+@@ -942,9 +977,13 @@ bool BroadcastHelper::BroadcastSuggestSomethingToxic(PlayerbotAI* botAI, Player*
+         placeholders["%my_race"] = botAI->GetChatHelper()->FormatRace(bot->getRace());
+         placeholders["%my_level"] = std::to_string(bot->GetLevel());
+ 
++        std::string const text = PlayerbotTextMgr::instance().GetBotText("suggest_something_toxic", placeholders);
++        if (!SuggestRowFitsSpeaker(text, bot))
++            return false;
++
+         return BroadcastToChannelWithGlobalChance(
+             botAI,
+-            PlayerbotTextMgr::instance().GetBotText("suggest_something_toxic", placeholders),
++            text,
+             { {TO_GUILD, 10}, {TO_WORLD, 70}, {TO_GENERAL, 100} }
+         );
+     }
+@@ -1001,9 +1040,13 @@ bool BroadcastHelper::BroadcastSuggestToxicLinks(PlayerbotAI* botAI, Player* bot
+         placeholders["%my_race"] = botAI->GetChatHelper()->FormatRace(bot->getRace());
+         placeholders["%my_level"] = std::to_string(bot->GetLevel());
+ 
++        std::string const text = PlayerbotTextMgr::instance().GetBotText("suggest_toxic_links", placeholders);
++        if (!SuggestRowFitsSpeaker(text, bot))
++            return false;
++
+         return BroadcastToChannelWithGlobalChance(
+             botAI,
+-            PlayerbotTextMgr::instance().GetBotText("suggest_toxic_links", placeholders),
++            text,
+             { {TO_GUILD, 10}, {TO_WORLD, 70}, {TO_GENERAL, 100} }
+         );
+     }
+diff --git a/src/Util/BroadcastHelper.h b/src/Util/BroadcastHelper.h
+index a0a6703..9384b1c 100644
+--- a/src/Util/BroadcastHelper.h
++++ b/src/Util/BroadcastHelper.h
+@@ -156,6 +156,10 @@ public:
+         PlayerbotAI* botAI,
+         Player* bot
+     );
++    static bool SuggestRowFitsSpeaker(
++        std::string const& text,
++        Player* bot
++    );
+     static bool BroadcastSuggestThunderfury(
+         PlayerbotAI* botAI,
+         Player* bot

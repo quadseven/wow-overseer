@@ -1,0 +1,108 @@
+Subject: [PATCH] one guild broadcast per speaker per cooldown window
+
+WHY THIS PATCH EXISTS
+
+There was no per-speaker cooldown anywhere in the broadcast path (issue
+1642): BroadcastToChannelWithGlobalChance rolls chances per event, so with
+hundreds of bots the guild channel received a steady rotation regardless of
+who spoke last.
+
+WHAT IT DOES
+
+The TO_GUILD case checks a per-speaker stamp behind a mutex before it says
+the line, and stamps the speaker only after a line actually went out. The
+window is the new option Playerbots.BroadcastGuildCooldownSeconds, default
+300 (seconds; 0 disables the hold). A held-back guild line can still go to
+the other channels in the same broadcast.
+
+WHEN THIS PATCH SHOULD BE DELETED
+
+When the fork's guild-channel broadcasts carry a per-speaker cooldown of
+their own.
+
+
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 4898cd8..b6d828b 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -320,6 +320,8 @@ bool PlayerbotAIConfig::Initialize()
+         sConfigMgr->GetOption<int32>("Playerbots.BroadcastToWorldDefenseGlobalChance", 30000);
+     BroadcastToGuildRecruitmentGlobalChance =
+         sConfigMgr->GetOption<int32>("Playerbots.BroadcastToGuildRecruitmentGlobalChance", 30000);
++    BroadcastGuildCooldownSeconds =
++        sConfigMgr->GetOption<uint32>("Playerbots.BroadcastGuildCooldownSeconds", 300);
+ 
+     BroadcastChanceLootingItemPoor = sConfigMgr->GetOption<int32>("Playerbots.BroadcastChanceLootingItemPoor", 30);
+     BroadcastChanceLootingItemNormal =
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 5e89efa..967e60e 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -202,6 +202,7 @@ public:
+     uint32 BroadcastToLocalDefenseGlobalChance;
+     uint32 BroadcastToWorldDefenseGlobalChance;
+     uint32 BroadcastToGuildRecruitmentGlobalChance;
++    uint32 BroadcastGuildCooldownSeconds;
+ 
+     uint32 BroadcastChanceLootingItemPoor;
+     uint32 BroadcastChanceLootingItemNormal;
+diff --git a/src/Util/BroadcastHelper.cpp b/src/Util/BroadcastHelper.cpp
+index 9f69855..361cf65 100644
+--- a/src/Util/BroadcastHelper.cpp
++++ b/src/Util/BroadcastHelper.cpp
+@@ -14,6 +14,8 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <mutex>
++#include <unordered_map>
+ 
+ BroadcastHelper::BroadcastHelper() {}
+ 
+@@ -47,6 +49,35 @@ namespace
+     }
+ }
+ 
++namespace
++{
++    // One guild line per speaker per window (#1642):
++    // BroadcastToChannelWithGlobalChance rolls chances per event, so a
++    // speaker could rotate guild lines steadily. The window is
++    // Playerbots.BroadcastGuildCooldownSeconds; 0 disables the hold.
++    std::mutex guildBroadcastMutex;
++    std::unordered_map<ObjectGuid, time_t> lastGuildBroadcast;
++
++    bool GuildBroadcastOffCooldown(Player* bot)
++    {
++        if (!sPlayerbotAIConfig.BroadcastGuildCooldownSeconds)
++            return true;
++
++        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        auto const itr = lastGuildBroadcast.find(bot->GetGUID());
++        if (itr == lastGuildBroadcast.end())
++            return true;
++
++        return (time(nullptr) - itr->second) >= (time_t)sPlayerbotAIConfig.BroadcastGuildCooldownSeconds;
++    }
++
++    void NoteGuildBroadcast(Player* bot)
++    {
++        std::lock_guard<std::mutex> guard(guildBroadcastMutex);
++        lastGuildBroadcast[bot->GetGUID()] = time(nullptr);
++    }
++}
++
+ uint8 BroadcastHelper::GetLocale()
+ {
+     uint8 locale = sWorld->GetDefaultDbcLocale();
+@@ -122,8 +153,10 @@ bool BroadcastHelper::BroadcastToChannelWithGlobalChance(PlayerbotAI* botAI, std
+             {
+                 if (roll <= chance
+                     && broadcastRoll <= sPlayerbotAIConfig.BroadcastToGuildGlobalChance
++                    && GuildBroadcastOffCooldown(botAI->GetBot())
+                     && botAI->SayToGuild(message))
+                 {
++                    NoteGuildBroadcast(botAI->GetBot());
+                     return true;
+                 }
+                 break;
