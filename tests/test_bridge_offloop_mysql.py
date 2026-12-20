@@ -14,6 +14,7 @@ queries cannot freeze the shared asyncio event loop.
 import ast
 import asyncio
 import pathlib
+import threading
 import time
 import types
 import unittest
@@ -112,7 +113,9 @@ async def _measure_loop_lag(coro, tick_interval=0.01):
     return result, len(stamps), max_lag
 
 
-def _run_quester_once_with_delay(carried, delay_s, facts=None, now=1234.0):
+def _run_quester_once_with_delay(
+    carried, delay_s, facts=None, now=1234.0, *, probe=None
+):
     member = quester(level=2, x=0.0, free_slots=0)
     run = Pass([member])
     by_guid = facts if facts is not None else {c.guid: item_facts(c) for c in carried}
@@ -123,6 +126,8 @@ def _run_quester_once_with_delay(carried, delay_s, facts=None, now=1234.0):
 
     def slow_epic_facts(guids):
         calls.append(tuple(guids))
+        if probe is not None:
+            probe(loop)
         time.sleep(delay_s)
         return [by_guid[int(g)] for g in guids if int(g) in by_guid]
 
@@ -152,9 +157,11 @@ def _run_quester_once_with_delay(carried, delay_s, facts=None, now=1234.0):
         ),
         mock.patch.object(bridge.time, "time", return_value=now),
     ):
-        _, ticks, max_lag = asyncio.run(
-            _measure_loop_lag(bridge.Bridge._quester_once(run.self))
-        )
+        with asyncio.Runner() as runner:
+            loop = runner.get_loop()
+            _, ticks, max_lag = runner.run(
+                _measure_loop_lag(bridge.Bridge._quester_once(run.self))
+            )
     return run, calls, ticks, max_lag
 
 
@@ -244,10 +251,19 @@ class OffTheLoopRuntimeTest(unittest.TestCase):
         self.assertEqual(run.started[0].action, questers.SELL_ACTION)
 
     def test_quester_once_destroy_step_does_not_block_event_loop(self):
-        run, calls, ticks, max_lag = _run_quester_once_with_delay((LEFTOVER,), 0.15)
+        # Ask the loop to acknowledge the query while the worker is blocked.
+        # A gap in wall-clock samples can also mean the runner was descheduled.
+        loop_thread = threading.get_ident()
+        acknowledged = threading.Event()
+
+        def probe(loop):
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            loop.call_soon_threadsafe(acknowledged.set)
+            self.assertTrue(acknowledged.wait(timeout=10), "loop stalled during query")
+
+        run, calls, _, _ = _run_quester_once_with_delay((LEFTOVER,), 0, probe=probe)
         self.assertEqual(len(calls), 1)
-        self.assertGreaterEqual(ticks, 5)
-        self.assertLess(max_lag, 0.08)
+        self.assertTrue(acknowledged.is_set())
         self.assertEqual(run.started[0].action, questers.DESTROY_ACTION)
 
     def test_quester_once_refused_sale_updates_unsold_on_event_loop(self):

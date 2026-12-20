@@ -3,6 +3,7 @@
 import json
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 from eph_fakes import CLASSES, FakeCluster, make_cfg
 from ephemeral import dispatch, kube
@@ -115,6 +116,15 @@ class Base(unittest.TestCase):
 
 
 class BudgetTest(Base):
+    def test_namespace_quota_never_requests_relocation(self):
+        self.cfg.relocate_waiting = True
+        self.c.of("resourcequotas")[0]["status"]["used"]["requests.cpu"] = "10"
+        self.add("eeeee1-c1", "control")
+        with patch.object(dispatch.Dispatcher, "_relocate") as move:
+            move.return_value = None
+            self.tick()
+            move.assert_not_called()
+
     def test_starts_at_most_the_node_cap(self):
         for i in range(1, 8):
             self.add(f"aaaaa{i}-c1", "control", age=100 - i)

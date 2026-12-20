@@ -54,7 +54,7 @@ import socket
 import time
 from datetime import datetime, timezone
 
-from . import runids
+from . import batchstore
 from .kube import KubeError
 
 _Q = re.compile(r"^(\d+(?:\.\d+)?)(m|Ki|Mi|Gi|Ti|k|M|G|T)?$")
@@ -97,7 +97,7 @@ _OPTIONAL_QUOTA = (
     "limits.ephemeral-storage",
     "pods",
 )
-RESULT_PREFIX = "eph-result-"
+RESULT_PREFIX = batchstore.RESULT_PREFIX
 # The lease holder publishes each node's free memory here each tick (see
 # node_free_memory); the picker in submit reads it and ignores a stale map.
 NODE_MEMORY_MAP = "eph-node-memory"
@@ -198,7 +198,7 @@ def is_running(job):
 
 
 def job_class(job):
-    return job["metadata"].get("labels", {}).get(runids.JOB_LABEL_CLASS, "")
+    return job["metadata"].get("labels", {}).get(batchstore.JOB_LABEL_CLASS, "")
 
 
 def job_claim(job):
@@ -216,8 +216,6 @@ _JOB_SERVER_LABELS = (
     "job-name",
     "batch.kubernetes.io/job-name",
 )
-# _fits refusals that belong to the Job's node, so another node may take it.
-NODE_REFUSALS = ("node is at its cap", "deployment ", "disk", "memory")
 
 
 def moved_job(job, claim):
@@ -397,9 +395,9 @@ class Dispatcher:
             "renewTime": _micro(now),
         }
         cur = self.kube.get(
-            "leases.coordination.k8s.io", runids.LEASE_NAME, missing_ok=True
+            "leases.coordination.k8s.io", batchstore.LEASE_NAME, missing_ok=True
         )
-        meta = {"name": runids.LEASE_NAME, "namespace": self.cfg.namespace}
+        meta = {"name": batchstore.LEASE_NAME, "namespace": self.cfg.namespace}
         body = {
             "apiVersion": "coordination.k8s.io/v1",
             "kind": "Lease",
@@ -446,7 +444,7 @@ class Dispatcher:
         self._held, self._requeued = set(), set()
         try:
             cur = self.kube.get(
-                "leases.coordination.k8s.io", runids.LEASE_NAME, missing_ok=True
+                "leases.coordination.k8s.io", batchstore.LEASE_NAME, missing_ok=True
             )
             if cur is None or cur.get("spec", {}).get("holderIdentity") != self.holder:
                 return
@@ -599,7 +597,7 @@ class Dispatcher:
         self._requeued = set()
         self._free_mem = self._publish_free_memory()
         jobs = sorted(
-            self.kube.list("jobs", selector=runids.JOB_LABEL_ARM),
+            self.kube.list("jobs", selector=batchstore.JOB_LABEL_ARM),
             key=lambda j: (j["metadata"]["creationTimestamp"], j["metadata"]["name"]),
         )
         verdicts = self._verdicts()
@@ -629,7 +627,7 @@ class Dispatcher:
         """Finish queued runs whose assigned Node is confirmed absent."""
         missing, gone = {}, set()
         for j in jobs:
-            rid = runids.run_of_job(j)
+            rid = batchstore.run_of_job(j)
             if not rid or not self._waiting(j):
                 continue
             node = self.claim_node.get(job_claim(j))
@@ -655,17 +653,17 @@ class Dispatcher:
     def _withdraw(self, jobs, verdicts):
         """Remove the suspended Jobs of every batch a withdraw request names."""
         gone = set()
-        for req in self.kube.list("configmaps", selector=runids.LABEL_WITHDRAW):
+        for req in self.kube.list("configmaps", selector=batchstore.LABEL_WITHDRAW):
             meta = req["metadata"]
-            batch = (meta.get("labels") or {}).get(runids.LABEL_WITHDRAW, "")
-            if not runids.BATCH_RE.match(batch):
+            batch = (meta.get("labels") or {}).get(batchstore.LABEL_WITHDRAW, "")
+            if not batchstore.BATCH_RE.match(batch):
                 self.log(f"{meta['name']}: ignored, not a batch id")
                 continue
             why = f"withdrawn: batch {batch} was withdrawn before this run started"
             clean = True
             for j in jobs:
-                rid = runids.run_of_job(j)
-                parsed = runids.parse_run(rid) if rid else None
+                rid = batchstore.run_of_job(j)
+                parsed = batchstore.parse_run(rid) if rid else None
                 if not parsed or parsed[0] != batch or not self._waiting(j):
                     continue
                 if self._drop_waiting(j, rid, why, verdicts):
@@ -681,7 +679,7 @@ class Dispatcher:
         """Remove suspended Jobs that have waited past `queue_max_age_seconds`."""
         limit, now, gone = self.cfg.queue_max_age_seconds, self.clock(), set()
         for j in jobs:
-            rid = runids.run_of_job(j)
+            rid = batchstore.run_of_job(j)
             if not rid or not self._waiting(j):
                 continue
             try:
@@ -701,12 +699,12 @@ class Dispatcher:
 
     def _sweep_run_configmaps(self, jobs, verdicts):
         """Delete run-input ConfigMaps whose Job is gone and whose result exists."""
-        live = {runids.run_of_job(j) for j in jobs}
-        for cm in self.kube.list("configmaps", selector=runids.JOB_LABEL_RUN):
+        live = {batchstore.run_of_job(j) for j in jobs}
+        for cm in self.kube.list("configmaps", selector=batchstore.JOB_LABEL_RUN):
             name = cm["metadata"]["name"]
-            rid = (cm["metadata"].get("labels") or {}).get(runids.JOB_LABEL_RUN)
+            rid = (cm["metadata"].get("labels") or {}).get(batchstore.JOB_LABEL_RUN)
             gone = rid and rid not in live and rid in verdicts
-            if gone and name == runids.run_cm_name(rid):
+            if gone and name == batchstore.run_cm_name(rid):
                 self.kube.delete("configmaps", name)
                 self.log(f"{rid}: run inputs removed, its Job is gone")
 
@@ -721,7 +719,7 @@ class Dispatcher:
 
     def _synthesize(self, jobs, verdicts):
         for j in jobs:
-            rid = runids.run_of_job(j)
+            rid = batchstore.run_of_job(j)
             done = finished(j)
             if not rid or not done or rid in verdicts:
                 continue
@@ -798,7 +796,7 @@ class Dispatcher:
             meta = pod.get("metadata") or {}
             name = (meta.get("labels") or {}).get("job-name")
             j = running.get(name)
-            rid = runids.run_of_job(j) if j else None
+            rid = batchstore.run_of_job(j) if j else None
             stuck = self._pull_failure(pod) if rid else None
             if not stuck or name in gone:
                 continue
@@ -879,7 +877,7 @@ class Dispatcher:
                 continue
             if age <= grace:
                 continue
-            rid = runids.run_of_job(j) or name
+            rid = batchstore.run_of_job(j) or name
             why = (
                 f"unscheduled for memory for over {int(grace)}s, back in the queue "
                 f"({message[:200]})"
@@ -908,21 +906,18 @@ class Dispatcher:
         cm = {
             "apiVersion": "v1", "kind": "ConfigMap",
             "metadata": {
-                "name": runids.result_name(rid), "namespace": self.cfg.namespace,
+                "name": batchstore.result_name(rid), "namespace": self.cfg.namespace,
                 "labels": {
-                    "eph/decree": labels.get(runids.JOB_LABEL_DECREE, ""),
-                    "eph/arm": labels.get(runids.JOB_LABEL_ARM, ""),
+                    "eph/decree": labels.get(batchstore.JOB_LABEL_DECREE, ""),
+                    "eph/arm": labels.get(batchstore.JOB_LABEL_ARM, ""),
                     "eph/verdict": "INVALID",
                 },
             },
-            "data": {
-                "verdict": "INVALID",
-                "result.json": json.dumps({
+            "data": batchstore.encode_result({
                     "verdict": "INVALID", "reasons": [reason], "run_id": rid,
-                    "arm": labels.get(runids.JOB_LABEL_ARM, ""), "synthesized": True,
+                    "arm": labels.get(batchstore.JOB_LABEL_ARM, ""), "synthesized": True,
                     "assertions": [], "acts": [], **extra,
-                }),
-            },
+            }),
         }  # fmt: skip
         try:
             self.kube.create(cm)
@@ -942,14 +937,14 @@ class Dispatcher:
             return out.setdefault(batch, {"members": [], "arms": set()})
 
         for j in jobs:
-            rid = runids.run_of_job(j)
-            parsed = runids.parse_run(rid) if rid else None
+            rid = batchstore.run_of_job(j)
+            parsed = batchstore.parse_run(rid) if rid else None
             if parsed:
                 e = entry(parsed[0])
                 e["members"].append((j, rid, parsed[2]))
                 e["arms"].add(parsed[1])
         for rid in verdicts:
-            parsed = runids.parse_run(rid)
+            parsed = batchstore.parse_run(rid)
             if parsed:
                 entry(parsed[0])["arms"].add(parsed[1])
         return out
@@ -958,7 +953,7 @@ class Dispatcher:
     def _first_pair(batch, arms, verdicts):
         """(decided, ok): is the first run of every arm in, and was it control FAIL, treatment PASS."""
         want = {"control": "FAIL", "treatment": "PASS"}
-        first = {a: verdicts.get(runids.run_id(batch, a, 1)) for a in arms}
+        first = {a: verdicts.get(batchstore.run_id(batch, a, 1)) for a in arms}
         decided = all(v is not None for v in first.values())
         return decided, decided and all(first[a] == want[a] for a in arms)
 
@@ -971,7 +966,9 @@ class Dispatcher:
             present = {rid for _, rid, _ in info["members"]}
             lost = [
                 first
-                for first in sorted(runids.run_id(batch, a, 1) for a in info["arms"])
+                for first in sorted(
+                    batchstore.run_id(batch, a, 1) for a in info["arms"]
+                )
                 if first not in present and first not in verdicts
             ]
             for j, rid, n in info["members"]:
@@ -1034,19 +1031,24 @@ class Dispatcher:
         for j in jobs:
             if j["spec"].get("suspend") is not True or finished(j):
                 continue
-            name, rid = j["metadata"]["name"], runids.run_of_job(j)
+            name, rid = j["metadata"]["name"], batchstore.run_of_job(j)
             if name in self._held or name in self._requeued:
                 continue
-            ok, why, never = self._fits(
-                j, quota, used_extra, per_node, reserved, reserved_mem
-            )
+            verdict = self._fits(j, quota, used_extra, per_node, reserved, reserved_mem)
             # A Job whose claim no configured node names (the node's claim
             # changed, as after a rename) can never start where it is, but it
             # can still move; a Job on a never-node stays put.
-            orphaned = never and self.claim_node.get(job_claim(j)) is None
-            if not ok and (orphaned or (not never and why.startswith(NODE_REFUSALS))):
+            orphaned = verdict.never and self.claim_node.get(job_claim(j)) is None
+            ok = verdict.fits
+            if not verdict.fits and (orphaned or verdict.node_local):
                 moved = self._relocate(
-                    j, why, quota, used_extra, per_node, reserved, reserved_mem
+                    j,
+                    verdict.reason,
+                    quota,
+                    used_extra,
+                    per_node,
+                    reserved,
+                    reserved_mem,
                 )
                 if moved is not None:
                     j, ok = moved, True
@@ -1060,9 +1062,9 @@ class Dispatcher:
                 started.append(rid)
                 self.log(f"{rid}: started on {node}")
             else:
-                self.log(f"{rid}: waits, {why}")
+                self.log(f"{rid}: waits, {verdict.reason}")
                 waited = now - _ts(j["metadata"]["creationTimestamp"])
-                if waited > cfg.head_wait_seconds and not never:
+                if waited > cfg.head_wait_seconds and not verdict.never:
                     self.log(f"{rid}: has waited {int(waited)}s, nothing may skip it")
                     break
         return started
@@ -1074,7 +1076,7 @@ class Dispatcher:
         when no node takes it or the move could not be made."""
         if not getattr(self.cfg, "relocate_waiting", True):
             return None
-        name, rid = j["metadata"]["name"], runids.run_of_job(j)
+        name, rid = j["metadata"]["name"], batchstore.run_of_job(j)
         here = self.claim_node.get(job_claim(j))
         order = list(self.cfg.nodes.values())
         # The node with the most free slots first; config order breaks a tie.
@@ -1085,10 +1087,9 @@ class Dispatcher:
             if job_class(j) not in node.classes:
                 continue
             moved = moved_job(j, node.claim)
-            fits, _, _ = self._fits(
+            if not self._fits(
                 moved, quota, used_extra, per_node, reserved, reserved_mem
-            )
-            if not fits:
+            ):
                 continue
             try:
                 # Orphan, never cascade: the run ConfigMap is owned by this Job,
@@ -1117,31 +1118,52 @@ class Dispatcher:
         cfg = self.cfg
         node = self.claim_node.get(job_claim(j))
         if node is None or node.name in cfg.never_nodes:
-            return False, "its node is not one the config allows", True
+            return batchstore.FitVerdict(
+                False, "its node is not one the config allows", True
+            )
         if job_class(j) not in node.classes:
-            return False, f"node does not take class {job_class(j)!r}", True
+            return batchstore.FitVerdict(
+                False, f"node does not take class {job_class(j)!r}", True
+            )
         if per_node.get(node.name, 0) >= node.max_worlds:
-            return False, f"node is at its cap of {node.max_worlds}", False
+            return batchstore.FitVerdict(
+                False,
+                f"node is at its cap of {node.max_worlds}",
+                False,
+                node_local=True,
+            )
         rolling = self._rolling_reserved_deployment(node)
         if rolling is not None:
-            return False, f"deployment {rolling} is rolling on {node.name}", False
+            return batchstore.FitVerdict(
+                False,
+                f"deployment {rolling} is rolling on {node.name}",
+                False,
+                node_local=True,
+            )
         if quota is None:
-            return False, "the namespace quota could not be read", False
+            return batchstore.FitVerdict(
+                False, "the namespace quota could not be read", False
+            )
         for field, (hard, used) in quota.items():
             if used + used_extra[field] + _job_quota_usage(j, field) > hard:
-                return False, f"the namespace quota has no room for {field}", False
+                return batchstore.FitVerdict(
+                    False, f"the namespace quota has no room for {field}", False
+                )
         stats = self._node_disk(node.name)
         if stats is None:
-            return False, "disk stats unreadable, refusing", False
+            return batchstore.FitVerdict(
+                False, "disk stats unreadable, refusing", False, node_local=True
+            )
         avail, cap = stats
         left = avail - reserved.get(node.name, 0) - job_disk(j)
         floor = disk_floor(cfg, cap)
         if left < floor:
-            return (
+            return batchstore.FitVerdict(
                 False,
                 f"disk: node would drop under its floor of "
                 f"{floor / 1024**3:.0f} GiB ({100 * floor / cap:.0f}%) free",
                 False,
+                node_local=True,
             )
         # Memory: the scheduler will not place a pod on a node whose free
         # requests cannot hold it, and `preemptionPolicy=Never` leaves it
@@ -1154,8 +1176,13 @@ class Dispatcher:
                 free is not None
                 and free - (reserved_mem or {}).get(node.name, 0) < need
             ):
-                return False, "memory: node lacks room for the world", False
-        return True, "", False
+                return batchstore.FitVerdict(
+                    False,
+                    "memory: node lacks room for the world",
+                    False,
+                    node_local=True,
+                )
+        return batchstore.FitVerdict(True, "", False)
 
     # -- the loop --
     def run(self, interval=15, once=False, sleep=time.sleep, standby=False):
