@@ -119,8 +119,10 @@ class ShazzrahGatePatchTest(unittest.TestCase):
         strategy = self.text.split("src/Ai/Raid/MC/MCStrategy.cpp", 1)[1].split(
             "diff --git", 1
         )[0]
-        gate = strategy.index('new TriggerNode("mc shazzrah gate"')
-        ranged = strategy.index('new TriggerNode("mc shazzrah ranged"')
+        gate = strategy.find('new TriggerNode("mc shazzrah gate"')
+        ranged = strategy.find('new TriggerNode("mc shazzrah ranged"')
+        self.assertNotEqual(-1, gate, "the gate trigger is not registered")
+        self.assertNotEqual(-1, ranged, "the ranged-move trigger is not registered")
         self.assertLess(gate, ranged)
         self.assertIn('NextAction("mc shazzrah retake", ACTION_RAID)', strategy)
 
