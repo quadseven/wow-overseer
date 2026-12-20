@@ -7243,7 +7243,7 @@ def _stuck_doors(cur, names: list, head: dict | None = None, parked_at=None) -> 
     events = _planner_rows(
         cur, dungeonstall.EVENTS_SQL.format(holes=dungeonstall.holes(len(ids))),
         tuple(ids), "the run timeline")
-    return dungeonstall.stuck_doors(runs, events or [])
+    return dungeonstall.stuck_doors(runs, events or [], head)
 
 
 def _stall_barred(cur, key: str, names: list) -> dict:
@@ -49700,6 +49700,8 @@ def _quester_catalogue():
         ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
         summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
                                 "entries", questers.creature_npc_entries(starts, ends))
+        triggers = _job_read(cur, "quester quest triggers",
+                             questers.TRIGGER_SPOTS_SQL.format(quests=qids))
         links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
         conditions = _job_read(cur, "quester quest conditions",
                                 classquest.CONDITIONS_SQL.format(quests=qids))
@@ -49713,7 +49715,8 @@ def _quester_catalogue():
                                   classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
                                             links, chests, object_rows, conditions,
-                                            summoner_rows=summoners)
+                                            summoner_rows=summoners,
+                                            trigger_rows=triggers)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE

@@ -56,6 +56,9 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      nearest objective spawn fewer than
      classquest.OVERLEVEL_MAX levels over it and hunt its creature there with
      the module's `hunt-spawn` row, as a class hunt does (`step_for`);
+  4b. walk an exploration quest it holds into its area trigger, to a creature
+     spawn standing inside it, where the module credits a roster character
+     (`_explore`, TRIGGER_SPOTS_SQL, #4388);
   5. with nothing left in reach, go to the next zone (`next_zone`): the zone
      whose band (levelroute.bands, the catalogue's own levels) is lowest of the
      zones holding a quest in reach for it whose giver it can go to (a quest
@@ -120,7 +123,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     the world rows define no required creature, item, or object objective a
     quester can work;
   * AREA_TRIGGER: an exploration quest with an area trigger and no other
-    workable objective is skipped at take time. A held one breaks after the
+    workable objective is skipped at take time when no creature spawn stands
+    inside a sphere trigger of it on its map (a quester walks to such a spawn
+    and the module credits it, `_explore`, #4388). A held one breaks after the
     stall clock because the lone-quester planner cannot earn trigger credit;
   * REFUSED_TAKE / REFUSED_TURN_IN: the world refused the take or the hand-in
     FAILS_BEFORE_BROKEN times in a day, with its own words appended;
@@ -474,6 +479,40 @@ QUESTER_HUNT_NEAR = 12
 # the ender has walked it there and writes nothing more.
 ESCORT = "escort"
 ESCORT_NEAR = 4.0
+
+# THE EXPLORATION WALK (#4388). The move kind of a walk into an exploration
+# quest's area trigger (`_explore`): a walk alone, no quest row. The module
+# credits a roster character that stands inside the trigger (wow-overseer#3205),
+# and it has no verb that walks to a coordinate, so the walk goes to a creature
+# spawn standing inside the trigger. The walk ends EXPLORE_NEAR yards from the
+# spawn, and a quester that near it has arrived and writes nothing more.
+EXPLORE = "explore"
+EXPLORE_NEAR = 3
+# The spawns of a trigger stand at least this far inside its radius, so a walk
+# that ends EXPLORE_NEAR yards short of one is still inside the trigger.
+EXPLORE_MARGIN = 2 * EXPLORE_NEAR
+# The spawns nearest a trigger's centre that a quest keeps (`trigger_spots`).
+TRIGGER_SPOTS_KEPT = 5
+
+# The area triggers of exploration quests and the creature spawns inside them
+# (#4388). One row per trigger and spawn: a sphere trigger that is no teleport,
+# and a creature spawn on its map at least EXPLORE_MARGIN yards inside its
+# radius. `{quests}` is the quest ids, integers only, filled by the bridge.
+TRIGGER_SPOTS_SQL = (
+    # S608 is a false alarm here: only EXPLORE_MARGIN, an int constant, and
+    # the bridge's integer quest ids are formatted in; no text reaches it.
+    "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
+    "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
+    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "
+    "FROM acore_world.areatrigger_involvedrelation r "
+    "JOIN acore_world.areatrigger a ON a.entry = r.id "
+    "JOIN acore_world.creature c ON c.map = a.map "
+    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
+    "WHERE r.quest IN ({quests}) AND a.radius > 0 "
+    "AND r.id NOT IN (SELECT id FROM acore_world.areatrigger_teleport) "
+    "AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) <= a.radius - %d"
+    % EXPLORE_MARGIN
+)
 
 _FAILED = ("error", "failed", "refused", "expired")
 UNCHANGED = "unchanged"
@@ -947,6 +986,10 @@ class Facts:
     follow_escort: bool = False
     # SpecialFlags 2 with an areatrigger_involvedrelation row.
     exploration: bool = False
+    # The creature spawns inside the quest's sphere area trigger, nearest its
+    # centre first, on the map the quest is given on (TRIGGER_SPOTS_SQL): where
+    # a quester walks to be credited with the exploration (`_explore`).
+    trigger_spots: tuple = ()
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
     scales: bool = False
@@ -1012,6 +1055,7 @@ def catalogue(
     condition_rows=(),
     summoner_rows=(),
     focus_rows=(),
+    trigger_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and questworld.DROP_SQL rows for these quests, STARTERS_SQL's,
@@ -1024,6 +1068,9 @@ def catalogue(
     `chest_rows` (questworld.OBJECT_LOOT_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
     name the chests that hold a required item no creature drops and where they
     stand: each such quest carries a USE_OBJECT use (`chest_spots`).
+
+    `trigger_rows` (TRIGGER_SPOTS_SQL's) name the spawns inside each
+    exploration quest's area trigger (`_trigger_spots`).
     """
     rows = list(quest_rows or ())
     book = classquest.build(
@@ -1048,6 +1095,7 @@ def catalogue(
     classic_zones = _classic_zones(book, zones)
     links = _links(rows, link_rows)
     homes = _home_maps(giver_rows)
+    trigger_spots = _trigger_spots(trigger_rows)
     facts = {}
     kept = {}
     band_rows = []
@@ -1084,6 +1132,11 @@ def catalogue(
             and not _int(r.get("follow_escort")),
             follow_escort=bool(_int(r.get("follow_escort"))),
             exploration=guildlevel.exploration_quest(r),
+            trigger_spots=tuple(
+                s
+                for s in trigger_spots.get(qid, ())
+                if homes.get(qid, -1) < 0 or int(s.map_id) == homes[qid]
+            )[:TRIGGER_SPOTS_KEPT],
             scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
@@ -1097,6 +1150,28 @@ def catalogue(
         )
     bands = {side: levelroute.bands(band_rows, side) for side in levelroute.RACE_MASK}
     return Catalogue(classquest.Book(kept), facts, bands, hostile_givers(giver_rows))
+
+
+def _trigger_spots(rows) -> dict:
+    """quest id -> the creature spawns inside its area triggers, nearest the
+    trigger's centre first, from TRIGGER_SPOTS_SQL's rows."""
+    out: dict = {}
+    for r in rows or ():
+        yards = math.hypot(
+            float(r.get("x")) - float(r.get("tx")),
+            float(r.get("y")) - float(r.get("ty")),
+        )
+        spot = classquest.Spawn(
+            guid=_int(r.get("guid")),
+            entry=_int(r.get("entry")),
+            map_id=_int(r.get("map_id")),
+            x=float(r.get("x")),
+            y=float(r.get("y")),
+            name=str(r.get("name") or ""),
+            creature=True,
+        )
+        out.setdefault(_int(r.get("quest")), []).append((yards, spot.guid, spot))
+    return {qid: tuple(s for _y, _g, s in sorted(spots)) for qid, spots in out.items()}
 
 
 def _home_maps(giver_rows) -> dict:
@@ -2251,6 +2326,10 @@ def _unhuntable(
         return False
     if _nearest_gameobject_use(member, qid, quest, object_left) is not None:
         return False
+    # An exploration quest with a trigger to walk into has somewhere to go: it
+    # waits its turn like a hunt, and its clock runs while it is walked (#4388).
+    if _explore_spot(member, quest, cat.facts[qid], left) is not None:
+        return False
     solo = _solo_targets(member, qid, quest, idle)
     fields = classquest.within_level(member, solo)
     if _nearest(member, fields, left) is not None:
@@ -2702,7 +2781,7 @@ def _broken_reason(
     ):
         if facts.scripted_event:
             return SCRIPTED_EVENT
-        return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
+        return AREA_TRIGGER if _trigger_quest(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2745,9 +2824,30 @@ def _reward_unearned(member, quest) -> bool:
     )
 
 
-def _trigger_only(quest, facts) -> bool:
+def _trigger_quest(quest, facts) -> bool:
     """Whether the quest has a trigger and no counters or supported uses."""
     return facts.exploration and classhunt.wanted(quest) == 0 and not quest.uses
+
+
+def _explore_spot(member, quest, facts, left=frozenset()):
+    """The spawn inside the quest's trigger nearest the quester on its map, or
+    None when the quest is no exploration a quester can walk or it is not here."""
+    if not _explorable(quest, facts):
+        return None
+    return _nearest(member, facts.trigger_spots, left)
+
+
+def _explorable(quest, facts) -> bool:
+    """Whether the quest is only an area trigger and a quester can walk into it:
+    a spawn stands inside the trigger on the quest's map, and the module credits
+    a roster character that stands there (#4388, wow-overseer#3205)."""
+    return _trigger_quest(quest, facts) and bool(facts.trigger_spots)
+
+
+def _trigger_only(quest, facts) -> bool:
+    """Whether the quest has a trigger and no counters or supported uses, and
+    no way for a quester to walk into the trigger: it is skipped at take time."""
+    return _trigger_quest(quest, facts) and not facts.trigger_spots
 
 
 def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
@@ -3092,6 +3192,10 @@ def next_move(
             move = None
     if move is not None:
         return move, "", never_held
+    # 4b. An exploration quest it holds: walk into its trigger (#4388).
+    move = _explore(cat, member, skip, left)
+    if move is not None:
+        return move, "", never_held
     if takes:
         return (
             None,
@@ -3201,6 +3305,30 @@ def _escort(cat: Catalogue, member, skip, left, object_left=frozenset()):
     _d, _q, quest, spot = min(walks, key=_by_yards)
     said = "%s walks %s to %s" % (member.name, quest.title, spot.name or "its ender")
     return _move(ESCORT, member, quest, spot, said)
+
+
+def _explore(cat: Catalogue, member, skip, left):
+    """The walk to the nearest spawn inside the area trigger of an incomplete
+    exploration quest the quester holds, or None. The module credits a roster
+    character that stands in the trigger; the hand-in is the next pass's, as any
+    complete quest's is (#4388)."""
+    walks = []
+    for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        facts = cat.facts.get(qid)
+        if facts is None:
+            continue
+        spot = _explore_spot(member, quest, facts, left)
+        if spot is not None:
+            walks.append((_yards(member, spot), qid, quest, spot))
+    if not walks:
+        return None
+    _d, _q, quest, spot = min(walks, key=_by_yards)
+    said = "%s walks into the area of %s at %s" % (
+        member.name,
+        quest.title,
+        spot.name or "its trigger",
+    )
+    return _move(EXPLORE, member, quest, spot, said)
 
 
 def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
@@ -3525,6 +3653,10 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
             walk = None
     elif move.kind == ESCORT:
         if _yards(member, move.spot) <= ESCORT_NEAR:
+            return None
+        rows = ()
+    elif move.kind == EXPLORE:
+        if _yards(member, move.spot) <= EXPLORE_NEAR:
             return None
         rows = ()
     elif move.kind == classquest.CROSS:
@@ -3856,6 +3988,8 @@ def _walk_row(member, move, cap):
         near = QUESTER_OBJECT_NEAR if to_object else QUESTER_NPC_NEAR
     elif move.kind == classquest.USE:
         near = int(classquest.USE_NEAR)
+    elif move.kind == EXPLORE:
+        near = EXPLORE_NEAR
     else:
         near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
