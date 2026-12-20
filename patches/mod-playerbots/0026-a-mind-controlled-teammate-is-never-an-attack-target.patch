@@ -27,7 +27,7 @@ index ffb9574..01773af 100644
 @@ -161,6 +161,12 @@ bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range
          attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_MAGIC))
          return false;
- 
+
 +    // A mind-controlled teammate (Dominate Mind from Lucifron's Flamewaker Protectors) turns hostile to the bots for
 +    // as long as the charm lasts, but it is still a raid member: never an attack or taunt target.
 +    if (attacker->IsPlayer() && attacker->IsCharmed() &&

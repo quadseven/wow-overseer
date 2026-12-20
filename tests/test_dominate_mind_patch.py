@@ -87,7 +87,9 @@ def preimage(text):
     head, *rest = hunk.splitlines()
     start = int(re.match(r"@@ -(\d+)", head).group(1))
     out = ["// filler"] * (start - 1)
-    out += [line[1:] for line in rest if line.startswith((" ", "-"))]
+    # git reads a wholly empty hunk line as an empty context line (a copy whose
+    # trailing space was stripped, as the realm tree's 0064 is).
+    out += [line[1:] for line in rest if line == "" or line.startswith((" ", "-"))]
     return out
 
 
