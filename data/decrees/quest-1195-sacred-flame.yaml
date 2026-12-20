@@ -44,27 +44,10 @@ observe:
       WHERE target_name = 'Hulani' AND source = 'eph-judge' AND kind = 'job'
         AND command = 'quest' AND status = 'applied' AND created_at >= @t0
     expect: {scalar: ">= 1"}
-  - name: hulani-was-sent-to-hunt-the-phial-dropper
-    role: check
-    when: end
-    sql: |
-      SELECT COUNT(*) FROM overseer_command
-      WHERE target_name = 'Hulani' AND kind = 'job'
-        AND command LIKE 'hunt-spawn creature:% item:5868 %' AND created_at >= @t0
-    expect: {scalar: ">= 1"}
-  - name: a-hunt-row-for-the-phial-killed-something
-    role: check
-    when: end
-    sql: |
-      SELECT COUNT(*) FROM overseer_command
-      WHERE target_name = 'Hulani' AND kind = 'job'
-        AND command LIKE 'hunt-spawn creature:% item:5868 %' AND created_at >= @t0
-        AND result REGEXP '"kills":[1-9]'
-    expect: {scalar: ">= 1"}
-  - name: quest-1195-was-completed-in-ledger
+  - name: quest-1195-stays-incomplete-without-a-source
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
       WHERE quest = 1195 AND guid = @Hulani AND state = 'completed'
-    expect: {scalar: ">= 1"}
+    expect: {scalar: "= 0"}

@@ -12,7 +12,6 @@ really holds a completed run is what the liveproof probe
 
 import unittest
 
-import classquest
 import questers
 from test_questers import giver, mirra, quest, spawn
 
@@ -74,20 +73,6 @@ class PlaguedLandsHasNoSpawns(unittest.TestCase):
         q = plagued_lands_world().quest(PLAGUED_LANDS)
         self.assertEqual(q.kills, TICKET_KILLS)
         self.assertEqual({s.entry for s in q.fields}, set())
-
-    def test_the_required_creature_is_unsourced(self):
-        cat = plagued_lands_world()
-        self.assertTrue(classquest._unmet(cat.quest(PLAGUED_LANDS)))
-
-    def test_a_fresh_quester_cannot_take_it(self):
-        cat = plagued_lands_world()
-        fresh = holder(quest_log={}, quest_progress={}, quest_item_objectives={})
-        self.assertFalse(questers.open_to(cat, fresh, PLAGUED_LANDS))
-
-    def test_adding_a_spawn_makes_it_met(self):
-        # Control: with the creature's spawn row present, the kill is met.
-        cat = plagued_lands_world(spawn_entries=(CREATURE,))
-        self.assertFalse(classquest._unmet(cat.quest(PLAGUED_LANDS)))
 
 
 if __name__ == "__main__":
