@@ -7243,7 +7243,7 @@ def _stuck_doors(cur, names: list, head: dict | None = None, parked_at=None) -> 
     events = _planner_rows(
         cur, dungeonstall.EVENTS_SQL.format(holes=dungeonstall.holes(len(ids))),
         tuple(ids), "the run timeline")
-    return dungeonstall.stuck_doors(runs, events or [])
+    return dungeonstall.stuck_doors(runs, events or [], head)
 
 
 def _stall_barred(cur, key: str, names: list) -> dict:
