@@ -39,13 +39,16 @@ build here reads any of them (`.dockerignore` drops the directory):
 - `0024`: retired (#4210). It was a second Shazzrah threat retake (#2107).
   The realm tree already carries the Shazzrah Gate retake as its patch
   `0055`, and the two conflict.
-- `0025` covers Lucifron's Impending Doom (#2107). Its realm counterpart
-  is `0062-lucifron-impending-doom-dispels-first.patch`.
-- `0026` adds a charm check in `AttackersValue::IsPossibleTarget` (#2107).
-  Its realm counterpart is
-  `0064-a-mind-controlled-teammate-is-never-an-attack-target.patch`.
-- `0054` and `0055` use the realm filenames for Gehennas' Curse priority
-  and the Shazzrah Gate retake (#2107).
+
+Match the Molten Core copies for #2107 by full filename. Two realm patches
+share the `0064` prefix.
+
+| Test copy | Realm filename |
+| --- | --- |
+| `0025` | `0062-lucifron-impending-doom-dispels-first.patch` |
+| `0026` | `0064-a-mind-controlled-teammate-is-never-an-attack-target.patch` |
+| `0054` | `0054-gehennas-curse-takes-priority.patch` |
+| `0055` | `0055-shazzrah-gate-taunt.patch` |
 
 To compare the copies, run `cmp` on each file in `patches/mod-playerbots/`
 and its counterpart in `$PLAYERBOTS_SERIES_DIR`, using the realm names above.
