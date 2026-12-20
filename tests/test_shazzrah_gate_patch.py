@@ -1,20 +1,10 @@
-"""Realm patch 0055: the main tank retakes Shazzrah within 3 seconds of a Gate (#2107).
+"""Check the Shazzrah Gate patch text and its three-second window (#2107).
 
-patches/mod-playerbots/0055 is a byte-identical copy of the realm tree's patch
-of the same name (it replaces the retired source patch 0024, #4217). The retake
-is a strategy trigger, and no fork build runs in CI, so the trigger is proven
-from the patch text and a small model of its window:
-
-- the Gate listener records the cast and never casts from the spell callback;
-- the trigger is live only for the main tank, only for GATE_WINDOW_MS (3000)
-  after the recorded Gate, and only while Shazzrah's victim is someone else;
-- the retake action goes through the ordinary taunt checks and clears the mark;
-- the trigger is queued ahead of the ranged-move trigger in the strategy.
-
-The Gate spell id (23139) is the realm patch's own value: the repo's spell data
-lists only Shazzrah's Curse (19713), so this test pins the id and the realm
-patch is the authority for it. The opt-in checks (PLAYERBOTS_SERIES_DIR) prove
-the copy matches the realm patch.
+The ticket asks for a re-taunt "within 3 seconds of each Gate". The Python
+model checks the window boundary. Measuring the actual delay requires a
+raid. The listener, main-tank conditions, action and registration checks
+refer to realm patch 0055-shazzrah-gate-taunt.patch. Set PLAYERBOTS_SERIES_DIR
+to compare the test copy against that file. No C++ strategy runs here.
 """
 
 import os
@@ -114,6 +104,16 @@ class ShazzrahGatePatchTest(unittest.TestCase):
         for taunt in ('"dark command"', '"growl"', '"hand of reckoning"', '"taunt"'):
             self.assertIn(taunt, cast)
         self.assertIn("CanCastSpell(taunt, target) && CastSpell(taunt, target)", cast)
+
+    def test_retake_checks_the_taunt_result_before_clearing_the_gate(self):
+        # Realm 0055, McShazzrahRetakeAction::Execute. A call alone would
+        # also match a patch that discards a failed cast and clears the mark.
+        action = self.scripts.split("bool McShazzrahRetakeAction::Execute", 1)[1]
+        self.assertIn(
+            "if (!boss || !botAI->CastTankTaunt(boss)) return false; "
+            "GateMemory(botAI)->Set({}); return true;",
+            " ".join(action.split()),
+        )
 
     def test_the_retake_is_queued_ahead_of_the_ranged_move_trigger(self):
         strategy = self.text.split("src/Ai/Raid/MC/MCStrategy.cpp", 1)[1].split(

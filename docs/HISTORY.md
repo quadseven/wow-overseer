@@ -39,18 +39,18 @@ build here reads any of them (`.dockerignore` drops the directory):
 - `0024`: retired (#4210). It was a second Shazzrah threat retake (#2107).
   The realm tree already carries the Shazzrah Gate retake as its patch
   `0055`, and the two conflict.
-- `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
-  Impending Doom first (#2107). The realm tree carries it as `0062`, with
-  identical content.
-- `0026`: a mind-controlled teammate (Dominate Mind from Lucifron's Flamewaker
-  Protectors) is never an attack or taunt target: `AttackersValue::IsPossibleTarget`
-  refuses a charmed player of the bot's own team (#2107). The realm tree
-  carries it as `0064`, with identical content. It applies to the pin and
-  after the realm series.
-- `0054`, `0055`: byte-identical copies of the realm patches of the same names,
-  Gehennas' Curse first for a curse dispel and the Shazzrah Gate main-tank
-  retake with its 3000 ms window (#2107). They are the realm's own, so the
-  tests read them and an opt-in check compares them with the realm tree.
+- `0025` covers Lucifron's Impending Doom (#2107). Its realm counterpart
+  is `0062-lucifron-impending-doom-dispels-first.patch`.
+- `0026` adds a charm check in `AttackersValue::IsPossibleTarget` (#2107).
+  Its realm counterpart is
+  `0064-a-mind-controlled-teammate-is-never-an-attack-target.patch`.
+- `0054` and `0055` use the realm filenames for Gehennas' Curse priority
+  and the Shazzrah Gate retake (#2107).
+
+To compare the copies, run `cmp` on each file in `patches/mod-playerbots/`
+and its counterpart in `$PLAYERBOTS_SERIES_DIR`, using the realm names above.
+The patch tests check source text and application. Encounter behavior needs
+a live check.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

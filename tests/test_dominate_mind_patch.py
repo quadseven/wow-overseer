@@ -1,20 +1,9 @@
-"""Patch 0026 keeps a mind-controlled raider out of every target list (#2107).
+"""Check the Dominate Mind patch copy and hunk placement (#2107).
 
-Lucifron's two Flamewaker Protectors (creature 12119) cast Dominate Mind
-(spell 20604; the realm's SmartAI rows for 12119 cast 20604 and 20605). The
-pinned mod-playerbots (AC_MODULE_SHA in UPSTREAM-PINS.env) already refuses
-a charmed raider for healing (PartyMemberToHeal) and drops one that became
-the current target (InvalidTargetValue). The candidate list is the gap:
-AttackersValue::IsPossibleTarget feeds the damage, tank and taunt target
-values, and has no rule for a charmed player. A charmed raider is hostile to
-the bots, so a PvP-flagged one passes every check there.
-
-Patch 0026 adds the rule. This repo carries no fork source in CI, so the
-hunk is proven without one, the way the Lucifron patch is: its pre-image is
-rebuilt from the hunk's own context, the patch is applied with git apply,
-and the applied region must equal a block written here from the ticket, not
-read back out of the patch. The check against the pinned fork is opt-in
-(PLAYERBOTS_SRC) and also proves the unpatched pin lacks the rule.
+The fixture reconstructs the context needed by git apply. The expected
+source below describes the guard in realm patch 0064. Set PLAYERBOTS_SERIES_DIR
+to compare that file and PLAYERBOTS_SRC to apply 0026 to the pinned fork.
+The tests do not exercise raid healing or tank targeting during a charm.
 """
 
 import os
@@ -31,8 +20,8 @@ PATCH = (
 )
 TARGET = "src/Ai/Base/Value/AttackersValue.cpp"
 
-# The rule as the ticket states it: a charmed player on the bot's own team,
-# matched by original team so the charm's faction change does not hide it.
+# Source snapshot from the realm patch. Compare the whole file separately
+# so the reconstructed context is not the only check on the local copy.
 EXPECTED_ADDED = [
     "    // A mind-controlled teammate (Dominate Mind from Lucifron's Flamewaker Protectors) turns hostile to the bots for",
     "    // as long as the charm lasts, but it is still a raid member: never an attack or taunt target.",
@@ -143,6 +132,18 @@ class DominateMindPatchTest(unittest.TestCase):
             target.write_text("\n".join(lines) + "\n", encoding="utf-8")
             subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
             self.assertNotEqual(0, git_apply(tree, check=True).returncode)
+
+
+class DominateMindRealmCopyTest(unittest.TestCase):
+    def test_the_copy_matches_the_realm_patch(self):
+        series = os.environ.get("PLAYERBOTS_SERIES_DIR")
+        if not series:
+            self.skipTest("set PLAYERBOTS_SERIES_DIR to the realm patch tree")
+        # Two realm patches share the 0064 prefix. Match the full name.
+        realm = pathlib.Path(series) / (
+            "0064-a-mind-controlled-teammate-is-never-an-attack-target.patch"
+        )
+        self.assertEqual(realm.read_bytes(), PATCH.read_bytes())
 
 
 class DominateMindPinnedSourceTest(unittest.TestCase):

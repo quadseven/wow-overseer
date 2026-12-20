@@ -1,12 +1,11 @@
-"""Realm patch 0054: a curse dispel in Molten Core takes Gehennas' Curse first (#2107).
+"""Check the Gehennas patch copy and the applied dispel hunk (#2107).
 
-patches/mod-playerbots/0054 is a byte-identical copy of the realm tree's patch
-of the same name; the realm applies its own, so these tests also fail when the
-copy drifts from it (opt-in, PLAYERBOTS_SERIES_DIR). CI carries no fork source,
-so the trigger is proven without one: the hunk is applied with git apply to a
-pre-image rebuilt from its own context, and the applied Calculate() must equal
-a block written here from the ticket and docs/MC-SPELL-FACTS.md, not read back
-out of the patch. The aura id and dispel type come from data/mc-spells.json.
+The ticket calls for Gehennas' Curse "ahead of other raid curses".
+The spell table in docs/MC-SPELL-FACTS.md lists
+"19716 Gehennas' Curse | Curse (2) | Curse dispel". Check that ID and
+dispel type against data/mc-spells.json. Compare the applied source with
+the expected region from realm patch 0054-gehennas-curse-takes-priority.patch.
+PLAYERBOTS_SERIES_DIR enables a byte comparison. No C++ strategy runs here.
 """
 
 import json
