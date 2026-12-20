@@ -2813,19 +2813,18 @@ def _broken_reason(
     ):
         if facts.scripted_event:
             return SCRIPTED_EVENT
-        # A quest whose only unmet gate is a completion faction requirement
-        # is not objective-free: reputation stands in the way, not a missing
-        # hunt or item (#4378). member.reputation holds raw standing (not
-        # rank), the same scale as RequiredFactionValue1/2. When the standing
-        # is met or unknown, fall through to the normal verdict; when it is
-        # unmet, report REP_GATE instead of NO_OBJECTIVES.
+        # A quest whose only gate is a completion faction requirement is not
+        # objective-free: its world rows name a reputation objective (#4378).
+        # member.reputation holds raw standing (not rank), the same scale as
+        # RequiredFactionValue1/2. Unmet standing is REP_GATE; met standing
+        # leaves only this quester's own stall. Unknown standing is not
+        # judged and falls through to the normal verdict.
         if (
             member is not None
             and member.reputation is not None
             and (facts.completion_rep1 or facts.completion_rep2)
-            and _completion_rep_blocked(member, facts)
         ):
-            return REP_GATE
+            return REP_GATE if _completion_rep_blocked(member, facts) else STALLED
         return AREA_TRIGGER if _trigger_quest(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
