@@ -40,9 +40,7 @@ def sacred_flame_world(with_dropper=True):
     spawns = []
     if with_dropper:
         loot = [{"item": FILLED_ETCHED_PHIAL, "entry": DROPPER}]
-        spawns = [
-            spawn(9100, DROPPER, 100.0, 0.0, level=25, name="Flame Keeper")
-        ]
+        spawns = [spawn(9100, DROPPER, 100.0, 0.0, level=25, name="Flame Keeper")]
     return questers.catalogue(
         [row],
         [
