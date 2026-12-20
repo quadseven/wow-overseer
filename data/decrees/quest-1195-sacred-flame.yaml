@@ -6,6 +6,10 @@
 # and hands it in. Written for #4363: the test in
 # tests/test_quest_1195_sacred_flame.py pins the planner behaviour on a fixture;
 # this decree proves it in the live world once a source for item 5868 exists.
+# The hunt/kill/completion observations were removed from this PR because the
+# PR adds no source row for item 5868 to the world rows; those checks belong in
+# a follow-up decree once a source exists. This decree pins the no-source case:
+# without a source, the quest stays incomplete.
 decree: v1
 id: quest-1195-sacred-flame
 proves:
