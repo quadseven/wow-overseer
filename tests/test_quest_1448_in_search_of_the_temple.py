@@ -18,10 +18,11 @@ trigger, and hands the quest in once the module has credited it.
 
 import unittest
 
-import classquest
-import questers
 from test_questers import ended, giver, started
 from test_questers_eligibility import HUMAN, row
+
+import classquest
+import questers
 
 QUEST = 1448
 STORMWIND = 1519
@@ -132,7 +133,8 @@ class InSearchOfTheTemple(unittest.TestCase):
         self.assertEqual(p.move.spot.guid, JADE[0])
         step = questers.step_for(m, p.move, 0, cat.quest(QUEST))
         self.assertEqual(step.rows, ())
-        self.assertIn("walk-to-spawn creature:%d" % JADE[0], step.walk.command)
+        self.assertIn(f"walk-to-spawn creature:{JADE[0]}", step.walk.command)
+        self.assertIn(f"near:{questers.EXPLORE_NEAR}", step.walk.command)
 
     def test_inside_the_trigger_the_walk_writes_nothing_more(self):
         cat = world()
