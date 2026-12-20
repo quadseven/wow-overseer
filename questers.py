@@ -499,6 +499,8 @@ TRIGGER_SPOTS_KEPT = 5
 # and a creature spawn on its map at least EXPLORE_MARGIN yards inside its
 # radius. `{quests}` is the quest ids, integers only, filled by the bridge.
 TRIGGER_SPOTS_SQL = (
+    # S608 is a false alarm here: only EXPLORE_MARGIN, an int constant, and
+    # the bridge's integer quest ids are formatted in; no text reaches it.
     "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
     "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
     "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "

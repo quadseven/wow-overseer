@@ -16,6 +16,8 @@ inside (wow-overseer#3205). Now it takes the quest, walks to the spawn inside th
 trigger, and hands the quest in once the module has credited it.
 """
 
+import math
+import sqlite3
 import unittest
 
 from test_questers import ended, giver, started
@@ -49,6 +51,47 @@ def trigger_row(spot=JADE, trigger=TRIGGER, quest=QUEST, map_id=0, name="Jade"):
         "y": y,
         "name": name,
     }
+
+
+def _world_db(relations, triggers, teleports, creatures):
+    """An in-memory acore_world with the tables TRIGGER_SPOTS_SQL reads."""
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.create_function("SQRT", 1, math.sqrt)
+    con.create_function("POW", 2, math.pow)
+    con.execute("ATTACH DATABASE ':memory:' AS acore_world")
+    con.execute(
+        "CREATE TABLE acore_world.areatrigger_involvedrelation (id INT, quest INT)"
+    )
+    con.execute(
+        "CREATE TABLE acore_world.areatrigger "
+        "(entry INT, map INT, x REAL, y REAL, z REAL, radius REAL)"
+    )
+    con.execute("CREATE TABLE acore_world.areatrigger_teleport (id INT)")
+    con.execute(
+        "CREATE TABLE acore_world.creature "
+        "(guid INT, id INT, map INT, position_x REAL, position_y REAL)"
+    )
+    con.execute("CREATE TABLE acore_world.creature_template (entry INT, name TEXT)")
+    con.executemany(
+        "INSERT INTO acore_world.areatrigger_involvedrelation (quest, id) VALUES (?, ?)",
+        relations,
+    )
+    con.executemany(
+        "INSERT INTO acore_world.areatrigger VALUES (?, ?, ?, ?, ?, ?)", triggers
+    )
+    con.executemany(
+        "INSERT INTO acore_world.areatrigger_teleport VALUES (?)",
+        [(t,) for t in teleports],
+    )
+    con.executemany(
+        "INSERT INTO acore_world.creature VALUES (?, ?, ?, ?, ?)", creatures
+    )
+    con.executemany(
+        "INSERT INTO acore_world.creature_template VALUES (?, ?)",
+        [(1063, "Jade"), (BROHANN[1], "Brohann Caskbelly")],
+    )
+    return con
 
 
 def world(trigger_rows=(trigger_row(),), area_trigger=1):
@@ -107,16 +150,35 @@ class InSearchOfTheTemple(unittest.TestCase):
         (spot,) = facts.trigger_spots
         self.assertEqual((spot.guid, spot.entry, spot.map_id), (JADE[0], JADE[1], 0))
 
-    def test_the_world_read_joins_the_trigger_to_the_spawns_inside_it(self):
-        sql = questers.TRIGGER_SPOTS_SQL
-        for part in (
-            "acore_world.areatrigger_involvedrelation",
-            "acore_world.areatrigger ",
-            "acore_world.creature ",
-            "NOT IN (SELECT id FROM acore_world.areatrigger_teleport)",
-            "{quests}",
-        ):
-            self.assertIn(part, sql)
+    def test_the_world_read_keeps_only_spawns_well_inside_a_sphere_trigger(self):
+        """TRIGGER_SPOTS_SQL run on the ticket's world rows: Jade, 15.7 yards
+        inside trigger 362's radius of 150, is the one spot. A spawn within
+        EXPLORE_MARGIN of the edge, one on another map, a zero-radius trigger,
+        a teleport trigger and a quest not asked for give no row."""
+        tid, tx, ty, tz, radius = TRIGGER
+        edge_x = tx + radius - questers.EXPLORE_MARGIN + 1
+        con = _world_db(
+            relations=[(QUEST, tid), (QUEST, 900), (QUEST, 901), (7, tid)],
+            triggers=[
+                (tid, 0, tx, ty, tz, radius),
+                (900, 0, tx, ty, tz, 0.0),
+                (901, 0, tx, ty, tz, radius),
+            ],
+            teleports=[901],
+            creatures=[
+                (JADE[0], JADE[1], 0, JADE[2], JADE[3]),
+                (BROHANN[0], BROHANN[1], 0, BROHANN[2], BROHANN[3]),
+                (500, 1063, 0, edge_x, ty),
+                (501, 1063, 1, JADE[2], JADE[3]),
+            ],
+        )
+        rows = con.execute(questers.TRIGGER_SPOTS_SQL.format(quests=QUEST)).fetchall()
+        self.assertEqual(
+            [(r["quest"], r["trigger"], r["guid"], r["name"]) for r in rows],
+            [(QUEST, tid, JADE[0], "Jade")],
+        )
+        facts = world(trigger_rows=[dict(r) for r in rows]).facts[QUEST]
+        self.assertEqual([s.guid for s in facts.trigger_spots], [JADE[0]])
 
     def test_it_is_taken_from_brohann_not_skipped(self):
         p = plan(world(), quester())
