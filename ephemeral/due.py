@@ -9,20 +9,19 @@ never writes to GitHub or the cluster.
 """
 
 import base64
-import hashlib
-import json
 import pathlib
 import re
 import tempfile
 
+from . import batchstore
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
 DEFAULT_TICKET_REPOS = ("quadseven/wow-overseer", "quadseven/mod-overseer")
-# Batches decided `unclear` before a decree stops coming due (see has_submission).
-MAX_UNCLEAR_BATCHES = 3
+# Batches decided `unclear` before a decree stops coming due (see has_active_submission).
+MAX_UNCLEAR_BATCHES = batchstore.MAX_UNCLEAR_BATCHES
 PROOF_RE = re.compile(
-    r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.M
+    r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE
 )
 
 
@@ -34,68 +33,10 @@ def proof_decree(body):
 
 def proves_issue(decree, repo, n, default_repo=None):
     """True when the decree's `proves` names issue n of repo."""
-    proves = (decree or {}).get("proves")
-    if isinstance(proves, int) and not isinstance(proves, bool):
-        return (default_repo is None or repo == default_repo) and proves == n
-    if not isinstance(proves, list):
-        return False
-    for p in proves:
-        if isinstance(p, dict) and p.get("issue") == n and p.get("repo", repo) == repo:
-            return True
-    return False
-
-
-def _older_version(batch, decree_sha):
-    """True when the batch record names a decree hash other than the current one.
-
-    A record with no readable hash is not older: nothing shows which version
-    ran, so it counts as the current one.
-    """
-    if decree_sha is None:
-        return False
-    try:
-        recorded = json.loads(batch.read_text(encoding="utf-8")).get("decree_sha256")
-    except (OSError, ValueError, AttributeError):
-        return False
-    return isinstance(recorded, str) and bool(recorded) and recorded != decree_sha
-
-
-def has_submission(results_dir, decree_id, decree_sha=None):
-    """True while a batch still holds the decree's slot.
-
-    A batch decided `unclear` (an INVALID run, or fix presence unverified)
-    posts nothing, so the decree comes due again until it has
-    MAX_UNCLEAR_BATCHES unclear batches. A decided batch of an older version
-    of the decree (its record's `decree_sha256` is not `decree_sha`, the hash
-    of the text now on the default branch) holds nothing either: the rewritten
-    decree has never run, so it comes due under the same id instead of needing
-    a rename. Any pending or unreadable batch, and any other decided batch of
-    the current version, keeps it submitted.
-    """
-    d = pathlib.Path(results_dir) / decree_id
-    if not (d.is_dir() and any(d.iterdir())):
-        return False
-    batches = sorted(d.glob("batch-*.json"))
-    if not batches:
-        return True
-    unclear = 0
-    for b in batches:
-        decision = d / f"decision-{b.stem[len('batch-') :]}.json"
-        try:
-            outcome = json.loads(decision.read_text(encoding="utf-8"))["outcome"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return True
-        if _older_version(b, decree_sha):
-            continue
-        if outcome != "unclear":
-            return True
-        unclear += 1
-    return unclear >= MAX_UNCLEAR_BATCHES
-
-
-def decree_hash(text):
-    """The `decree_sha256` submit records for this decree text."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    targets = batchstore.normalize_proves(
+        (decree or {}).get("proves"), default_repo or repo
+    )
+    return any(p.get("issue") == n and p.get("repo", repo) == repo for p in targets)
 
 
 def fetch_decree_text(gh, repo, decree_id):
@@ -147,7 +88,9 @@ def due(gh, cfg, repos=None):
             if not did:
                 continue
             text = fetch_decree_text(gh, cfg.decree_repo, did)
-            if text is None or has_submission(cfg.results_dir, did, decree_hash(text)):
+            if text is None or batchstore.has_active_submission(
+                cfg.results_dir, did, batchstore.decree_hash(text)
+            ):
                 continue
             try:
                 decree = loads(text)
@@ -187,7 +130,9 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
                 path.write_text(text, encoding="utf-8")
                 submit_fn(path, dict(args, dry_run=True))
                 # The dry run took time; a racing submit may have landed meanwhile.
-                if has_submission(cfg.results_dir, did, decree_hash(text)):
+                if batchstore.has_active_submission(
+                    cfg.results_dir, did, batchstore.decree_hash(text)
+                ):
                     raise ValueError("a submission appeared since the dry run")
                 if not dry:
                     submit_fn(path, dict(args, dry_run=False))

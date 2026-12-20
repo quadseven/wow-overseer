@@ -9,6 +9,8 @@ nothing. INVALID never closes anything.
 import re
 from math import comb
 
+from . import batchstore
+
 OUTCOMES = (
     "proven", "disproven", "non-discriminating", "pass-uncontrolled",
     "underpowered", "unclear", "pending",
@@ -41,19 +43,6 @@ def statistics_line(verdicts):
         f"Statistics: control {cf} of {len(c)} FAIL, treatment {tf} of {len(t)} FAIL; "
         f"Fisher's exact test (one-sided) that the image made no difference: {shown}."
     )
-
-
-def _verdict(rec, res, run):
-    got = res.get(run["run_id"])
-    if got is None:
-        return None
-    v = got.get("verdict")
-    if (
-        v not in ("PASS", "FAIL", "INVALID")
-        or got.get("decree_sha256") != rec["decree_sha256"]
-    ):
-        return "INVALID"
-    return v
 
 
 REQUIRED_RUNS = {"control": 3, "treatment": 3}
@@ -114,7 +103,7 @@ def _settled(rec, pres, treat, ctrl, runs):
 
 def decide(rec, res):
     """Decision for one batch: {outcome, reason, runs, statistics}."""
-    runs = [(r, _verdict(rec, res, r)) for r in rec["runs"]]
+    runs = [(r, batchstore.verdict_for(rec, res, r["run_id"])) for r in rec["runs"]]
     verdicts = [(r["arm"], v) for r, v in runs if v]
     pres = {a: p.get("state") for a, p in rec["presence"].items()}
     treat = [v for a, v in verdicts if a == "treatment"]
@@ -143,53 +132,11 @@ def decide(rec, res):
     }
 
 
-# -- boxes -------------------------------------------------------------------------
-
-_BOX = re.compile(r"^(\s*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*)?)$")
-_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-
-
-def _boxes(lines):
-    fence = ""
-    for i, line in enumerate(lines):
-        marker = _FENCE.match(line)
-        if marker and not fence:
-            fence = marker[1]
-        elif fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif box := _BOX.match(line):
-            yield i, box
-
-
-def _criterion_key(text):
-    return " ".join(text.casefold().split()).removeprefix("live:").lstrip()
-
-
-def tick_criterion(body, criterion):
-    """Tick the unique exact criterion, returning the body and a refusal reason."""
-    want = _criterion_key(criterion)
-    lines = body.split("\n")
-    matches = [
-        (i, box)
-        for i, box in _boxes(lines)
-        if want and _criterion_key(box[3][1:]) == want
-    ]
-    if not matches:
-        return body, "no checkbox matches the decree criterion"
-    if len(matches) != 1:
-        return body, "multiple checkboxes match the decree criterion"
-    i, box = matches[0]
-    if box[2] == " ":
-        lines[i] = f"{box[1]}x{box[3]}"
-    return "\n".join(lines), ""
-
-
-def unticked(body):
-    return sum(box[2] == " " for _, box in _boxes(body.split("\n")))
-
-
 # -- the comment -------------------------------------------------------------------
+
+# Backward-compatible wrappers around batchstore for existing callers and tests.
+tick_criterion = batchstore.tick_criterion
+unticked = batchstore.unticked
 
 
 def marker(decree_id, sha):
@@ -209,13 +156,16 @@ def _evidence(rec, res, arm):
     pick = None
     for r in rec["runs"]:
         got = res.get(r["run_id"])
-        if r["arm"] == arm and got:
-            if (
+        if (
+            r["arm"] == arm
+            and got
+            and (
                 pick is None
                 or got.get("verdict") == "FAIL"
                 and res[pick["run_id"]].get("verdict") != "FAIL"
-            ):
-                pick = r
+            )
+        ):
+            pick = r
     if pick is None:
         return []
     lines = [f"#### {arm}, run `{pick['run_id']}`", ""]
@@ -242,8 +192,10 @@ def render_comment(rec, decision, res, decree_repo, decree_commit, entry):
         f"Ephemeral world result: **{decision['outcome']}** ({decision['reason']}).",
         "",
         f"Criterion: {entry.get('criterion', '')}",
-        f"Decree: https://github.com/{decree_repo}/blob/{decree_commit or 'main'}/data/decrees/{sid}.yaml "
-        f"(sha256 `{rec['decree_sha256']}`)",
+        (
+            f"Decree: https://github.com/{decree_repo}/blob/{decree_commit or 'main'}/data/decrees/{sid}.yaml "
+            f"(sha256 `{rec['decree_sha256']}`)"
+        ),
         "",
         "| arm | image (worldserver digest) | fix state | built from |",
         "|---|---|---|---|",
