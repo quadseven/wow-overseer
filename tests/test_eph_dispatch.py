@@ -1355,7 +1355,11 @@ class RelocateTest(Base):
         )
         self.add("bbbbb1-c1", "control", claim="client-data-b", age=60)
         self.free(node_a=0.1)  # node-a would drop under 20 percent free disk
-        self.tick()
+        # A refused destination must be skipped even if the verdict is truthy.
+        with patch.object(
+            dispatch.batchstore.FitVerdict, "__bool__", return_value=True
+        ):
+            self.tick()
         self.assertTrue(self.suspended("bbbbb1-c1"))
         self.assertEqual(self.claim("bbbbb1-c1"), "client-data-b")
 

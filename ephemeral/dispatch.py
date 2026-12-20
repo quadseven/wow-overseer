@@ -1089,7 +1089,7 @@ class Dispatcher:
             moved = moved_job(j, node.claim)
             if not self._fits(
                 moved, quota, used_extra, per_node, reserved, reserved_mem
-            ):
+            ).fits:
                 continue
             try:
                 # Orphan, never cascade: the run ConfigMap is owned by this Job,
