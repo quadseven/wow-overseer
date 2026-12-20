@@ -32,6 +32,13 @@ quest, and a quest no PrevQuestID opens waits on any one of the quests whose
 NextQuestID names it (THE CORE READS NextQuestID TOO). A member has a reward when it knows the spell or has been rewarded any
 quest of the same class and reward.
 
+A COMPLETE QUEST IS HANDED IN WHATEVER IT REWARDS (#4400). The chain above is
+walked only for a reward the member lacks. A quest the log holds complete that
+grants no spell, or whose spell the member already has (the second Call of Air
+variant, Cenarion Aid, Magecraft), is on no such chain; `handins` gives each one
+its own turn-in move, ahead of the chain's moves, so a level-60 raid seat does
+not carry it, unrewarded, for ever.
+
 WHAT IT REFUSES, WITH A NAMED BLOCKER (a member never waits in silence):
   group    a quest that suggests a group or whose objective is an elite: left
            for the ask path (guildsocial), named so here;
@@ -2413,12 +2420,9 @@ def _no_creature(quest: Quest, word: str) -> str:
 def _move_of(member, option, key, avoid=None, held_off=frozenset()) -> Move:
     kind, quest, spot, reward_id = option
     reward = key[1]
-    why = "%s (%s quest %d) for spell %s" % (
-        quest.title,
-        MARK,
-        quest.id,
-        "/".join(str(s) for s in reward),
-    )
+    why = "%s (%s quest %d)" % (quest.title, MARK, quest.id)
+    if reward:
+        why += " for spell %s" % "/".join(str(s) for s in reward)
     if kind == HUNT:
         return _hunt_move(member, quest, why, (avoid or {}).get(quest.id, ()), held_off)
     if kind == ABANDON:
@@ -2844,15 +2848,44 @@ def no_party_why(move: Move) -> str:
     return "no spawn of its objective is on the member's map for a party to walk to"
 
 
+def handins(book: Book, member) -> list:
+    """The hand-in Move of every class quest of the member's class that its log
+    holds complete, the lowest quest id first (wow-overseer#4400).
+
+    `moves` walks only the chain of a reward spell the member lacks. A complete
+    quest that grants no spell (Cenarion Aid, Magecraft), or whose spell the
+    member already knows or was rewarded through a sibling variant (the second
+    Call of Air), is on no such chain and was never handed in: ten level-60
+    raid seats held fifteen of them at status 1 on 2026-12-19. A held, complete
+    quest is owed a hand-in whatever it rewards; the module walks the member to
+    the nearest ender and turns it in, as it does a chain's last quest. An ender
+    on another map is a CROSS or a named blocker, as for a chain."""
+    out = []
+    for qid in sorted(book.quests):
+        quest = book.quests[qid]
+        if quest.klass != int(member.class_id) or qid in member.quests_done:
+            continue
+        if _status(member, qid) != STATUS_COMPLETE:
+            continue
+        option = (TURN_IN, quest, _nearest(member, quest.enders), qid)
+        out.append(_move_of(member, option, (quest.klass, ())))
+    return out
+
+
 def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     """(the move to make or None, [blocker sentences]) for one member.
 
     The first move that is not blocked wins; every blocked one is named, so a
-    member that does nothing says why. A later reward's CROSS does not pass
+    member that does nothing says why. A complete quest is handed in before
+    anything else is worked (`handins`). A later reward's CROSS does not pass
     over an earlier reward held here (_held_here, NO BOAT BACK)."""
     blocked = []
     held = None
-    for move in moves(book, member, avoid, held_off):
+    chain = moves(book, member, avoid, held_off)
+    # A chain's own hand-in is the chain's move, named once.
+    on_chain = {m.quest for m in chain}
+    own = [m for m in handins(book, member) if m.quest not in on_chain]
+    for move in own + chain:
         if move.kind == BLOCKED:
             move = _isle_orb_route(book, member, move)
         if move.kind == BLOCKED:

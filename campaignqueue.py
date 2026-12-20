@@ -1181,8 +1181,14 @@ def _stuck_members(facts: Facts, now: float, free_slots: dict) -> tuple:
     )
     if progress is None:
         return ()
-    if progress.released and (
-        now - progress.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS
+    # As in bridge `_bag_hold_stuck` (#3615): only a hold an earlier
+    # reading already released is forgotten, so a first reading after a
+    # very long gap still names the stuck members.
+    if (
+        facts.hold is not None
+        and facts.hold.released
+        and progress.released
+        and now - progress.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS
     ):
         return ()
     return bag_pressure.bag_hold_stuck(progress)

@@ -21,6 +21,7 @@ import pathlib
 import unittest
 from unittest import mock
 
+import classquest
 import guildjobs
 import guildlevel
 import guildroute
@@ -122,7 +123,63 @@ class TheHearth(unittest.TestCase):
         self.assertEqual(step.rows[0].source, "guildjobs:hearth:Highlights")
         self.assertIn("stood", step.said)
         self.assertIn("70 minutes", step.said)
+        self.assertIn("no job offered", step.said)
         self.assertEqual(result.lines["Highlights"], step.said)
+
+    def test_a_member_at_the_bag_floor_is_not_hearthed(self):
+        # Bags below the free-slot floor: a bounded escape, not a hearth.
+        self.assertEqual(
+            hearths(plan([member(free_slots=3)], still={"Highlights": 70})), []
+        )
+
+    def test_a_member_held_by_a_class_quest_is_not_hearthed(self):
+        # Class quests in the log: a named hold, not a hearth.
+        book = classquest.Book(
+            quests={
+                123: classquest.Quest(
+                    id=123,
+                    title="Test",
+                    klass=1,
+                    min_level=1,
+                    races=0,
+                    prev=0,
+                    reward=0,
+                    display=0,
+                    group=0,
+                )
+            }
+        )
+        self.assertEqual(
+            hearths(
+                plan(
+                    [member(quest_log={123: 1})],
+                    still={"Highlights": 70},
+                    classes=book,
+                )
+            ),
+            [],
+        )
+
+    def test_a_member_with_an_ordinary_quest_in_its_log_is_still_hearthed(self):
+        # A quest in the log that is not a class quest does not hold the member:
+        # it hearths home as "no job offered".
+        self.assertEqual(
+            len(
+                hearths(
+                    plan(
+                        [member(quest_log={999: 1})],
+                        still={"Highlights": 70},
+                    )
+                )
+            ),
+            1,
+        )
+
+    def test_a_member_fighting_in_place_is_not_hearthed(self):
+        # In combat: bounded escape, the in_combat guard already says no.
+        self.assertEqual(
+            hearths(plan([member(in_combat=True)], still={"Highlights": 120})), []
+        )
 
     def test_not_before_the_hour(self):
         self.assertEqual(hearths(plan([member()], still={"Highlights": 50})), [])

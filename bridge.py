@@ -4216,8 +4216,11 @@ def _bag_hold_stuck(names, free_slots: dict, claim_store) -> tuple:
         # no town pass made room is forgotten: the family is no longer held at
         # the bag floor, the stuck list stops reporting it, and the family is
         # free to take another route (banker, mailbox, or next town). This is
-        # the #872 bound - no banker/vendor wait longer than 2 hours.
-        if (hold.released
+        # the #872 bound - no banker/vendor wait longer than 2 hours. Only
+        # a hold an earlier reading already released is forgotten (#3615):
+        # a first reading after a very long gap releases and sends the
+        # family questing, rather than being discarded in the same breath.
+        if (prior is not None and prior.released and hold.released
                 and now - hold.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS):
             hold_why = globals().get("_bag_hold_why")
             reason = hold_why(names) if hold_why else ""
@@ -6108,13 +6111,9 @@ def _dungeonquest_facts(family: dict, keyword: str, leader: str,
             libram_marks = ", ".join(["%s"] * len(librams))
             try:
                 cur.execute(
-                    "SELECT c.name AS name, ii.itemEntry AS entry, "  # noqa: S608
-                    "SUM(ii.count) AS cnt "
-                    "FROM characters c "
-                    "JOIN character_inventory ci ON ci.guid = c.guid "
-                    "JOIN item_instance ii ON ii.guid = ci.item "
-                    f"WHERE c.name IN ({holes}) AND ii.itemEntry IN ({libram_marks}) "
-                    "GROUP BY c.name, ii.itemEntry",
+                    dungeonquests.CARRIED_LIBRAMS_SQL.format(
+                        holes=holes, librams=libram_marks
+                    ),
                     (*names, *librams),
                 )
                 for row in cur.fetchall():
@@ -7244,7 +7243,7 @@ def _stuck_doors(cur, names: list, head: dict | None = None, parked_at=None) -> 
     events = _planner_rows(
         cur, dungeonstall.EVENTS_SQL.format(holes=dungeonstall.holes(len(ids))),
         tuple(ids), "the run timeline")
-    return dungeonstall.stuck_doors(runs, events or [])
+    return dungeonstall.stuck_doors(runs, events or [], head)
 
 
 def _stall_barred(cur, key: str, names: list) -> dict:
@@ -20432,7 +20431,24 @@ class Bridge(discord.Client):
             )
             for r in given
         ]
-        await self._write_guild_gifts(gifts)
+        # THE GIFT WRITE IS AN OPTIONAL ROUTE IN THIS PASS, AND IT GETS
+        # THE AUCTION ROUTE'S RULE (#4391, the rule #3615 set in
+        # `_run_itemplan_auction`): its holder-walk read re-raises a
+        # database read timeout, and one slow read used to end the whole
+        # vendor pass here, before the gear hand-off, the equip pass or a
+        # single sale queued below - measured live on 2026-12-18 for
+        # family Zug, whose leader stood on 1 free slot with stacks a
+        # vendor would buy. The timeout cannot prove a gift insert did
+        # not land; the writer's own recent-keys read is what keeps a
+        # landed gift from being written twice next pass. Every other
+        # failure, database or programmer, propagates with its traceback.
+        try:
+            await self._write_guild_gifts(gifts)
+        except pymysql.err.MySQLError as exc:
+            if not readtimeout.is_read_timeout(exc):
+                raise
+            log.warning("clearance gifts: the database timed out (%s); "
+                        "the vendor pass carries on without the gifts", exc)
         pressed = {r.stack.holder for r in given
                    if 0 <= int(free_slots.get(r.stack.holder, -1))
                    <= bag_pressure.TOWN_RUN_FREE_SLOTS}
@@ -30213,12 +30229,21 @@ class Bridge(discord.Client):
                     else:
                         yielded = key in globals().get("_PROF_LOOP_YIELD", ())
                         turn = turns.get(key)
-                        if yielded and turn is not None and not turn.over:
-                            deadline = turn.started + tradeturn.OWNED_CEILING_SECONDS
-                            if time.time() >= deadline and not await self._mid_run(list(fam["names"])):
+                        if yielded:
+                            # A LIVE turn is stale two hours after it began; a
+                            # FINISHED one two hours after it ended or the last
+                            # run did (#2413). Never with a run inside.
+                            names = list(fam["names"])
+                            last = await asyncio.to_thread(
+                                _fetch_last_run_end, names)
+                            now = time.time()
+                            if (tradeturn.yield_stale(last, turn, now)
+                                    and not await self._mid_run(names)):
                                 _PROF_LOOP_YIELD.discard(key)
-                                log.info("trade handoff: %s queue -> trade; deadline %.0f",
-                                         campaignqueue._family(key), deadline)
+                                log.info("trade handoff: %s queue -> trade; "
+                                         "the yield outlasted %d seconds",
+                                         campaignqueue._family(key),
+                                         tradeturn.OWNED_CEILING_SECONDS)
                                 yielded = False
                         if yielded:
                             # A run inside, or a queued slice still within its
@@ -39096,10 +39121,28 @@ async def _run_itemplan_disenchant(itemplan_disenchant_run, names, family, rows,
 async def _run_itemplan_auction(itemplan_auction, names, family, rows,
                                free_slots, gear_rows, worn_rows,
                                cohort=None) -> None:
-    """Call the auction route executor when this economy pass exposes it."""
-    if itemplan_auction is not None:
+    """Call the auction route executor when this economy pass exposes it.
+
+    A database timeout anywhere in this optional route is named and the
+    caller carries on (#3615): the route runs before the vendor pass
+    judges its mode or queues sales, so one slow auctioneer read used to
+    end the whole pass with a seller standing at a counter, and the
+    quester caller gets the same rule. The timeout test cannot prove the
+    statement was a read, so an auction-row insert that timed out may or
+    may not have landed; the next cycle's recent-keys read is what keeps
+    a landed row from being written twice. Every other failure, database
+    or programmer, propagates with its traceback.
+    """
+    if itemplan_auction is None:
+        return
+    try:
         await itemplan_auction(names, family, rows, free_slots, gear_rows,
                                worn_rows, cohort)
+    except pymysql.err.MySQLError as exc:
+        if not readtimeout.is_read_timeout(exc):
+            raise
+        log.warning("itemplan auction: the database timed out (%s); the "
+                    "economy pass carries on without the route", exc)
 
 
 def _auction_candidates(report, by_key: dict, row_by_key: dict, extras) -> list:
@@ -41179,6 +41222,35 @@ def _expected_auction_copper(holder: str, row: dict):
         return None
 
 
+def _failed_listing_count(row: dict):
+    """How many auction listings of this instance were applied and came back
+    unsold: the `list` commands the core carried out for its guid, counted
+    the way the item plan counts them (`itemplan_data.LISTING_HISTORY_SQL`).
+    None when the read fails, which keeps the item shelved rather than
+    vendored on a guess (the `failed_listings` judge of `lootpolicy.decide`,
+    #3731)."""
+    try:
+        guid = int(row.get("item_guid") or 0)
+        if guid <= 0:
+            return None
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS listings FROM overseer_command "
+                "WHERE kind = 'auction' AND command LIKE 'list guid:%%' "
+                "AND status IN ('applied', 'delivered') "
+                "AND SUBSTRING_INDEX(SUBSTRING_INDEX(command, 'guid:', -1), "
+                "' ', 1) = %s",
+                (str(guid),),
+            )
+            found = cur.fetchone()
+        return int(found["listings"]) if found else None
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: cannot read the listing history of %s, "
+                      "so it is shelved",
+                      row.get("name") or row.get("item_guid"))
+        return None
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -41201,6 +41273,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         upgrade=lambda item: _rare_wanted_by(holder, item),
         auction_value=lambda item: _expected_auction_copper(holder, item),
         enchanters=guild_enchanters,
+        failed_listings=lambda item: _failed_listing_count(item),
     )
 
 
@@ -49627,6 +49700,8 @@ def _quester_catalogue():
         ends = _job_read(cur, "quester quest enders", questers.ENDERS_SQL.format(quests=qids))
         summoners = _class_rows(cur, "quester summoned npcs", questers.SUMMONED_NPCS_SQL,
                                 "entries", questers.creature_npc_entries(starts, ends))
+        triggers = _job_read(cur, "quester quest triggers",
+                             questers.TRIGGER_SPOTS_SQL.format(quests=qids))
         links = _job_read(cur, "quester quest links", questers.LINKS_SQL)
         conditions = _job_read(cur, "quester quest conditions",
                                 classquest.CONDITIONS_SQL.format(quests=qids))
@@ -49640,7 +49715,8 @@ def _quester_catalogue():
                                   classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
                                             links, chests, object_rows, conditions,
-                                            summoner_rows=summoners)
+                                            summoner_rows=summoners,
+                                            trigger_rows=triggers)
     log.info("questers: read %d quest(s) a quester may take from the world database",
              len(_QUESTER_CATALOGUE.facts))
     return _QUESTER_CATALOGUE
