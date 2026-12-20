@@ -14,7 +14,6 @@ live world, and such strings have claimed causes the world database contradicts 
 
 import unittest
 
-import classhunt
 import classquest
 import questers
 import questledger
