@@ -1,5 +1,6 @@
 """The questers' play (#924): every quest in reach, and a quest that stops is broken.
 
+# spark-nemotron-2: re-trigger grug review on new head for #4379
 WHY THIS EXISTS. The questers (#922, raidteams.QUESTERS) are there to prove
 that every quest works. A guild member follows the levelling route
 (levelroute.py, guildlevel.py) and the class chains (classquest.py), so most
