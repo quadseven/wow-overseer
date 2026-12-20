@@ -83,8 +83,10 @@ def removed_lines(text):
 
 def preimage(text):
     """Filler up to the hunk's start line, then its context and removed lines."""
-    (hunk,) = hunks(text)
-    head, *rest = hunk.splitlines()
+    found = hunks(text)
+    if len(found) != 1:
+        raise AssertionError("the patch must be one hunk, found %d" % len(found))
+    head, *rest = found[0].splitlines()
     start = int(re.match(r"@@ -(\d+)", head).group(1))
     out = ["// filler"] * (start - 1)
     # git reads a wholly empty hunk line as an empty context line (a copy whose
@@ -189,7 +191,9 @@ class DominateMindPinnedSourceTest(unittest.TestCase):
             done = git_apply(tree)
             self.assertEqual(0, done.returncode, done.stderr)
             body = pathlib.Path(tree, TARGET).read_text(encoding="utf-8")
-        self.assertIn("GetTeamId(true) == bot->GetTeamId(true)", body)
+        # On the real pin too, the rule lands between the immunity check and
+        # the relationship checks it must outrank.
+        self.assertIn("\n".join(EXPECTED_REGION), body)
 
 
 if __name__ == "__main__":
