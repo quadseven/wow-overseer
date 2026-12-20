@@ -2,16 +2,16 @@
 ticket #4396 records: the required creature 11836 (Captured Rabid Thistle
 Bear) has 0 spawns on the quest's map, 0 total.
 
-# spark-nemotron-2: re-trigger grug review for #4412
 The fixture transcribes those rows; it does not read the world database (the
 unit suite is stdlib-only and carries no realm). What the tests pin is the
 quester classification on exactly those rows: the kill is unsourced, a fresh
-quester cannot take the quest, and _unmet is True. Whether the live realm
-really holds a completed run is what the liveproof probe
-(liveproof/probes/wow-overseer/4396.sql) settles from the ledger.
+quester cannot take the quest, and _unmet is True. The probe tests run the actual SQL
+against in-memory world and ledger tables.
 """
 
+import sqlite3
 import unittest
+from pathlib import Path
 
 import classquest
 import questers
@@ -89,6 +89,47 @@ class PlaguedLandsHasNoSpawns(unittest.TestCase):
         # Control: with the creature's spawn row present, the kill is met.
         cat = plagued_lands_world(spawn_entries=(CREATURE,))
         self.assertFalse(classquest._unmet(cat.quest(PLAGUED_LANDS)))
+
+
+class PlaguedLandsProbe(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.create_function("CONCAT", -1, lambda *args: "".join(map(str, args)))
+        self.db.executescript("""
+            ATTACH DATABASE ':memory:' AS acore_world;
+            ATTACH DATABASE ':memory:' AS acore_characters;
+            CREATE TABLE acore_world.creature (id INTEGER);
+            CREATE TABLE acore_characters.overseer_quest_ledger (quest INTEGER, state TEXT);
+        """)
+
+    def verdict(self):
+        probe = (
+            Path(__file__).resolve().parents[1]
+            / "liveproof/probes/wow-overseer/4396.sql"
+        )
+        return self.db.execute(probe.read_text()).fetchone()[1]
+
+    def test_empty_ledger_and_world_are_no_evidence(self):
+        self.assertEqual(self.verdict(), "no_evidence")
+
+    def test_populated_world_without_target_proves_zero_spawns(self):
+        self.db.execute("INSERT INTO acore_world.creature VALUES (1)")
+        self.db.execute(
+            "INSERT INTO acore_characters.overseer_quest_ledger VALUES (2118, 'broken')"
+        )
+        self.assertEqual(self.verdict(), "proven")
+
+    def test_target_spawn_disproves(self):
+        self.db.execute("INSERT INTO acore_world.creature VALUES (11836)")
+        self.assertEqual(self.verdict(), "disproven")
+
+    def test_completion_overrides_zero_spawns(self):
+        self.db.execute("INSERT INTO acore_world.creature VALUES (1)")
+        self.db.execute(
+            "INSERT INTO acore_characters.overseer_quest_ledger VALUES (2118, 'completed')"
+        )
+        self.assertEqual(self.verdict(), "disproven")
 
 
 if __name__ == "__main__":
