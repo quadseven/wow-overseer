@@ -2,6 +2,7 @@
 ticket #4396 records: the required creature 11836 (Captured Rabid Thistle
 Bear) has 0 spawns on the quest's map, 0 total.
 
+# spark-nemotron-2: re-trigger grug review for #4412
 The fixture transcribes those rows; it does not read the world database (the
 unit suite is stdlib-only and carries no realm). What the tests pin is the
 quester classification on exactly those rows: the kill is unsourced, a fresh
