@@ -107,15 +107,22 @@ class SacredFlameWithNoSource(unittest.TestCase):
     def test_a_holder_stalls_with_an_item_sourcing_reason(self):
         cat = sacred_flame_world(with_dropper=False)
         clock = questers.Clock()
-        plan = questers.plan(cat, holder(), clock, 0.0, last_quest=SACRED_FLAME)
-        for minute in range(1, 14):
-            plan = questers.plan(
+        questers.plan(cat, holder(), clock, 0.0, last_quest=SACRED_FLAME)
+        for i in range(1, questers.STALL_SECONDS // questers.PLAY_GAP_SECONDS + 1):
+            questers.plan(
                 cat,
                 holder(),
                 clock,
-                600.0 * minute,
+                i * questers.PLAY_GAP_SECONDS,
                 last_quest=SACRED_FLAME,
             )
+        plan = questers.plan(
+            cat,
+            holder(),
+            clock,
+            questers.STALL_SECONDS,
+            last_quest=SACRED_FLAME,
+        )
         reasons = [b.reason for b in plan.broken if b.quest == SACRED_FLAME]
         self.assertEqual(len(reasons), 1, reasons)
         self.assertTrue(reasons[0].startswith(questledger.STALLED), reasons[0])
