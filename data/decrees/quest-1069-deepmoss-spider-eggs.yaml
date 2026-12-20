@@ -1,0 +1,64 @@
+# Quest 1069 "Deepmoss Spider Eggs" in Darkshore (QuestLevel 20, MinLevel 15)
+# asks for 15 Deepmoss Spider Eggs (item 5570). The giver is creature 3446
+# (Mebok Mizzyrix), spawned as guid 14408 on map 1 at (-928.982, -3697.23) and
+# registered as quest starter (creature_queststarter id=3446 quest=1069).
+# creature_template.npcflag=2 (QUESTGIVER), but the creature spawn row has
+# npcflag=0, which overrides the template, so the giver offers no quest and a
+# quester cannot take it. Written for #4260: the test in
+# tests/test_quest_1069_deepmoss_spider_eggs.py pins the planner behaviour on a
+# fixture; this decree proves the live criterion once the spawn's npcflag is
+# corrected to include QUESTGIVER (2).
+decree: v1
+id: quest-1069-deepmoss-spider-eggs
+proves:
+  - {repo: quadseven/wow-overseer, issue: 4260, criterion: "A test or a ledger row shows it"}
+  - {repo: quadseven/wow-overseer, issue: 4260, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+  - {repo: quadseven/wow-overseer, issue: 4260, criterion: "Live: The ledger reason is gone or explained"}
+fix: {repo: quadseven/wow-overseer, commit: "TODO"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 60m
+cast:
+  - who: Mezzi
+    set: {alive: true, level: 20, quests: {1069: incomplete}, at: {creature: "Mebok Mizzyrix"}, free_backpack_slots: 15}
+    ceiling: "level 20 to 20, quest 1069 status, position at the quest giver, and 15 free backpack slots for the eggs; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Mezzi, quest: 1069}
+  - at: 0s
+    roster: {who: Mezzi, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-1069-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Mezzi AND quest = 1069 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Mezzi' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: mezzi-is-sent-to-collect-spider-eggs
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Mezzi' AND kind = 'job'
+        AND command LIKE 'hunt-spawn creature:% item:5570 %' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-1069-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 1069 AND guid = @Mezzi AND state = 'completed'
+    expect: {scalar: ">= 1"}
