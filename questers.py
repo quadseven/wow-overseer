@@ -2813,8 +2813,6 @@ def _broken_reason(
     ):
         if facts.scripted_event:
             return SCRIPTED_EVENT
-        if facts.scripted_event:
-            return SCRIPTED_EVENT
         # A quest whose only unmet gate is a completion faction requirement
         # is not objective-free: reputation stands in the way, not a missing
         # hunt or item (#4378). member.reputation holds raw standing (not
