@@ -3545,7 +3545,7 @@ class AReputationCompletionGate(unittest.TestCase):
         self.assertEqual(reason, questers.REP_GATE)
         self.assertNotEqual(reason, questers.NO_OBJECTIVES)
 
-    def test_falls_through_to_no_objectives_when_faction_met(self):
+    def test_not_no_objectives_when_faction_met(self):
         cat = self._faction_world()
         world_quest = cat.quest(1368)
         mirra_met = mirra(reputation={92: 3000})
@@ -3559,9 +3559,26 @@ class AReputationCompletionGate(unittest.TestCase):
                 {},
                 member=mirra_met,
             )
-        # The gate is met, so the faction is not the blocker; the quest still
-        # has no objectives, so it lands on NO_OBJECTIVES as before.
-        self.assertEqual(reason, questers.NO_OBJECTIVES)
+        # The world rows name a reputation objective, so the quest is not
+        # objective-free; the quester meets it, so the gate is not the
+        # blocker either. What is left is this quester's own stall.
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertNotEqual(reason, questers.REP_GATE)
+        self.assertEqual(reason, questers.STALLED)
+
+    def test_met_faction_gate_before_the_stall_is_not_broken(self):
+        cat = self._faction_world()
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                cat.quest(1368),
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS - 1,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 3000}),
+            )
+        self.assertEqual(reason, "")
 
     def test_no_objectives_when_no_faction_gate(self):
         cat = self._faction_world(faction=0, value=0)
