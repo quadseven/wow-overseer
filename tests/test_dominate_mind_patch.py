@@ -127,6 +127,7 @@ class DominateMindPatchTest(unittest.TestCase):
             done = git_apply(tree)
             self.assertEqual(0, done.returncode, done.stderr)
             applied = target.read_text(encoding="utf-8").splitlines()
+        self.assertIn(EXPECTED_REGION[0], applied, "the immunity check is gone")
         start = applied.index(EXPECTED_REGION[0])
         self.assertEqual(EXPECTED_REGION, applied[start : start + len(EXPECTED_REGION)])
 
