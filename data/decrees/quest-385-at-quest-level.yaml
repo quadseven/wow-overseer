@@ -1,19 +1,20 @@
-# Quest 385 "Crocolisk Hunting": Durga, held at the quest's level (15) with the
-# quest in its log, starts beside Marek Ironheart and works it to a hand-in. Written
-# by `python3 -m ephemeral questdecree` for #3166: no live quester is in
-# this quest's band, so only a proving world can show the live box.
+# Crocolisk Hunting (#3166). Exercise the aimed hunt (#3947) for a full
+# stall window. Two objective stacks must leave more than one slot free
+# or a sale can interrupt the hunt. Hand-in removes both counters, so a
+# reward also proves each objective after the quest leaves the log.
 decree: v1
 id: quest-385-at-quest-level
 proves:
   - {repo: quadseven/wow-overseer, issue: 3166, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
-fix: {repo: quadseven/wow-overseer, commit: "673fdca84378b26d826a725df71059ab4f7597e2"}
+  - {repo: quadseven/wow-overseer, issue: 3166, criterion: "Live: The ledger reason is gone or explained"}
+fix: {repo: quadseven/wow-overseer, commit: "e496b9a717910358bb1fa806d9206558784e0ade"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
-duration: 45m
+duration: 2h
 cast:
   - who: Durga
-    set: {alive: true, level: 15, quests: {385: incomplete}, at: {creature: "Marek Ironheart"}, free_backpack_slots: 2}
-    ceiling: "level 15 to 15, quest 385 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+    set: {alive: true, level: 15, quests: {385: incomplete}, at: {creature: "Marek Ironheart"}, free_backpack_slots: 4}
+    ceiling: "level 15 to 15, quest 385 status, position at the quest giver, and 4 free backpack slots for two stacks and sale headroom; no items, gold, or gear"
 act:
   - at: 0s
     quest_aim: {who: Durga, quest: 385}
@@ -39,10 +40,36 @@ observe:
       WHERE target_name = 'Durga' AND source = 'eph-judge' AND kind = 'job'
         AND command = 'quest' AND status = 'applied' AND created_at >= @t0
     expect: {scalar: ">= 1"}
+  - name: collected-5-meat
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Durga AND quest = 385)
+           + (SELECT COUNT(*) FROM character_queststatus
+              WHERE guid = @Durga AND quest = 385 AND itemcount1 >= 5)
+    expect: {scalar: ">= 1"}
+  - name: collected-6-skins
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Durga AND quest = 385)
+           + (SELECT COUNT(*) FROM character_queststatus
+              WHERE guid = @Durga AND quest = 385 AND itemcount2 >= 6)
+    expect: {scalar: ">= 1"}
+  - name: quest-385-was-handed-in
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Durga AND quest = 385
+    expect: {scalar: ">= 1"}
   - name: quest-385-was-completed-in-ledger
     role: check
     when: end
     sql: |
       SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
       WHERE quest = 385 AND guid = @Durga AND state = 'completed'
+        AND finished >= @t0 AND reason = ''
     expect: {scalar: ">= 1"}
