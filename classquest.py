@@ -695,6 +695,16 @@ class FarSlots:
 HUNT_REACH = 400.0
 # Spawns this close are one pack, for choosing the densest part of a field.
 PACK_YARDS = 120.0
+
+# A DROPPER THIS POOR IS NOT HUNTED WHEN A BETTER ONE SPAWNS. The percent a
+# creature's loot row gives a required item (DROP_SQL's `chance`): below this,
+# one kill in a thousand, a hunt of it does not move the objective in two hours
+# of play, so its spawns are no hunt target while another spawned creature
+# drops the same item at this chance or more. Bronze Tube (item 4371) drops at
+# 0.02 percent from the Bael'dun Excavators, the densest pack of its dropper
+# spawns, and at 0.87 to 1.9 percent from a Venture Co. Machine Smith. An
+# unknown chance (0) ranks nothing.
+POOR_DROP_PERCENT = 0.1
 # A creature of this rank or above (elite, rare elite, boss) is a group kill.
 ELITE_RANK = 1
 
@@ -1244,6 +1254,37 @@ def _droppers(loot_rows) -> dict:
     return out
 
 
+def _poor_droppers(loot_rows, by_entry) -> dict:
+    """item entry -> the creature entries that drop it too poorly to hunt.
+
+    A dropper is poor when every loot row of it for the item states a chance
+    under POOR_DROP_PERCENT (a 0 is an unknown chance and makes it not poor) and
+    another dropper of the item that has a spawn (`by_entry`) states one at or
+    over it. An item whose spawned droppers are all poor, or whose chances are
+    unknown, has none: the hunt is then as it was."""
+    chances: dict = {}
+    for r in loot_rows or ():
+        try:
+            chance = float(r.get("chance") or 0)
+        except (TypeError, ValueError):
+            chance = 0.0
+        seen = chances.setdefault(_int(r.get("item")), {})
+        seen.setdefault(_int(r.get("entry")), []).append(chance)
+    out: dict = {}
+    for item, by_creature in chances.items():
+        # `by_entry` holds only creatures with a spawn row: a better dropper
+        # nobody can meet must not make another one poor.
+        spawned = {e: cs for e, cs in by_creature.items() if by_entry.get(e)}
+        if not any(c >= POOR_DROP_PERCENT for cs in spawned.values() for c in cs):
+            continue
+        poor = {
+            e for e, cs in spawned.items() if all(0 < c < POOR_DROP_PERCENT for c in cs)
+        }
+        if poor:
+            out[item] = frozenset(poor)
+    return out
+
+
 def _targets(rows, key="item", value="target") -> dict:
     """item entry -> the sorted entries a use read names for it."""
     out: dict = {}
@@ -1433,13 +1474,22 @@ def _mainhand_cast(qid, aims):
 
 
 def _quest(
-    r, klass, starts, ends, by_entry, droppers, aims, others=None, held=None
+    r,
+    klass,
+    starts,
+    ends,
+    by_entry,
+    droppers,
+    aims,
+    others=None,
+    held=None,
+    poor=None,
 ) -> Quest:
     kills = _pairs(r, "npc", "npc_count", 4, True)
     items = _pairs(r, "item", "item_count", 6)
     entries = {e for e, _n in kills}
     for item, _n in items:
-        entries |= droppers.get(item, set())
+        entries |= droppers.get(item, set()) - (poor or {}).get(item, frozenset())
     qid = _int(r.get("id"))
     provided = _provided(r)
     inside = tuple(i for p in provided for i in (held or {}).get(p, ()))
@@ -1561,6 +1611,7 @@ def build(
     others = _other_starts(start_rows)
     by_entry = _with_scripted_kills(_spawns_by_entry(spawn_rows))
     droppers = _droppers(loot_rows)
+    poor = _poor_droppers(loot_rows, by_entry)
     aims = (
         _targets(use_rows),
         _targets(chest_rows, "item", "entry"),
@@ -1575,7 +1626,7 @@ def build(
         klass = klass_of(r)
         if klass or every:
             quest = _quest(
-                r, klass, starts, ends, by_entry, droppers, aims, others, held
+                r, klass, starts, ends, by_entry, droppers, aims, others, held, poor
             )
             # With the other starters read (start_rows given), a quest nothing
             # starts is not a class quest anyone can have.

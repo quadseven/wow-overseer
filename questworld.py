@@ -14,17 +14,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# `chance` is the percent a direct creature loot row gives the item, 0 where the
+# world does not say it per item (a reference group, a creature_questitem row,
+# a loot group row): 0 means unknown, never "never drops".
 DROP_SQL = (
-    "SELECT l.Item AS item, c.entry AS entry FROM acore_world.creature_loot_template l "
+    "SELECT l.Item AS item, c.entry AS entry, l.Chance AS chance "
+    "FROM acore_world.creature_loot_template l "
     "JOIN acore_world.creature_template c ON c.lootid = l.Entry WHERE l.Item IN ({ids}) "
-    "UNION SELECT r.Item, c.entry FROM acore_world.creature_loot_template l "
+    "UNION SELECT r.Item, c.entry, 0 FROM acore_world.creature_loot_template l "
     "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
     "JOIN acore_world.creature_template c ON c.lootid = l.Entry "
     "WHERE l.Reference <> 0 AND r.Item IN ({ids}) "
     # A quest-only drop can be listed in creature_questitem without an
     # ordinary loot-template row (Ghoul Rib for Ghoulish Effigy, #1931;
     # the same class the quester loot read fixed for quest 167).
-    "UNION SELECT qi.ItemId AS item, c.entry AS entry "
+    "UNION SELECT qi.ItemId AS item, c.entry AS entry, 0 "
     "FROM acore_world.creature_questitem qi "
     "JOIN acore_world.creature_template c ON c.entry = qi.CreatureEntry "
     "WHERE qi.ItemId IN ({ids})"
