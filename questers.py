@@ -171,18 +171,11 @@ whatever its bags read (`needs_sale`), and the take of that quest is left for
 SELL_COOLDOWN_MINUTES (`bag_room_refused`), then asked again.
 
 A TAKE REFUSED AT A SLOW-RESPAWN GIVER WAITS FOR THE RESPAWN (`take_held`,
-#3906). The module refuses a take whose giver's entry has no living creature
-within the walk's own arrival radius with its own words (GIVER_REACH_REFUSAL,
-mod-overseer QUEST_NO_GIVER_IN_REACH): the giver was dead at that arrival. A
-giver whose spawns each wait spawntimesecs to come back — quest 893's one
-giver waits 275 seconds — was refused every pass through that window, and
-three refusals inside it marked the quest broken. Now that take is held from
-the first refusal until the newest one is older than the givers' respawn wait
-(classquest.giver_wait: the soonest starter respawn, rounded up, within
-RESPAWN_MIN_MINUTES and RESPAWN_CAP_MINUTES, and only when every start is one
-of SLOW_SPAWNS or fewer creature spawns), and the refusal is never counted
-toward FAILS_BEFORE_BROKEN. A giver the world brings back sooner, or one of
-many spawns, keeps the old path: its refusals count, and three break the quest.
+#3906, #4260). A walk can reach the spawn coordinates while the take finds
+no living giver in reach. The refusal leaves the cause unknown. For a slow
+giver, both local takes and travel wait until the newest such refusal is at
+least classquest.giver_wait minutes old. These refusals do not count toward
+FAILS_BEFORE_BROKEN. Other givers keep the usual refusal count.
 
 PURE MODULE: rows in, moves and verdicts out. No MySQL; the clock is passed in.
 """
@@ -420,9 +413,7 @@ LOG_STATE_REFUSALS = frozenset(questledger.LOG_STATE_WORDS)
 BAG_ROOM_REFUSAL = "no bag room for the item the giver hands over"
 # The module's words for a take refused because no living creature of the
 # giver's entry stood within the walk's own arrival radius (mod-overseer
-# QUEST_NO_GIVER_IN_REACH). A giver that waits to respawn was dead at that
-# arrival: its quest's take is held for the respawn (`take_held`, #3906)
-# instead of counting the refusal toward a broken quest.
+# QUEST_NO_GIVER_IN_REACH). A slow giver may still be respawning (#3906).
 GIVER_REACH_REFUSAL = "no giver of that quest in reach"
 # The module's words for a hand-in CanRewardQuest refuses (mod-overseer
 # QUEST_CORE_WILL_NOT_REWARD, retryable). Among its causes is a reward the bags
@@ -1925,8 +1916,7 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
     the wait floor (classquest.giver_wait), and its newest refusal is newer
     than that wait in minutes.
 
-    A DEAD GIVER IS WAITED FOR, NOT ASKED EVERY PASS THROUGH ITS RESPAWN
-    (#3906). The walk that brings a quester to a giver counts it arrived within
+    The walk that brings a quester to a giver counts it arrived within
     the module's arrival radius, and the take asks only a living creature of
     the giver's entry there: a giver whose spawn waits spawntimesecs to come
     back refused every pass through that window. Tatternack Steelforge, the one
@@ -2914,10 +2904,8 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
     count, words = refused.get(("take", qid), (0, ""))
     slow = classquest.giver_wait(quest)
     if slow:
-        # A refusal at a slow-respawn giver is one dead window, not a fact
-        # about the quest: it waits out its respawn (`take_held`) and is never
-        # counted toward the broken verdict (#3906). A refusal of any other
-        # kind at the same quest still counts.
+        # Only the reach refusal waits for a possible respawn (#3906).
+        # Other refusals at the same quest still count.
         count = max(0, count - giver_refused.get(qid, (0, None))[0])
     if count >= FAILS_BEFORE_BROKEN:
         return questledger.format_reason(questledger.BrokenKind.REFUSED_TAKE, words)
@@ -3164,9 +3152,8 @@ def next_move(
         }
     # A take just refused for bag room waits on the sale (#1992). A take
     # refused at a slow-respawn giver waits for the respawn (#3906).
-    take_skip = (
-        skip | bag_room_refused(member.name, tried) | take_held(member.name, tried, cat)
-    )
+    giver_waits = take_held(member.name, tried, cat)
+    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits
     # 2. A complete quest, the nearest turn-in NPC first. One only the ledger
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
@@ -3248,11 +3235,19 @@ def next_move(
             % (member.name, len(member.quest_log), LOG_SLOTS),
             never_held,
         )
-    # 5. Nothing left in reach here: the next zone.
+    # Travel can issue a take directly, so it must respect the giver wait
+    # even when the quester has left the giver's zone (#4260).
     unsailed = failed_crossings(member.name, crossings)
-    move, why = _travel(cat, member, skip, left, unsailed, avoid)
+    move, why = _travel(cat, member, skip | giver_waits, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
+    elif move is None and giver_waits:
+        for qid in sorted(giver_waits):
+            if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
+                why = (
+                    f"{member.name} waits to retry quest {qid} ({GIVER_REACH_REFUSAL})"
+                )
+                break
     return move, why, never_held
 
 
