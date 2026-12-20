@@ -1269,14 +1269,17 @@ def _poor_droppers(loot_rows, by_entry) -> dict:
         except (TypeError, ValueError):
             chance = 0.0
         seen = chances.setdefault(_int(r.get("item")), {})
-        entry = _int(r.get("entry"))
-        seen[entry] = min(seen.get(entry, chance), chance)
+        seen.setdefault(_int(r.get("entry")), []).append(chance)
     out: dict = {}
     for item, by_creature in chances.items():
-        spawned = {e: c for e, c in by_creature.items() if by_entry.get(e)}
-        if not any(c >= POOR_DROP_PERCENT for c in spawned.values()):
+        # `by_entry` holds only creatures with a spawn row: a better dropper
+        # nobody can meet must not make another one poor.
+        spawned = {e: cs for e, cs in by_creature.items() if by_entry.get(e)}
+        if not any(c >= POOR_DROP_PERCENT for cs in spawned.values() for c in cs):
             continue
-        poor = {e for e, c in spawned.items() if 0 < c < POOR_DROP_PERCENT}
+        poor = {
+            e for e, cs in spawned.items() if all(0 < c < POOR_DROP_PERCENT for c in cs)
+        }
         if poor:
             out[item] = frozenset(poor)
     return out

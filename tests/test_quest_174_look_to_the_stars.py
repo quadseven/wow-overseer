@@ -225,6 +225,23 @@ class TubeHuntWithNothingBetter(unittest.TestCase):
         self.assertEqual(fielded, set(CHANCE))
         self.assertEqual(hunted(cat, holder()), (classquest.HUNT, 3374))
 
+    def test_a_dropper_with_one_good_row_among_poor_ones_stays_a_target(self):
+        # Every loot row must be poor: one row at or over the line keeps it.
+        loot = _loot() + [{"item": BRONZE_TUBE, "entry": 3375, "chance": 0.5}]
+        fielded = {
+            s.entry for s in look_world(loot=loot).quest(LOOK_TO_THE_STARS).fields
+        }
+        self.assertIn(3375, fielded)
+        self.assertNotIn(3374, fielded)
+
+    def test_a_dropper_with_one_unknown_row_among_poor_ones_stays_a_target(self):
+        loot = _loot() + [{"item": BRONZE_TUBE, "entry": 3377, "chance": 0}]
+        fielded = {
+            s.entry for s in look_world(loot=loot).quest(LOOK_TO_THE_STARS).fields
+        }
+        self.assertIn(3377, fielded)
+        self.assertNotIn(3374, fielded)
+
     def test_a_poor_dropper_that_is_also_a_kill_objective_stays_a_target(self):
         row = quest(LOOK_TO_THE_STARS, DUSKWOOD, 25, min_level=20, kill=3374, count=3)
         row.update(item1=BRONZE_TUBE, item_count1=1)
