@@ -1,6 +1,8 @@
 """The questers' play (questers.py, #924): every quest in reach, zone by zone,
 and a quest that stops progressing is broken with its reason."""
 
+import dataclasses
+import inspect
 import unittest
 from unittest import mock
 
@@ -3543,7 +3545,7 @@ class AReputationCompletionGate(unittest.TestCase):
         self.assertEqual(reason, questers.REP_GATE)
         self.assertNotEqual(reason, questers.NO_OBJECTIVES)
 
-    def test_not_no_objectives_when_faction_met(self):
+    def test_falls_through_to_no_objectives_when_faction_met(self):
         cat = self._faction_world()
         world_quest = cat.quest(1368)
         mirra_met = mirra(reputation={92: 3000})
@@ -3592,3 +3594,26 @@ class AReputationCompletionGate(unittest.TestCase):
             )
         # Standing is unknown: not treated as met, falls through to NO_OBJECTIVES.
         self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_scripted_event_wins_over_an_unmet_faction_gate(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        facts = dataclasses.replace(cat.facts[1368], scripted_event=True)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                facts,
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 0}),
+            )
+        # A scripted event is the blocker before any reputation gate.
+        self.assertEqual(reason, questers.SCRIPTED_EVENT)
+
+    def test_the_scripted_event_gate_is_carved_once(self):
+        # The stall branch once carried the scripted-event gate twice; the
+        # second copy could never fire (#4379 review).
+        source = inspect.getsource(questers._broken_reason)
+        self.assertEqual(source.count("if facts.scripted_event:"), 1)
