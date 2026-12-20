@@ -27267,9 +27267,11 @@ class Bridge(discord.Client):
                     "y": spot.get("y")}))
 
             # A FAMILY WHOSE ROOM IS IN THE BANK AIMS AT A BANKER, NOT A VENDOR
-            # (#1261): no stack a vendor would buy is left (the policy-filtered
-            # count), the item plan routes stacks to the bank, and a vendor
-            # aim drained nothing. Same death and town slot guards as the
+            # (#1261): a vendor would buy nothing the family carries, or
+            # nothing that would lift a member at the floor past it (the
+            # policy-filtered counts and the free slots), the item plan
+            # routes stacks to the bank, and a vendor aim drained nothing.
+            # Same death and town slot guards as the
             # vendor choice; a refused banker falls back to the guild vault,
             # then to the vendor below. Looked up: the adapter tests load this
             # method in isolation.
@@ -27282,9 +27284,10 @@ class Bridge(discord.Client):
                 # stacks kept the family on a vendor aim that sold nothing.
                 here = townerrand.with_leader(
                     names, positions, leader, everyone=bool(hearth_reaches))
-                sellable, bank_routed = await asyncio.to_thread(
+                sellable, bank_routed, free_slots = await asyncio.to_thread(
                     bank_reads, list(names), here)
-                if townerrand.bank_first(why, sellable, bank_routed):
+                if townerrand.bank_first(why, sellable, bank_routed,
+                                         free_slots):
                     side_mask = (
                         situation.ALLIANCE_MASK if teams.get(leader) == "alliance"
                         else situation.HORDE_MASK
@@ -27311,9 +27314,10 @@ class Bridge(discord.Client):
                         why, sellable, bank_routed, hub, banker_stops, vault,
                         standing, released, now, deaths=deaths,
                         hearth_reaches=hearth_reaches, walled=walled,
-                        hub_has_banker=hub_has_banker)
-                    log.info("town errand: %s%s has no stack a vendor would buy "
-                             "and %d routed to the bank; %s (%s)", why, label,
+                        hub_has_banker=hub_has_banker, free_slots=free_slots)
+                    log.info("town errand: %s%s a vendor cannot free the bag "
+                             "floor and %d stack(s) are routed to the bank; "
+                             "%s (%s)", why, label,
                              bank_routed,
                              "aims at %s" % spot.get("place", "the bank")
                              if route else "the vendor aim stands", route_line)
@@ -48031,15 +48035,19 @@ def _fetch_errand_banker_stops(leader: str, standing) -> list:
 
 def _bank_first_reads(names: list, here=None) -> tuple:
     """({member: stacks a vendor would buy or None}, stacks the item plan routes
-    to the bank), for the errand's choice of counter. Blocking.
+    to the bank, {member: free slots}), for the errand's choice of counter.
+    Blocking.
 
     The sale counts are the vendor pass's own, after the loot policy's filter,
     and a member it has not read stays None. The route count is the bank
-    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves."""
+    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves. The free slots are
+    read for the same members, so the choice can tell a vendor that would
+    free the bag floor from one that cannot (#3805)."""
     here = list(names) if here is None else list(here)
     sellable = {name: _VENDOR_SELLABLE.get(name) for name in here}
     moves = _itemplan_bank_routes(list(names)).moves
-    return sellable, sum(1 for m in moves if m.character in here)
+    free = _fetch_free_slots(here)
+    return sellable, sum(1 for m in moves if m.character in here), free
 
 
 def _auction_first_reads(names: list, here=None) -> tuple:
