@@ -9804,7 +9804,7 @@ def class_room_needed(m, move, book) -> int:
     none. A hunt or a use with item objectives asks for the items still missing,
     at most ROOM_CAP; a kill hunt and a hand-in ask for one, for a drop and a
     reward; a take asks for the items the quest hands over."""
-    quest = book.quests.get(int(move.quest)) if book is not None else None
+    quest = book.quest(move.quest) if book is not None else None
     if quest is None or move.kind not in (
         classquest.HUNT,
         classquest.USE,
@@ -9834,10 +9834,17 @@ def _protected_entries(book) -> frozenset:
     return frozenset(out)
 
 
+def _member_protected(m, book) -> frozenset:
+    """_protected_entries, and what the member's own complete quests past the
+    classic cap deliver at the hand-in (classquest.Book.late)."""
+    guard = _protected_entries(book)
+    return guard | book.delivers(m) if book is not None else guard
+
+
 def _room_rows(m, stacks, kept, book):
     """The stacks a make-room step may let go of: never reserved, never a class
     quest's, never a tool. `stacks` is already narrowed to what the verb takes."""
-    guard = _protected_entries(book)
+    guard = _member_protected(m, book)
     return [
         c for c in stacks if int(c.entry) not in guard and not _kept(m.name, c, kept)
     ]
@@ -10017,7 +10024,7 @@ def equip_room_step(m, room, book, recent, cap, kept=None, crafters=None, master
 def _room_sale(m, said, kept, book, cap):
     """The sale step: what the member has no use for (vendor_stacks), best
     price first, never a class quest's item."""
-    junk = vendor_stacks(m, kept, _protected_entries(book))
+    junk = vendor_stacks(m, kept, _member_protected(m, book))
     return _room_vendor_step(m, said, junk, cap)
 
 
