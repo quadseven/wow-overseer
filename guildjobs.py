@@ -2202,6 +2202,16 @@ def _untaken_step(m, cap, recent):
 ATTUNE_ACTION = "attune"
 ATTUNE_RETRY_MINUTES = 60
 ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
+# THE WALK TO LOTHOS HAS ITS OWN ALLOWANCE TOO (#4092). It counted against
+# STEPS_PER_GUILD, the 4 steps a guild's post, sales, bank trips, fields and
+# doors share, and ranks below most of them. Read on the dev realm on
+# 2026-12-21: three of the four guild passes in an hour planned 13 of these
+# steps and held 10, each pass with its 4 shared steps used ("Gakk waits: 4
+# guild job steps per guild per pass"). Still a bound: a far walk also needs
+# one of the realm's far walk slots. The crossing to his continent stays on
+# STEPS_PER_GUILD: the realm takes 2 crossings at once (Overseer.Cross.AtOnce),
+# and from 2026-12-15 to 2026-12-21 that limit refused 42 of 65 of them.
+ATTUNE_STEPS_PER_GUILD = 4
 
 
 @dataclass(frozen=True)
@@ -5674,6 +5684,7 @@ def _plan_counters():
             "inn",
             "pet",
             "escape",
+            "attune",
         )
     }
 
@@ -6660,13 +6671,14 @@ CROSS_STEPS_PER_GUILD = 2
 ESCAPE_STEPS_PER_GUILD = 8
 
 
+def _rides_across(step) -> bool:
+    """A step whose row rides a boat or zeppelin."""
+    return bool(step.rows) and classquest.is_cross_row(step.rows[0].command)
+
+
 def _level_crossing(step) -> bool:
     """A level step whose row rides a boat or zeppelin (level_cross_step)."""
-    return (
-        step.action == guildlevel.ACTION
-        and bool(step.rows)
-        and classquest.is_cross_row(step.rows[0].command)
-    )
+    return step.action == guildlevel.ACTION and _rides_across(step)
 
 
 def _allowance(step, counters, per_guild, looping=None):
@@ -6674,7 +6686,8 @@ def _allowance(step, counters, per_guild, looping=None):
     every job, GEAR_STEPS_PER_GUILD for gear and hearth steps,
     TRAIN_STEPS_PER_GUILD for trainer walks, PVP_STEPS_PER_GUILD for PvP queues and honor buys,
     CROSS_STEPS_PER_GUILD for a level step's boat or zeppelin, and
-    guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone. A hearth or
+    guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
+    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing). A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's."""
     if (
@@ -6684,6 +6697,8 @@ def _allowance(step, counters, per_guild, looping=None):
         and not _level_crossing(step)
     ):
         return counters["escape"], ESCAPE_STEPS_PER_GUILD
+    if step.action == ATTUNE_ACTION and not _rides_across(step):
+        return counters["attune"], ATTUNE_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
         return counters["room"], ROOM_STEPS_PER_GUILD
     if step.action == restsupply.ACTION:
