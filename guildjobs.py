@@ -6061,12 +6061,19 @@ def _commit_roster_step(member, step, inputs, state):
                 "%s takes its boat off the isle instead of waiting" % member.name
             )
         else:
+            spent = started.get(member.guild, 0) >= int(allowance)
             step = profession_instead(member, step, inputs, state)
-            if step is None:
+            if step is not None:
+                state.notes.append(
+                    "%s walks to learn an assigned trade instead of waiting"
+                    % member.name
+                )
+            elif spent and (step := attune_instead(member, inputs, state)) is not None:
+                state.notes.append(
+                    "%s walks to Lothos Riftwaker instead of waiting" % member.name
+                )
+            else:
                 return
-            state.notes.append(
-                "%s walks to learn an assigned trade instead of waiting" % member.name
-            )
         state.lines[member.name] = step.said
         started, allowance = _allowance(step, state.counters, inputs.per_guild)
     started[member.guild] = started.get(member.guild, 0) + 1
@@ -6815,6 +6822,33 @@ def profession_instead(m, refused, inputs, state):
     if _step_refusal(m, state.busy, started, allowance, step):
         return None
     if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
+
+
+def attune_instead(m, inputs, state):
+    """The walk to Lothos a raid seat starts in place of a step refused on its
+    used-up allowance, or None: offline, fighting or already walking, no walk
+    due (attune_step), its own allowance (ATTUNE_STEPS_PER_GUILD) used up, or
+    the walk held by the retry gate or a far walk wall.
+
+    The trap profession_instead names, for the rung below it (#4092): on
+    2026-12-21 a raid seat on Lothos's continent had its riding trip held in
+    one guild pass and its bank trip in the next, and never reached the walk.
+    Taking or handing in the quest needs no bag room. A crossing is never
+    started here: the realm's crossing limit refuses most of them."""
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    step = attune_step(m, inputs.recent, inputs.cap, state.far)
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if (
+        _rides_across(step)
+        or _step_refusal(m, state.busy, started, allowance, step)
+        or job_walk_held(m, step, inputs.recent)
+    ):
+        _release_slots(m.name, state.far, None)
         return None
     return step
 

@@ -41,10 +41,9 @@ BONKERS_ERRANDS = ("Nobody", "Prettyboi", "Zugzugz", "Swoleblood")
 SKILLS = {guildjobs.FIRST_AID: (300, 300), guildjobs.COOKING: (300, 300)}
 
 
-def raid_seat(guild, row):
+def raid_seat(guild, row, **over):
     name, level, race, class_id, map_id = row
-    return member(
-        name,
+    base = dict(
         role=guildjobs.RAIDER,
         guild=guild,
         level=level,
@@ -57,6 +56,8 @@ def raid_seat(guild, row):
         rewarded=frozenset(),
         skills=dict(SKILLS),
     )
+    base.update(over)
+    return member(name, **base)
 
 
 def errand_runner(name, guild):
@@ -68,9 +69,10 @@ def attune_steps(result):
     return [s for s in result.steps if s.action == guildjobs.ATTUNE_ACTION]
 
 
-class TheRecordedPasses(unittest.TestCase):
-    def pass_of(self, guild, seats, errands):
-        """The bridge's read of `seats`, then the plan of the whole guild."""
+class GuildPass(unittest.TestCase):
+    def pass_of(self, guild, seats, errands, **over):
+        """The bridge's read of `seats`, each with the member fields in `over`,
+        then the plan of the whole guild."""
         chars = [{"name": r[0], "level": r[1], "race": r[2]} for r in seats]
         rows = world(**{"FROM characters WHERE": chars})
         with (
@@ -79,11 +81,13 @@ class TheRecordedPasses(unittest.TestCase):
         ):
             crew, _ = bridge._seat_attunement(
                 [errand_runner(n, guild) for n in errands]
-                + [raid_seat(guild, r) for r in seats]
+                + [raid_seat(guild, r, **over) for r in seats]
             )
         mail = {n: ("take-item mail:1 item:2",) for n in errands}
         return plan(crew, mail=mail, cap=20000.0)
 
+
+class TheRecordedPasses(GuildPass):
     def test_the_cave_seats_walk_beside_four_errands(self):
         result = self.pass_of("Cave", CAVE_SEATS, CAVE_ERRANDS)
         self.assertEqual(
@@ -120,6 +124,57 @@ class TheRecordedPasses(unittest.TestCase):
             guildjobs.ATTUNE_STEPS_PER_GUILD
         )
         self.assertEqual(sum(waits in n for n in result.notes), 1, result.notes)
+
+
+class TheSeatWhoseOwnErrandWaits(GuildPass):
+    """At 21:01 the bank trips of Erg and Rubba, both at 0 free bag slots,
+    ranked above their walk to Lothos and were held, with the guild's 4 shared
+    steps used. A refused step writes no row, so it was asked for and refused
+    again the next pass and the walk below it was never reached."""
+
+    SEATS = (("Erg", 60, 1, 1, 0), ("Rubba", 60, 1, 8, 0))
+    ERRANDS = CAVE_ERRANDS
+    BANKER = guildjobs.Spot("creature", 777, 0, -9010.0, 110.0, name="Banker")
+    FULL = dict(
+        free_slots=0,
+        plan_bank=tuple(
+            guildjobs.Carried(guid=1000 + i, entry=2589, item_class=7)
+            for i in range(12)
+        ),
+        banker=BANKER,
+    )
+
+    def full(self, **over):
+        # A whole pair of trades, so no profession errand comes first.
+        skills = dict(SKILLS)
+        skills.update({guildjobs.HERBALISM: (300, 300), guildjobs.MINING: (300, 300)})
+        return dict(self.FULL, skills=skills, **over)
+
+    def test_the_seat_walks_to_lothos_when_its_bank_trip_waits(self):
+        result = self.pass_of("Cave", self.SEATS, self.ERRANDS, **self.full())
+        for name in self.ERRANDS:
+            self.assertEqual(only_step(result, name).action, "collect", name)
+        self.assertEqual({s.holder for s in attune_steps(result)}, {"Erg", "Rubba"})
+        for name in ("Erg", "Rubba"):
+            self.assertIn("Lothos Riftwaker", result.lines[name])
+
+    def test_the_bank_trip_still_comes_first_on_a_free_shared_step(self):
+        result = self.pass_of("Cave", self.SEATS, self.ERRANDS[:2], **self.full())
+        self.assertEqual(attune_steps(result), [])
+        for name in ("Erg", "Rubba"):
+            self.assertEqual(only_step(result, name).action, guildjobs.SEAT_BANK_ACTION)
+
+    def test_a_seat_in_a_fight_is_not_sent_instead(self):
+        full = self.full(in_combat=True)
+        result = self.pass_of("Cave", self.SEATS, self.ERRANDS, **full)
+        self.assertEqual(attune_steps(result), [])
+
+    def test_a_crossing_is_not_started_instead(self):
+        seats = tuple(r[:4] + (1,) for r in self.SEATS)
+        banker = guildjobs.Spot("creature", 777, 1, -9010.0, 110.0, name="Banker")
+        full = dict(self.full(), banker=banker)
+        result = self.pass_of("Cave", seats, self.ERRANDS, **full)
+        self.assertEqual(attune_steps(result), [])
 
 
 if __name__ == "__main__":
