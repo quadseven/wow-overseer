@@ -6868,7 +6868,9 @@ def _quest_first(
     step = stood_still_step(m, still_for, recent, leveling, classes)
     if step is not None:
         return (step, step.said, quest_note, ""), quest_note
-    return None, quest_note
+    return None, _join(
+        quest_note, stood_at_home_note(m, still_for, recent, leveling, classes)
+    )
 
 
 # A RAID SEAT BELOW THE CAP LEVELS FIRST (SEATS_LEVEL_FIRST, 2026-11-15). The
@@ -7053,7 +7055,7 @@ def _room_first(
     ) or (None, "", "")
     if step is not None:
         return (step, step.said, "", ""), ""
-    return None, note
+    return None, _join(note, stood_at_home_note(m, still_for, recent, leveling, book))
 
 
 def _bag_first(member, recovery, recent, far):
@@ -11324,6 +11326,67 @@ def _capped_home_fits(m, world) -> bool:
     return not guildlevel.hub_home_outgrown(m.level, home, bands)
 
 
+def _stood_still_due(m, still_for, recent, leveling, classes):
+    """(minutes stood, cause) when a stood-still member is due its hearth by
+    the stand, the guards, the cooldown and the cause, or None."""
+    minutes = int(still_for or 0)
+    if minutes < _still_minutes_for(m):
+        return None
+    if not _hearth_guards_pass(m, still_for, recent, leveling):
+        return None
+    if _cooling(m, "hearth", recent):
+        return None
+    cause = standstill.classify(m, classes)
+    if cause != "no job offered" and minutes < standstill.SEAT_STILL_MINUTES:
+        return None
+    return minutes, cause
+
+
+# A HEARTH WHERE THE MEMBER IS BOUND MOVES IT NOWHERE (#4431). The module
+# refuses the cast before the packet when the member stands within its
+# HEARTH_ARRIVED_YARDS of its bind on the same map (HearthWouldMoveNobody,
+# "home is where the character already stands"), so no hour of cooldown is
+# spent to travel zero yards; its answer is to walk away or bind elsewhere.
+# The stood-still hearth asked it anyway, once an hour, of members standing at
+# their inns, and in each pass it was planned the no-op hearth took the
+# member's step from the rungs below it (a class step, a bag room step). The
+# planner reads the module's distance first and asks no such hearth. The
+# module compares in three dimensions; the member's home height is not read
+# here, so this compares the map plane, which is never longer: a member
+# standing within 40 yards across the plane but far above or below its bind is
+# asked no hearth the module would cast, which is the rarer and cheaper miss.
+HEARTH_HOME_YARDS = 40.0  # mod-overseer's HEARTH_ARRIVED_YARDS
+
+
+def hearth_lands_where_it_stands(m) -> bool:
+    """Whether the member stands within HEARTH_HOME_YARDS of its bind on the
+    bind's map. An unread position or home is False: the module does not refuse
+    on an unread reading either."""
+    home_map = getattr(m, "home_map", None)
+    home_x = getattr(m, "home_x", None)
+    home_y = getattr(m, "home_y", None)
+    if None in (m.map_id, m.x, m.y, home_map, home_x, home_y):
+        return False
+    if int(m.map_id) != int(home_map):
+        return False
+    return _yards(m.x, m.y, home_x, home_y) <= HEARTH_HOME_YARDS
+
+
+def stood_at_home_note(m, still_for, recent, leveling=None, classes=None) -> str:
+    """The note for a member the stood-still hearth would move, but that
+    stands where its hearthstone is bound (hearth_lands_where_it_stands), or
+    "" when that is not why it has no hearth."""
+    due = _stood_still_due(m, still_for, recent, leveling, classes)
+    if due is None or not hearth_lands_where_it_stands(m):
+        return ""
+    minutes, cause = due
+    return (
+        "%s gets no hearth: it has stood still for %d minutes (%s), but its "
+        "hearthstone is bound where it stands, so a hearth would move it "
+        "nowhere" % (m.name, minutes, cause)
+    )
+
+
 def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     """The hearth of a member that has stood on one spot (standstill.track)
     for standstill.STILL_MINUTES with nothing asked of it, or None.
@@ -11332,8 +11395,10 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     capped with a home that fits it (_capped_home_fits), on a continent or in
     the starting lands (never inside an instance), that is no roster family
     member (levelroute walks those), with no guild job row the module did not
-    refuse but its own hearth written for it while it stood, and no hearth
-    inside the hearth cooldown.
+    refuse but its own hearth written for it while it stood, no hearth
+    inside the hearth cooldown, and a bind it does not already stand at
+    (hearth_lands_where_it_stands: the module refuses that hearth, and the
+    rungs below run instead; stood_at_home_note names it).
 
     `classes` is the classquest.Book: classify uses it to tell a class-quest
     hold from an ordinary quest in the log.
@@ -11349,16 +11414,10 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     its cause: the way out comes first and no pass is lost (_room_first's
     docstring has the why).
     """
-    minutes = int(still_for or 0)
-    if minutes < _still_minutes_for(m):
+    due = _stood_still_due(m, still_for, recent, leveling, classes)
+    if due is None or hearth_lands_where_it_stands(m):
         return None
-    if not _hearth_guards_pass(m, still_for, recent, leveling):
-        return None
-    if _cooling(m, "hearth", recent):
-        return None
-    cause = standstill.classify(m, classes)
-    if cause != "no job offered" and minutes < standstill.SEAT_STILL_MINUTES:
-        return None
+    minutes, cause = due
     return guildcorps.Step(
         m.name,
         "hearth",
