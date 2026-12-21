@@ -12,8 +12,9 @@ history, and a member with no job and no outgrown zone gets no step.
 
 A player whose character will not move from a spot uses the hearthstone. So a
 member that has stood within STILL_YARDS of one point for STILL_MINUTES, alive,
-out of combat, below the level cap, with no level gained and no guild job row
-written for it in that time, hearths home to its inn (kind='hearth' `use`, the
+out of combat, below the level cap (or capped with a home that fits it), with
+no level gained and no guild job row the module did not refuse written for it in
+that time, hearths home to its inn (kind='hearth' `use`, the
 gear walk's hearth), where its own AI starts again.
 """
 
@@ -242,6 +243,9 @@ class TheHearth(unittest.TestCase):
         self.assertFalse(read(None))
 
     def test_not_fighting_dead_offline_or_at_the_cap(self):
+        # At the cap with the level world unread, its home cannot be judged;
+        # a capped member with a home that fits it is in
+        # test_hearth_guards_capped_and_refused.py.
         for m in (
             member(in_combat=True),
             member(alive=False),
