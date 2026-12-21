@@ -4832,12 +4832,50 @@ def _seat_bank_step(m, cap):
     )
 
 
-def _seat_destroy_step(m, kept):
+# The world's word for a refusal it will not lift (SellRetryWord in the module).
+RETRY_NEVER_MARK = '"retry":"never"'
+_DESTROY_GUID_RE = re.compile(r"destroy guid:(\d+)\b")
+
+
+def destroy_refused_guids(name, recent) -> frozenset:
+    """The item guids a seat destroy of `name` was refused for good in this
+    pass's recent rows: the module answered `"retry":"never"` ("item is a quest
+    item" for a stack whose quest the holder can still take, "item is
+    soulbound gear", "item not carried").
+
+    THE WORLD'S CHECK IS RIGHT; THE PLAN NEVER READ IT (#4431). The module
+    re-checks the holder's quest log before a destroy (#2607) and refuses an
+    item that starts a quest the holder could still take. The item plan does
+    not see that start (it is not a quest-class stack), so it planned the same
+    destroy again on every clock. The destroy is the bag loop's top rung, so
+    the sale and the bank walk under it waited while the member stood at the
+    bag floor. A refusal the world may lift (no result, an expired claim, an
+    offline holder) names nothing here."""
+    out = set()
+    for r in recent or ():
+        if r.name != name or r.action != SEAT_DESTROY_ACTION:
+            continue
+        if not r.refusal or RETRY_NEVER_MARK not in r.result:
+            continue
+        found = _DESTROY_GUID_RE.match(r.command)
+        if found:
+            out.add(int(found.group(1)))
+    return frozenset(out)
+
+
+def _seat_destroy_step(m, kept, recent=()):
     """The stacks the plan destroys, through the world's destroy verb (a sell
     row, as the family's destroy pass writes it): no walk, no vendor. The world
-    re-checks the holder's quest log before it destroys anything. Each stack is
-    named in the step with the reason."""
-    stacks = [c for c in m.plan_destroy or () if not _kept(m.name, c, kept)]
+    re-checks the holder's quest log before it destroys anything, and a stack
+    it refused for good in the recent rows is left out
+    (destroy_refused_guids). Each stack is named in the step with the
+    reason."""
+    refused = destroy_refused_guids(m.name, recent)
+    stacks = [
+        c
+        for c in m.plan_destroy or ()
+        if not _kept(m.name, c, kept) and int(c.guid) not in refused
+    ]
     stacks = stacks[:MAX_SALES]
     if not stacks:
         return None
@@ -4874,7 +4912,7 @@ def seat_loop_first(m, kept, recent, cap):
     if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
         return None
     if not _cooling(m, SEAT_DESTROY_ACTION, recent):
-        step = _seat_destroy_step(m, kept)
+        step = _seat_destroy_step(m, kept, recent)
         if step is not None:
             return step
     if not _cooling(m, SEAT_SELL_ACTION, recent):
