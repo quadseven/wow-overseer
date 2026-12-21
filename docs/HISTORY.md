@@ -52,8 +52,10 @@ share the `0064` prefix.
 
 To compare the copies, run `cmp` on each file in `patches/mod-playerbots/`
 and its counterpart in `$PLAYERBOTS_SERIES_DIR`, using the realm names above.
-The patch tests check source text and application. Encounter behavior needs
-a live check.
+The patch tests check source text and application. `tests/test_mc_strategy_triggers.py`
+compiles the fork's trigger, value and strategy code with `0026`, `0054` and
+`0055` applied (pinned source in `tests/fixtures/playerbots-pin/`) and runs
+each scenario on the pin alone too. The death count still needs a live check.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

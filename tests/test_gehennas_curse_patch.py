@@ -5,7 +5,8 @@ The spell table in docs/MC-SPELL-FACTS.md lists
 "19716 Gehennas' Curse | Curse (2) | Curse dispel". Check that ID and
 dispel type against data/mc-spells.json. Compare the applied source with
 the expected region from realm patch 0054-gehennas-curse-takes-priority.patch.
-PLAYERBOTS_SERIES_DIR enables a byte comparison. No C++ strategy runs here.
+PLAYERBOTS_SERIES_DIR enables a byte comparison. The compiled decurse trigger
+test is in test_mc_strategy_triggers.py.
 """
 
 import json
