@@ -11278,20 +11278,25 @@ def _hearth_guards_pass(m, still_for, recent, leveling) -> bool:
             return False
     except (TypeError, ValueError, AttributeError):
         return False
-    # Its own hearth is held by the hearthstone's cooldown, not by the stand: a
-    # hearth refused for a cast or a fight is asked again an hour on. A row the
-    # module refused asked nothing of the member (#4431): Dakk's class walk was
-    # refused within a second every pass and held his hearth for 7 hours. A row
-    # that ran, or is not answered yet, still holds it.
-    if any(
-        r.name == m.name
+    return not _asked_while_still(m.name, minutes, recent)
+
+
+def _asked_while_still(name, minutes, recent) -> bool:
+    """Whether a guild job row younger than the stand asked something of the
+    member, which holds its stood-still hearth.
+
+    Its own hearth is held by the hearthstone's cooldown, not by the stand: a
+    hearth refused for a cast or a fight is asked again an hour on. A row the
+    module refused asked nothing of the member (#4431): Dakk's class walk was
+    refused within a second every pass and held his hearth for 7 hours. A row
+    that ran, or is not answered yet, still holds it."""
+    return any(
+        r.name == name
         and r.action != "hearth"
         and not r.refusal
         and int(r.age_minutes) < minutes
         for r in recent or ()
-    ):
-        return False
-    return True
+    )
 
 
 # A CAPPED MEMBER HEARTHS WHERE ITS HOME FITS IT (#4431). The hearth refused
