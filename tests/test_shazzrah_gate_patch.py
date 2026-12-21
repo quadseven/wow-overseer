@@ -4,7 +4,8 @@ The ticket asks for a re-taunt "within 3 seconds of each Gate". The Python
 model checks the window boundary. Measuring the actual delay requires a
 raid. The listener, main-tank conditions, action and registration checks
 refer to realm patch 0055-shazzrah-gate-taunt.patch. Set PLAYERBOTS_SERIES_DIR
-to compare the test copy against that file. No C++ strategy runs here.
+to compare the test copy against that file. The compiled strategy trigger test
+is in test_mc_strategy_triggers.py.
 """
 
 import os

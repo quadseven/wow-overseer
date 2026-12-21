@@ -3,7 +3,8 @@
 The fixture reconstructs the context needed by git apply. The expected
 source below describes the guard in realm patch 0064. Set PLAYERBOTS_SERIES_DIR
 to compare that file and PLAYERBOTS_SRC to apply 0026 to the pinned fork.
-The tests do not exercise raid healing or tank targeting during a charm.
+Raid healing and tank targeting during a charm are exercised by the compiled
+test in test_mc_strategy_triggers.py.
 """
 
 import os
