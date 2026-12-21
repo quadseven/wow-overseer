@@ -154,7 +154,7 @@ class DominateMindTriggerTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.patched = run("dominate_mind.cpp", [], dominate_mind_units)
+        cls.patched = run("dominate_mind.cpp", DOMINATE_MIND, dominate_mind_units)
 
     def test_a_charmed_raider_is_not_an_attack_or_taunt_candidate(self):
         self.assertEqual("0", self.patched["charmed_attack_by_tank"])
@@ -182,7 +182,7 @@ class GehennasCurseTriggerTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.patched = run("gehennas_curse.cpp", [], gehennas_units)
+        cls.patched = run("gehennas_curse.cpp", GEHENNAS, gehennas_units)
 
     def test_in_molten_core_the_gehennas_cursed_tank_is_decursed_first(self):
         # The party walk reaches healers before tanks: only the priority
@@ -206,7 +206,8 @@ class ShazzrahGateTriggerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.patched = {
-            k: int(v) for k, v in run("shazzrah_gate.cpp", [], shazzrah_units).items()
+            k: int(v)
+            for k, v in run("shazzrah_gate.cpp", SHAZZRAH, shazzrah_units).items()
         }
 
     def assertWithinThreeSeconds(self, delay):
