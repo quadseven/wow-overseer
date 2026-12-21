@@ -73,6 +73,16 @@ def in_combat(command, age, row_id):
     }
 
 
+def delivered(command, age, row_id):
+    return {
+        "id": row_id,
+        "command": command,
+        "status": "applied",
+        "age": age,
+        "result": json.dumps({"outcome": "arrived", "reason": "", "goal": "spawn"}),
+    }
+
+
 def gate(rows, command, source=WALK_SOURCE):
     """The hold the bridge reads for a step whose first row is `command`."""
     return retrygate.hold(
@@ -138,6 +148,57 @@ class AHuntMovedToAnotherPack(unittest.TestCase):
         rows = [other_side(PACK_A, 20, 1)]
         self.assertEqual(retrygate.hold(rows).kind, retrygate.PERMANENT)
         self.assertEqual(retrygate.hold(rows, command=PACK_B).kind, retrygate.PERMANENT)
+
+
+class ASuccessAtAnotherPack(unittest.TestCase):
+    """A walk delivered at the moved pack says nothing of the refused pack.
+    refused_marks keeps the planner off a refused pack for only
+    classquest.SPAWN_REFUSED_MINUTES, shorter than a refusal for good holds,
+    so the gate itself must keep the refused pack's run."""
+
+    def test_the_plan_s_mark_is_shorter_than_a_refusal_for_good(self):
+        self.assertLess(classquest.SPAWN_REFUSED_MINUTES, retrygate.PERMANENT_MINUTES)
+
+    def test_a_pack_refused_for_good_stays_held_after_the_next_pack_arrives(self):
+        rows = [delivered(PACK_B, 30, 3), other_side(PACK_A, 200, 2)]
+        hold = gate(rows, PACK_A)
+        self.assertEqual(hold.kind, retrygate.PERMANENT)
+        self.assertEqual(hold.minutes_left, retrygate.PERMANENT_MINUTES - 200)
+        self.assertIsNone(gate(rows, PACK_B))
+
+    def test_a_pack_given_up_stays_given_up_after_the_next_pack_arrives(self):
+        rows = [delivered(PACK_B, 5, 10)] + [
+            stalled(PACK_A, 10 + 20 * i, 9 - i) for i in range(5)
+        ]
+        self.assertEqual(gate(rows, PACK_A).kind, retrygate.GAVE_UP)
+
+    def test_a_success_at_the_same_pack_ends_its_run(self):
+        rows = [delivered(PACK_A, 30, 3), other_side(PACK_A, 200, 2)]
+        self.assertIsNone(gate(rows, PACK_A))
+
+    def test_a_success_anywhere_ends_a_refusal_about_the_member(self):
+        rows = [delivered(PACK_B, 30, 3), in_combat(PACK_A, 40, 2)]
+        self.assertIsNone(gate(rows, PACK_A))
+
+    def test_a_source_with_nothing_targeted_ends_the_run_at_any_success(self):
+        source = guildjobs.source_for(classquest.CROSS_ACTION, NAME)
+        rows = [delivered(PACK_B, 30, 3), other_side(PACK_A, 200, 2)]
+        self.assertIsNone(gate(rows, PACK_A, source))
+
+    def test_the_plan_holds_the_refused_pack_after_the_next_pack_arrives(self):
+        m = types.SimpleNamespace(name=NAME)
+        rows = [delivered(PACK_B, 30, 3), other_side(PACK_A, 200, 2)]
+        recent = guildjobs.recent_from_rows(
+            [dict(r, target_name=NAME, source=WALK_SOURCE) for r in rows]
+        )
+        step = types.SimpleNamespace(
+            action=classquest.ACTION,
+            walk=types.SimpleNamespace(source=WALK_SOURCE, command=PACK_A),
+            rows=(),
+        )
+        self.assertIn(
+            "stops asking " + WALK_SOURCE, guildjobs.retry_held(m, step, recent)
+        )
 
 
 class APlannerThatFlips(unittest.TestCase):
