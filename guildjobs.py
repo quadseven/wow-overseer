@@ -149,6 +149,7 @@ import raidrun
 import raidteams
 import recipebook
 import restsupply
+import retrygate
 import auction
 import bankerloop
 import classreagents
@@ -8688,12 +8689,72 @@ def job_refused_spawns(name, recent) -> dict:
     return out
 
 
+def retry_held(m, step, recent) -> str:
+    """The shared retry gate's line for a step the bridge will not write now,
+    "" when it may start.
+
+    THE GATE IS READ BEFORE A STEP TAKES ITS ALLOWANCE (#4431). The bridge asks
+    retrygate.hold before it writes a step's first row (_run_job_step), and a
+    step it holds writes nothing. The plan counted that step against its
+    per-guild allowance all the same. Read on the dev realm on 2026-12-21:
+    Cave's crossings refused five times at the realm crossing cap went first
+    every pass (_cross_order_key), were given up for three hours by the gate,
+    and took four of the six class quest steps a pass for hours, while Bluk,
+    Gorrk, Thog and eight more were refused "waits: 6 guild job steps per
+    guild per pass" and stood still. The same read here, from this pass's
+    recent rows of the step's first source (newest retrygate.ROWS_READ, as
+    bridge._retry_rows reads them), refuses the step before it is counted.
+
+    Read only for a class quest step that asks again what the newest row of
+    its source asked. A class hunt the planner moved to another pack
+    (refused_marks) asks something new; the bridge's gate keys on the source
+    alone and holds it too, but whether it should is not this check's to
+    decide, so the plan does not hold it here. Other planners' steps (their
+    own short clocks, profession_pace) are not read here either."""
+    if getattr(step, "action", "") != classquest.ACTION:
+        return ""
+    source = retrygate.first_source(step)
+    action = action_of(source)
+    if not action or source != source_for(action, m.name):
+        return ""
+    walk = action.endswith("-walk")
+    kind = action.replace("-walk", "")
+    mine = sorted(
+        (
+            r
+            for r in recent or ()
+            if r.name == m.name and r.action == kind and r.walk == walk
+        ),
+        key=lambda r: (int(r.age_minutes), -int(r.row_id)),
+    )[: retrygate.ROWS_READ]
+    if not mine or mine[0].command != _first_command(step):
+        return ""
+    rows = [
+        {"status": r.status, "result": r.result, "age": r.age_minutes} for r in mine
+    ]
+    hold = retrygate.hold(rows, passing=retry_passing(source))
+    return hold.line(m.name, source) if hold is not None else ""
+
+
+def _first_command(step) -> str:
+    """The command of the first row a step writes: its walk's, else its first
+    row's (the row retrygate.first_source names)."""
+    walk = getattr(step, "walk", None)
+    if walk is not None:
+        return str(walk.command)
+    rows = getattr(step, "rows", ()) or ()
+    return str(rows[0].command) if rows else ""
+
+
 def job_walk_held(m, step, recent) -> str:
-    """The plan note for a member whose step walks and must wait, "" when it
-    may start: its newest walk was refused for a far walk wall
-    (job_walk_backoff; the ceiling and the budget hold only a far walk), or,
-    for a step other than a class quest's, the walk goes to a spawn a walk
-    was lately refused for good (job_refused_spawns)."""
+    """The plan note for a member whose step must wait, "" when it may start:
+    the shared retry gate holds it (retry_held), its newest walk was refused
+    for a far walk wall (job_walk_backoff; the ceiling and the budget hold
+    only a far walk), or, for a step other than a class quest's, the walk goes
+    to a spawn a walk was lately refused for good (job_refused_spawns)."""
+    held = retry_held(m, step, recent)
+    if held:
+        return held
     walks = _step_walks(step)
     if not walks:
         return ""
