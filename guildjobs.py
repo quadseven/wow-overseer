@@ -11257,8 +11257,10 @@ def _hearth_guards_pass(m, still_for, recent, leveling) -> bool:
     """All conditions that must hold before a stood-still member may hearth.
 
     A member hearths only when online, alive and out of combat, below the level
-    cap, in the open (not an instance), not on a roster family, not following a
-    leader, and with no recent non-hearth errand younger than its stand minutes.
+    cap or capped with a home its hearth may land in (_capped_home_fits), in
+    the open (not an instance), not on a roster family, not following a
+    leader, and with no recent non-hearth errand younger than its stand
+    minutes that the module did not refuse.
 
     Bad or missing member data fails closed: no hearth, no crash.
     """
@@ -11266,7 +11268,7 @@ def _hearth_guards_pass(m, still_for, recent, leveling) -> bool:
         minutes = int(still_for or 0)
         if not (m.online and m.alive and not m.in_combat):
             return False
-        if int(m.level) >= guildlevel.LEVEL_CAP:
+        if int(m.level) >= guildlevel.LEVEL_CAP and not _capped_home_fits(m, leveling):
             return False
         if m.name in getattr(leveling, "roster", ()):
             return False
@@ -11277,24 +11279,56 @@ def _hearth_guards_pass(m, still_for, recent, leveling) -> bool:
     except (TypeError, ValueError, AttributeError):
         return False
     # Its own hearth is held by the hearthstone's cooldown, not by the stand: a
-    # hearth refused for a cast or a fight is asked again an hour on.
+    # hearth refused for a cast or a fight is asked again an hour on. A row the
+    # module refused asked nothing of the member (#4431): Dakk's class walk was
+    # refused within a second every pass and held his hearth for 7 hours. A row
+    # that ran, or is not answered yet, still holds it.
     if any(
-        r.name == m.name and r.action != "hearth" and int(r.age_minutes) < minutes
+        r.name == m.name
+        and r.action != "hearth"
+        and not r.refusal
+        and int(r.age_minutes) < minutes
         for r in recent or ()
     ):
         return False
     return True
 
 
+# A CAPPED MEMBER HEARTHS WHERE ITS HOME FITS IT (#4431). The hearth refused
+# every member at the cap, so 11 of the 25 members that stood still for hours
+# on 2026-12-21 had no way off their spot (Thog, 60, in Dun Morogh for 7
+# hours). The danger in a capped hearth is a home in a levelling hub the member
+# has outgrown, among elites of its own level (#3501): inn_step rebinds such a
+# member first, and the hearth waits for it. A home that cannot be judged (the
+# level world or the home unread) keeps the old refusal.
+def _capped_home_fits(m, world) -> bool:
+    """Whether a member at the level cap may hearth: its home is read, the
+    level world's bands for its side are read, and the home is no levelling
+    hub it has outgrown (guildlevel.hub_home_outgrown)."""
+    bands = (getattr(world, "bands", None) or {}).get(guildlevel.side_of(m.race))
+    if not bands:
+        return False
+    home = guildlevel.home_zone_of(
+        m.home_map,
+        getattr(m, "home_x", None),
+        getattr(m, "home_y", None),
+        m.home_zone,
+    )
+    if home is None:
+        return False
+    return not guildlevel.hub_home_outgrown(m.level, home, bands)
+
+
 def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     """The hearth of a member that has stood on one spot (standstill.track)
     for standstill.STILL_MINUTES with nothing asked of it, or None.
 
-    Only a member online, alive and out of combat, below the level cap, on a
-    continent or in the starting lands (never inside an instance), that is no
-    roster family member (levelroute walks those), with no guild job row but
-    its own hearth written for it while it stood, and no hearth inside the
-    hearth cooldown.
+    Only a member online, alive and out of combat, below the level cap or
+    capped with a home that fits it (_capped_home_fits), on a continent or in
+    the starting lands (never inside an instance), that is no roster family
+    member (levelroute walks those), with no guild job row the module did not
+    refuse but its own hearth written for it while it stood, and no hearth
+    inside the hearth cooldown.
 
     `classes` is the classquest.Book: classify uses it to tell a class-quest
     hold from an ordinary quest in the log.
