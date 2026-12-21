@@ -24343,12 +24343,23 @@ class Bridge(discord.Client):
     async def _retry_held(self, prefix: str, step) -> bool:
         """True when the shared retry gate (retrygate.py) holds this step: its
         member's newest rows of the step's first source were refused. Logged
-        once when the hold starts or changes kind, at DEBUG while it holds."""
+        once when the hold starts or changes kind, at DEBUG while it holds.
+
+        A source with refusals about the target (guildjobs.retry_targeted, a
+        class quest's) is keyed on the step's first command as well: its own
+        newest rows are read too, and a refusal of another pack's walk does
+        not hold a hunt the planner moved (#4431)."""
         source = retrygate.first_source(step)
         if not source:
             return False
+        command = retrygate.first_command(step)
+        targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source))
+        if targeted and command:
+            own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
+            rows = retrygate.merged(rows, own)
+        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source),
+                              command=command, targeted=targeted)
         said = getattr(self, "_retry_said", None)
         if said is None:
             said = self._retry_said = {}
@@ -43690,9 +43701,20 @@ def _end_hunt_row(row_id: int, detail: str = _HUNT_DONE) -> None:
 # THE SHARED RETRY GATE'S READ (retrygate.py): one member's newest rows of one
 # source, a day at most, served by idx_source_id.
 _RETRY_ROWS_SQL = (
-    "SELECT status, result, TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age "
+    "SELECT id, command, status, result, "
+    "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age "
     "FROM overseer_command "
     "WHERE source = %s AND target_name = %s "
+    "AND created_at > NOW() - INTERVAL 1 DAY "
+    "ORDER BY id DESC LIMIT %s"
+)
+# The same read narrowed to one command: a target's own run (#4431), which a
+# planner moving between targets would push out of the source's newest rows.
+_RETRY_COMMAND_ROWS_SQL = (
+    "SELECT id, command, status, result, "
+    "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age "
+    "FROM overseer_command "
+    "WHERE source = %s AND target_name = %s AND command = %s "
     "AND created_at > NOW() - INTERVAL 1 DAY "
     "ORDER BY id DESC LIMIT %s"
 )
@@ -43702,6 +43724,15 @@ def _retry_rows(holder: str, source: str) -> list:
     """`holder`'s newest retrygate.ROWS_READ rows of `source`, newest first."""
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(_RETRY_ROWS_SQL, (source, holder, retrygate.ROWS_READ))
+        return list(cur.fetchall())
+
+
+def _retry_rows_of(holder: str, source: str, command: str) -> list:
+    """`holder`'s newest retrygate.ROWS_READ rows of `source` that asked
+    `command`, newest first."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_RETRY_COMMAND_ROWS_SQL,
+                    (source, holder, command, retrygate.ROWS_READ))
         return list(cur.fetchall())
 
 
