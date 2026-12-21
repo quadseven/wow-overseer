@@ -27,6 +27,7 @@ not once a cycle. Pure: the bridge reads the rows.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 BASE_MINUTES = 5
@@ -64,13 +65,36 @@ class Tried:
     retry: object = None
 
 
+# The module writes `reason` and its flags at the head of a result, so a read
+# that keeps only the head (the guild jobs pass reads LEFT(result, 400)) still
+# finds them when the whole no longer parses (#4431).
+_HEAD_REASON = re.compile(r'"reason":"((?:[^"\\]|\\.)*)"')
+_HEAD_FLAG = re.compile(r'"(retryable|retry)":(true|false|"(?:[^"\\]|\\.)*")')
+
+
+def _head_of(text) -> dict:
+    """`reason`, `retryable` and `retry` read from the head of a result that is
+    not whole JSON, as json.loads would have given them."""
+    out = {}
+    found = _HEAD_REASON.search(text)
+    if found:
+        try:
+            out["reason"] = json.loads('"%s"' % found.group(1))
+        except ValueError:
+            out["reason"] = found.group(1)
+    for key, value in _HEAD_FLAG.findall(text):
+        out.setdefault(key, json.loads(value))
+    return out
+
+
 def tried(row) -> Tried:
     """A command log row (status, age in minutes, result JSON) as a Tried."""
     status = str(row.get("status") or "")
+    text = row.get("result") or "{}"
     try:
-        result = json.loads(row.get("result") or "{}")
+        result = json.loads(text)
     except (TypeError, ValueError):
-        result = {}
+        result = _head_of(str(text))
     if not isinstance(result, dict):
         result = {}
     try:
