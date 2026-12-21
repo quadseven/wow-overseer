@@ -7,6 +7,10 @@ bank, field and door errands share, and each of those passes had used all 4.
 One refusal is in the log, "Gakk waits: 4 guild job steps per guild per pass";
 the others are past the five notes a pass logs.
 
+Only the walk has the new allowance. A crossing stays on the shared one: the
+realm takes 2 crossings at once, and from 2026-12-15 to 2026-12-21 it refused
+42 of 65 attunement crossings for that limit and completed 3.
+
 The members are the ones of the 20:28 and 20:33 passes, with their recorded
 level, race and class and the continent their planned step names. They go the
 way the live pass sends them: bridge._seat_attunement over a fake database,
@@ -88,17 +92,24 @@ class TheRecordedPasses(unittest.TestCase):
         for name in CAVE_ERRANDS:
             self.assertEqual(only_step(result, name).action, "collect", name)
 
-    def test_the_bonkers_seats_walk_or_cross_beside_four_errands(self):
+    def test_the_bonkers_walks_start_and_the_crossings_wait_their_turn(self):
         result = self.pass_of("Bonkers", BONKERS_SEATS, BONKERS_ERRANDS)
         self.assertEqual(
-            {s.holder for s in attune_steps(result)}, {r[0] for r in BONKERS_SEATS}
+            {s.holder for s in attune_steps(result)}, {"Chillmon", "Elfabulous"}
         )
         for name in ("Deadbeat", "Funkymon"):
-            self.assertEqual(
-                [r.command for r in only_step(result, name).rows],
-                ["cross-to-map map:0"],
+            self.assertIn(
+                "%s waits: 4 guild job steps per guild per pass" % name, result.notes
             )
-        self.assertEqual(len(result.steps), 8)
+
+    def test_a_crossing_starts_on_a_free_shared_step(self):
+        result = self.pass_of("Bonkers", BONKERS_SEATS, BONKERS_ERRANDS[:3])
+        crossed = [
+            s.holder
+            for s in attune_steps(result)
+            if [r.command for r in s.rows] == ["cross-to-map map:0"]
+        ]
+        self.assertEqual(len(crossed), 1, result.notes)
 
     def test_a_pass_starts_no_more_than_the_allowance(self):
         seats = CAVE_SEATS + (("Hurk", 60, 11, 1, 0), ("Gugga", 60, 11, 5, 0))
