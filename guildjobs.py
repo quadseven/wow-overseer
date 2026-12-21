@@ -1113,6 +1113,19 @@ def retry_passing(source) -> frozenset:
     return frozenset()
 
 
+def retry_targeted(source) -> frozenset:
+    """The refusals that are about the step's target, not the member, for a
+    step whose first row is `source`: the shared retry gate (retrygate.hold)
+    keeps each of them with the command that drew it (#4431). A class quest's
+    hunt and walk rows: the spawn refusals (classquest.SPAWN_REFUSALS) the
+    planner itself moves to another pack on (refused_marks), so the moved
+    hunt is asked at once. Empty for every other source, which the gate keys
+    on the source alone."""
+    if action_of(source) in (classquest.ACTION, classquest.ACTION + "-walk"):
+        return classquest.SPAWN_REFUSALS
+    return frozenset()
+
+
 def _refused_for_room(r) -> bool:
     """Whether the module refused this row for bag room."""
     said = "%s %s %s" % (r.result, r.reason, r.refusal)
@@ -8745,12 +8758,16 @@ def retry_held(m, step, recent) -> str:
     recent rows of the step's first source (newest retrygate.ROWS_READ, as
     bridge._retry_rows reads them), refuses the step before it is counted.
 
-    Read only for a class quest step that asks again what the newest row of
-    its source asked. A class hunt the planner moved to another pack
-    (refused_marks) asks something new; the bridge's gate keys on the source
-    alone and holds it too, but whether it should is not this check's to
-    decide, so the plan does not hold it here. Other planners' steps (their
-    own short clocks, profession_pace) are not read here either."""
+    Read for a class quest step only. The gate keys on the source and the
+    step's first command (retry_targeted, #4431): a class hunt the planner
+    moved to another pack after the module refused the old pack for the
+    pack's own sake (refused_marks) is a new job and is not held, while a
+    pack asked again waits out its own run, and a refusal about the member
+    holds every pack. The rows are the source's newest retrygate.ROWS_READ
+    merged with the command's own, as the bridge reads them. A source with
+    nothing targeted (a crossing) is read only when the step asks again what
+    the newest row asked, as before. Other planners' steps (their own short
+    clocks, profession_pace) are not read here."""
     if getattr(step, "action", "") != classquest.ACTION:
         return ""
     source = retrygate.first_source(step)
@@ -8766,24 +8783,29 @@ def retry_held(m, step, recent) -> str:
             if r.name == m.name and r.action == kind and r.walk == walk
         ),
         key=lambda r: (int(r.age_minutes), -int(r.row_id)),
-    )[: retrygate.ROWS_READ]
-    if not mine or mine[0].command != _first_command(step):
+    )
+    command = retrygate.first_command(step)
+    targeted = retry_targeted(source)
+    if not mine or (not targeted and mine[0].command != command):
         return ""
-    rows = [
-        {"status": r.status, "result": r.result, "age": r.age_minutes} for r in mine
-    ]
-    hold = retrygate.hold(rows, passing=retry_passing(source))
+    head = mine[: retrygate.ROWS_READ]
+    own = [r for r in mine if r.command == command][: retrygate.ROWS_READ]
+    extra = [r for r in own if not any(r is h for h in head)]
+    rows = [_gate_row(r) for r in head + extra]
+    hold = retrygate.hold(
+        rows, passing=retry_passing(source), command=command, targeted=targeted
+    )
     return hold.line(m.name, source) if hold is not None else ""
 
 
-def _first_command(step) -> str:
-    """The command of the first row a step writes: its walk's, else its first
-    row's (the row retrygate.first_source names)."""
-    walk = getattr(step, "walk", None)
-    if walk is not None:
-        return str(walk.command)
-    rows = getattr(step, "rows", ()) or ()
-    return str(rows[0].command) if rows else ""
+def _gate_row(r) -> dict:
+    """A recent row as retrygate.tried reads a command log row."""
+    return {
+        "command": r.command,
+        "status": r.status,
+        "result": r.result,
+        "age": r.age_minutes,
+    }
 
 
 def job_walk_held(m, step, recent) -> str:
