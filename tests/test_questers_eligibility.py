@@ -311,6 +311,11 @@ class TheBridgeReadsWhatTheRulesNeed(unittest.TestCase):
             "RequiredMinRepFaction",
             "RequiredMinRepValue",
             "RequiredMaxRepFaction",
+            "RequiredMaxRepValue",
+            "RequiredFactionId1",
+            "RequiredFactionValue1",
+            "RequiredFactionId2",
+            "RequiredFactionValue2",
         ):
             self.assertIn(column, questers.QUESTS_SQL)
 

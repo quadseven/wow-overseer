@@ -39,8 +39,23 @@ build here reads any of them (`.dockerignore` drops the directory):
 - `0024`: retired (#4210). It was a second Shazzrah threat retake (#2107).
   The realm tree already carries the Shazzrah Gate retake as its patch
   `0055`, and the two conflict.
-- `0025`: a magic dispel in Molten Core takes a party member with Lucifron's
-  Impending Doom first (#2107). Not yet in the realm tree.
+
+Match the Molten Core copies for #2107 by full filename. Two realm patches
+share the `0064` prefix.
+
+| Test copy | Realm filename |
+| --- | --- |
+| `0025` | `0062-lucifron-impending-doom-dispels-first.patch` |
+| `0026` | `0064-a-mind-controlled-teammate-is-never-an-attack-target.patch` |
+| `0054` | `0054-gehennas-curse-takes-priority.patch` |
+| `0055` | `0055-shazzrah-gate-taunt.patch` |
+
+To compare the copies, run `cmp` on each file in `patches/mod-playerbots/`
+and its counterpart in `$PLAYERBOTS_SERIES_DIR`, using the realm names above.
+The patch tests check source text and application. `tests/test_mc_strategy_triggers.py`
+compiles the fork's trigger, value and strategy code with `0026`, `0054` and
+`0055` applied (pinned source in `tests/fixtures/playerbots-pin/`) and runs
+each scenario on the pin alone too. The death count still needs a live check.
 
 Realm patches are applied only from the infrastructure repo's tree,
 `production/docker/azerothcore-playerbots/patches/`. The Majordomo series

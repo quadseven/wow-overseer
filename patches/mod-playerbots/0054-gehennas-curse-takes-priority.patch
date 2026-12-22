@@ -1,0 +1,92 @@
+Prefer the healing-reduction curse during the Gehennas encounter.
+
+The existing raid cure trigger and spell share a cached party target. Search for an eligible Gehennas Curse first in Molten Core, then keep the ordinary selection when there is no preferred target. This keeps the shared spell and aura eligibility rules.
+
+diff --git a/src/Ai/Base/Value/PartyMemberToDispel.cpp b/src/Ai/Base/Value/PartyMemberToDispel.cpp
+index 56c29cb..45e9fd5 100644
+--- a/src/Ai/Base/Value/PartyMemberToDispel.cpp
++++ b/src/Ai/Base/Value/PartyMemberToDispel.cpp
+@@ -6,25 +6,43 @@
+
+ #include "PartyMemberToDispel.h"
+ #include "PlayerbotAI.h"
++#include "SharedDefines.h"
+
+ class PartyMemberToDispelPredicate : public FindPlayerPredicate, public PlayerbotAIAware
+ {
+ public:
+-    PartyMemberToDispelPredicate(PlayerbotAI* botAI, uint32 dispelType)
+-        : FindPlayerPredicate(), PlayerbotAIAware(botAI), dispelType(dispelType)
++    PartyMemberToDispelPredicate(PlayerbotAI* botAI, uint32 dispelType, uint32 requiredSpellId = 0)
++        : FindPlayerPredicate(), PlayerbotAIAware(botAI), dispelType(dispelType), requiredSpellId(requiredSpellId)
+     {
+     }
+
+-    bool Check(Unit* unit) override { return unit->IsAlive() && botAI->HasAuraToDispel(unit, dispelType); }
++    bool Check(Unit* unit) override
++    {
++        if (!unit->IsAlive())
++            return false;
++
++        return requiredSpellId ? botAI->HasAuraToDispel(unit, dispelType, requiredSpellId)
++                               : botAI->HasAuraToDispel(unit, dispelType);
++    }
+
+ private:
+     uint32 dispelType;
++    uint32 requiredSpellId;
+ };
+
+ Unit* PartyMemberToDispel::Calculate()
+ {
+     uint32 dispelType = atoi(qualifier.c_str());
+
++    constexpr uint32 MOLTEN_CORE_MAP = 409;
++    constexpr uint32 SPELL_GEHENNAS_CURSE = 19716;
++    if (dispelType == DISPEL_CURSE && botAI->GetBot()->GetMapId() == MOLTEN_CORE_MAP)
++    {
++        PartyMemberToDispelPredicate gehennas(botAI, dispelType, SPELL_GEHENNAS_CURSE);
++        if (Unit* target = FindPartyMember(gehennas))
++            return target;
++    }
++
+     PartyMemberToDispelPredicate predicate(botAI, dispelType);
+     return FindPartyMember(predicate);
+ }
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 7343a87..7f22d29 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -4486,6 +4486,11 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string const sp
+ }
+
+ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
++{
++    return HasAuraToDispel(target, dispelType, 0);
++}
++
++bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType, uint32 requiredSpellId)
+ {
+     if (!IsValidUnit(target) || !target->IsAlive())
+         return false;
+@@ -4513,7 +4518,7 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
+             continue;
+
+         SpellInfo const* spellInfo = aura->GetSpellInfo();
+-        if (!spellInfo)
++        if (!spellInfo || (requiredSpellId && spellInfo->Id != requiredSpellId))
+             continue;
+
+         bool isPositiveSpell = spellInfo->IsPositive();
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index de0c90b..547b925 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -528,6 +528,7 @@ public:
+
+     virtual bool IsInterruptableSpellCasting(Unit* player, std::string const spell);
+     virtual bool HasAuraToDispel(Unit* player, uint32 dispelType);
++    bool HasAuraToDispel(Unit* player, uint32 dispelType, uint32 requiredSpellId);
+     bool CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell = true, Item* itemTarget = nullptr,
+                       Item* castItem = nullptr);
+     bool CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell = true, Item* castItem = nullptr);

@@ -43,6 +43,7 @@ chooses the aim (townerrand.choose_aim).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import townerrand
@@ -64,6 +65,7 @@ NO_STONE = "no_stone"
 STONE_UNREAD = "stone_unread"
 ON_COOLDOWN = "stone_on_cooldown"
 COOLDOWN_UNREAD = "cooldown_unread"
+AT_ITS_BIND = "bound_where_it_stands"
 
 # A fact the bridge could not read. The failed read says so itself, once
 # (hearthcast_data), so a verdict that rests on one adds no line of its own.
@@ -82,7 +84,30 @@ SAID = {
     STONE_UNREAD: "has bags that could not be read for a hearthstone",
     ON_COOLDOWN: "has its hearthstone on cooldown",
     COOLDOWN_UNREAD: "has a hearthstone cooldown that could not be read",
+    AT_ITS_BIND: "is bound where it stands",
 }
+
+# A HEARTH WHERE THE CHARACTER IS BOUND MOVES IT NOWHERE (#4431). mod-overseer
+# refuses that cast before the packet, "home is where the character already
+# stands", within its HEARTH_ARRIVED_YARDS of the bind on the bind's map
+# (HearthWouldMoveNobody). The one test of it on this side: the guild jobs plan
+# reads it before a rung answers with a hearth, the strand hearth before it
+# gives a member up to its stone, and the bridge before it writes the row.
+HEARTH_ARRIVED_YARDS = 40.0
+
+
+def lands_where_it_stands(at, home) -> bool:
+    """Whether a stone bound at `home` lands within HEARTH_ARRIVED_YARDS of
+    `at`. Both are (map, x, y, z); z None compares the map plane, which is
+    never longer. An unread map, x or y is False: the module does not refuse on
+    an unread reading either."""
+    if None in (*at[:3], *home[:3]) or int(at[0]) != int(home[0]):
+        return False
+    pairs = [p for p in zip(at[1:], home[1:], strict=True) if None not in p]
+    return (
+        math.dist([float(a) for a, _ in pairs], [float(b) for _, b in pairs])
+        <= HEARTH_ARRIVED_YARDS
+    )
 
 
 @dataclass(frozen=True)

@@ -26,8 +26,8 @@ import mailrun
 import professions
 import situation
 import townerrand as te
-import towntrip
 import townslot
+import towntrip
 
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
@@ -563,6 +563,7 @@ class TheAdapter(unittest.TestCase):
             "learnaim": learnaim,
             "guildwork": guildwork,
             "guildbank": guildbank,
+            "_TAB_WANT": guildbank.TabWant(),
             "_fetch_guild_bank_setup": lambda names: self.setup,
             "_natural_contributors": lambda cands, names: frozenset(cands),
             "TOWN_ERRAND_SETTLE_SECONDS": 60.0,
@@ -663,12 +664,100 @@ class TheAdapter(unittest.TestCase):
         asyncio.run(self.ns["_town_errand_once"](self.fam))
         return self.ns["_TOWN_ERRANDS"][("Bork", "Grug")]
 
+    def start_for_room(self, gap, waits, needed=True):
+        self.ns["_campaign_waiting"] = lambda names: True
+        self.ns["_bag_errand_needed"] = lambda *a: needed
+        self.ns["_released_floor_members"] = lambda names, store: frozenset()
+        self.ns["_mail_gear_holders"] = lambda names: {}
+        self.ns["_fetch_free_slots"] = lambda names: {"Bork": 0, "Grug": 9}
+        self.ns["_errand_sale_waits"] = lambda names, now: waits
+        self.set_off = []
+        self.ns["_note_errand_set_off"] = lambda *a: self.set_off.append(a)
+        ended = te.State(ended=self.now - gap)
+        return asyncio.run(
+            self.ns["_town_errand_start"](
+                self.fam, ended, ["Bork", "Grug"], "Grug", False, self.now, ""
+            )
+        )
+
+    def test_a_waiting_sale_starts_after_half_an_hour(self):
+        # #4485: a family held for bag room, its hold not yet released, waited
+        # out two hours with a dozen stacks a vendor would buy.
+        self.assertTrue(self.start_for_room(1800.0, waits=True).active)
+        self.assertEqual(
+            self.set_off, [(["Bork", "Grug"], te.BAG_PRESSURE_WHY, self.now)]
+        )
+
+    def test_nothing_to_sell_waits_the_two_hours(self):
+        self.assertFalse(self.start_for_room(7199.0, waits=False).active)
+        self.assertTrue(self.start_for_room(7200.0, waits=False).active)
+
+    def test_a_family_that_needs_no_room_is_not_sent(self):
+        self.assertFalse(self.start_for_room(1800.0, waits=True, needed=False).active)
+
     def test_the_family_is_sent_to_the_capital_and_held_in_town(self):
         state = self.tick()
         self.assertEqual(te.GO, state.phase)
         self.assertEqual(["town run"], self.jobs)
         self.assertIn("town errand", self.fam.slot.reserved)
         self.assertEqual(("town errand", "Grug", "at:0:100,100,10"), self.fam.aims[-1])
+
+    def at_the_raid_door(self, phase):
+        """Grug's family far from its bind, its raid run in `phase`
+        as bridge._staging_phase reads it ("" when it is in none)."""
+        self.home = dict(HOME)
+        self.binds = _bound_at_home("Grug", "Bork")
+        self.positions = {
+            "Grug": _at(-7556.7, -1237.0),
+            "Bork": _at(-7560.0, -1237.0),
+        }
+        self.ns["townslot"] = townslot
+        self.ns["_staging_phase"] = lambda leader: phase
+
+    def test_no_errand_takes_the_family_home_from_a_raid_door(self):
+        # Read live, Upper Spire orders 329 and 343 (#3734): the errand
+        # hearthed the raid head's family home at 2026-12-13 06:23:38 and
+        # 2026-12-21 01:11:53, in the middle of ASSEMBLE, and the head then
+        # missed the staging deadline.
+        for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):
+            with self.subTest(phase=phase):
+                self.at_the_raid_door(phase)
+                state = self.tick()
+                self.assertFalse(state.active)
+                self.assertEqual([], self.hearths)
+                self.assertEqual([], self.jobs)
+                self.assertEqual([], self.fam.aims)
+
+    def test_the_same_family_goes_home_when_no_raid_is_at_the_door(self):
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.assertEqual(["Bork", "Grug"], sorted(self.hearths))
+
+    def test_a_dungeon_run_that_is_staging_is_judged_as_before(self):
+        self.at_the_raid_door("GATHERING")
+        self.assertTrue(self.tick().active)
+
+    def test_an_errand_under_way_ends_when_the_raid_walks_to_the_door(self):
+        released = []
+
+        async def release(*a):
+            released.append(a)
+
+        self.fam._town_errand_release = release
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.ns["_staging_phase"] = lambda leader: "ASSEMBLE"
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(1, len(released))
+
+    def test_a_raid_at_the_door_is_no_run_that_changed_the_bags(self):
+        # note_run lets the next bag-room errand skip its cooldown, because a
+        # run changed the bags. A walk to a door changes none.
+        self.at_the_raid_door("ASSEMBLE")
+        key = ("Bork", "Grug")
+        self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+        self.assertFalse(self.tick().ran_since)
 
     def test_an_aim_standing_over_an_ended_walk_is_handed_back_and_counted(self):
         # #3616: the module ended the walk but left the errand's own aim in
@@ -897,6 +986,22 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual([], self.jobs)
         self.assertTrue(any("waits for the run" in line for line in said), said)
         self.assertTrue(any(te.BAG_PRESSURE_WHY in line for line in said), said)
+
+    def test_an_order_into_the_dungeon_starts_the_wait_again(self):
+        # #4500: the last errand is out of its window, but the queue sent the
+        # family in twelve minutes ago and the run has not opened yet.
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - 12 * 60
+        said = []
+        state = self.ended_errand_start(ended_ago=long_ago, said=said)
+        self.assertFalse(state.active)
+        self.assertEqual([], self.jobs)
+        self.assertTrue(any("18" in line or "19" in line for line in said), said)
+
+    def test_an_order_older_than_the_window_holds_no_errand(self):
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - long_ago
+        self.assertTrue(self.ended_errand_start(ended_ago=long_ago).active)
 
     def test_a_member_below_the_comfortable_floor_does_not(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=2))
@@ -1981,6 +2086,25 @@ class TheFloorSaleCooldown(unittest.TestCase):
         self.assertEqual("", self._start(60.0, True))
 
 
+class WhatATripWouldSell(unittest.TestCase):
+    """townerrand.sale_waits: no second trip for stacks the last one kept."""
+
+    def test_nothing_to_sell_is_no_trip(self):
+        self.assertFalse(te.sale_waits(0, None, False))
+        self.assertFalse(te.sale_waits(0, 13, True))
+
+    def test_a_stack_and_no_known_trip_is_one(self):
+        self.assertTrue(te.sale_waits(1, None, False))
+
+    def test_a_trip_that_sold_nothing_needs_a_larger_count(self):
+        self.assertFalse(te.sale_waits(13, 13, False))
+        self.assertFalse(te.sale_waits(12, 13, False))
+        self.assertTrue(te.sale_waits(14, 13, False))
+
+    def test_a_trip_that_sold_something_may_go_again_for_the_rest(self):
+        self.assertTrue(te.sale_waits(5, 13, True))
+
+
 class ARunMakesTheBagsNewForTheCooldown(unittest.TestCase):
     """#2116. wow-dev 2026-11-09: Zug's run ended 04:12 with members at 0 to 3
     free slots, the last errand had ended 03:11, and the two hour cooldown kept
@@ -2304,6 +2428,28 @@ class TheRunWait(unittest.TestCase):
             0.0, te.run_wait_until(self.ended(), 200.0, run_queued=True, no_room=True)
         )
         self.assertEqual(0.0, te.run_wait_until(te.State(), 200.0, run_queued=True))
+
+    def test_the_order_into_the_dungeon_starts_the_window_again(self):
+        now = 100.0 + te.RUN_WAIT_SECONDS + 60.0
+        for no_room in (False, True):
+            until = te.run_wait_until(
+                self.ended(),
+                now,
+                run_queued=True,
+                no_room=no_room,
+                ordered=now - 720.0,
+            )
+            self.assertEqual(now - 720.0 + 1800.0, until)
+
+    def test_an_order_without_a_queued_run_or_out_of_its_window_is_no_wait(self):
+        now = 100.0 + 2 * te.RUN_WAIT_SECONDS
+        for queued, ordered in ((False, now - 60.0), (True, now - 1800.0)):
+            self.assertEqual(
+                0.0,
+                te.run_wait_until(
+                    self.ended(), now, run_queued=queued, ordered=ordered
+                ),
+            )
 
     def test_the_window_is_thirty_minutes_and_env_tunable(self):
         self.assertEqual(1800.0, te.RUN_WAIT_SECONDS)

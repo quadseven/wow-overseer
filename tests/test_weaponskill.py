@@ -10,8 +10,12 @@ import asyncio
 import datetime
 import pathlib
 import unittest
+from unittest import mock
 
+import classquest
+import guildjobs
 import weaponskill as ws
+from test_guildsocial_bridge import bridge
 from townslot import Cohort
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -260,6 +264,55 @@ class TheWeaponSkillPass(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [("walk", "weapon master", "Lead", "11867", True, "Other")], family.actions
+        )
+
+
+class CrossingFamily(WeaponSkillFamily):
+    """A family whose only weapon master is over the sea. Its crossing runs in the
+    bridge's own `_class_cross_row`, with the realm's row and answer faked."""
+
+    CAP = 4321.0
+    _class_cross_row = bridge.Bridge._class_cross_row
+    _boats_used = bridge.Bridge._boats_used
+    _boats_waiting = bridge.Bridge._boats_waiting
+
+    def __init__(self):
+        super().__init__()
+        self.positions = {
+            name: {"map_id": 1, "pos_x": 100, "pos_y": 100} for name in ("Lead", "Og")
+        }
+        self.io["masters"] = lambda at, spells, also_maps: [dict(MASTERS[0], spawn=77)]
+
+    def _guild_walk_cap(self):
+        return self.CAP
+
+    async def _boat_row_written(self, name):
+        self.actions.append(("written", name))
+
+    async def _await_corps_answer(self, row_id, seconds):
+        return {"status": "applied", "detail": "arrived"}
+
+    def insert(self, step, row, rest, cap):
+        self.actions.append(("cross", step.holder, row.command, row.source, rest, cap))
+        return 5
+
+
+class TheFamilyCrossesToAFarMaster(unittest.IsolatedAsyncioTestCase):
+    async def test_the_pass_writes_the_crossing_row_through_the_bridge(self):
+        # #4476 gave _class_cross_row a third argument and this caller kept two.
+        family = CrossingFamily()
+
+        with mock.patch.object(bridge, "_insert_job_walk", family.insert):
+            await ws.WeaponSkillPass(family).run_once()
+
+        source = guildjobs.source_for(guildjobs.WEAPON_CROSS_ACTION, "Lead")
+        command = classquest.cross_command(0)
+        self.assertEqual(
+            [
+                ("cross", "Lead", command, source, (), CrossingFamily.CAP),
+                ("written", "Lead"),
+            ],
+            family.actions,
         )
 
 

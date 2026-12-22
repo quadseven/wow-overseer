@@ -291,6 +291,14 @@ with the `ha-replicas`, `ha-spread`, `ha-pdb` and `ha-pin:*` rules.
 
 <!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
 <!-- repo-specific below -->
+<!-- BEGIN fleet-rules v1.22.22 (managed by Pulumi): this block is replaced on every provisioning run. Edit below the END line. -->
+## Fleet rules
+
+This repo follows the fleet rules, version 1.22.22. Sessions with the fleet plugin load them; any other engine reads the fleet's `FLEET.md` at that version.
+
+When a pitfall costs a retry or a wrong turn, add one line under `## Pitfalls` below in the same PR, plus a regression test or check where code can catch it. When this file or `README.md` is wrong, stale or missing a needed step (a wrong name, a dead path, a command that fails, a status no longer true), fix it in the same PR and update its "Last checked against the code" date when it has one. File an improvement outside the task as a ticket under the repo's epic.
+<!-- END fleet-rules -->
+
 
 ## This repo
 
@@ -301,6 +309,7 @@ The Discord bridge and live website for a World of Warcraft realm run by bots. `
 - `tests/`: the unit suite. `tools/`, `scripts/`: maintenance and local checks. The scheduled metric watcher and its audit dependency also ship in the image.
 - `mod-overseer/`: pinned submodule, read as text by tests only. `services/strands-decider/`: a separate image.
 - `patches/`: test copies of realm patches and the Majordomo series; the realm applies patches only from the infrastructure repo's tree (`docs/HISTORY.md`). `UPSTREAM-PINS.env`: a test fixture, not a build input.
+- `fixprobes/`: one probe per merged fix, a file each (`pr<number>.py`), which counts on the live realm whether the fix changed anything. The docstring of its `__init__.py` says how to add one; `fixproof.py` decides the verdict; `docs/LIVEPROOF.md` says how a fix probe, a ticket probe and a decree differ.
 - `docs/ROLLS.md`: the ship procedure. `docs/agents/area-taxonomy.md`: the label taxonomy.
 - `docs/screenshots/`: tracked output, the live site as rendered. Producer: a daily job in the operator's cluster captures the first screen of the main pages at a desktop and a phone viewport, masks text that looks like an address, hostname or token, blanks every canvas, video, frame and non-icon image (they show as empty background, not a site bug), and opens a refresh PR only when a page changed visually. Consumer: automated contributors that read this repo but cannot reach the site; no code reads it. `docs/screenshots/README.md` gives each image's capture time and app build, so an image can be days old. Never edit these files by hand.
 - `logs/review-ledger.jsonl`: tracked output. Producer: an agent that settles an AI review finding on a PR appends one line with the finding and its verdict. Consumer: a reviewer greps it for past verdicts; no code reads it.
@@ -388,7 +397,10 @@ Each line comes from review findings and failed CI runs on pull requests opened 
 - Unescaped HTML in `app/`: a non-literal value written with `innerHTML` or `insertAdjacentHTML` draws `elder-js-unescaped-html-sink` (22 findings on 13 PRs: #3397, #3405, #4132, #4147). Set `textContent`, or build the markup with the `html` tag or `esc` from `app/ui.js`, and mark a value already escaped with `// nosemgrep: elder-js-unescaped-html-sink` and the reason.
 - Swallowed failures: `except Exception:` that returns an empty default, or a bare `return` on a skip, makes a fault look like an empty answer (50 findings on about 30 PRs, 14 in `bridge.py`: #3870, #3948, #4148). Catch the exceptions the call can raise, log the rest with `log.exception`, and let the caller tell a failure from nothing.
 - Removed or flipped assertions the ticket does not name draw `weakened-test` (36 findings on 25 PRs: #3788, #3842, #4228). Name each removed test in the PR body with the ticket line that removes its behavior.
+- A planner test that hands `classquest.build` its quest rows skips the filter in the SQL that reads them: the hand-in of a complete class quest passed its tests with a level-50 row while the realm's book, read with `MinLevel <= 45`, held no such quest (#4400). Drive the bridge's own read over SQLite, as `tests/test_classquest_late_handins.py` does, and then the plan.
 - A pin sweep that greps whole references misses the pins that assert bare digits: an `assertIn` on a four-digit number alone kept failing after a scrub replaced the reference it named with a provenance token (2 hits on chunk 4 of #4055, plus one edit made against a coincidental match whose runtime source was a different file). Sweep test literals for the number alone and read each hit's runtime source before editing it.
+- `map_server.py` keeps CRLF line endings: a script that reads and rewrites it in text mode turns every line of the file into a change (`git diff --stat` shows thousands of lines, #4457). Open it with `newline=""` in Python, or edit it in place.
+- A realm patch copy built on earlier realm patches does not apply to the pinned fork: `git apply` stops at `patch does not apply` on files the earlier patches changed (`0055` on `MCHelpers.h` and the two context headers, #2107). Apply it with `--include` limited to the files the pin carries, as `tests/playerbots_pin.py` does, and take any other added code from the patch's added lines. The compiled strategy tests skip without a C++ compiler and fail in CI; set `CXX` to a C++17 compiler to run them locally.
 
 ## How it ships
 
@@ -420,3 +432,7 @@ The section `How work moves here` above is synced. These lines are where this re
 - Trust gate: none here. Every job in this repo runs on a GitHub-hosted runner.
 
 <!-- repo-specific end -->
+
+## Pitfalls
+
+One line per trap that cost an agent a retry or a wrong turn: the trap, the symptom, the fix. Add a regression test or check where code can catch it.

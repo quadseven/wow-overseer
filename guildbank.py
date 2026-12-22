@@ -274,6 +274,13 @@ def next_tab(purchased_tabs, wanted_tabs: int = len(TABS)):
     return have
 
 
+def next_gear_tab(purchased_tabs):
+    """The next tab when gear may go into it, else None: the raid tab holds the
+    raid's supplies and nothing else, so it makes no room for gear (#4485)."""
+    tab = next_tab(purchased_tabs)
+    return None if tab == TABS[2].tab_id else tab
+
+
 def buyer_reserve(purchased_tabs, wanted_tabs: int = len(TABS)) -> int:
     """Copper the buyer holds back for the next tab: its price, or 0."""
     tab = next_tab(purchased_tabs, wanted_tabs)
@@ -345,6 +352,7 @@ def plan_tab_gifts(
     master_mailed: int = 0,
     eligible=None,
     tabs_full: bool = False,
+    tab_wanted: bool = False,
 ) -> tuple:
     """The family's gold letters to the guild master while the guild has no tab.
 
@@ -355,6 +363,9 @@ def plan_tab_gifts(
     gold with their own banks full, so every deposit had nowhere to land.
     `tabs_full` (see `tabs_full`) asks the family for the next tab the guild
     keeps (`next_tab`), on the same terms as the first.
+
+    OR WHILE THE ITEM PLAN WANTS MORE SLOTS THAN ARE FREE (#4485): `tab_wanted`
+    is `TabWant.wanted`, on the same terms again.
 
     `characters` maps a name to {"level", "purse"} for the members standing at
     the mailbox. Only a guild with no tab at all is helped (the first tab is
@@ -371,6 +382,12 @@ def plan_tab_gifts(
     elif tabs_full and next_tab(purchased_tabs) is not None:
         tab = next_tab(purchased_tabs)
         why = "the guild's bank tabs are full and %s pays for the next" % master
+    elif tab_wanted and next_gear_tab(purchased_tabs) is not None:
+        tab = next_gear_tab(purchased_tabs)
+        why = (
+            "the item plan has more gear for the guild bank than it has free "
+            "slots and %s pays for the next tab" % master
+        )
     else:
         return ()
     try:
@@ -428,6 +445,58 @@ def tabs_full(tab_items, purchased_tabs) -> bool:
         return all(int(tab_items.get(tab, 0)) >= TAB_SLOTS for tab in range(have))
     except (TypeError, ValueError, AttributeError):
         return False
+
+
+# A plan counts toward the next tab only this long after the one before, so two
+# passes over the same bags are one reading; one older than the second is stale.
+TAB_WANT_SPACING_SECONDS = 10 * 60.0
+TAB_WANT_STALE_SECONDS = 6 * 3600.0
+TAB_WANT_PLANS = 2
+
+
+class TabWant:
+    """Whether the item plan wants more guild bank slots than are free (#4485).
+
+    `tabs_full` waits for 98 of 98. A family can want far more than the free
+    slots long before that: one tab with 64 free, and the plan gave all 64 to
+    three members and left the other two with nowhere to put their gear. Two
+    plans in a row must agree, either way: one odd reading neither asks the
+    family for gold nor lets go of gold already given. Counted per member and
+    tab, so a tab just bought starts no wish for the one after it. Process
+    memory; no clock of its own.
+    """
+
+    def __init__(self):
+        self._seen: dict = {}  # (member, tab) -> (plans in a row, signed, clock)
+
+    def due(self, name, tab: int, now: float) -> bool:
+        """Is it time to count another plan for this member's family?"""
+        seen = self._seen.get((name, tab))
+        return seen is None or now - seen[1] >= TAB_WANT_SPACING_SECONDS
+
+    def note(self, names, tab: int, short: bool, now: float) -> bool:
+        """Count one plan for every member it covered. True when it is the one
+        that makes the tab wanted for any of them."""
+        became = False
+        for name in names:
+            before = self.wanted(name, tab, now)
+            plans, at = self._seen.get((name, tab), (0, now))
+            if now - at > TAB_WANT_STALE_SECONDS:
+                plans = 0
+            step = 1 if short else -1
+            plans = step if plans * step <= 0 else plans + step
+            plans = max(-TAB_WANT_PLANS, min(TAB_WANT_PLANS, plans))
+            self._seen[(name, tab)] = (plans, now)
+            became = became or (before is not True and plans == TAB_WANT_PLANS)
+        return became
+
+    def wanted(self, name, tab: int, now: float):
+        """True or False once two plans agree, None while they do not, or when
+        no recent plan was counted."""
+        plans, at = self._seen.get((name, tab), (0, now))
+        if abs(plans) < TAB_WANT_PLANS or now - at > TAB_WANT_STALE_SECONDS:
+            return None
+        return plans > 0
 
 
 def _purse(character) -> int:
@@ -717,7 +786,8 @@ def master_reserve(purse, purchased_tabs, saving: bool = False) -> int:
     it back left the guild's gold where no member's training could reach it.
 
     SAVING FOR A TAB THE GUILD NEEDS HOLDS IT BACK ANYWAY (#1967). While every
-    purchased tab is full (`tabs_full`, passed as `saving`), the family posts
+    purchased tab is full, or the item plan wants more slots than are free
+    (`tabs_full` and `TabWant`, passed as `saving`), the family posts
     the master gold for the next tab (`plan_tab_gifts`); banking it away
     would move the family's gold into a vault the core never buys a tab from.
     """

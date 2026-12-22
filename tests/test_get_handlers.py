@@ -262,10 +262,14 @@ class TheGuildReadsAreHandlers(unittest.TestCase):
             ) as recent,
             mock.patch.object(map_server.guildrun, "page", return_value={"recent": []}),
             mock.patch.object(map_server.guildrun, "with_stories") as stories,
+            mock.patch.object(
+                map_server.guildrun, "resting_doors", return_value=["door"]
+            ) as resting,
         ):
             got = map_server.Handler._guild_runs.__wrapped__({}, ctx)
-        self.assertEqual(got, (200, {"recent": []}))
+        self.assertEqual(got, (200, {"recent": [], "resting": ["door"]}))
         self.assertIs(recent.call_args.args[0], ctx.read)
+        resting.assert_called_once_with(ctx.read)
         self.assertIs(stories.call_args.args[0], ctx.read)
 
     def test_the_seats_read_through_the_request_reader(self):

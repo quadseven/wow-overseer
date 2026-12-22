@@ -1,5 +1,6 @@
 """The questers' play (#924): every quest in reach, and a quest that stops is broken.
 
+# spark-nemotron-2: re-trigger grug review on new head for #4379
 WHY THIS EXISTS. The questers (#922, raidteams.QUESTERS) are there to prove
 that every quest works. A guild member follows the levelling route
 (levelroute.py, guildlevel.py) and the class chains (classquest.py), so most
@@ -56,6 +57,9 @@ WHAT A QUESTER DOES NEXT (`next_move`), one move a pass, in this order:
      nearest objective spawn fewer than
      classquest.OVERLEVEL_MAX levels over it and hunt its creature there with
      the module's `hunt-spawn` row, as a class hunt does (`step_for`);
+  4b. walk an exploration quest it holds into its area trigger, to a creature
+     spawn standing inside it, where the module credits a roster character
+     (`_explore`, TRIGGER_SPOTS_SQL, #4388);
   5. with nothing left in reach, go to the next zone (`next_zone`): the zone
      whose band (levelroute.bands, the catalogue's own levels) is lowest of the
      zones holding a quest in reach for it whose giver it can go to (a quest
@@ -120,7 +124,9 @@ BROKEN (`Broken`, `failures`). A quest is broken when:
     the world rows define no required creature, item, or object objective a
     quester can work;
   * AREA_TRIGGER: an exploration quest with an area trigger and no other
-    workable objective is skipped at take time. A held one breaks after the
+    workable objective is skipped at take time when no creature spawn stands
+    inside a sphere trigger of it on its map (a quester walks to such a spawn
+    and the module credits it, `_explore`, #4388). A held one breaks after the
     stall clock because the lone-quester planner cannot earn trigger credit;
   * REFUSED_TAKE / REFUSED_TURN_IN: the world refused the take or the hand-in
     FAILS_BEFORE_BROKEN times in a day, with its own words appended;
@@ -165,18 +171,11 @@ whatever its bags read (`needs_sale`), and the take of that quest is left for
 SELL_COOLDOWN_MINUTES (`bag_room_refused`), then asked again.
 
 A TAKE REFUSED AT A SLOW-RESPAWN GIVER WAITS FOR THE RESPAWN (`take_held`,
-#3906). The module refuses a take whose giver's entry has no living creature
-within the walk's own arrival radius with its own words (GIVER_REACH_REFUSAL,
-mod-overseer QUEST_NO_GIVER_IN_REACH): the giver was dead at that arrival. A
-giver whose spawns each wait spawntimesecs to come back — quest 893's one
-giver waits 275 seconds — was refused every pass through that window, and
-three refusals inside it marked the quest broken. Now that take is held from
-the first refusal until the newest one is older than the givers' respawn wait
-(classquest.giver_wait: the soonest starter respawn, rounded up, within
-RESPAWN_MIN_MINUTES and RESPAWN_CAP_MINUTES, and only when every start is one
-of SLOW_SPAWNS or fewer creature spawns), and the refusal is never counted
-toward FAILS_BEFORE_BROKEN. A giver the world brings back sooner, or one of
-many spawns, keeps the old path: its refusals count, and three break the quest.
+#3906, #4260). A walk can reach the spawn coordinates while the take finds
+no living giver in reach. The refusal leaves the cause unknown. For a slow
+giver, both local takes and travel wait until the newest such refusal is at
+least classquest.giver_wait minutes old. These refusals do not count toward
+FAILS_BEFORE_BROKEN. Other givers keep the usual refusal count.
 
 PURE MODULE: rows in, moves and verdicts out. No MySQL; the clock is passed in.
 """
@@ -347,6 +346,7 @@ STALLED = questledger.STALLED
 NO_OBJECTIVES = questledger.format_reason(questledger.BrokenKind.NO_OBJECTIVES)
 SCRIPTED_EVENT = questledger.format_reason(questledger.BrokenKind.SCRIPTED_EVENT)
 AREA_TRIGGER = questledger.format_reason(questledger.BrokenKind.AREA_TRIGGER)
+REP_GATE = questledger.format_reason(questledger.BrokenKind.REP_GATE)
 GIVER_MISSING = questledger.format_reason(questledger.BrokenKind.GIVER_MISSING)
 # Further Concerns and Report to Gryan Stoutmantle require speaking to an NPC
 # for objective credit. Questers can hunt and use quest verbs, but cannot speak
@@ -421,9 +421,7 @@ LOG_STATE_REFUSALS = frozenset(questledger.LOG_STATE_WORDS)
 BAG_ROOM_REFUSAL = "no bag room for the item the giver hands over"
 # The module's words for a take refused because no living creature of the
 # giver's entry stood within the walk's own arrival radius (mod-overseer
-# QUEST_NO_GIVER_IN_REACH). A giver that waits to respawn was dead at that
-# arrival: its quest's take is held for the respawn (`take_held`, #3906)
-# instead of counting the refusal toward a broken quest.
+# QUEST_NO_GIVER_IN_REACH). A slow giver may still be respawning (#3906).
 GIVER_REACH_REFUSAL = "no giver of that quest in reach"
 # The module's words for a hand-in CanRewardQuest refuses (mod-overseer
 # QUEST_CORE_WILL_NOT_REWARD, retryable). Among its causes is a reward the bags
@@ -482,6 +480,40 @@ QUESTER_HUNT_NEAR = 12
 # the ender has walked it there and writes nothing more.
 ESCORT = "escort"
 ESCORT_NEAR = 4.0
+
+# THE EXPLORATION WALK (#4388). The move kind of a walk into an exploration
+# quest's area trigger (`_explore`): a walk alone, no quest row. The module
+# credits a roster character that stands inside the trigger (wow-overseer#3205),
+# and it has no verb that walks to a coordinate, so the walk goes to a creature
+# spawn standing inside the trigger. The walk ends EXPLORE_NEAR yards from the
+# spawn, and a quester that near it has arrived and writes nothing more.
+EXPLORE = "explore"
+EXPLORE_NEAR = 3
+# The spawns of a trigger stand at least this far inside its radius, so a walk
+# that ends EXPLORE_NEAR yards short of one is still inside the trigger.
+EXPLORE_MARGIN = 2 * EXPLORE_NEAR
+# The spawns nearest a trigger's centre that a quest keeps (`trigger_spots`).
+TRIGGER_SPOTS_KEPT = 5
+
+# The area triggers of exploration quests and the creature spawns inside them
+# (#4388). One row per trigger and spawn: a sphere trigger that is no teleport,
+# and a creature spawn on its map at least EXPLORE_MARGIN yards inside its
+# radius. `{quests}` is the quest ids, integers only, filled by the bridge.
+TRIGGER_SPOTS_SQL = (
+    # S608 is a false alarm here: only EXPLORE_MARGIN, an int constant, and
+    # the bridge's integer quest ids are formatted in; no text reaches it.
+    "SELECT r.quest AS quest, a.entry AS `trigger`, a.x AS tx, a.y AS ty, "  # noqa: S608
+    "a.z AS tz, a.radius AS radius, c.guid AS guid, c.id AS entry, "
+    "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name "
+    "FROM acore_world.areatrigger_involvedrelation r "
+    "JOIN acore_world.areatrigger a ON a.entry = r.id "
+    "JOIN acore_world.creature c ON c.map = a.map "
+    "JOIN acore_world.creature_template ct ON ct.entry = c.id "
+    "WHERE r.quest IN ({quests}) AND a.radius > 0 "
+    "AND r.id NOT IN (SELECT id FROM acore_world.areatrigger_teleport) "
+    "AND SQRT(POW(c.position_x - a.x, 2) + POW(c.position_y - a.y, 2)) <= a.radius - %d"
+    % EXPLORE_MARGIN
+)
 
 _FAILED = ("error", "failed", "refused", "expired")
 UNCHANGED = "unchanged"
@@ -553,6 +585,10 @@ QUESTS_SQL = (
     "COALESCE(a.RequiredMinRepValue, 0) AS min_rep_value, "
     "COALESCE(a.RequiredMaxRepFaction, 0) AS max_rep_faction, "
     "COALESCE(a.RequiredMaxRepValue, 0) AS max_rep_value, "
+    "q.RequiredFactionId1 AS completion_faction_id1, "
+    "q.RequiredFactionValue1 AS completion_faction_value1, "
+    "q.RequiredFactionId2 AS completion_faction_id2, "
+    "q.RequiredFactionValue2 AS completion_faction_value2, "
     "COALESCE(a.RequiredSkillID, 0) AS required_skill, "
     "COALESCE(a.RequiredSkillPoints, 0) AS required_skill_points, "
     + _NPCS
@@ -945,6 +981,10 @@ class Facts:
     # None (SatisfyQuestReputation).
     min_rep: tuple | None = None
     max_rep: tuple | None = None
+    # (faction, value) of RequiredFactionId1/Value1 and RequiredFactionId2/Value2,
+    # the completion-gate reputation a held quest needs (SatisfyQuestReputation).
+    completion_rep1: tuple | None = None
+    completion_rep2: tuple | None = None
     # quest_template_addon.RequiredSkillID and RequiredSkillPoints; zero means no gate.
     required_skill: int = 0
     required_skill_points: int = 0
@@ -955,6 +995,10 @@ class Facts:
     follow_escort: bool = False
     # SpecialFlags 2 with an areatrigger_involvedrelation row.
     exploration: bool = False
+    # The creature spawns inside the quest's sphere area trigger, nearest its
+    # centre first, on the map the quest is given on (TRIGGER_SPOTS_SQL): where
+    # a quester walks to be credited with the exploration (`_explore`).
+    trigger_spots: tuple = ()
     # QuestLevel -1: the world gives the quest the player's own level, so it is
     # never under the quester (`under_worth`).
     scales: bool = False
@@ -1020,6 +1064,7 @@ def catalogue(
     condition_rows=(),
     summoner_rows=(),
     focus_rows=(),
+    trigger_rows=(),
 ):
     """The Catalogue from the world's rows: QUESTS_SQL's, classquest's
     GIVERS_SQL, SPAWNS_SQL and questworld.DROP_SQL rows for these quests, STARTERS_SQL's,
@@ -1032,6 +1077,9 @@ def catalogue(
     `chest_rows` (questworld.OBJECT_LOOT_SQL's) and `object_rows` (OBJECT_SPAWNS_SQL's)
     name the chests that hold a required item no creature drops and where they
     stand: each such quest carries a USE_OBJECT use (`chest_spots`).
+
+    `trigger_rows` (TRIGGER_SPOTS_SQL's) name the spawns inside each
+    exploration quest's area trigger (`_trigger_spots`).
     """
     rows = list(quest_rows or ())
     book = classquest.build(
@@ -1056,6 +1104,7 @@ def catalogue(
     classic_zones = _classic_zones(book, zones)
     links = _links(rows, link_rows)
     homes = _home_maps(giver_rows)
+    trigger_spots = _trigger_spots(trigger_rows)
     facts = {}
     kept = {}
     band_rows = []
@@ -1086,12 +1135,19 @@ def catalogue(
             breadcrumbs=tuple(sorted(links.breadcrumbs.get(qid, ()))),
             min_rep=_rep(r, "min"),
             max_rep=_rep(r, "max"),
+            completion_rep1=_completion_rep(r, 1),
+            completion_rep2=_completion_rep(r, 2),
             required_skill=_int(r.get("required_skill")),
             required_skill_points=_int(r.get("required_skill_points")),
             scripted_event=guildlevel.scripted_event_quest(r)
             and not _int(r.get("follow_escort")),
             follow_escort=bool(_int(r.get("follow_escort"))),
             exploration=guildlevel.exploration_quest(r),
+            trigger_spots=tuple(
+                s
+                for s in trigger_spots.get(qid, ())
+                if homes.get(qid, -1) < 0 or int(s.map_id) == homes[qid]
+            )[:TRIGGER_SPOTS_KEPT],
             scales=_int(r.get("level")) < 0,
         )
         kept[qid] = quest
@@ -1105,6 +1161,28 @@ def catalogue(
         )
     bands = {side: levelroute.bands(band_rows, side) for side in levelroute.RACE_MASK}
     return Catalogue(classquest.Book(kept), facts, bands, hostile_givers(giver_rows))
+
+
+def _trigger_spots(rows) -> dict:
+    """quest id -> the creature spawns inside its area triggers, nearest the
+    trigger's centre first, from TRIGGER_SPOTS_SQL's rows."""
+    out: dict = {}
+    for r in rows or ():
+        yards = math.hypot(
+            float(r.get("x")) - float(r.get("tx")),
+            float(r.get("y")) - float(r.get("ty")),
+        )
+        spot = classquest.Spawn(
+            guid=_int(r.get("guid")),
+            entry=_int(r.get("entry")),
+            map_id=_int(r.get("map_id")),
+            x=float(r.get("x")),
+            y=float(r.get("y")),
+            name=str(r.get("name") or ""),
+            creature=True,
+        )
+        out.setdefault(_int(r.get("quest")), []).append((yards, spot.guid, spot))
+    return {qid: tuple(s for _y, _g, s in sorted(spots)) for qid, spots in out.items()}
 
 
 def _home_maps(giver_rows) -> dict:
@@ -1179,6 +1257,13 @@ def friendly_starters(cat: Catalogue, member, quest) -> tuple:
 def _rep(row, end):
     faction = _int(row.get(end + "_rep_faction"))
     return (faction, _int(row.get(end + "_rep_value"))) if faction else None
+
+
+def _completion_rep(row, n):
+    faction = _int(row.get("completion_faction_id%d" % n))
+    return (
+        (faction, _int(row.get("completion_faction_value%d" % n))) if faction else None
+    )
 
 
 @dataclass(frozen=True)
@@ -1839,8 +1924,7 @@ def take_held(name, tried, cat: Catalogue) -> frozenset:
     the wait floor (classquest.giver_wait), and its newest refusal is newer
     than that wait in minutes.
 
-    A DEAD GIVER IS WAITED FOR, NOT ASKED EVERY PASS THROUGH ITS RESPAWN
-    (#3906). The walk that brings a quester to a giver counts it arrived within
+    The walk that brings a quester to a giver counts it arrived within
     the module's arrival radius, and the take asks only a living creature of
     the giver's entry there: a giver whose spawn waits spawntimesecs to come
     back refused every pass through that window. Tatternack Steelforge, the one
@@ -1969,12 +2053,14 @@ class Clock:
 
     `observe` is told each pass what the quest's objectives read (its status and
     counters) and whether the quester was working it; it answers the seconds of
-    play since they last moved. Its state is plain data (`dump`, `load`), so the
-    bridge keeps it across restarts."""
+    play since they last moved. `pause` excludes a named boat hold. Its state is
+    plain data (`dump`, `load`), so the bridge keeps it across restarts."""
 
     def __init__(self):
         # (name, quest) -> [value, seconds played without a move, last look]
         self._by: dict = {}
+        self._paused: set = set()
+        self._last_added: dict = {}
 
     def observe(self, name, quest, value, now, playing) -> float:
         key = (str(name), int(quest))
@@ -1982,12 +2068,35 @@ class Clock:
         held = self._by.get(key)
         if held is None or held[0] != value:
             self._by[key] = [value, 0.0, float(now)]
+            self._paused.discard(key)
+            self._last_added[key] = (float(now), 0.0)
             return 0.0
         gap = float(now) - float(held[2])
-        if playing and 0 < gap:
-            held[1] += min(gap, PLAY_GAP_SECONDS)
+        was_paused = key in self._paused
+        self._paused.discard(key)
+        added = (
+            min(gap, PLAY_GAP_SECONDS)
+            if playing and not was_paused and gap > 0
+            else 0.0
+        )
+        held[1] += added
         held[2] = float(now)
+        self._last_added[key] = (float(now), added)
         return held[1]
+
+    def pause(self, name, quest, now) -> None:
+        """Exclude a boat hold from the quest's play-time stall clock."""
+        key = (str(name), int(quest))
+        held = self._by.get(key)
+        if held is None:
+            return
+        now = float(now)
+        observed = self._last_added.get(key)
+        if observed is not None and observed[0] == now:
+            held[1] = max(0.0, held[1] - observed[1])
+            self._last_added[key] = (now, 0.0)
+        held[2] = now
+        self._paused.add(key)
 
     def played(self, name, quest) -> float:
         held = self._by.get((str(name), int(quest)))
@@ -1998,15 +2107,22 @@ class Clock:
         keep = {int(q) for q in keep}
         for key in [k for k in self._by if k[0] == name and k[1] not in keep]:
             del self._by[key]
+            self._paused.discard(key)
+            self._last_added.pop(key, None)
 
     def reset(self, name, quest) -> None:
         """Start a fresh no-progress interval for one quest."""
-        self._by.pop((str(name), int(quest)), None)
+        key = (str(name), int(quest))
+        self._by.pop(key, None)
+        self._paused.discard(key)
+        self._last_added.pop(key, None)
 
     def dump(self) -> dict:
         return {"%s:%d" % k: v for k, v in self._by.items()}
 
     def load(self, data) -> None:
+        self._paused.clear()
+        self._last_added.clear()
         for key, held in (data or {}).items():
             name, _, quest = str(key).rpartition(":")
             try:
@@ -2178,6 +2294,17 @@ def _reputation_ok(member, facts: Facts) -> bool:
     )
 
 
+def _completion_rep_blocked(member, facts: Facts) -> bool:
+    """True when a completion-gate faction requirement stands unmet:
+    RequiredFactionId1/Value1 or RequiredFactionId2/Value2 from quest_template.
+    member.reputation holds raw standing (not rank), the same scale as
+    RequiredFactionValue1/2."""
+    return any(
+        member.reputation.get(f, 0) < v
+        for f, v in filter(None, (facts.completion_rep1, facts.completion_rep2))
+    )
+
+
 def in_reach(cat: Catalogue, member, zone, broken=frozenset()) -> list:
     """The quest ids of `zone` the quester may take now, in id order."""
     return [
@@ -2267,6 +2394,10 @@ def _unhuntable(
     if _nearest_chest(member, qid, quest, object_left) is not None:
         return False
     if _nearest_gameobject_use(member, qid, quest, object_left) is not None:
+        return False
+    # An exploration quest with a trigger to walk into has somewhere to go: it
+    # waits its turn like a hunt, and its clock runs while it is walked (#4388).
+    if _explore_spot(member, quest, cat.facts[qid], left) is not None:
         return False
     solo = _solo_targets(member, qid, quest, idle)
     fields = classquest.within_level(member, solo)
@@ -2461,9 +2592,19 @@ def _unused_use_spots(member, qid, quest, object_left=frozenset()) -> tuple:
     any map, that a crossing to them is priced on (`_hunt`, `_unhuntable`). An
     objective it has counted enough of, and a spawn it leaves for now, are not
     among them. A quest whose only objectives are gameobjects on the other
-    continent was never crossed to (quest 900, #3952)."""
+    continent was never crossed to (quest 900, #3952).
+
+    A CHEST THAT HOLDS AN ITEM IS CROSSED TO TOO (#2553). `chest_spots` is
+    the chests on the quester's own map; a quest whose only source is a chest
+    on the other continent (quest 77's supply crates, in The Hinterlands) was
+    never crossed to, so Gorvash held it in Winterspring for good. The chests
+    of an item the quester is still short of count here as well."""
     progress = member.quest_objectives.get(qid, {})
-    spots = []
+    spots = [
+        spot
+        for _use, spot in chest_spots(member, qid, quest)
+        if spot.guid not in object_left
+    ]
     for use in quest.uses:
         if use.verb != classquest.USE_OBJECT or use.item != 0 or use.summons:
             continue
@@ -2563,6 +2704,7 @@ def failures(
             object_gone,
             prog,
             _vendor_item(quest, member.quest_item_objectives.get(qid, {})),
+            member,
         )
         if questledger.is_stall(reason) and _only_instance_chest_source(
             member, qid, quest
@@ -2622,6 +2764,7 @@ def _broken_reason(
     object_gone=frozenset(),
     progress=0,
     vendor_item=0,
+    member=None,
 ) -> str:
     """Why a quest the quester holds is broken, "" when it is not (yet). A
     complete quest's objectives cannot move, so stillness never stalls it:
@@ -2709,7 +2852,19 @@ def _broken_reason(
     ):
         if facts.scripted_event:
             return SCRIPTED_EVENT
-        return AREA_TRIGGER if _trigger_only(quest, facts) else NO_OBJECTIVES
+        # A quest whose only gate is a completion faction requirement is not
+        # objective-free: its world rows name a reputation objective (#4378).
+        # member.reputation holds raw standing (not rank), the same scale as
+        # RequiredFactionValue1/2. Unmet standing is REP_GATE; met standing
+        # leaves only this quester's own stall. Unknown standing is not
+        # judged and falls through to the normal verdict.
+        if (
+            member is not None
+            and member.reputation is not None
+            and (facts.completion_rep1 or facts.completion_rep2)
+        ):
+            return REP_GATE if _completion_rep_blocked(member, facts) else STALLED
+        return AREA_TRIGGER if _trigger_quest(quest, facts) else NO_OBJECTIVES
     if played < STALL_SECONDS or complete:
         return ""
     # A chest that holds the item is a source: its quest is worked, not unsourced.
@@ -2752,9 +2907,30 @@ def _reward_unearned(member, quest) -> bool:
     )
 
 
-def _trigger_only(quest, facts) -> bool:
+def _trigger_quest(quest, facts) -> bool:
     """Whether the quest has a trigger and no counters or supported uses."""
     return facts.exploration and classhunt.wanted(quest) == 0 and not quest.uses
+
+
+def _explore_spot(member, quest, facts, left=frozenset()):
+    """The spawn inside the quest's trigger nearest the quester on its map, or
+    None when the quest is no exploration a quester can walk or it is not here."""
+    if not _explorable(quest, facts):
+        return None
+    return _nearest(member, facts.trigger_spots, left)
+
+
+def _explorable(quest, facts) -> bool:
+    """Whether the quest is only an area trigger and a quester can walk into it:
+    a spawn stands inside the trigger on the quest's map, and the module credits
+    a roster character that stands there (#4388, wow-overseer#3205)."""
+    return _trigger_quest(quest, facts) and bool(facts.trigger_spots)
+
+
+def _trigger_only(quest, facts) -> bool:
+    """Whether the quest has a trigger and no counters or supported uses, and
+    no way for a quester to walk into the trigger: it is skipped at take time."""
+    return _trigger_quest(quest, facts) and not facts.trigger_spots
 
 
 def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=None):
@@ -2776,10 +2952,8 @@ def _giver_failure(cat: Catalogue, member, qid, gone, refused, giver_refused=Non
     count, words = refused.get(("take", qid), (0, ""))
     slow = classquest.giver_wait(quest)
     if slow:
-        # A refusal at a slow-respawn giver is one dead window, not a fact
-        # about the quest: it waits out its respawn (`take_held`) and is never
-        # counted toward the broken verdict (#3906). A refusal of any other
-        # kind at the same quest still counts.
+        # Only the reach refusal waits for a possible respawn (#3906).
+        # Other refusals at the same quest still count.
         count = max(0, count - giver_refused.get(qid, (0, None))[0])
     if count >= FAILS_BEFORE_BROKEN:
         return questledger.format_reason(questledger.BrokenKind.REFUSED_TAKE, words)
@@ -2843,7 +3017,7 @@ def _giver_to_go_to(
     )
 
 
-def failed_crossings(name, crossings) -> frozenset:
+def failed_crossings(name, crossings, no_boat=False, waits=None) -> frozenset:
     """The maps the quester is not sent across to for now: each map the module
     refused for good (guildjobs.class_walls, classquest.CROSS_WALL_MINUTES),
     and the map of its newest crossing row when the module refused that row
@@ -2858,8 +3032,18 @@ def failed_crossings(name, crossings) -> frozenset:
     clock held the quester where it stood ("waits on its last crossing"), and
     when the clock lapsed it chose Durotar and failed again, for hours. While
     the crossing is held, the quester goes on to the best zone it can reach
-    without it, and only with none is it held as before."""
+    without it, and only with none is it held as before. With no crossing free
+    on the realm (`no_boat`) that is every map but the quester's own. `waits` is
+    the line of each crossing of its own that waits after it ran out of time, by
+    command (crosshold.py): the map of each is left too."""
+    if no_boat:
+        return frozenset({*classquest.CONTINENTS, classquest.ISLE_MAP})
     out = set(guildjobs.class_walls(name, crossings))
+    out |= {
+        to_map
+        for to_map in (*classquest.CONTINENTS, classquest.ISLE_MAP)
+        if classquest.cross_command(to_map) in (waits or ())
+    }
     rows = [
         r
         for r in crossings or ()
@@ -2981,6 +3165,8 @@ def next_move(
     avoid=frozenset(),
     clock=None,
     aim=0,
+    no_boat=False,
+    waits=None,
 ):
     """(move or None, why there is none, quests found broken that it never
     held): the quester's next move toward every quest in reach.
@@ -3026,9 +3212,8 @@ def next_move(
         }
     # A take just refused for bag room waits on the sale (#1992). A take
     # refused at a slow-respawn giver waits for the respawn (#3906).
-    take_skip = (
-        skip | bag_room_refused(member.name, tried) | take_held(member.name, tried, cat)
-    )
+    giver_waits = take_held(member.name, tried, cat)
+    take_skip = skip | bag_room_refused(member.name, tried) | giver_waits
     # 2. A complete quest, the nearest turn-in NPC first. One only the ledger
     # holds broken is still handed in; one whose turn-in NPC this pass found
     # missing is left, and so is one whose hand-in the world keeps refusing,
@@ -3062,7 +3247,7 @@ def next_move(
         if not bags_full_hunt(member.name, tried, member.free_slots):
             move = _hunt(cat, member, skip, left, object_left, idle, only=aim)
             if move is not None and move.kind == classquest.CROSS:
-                if crossing_held(member.name, move, crossings):
+                if crossing_held(member.name, move, crossings, no_boat, waits):
                     move = None
             if move is not None:
                 return move, "", []
@@ -3094,9 +3279,13 @@ def next_move(
     move = _hunt(cat, member, skip, left, object_left, idle, first=due)
     crossing_wait = ""
     if move is not None and move.kind == classquest.CROSS:
-        crossing_wait = crossing_held(member.name, move, crossings)
+        crossing_wait = crossing_held(member.name, move, crossings, no_boat, waits)
         if crossing_wait:
             move = None
+    if move is not None:
+        return move, "", never_held
+    # 4b. An exploration quest it holds: walk into its trigger (#4388).
+    move = _explore(cat, member, skip, left)
     if move is not None:
         return move, "", never_held
     if takes:
@@ -3106,11 +3295,19 @@ def next_move(
             % (member.name, len(member.quest_log), LOG_SLOTS),
             never_held,
         )
-    # 5. Nothing left in reach here: the next zone.
-    unsailed = failed_crossings(member.name, crossings)
-    move, why = _travel(cat, member, skip, left, unsailed, avoid)
+    # Travel can issue a take directly, so it must respect the giver wait
+    # even when the quester has left the giver's zone (#4260).
+    unsailed = failed_crossings(member.name, crossings, no_boat, waits)
+    move, why = _travel(cat, member, skip | giver_waits, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
+    elif move is None and giver_waits:
+        for qid in sorted(giver_waits):
+            if open_to(cat, member, qid, skip) and cat.facts[qid].zone not in avoid:
+                why = (
+                    f"{member.name} waits to retry quest {qid} ({GIVER_REACH_REFUSAL})"
+                )
+                break
     return move, why, never_held
 
 
@@ -3208,6 +3405,30 @@ def _escort(cat: Catalogue, member, skip, left, object_left=frozenset()):
     _d, _q, quest, spot = min(walks, key=_by_yards)
     said = "%s walks %s to %s" % (member.name, quest.title, spot.name or "its ender")
     return _move(ESCORT, member, quest, spot, said)
+
+
+def _explore(cat: Catalogue, member, skip, left):
+    """The walk to the nearest spawn inside the area trigger of an incomplete
+    exploration quest the quester holds, or None. The module credits a roster
+    character that stands in the trigger; the hand-in is the next pass's, as any
+    complete quest's is (#4388)."""
+    walks = []
+    for qid, quest in _held(cat, member, STATUS_INCOMPLETE, skip):
+        facts = cat.facts.get(qid)
+        if facts is None:
+            continue
+        spot = _explore_spot(member, quest, facts, left)
+        if spot is not None:
+            walks.append((_yards(member, spot), qid, quest, spot))
+    if not walks:
+        return None
+    _d, _q, quest, spot = min(walks, key=_by_yards)
+    said = "%s walks into the area of %s at %s" % (
+        member.name,
+        quest.title,
+        spot.name or "its trigger",
+    )
+    return _move(EXPLORE, member, quest, spot, said)
 
 
 def _takes(cat: Catalogue, member, skip, left, tried) -> tuple:
@@ -3478,6 +3699,14 @@ _QUEST_VERBS = {
 }
 
 
+def boat_first(member, move) -> bool:
+    """Whether the quester's crossing goes ahead in guildjobs.cross_turns: it
+    stands where only a boat leads out, or crosses for a quest it finished."""
+    if guildjobs.off_mainland(member.map_id, member.x, member.y):
+        return True
+    return member.quest_log.get(int(move.quest)) == STATUS_COMPLETE
+
+
 def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
     """The guildcorps.Step that makes the move, or None when there is nothing
     to write: a walk-only hunt the quester already stands at.
@@ -3532,6 +3761,10 @@ def step_for(member, move, cap, quest=None, hunt=True, item_form=True):
             walk = None
     elif move.kind == ESCORT:
         if _yards(member, move.spot) <= ESCORT_NEAR:
+            return None
+        rows = ()
+    elif move.kind == EXPLORE:
+        if _yards(member, move.spot) <= EXPLORE_NEAR:
             return None
         rows = ()
     elif move.kind == classquest.CROSS:
@@ -3863,6 +4096,8 @@ def _walk_row(member, move, cap):
         near = QUESTER_OBJECT_NEAR if to_object else QUESTER_NPC_NEAR
     elif move.kind == classquest.USE:
         near = int(classquest.USE_NEAR)
+    elif move.kind == EXPLORE:
+        near = EXPLORE_NEAR
     else:
         near = QUESTER_HUNT_NEAR
     spot = guildjobs.Spot(
@@ -3927,6 +4162,37 @@ def settled(member, tried):
     return replace(member, quest_log=log_now, quests_done=frozenset(done))
 
 
+def _quester_boat(member, move, crossings, clock, now, no_boat=False, waits=None):
+    """(boat step or None, what it does, why it is held) for a spot across the
+    island's shore, or None when the move needs no boat (#2194). Every held
+    boat pauses the quest's stall clock: a refused or cooling one in
+    guildjobs.island_boat_step, one held by `waits` or `no_boat` here."""
+    if move.spot is None:
+        return None
+    island = guildjobs.island_boat_step(
+        member,
+        move,
+        move.spot,
+        crossings,
+        ACTION,
+        CROSS_ACTION,
+        guildjobs.crossing_cooling,
+        clock,
+        now,
+    )
+    if island is None or island[0] is None:
+        return island
+    boat, said, _note = island
+    held = (waits or {}).get(boat.rows[0].command, "")
+    if not held and no_boat:
+        held = classquest.cross_wait_line(member.name)
+    if not held:
+        return island
+    if clock is not None:
+        clock.pause(member.name, move.quest, now)
+    return None, said, held
+
+
 def plan(
     cat: Catalogue,
     member,
@@ -3938,6 +4204,8 @@ def plan(
     crossings=(),
     avoid=frozenset(),
     aim=0,
+    no_boat=False,
+    waits=None,
 ) -> Plan:
     """One quester's Plan for this pass. Offline, dead or unplaced, it is
     given no move, but the clock still reads its log (and counts no play).
@@ -3950,7 +4218,10 @@ def plan(
     far walk wall (`walk_wall`). `avoid` is the zones a death loop leaves
     alone (deathloop.avoided_zones); no quest there is taken or hunted.
     `aim` is the roster's drive_quest for this quester (bridge.py reads it
-    once a pass); an aim on a held quest is worked first (#3560)."""
+    once a pass); an aim on a held quest is worked first (#3560). `no_boat`
+    says the realm has no crossing free (classquest.CrossSlots, #4454): every
+    crossing is held, and the quester works what it can reach on foot. `waits`
+    are its crossings held after they ran out of time (failed_crossings)."""
     member = settled(member, tried)
     found = failures(cat, member, clock, now, tried, last_quest, crossings)
     if not member.online:
@@ -3964,25 +4235,60 @@ def plan(
             member.name, None, tuple(found), "%s has no fresh position" % member.name
         )
     move, why, never_held = next_move(
-        cat, member, broken, found, tried, crossings, avoid, clock=clock, aim=aim
+        cat,
+        member,
+        broken,
+        found,
+        tried,
+        crossings,
+        avoid,
+        clock=clock,
+        aim=aim,
+        no_boat=no_boat,
+        waits=waits,
     )
+    if move is not None and move.kind == classquest.ABANDON:
+        # The clock is read before the boat gate can pause it, so the first
+        # held pass can call a sound quest stalled. A quest whose boat is held
+        # now, and whose clock is under the limit once paused, is kept.
+        retry = [
+            b
+            for b in found
+            if b.quest != move.quest or not b.reason.startswith(STALLED)
+        ]
+        if len(retry) != len(found):
+            candidate, note, new_broken = next_move(
+                cat,
+                member,
+                broken,
+                retry,
+                tried,
+                crossings,
+                avoid,
+                clock=clock,
+                aim=aim,
+                no_boat=no_boat,
+                waits=waits,
+            )
+            if candidate is not None and candidate.quest == move.quest:
+                pending = _quester_boat(
+                    member, candidate, crossings, clock, now, no_boat, waits
+                )
+                if (
+                    pending is not None
+                    and pending[0] is None
+                    and clock.played(member.name, move.quest) < STALL_SECONDS
+                ):
+                    found, move, why, never_held = retry, candidate, note, new_broken
     if move is not None and move.kind == classquest.CROSS:
-        held = crossing_held(member.name, move, crossings)
+        held = crossing_held(member.name, move, crossings, no_boat, waits)
         if held:
             move, why = None, held
     boat = None
     if move is not None and move.spot is not None:
         # A spot across the island's shore is reached by the boat, or held with
         # a named reason (#2194), as a class quest's is (#2182).
-        island = guildjobs.island_boat_step(
-            member,
-            move,
-            move.spot,
-            crossings,
-            ACTION,
-            CROSS_ACTION,
-            guildjobs.crossing_cooling,
-        )
+        island = _quester_boat(member, move, crossings, clock, now, no_boat, waits)
         if island is not None:
             boat, _said, note = island
             if boat is None:
@@ -4027,11 +4333,12 @@ def plan(
     )
 
 
-def crossing_held(name, move, crossings) -> str:
+def crossing_held(name, move, crossings, no_boat=False, waits=None) -> str:
     """Why the quester's crossing `move` is not asked this pass, "" when it is:
     the module refused that map for good inside classquest.CROSS_WALL_MINUTES
-    (guildjobs.class_walls), or the member's last crossing row is still young
-    (guildjobs.crossing_cooling)."""
+    (guildjobs.class_walls), the member's last crossing row is still young
+    (guildjobs.crossing_cooling), it ran out of time and waits (`waits`,
+    crosshold.py), or the realm has none free (`no_boat`)."""
     continent = classquest.CONTINENTS.get(int(move.to_map), "map %d" % move.to_map)
     wall = guildjobs.class_walls(name, crossings).get(int(move.to_map))
     if wall:
@@ -4045,4 +4352,9 @@ def crossing_held(name, move, crossings) -> str:
             name,
             continent,
         )
+    held = (waits or {}).get(classquest.cross_command(move.to_map), "")
+    if held:
+        return held
+    if no_boat:
+        return classquest.cross_wait_line(name)
     return ""

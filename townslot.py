@@ -681,6 +681,17 @@ def _ground_point(aim: str):
         return None
 
 
+def aim_near(aim, spot, yards: float) -> bool:
+    """Whether a ground aim ends within `yards` of `spot` ({map, x, y}).
+
+    False for an aim it cannot read and for no spot."""
+    point = _ground_point(aim)
+    if point is None or not spot or point[0] != int(spot["map"]):
+        return False
+    gap = (float(spot["x"]) - point[1]) ** 2 + (float(spot["y"]) - point[2]) ** 2
+    return gap**0.5 <= yards
+
+
 def stranded_aims_far_from_doors(
     aims,
     leader: str,
@@ -1529,7 +1540,17 @@ def _reconcile(
 # The coordinator phases mod-overseer's staging clock runs over (RESETTING,
 # GATHERING and BARRIER), as its run timeline names them: the stretch in which
 # the module walks the leader to the door on an aim of its own.
-STAGING_PHASES = frozenset({"RESET", "GATHERING", "BARRIER"})
+#
+# RAID_DOOR_PHASES are the raid run's own (#3734): ASSEMBLE and ENTER, in which
+# mod-overseer's RaidRunOwnsTheParty says no town trip may open or go on, and
+# RESTAGE, the rest between two walks to the same door, where a family sent home
+# starts the next walk from town. Read live on Upper Spire order 343
+# (2026-12-21), the raid head was hearthed home in ASSEMBLE, died on the way
+# with his bind in Stormwind as his aim, and missed the staging deadline three
+# times. The reader's window (bridge.STAGING_PHASE_FRESH_SECONDS) bounds a phase
+# that never changes.
+RAID_DOOR_PHASES = frozenset({"ASSEMBLE", "RESTAGE", "ENTER"})
+STAGING_PHASES = frozenset({"RESET", "GATHERING", "BARRIER"}) | RAID_DOOR_PHASES
 
 
 def campaign_owns_traveller(
@@ -2226,7 +2247,7 @@ class Slot:
             column=column,
             retaskable=retaskable,
             holder=self.holder,
-            wants=self.wants,
+            wants=self._queue_for(claimant, now),
             last_served=self._served,
             now=now,
             urgent=urgent,
@@ -2287,6 +2308,25 @@ class Slot:
         if priority_after is None:
             return False
         return now - _own_wait(claimant, self.wants, now) >= priority_after
+
+    def _queue_for(self, claimant: str, now: float) -> list:
+        """The wants `claimant` is ranked against (#4106).
+
+        THE OWNER OF THE RESERVATION DOES NOT QUEUE BEHIND A PASS IT HOLDS BACK.
+        `_gate` refuses every other pass while the reservation stands, so a pass
+        that has waited longer cannot take the column, and an owner that stood
+        aside for it left the leader with nobody until the errand gave up. A
+        pass past STARVED_SECONDS is let through `_gate`, so it stays in the
+        queue and is still served before the owner. An earned priority turn is
+        let through too, and needs no place here: `decide` does not queue it.
+        """
+        if not self.reserved_by(claimant, now):
+            return self.wants
+        return [
+            want
+            for want in self.wants
+            if want.claimant == claimant or self._starved(want.claimant, now)
+        ]
 
     def _starved(self, claimant: str, now: float) -> bool:
         """Whether `claimant` has waited STARVED_SECONDS for the traveller."""

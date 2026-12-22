@@ -295,6 +295,9 @@ class Walker:
     # The snapshot's zone, so a planner can tell the Draenei and Blood Elf
     # starting lands (classic.is_starting_land) from the rest of map 530.
     zone_id: int | None = None
+    # Where it stands on that map, (x, y, z), or None when the snapshot did not
+    # say: a planner holds a walk refused from the same spot (classtrain).
+    at: tuple | None = None
 
 
 def walker_from(
@@ -302,7 +305,8 @@ def walker_from(
 ) -> Walker:
     """One Walker out of the facts the bridge read.
 
-    `state` is the holder's fresh snapshot row (map_id, in_combat) or None.
+    `state` is the holder's fresh snapshot row (map_id, its position and
+    in_combat) or None.
     `leader_of` maps a roster family leader to its family key; `roster` holds
     every roster name. `spawn` is the nearest mailbox row, with `d2` measured
     from this holder, or None. `row_walks` is False while the worldserver is
@@ -351,7 +355,16 @@ def walker_from(
         no_aim=no_aim,
         by_row=by_row,
         zone_id=zone_id,
+        at=point_of(state.get("pos_x"), state.get("pos_y"), state.get("pos_z")),
     )
+
+
+def point_of(x, y, z) -> tuple | None:
+    """(x, y, z) as numbers, or None when one of them is missing."""
+    try:
+        return float(x), float(y), float(z)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
