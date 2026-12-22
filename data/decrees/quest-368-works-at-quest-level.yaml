@@ -5,8 +5,8 @@
 #
 # This repins quest-368-at-quest-level, which was disproven on both arms with
 # one ledger check, so a failed arm could not say which step of the quest never
-# moved. A fresh id is required: the disproven result holds the shipped id, and
-# the due selector will not re-run it as-is. Four end checks now come before the
+# moved. A fresh id leaves that decree and its result as they were; the ticket's
+# Proof line has to name this one. Four end checks now come before the
 # ledger check and name the step a run stops at, each read from a row the
 # bridge or the module writes at once, never from a column the game saves every
 # few minutes: the scale hunt asked for (the bridge's hunt-spawn row for item
