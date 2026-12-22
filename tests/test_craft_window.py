@@ -407,7 +407,13 @@ class TheDungeonSeam(unittest.TestCase):
                 err=types.SimpleNamespace(MySQLError=Exception),
             ),
         }
-        module = ast.Module(body=[_bridge_function("_drive_dungeon")], type_ignores=[])
+        module = ast.Module(
+            body=[
+                _bridge_function("_campaign_bags"),
+                _bridge_function("_drive_dungeon"),
+            ],
+            type_ignores=[],
+        )
         exec(compile(module, "bridge.py", "exec"), ns)  # noqa: S102
         withheld = []
         got = ns["_drive_dungeon"]("rfc", 1, ["Grug", "Og"], withheld=withheld)

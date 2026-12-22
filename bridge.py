@@ -3806,6 +3806,45 @@ def _vendor_cannot_relieve(names, free_slots: dict) -> frozenset:
                      if bag_pressure.vendor_cannot_clear(name, sellable, visits))
 
 
+def _campaign_bags(names, free_slots: dict, stuck_of) -> tuple:
+    """(free slots, stuck members) as a campaign judges its family's bags.
+
+    The one reading for the gate that sends the family in (`_drive_dungeon`)
+    and for the claim on its leader while the run stages
+    (`_staging_campaign`). Judged apart, a family was sent in without a member
+    and then read as withheld for that same member, so its leader went on town
+    errands and no run was staged (#4500). `stuck_of(free slots)` names the
+    members of a hold no town pass could end. Blocking.
+    """
+    # A member no vendor can clear does not hold the family (#1261). Looked
+    # up, like the relief below: the campaign tests load this in isolation.
+    release = globals().get("_floor_release")
+    if release is not None:
+        free_slots = release(names, free_slots)
+    stuck = tuple(stuck_of(free_slots))
+    # A STUCK HOLD WAITS ONLY ON A MEMBER A VENDOR CAN RELIEVE (#3731). The
+    # release above keeps a member no vendor can clear while the bank plan
+    # can deposit from it (#3966); once the hold is stuck no town pass made
+    # room, and one member's kept stacks held a family from its dungeon for
+    # good.
+    cannot = globals().get("_vendor_cannot_relieve")
+    cannot = cannot(stuck, free_slots) if stuck and cannot else ()
+    if cannot:
+        stuck = tuple(name for name in stuck if name not in cannot)
+        free_slots = {name: free for name, free in free_slots.items()
+                      if name not in cannot}
+    return free_slots, stuck
+
+
+def _bag_hold_last_stuck(names) -> tuple:
+    """The members the family's bag hold was stuck on when it was last judged.
+
+    Records nothing, so asking neither ends the hold nor moves its clock, and
+    a restored hold answers after a restart.
+    """
+    return bag_pressure.bag_hold_stuck(_BAG_HOLD.get(tuple(sorted(names))))
+
+
 def _vendor_trip_makes_room(names, free_slots: dict) -> bool:
     """Whether the family's bag-room hold is waiting on a vendor trip that
     would make room (#1243).
@@ -5325,25 +5364,12 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
         _keep_in_town(names)
         return _withheld(withheld, reason)
 
-    free_slots = _fetch_free_slots(names)
-    # A member no vendor can clear does not hold the family (#1261).
-    release = globals().get("_floor_release")
-    if release is not None:
-        free_slots = release(names, free_slots)
     # Looked up for the same reason as the gear gate: the campaign tests load
     # this function in isolation.
     hold_stuck = globals().get("_bag_hold_stuck")
-    stuck = hold_stuck(names, free_slots, claim_store) if hold_stuck else ()
-    # A STUCK HOLD WAITS ONLY ON A MEMBER A VENDOR CAN RELIEVE (#3731). The
-    # release above keeps a member no vendor can clear while the bank plan
-    # can deposit from it (#3966); once the hold is stuck no town pass made
-    # room, and Zork (75 kept stacks) held Zug from its dungeon for good.
-    cannot = globals().get("_vendor_cannot_relieve")
-    cannot = cannot(stuck, free_slots) if stuck and cannot else ()
-    if cannot:
-        stuck = tuple(name for name in stuck if name not in cannot)
-        free_slots = {name: free for name, free in free_slots.items()
-                      if name not in cannot}
+    free_slots, stuck = _campaign_bags(
+        names, _fetch_free_slots(names),
+        lambda free: hold_stuck(names, free, claim_store) if hold_stuck else ())
     # WHY THE HOLD STANDS, once it has stood long enough to be called stuck
     # (#986): what each member at the floor carries, and how the last town
     # pass ended. Looked up like the gates above.
@@ -32271,17 +32297,15 @@ class Bridge(discord.Client):
         job = str(leader.get("job") or "")
         if not name or not townslot.campaign_owns_traveller(active, job, False):
             return "", ""
-        free = await asyncio.to_thread(_fetch_free_slots, list(fam["names"]))
-        # A MEMBER NO VENDOR CAN CLEAR DOES NOT WITHHOLD THE CAMPAIGN (#1261).
-        # The run's own gate reads the slots through the bag-floor release and
-        # lets the family proceed; this read took them raw, so the same family
-        # was "withheld" here, the town passes were given the leader's column,
-        # and a pass such as the mail walk took the door walk off it again and
-        # again. One reading for both. Looked up: the campaign tests load this
-        # function in isolation.
-        release = globals().get("_floor_release")
-        if release is not None:
-            free = await asyncio.to_thread(release, list(fam["names"]), free)
+        names = list(fam["names"])
+        free = await asyncio.to_thread(_fetch_free_slots, names)
+        # A MEMBER THE RUN'S OWN GATE LEFT OUT DOES NOT WITHHOLD THE CAMPAIGN
+        # (#1261, #4500). A second judgement here read the same family as
+        # "withheld", the town passes were given the leader's column, and a
+        # pass such as the mail walk took the door walk off it again and
+        # again. One reading for both.
+        free, _stuck = await asyncio.to_thread(
+            _campaign_bags, names, free, lambda _free: _bag_hold_last_stuck(names))
         withheld = jev_activity.withheld(True, free)
         phase = await asyncio.to_thread(_staging_phase, name) if withheld else ""
         if not townslot.campaign_owns_traveller(active, job, withheld, bool(phase)):

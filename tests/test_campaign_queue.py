@@ -904,7 +904,7 @@ class TheQueueAdvancesByItself(unittest.TestCase):
 def _drive_with_full_bags(withheld):
     """bridge._drive_dungeon, run for real with every bag near full."""
     ns = _load(
-        ["_withheld", "_drive_dungeon"],
+        ["_withheld", "_campaign_bags", "_drive_dungeon"],
         {
             "jobs": jobs,
             "log": _Log(),
