@@ -38712,10 +38712,11 @@ def _finish_family_carry(names: list) -> bool:
     if set(names) & active:
         return False
     with _connect() as conn, conn.cursor() as cur:
+        holes = ",".join(["%s"] * len(names))
         cur.execute(
-            "SELECT COUNT(*) AS n FROM overseer_command WHERE kind = 'job' "
+            "SELECT COUNT(*) AS n FROM overseer_command WHERE kind = 'job' "  # noqa: S608 - placeholders only
             "AND source = %s AND command = %s AND status IN ('pending', 'claimed') "
-            "AND target_name IN (" + ",".join(["%s"] * len(names)) + ")",  # noqa: S608 - placeholders only
+            "AND target_name IN (" + holes + ")",
             (familycarry.SOURCE, jobs.DEFAULT, *names),
         )
         if int((cur.fetchone() or {}).get("n") or 0):
