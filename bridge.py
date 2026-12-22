@@ -22920,7 +22920,7 @@ class Bridge(discord.Client):
                 await quester_itemplan(full, carried, members)
         # The crossings the realm has room for, and the questers that ask for
         # one: given out together, in order, once every quester is planned.
-        slots, boats = await _cross_slots_now(), []
+        slots, boats = await _cross_slots_to_plan(), []
         for m in members:
             if self._quester_death_loop_step(m, death_facts, cap, mono, slots):
                 continue
@@ -24001,7 +24001,7 @@ class Bridge(discord.Client):
         if needs_crossing:
             await self._boats_first(
                 float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
-        slots = await _cross_slots_now() if needs_crossing else None
+        slots = await _cross_slots_to_plan() if needs_crossing else None
         walks, notes = classtrain.plan(
             trainees, walkers,
             classtrain.recent_walkers(
@@ -24963,7 +24963,7 @@ class Bridge(discord.Client):
                           "sale plan; the sales are planned without it this pass")
             sale_ok = {}
         await self._boats_first(cap)
-        cross_slots = await _cross_slots_now()
+        cross_slots = await _cross_slots_to_plan()
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
         # Every awaited input is read above, so this timer measures only the
@@ -45001,9 +45001,16 @@ async def _cross_slots_now():
     rows = await asyncio.to_thread(_crossings_open)
     if rows is not None:
         rows += len(_CROSSINGS_STARTING)
-    return classquest.CrossSlots(
-        classquest.cross_slots_free(rows, CROSSINGS_AT_ONCE),
-        await asyncio.to_thread(_crossings_held))
+    return classquest.CrossSlots(classquest.cross_slots_free(rows, CROSSINGS_AT_ONCE))
+
+
+async def _cross_slots_to_plan():
+    """_cross_slots_now for a planner, with the crossings that wait after they ran
+    out of time. _claim_boat counts without them: it holds the boat lock, and
+    _retry_held has asked by then."""
+    slots = await _cross_slots_now()
+    slots.held = await asyncio.to_thread(_crossings_held)
+    return slots
 
 
 def _read_job_spawns_once(cur) -> None:

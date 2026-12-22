@@ -209,6 +209,16 @@ class TheBridge(unittest.TestCase):
         # Asked three times, read once.
         self.assertEqual(rows.call_count, 1)
 
+    def test_a_planner_is_given_the_holds_with_the_count(self):
+        holds = {("Amber", RIDE): "it waits"}
+        with (
+            mock.patch.object(bridge, "_crossings_open", lambda: 0),
+            mock.patch.object(bridge, "_crossings_held", lambda: holds),
+        ):
+            slots = asyncio.run(bridge._cross_slots_to_plan())
+        self.assertEqual(slots.held_line("Amber", RIDE), "it waits")
+        self.assertEqual(slots.free, bridge.CROSSINGS_AT_ONCE)
+
     def test_what_was_held_stays_held_while_the_rows_cannot_be_read(self):
         rows = mock.Mock(return_value=[ended("Amber", 30), ended("Amber", 90)])
         self.gate(rows, self.step("Amber"))

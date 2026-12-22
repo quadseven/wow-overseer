@@ -357,6 +357,12 @@ class OneClaimForEveryPass(unittest.TestCase):
 
         self.assertTrue(asyncio.run(check()))
 
+    def test_the_claim_reads_nothing_but_the_count(self):
+        realm = Realm(self)
+        with mock.patch.object(bridge, "_crossings_held") as held:
+            self.assertTrue(asyncio.run(realm.runner._claim_boat("Aa")))
+        held.assert_not_called()
+
     def test_the_lock_is_free_while_the_module_answers(self):
         realm = Realm(self)
         seen = []
