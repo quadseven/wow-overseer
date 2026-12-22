@@ -88,6 +88,19 @@ class Quest368Decree(unittest.TestCase):
                     with self.subTest(check=row["name"]):
                         self.assertIn("item:2859 count:5", row["sql"])
 
+    def test_the_loot_check_asks_for_the_scale(self):
+        # loot_count counts every item off the corpse, cloth included.
+        rows = [
+            row
+            for _path, doc in decrees_proving_the_ticket()
+            for row in doc.get("observe", [])
+            if row.get("name") == "a-scale-was-looted"
+        ]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertNotIn("loot_count", row["sql"])
+            self.assertIn("'$.loot_items'), '2859')", row["sql"])
+
 
 if __name__ == "__main__":
     unittest.main()

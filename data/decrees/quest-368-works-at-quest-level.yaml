@@ -85,12 +85,11 @@ observe:
     sql: |
       SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
               WHERE guid = @Grakk AND quest = 368)
-           + (SELECT COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(
-                CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.loot_count'))
-                AS UNSIGNED)), 0)
-              FROM overseer_command
+           + (SELECT COUNT(*) FROM overseer_command
               WHERE target_name = 'Grakk' AND source LIKE 'guildjobs:quester:%'
                 AND command LIKE 'hunt-spawn creature:% item:2859 count:5 %'
+                AND JSON_CONTAINS(JSON_EXTRACT(CASE WHEN JSON_VALID(result)
+                    THEN result ELSE '{}' END, '$.loot_items'), '2859')
                 AND created_at >= @t0)
     expect: {scalar: ">= 1"}
   - name: quest-368-was-handed-in
