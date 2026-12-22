@@ -31,7 +31,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      map_core.py map_server.py events.py \
      panel.py family.py families.py goals.py individual.py protect.py fanout.py chat.py \
      kin.py keep.py cast.py bonds.py council.py family_value.py persona.py \
-     bonkers.py retire.py retrygate.py boatqueue.py strayfollow.py memberloop.py guildgather.py lowrung.py\
+     bonkers.py retire.py crosshold.py retrygate.py boatqueue.py strayfollow.py memberloop.py guildgather.py lowrung.py\
      quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questworld.py questledger.py questtickets.py similar_issues.py corpstickets.py \
      questshare.py bankerloop.py questers.py travel.py stream.py frames.py clientstate.py \
      professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \

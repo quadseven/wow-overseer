@@ -734,11 +734,22 @@ class CrossSlots(FarSlots):
     """The crossings the realm has room for this pass (cross_slots_free),
     spent as planners start them. `free` None means the count is unknown and
     nothing is held back. `waits` is the line of each member held for want of
-    one: one sentence whatever the count, so it is logged once per wait."""
+    one: one sentence whatever the count, so it is logged once per wait. `held`
+    is the line of each (name, command) that waits after it ran out of time
+    (crosshold.holds)."""
 
-    def __init__(self, free=None):
+    def __init__(self, free=None, held=None):
         super().__init__(free)
         self.waits: dict = {}
+        self.held: dict = dict(held or {})
+
+    def held_line(self, name, command) -> str:
+        """Why `name` may not ask for this crossing now, "" when it may."""
+        return self.held.get((name, command), "")
+
+    def held_of(self, name) -> dict:
+        """command -> why `name` may not ask for that crossing now."""
+        return {c: line for (who, c), line in self.held.items() if who == name}
 
     def wait(self, name) -> str:
         """Record and return the line of a member held for want of a slot."""

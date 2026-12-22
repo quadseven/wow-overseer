@@ -5477,6 +5477,7 @@ def _plan(
     now=0.0,
     far_slots=None,
     cross_slots=None,
+    cross_held=None,
     owing=None,
     still=None,
     supply=None,
@@ -5621,7 +5622,7 @@ def _plan(
     state = _PlannerState(
         counters=_plan_counters(),
         far=classquest.FarSlots(far_slots) if far_slots is not None else None,
-        boats=_Boats(classquest.CrossSlots(cross_slots)),
+        boats=_Boats(classquest.CrossSlots(cross_slots, cross_held)),
         busy=busy,
         preexisting_busy=set(busy),
         trades=_plan_trades(members, recent, focus),
@@ -6135,15 +6136,19 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
     )
     if state.boats.slots.rations(step):
         started, allowance = {}, 1  # the realm's slot is its only allowance
-        why = no_boat or _boat_refusal(member, step, inputs.recent, state.busy)
+        why = no_boat or _boat_refusal(
+            member, step, inputs.recent, state.busy, state.boats
+        )
         if not why:
             if state.boats.ask(member, step, state.busy, roster=True):
                 return
             why = no_boat = state.boats.slots.waits[member.name]
     else:
-        why = _step_refusal(
-            member, state.busy, started, allowance, step
-        ) or job_walk_held(member, step, inputs.recent)
+        why = (
+            _step_refusal(member, state.busy, started, allowance, step)
+            or state.boats.slots.held_line(member.name, retrygate.first_command(step))
+            or job_walk_held(member, step, inputs.recent)
+        )
     if why:
         if not no_boat:
             state.notes.append(why)
@@ -6186,7 +6191,8 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
         ),
     )
     if crossing is not None and state.boats.slots.rations(crossing):
-        if state.boats.ask(member, crossing, state.busy, roster=True):
+        held = state.boats.slots.held_line(member.name, crossing.rows[0].command)
+        if not held and state.boats.ask(member, crossing, state.busy, roster=True):
             state.lines[member.name] = crossing.said
             return None
         crossing = None
@@ -6905,17 +6911,22 @@ class _Boats:
         return True
 
 
-def _boat_refusal(m, step, recent, busy) -> str:
+def _boat_refusal(m, step, recent, busy, boats) -> str:
     """Why a crossing may not queue for a slot, "" when it may: the member
-    cannot start a step, or the retry gate the bridge asks before it writes the
+    cannot start a step, this crossing ran out of time and waits (crosshold),
+    or the retry gate the bridge asks before it writes the
     row holds this crossing (_gate_line), whichever planner's it is. A slot
     given to a crossing the gate then holds would stay empty."""
-    return _step_refusal(m, busy, {}, 1, step) or _gate_line(m, step, recent)
+    return (
+        _step_refusal(m, busy, {}, 1, step)
+        or boats.slots.held_line(m.name, step.rows[0].command)
+        or _gate_line(m, step, recent)
+    )
 
 
 def _queue_class_boat(m, step, recent, boats, busy, unsafe="") -> str:
     """Queue a class-only or family member's crossing; its hold reason, or ""."""
-    why = _boat_refusal(m, step, recent, busy) or unsafe
+    why = _boat_refusal(m, step, recent, busy, boats) or unsafe
     if not why and not boats.ask(m, step, busy):
         why = boats.slots.waits[m.name]
     return _class_hold_reason(m.name, why) if why else ""

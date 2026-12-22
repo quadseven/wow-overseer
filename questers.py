@@ -2968,7 +2968,7 @@ def _giver_to_go_to(
     )
 
 
-def failed_crossings(name, crossings, no_boat=False) -> frozenset:
+def failed_crossings(name, crossings, no_boat=False, waits=None) -> frozenset:
     """The maps the quester is not sent across to for now: each map the module
     refused for good (guildjobs.class_walls, classquest.CROSS_WALL_MINUTES),
     and the map of its newest crossing row when the module refused that row
@@ -2984,10 +2984,17 @@ def failed_crossings(name, crossings, no_boat=False) -> frozenset:
     when the clock lapsed it chose Durotar and failed again, for hours. While
     the crossing is held, the quester goes on to the best zone it can reach
     without it, and only with none is it held as before. With no crossing free
-    on the realm (`no_boat`) that is every map but the quester's own."""
+    on the realm (`no_boat`) that is every map but the quester's own. `waits` is
+    the line of each crossing of its own that waits after it ran out of time, by
+    command (crosshold.py): the map of each is left too."""
     if no_boat:
         return frozenset({*classquest.CONTINENTS, classquest.ISLE_MAP})
     out = set(guildjobs.class_walls(name, crossings))
+    out |= {
+        to_map
+        for to_map in (*classquest.CONTINENTS, classquest.ISLE_MAP)
+        if classquest.cross_command(to_map) in (waits or ())
+    }
     rows = [
         r
         for r in crossings or ()
@@ -3110,6 +3117,7 @@ def next_move(
     clock=None,
     aim=0,
     no_boat=False,
+    waits=None,
 ):
     """(move or None, why there is none, quests found broken that it never
     held): the quester's next move toward every quest in reach.
@@ -3190,7 +3198,7 @@ def next_move(
         if not bags_full_hunt(member.name, tried, member.free_slots):
             move = _hunt(cat, member, skip, left, object_left, idle, only=aim)
             if move is not None and move.kind == classquest.CROSS:
-                if crossing_held(member.name, move, crossings, no_boat):
+                if crossing_held(member.name, move, crossings, no_boat, waits):
                     move = None
             if move is not None:
                 return move, "", []
@@ -3222,7 +3230,7 @@ def next_move(
     move = _hunt(cat, member, skip, left, object_left, idle, first=due)
     crossing_wait = ""
     if move is not None and move.kind == classquest.CROSS:
-        crossing_wait = crossing_held(member.name, move, crossings, no_boat)
+        crossing_wait = crossing_held(member.name, move, crossings, no_boat, waits)
         if crossing_wait:
             move = None
     if move is not None:
@@ -3240,7 +3248,7 @@ def next_move(
         )
     # Travel can issue a take directly, so it must respect the giver wait
     # even when the quester has left the giver's zone (#4260).
-    unsailed = failed_crossings(member.name, crossings, no_boat)
+    unsailed = failed_crossings(member.name, crossings, no_boat, waits)
     move, why = _travel(cat, member, skip | giver_waits, left, unsailed, avoid)
     if move is None and crossing_wait:
         why = crossing_wait
@@ -4117,6 +4125,7 @@ def plan(
     avoid=frozenset(),
     aim=0,
     no_boat=False,
+    waits=None,
 ) -> Plan:
     """One quester's Plan for this pass. Offline, dead or unplaced, it is
     given no move, but the clock still reads its log (and counts no play).
@@ -4131,7 +4140,8 @@ def plan(
     `aim` is the roster's drive_quest for this quester (bridge.py reads it
     once a pass); an aim on a held quest is worked first (#3560). `no_boat`
     says the realm has no crossing free (classquest.CrossSlots, #4454): every
-    crossing is held, and the quester works what it can reach on foot."""
+    crossing is held, and the quester works what it can reach on foot. `waits`
+    are its crossings held after they ran out of time (failed_crossings)."""
     member = settled(member, tried)
     found = failures(cat, member, clock, now, tried, last_quest, crossings)
     if not member.online:
@@ -4155,9 +4165,10 @@ def plan(
         clock=clock,
         aim=aim,
         no_boat=no_boat,
+        waits=waits,
     )
     if move is not None and move.kind == classquest.CROSS:
-        held = crossing_held(member.name, move, crossings, no_boat)
+        held = crossing_held(member.name, move, crossings, no_boat, waits)
         if held:
             move, why = None, held
     boat = None
@@ -4175,8 +4186,11 @@ def plan(
         )
         if island is not None:
             boat, _said, note = island
-            if boat is not None and no_boat:
-                boat, note = None, classquest.cross_wait_line(member.name)
+            if boat is not None:
+                held = (waits or {}).get(boat.rows[0].command, "")
+                if held or no_boat:
+                    boat = None
+                    note = held or classquest.cross_wait_line(member.name)
             if boat is None:
                 move, why = None, note or "%s waits on its last crossing" % member.name
     if boat is None and move is not None and move.spot is not None:
@@ -4219,11 +4233,12 @@ def plan(
     )
 
 
-def crossing_held(name, move, crossings, no_boat=False) -> str:
+def crossing_held(name, move, crossings, no_boat=False, waits=None) -> str:
     """Why the quester's crossing `move` is not asked this pass, "" when it is:
     the module refused that map for good inside classquest.CROSS_WALL_MINUTES
     (guildjobs.class_walls), the member's last crossing row is still young
-    (guildjobs.crossing_cooling), or the realm has none free (`no_boat`)."""
+    (guildjobs.crossing_cooling), it ran out of time and waits (`waits`,
+    crosshold.py), or the realm has none free (`no_boat`)."""
     continent = classquest.CONTINENTS.get(int(move.to_map), "map %d" % move.to_map)
     wall = guildjobs.class_walls(name, crossings).get(int(move.to_map))
     if wall:
@@ -4237,6 +4252,9 @@ def crossing_held(name, move, crossings, no_boat=False) -> str:
             name,
             continent,
         )
+    held = (waits or {}).get(classquest.cross_command(move.to_map), "")
+    if held:
+        return held
     if no_boat:
         return classquest.cross_wait_line(name)
     return ""

@@ -60,6 +60,7 @@ import core
 import deployinfo
 import craftpleas
 import crossing
+import crosshold
 import digest
 import disposition
 import director
@@ -22960,6 +22961,7 @@ class Bridge(discord.Client):
                 avoid=death_facts.get("avoided", {}).get(m.name, ()),
                 aim=aims.get(m.name, 0),
                 no_boat=slots.free == 0,
+                waits=slots.held_of(m.name),
             )
             await self._quester_ledger(
                 m, plan, held, ledger, ledger_reasons, mono
@@ -24590,6 +24592,14 @@ class Bridge(discord.Client):
         if not source:
             return False
         command = retrygate.first_command(step)
+        if classquest.is_cross_row(command):
+            # Whichever pass asks, a crossing that ran out of time waits.
+            late = (await asyncio.to_thread(_crossings_held)).get(
+                (step.holder, command), "")
+            _log_changed(prefix, [late] if late else (), ("late", step.holder),
+                         capped=False)
+            if late:
+                return True
         targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
         if targeted and command:
@@ -24953,7 +24963,7 @@ class Bridge(discord.Client):
                           "sale plan; the sales are planned without it this pass")
             sale_ok = {}
         await self._boats_first(cap)
-        cross_slots = (await _cross_slots_now()).free
+        cross_slots = await _cross_slots_now()
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
         # Every awaited input is read above, so this timer measures only the
@@ -24983,7 +24993,7 @@ class Bridge(discord.Client):
             # The class quest walks the realm has room for (guildroute).
             far_slots=guildroute.far_slots_free(
                 facts.get("far_open"), FAR_WALKS_AT_ONCE),
-            cross_slots=cross_slots,
+            cross_slots=cross_slots.free, cross_held=cross_slots.held,
             # How long each member has stood on one spot (stood_still_step).
             still=standstill.all_minutes(self._guild_still, time.monotonic()),
             # The class quest asks lately: a run of them that did not get the
@@ -44917,6 +44927,43 @@ def _crossings_open():
     return None
 
 
+# THE CROSSINGS THAT RAN OUT OF TIME (crosshold.py). Keyed on each member's own
+# sources, for the (source, created_at) index: by status it read 160,000 rows and
+# took 17 s on the dev realm, and this way 2 s for five days of every member.
+_CROSSINGS_ENDED_SQL = (
+    "SELECT o.id, o.target_name, o.command, o.status, o.detail, "
+    "UNIX_TIMESTAMP(o.updated_at) AS ended FROM ("
+    + " UNION ALL ".join(["SELECT CONCAT('guildjobs:', %s, ':') AS head"]
+                         * len(guildjobs.CROSS_ACTIONS))
+    + ") a JOIN overseer_snapshot s "
+    "JOIN overseer_command o FORCE INDEX (idx_source_created) "
+    "ON o.source = CONCAT(a.head, s.name) "
+    "AND o.created_at > NOW() - INTERVAL %s DAY "
+    "WHERE o.status IN ('applied', 'unchanged')"
+)
+# A held crossing is held for hours, so its rows are read this often at most.
+CROSSINGS_HELD_SECONDS = 120.0
+_CROSSINGS_HELD = {"at": None, "holds": {}}
+
+
+def _crossings_held() -> dict:
+    """(name, command) -> why that crossing waits (crosshold.holds). The last
+    answer stands while the rows cannot be read."""
+    now = time.monotonic()
+    at = _CROSSINGS_HELD["at"]
+    if at is None or now - at >= CROSSINGS_HELD_SECONDS:
+        _CROSSINGS_HELD["at"] = now
+        try:
+            with _connect() as conn, conn.cursor() as cur:
+                rows = _job_read(cur, "ended crossings", _CROSSINGS_ENDED_SQL,
+                                 (*sorted(guildjobs.CROSS_ACTIONS), crosshold.READ_DAYS))
+            _CROSSINGS_HELD["holds"] = crosshold.holds(rows, time.time())
+        except pymysql.err.MySQLError:
+            log.warning("crossings: the ended crossings are unread; those held "
+                        "before stay held", exc_info=True)
+    return _CROSSINGS_HELD["holds"]
+
+
 async def _cross_slots_now():
     """The crossings the realm has room for now (classquest.CrossSlots). Each
     planner that crosses reads it just before it plans, not with its other
@@ -44925,7 +44972,9 @@ async def _cross_slots_now():
     rows = await asyncio.to_thread(_crossings_open)
     if rows is not None:
         rows += len(_CROSSINGS_STARTING)
-    return classquest.CrossSlots(classquest.cross_slots_free(rows, CROSSINGS_AT_ONCE))
+    return classquest.CrossSlots(
+        classquest.cross_slots_free(rows, CROSSINGS_AT_ONCE),
+        await asyncio.to_thread(_crossings_held))
 
 
 def _read_job_spawns_once(cur) -> None:

@@ -197,6 +197,7 @@ class Pass:
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
                 _crossings_open=lambda: self.open_crossings,
+                _crossings_held=dict,
                 _fetch_quester_death_facts=self._death_facts,
                 _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
