@@ -288,27 +288,38 @@ def all_reagent_entries(
     return frozenset(out)
 
 
-def wanted(
-    member, spell_reagents: dict | None, craft: frozenset | set | None = None
+def targets(
+    known, spell_reagents: dict | None, craft: frozenset | set | None = None
 ) -> dict[int, int]:
-    """``entry -> additional units wanted`` for known class spells short of
-    TARGET_STOCK."""
-    if not spell_reagents or not member.known:
+    """``entry -> units`` a member that knows these spells is to carry.
+
+    The one rule for the pass that buys them (`wanted`) and for the item plan,
+    which keeps them (itemplan._rule_class_reagent)."""
+    if not spell_reagents or not known:
         return {}
     skip = set(craft or ()) | set(craft_spells())
-    targets: dict[int, int] = {}
-    for spell_id in member.known:
+    out: dict[int, int] = {}
+    for spell_id in known:
         sid = _int(spell_id)
         if sid in skip:
             continue
         for entry, per_cast in spell_reagents.get(sid, ()):
             target = max(TARGET_STOCK, _int(per_cast, 1) * 2)
-            if target > targets.get(int(entry), 0):
-                targets[int(entry)] = target
+            if target > out.get(int(entry), 0):
+                out[int(entry)] = target
+    return out
+
+
+def wanted(
+    member, spell_reagents: dict | None, craft: frozenset | set | None = None
+) -> dict[int, int]:
+    """``entry -> additional units wanted`` for known class spells short of
+    `targets`."""
+    want = targets(member.known, spell_reagents, craft)
     short: dict[int, int] = {}
-    for entry in sorted(targets):
+    for entry in sorted(want):
         have = member.count(entry)
-        gap = targets[entry] - have
+        gap = want[entry] - have
         if gap > 0:
             short[entry] = gap
     return short
