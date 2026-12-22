@@ -1190,7 +1190,7 @@ def advance(
     if not state.active:
         return state, ""
     if in_run:
-        return end(state, now, "a dungeon run started")
+        return end(state, now, "a dungeon or raid run started")
     if bag_room_made and state.why == BAG_PRESSURE_WHY:
         return end(
             state, now, "bag room is made, so the campaign takes the family back"
