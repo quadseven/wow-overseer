@@ -55023,6 +55023,7 @@ def _pass_over_deadly_quests(leader: str, candidates: tuple, chosen: int) -> int
         order.insert(0, chosen)
     here = {"map_id": row.get("map_id"), "x": row.get("pos_x"),
             "y": row.get("pos_y")}
+    here = deathcells.from_the_door(here, guildjobs.entrances())
     picked, notes = deathcells.pick_quest(
         discs, here, order, _fetch_quest_ends(order))
     for note in notes:
