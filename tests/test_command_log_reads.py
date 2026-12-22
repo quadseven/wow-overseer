@@ -42,6 +42,11 @@ def as_sqlite(sql):
     """The bridge's MySQL in SQLite's words."""
     sql = sql.replace("INTERVAL %s HOUR", "%s * 3600")
     sql = sql.replace("INTERVAL %s DAY", "%s * 86400")
+    sql = sql.replace("INTERVAL %s SECOND", "%s")
+    sql = sql.replace("TIMESTAMPDIFF(SECOND, updated_at, NOW())", "NOW() - updated_at")
+    sql = sql.replace(
+        "TIMESTAMPDIFF(SECOND, MAX(created_at), NOW())", "NOW() - MAX(created_at)"
+    )
     sql = sql.replace("INTERVAL 30 DAY", str(30 * DAY))
     sql = sql.replace("INTERVAL 1 DAY", str(DAY))
     sql = sql.replace(
