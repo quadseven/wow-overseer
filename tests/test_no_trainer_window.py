@@ -208,6 +208,7 @@ class TheBridgePlansUnassignedCandidates(unittest.IsolatedAsyncioTestCase):
             _guild_still={},
             _class_owed_by={},
             _log_purses=mock.Mock(),
+            _boats_first=mock.AsyncMock(),
             _class_book_for_plan=lambda facts: facts.get("class_book"),
         )
         for name in (
@@ -238,6 +239,8 @@ class TheBridgePlansUnassignedCandidates(unittest.IsolatedAsyncioTestCase):
                 _with_purses_and_reserves=lambda members, *args: members,
                 _guild_campaign_door=lambda *args: "",
                 _fetch_mount_facts=lambda *args: {},
+                _crossings_open=lambda: None,
+                _crossings_held=dict,
                 _job_mail_commands=lambda *args: {},
                 _job_leveling=lambda *args: None,
                 _family_class_state=lambda facts: ([], {}),

@@ -22,6 +22,7 @@ import craft_supply  # noqa: E402
 import individual  # noqa: E402
 import jobs  # noqa: E402
 import materials  # noqa: E402
+import passrecord  # noqa: E402
 import townslot  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -356,6 +357,7 @@ class EveryOtherFamilyGetsItsTurn(unittest.TestCase):
             {
                 "asyncio": FAKE_ASYNCIO,
                 "log": log,
+                "passrecord": passrecord,
                 "_protected_guids": lambda: {1: "Grug"},
                 "_other_cohorts": lambda own: (
                     (other, HORDE) if own == ["Grug"] else (alliance,)

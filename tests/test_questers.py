@@ -1,6 +1,8 @@
 """The questers' play (questers.py, #924): every quest in reach, zone by zone,
 and a quest that stops progressing is broken with its reason."""
 
+import dataclasses
+import inspect
 import unittest
 from unittest import mock
 
@@ -829,6 +831,13 @@ class AFailedCrossingPassesTheZoneOver(unittest.TestCase):
             questers.next_zone(self.cat, self.member, unsailed=frozenset({1})),
             (LOCH_MODAN, [60]),
         )
+
+    def test_with_no_crossing_free_on_the_realm_it_goes_on_foot(self):
+        """The realm's crossings are all under way (#4454): no row was refused,
+        so no clock holds the crossing, and the quester still has work."""
+        p = questers.plan(self.cat, self.member, questers.Clock(), 0.0, no_boat=True)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 60))
+        self.assertIsNone(p.boat)
 
     def test_once_the_crossing_clock_lapses_the_zone_is_chosen_again(self):
         young = self.plan(crossing_row(BERTH, True, age=2))
@@ -3500,3 +3509,135 @@ class SpellFocusUseItem(unittest.TestCase):
         self.assertIn(p.move.spot.entry, (2989, 2990))
         reasons = [b.reason for b in p.broken if b.quest == 746]
         self.assertNotIn(questers.STALLED_UNSOURCED, reasons)
+
+
+class AReputationCompletionGate(unittest.TestCase):
+    """A quest whose only gate is a completion faction requirement
+    (RequiredFactionId1/Value1) is not judged NO_OBJECTIVES (#4378)."""
+
+    def _faction_quest(self, qid=1368, faction=92, value=3000):
+        row = quest(qid, ELWYNN, 4, title="Gelkis Alliance")
+        row["completion_faction_id1"] = faction
+        row["completion_faction_value1"] = value
+        row["npc_count1"] = 0
+        return row
+
+    def _faction_world(self, faction=92, value=3000):
+        row = self._faction_quest(faction=faction, value=value)
+        return world(
+            extra_quests=[row],
+            extra_givers=[
+                giver(1368, "start", 2001, 100, 0, 0),
+                giver(1368, "end", 2001, 100, 0, 0),
+            ],
+            extra_starts=[started(1368, 100)],
+            extra_ends=[ended(1368, 100)],
+        )
+
+    def test_not_no_objectives_when_faction_not_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        self.assertEqual(cat.facts[1368].completion_rep1, (92, 3000))
+        mirra_unmet = mirra(reputation={92: 0})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_unmet,
+            )
+        self.assertEqual(reason, questers.REP_GATE)
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_not_no_objectives_when_faction_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        mirra_met = mirra(reputation={92: 3000})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_met,
+            )
+        # The world rows name a reputation objective, so the quest is not
+        # objective-free; the quester meets it, so the gate is not the
+        # blocker either. What is left is this quester's own stall.
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertNotEqual(reason, questers.REP_GATE)
+        self.assertEqual(reason, questers.STALLED)
+
+    def test_met_faction_gate_before_the_stall_is_not_broken(self):
+        cat = self._faction_world()
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                cat.quest(1368),
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS - 1,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 3000}),
+            )
+        self.assertEqual(reason, "")
+
+    def test_no_objectives_when_no_faction_gate(self):
+        cat = self._faction_world(faction=0, value=0)
+        world_quest = cat.quest(1368)
+        self.assertIsNone(cat.facts[1368].completion_rep1)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+            )
+        self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_unknown_reputation_falls_through(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        mirra_unknown = mirra()  # reputation is None
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_unknown,
+            )
+        # Standing is unknown: not treated as met, falls through to NO_OBJECTIVES.
+        self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_scripted_event_wins_over_an_unmet_faction_gate(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        facts = dataclasses.replace(cat.facts[1368], scripted_event=True)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                facts,
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 0}),
+            )
+        # A scripted event is the blocker before any reputation gate.
+        self.assertEqual(reason, questers.SCRIPTED_EVENT)
+
+    def test_the_scripted_event_gate_is_carved_once(self):
+        # The stall branch once carried the scripted-event gate twice; the
+        # second copy could never fire (#4379 review).
+        source = inspect.getsource(questers._broken_reason)
+        self.assertEqual(source.count("if facts.scripted_event:"), 1)

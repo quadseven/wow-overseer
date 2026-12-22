@@ -425,7 +425,7 @@ class TheShareRetryLogic(unittest.TestCase):
         age comes from the database's clock, not the container's."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
+            bridge.index("_REFUSED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
         self.assertIn(
             "SELECT target_name, target_arg, command, status, result, ", helper
@@ -458,7 +458,7 @@ class TheShareRetryLogic(unittest.TestCase):
         non-JSON result is an error rather than a NULL."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
+            bridge.index("_REFUSED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
         self.assertIn(
             "def _answered_share_rows(days: int, depth: int, recent_hours: int, holders)",
@@ -474,31 +474,30 @@ class TheShareRetryLogic(unittest.TestCase):
         )
         self.assertIn("ORDER BY o.updated_at DESC) AS rn", helper)
         self.assertIn("WHERE rn <= %s", helper)
-        self.assertIn(
-            "(int(recent_hours), *names, int(days), *names, int(depth))", helper
-        )
 
-    def test_only_triples_answered_inside_the_cap_are_read(self):
-        """backed_off() never holds a triple whose youngest counted answer is
+    def test_only_triples_refused_inside_the_cap_are_read(self):
+        """backed_off() never holds a triple whose youngest counted refusal is
         older than the cap, so the read skips those triples entirely (the
         steady-state table is mostly them) while a triple that does have a
-        recent answer keeps its whole ninety-day streak."""
+        recent refusal keeps its whole ninety-day streak. A delivery never
+        counts, so a recent one alone is no reason to read (#4473)."""
         bridge = self._bridge()
         helper = bridge[
-            bridge.index("_ANSWERED_SHARE_SQL = (") : bridge.index("def _insert_share")
+            bridge.index("_REFUSED_SHARE_SQL = (") : bridge.index("def _insert_share")
         ]
-        # A joined DISTINCT derived table, not a row-value IN: MySQL ran the
-        # IN as a semijoin walking each holder's whole history once per
-        # recent row, and the read timed out on every pass (Refs #2342).
-        self.assertNotIn("(target_name, target_arg, command) IN (", helper)
+        # The triples are read first and named as values, not as a subquery:
+        # MySQL ran that as a semijoin walking each holder's whole history once
+        # per recent row, and the read timed out on every pass (Refs #2342).
+        self.assertIn("(o.target_name, o.target_arg, o.command) IN ({triples})", helper)
         self.assertIn(
             "SELECT DISTINCT target_name, target_arg, command FROM overseer_command ",
             helper,
         )
         self.assertIn("AND updated_at > NOW() - INTERVAL %s HOUR ", helper)
-        # the recent test is on the same statuses and kind as the main read
-        sub = helper[helper.index("SELECT DISTINCT target_name, target_arg, command") :]
-        self.assertIn("kind = 'share' AND status IN ('delivered', 'error')", sub)
+        # the recent test is on the refusals of the kind, the history on both
+        refused = helper[: helper.index("_ANSWERED_SHARE_SQL = (")]
+        self.assertIn("kind = 'share' AND status = 'error' ", refused)
+        self.assertNotIn("delivered", refused)
 
     def test_the_read_has_an_index_shaped_like_it(self):
         """overseer_command is never pruned and shipped with idx_status only;

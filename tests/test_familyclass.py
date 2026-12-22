@@ -503,7 +503,7 @@ class TheStepStartRechecksTheErrand(unittest.TestCase):
 
     def _plan(self, action):
         step = guildcorps.Step("Dwarf", action, 1, "take", rows=())
-        return mock.Mock(steps=[step])
+        return mock.Mock(steps=[step], boat_standby=())
 
     def _start(self, errands, action=classquest.ACTION):
         runner = bridge.Bridge.__new__(bridge.Bridge)

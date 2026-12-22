@@ -199,6 +199,56 @@ class WantedBaronVardus(unittest.TestCase):
         ]
         self.assertTrue(questers.bags_full_hunt("Morwick", tried))
 
+    def test_a_holder_with_the_looted_head_hands_in_at_darthalia(self):
+        cat = vardus_world()
+        member = holder(quest_progress={QUEST_ID: 1})
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(
+            (plan.move.kind, plan.move.quest, plan.move.spot.guid),
+            (classquest.TURN_IN, QUEST_ID, ENDER_GUID),
+        )
+        step = questers.step_for(member, plan.move, 0, cat.quest(QUEST_ID))
+        self.assertEqual([r.command for r in step.rows], ["turnin quest:%d" % QUEST_ID])
+
+    def test_the_full_hunt_loot_and_hand_in_loop_finishes_the_quest(self):
+        cat = vardus_world()
+        member = holder()
+        log, done = dict(member.quest_log), set()
+        for _ in range(6):
+            plan = questers.plan(cat, member, questers.Clock(), 0.0)
+            self.assertIsNotNone(plan.move, plan.line)
+            if plan.move.kind == classquest.HUNT:
+                log[QUEST_ID] = questers.STATUS_COMPLETE
+            elif plan.move.kind == classquest.TURN_IN:
+                self.assertEqual(plan.move.spot.guid, ENDER_GUID)
+                log.pop(QUEST_ID)
+                done.add(QUEST_ID)
+                break
+            member = questers.Member(
+                **{
+                    **member.__dict__,
+                    "quest_log": log,
+                    "quests_done": frozenset(done),
+                    "quest_progress": {QUEST_ID: 1},
+                }
+            )
+        self.assertEqual(done, {QUEST_ID})
+
+    def test_a_level_sixty_holder_still_hunts_and_hands_in(self):
+        # The proving world's quester: the live roster has levelled past the
+        # quest, so only a holder at the realm's cap shows the loop works.
+        cat = vardus_world()
+        member = holder(level=60)
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(
+            (plan.move.kind, plan.move.quest, plan.move.spot.guid),
+            (classquest.HUNT, QUEST_ID, VARDUS_GUID),
+        )
+        looted = questers.Member(**{**member.__dict__, "quest_progress": {QUEST_ID: 1}})
+        handed = questers.plan(cat, looted, questers.Clock(), 0.0)
+        self.assertEqual(handed.move.kind, classquest.TURN_IN)
+        self.assertEqual(handed.move.spot.guid, ENDER_GUID)
+
     def test_a_stall_in_the_ledger_is_one_attempt_not_a_fact_about_the_quest(self):
         cat = vardus_world()
         reason = questers._broken_reason(

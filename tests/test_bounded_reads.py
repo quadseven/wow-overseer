@@ -97,7 +97,8 @@ def _statements(path: pathlib.Path):
 
 def inventory() -> list:
     """(where, table, clause) for every read of the two tables."""
-    files = sorted(HERE.glob("*.py")) + sorted((HERE / "apiv2").glob("*.py"))
+    folders = (HERE, HERE / "apiv2", HERE / "fixprobes")
+    files = [path for folder in folders for path in sorted(folder.glob("*.py"))]
     out = []
     for path in files:
         for line, text in _statements(path):

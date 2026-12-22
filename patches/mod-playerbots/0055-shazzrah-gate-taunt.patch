@@ -1,0 +1,375 @@
+Recover the main tank target after the actual Shazzrah Gate handoff.
+
+Observe the nested Gate spell without casting from its callback. Reuse class
+taunts and their ordinary cooldown checks on the next strategy update.
+
+diff --git a/src/Ai/Base/ValueContext.h b/src/Ai/Base/ValueContext.h
+index 527622a..4da3b81 100644
+--- a/src/Ai/Base/ValueContext.h
++++ b/src/Ai/Base/ValueContext.h
+@@ -56,6 +56,7 @@
+ #include "LootValues.h"
+ #include "MaintenanceValues.h"
+ #include "ManaSaveLevelValue.h"
++#include "MCHelpers.h"
+ #include "NearestCorpsesValue.h"
+ #include "NearestFriendlyPlayersValue.h"
+ #include "NearestGameObjects.h"
+@@ -197,6 +198,7 @@ public:
+         creators["spell cast useful"] = &ValueContext::spell_cast_useful;
+         creators["last spell cast"] = &ValueContext::last_spell_cast;
+         creators["last spell cast time"] = &ValueContext::last_spell_cast_time;
++        creators["shazzrah gate"] = &ValueContext::shazzrah_gate;
+         creators["chat"] = &ValueContext::chat;
+         creators["has totem"] = &ValueContext::has_totem;
+ 
+@@ -402,6 +404,11 @@ private:
+     static UntypedValue* health(PlayerbotAI* botAI) { return new HealthValue(botAI); }
+     static UntypedValue* rage(PlayerbotAI* botAI) { return new RageValue(botAI); }
+     static UntypedValue* energy(PlayerbotAI* botAI) { return new EnergyValue(botAI); }
++    static UntypedValue* shazzrah_gate(PlayerbotAI* botAI)
++    {
++        using MoltenCoreHelpers::ShazzrahGateMark;
++        return new ManualSetValue<ShazzrahGateMark>(botAI, {}, "shazzrah gate");
++    }
+     static UntypedValue* mana(PlayerbotAI* botAI) { return new ManaValue(botAI); }
+     static UntypedValue* combo(PlayerbotAI* botAI) { return new ComboPointsValue(botAI); }
+     static UntypedValue* dead(PlayerbotAI* botAI) { return new IsDeadValue(botAI); }
+diff --git a/src/Ai/Raid/MC/MCActionContext.h b/src/Ai/Raid/MC/MCActionContext.h
+index 3968260..c4b4b00 100644
+--- a/src/Ai/Raid/MC/MCActionContext.h
++++ b/src/Ai/Raid/MC/MCActionContext.h
+@@ -26,6 +26,7 @@ public:
+         creators["mc follow living bomb"] = &RaidMcActionContext::follow_living_bomb;
+         creators["mc move from baron geddon"] = &RaidMcActionContext::move_from_baron_geddon;
+         creators["mc shazzrah move away"] = &RaidMcActionContext::shazzrah_move_away;
++        creators["mc shazzrah retake"] = &RaidMcActionContext::shazzrah_retake;
+         creators["mc sulfuron harbinger fire resistance"] = &RaidMcActionContext::sulfuron_harbinger_fire_resistance;
+         creators["mc golemagg fire resistance"] = &RaidMcActionContext::golemagg_fire_resistance;
+         creators["mc golemagg mark boss"] = &RaidMcActionContext::golemagg_mark_boss;
+@@ -48,6 +49,7 @@ private:
+     static Action* check_should_move_from_group(PlayerbotAI* botAI) { return new McMoveFromGroupAction(botAI); }
+     static Action* follow_living_bomb(PlayerbotAI* botAI) { return new McFollowLivingBombAction(botAI); }
+     static Action* move_from_baron_geddon(PlayerbotAI* botAI) { return new McMoveFromBaronGeddonAction(botAI); }
++    static Action* shazzrah_retake(PlayerbotAI* botAI) { return new McShazzrahRetakeAction(botAI); }
+     static Action* shazzrah_move_away(PlayerbotAI* botAI) { return new McShazzrahMoveAwayAction(botAI); }
+     static Action* sulfuron_harbinger_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceAction(botAI, "sulfuron harbinger"); }
+     static Action* golemagg_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceAction(botAI, "golemagg the incinerator"); }
+diff --git a/src/Ai/Raid/MC/MCActions.h b/src/Ai/Raid/MC/MCActions.h
+index 8134dd1..4c84c6f 100644
+--- a/src/Ai/Raid/MC/MCActions.h
++++ b/src/Ai/Raid/MC/MCActions.h
+@@ -36,6 +36,13 @@ public:
+     bool Execute(Event event) override;
+ };
+ 
++class McShazzrahRetakeAction : public Action
++{
++public:
++    McShazzrahRetakeAction(PlayerbotAI* botAI) : Action(botAI, "mc shazzrah retake") {}
++    bool Execute(Event event) override;
++};
++
+ class McShazzrahMoveAwayAction : public MovementAction
+ {
+ public:
+diff --git a/src/Ai/Raid/MC/MCHelpers.h b/src/Ai/Raid/MC/MCHelpers.h
+index e55e264..112b7de 100644
+--- a/src/Ai/Raid/MC/MCHelpers.h
++++ b/src/Ai/Raid/MC/MCHelpers.h
+@@ -7,12 +7,21 @@
+ #ifndef PLAYERBOTS_MCHELPERS_H
+ #define PLAYERBOTS_MCHELPERS_H
+ 
++#include "ObjectGuid.h"
++
+ #include "Group.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ 
+ namespace MoltenCoreHelpers
+ {
++struct ShazzrahGateMark
++{
++    ObjectGuid bossGuid;
++    ObjectGuid groupGuid;
++    uint32 castAt = 0;
++};
++
+ enum MoltenCoreNPCs
+ {
+     // Sulfuron Harbinger and the four priests that stand with him
+diff --git a/src/Ai/Raid/MC/MCScripts.cpp b/src/Ai/Raid/MC/MCScripts.cpp
+new file mode 100644
+index 0000000..a6364c2
+--- /dev/null
++++ b/src/Ai/Raid/MC/MCScripts.cpp
+@@ -0,0 +1,111 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "AiObjectContext.h"
++#include "AllSpellScript.h"
++#include "Group.h"
++#include "MCActions.h"
++#include "MCHelpers.h"
++#include "MCTriggers.h"
++#include "ObjectAccessor.h"
++#include "Playerbots.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++#include "Timer.h"
++
++namespace
++{
++using MoltenCoreHelpers::ShazzrahGateMark;
++
++constexpr uint32 MOLTEN_CORE_MAP = 409;
++constexpr uint32 NPC_SHAZZRAH = 12264;
++constexpr uint32 SPELL_SHAZZRAH_GATE = 23139;
++constexpr uint32 GATE_WINDOW_MS = 3000;
++
++Value<ShazzrahGateMark>* GateMemory(PlayerbotAI* botAI)
++{
++    return botAI->GetAiObjectContext()->GetValue<ShazzrahGateMark>("shazzrah gate");
++}
++
++Unit* ShazzrahGateTarget(PlayerbotAI* botAI)
++{
++    Player* tank = botAI->GetBot();
++    Group* group = tank->GetGroup();
++    if (tank->GetMapId() != MOLTEN_CORE_MAP || !tank->IsAlive() || !tank->IsInCombat() ||
++        !group || !PlayerbotAI::IsMainTank(tank))
++        return nullptr;
++
++    ShazzrahGateMark const mark = GateMemory(botAI)->Get();
++    if (mark.bossGuid.IsEmpty() || group->GetGUID() != mark.groupGuid ||
++        getMSTimeDiff(mark.castAt, getMSTime()) > GATE_WINDOW_MS)
++        return nullptr;
++
++    Unit* boss = ObjectAccessor::GetUnit(*tank, mark.bossGuid);
++    if (!boss || !boss->IsAlive() || !boss->IsInCombat())
++        return nullptr;
++
++    Unit* victim = boss->GetVictim();
++    if (victim == tank)
++    {
++        // Ordinary tank actions may already have recovered the Gate.
++        GateMemory(botAI)->Set({});
++        return nullptr;
++    }
++    return victim ? boss : nullptr;
++}
++
++class ShazzrahGateListener final : public AllSpellScript
++{
++public:
++    ShazzrahGateListener() : AllSpellScript("ShazzrahGateListener") {}
++
++    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
++    {
++        if (!spell || !caster || !spellInfo || spellInfo->Id != SPELL_SHAZZRAH_GATE)
++            return;
++
++        Player* selected = caster->ToPlayer();
++        Group* group = selected ? selected->GetGroup() : nullptr;
++        Unit* boss = spell->m_targets.GetUnitTarget();
++        if (!group || !boss || boss->GetEntry() != NPC_SHAZZRAH || boss->GetMapId() != MOLTEN_CORE_MAP ||
++            selected->GetMapId() != MOLTEN_CORE_MAP || selected->GetInstanceId() != boss->GetInstanceId())
++            return;
++
++        Player* tank = ObjectAccessor::GetPlayer(*boss, PlayerbotAI::GetMainTankGuid(group));
++        if (!tank || tank == selected || !tank->IsAlive() || !tank->IsInCombat() || tank->GetGroup() != group)
++            return;
++
++        PlayerbotAI* botAI = GET_PLAYERBOT_AI(tank);
++        if (!botAI || !botAI->HasStrategy("moltencore", BOT_STATE_COMBAT))
++            return;
++
++        // The outer Gate spell switches threat after this triggered cast returns.
++        // Record the handoff for the strategy's next update instead of casting here.
++        GateMemory(botAI)->Set({boss->GetGUID(), group->GetGUID(), getMSTime()});
++        botAI->ResetActionDuration();
++    }
++};
++}
++
++bool McShazzrahGateTrigger::IsActive()
++{
++    return ShazzrahGateTarget(botAI) != nullptr;
++}
++
++bool McShazzrahRetakeAction::Execute(Event /*event*/)
++{
++    Unit* boss = ShazzrahGateTarget(botAI);
++    if (!boss || !botAI->CastTankTaunt(boss))
++        return false;
++
++    GateMemory(botAI)->Set({});
++    return true;
++}
++
++void AddSC_MoltenCoreBotScripts()
++{
++    new ShazzrahGateListener();
++}
+diff --git a/src/Ai/Raid/MC/MCStrategy.cpp b/src/Ai/Raid/MC/MCStrategy.cpp
+index b79ec73..0b53576 100644
+--- a/src/Ai/Raid/MC/MCStrategy.cpp
++++ b/src/Ai/Raid/MC/MCStrategy.cpp
+@@ -50,6 +50,9 @@ void RaidMcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+                         { NextAction("mc move from baron geddon", ACTION_RAID) }));
+ 
+     // Shazzrah
++    triggers.push_back(
++        new TriggerNode("mc shazzrah gate",
++                        { NextAction("mc shazzrah retake", ACTION_RAID) }));
+     triggers.push_back(
+         new TriggerNode("mc shazzrah ranged",
+                         { NextAction("mc shazzrah move away", ACTION_RAID) }));
+diff --git a/src/Ai/Raid/MC/MCTriggerContext.h b/src/Ai/Raid/MC/MCTriggerContext.h
+index bb683bf..7b19e11 100644
+--- a/src/Ai/Raid/MC/MCTriggerContext.h
++++ b/src/Ai/Raid/MC/MCTriggerContext.h
+@@ -25,6 +25,7 @@ public:
+         creators["mc living bomb follower"] = &RaidMcTriggerContext::living_bomb_follower;
+         creators["mc baron geddon inferno"] = &RaidMcTriggerContext::baron_geddon_inferno;
+         creators["mc shazzrah ranged"] = &RaidMcTriggerContext::shazzrah_ranged;
++        creators["mc shazzrah gate"] = &RaidMcTriggerContext::shazzrah_gate;
+         creators["mc sulfuron harbinger fire resistance"] = &RaidMcTriggerContext::sulfuron_harbinger_fire_resistance;
+         creators["mc golemagg fire resistance"] = &RaidMcTriggerContext::golemagg_fire_resistance;
+         creators["mc golemagg mark boss"] = &RaidMcTriggerContext::golemagg_mark_boss;
+@@ -47,6 +48,7 @@ private:
+     static Trigger* living_bomb_debuff(PlayerbotAI* botAI) { return new McLivingBombDebuffTrigger(botAI); }
+     static Trigger* living_bomb_follower(PlayerbotAI* botAI) { return new McLivingBombFollowerTrigger(botAI); }
+     static Trigger* baron_geddon_inferno(PlayerbotAI* botAI) { return new McBaronGeddonInfernoTrigger(botAI); }
++    static Trigger* shazzrah_gate(PlayerbotAI* botAI) { return new McShazzrahGateTrigger(botAI); }
+     static Trigger* shazzrah_ranged(PlayerbotAI* botAI) { return new McShazzrahRangedTrigger(botAI); }
+     static Trigger* sulfuron_harbinger_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceTrigger(botAI, "sulfuron harbinger"); }
+     static Trigger* golemagg_fire_resistance(PlayerbotAI* botAI) { return new BossFireResistanceTrigger(botAI, "golemagg the incinerator"); }
+diff --git a/src/Ai/Raid/MC/MCTriggers.h b/src/Ai/Raid/MC/MCTriggers.h
+index 2044c54..08f4aa7 100644
+--- a/src/Ai/Raid/MC/MCTriggers.h
++++ b/src/Ai/Raid/MC/MCTriggers.h
+@@ -33,6 +33,13 @@ public:
+     bool IsActive() override;
+ };
+ 
++class McShazzrahGateTrigger : public Trigger
++{
++public:
++    McShazzrahGateTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mc shazzrah gate") {}
++    bool IsActive() override;
++};
++
+ class McShazzrahRangedTrigger : public Trigger
+ {
+ public:
+diff --git a/src/Ai/Raid/SSC/Util/SSCHelpers.cpp b/src/Ai/Raid/SSC/Util/SSCHelpers.cpp
+index 86ada26..f4878f6 100644
+--- a/src/Ai/Raid/SSC/Util/SSCHelpers.cpp
++++ b/src/Ai/Raid/SSC/Util/SSCHelpers.cpp
+@@ -76,29 +76,7 @@ bool MisdirectTargetToTank(PlayerbotAI* botAI, Unit* target, Player* tank)
+ 
+ bool CastTankTaunt(PlayerbotAI* botAI, Unit* target)
+ {
+-    if (!target)
+-        return false;
+-
+-    char const* taunt = nullptr;
+-    switch (botAI->GetBot()->getClass())
+-    {
+-        case CLASS_DEATH_KNIGHT:
+-            taunt = "dark command";
+-            break;
+-        case CLASS_DRUID:
+-            taunt = "growl";
+-            break;
+-        case CLASS_PALADIN:
+-            taunt = "hand of reckoning";
+-            break;
+-        case CLASS_WARRIOR:
+-            taunt = "taunt";
+-            break;
+-        default:
+-            return false;
+-    }
+-
+-    return botAI->CanCastSpell(taunt, target) && botAI->CastSpell(taunt, target);
++    return botAI->CastTankTaunt(target);
+ }
+ 
+ bool FindHazardEscapeStep(
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index b1f42fd..a31296b 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -3473,6 +3473,33 @@ bool PlayerbotAI::HasAnyAuraOf(Unit* player, ...)
+     return false;
+ }
+ 
++bool PlayerbotAI::CastTankTaunt(Unit* target)
++{
++    if (!target)
++        return false;
++
++    char const* taunt = nullptr;
++    switch (bot->getClass())
++    {
++        case CLASS_DEATH_KNIGHT:
++            taunt = "dark command";
++            break;
++        case CLASS_DRUID:
++            taunt = "growl";
++            break;
++        case CLASS_PALADIN:
++            taunt = "hand of reckoning";
++            break;
++        case CLASS_WARRIOR:
++            taunt = "taunt";
++            break;
++        default:
++            return false;
++    }
++
++    return CanCastSpell(taunt, target) && CastSpell(taunt, target);
++}
++
+ bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
+ {
+     return CanCastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, true, itemTarget);
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index 547b925..a32de07 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -529,6 +529,7 @@ public:
+     virtual bool IsInterruptableSpellCasting(Unit* player, std::string const spell);
+     virtual bool HasAuraToDispel(Unit* player, uint32 dispelType);
+     bool HasAuraToDispel(Unit* player, uint32 dispelType, uint32 requiredSpellId);
++    bool CastTankTaunt(Unit* target);
+     bool CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell = true, Item* itemTarget = nullptr,
+                       Item* castItem = nullptr);
+     bool CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell = true, Item* castItem = nullptr);
+diff --git a/src/Script/Playerbots.cpp b/src/Script/Playerbots.cpp
+index b0d7f81..d25ed70 100644
+--- a/src/Script/Playerbots.cpp
++++ b/src/Script/Playerbots.cpp
+@@ -615,6 +615,7 @@ public:
+ void AddPlayerbotsSecureLoginScripts();
+ void AddPlayerbotsSelfBotAfkScripts();
+ void AddSC_MagtheridonBotScripts();
++void AddSC_MoltenCoreBotScripts();
+ void AddSC_SerpentshrineCavernBotScripts();
+ void AddSC_TempestKeepBotScripts();
+ void AddSC_HyjalBotScripts();
+@@ -639,6 +640,7 @@ void AddPlayerbotsScripts()
+     AddPlayerbotsCommandscripts();
+     PlayerBotsGuildValidationScript();
+     AddSC_MagtheridonBotScripts();
++    AddSC_MoltenCoreBotScripts();
+     AddSC_SerpentshrineCavernBotScripts();
+     AddSC_TempestKeepBotScripts();
+     AddSC_HyjalBotScripts();

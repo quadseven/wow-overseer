@@ -49,7 +49,8 @@ NAME_LINE = re.compile(r"^(_?[A-Z][A-Z0-9_]*_SQL)\s*[:=]", re.M)
 
 
 def source_files():
-    return sorted(ROOT.glob("*.py")) + sorted((ROOT / "apiv2").glob("*.py"))
+    folders = (ROOT, ROOT / "apiv2", ROOT / "fixprobes")
+    return [path for folder in folders for path in sorted(folder.glob("*.py"))]
 
 
 def module_name(path):
