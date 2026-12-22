@@ -228,6 +228,7 @@ class LifePass:
             _travelling_names=lambda: set(),
             _standing_jobs=lambda: {},
             _roster_leads=lambda: set(),
+            _members_inside_instance=lambda names: frozenset(),
             _insert_command=self._write,
         ):
             BRIDGE._give_them_a_life(["Morwick", "Gorrk"])

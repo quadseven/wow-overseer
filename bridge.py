@@ -1923,6 +1923,17 @@ def _travelling_names() -> set:
         return {row["name"] for row in cur.fetchall()}
 
 
+def _in_a_dungeon_run(names: list, campaigning, leads) -> frozenset:
+    """Whose follower's place is beside the leader and nowhere else (#4500).
+
+    All of `names` while a leader among `campaigning` is on a dungeon job, for
+    the family's run is his; otherwise each member on such a job, and each one
+    whose fresh snapshot stands on a dungeon map, whatever its job reads."""
+    if set(campaigning) & set(leads):
+        return frozenset(names)
+    return frozenset(campaigning) | _members_inside_instance(names)
+
+
 def _give_them_a_life(names: list) -> int:
     """Keep every family member on the strategy that makes them live.
 
@@ -1987,6 +1998,7 @@ def _give_them_a_life(names: list) -> int:
     # `head`: a follower that borrows the head for a trade errand still needs
     # the strategy from this loop.
     leads = _roster_leads()
+    in_a_run = _in_a_dungeon_run(driven, campaigning, leads)
     # The death-loop avoided zones are read from memos by _death_avoid_memos.
     # Read them here so the life loop can withhold `new rpg` from a member
     # standing inside its avoided zone (#4062).
@@ -2025,6 +2037,7 @@ def _give_them_a_life(names: list) -> int:
                 gathering=(name in gathering),
                 in_town=(name in in_town),
                 campaign=(name in campaigning),
+                dungeon_run=(name in in_a_run),
                 avoided_zones=avoided.get(name, frozenset()),
                 zone_id=zones.get(name, 0),
             ),
