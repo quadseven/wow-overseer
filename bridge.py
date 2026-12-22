@@ -3866,13 +3866,16 @@ def _restore_guild_standstill(mono_now: float, wall_now: float) -> dict:
 
 
 def _persist_guild_standstill(
-    anchors, members, previous_names, mono_now: float, wall_now: float
+    anchors, members, previous_names, mono_now: float, wall_now: float,
+    reasons=None,
 ) -> None:
     """Persist active guild standstill anchors with wall-clock Unix timestamps
-    and prune cleared members from overseer_bridge_memo."""
+    and prune cleared members from overseer_bridge_memo. `reasons` is
+    guildjobs.still_reasons of the last plan that read these members."""
     pass_names = {str(m.name) for m in members or ()}
     zones = {str(m.name): getattr(m, "zone_id", None) for m in members or ()}
-    entries = standstill.memo_entries(anchors, mono_now, wall_now, zones=zones)
+    entries = standstill.memo_entries(anchors, mono_now, wall_now, zones=zones,
+                                      reasons=reasons)
     for name in sorted(pass_names & set(entries)):
         entry = entries[name]
         _memo_upsert(
@@ -3884,6 +3887,27 @@ def _persist_guild_standstill(
         )
     for name in standstill.memo_drops(previous_names, entries.keys(), pass_names):
         _memo_delete(standstill.MEMO_KIND, name)
+
+
+async def _keep_still_reasons(owner, members, plan) -> None:
+    """Name on the stuck list why this pass started nothing for a member that
+    has stood still (guildjobs.still_reasons, #4431): written beside its
+    standstill anchor, and kept on `owner` so the next pass's write before its
+    plan does not drop it."""
+    now = time.monotonic()
+    names = {str(m.name) for m in members}
+    still = {name: stood for name, stood in
+             standstill.all_minutes(owner._guild_still, now).items()
+             if name in names}
+    reasons = guildjobs.still_reasons(plan, still)
+    before = getattr(owner, "_guild_still_why", None) or {}
+    owner._guild_still_why = {
+        **{name: why for name, why in before.items() if name not in names}, **reasons}
+    held = [m for m in members if str(m.name) in reasons]
+    if held:
+        await asyncio.to_thread(
+            _persist_guild_standstill, dict(owner._guild_still), held, (),
+            now, time.time(), reasons)
 
 
 def _stuck_reporting_once(now=None) -> None:
@@ -11414,6 +11438,8 @@ class Bridge(discord.Client):
         # across restarts.
         self._guild_still: dict = {}
         self._guild_still_restored: bool = False
+        # name -> why the last pass started nothing for a member standing still.
+        self._guild_still_why: dict = {}
         # THE STARTING LANDS' RANDOM BOTS' STANDS (standstill.start_land_*,
         # #2614): the same anchors for the bots on map 530 outside the managed
         # guilds. In memory; a restart counts every stand again.
@@ -24564,6 +24590,7 @@ class Bridge(discord.Client):
             previous_still,
             now,
             time.time(),
+            dict(getattr(self, "_guild_still_why", None) or {}),
         )
         spawn_walks = now >= self._job_walks_unsupported.get("spawn", 0.0)
         # The hunt slots the realm has free (classhunt.py); none while this
@@ -24603,6 +24630,7 @@ class Bridge(discord.Client):
         plan = await self._plan_guild_jobs(
             members, facts, busy, cap, spawn_walks, cohort)
         self._log_guild_job_plan(members, plan)
+        await _keep_still_reasons(self, members, plan)
         _log_capped("guild jobs", plan.notes)
         # The death loop's reasons are never capped (#2152): every listed
         # member that got no escape step is named, whatever else the pass says.
@@ -24613,6 +24641,9 @@ class Bridge(discord.Client):
                      ("isle", _cohort_key(cohort)), capped=False)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
+            log.info("guild jobs: %s", line)
+        # So is the class step a member's next job was started in place of.
+        for line in plan.class_instead:
             log.info("guild jobs: %s", line)
         self._log_class_ask_yields(members, plan.ask_yields)
         sale_walks = now >= self._job_walks_unsupported.get("sale", 0.0)

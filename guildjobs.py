@@ -906,6 +906,9 @@ class JobsPlan:
     # One line per member whose class step yields to levelling this pass
     # (class_yield), logged uncapped by the bridge.
     yields: tuple = ()
+    # One line per member given the rung below a class step this pass held
+    # (below_class_instead), naming that class step; logged uncapped.
+    class_instead: tuple = ()
     # (key, line) per class quest a member does not ask guild chat for, as it
     # yields to levelling (class_asking); the bridge logs a line when its key
     # changes.
@@ -5662,6 +5665,7 @@ class _PlannerState:
     gear_holds: list = field(default_factory=list)
     class_holds: dict = field(default_factory=dict)
     refused: dict = field(default_factory=dict)
+    class_instead: list = field(default_factory=list)
 
 
 def _plan_counters():
@@ -5872,14 +5876,14 @@ def _plan_roamer_out(member, inputs, state) -> bool:
     return True
 
 
-def _plan_roster_member(member, inputs, state):
-    """Choose, report, and commit one member's ordinary job."""
-    master = str(inputs.masters.get(member.guild) or "")
+def _roster_member_step(member, inputs, state, class_waits=False):
+    """_member_step for one member of the pass, on what its guild still has.
+    `class_waits` leaves out the class quest rung (below_class_instead)."""
     level_room = LevelRoom(
         walks=state.counters["level"].get(member.guild, 0) < guildlevel.STEPS_PER_GUILD,
         crossings=state.counters["cross"].get(member.guild, 0) < CROSS_STEPS_PER_GUILD,
     )
-    step, doing, note, gear_why = _member_step(
+    return _member_step(
         member,
         _member_value(inputs.gear, member.name),
         _member_value(inputs.mail, member.name, ()),
@@ -5888,7 +5892,7 @@ def _plan_roster_member(member, inputs, state):
         inputs.doors,
         inputs.pending,
         inputs.crafters,
-        master,
+        str(inputs.masters.get(member.guild) or ""),
         inputs.kept,
         inputs.recent,
         inputs.cap,
@@ -5916,7 +5920,14 @@ def _plan_roster_member(member, inputs, state):
         avoided_zones=_member_value(inputs.avoided, member.name, ()),
         class_reagents=_offer_for(inputs.class_reagents, member.name),
         spell_reagents=inputs.spell_reagents,
+        class_waits=class_waits,
     )
+
+
+def _plan_roster_member(member, inputs, state):
+    """Choose, report, and commit one member's ordinary job."""
+    master = str(inputs.masters.get(member.guild) or "")
+    step, doing, note, gear_why = _roster_member_step(member, inputs, state)
     asked, yielded = class_asking(
         member, inputs.classes, inputs.hunts, inputs.now, inputs.recent, inputs.asks
     )
@@ -6062,7 +6073,8 @@ def _commit_roster_step(member, step, inputs, state):
             )
         else:
             spent = started.get(member.guild, 0) >= int(allowance)
-            step = profession_instead(member, step, inputs, state)
+            refused = step
+            step = profession_instead(member, refused, inputs, state)
             if step is not None:
                 state.notes.append(
                     "%s walks to learn an assigned trade instead of waiting"
@@ -6072,10 +6084,17 @@ def _commit_roster_step(member, step, inputs, state):
                 state.notes.append(
                     "%s walks to Lothos Riftwaker instead of waiting" % member.name
                 )
-            else:
+            elif (step := below_class_instead(member, refused, inputs, state)) is None:
                 return
+            else:
+                state.class_instead.append(
+                    "%s takes its next job (%s) while its class quest step waits: %s"
+                    % (member.name, step.action, refused.said)
+                )
         state.lines[member.name] = step.said
-        started, allowance = _allowance(step, state.counters, inputs.per_guild)
+        started, allowance = _allowance(
+            step, state.counters, inputs.per_guild, inputs.loops
+        )
     started[member.guild] = started.get(member.guild, 0) + 1
     state.busy.add(member.name)
     state.steps.append(step)
@@ -6126,6 +6145,7 @@ def _finish_plan(inputs, state):
         released=released,
         yields=class_yields(all_members, inputs.classes, inputs.recent),
         ask_yields=tuple(state.ask_yields),
+        class_instead=tuple(state.class_instead),
         loop_lines=_loop_lines(inputs, state, all_members),
         isle_lines=_isle_lines(inputs, state, all_members),
         pigs=inputs.pigs,
@@ -6853,6 +6873,44 @@ def attune_instead(m, inputs, state):
     return step
 
 
+# A CLASS STEP THAT WAITS DOES NOT KEEP A MEMBER STANDING (#4431). The class
+# quest is a member's first rung, so while it has a step to make no rung below
+# it is asked. When the pass then held that step (the guild's class quest
+# allowance used up, or the shared retry gate waiting out its refusals) no row
+# was written, and the member got no step at all: neither the stood-still
+# hearth, nor its bag trip, nor the walk out of a zone it has outgrown. Both
+# holds are right and stay, but the retry gate's lasts hours and the allowance
+# can pass a member over for many passes, and it stood on one spot meanwhile.
+def below_class_instead(m, refused, inputs, state):
+    """The step a member starts in place of a class quest step the commit
+    refused: the first rung below the class quest, asked once, as if no class
+    step were due. None when the refused step was not a class quest's, when the
+    member is offline, dead, fighting or already walking, when no rung below
+    has a step, or when that step must wait too.
+
+    It is started against its own rung's allowance, so a pass starts no more of
+    any kind than before. A crossing is never started here: the realm's
+    crossing limit refuses many of them, and the class step may be held for
+    that very refusal."""
+    if refused.action != classquest.ACTION:
+        return None
+    if m.name in state.busy or not (m.online and m.alive) or m.in_combat:
+        return None
+    step, _doing, _note, _gear = _roster_member_step(m, inputs, state, class_waits=True)
+    if step is not None:
+        started, allowance = _allowance(
+            step, state.counters, inputs.per_guild, inputs.loops
+        )
+        if not (
+            _rides_across(step)
+            or _step_refusal(m, state.busy, started, allowance, step)
+            or job_walk_held(m, step, inputs.recent)
+        ):
+            return step
+    _release_slots(m.name, state.far, inputs.hunts)
+    return None
+
+
 def isle_crossing_instead(m, busy, started, allowance, counters, level):
     """The level crossing a member off the classic continents starts in place
     of a step refused on its used-up allowance (`started` against
@@ -6934,6 +6992,7 @@ def _quest_first(
     still_for,
     loop=None,
     avoid_zones=(),
+    class_waits=False,
 ):
     """(the member's step as _member_step returns it, or None; the quest
     note): the rungs ahead of upkeep. A stalled class step's level walk, then
@@ -6941,26 +7000,29 @@ def _quest_first(
     has stood on too long (_member_step's docstring has the why). The pet's
     note joins the quest note only once the pet asks nothing. The death-loop
     inputs ride on so the class step holds out of the loop's ground the way
-    the level walk beside it already does."""
+    the level walk beside it already does. `class_waits` leaves the
+    class quest out (_member_step)."""
     first = stalled_level_first(m, leveling, recent, cap, level_room)
     if first is not None:
         return (*first, ""), ""
-    step, doing, quest_note = class_step(
-        m,
-        classes,
-        recent,
-        cap,
-        hunts,
-        now,
-        far,
-        kept,
-        crafters,
-        master,
-        loop=loop,
-        avoid_zones=avoid_zones,
-    )
-    if step is not None or doing:
-        return (step, doing, quest_note, ""), quest_note
+    quest_note = ""
+    if not class_waits:
+        step, doing, quest_note = class_step(
+            m,
+            classes,
+            recent,
+            cap,
+            hunts,
+            now,
+            far,
+            kept,
+            crafters,
+            master,
+            loop=loop,
+            avoid_zones=avoid_zones,
+        )
+        if step is not None or doing:
+            return (step, doing, quest_note, ""), quest_note
     step, doing, pet_note = _pet_first(m, pet, recent, cap, far)
     if step is not None:
         return (step, doing, quest_note, ""), quest_note
@@ -7301,6 +7363,7 @@ def _member_step(
     avoided_zones=(),
     class_reagents=None,
     spell_reagents=None,
+    class_waits=False,
 ):
     """A death loop's way out of its zone first (death_loop_first, #1464),
     then a class quest, then a hunter's first pet, then a hearth out of a
@@ -7342,7 +7405,10 @@ def _member_step(
     A SEAT BELOW THE CAP LEVELS FIRST (levelling_first): of the rungs between
     the class quest and the level walk, only those that block play stay, and
     the walk to Lothos for the Core attunement once the quest admits the seat
-    (attune_step, #4211)."""
+    (attune_step, #4211).
+
+    `class_waits` leaves the class quest rung out, for a member whose class
+    step this pass already held (below_class_instead)."""
     levelling = levelling_first(m)
     found = _loop_first(
         m,
@@ -7378,6 +7444,7 @@ def _member_step(
         still_for,
         loop=loop,
         avoid_zones=avoided_zones,
+        class_waits=class_waits,
     )
     if found is not None:
         return found
@@ -11486,6 +11553,30 @@ def hearth_lands_where_it_stands(m) -> bool:
     if int(m.map_id) != int(home_map):
         return False
     return _yards(m.x, m.y, home_x, home_y) <= HEARTH_HOME_YARDS
+
+
+# The longest reason the stuck list shows for one member.
+STILL_REASON_CHARS = 200
+
+
+def still_reasons(result, still) -> dict:
+    """name -> why a member that has stood still for standstill.STILL_MINUTES
+    got no step in the plan `result`: its class quest hold, else the plan's
+    line for it. The stuck list said "no job offered" of them all (#4431). The
+    member's own name is left out, so one cause reads the same for everybody
+    it holds."""
+    started = {step.holder for step in result.steps}
+    out = {}
+    for name, minutes in (still or {}).items():
+        if int(minutes) < standstill.STILL_MINUTES or name in started:
+            continue
+        hold = str(result.class_holds.get(name) or "")
+        said = "class quest: " + hold if hold else str(result.lines.get(name) or "")
+        said = re.sub(r":%s\b" % re.escape(name), "", said)
+        said = said.removeprefix(name).lstrip(": ")
+        if said:
+            out[name] = said[:STILL_REASON_CHARS]
+    return out
 
 
 def stood_at_home_note(m, still_for, recent, leveling=None, classes=None) -> str:
