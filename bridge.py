@@ -24360,7 +24360,36 @@ class Bridge(discord.Client):
             self._train_walks.pop(walk.name, None)
             return 0
         log.info("%s (walk row %d)", walk.said, row_id)
+        self._free_when_ended("_train_walks", walk.name, row_id,
+                              guildroute.GUILD_STEP_SECONDS)
         return 1
+
+    def _free_when_ended(self, register: str, name: str, row_id: int,
+                         seconds: float) -> None:
+        """Take `name` out of the guild walk register `register` (an attribute of
+        claims.GUILD_WALK_SOURCES) as soon as its row has ended, `seconds` at the
+        latest.
+
+        For a pass that writes a walk and has nothing to do when it ends. A pass
+        that follows its walk releases in that follower's own `finally`. Every
+        other guild pass leaves a registered member alone, so an entry nobody
+        takes out costs the member all its other work (#4486)."""
+        started = getattr(self, register).get(name)
+
+        async def follow() -> None:
+            try:
+                await self._await_corps_answer(row_id, seconds)
+            except pymysql.err.MySQLError:
+                log.exception("guild walk: following row %d for %s failed; it is "
+                              "free for the other passes", row_id, name)
+            finally:
+                # A later walk of the same member is not this one's to end.
+                if getattr(self, register).get(name) == started:
+                    getattr(self, register).pop(name, None)
+
+        task = asyncio.create_task(follow())
+        self._mail_walk_tasks.add(task)
+        task.add_done_callback(self._mail_walk_task_done)
 
     async def _guild_fund_loop(self) -> None:
         """The guild fund (guildfund.py): training letters and the dues refund."""
