@@ -2,25 +2,18 @@
 
 This command is intentionally separate from collection: it can add a comment
 and tick one uniquely matched checkbox, but it never changes issue state.
+
+A batch that meets the standard opens its comment with a `## Ticket evidence`
+section quoting the box and the verdict, so the shared ticket evidence
+workflow ticks it and closes the ticket once no box is left. A batch that
+falls short posts the table alone, and the ticket stays open.
 """
 
 import datetime as dt
 import hashlib
 import json
-import pathlib
-import re
 
-from . import collect, runids
-
-_BATCH = re.compile(r"^[a-f0-9]{6}$")
-_DECREE_ID = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$|^[a-z0-9]$")
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-_CHECKBOX = re.compile(r"^(\s*(?:[-*+] |\d+\. )\[)([ xX])(\].*)$")
-_HOST = re.compile(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b", re.I)
-_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_POD = re.compile(r"\b[a-z0-9-]+-[a-f0-9]{8,10}-[a-z0-9]{5}\b", re.I)
-_RUN_NAME = re.compile(r"\beph-[a-f0-9]{6}-[ct][1-9]\b", re.I)
-_ROLE_NAME = re.compile(r"\b(?:node|pod)\s*(?:name\s*)?[:= ]\s*[a-z0-9-]+", re.I)
+from . import batchstore, collect
 
 
 class ReportError(Exception):
@@ -40,84 +33,19 @@ def _utc(value):
     return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _wanted_pairs(record):
-    wanted = record.get("runs_wanted") or {"control": 3, "treatment": 3}
-    control, treatment = wanted.get("control"), wanted.get("treatment")
-    if (
-        not isinstance(control, int)
-        or isinstance(control, bool)
-        or control < 1
-        or not isinstance(treatment, int)
-        or isinstance(treatment, bool)
-        or treatment < 1
-    ):
-        return None, max(
-            (
-                v
-                for v in (control, treatment)
-                if isinstance(v, int) and not isinstance(v, bool) and v > 0
-            ),
-            default=3,
-        )
-    return (control if control == treatment else None), max(control, treatment)
-
-
-def _safe_reason(reason, private_names=()):
-    text = " ".join(str(reason).split()).replace("|", "/")[:500]
-    if not text:
-        return "[empty reason]"
-    if any(
-        name and re.search(rf"\b{re.escape(name)}\b", text, re.I)
-        for name in private_names
-    ):
-        return "[reason withheld by privacy guard]"
-    if any(
-        pattern.search(text) for pattern in (_HOST, _IPV4, _POD, _RUN_NAME, _ROLE_NAME)
-    ):
-        return "[reason withheld by privacy guard]"
-    return text
-
-
-def _result_verdict(record, run, results):
-    result = results.get(run["run_id"])
-    if not isinstance(result, dict):
-        return "MISSING", None, ["no result received"]
-    verdict = result.get("verdict")
-    if verdict not in ("PASS", "FAIL", "INVALID") or result.get(
-        "decree_sha256"
-    ) != record.get("decree_sha256"):
-        verdict = "INVALID"
-    reasons = result.get("reasons") or []
-    if not isinstance(reasons, list):
-        reasons = ["result reasons were not a list"]
-    return verdict, result, reasons
-
-
-def _checkbox_result(body, target, standard_met, timestamps_complete):
-    if not standard_met:
-        return body, "standard not met"
-    if not timestamps_complete:
-        return body, "missing UTC start time"
-    target = " ".join(str(target).casefold().split())
-    matches = []
-    lines = body.split("\n")
-    for index, line in enumerate(lines):
-        m = _CHECKBOX.match(line)
-        if not m:
-            continue
-        text = " ".join(m.group(3)[1:].casefold().split())
-        # A prefix must end on a word boundary: `foo` never matches `foobar`.
-        if text.startswith(target) and not text[len(target) :][:1].isalnum():
-            matches.append((index, m))
-    if not matches:
-        return body, "no matching checkbox"
-    if len(matches) != 1:
-        return body, "ambiguous checkbox prefix"
-    index, match = matches[0]
-    if match.group(2).casefold() == "x":
-        return body, "already checked"
-    lines[index] = match.group(1) + "x" + match.group(3)
-    return "\n".join(lines), "ticked"
+def _evidence_section(box_text, decree_id, batch_label, pair_count):
+    """The shared `## Ticket evidence` section for a proven box."""
+    return [
+        "## Ticket evidence",
+        "",
+        f"- [x] {box_text}",
+        (
+            f"  Evidence: decree `{decree_id}` (batch {batch_label}) met its standard: "
+            f"every one of {pair_count} control run(s) FAIL and every treatment run PASS, "
+            "with UTC start times; the per-run table follows."
+        ),
+        "",
+    ]
 
 
 def build_report(record, results, job_starts, issue_body, private_names=()):
@@ -131,7 +59,7 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
     box = record.get("box")
     if not isinstance(box, str) or not box.strip():
         raise ReportError("batch has no checkbox box text")
-    pair_count, rows_expected = _wanted_pairs(record)
+    pair_count, rows_expected = batchstore.wanted_pairs(record)
     declared = {
         (run.get("arm"), run.get("n")): run
         for run in record.get("runs", [])
@@ -153,10 +81,12 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
                 run = {
                     "arm": arm,
                     "n": n,
-                    "run_id": runids.run_id(record["batch"], arm, n),
+                    "run_id": batchstore.run_id(record["batch"], arm, n),
                     "source_batch": "not submitted",
                 }
-            verdict, result, why = _result_verdict(record, run, results)
+            verdict, result, why = batchstore.run_verdict(
+                record, results, run["run_id"]
+            )
             if result is None:
                 started = _utc(job_starts.get(run["run_id"]))
             else:
@@ -179,7 +109,7 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
                         "pair": n,
                         "batch_id": run.get("source_batch", record["batch"]),
                         "arm": arm,
-                        "reason": _safe_reason(line, private_names),
+                        "reason": batchstore.safe_reason(line, private_names),
                     }
                 )
     standard_met = bool(
@@ -193,7 +123,7 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
         row["verdict"] == "MISSING" or row["started_at_utc"] != "not recorded"
         for row in rows
     )
-    updated_body, checkbox_status = _checkbox_result(
+    updated_body, checkbox_status, box_text = batchstore.report_checkbox(
         issue_body, box, standard_met, timestamps_complete
     )
     stable_box_state = (
@@ -219,7 +149,12 @@ def build_report(record, results, job_starts, issue_body, private_names=()):
         f"<!-- eph-report:v1 {record['decree_id']} {record['decree_sha256']} "
         f"{batch_label} {report_sha} -->"
     )
-    lines = [
+    lines = (
+        _evidence_section(box_text, record["decree_id"], batch_label, pair_count)
+        if box_text
+        else []
+    )
+    lines += [
         marker,
         "Ephemeral decree batch evidence",
         f"decree_id: {record['decree_id']}",
@@ -271,26 +206,36 @@ class Reporter:
         batch_ids = [batches] if isinstance(batches, str) else list(batches)
         if not batch_ids or len(set(batch_ids)) != len(batch_ids):
             raise ReportError("provide one or more distinct batch ids")
-        records, paths = [], {}
+        records = []
         for batch in batch_ids:
-            if not _BATCH.fullmatch(batch or ""):
+            if not batchstore.BATCH_RE.fullmatch(batch or ""):
                 raise ReportError("each batch must be a six-character hexadecimal id")
-            matches = sorted(
-                pathlib.Path(self.cfg.results_dir).glob(f"*/batch-{batch}.json")
-            )
+            matches = list(batchstore.iter_batches(self.cfg.results_dir, batch))
             if len(matches) != 1:
                 raise ReportError(f"batch {batch} record is missing or ambiguous")
-            record = json.loads(matches[0].read_text(encoding="utf-8"))
+            did, _, record = matches[0]
             if record.get("batch") != batch:
                 raise ReportError("batch record id does not match the requested batch")
-            if record.get("decree_id") != matches[0].parent.name:
+            if record.get("decree_id") != did:
                 raise ReportError("batch record decree does not match its directory")
-            if not _DECREE_ID.fullmatch(record.get("decree_id", "")):
+            if not batchstore._DECREE_ID.fullmatch(record.get("decree_id", "")):
                 raise ReportError("batch decree id is not label-safe")
-            if not _SHA256.fullmatch(record.get("decree_sha256", "")):
+            if not batchstore._SHA256.fullmatch(record.get("decree_sha256", "")):
                 raise ReportError("batch decree hash is invalid")
+            proves = record.get("proves")
+            if isinstance(proves, list):
+                targets = batchstore.normalize_proves(proves)
+                if len(proves) != 1 or len(targets) != 1:
+                    raise ReportError("decree must name exactly one issue proof")
+                target = targets[0]
+                if target.get("repo") != self.cfg.decree_repo:
+                    raise ReportError("report target must be in the decree repository")
+                record = {
+                    **record,
+                    "proves": target.get("issue"),
+                    "box": target.get("criterion"),
+                }
             records.append(record)
-            paths[batch] = matches[0]
         first = records[0]
         if any(
             record.get(field) != first.get(field)
@@ -301,29 +246,18 @@ class Reporter:
 
         results = collect.Collector(self.cfg, self.kube, self.gh, env=self.env).fetch()
         for record in records:
-            for run in record.get("runs", []):
-                if run["run_id"] in results:
-                    continue
-                path = paths[record["batch"]].parent / f"{run['run_id']}.json"
-                if path.exists():
-                    try:
-                        results[run["run_id"]] = json.loads(
-                            path.read_text(encoding="utf-8")
-                        )["result"]
-                    except (KeyError, ValueError, OSError):
-                        results[run["run_id"]] = {
-                            "verdict": "INVALID",
-                            "reasons": ["copied result is unreadable"],
-                        }
+            results.update(
+                batchstore.load_results(self.cfg.results_dir, record, results)
+            )
 
         starts, jobs = {}, []
         for batch in batch_ids:
             selected = self.kube.list(
-                "jobs", selector=f"{runids.JOB_LABEL_BATCH}={batch}"
+                "jobs", selector=f"{batchstore.JOB_LABEL_BATCH}={batch}"
             )
             jobs.extend(selected)
             for job in selected:
-                rid = runids.run_of_job(job)
+                rid = batchstore.run_of_job(job)
                 if rid:
                     starts[rid] = (job.get("status") or {}).get("startTime")
 
@@ -349,7 +283,7 @@ class Reporter:
                     rid = (
                         run["run_id"]
                         if run
-                        else runids.run_id(record["batch"], arm, local_n)
+                        else batchstore.run_id(record["batch"], arm, local_n)
                     )
                     if rid not in results and starts.get(rid) is None:
                         continue
@@ -363,7 +297,7 @@ class Reporter:
                     run = next((r for a, r in local if a == arm), None)
                     if run is None:
                         run = {
-                            "run_id": runids.run_id(record["batch"], arm, local_n),
+                            "run_id": batchstore.run_id(record["batch"], arm, local_n),
                             "arm": arm,
                             "n": pair_index,
                         }
@@ -374,7 +308,7 @@ class Reporter:
 
         issue_number = first.get("proves")
         if not isinstance(issue_number, int) or isinstance(issue_number, bool):
-            raise ReportError("decree must name one issue with numeric proves")
+            raise ReportError("decree must name one issue by number")
         issue = self.gh.issue(self.cfg.decree_repo, issue_number)
         private_names = tuple(getattr(self.cfg, "nodes", {}).keys()) + tuple(
             job.get("metadata", {}).get("name", "") for job in jobs
@@ -390,7 +324,11 @@ class Reporter:
         target = self.cfg.decree_repo
         if preview["updated_issue_body"] != (issue.get("body") or ""):
             self.gh.edit_body(target, issue_number, preview["updated_issue_body"])
-        marker = preview["body"].splitlines()[0]
+        marker = next(
+            line
+            for line in preview["body"].splitlines()
+            if line.startswith("<!-- eph-report:v1 ")
+        )
         already_posted = any(
             marker in (comment.get("body") or "")
             for comment in self.gh.comments(target, issue_number)

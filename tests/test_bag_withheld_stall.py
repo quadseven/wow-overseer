@@ -684,6 +684,53 @@ def _run_vendor_once(queued, at_vendor=True, extra=None):
     return world.sells, me.claims, log.lines
 
 
+class AMemberTheTripLeavesBehind(unittest.TestCase):
+    """#4485: a follower at the floor stood too far off for the leader to fetch.
+    The vendor pass left it out of the trip and recorded no count for it, and the
+    hold keeps a member whose count is unread. The family waited for good."""
+
+    def recorded(self, left_behind):
+        counts = {}
+
+        def note(names, sellable):
+            counts.update({name: sellable.get(name, 0) for name in names})
+
+        blocked = types.SimpleNamespace(left_behind=left_behind)
+        _run_vendor_once(
+            queued=True,
+            extra={
+                "_present_members": lambda names, leader="": ["Oz", "Zug"],
+                "_fetch_free_slots": lambda names: {"Oz": 0, "Zug": 2},
+                "_fetch_vendor_items": lambda names: [
+                    *_vendor_rows(),
+                    *(dict(row, holder="Oz", item_guid=9100) for row in _vendor_rows()),
+                ],
+                "_vendor_seller_fetch_blocks_trip": lambda *a, **kw: blocked,
+                "_note_vendor_sellable": note,
+            },
+        )
+        return counts
+
+    def test_is_recorded_as_selling_nothing(self):
+        self.assertEqual({"Oz": 0, "Zug": 1}, self.recorded(("Oz",)))
+
+    def test_one_the_trip_still_waits_for_keeps_its_count(self):
+        self.assertEqual({"Oz": 1, "Zug": 1}, self.recorded(()))
+
+    def test_the_hold_then_lets_go_of_it(self):
+        free = {"Oz": 0, "Zug": 9}
+        ns = {
+            "bag_pressure": bag_pressure,
+            "_VENDOR_SELLABLE": self.recorded(("Oz",)),
+            "_VISITS_UNCHANGED": {},
+        }
+        _load(["_at_floor", "_vendor_cannot_relieve"], ns)
+        self.assertEqual(frozenset({"Oz"}), ns["_vendor_cannot_relieve"](free, free))
+        # Unread, as before the change, it stays held.
+        ns["_VENDOR_SELLABLE"].clear()
+        self.assertEqual(frozenset(), ns["_vendor_cannot_relieve"](free, free))
+
+
 class TheEconomySellsForAWithheldCampaign(unittest.TestCase):
     def test_the_leader_at_a_vendor_sells_its_junk(self):
         sells, claims, lines = _run_vendor_once(queued=True)

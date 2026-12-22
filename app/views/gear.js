@@ -11,14 +11,15 @@
 //
 // The picked member, the filters and the sort live in the URL query.
 
-import { html, raw, notMeasured, pendingRead, state, classVar } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, pendingRead, state, classVar, plural } from "../ui.js";
 import {
-  liveQuery, setQuery, stateLabel, sectionTabs, gearSeg, head, paperdoll, bindTrees, roleWord,
+  liveQuery, setQuery, stateLabel, sectionTabs, gearSeg, paperdoll, bindTrees, roleWord,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, flipSort, sortHead,
 } from "./_members.js";
 import { mountModels } from "./_model.js";
 import { byName, stateOf } from "../models/roster.js";
 import { guilds } from "../families.js";
+import { jumpToTarget } from "../focus.js";
 
 const SLOT_WORDS = {
   head: "head", neck: "neck", shoulders: "shoulders", back: "back", chest: "chest", wrists: "wrists",
@@ -63,10 +64,25 @@ function legend(arm) {
   return html`<div class="pd-legend">${((arm && arm.sides) || []).map((s) => html`<span class="row"><span class="${"fbar " + s.faction}" aria-hidden="true"></span>${(s.faction === "alliance" ? "Alliance" : s.faction === "horde" ? "Horde" : "Neutral") + " | " + s.family + "'s family, guild " + s.guild}</span>`)}</div>`;
 }
 
+function armorySummary(arm) {
+  const fam = (arm.members || []).filter((m) => m.present);
+  if (!fam.length) return { summary: armoryLine(arm), tone: "warn" };
+  const empty = fam.reduce((s, m) => s + (m.gear.empty_slots || []).length, 0);
+  return { summary: armoryLine(arm), tone: empty > 0 ? "warn" : "ok" };
+}
+
 function paperdollTab(ctx) {
   const arm = ctx.get("/api/armory");
   const wait = pendingRead(arm, 4);
-  if (wait) return html`${head("Members", "the two families, paired by role")}${sectionTabs("gear")}${gearSeg("armory")}${wait}`;
+  if (wait) {
+    const loading = readState(arm) === "loading";
+    return html`${pageHead({
+      title: "Members",
+      aside: "the two families, paired by role",
+      summary: loading ? "Reading family gear..." : html`Family gear is ${notMeasured()}: the world did not answer.`,
+      tone: loading ? "" : "bad",
+    })}${sectionTabs("gear")}${gearSeg("armory")}${wait}`;
+  }
   const a = arm.data;
   const by = byName(a.members || []);
   const order = pairOrder(a);
@@ -93,7 +109,8 @@ function paperdollTab(ctx) {
     const m = by.get(n);
     return html`<button type="button" class="btn btn-secondary" data-jump="${n}" style="color:${classVar(m && m.class)}">${n}</button>`;
   })}</nav>`;
-  return html`${head("Members", "the two families, paired by role", armoryLine(a))}${sectionTabs("gear")}${gearSeg("armory")}${jump}${legend(a)}${pairs}<h2 class="mb-kick">Guildmates</h2>${mates(a, ctx.get("/api/guildgear").data, ctx.get("/api/v2/roster").data)}`;
+  const { summary, tone } = armorySummary(a);
+  return html`${pageHead({ title: "Members", aside: "the two families, paired by role", summary, tone })}${sectionTabs("gear")}${gearSeg("armory")}${jump}${legend(a)}${pairs}<h2 class="mb-kick">Guildmates</h2>${mates(a, ctx.get("/api/guildgear").data, ctx.get("/api/v2/roster").data)}`;
 }
 
 // ---- Upgrades ----------------------------------------------------------------------
@@ -130,28 +147,72 @@ function nextProblem(gg, name) {
   return rows[0] || null;
 }
 
+function upgradesLine(up, gg) {
+  const lvl = up.level === null || up.level === undefined ? notMeasured() : up.level;
+  const now = up.now_count;
+  const nowPart = now === null || now === undefined
+    ? html`${up.name} upgrades at level ${lvl}: ${notMeasured()}.`
+    : now === 0
+      ? html`${up.name} has no upgrades at level ${lvl}.`
+      : html`${up.name} has ${plural(now, "upgrade")} at level ${lvl}.`;
+  const ready = up.ready || {};
+  const pct = ready.pct === null || ready.pct === undefined ? null : Math.round(ready.pct * 100);
+  const readyPart = pct === null
+    ? html`Pre-raid readiness: ${notMeasured()}.`
+    : html`Pre-raid readiness: ${pct}%.`;
+  let guildPart;
+  if (gg && gg.data) {
+    const all = membersOf(gg.data);
+    const flagged = all.filter((m) => (m.flags || []).length > 0).length;
+    guildPart = flagged === 0
+      ? "No guild members are flagged for gear problems."
+      : html`${flagged} of ${plural(all.length, "guild member")} ${flagged === 1 ? "is" : "are"} flagged.`;
+  } else {
+    guildPart = html`Flagged guild members: ${notMeasured()}.`;
+  }
+  return html`${nowPart} ${readyPart} ${guildPart}`;
+}
+
+function upgradesTone(up, gg) {
+  const flagged = gg && gg.data ? membersOf(gg.data).filter((m) => (m.flags || []).length > 0).length : null;
+  if ((flagged !== null && flagged > 0) || (up.now_count !== null && up.now_count !== undefined && up.now_count > 0)) return "warn";
+  if (flagged === 0 && up.now_count === 0) return "ok";
+  return "";
+}
+
 function upgradesTab(ctx) {
   const roster = ctx.get("/api/v2/roster");
   const name = ctx.query.name || "";
-  const top = html`${head("Members", "what each slot can become, now and at 60")}${sectionTabs("gear")}${gearSeg("upgrades")}`;
+  const headFor = (summary, tone) => html`${pageHead({ title: "Members", aside: "what each slot can become, now and at 60", summary, tone })}${sectionTabs("gear")}${gearSeg("upgrades")}`;
   if (!name) {
+    const st = readState(roster);
     const wait = pendingRead(roster, 3);
-    return html`${top}${wait || state("empty", "Pick a member", "Choose a guild member to see their slots.")}`;
+    const summary = st === "loading"
+      ? "Reading roster to pick a member..."
+      : wait
+        ? html`Member upgrades are ${notMeasured()}: the world did not answer.`
+        : "Pick a guild member to inspect available upgrades.";
+    return html`${headFor(summary, wait && st !== "loading" ? "bad" : "")}${wait || state("empty", "Pick a member", "Choose a guild member to see their slots.")}`;
   }
   const up = ctx.get("/api/v2/upgrades?name=" + encodeURIComponent(name));
   if (up.data === undefined && up.error && /404/.test(String(up.error))) {
-    return html`${top}${state("empty", "No such guild member", "Nobody called " + name + " is in a family guild. Names come from the roster the server reports.")}`;
+    return html`${headFor("No guild member named " + name + " was found in the roster.", "warn")}${state("empty", "No such guild member", "Nobody called " + name + " is in a family guild. Names come from the roster the server reports.")}`;
   }
   const wait = pendingRead(up, 4);
-  if (wait) return html`${top}${wait}`;
+  if (wait) {
+    const loading = readState(up) === "loading";
+    const summary = loading ? "Reading upgrades for " + name + "..." : html`Upgrades for ${name} are ${notMeasured()}: the world did not answer.`;
+    return html`${headFor(summary, loading ? "" : "bad")}${wait}`;
+  }
   const q = liveQuery();
   const filter = q.filter || "all", sort = q.usort || "slot";
   const gg = ctx.get("/api/guildgear");
+  const top = headFor(upgradesLine(up.data, gg), upgradesTone(up.data, gg));
   const nxt = nextProblem(gg.data, name);
   const walk = nxt
     ? html`<p class="mb-s gt-walk"><a href="${"#/members/gear/upgrades?name=" + encodeURIComponent(nxt.name)}">Next member with problems: ${nxt.name}</a> <span class="dim">(${(nxt.flags || []).join(", ")})</span></p>`
     : gg.error ? html`<p class="mb-s dim">Next member with problems not measured: the gear read did not answer.</p>` : "";
-  return html`${top}<div class="up-panel">${upgradesHead(up.data, roster.data ? picker(roster.data, name) : "")}${upgradesControls(filter, sort)}<div data-region="upslots">${upgradesBody(up.data, filter, sort)}</div>${upgradesFoot(up.data)}</div>${walk}`;
+  return html`${top}<div class="up-panel">${upgradesHead(up.data, roster.data ? picker(roster.data, name) : "")}${walk}${upgradesControls(filter, sort, (up.data.slots || []).length)}<div data-region="upslots">${upgradesBody(up.data, filter, sort)}</div>${upgradesFoot(up.data)}</div>`;
 }
 
 // ---- Table -------------------------------------------------------------------------
@@ -208,10 +269,44 @@ function problemHit(m, prob) {
   return true;
 }
 
+function guildMembers(gg, q) {
+  const guild = ((q && q.guild) || "").toLowerCase();
+  return membersOf(gg).filter((m) => !guild || (m.guild || "").toLowerCase() === guild);
+}
+
+function gearTableLine(gg, q) {
+  const rows = guildMembers(gg, q);
+  const gSlug = ((q && q.guild) || "").toLowerCase();
+  const guildCount = guilds().length || ((gg && gg.guilds) || []).length;
+  const guildLabel = gSlug
+    ? (rows[0] && rows[0].guild) || (guilds().find((x) => x.slug === gSlug) || {}).name || q.guild
+    : "";
+  const scope = gSlug
+    ? "in " + guildLabel
+    : guildCount === 2 ? "across both guilds" : "across all guilds";
+  if (!rows.length) {
+    return gSlug ? "No members in this guild are in the gear read." : "No guild members are in the gear read.";
+  }
+  const flagged = rows.filter((m) => (m.flags || []).length > 0);
+  const noWeapon = rows.filter((m) => !m.weapon).length;
+  const empty = rows.reduce((s, m) => s + (m.empty || 0), 0);
+  if (!flagged.length) {
+    return empty
+      ? "No members are flagged " + scope + ". " + plural(empty, "slot") + (empty === 1 ? " is" : " are") + " empty across " + plural(rows.length, "member") + "."
+      : "No members are flagged " + scope + ". Every member has a weapon and no empty slots.";
+  }
+  const worst = flagged.slice().sort(worstFirst)[0];
+  const parts = (worst.flags || []).slice();
+  if (worst.empty && !parts.some((f) => /empty/i.test(f))) parts.push(worst.empty + " empty");
+  parts.push("item level " + (worst.avg_item_level ?? "not measured"));
+  return flagged.length + " of " + plural(rows.length, "member") + (flagged.length === 1 ? " is" : " are") + " flagged " + scope + ". " +
+    noWeapon + (noWeapon === 1 ? " has" : " have") + " no weapon and " + plural(empty, "slot") + (empty === 1 ? " is" : " are") + " empty. " +
+    worst.name + " needs attention first: " + parts.join(", ") + ".";
+}
+
 function tableRows(gg, roster, q) {
   const r = byName((roster && roster.members) || []);
-  const guild = (q.guild || "").toLowerCase();
-  let rows = membersOf(gg).filter((m) => !guild || (m.guild || "").toLowerCase() === guild)
+  let rows = guildMembers(gg, q)
     .filter((m) => problemHit(m, q.prob || ""))
     .map((m) => Object.assign({}, m, { _r: r.get(m.name), _state: stateOf(r.get(m.name) || m) }));
   const sort = q.sort || "";
@@ -298,18 +393,38 @@ function sortSelect(q) {
   return html`<label class="gt-sort"><span class="sr-only">Sort gear</span><select class="input" data-gselect aria-label="Sort gear">${extra}${TRIAGE_SORTS.map(([k, label]) => html`<option value="${k}"${k === cur ? raw(" selected") : ""}>${label}</option>`)}</select></label>`;
 }
 
-function problemChips(q) {
+function problemChips(gg, q) {
   const cur = q.prob || "";
-  return html`<div class="row gt-probs" role="group" aria-label="Problem">${PROBLEMS.map(([k, label]) => html`<button type="button" class="chip" data-prob="${k}" aria-pressed="${cur === k ? "true" : "false"}">${label}</button>`)}</div>`;
+  const rows = guildMembers(gg, q);
+  return html`<div class="row gt-probs" role="group" aria-label="Problem">${PROBLEMS.map(([k, label]) => {
+    const n = rows.filter((m) => problemHit(m, k)).length;
+    return html`<button type="button" class="chip" data-prob="${k}" aria-pressed="${cur === k ? "true" : "false"}">${label}<span class="dim mb-s num" data-prob-count>${n}</span></button>`;
+  })}</div>`;
+}
+
+function gearTableTone(gg, q) {
+  const rows = guildMembers(gg, q);
+  if (!rows.length) return "";
+  if (rows.some((m) => !m.weapon)) return "bad";
+  if (rows.some((m) => (m.flags || []).length > 0 || (m.empty || 0) > 0)) return "warn";
+  return "ok";
 }
 
 function tableTab(ctx) {
   const gg = ctx.get("/api/guildgear");
-  const top = html`${head("Members", "every guild member, worst first")}${sectionTabs("gear")}${gearSeg("table")}`;
   const wait = pendingRead(gg, 4);
-  if (wait) return html`${top}${wait}`;
+  if (wait) {
+    const loading = readState(gg) === "loading";
+    return html`${pageHead({
+      title: "Members",
+      aside: "every guild member, worst first",
+      summary: loading ? "Reading guild gear..." : html`Guild gear is ${notMeasured()}: the world did not answer.`,
+      tone: loading ? "" : "bad",
+    })}${sectionTabs("gear")}${gearSeg("table")}${wait}`;
+  }
   const q = liveQuery();
-  return html`${top}<div class="gt-wrap">${guildChips(q)}<div class="row gt-controls">${sortSelect(q)}${problemChips(q)}</div><div data-region="gtable">${tableBody(gg.data, ctx.get("/api/v2/roster").data, q)}</div></div>`;
+  const top = html`${pageHead({ title: "Members", aside: "every guild member, worst first", summary: gearTableLine(gg.data, q), tone: gearTableTone(gg.data, q) })}${sectionTabs("gear")}${gearSeg("table")}`;
+  return html`${top}<div class="gt-wrap">${guildChips(q)}<div class="row gt-controls">${sortSelect(q)}${problemChips(gg.data, q)}</div><div data-region="gtable">${tableBody(gg.data, ctx.get("/api/v2/roster").data, q)}</div></div>`;
 }
 
 function bindTable(main, ctx) {
@@ -317,9 +432,26 @@ function bindTable(main, ctx) {
   if (!wrap) return;
   const region = wrap.querySelector("[data-region=gtable]");
   const redraw = (next) => {
-    region.innerHTML = tableBody(ctx.get("/api/guildgear").data, ctx.get("/api/v2/roster").data, next).s;
+    const gg = ctx.get("/api/guildgear").data;
+    region.innerHTML = tableBody(gg, ctx.get("/api/v2/roster").data, next).s;
     wrap.querySelectorAll("[data-guild]").forEach((c) => c.setAttribute("aria-pressed", String(c.getAttribute("data-guild") === (next.guild || ""))));
-    wrap.querySelectorAll("[data-prob]").forEach((c) => c.setAttribute("aria-pressed", String((c.getAttribute("data-prob") || "") === (next.prob || ""))));
+    const gRows = guildMembers(gg, next);
+    wrap.querySelectorAll("[data-prob]").forEach((c) => {
+      const k = c.getAttribute("data-prob") || "";
+      c.setAttribute("aria-pressed", String(k === (next.prob || "")));
+      const cnt = c.querySelector && c.querySelector("[data-prob-count]");
+      if (cnt) cnt.textContent = String(gRows.filter((m) => problemHit(m, k)).length);
+    });
+    const line = main.querySelector(".page-head .summary");
+    if (line) {
+      line.textContent = gearTableLine(gg, next);
+      const tone = gearTableTone(gg, next);
+      if (typeof line.setAttribute === "function") {
+        if (tone) line.setAttribute("data-tone", tone);
+        else if (typeof line.removeAttribute === "function") line.removeAttribute("data-tone");
+      }
+      line.className = tone ? "summary summary-" + tone : "summary";
+    }
     const note = wrap.querySelector(".gt-note");
     if (note) note.innerHTML = gearNote(next).s;
     const sel = wrap.querySelector("[data-gselect]");
@@ -383,8 +515,7 @@ export default {
     mountModels(main);
     main.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => {
       const el = document.getElementById("armory-" + b.getAttribute("data-jump"));
-      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (el) el.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start", inline: "start" });
+      if (el) jumpToTarget(el, { smooth: true, block: "start", inline: "start" });
     }));
   },
 };

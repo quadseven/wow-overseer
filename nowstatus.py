@@ -94,6 +94,22 @@ READ_SQL = (
 KEEP_HOURS = 6
 # An identical step seen again inside this window is the same step, bumped.
 SAME_STEP_SECONDS = 900
+# A vendor wait's sightings come at most every 600 s (the say-once line, bridge
+# _VENDOR_REACH_SAID_SECONDS) on a 300 s vendor cycle, so one wait can sit 900 to
+# 1800 s between its rows (dev realm 2026-12-07: 14 of 51 gaps). Its window is
+# the trip's own bound, so one wait keeps one clock.
+VENDOR_WAIT_CONTINUITY_SECONDS = 1800
+MAX_CONTINUITY_SECONDS = max(SAME_STEP_SECONDS, VENDOR_WAIT_CONTINUITY_SECONDS)
+
+
+def continuity_seconds(kind: str) -> int:
+    """How long an identical step still counts as the same step. One rule for
+    every kind; only the vendor wait has the longer window."""
+    if kind == "no_vendor":
+        return VENDOR_WAIT_CONTINUITY_SECONDS
+    return SAME_STEP_SECONDS
+
+
 # A step older than this no longer describes what the character is doing now.
 FRESH_SECONDS = 600
 # Guild jobs sleep this long after each pass. Keep an idle roster's last

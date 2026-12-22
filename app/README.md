@@ -22,6 +22,7 @@ empty list means no zone met the routing threshold on the sampled member's map.
 | `models/<payload>.js` | One read model per payload the views share: `roster.js` (/api/v2/roster), `guildruns.js` (/api/guildruns), `wall.js` (/api/wall), `guild.js` (/api/v2/guild). Each turns a read into named accessors, and answers null (not measured) until the read is ready. Tested under node in `tests/test_app_models.py`. |
 | `models/gaming.js` | The Gaming aggregate: family state, guild readiness, Major Moments, the latest recap and the section's refresh state. |
 | `tooltip.js` | The one item tooltip, for any element with `data-item="<entry>"`. It reads `/api/item`. |
+| `modal.js` | Shared modal controller: stacked `inert` containment, `Tab`/`Shift+Tab` focus trap, `Escape` dismissal, and `hashchange` cleanup. |
 | `search.js` | The search dialog and `addProvider(fn)`. |
 | `tabstrip.js` | A view's tab strip on a phone: a new page scrolls its lit tab into view, and a redraw keeps where the reader scrolled the strip. |
 | `scrollanchor.js` | Keeping the reader's place across a redraw by content, not pixels: the element at the reader's line, named as a child-index path plus offset before the swap and found again after it. Pure functions, tested under node. |
@@ -71,6 +72,15 @@ export default {
 The `ctx` passed to every method is `{view, section, params, query, hash, get, isPhone, previousVisit}`.
 
 - `render` is called again whenever one of its reads answers with new data. The scroll position and the focused input are kept across the redraw.
+- Every view opens with `pageHead` from `ui.js`, which renders one `<header class="page-head">` with an `<h1>` title and a one-line plain-language status summary (`<p class="summary">`) above tabs, charts, and detail tables. Pass positional `pageHead(title, summary, extra, cls)` or a structured options object:
+  - `title`: page heading rendered in `<h1>`.
+  - `summary`: plain-language status sentence derived from server reads, or `notMeasured()` when the server cannot report status yet.
+  - `tone`: optional subtle status accent on `<p class="summary">` (`"ok"`, `"warn"`, or `"bad"`; omitted or unrecognized values stay neutral).
+  - `back`: optional back link above the title row, either `{href, label}` (rendered with a left arrow) or pre-built `html` markup.
+  - `aside`: optional inline facts or counts beside `<h1>` (for example `"40 seats"`).
+  - `actions`: optional right-aligned controls or segmented switcher (`.seg`) on the title row; wraps cleanly on phone viewports with 44px minimum tap height.
+  - `extra`: optional markup rendered below `<p class="summary">`.
+  - `cls`: optional extra class name on `<header class="page-head">`.
 - Keep filter and sort state in the URL query (`#/members?stuck=1&sort=level&dir=asc`), so every view state can be linked. A sortable table header is `sortHead` from `views/_members.js`: clicking the column already sorted reverses it (`flipSort`).
 - Polling stops while the page is hidden, and every read is asked again at once when the page comes back on screen or the network comes back.
 
@@ -90,4 +100,4 @@ The view refreshes daily while visible and refreshes at once when the page retur
 - **Copy:** ASCII only, no em dashes, sentence case.
 - **Accessibility:** taps are at least 44px, focus is the 2px accent outline, body text contrast is at least 4.5:1, and nothing scrolls sideways at 375px.
 - **Items:** draw an item with `item({entry, name, quality, icon, mark})`. The tooltip comes for free on hover, focus and tap.
-- **New data** goes under `/api/v2/` as a module in `apiv2/` with a `ROUTES` table and unit tests.
+- **New data** goes under `/api/v2/` as a module in `apiv2/` with a `ROUTES` table and unit tests. The one exception is a composed page read under `/api/v3/` (a module in `apiv3/`, same `ROUTES` table and tests): one envelope per page, the shell's facts inside it, every verdict decided by the server, and null for anything not measured. A v3 read composes the v2 and v1 reads that exist; it is never where a new fact is first read from the realm.

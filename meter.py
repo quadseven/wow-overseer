@@ -19,7 +19,7 @@ _COUNTS = ("damage", "dps", "healing", "hps", "taken", "threat_pct")
 def _int(value, default: int = 0) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

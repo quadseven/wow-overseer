@@ -70,7 +70,8 @@ class NoBuilderSaysUnknownPlace(unittest.TestCase):
         """Every string a builder can return (docstrings and comments aside)
         and every line of the app's code."""
         found = []
-        for path in sorted(HERE.glob("*.py")) + sorted((HERE / "apiv2").glob("*.py")):
+        folders = (HERE, HERE / "apiv2", HERE / "fixprobes")
+        for path in (p for folder in folders for p in sorted(folder.glob("*.py"))):
             for text in _strings(path):
                 if "unknown place" in text:
                     found.append("%s: %s" % (path.name, text))

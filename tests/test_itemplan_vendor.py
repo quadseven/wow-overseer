@@ -855,6 +855,11 @@ class ProtectedStockTest(unittest.TestCase):
         self.assertEqual(held, [])
 
 
+# The nearest vendor's (entry, dx, dy, dz), inside the module's 5 yard sell
+# reach (#4222), so "at a counter" here is what each fake town says.
+IN_REACH = (1275, 2.3, 1.1, 0.1)
+
+
 def import_bridge():
     discord = types.ModuleType("discord")
     discord.Client = object
@@ -908,6 +913,7 @@ class RouteSalesAtTheBridgeTest(unittest.TestCase):
                 "_fetch_town",
                 side_effect=lambda n: types.SimpleNamespace(vendor=n in at_counter),
             ),
+            mock.patch.object(bridge, "_nearest_vendor_reading", return_value=IN_REACH),
             mock.patch.object(
                 bridge, "_insert_sell", side_effect=lambda c: written.append(c) or 1
             ),

@@ -262,10 +262,14 @@ class TheGuildReadsAreHandlers(unittest.TestCase):
             ) as recent,
             mock.patch.object(map_server.guildrun, "page", return_value={"recent": []}),
             mock.patch.object(map_server.guildrun, "with_stories") as stories,
+            mock.patch.object(
+                map_server.guildrun, "resting_doors", return_value=["door"]
+            ) as resting,
         ):
             got = map_server.Handler._guild_runs.__wrapped__({}, ctx)
-        self.assertEqual(got, (200, {"recent": []}))
+        self.assertEqual(got, (200, {"recent": [], "resting": ["door"]}))
         self.assertIs(recent.call_args.args[0], ctx.read)
+        resting.assert_called_once_with(ctx.read)
         self.assertIs(stories.call_args.args[0], ctx.read)
 
     def test_the_seats_read_through_the_request_reader(self):
@@ -722,6 +726,10 @@ class TheStateReadsAreHandlers(unittest.TestCase):
         self.families.families.return_value = {"a": ["Grug"]}
         self.families.names.return_value = ["Grug"]
         self.addCleanup(families.stop)
+        # /api/decree keeps a shared build now (#3624); another module's answer
+        # must not stand in for this one's.
+        map_server.SHARED_READS.clear()
+        self.addCleanup(map_server.SHARED_READS.clear)
 
     def test_a_failed_read_leaves_the_handler(self):
         for path, name, fetch, _what in STATE_READS:
@@ -771,6 +779,7 @@ class TheStateReadsAreHandlers(unittest.TestCase):
     def test_no_order_is_an_inactive_director(self):
         with (
             mock.patch.object(map_server, "_read_watch_order", return_value=None),
+            mock.patch.object(map_server, "_read_watch_state", return_value=None),
             mock.patch.object(
                 map_server.director, "mandate_active", return_value=False
             ),

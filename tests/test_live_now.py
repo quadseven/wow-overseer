@@ -159,12 +159,14 @@ console.log(JSON.stringify({hidden, asked, paces: pending()}));""",
         calls = re.findall(r"api\.watch\(([^;]*)\);", main)
         self.assertEqual(len(calls), 2, calls)
         for call in calls:
-            self.assertTrue(call.endswith(", module.quick"), call)
+            parts = [p.strip() for p in call.split(",")]
+            self.assertGreaterEqual(len(parts), 3, call)
+            self.assertEqual(parts[2], "module.quick", call)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
 class TheNowView(unittest.TestCase):
-    def test_report_reads_each_guild_and_series_every_thirty_seconds(self):
+    def test_report_reads_each_guild_without_series_every_thirty_seconds(self):
         got = run(
             "views/now.js",
             "const V = M.default; console.log(JSON.stringify({reads: V.reads({}), every: V.every}));",
@@ -173,8 +175,8 @@ class TheNowView(unittest.TestCase):
         self.assertEqual(got["every"], 30000)
         self.assertIn("/api/v2/guild?guild=cave", got["reads"])
         self.assertIn("/api/v2/guild?guild=bonkers", got["reads"])
-        self.assertIn("/api/v2/series?guild=cave", got["reads"])
-        self.assertIn("/api/v2/series?guild=bonkers", got["reads"])
+        self.assertNotIn("/api/v2/series?guild=cave", got["reads"])
+        self.assertNotIn("/api/v2/series?guild=bonkers", got["reads"])
 
     def test_the_realm_strip_is_polled_faster_than_the_rest(self):
         got = run(

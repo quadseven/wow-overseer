@@ -361,9 +361,31 @@ def armor_counts(row: dict, wearer: Wearer, stats: dict) -> bool:
     )
 
 
+# WHAT A PIECE IS WORTH IS KEPT (#3992). `choose` judges every worn piece
+# again for each candidate, and `wanted_by` and the routing passes call it
+# per candidate and per member, so the same piece was valued thousands of
+# times a pass and gear scoring held the bridge's one core. The answer reads
+# only the row, the wearer, the hand and the item book, so it is kept by all
+# of the row's columns and values, the wearer, the hand and the book. The
+# book is held in the kept answer, so its id cannot be reused while kept.
+_VALUES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+_DRIVE_SCORES = gearscore.BoundedMemo(gearscore.MEMO_LIMIT // 2)
+
+
+def _row_key(row: dict) -> tuple:
+    return (tuple(row), tuple(row.values()))
+
+
 def value(row: dict, wearer: Wearer, key: str = "", book=None) -> tuple:
     """(gear score, role score, armor tier) of one piece for this member, in hand `key`."""
-    if row is None or resistance_only(row, book):
+    if row is None:
+        return (0.0, 0.0, 0)
+    memo_key = (_row_key(row), wearer, key, id(book))
+    return _VALUES.get(memo_key, lambda: (book, _value(row, wearer, key, book)))[1]
+
+
+def _value(row: dict, wearer: Wearer, key: str, book) -> tuple:
+    if resistance_only(row, book):
         return (0.0, 0.0, 0)
     stats = stats_of(row, book)
     if "armor" in stats and not armor_counts(row, wearer, stats):
@@ -589,17 +611,28 @@ def _said(new: tuple, old: tuple, wearer: Wearer) -> str:
     )
 
 
+def _by_group(rows, column: str, groups: dict) -> dict:
+    """group -> the rows whose `column` names it, each in `rows` order: one
+    walk over the rows, not one per group (#3992)."""
+    out: dict = {}
+    for row in rows:
+        group = groups.get(_int(row.get(column)))
+        if group is not None:
+            out.setdefault(group, []).append(row)
+    return out
+
+
 def _singles(wearer, worn, carried, book) -> list:
     out = []
+    worn_in = _by_group(worn, "equipment_slot", WORN_GROUP)
+    carried_in = _by_group(carried, "inventory_type", SINGLE)
     for group in sorted(set(SINGLE.values())):
-        on = [r for r in worn if WORN_GROUP.get(_int(r.get("equipment_slot"))) == group]
+        on = worn_in.get(group, [])
         old_row = on[0] if on else None
         key = _KEY.get(_int((old_row or {}).get("inventory_type")), "")
         old = value(old_row, wearer, key, book)
         best = None
-        for row in carried:
-            if SINGLE.get(_int(row.get("inventory_type"))) != group:
-                continue
+        for row in carried_in.get(group, ()):
             if refusal(row, wearer):
                 continue
             v = value(row, wearer, _KEY.get(_int(row.get("inventory_type")), ""), book)
@@ -770,10 +803,15 @@ def _hand_sets(wearer, pool: _HandPool, book) -> list:
     sets = []
     if not need_shield:
         sets += [((row, None), _main_value(row, wearer, book)) for row in pool.twos]
-    for m in pool.mains + [None]:
-        for o in pool.offs + [None]:
+    # Each hand's piece is valued once, not once per set it is in: the sets
+    # are every main beside every off-hand piece (#3992).
+    mains = [(m, _main_value(m, wearer, book)) for m in pool.mains] + [(None, None)]
+    offs = [(o, _off_value(o, wearer, book)) for o in pool.offs] + [(None, None)]
+    for m, m_value in mains:
+        for o, o_value in offs:
             if _set_allowed(m, o, pool, need_shield):
-                sets.append(((m, o), _set_value(m, o, wearer, book)))
+                parts = [v for v in (m_value, o_value) if v is not None]
+                sets.append(((m, o), _total(parts)))
     return sets
 
 
@@ -1149,8 +1187,15 @@ def _drive_property(row: dict, book=None) -> tuple:
 def drive_score(row: dict, role: str, book=None) -> tuple:
     """(score, floor): what the module's GearScore gives this piece for this
     role, and whether that number is only a floor. An unknown role scores
-    (0.0, True): no opinion the comparison may act on."""
-    if row is None or resistance_only(row, book):
+    (0.0, True): no opinion the comparison may act on. Kept like `value`."""
+    if row is None:
+        return 0.0, False
+    memo_key = (_row_key(row), role, id(book))
+    return _DRIVE_SCORES.get(memo_key, lambda: (book, _drive_score(row, role, book)))[1]
+
+
+def _drive_score(row: dict, role: str, book) -> tuple:
+    if resistance_only(row, book):
         return 0.0, False
     weights = statweights.stat_weights(role)
     if not weights:

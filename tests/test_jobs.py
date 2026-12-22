@@ -144,7 +144,10 @@ class TheWriteGuard(unittest.TestCase):
                 continue
             why = jobs.why_not(mode)
             self.assertIn(mode, why)
-            self.assertIn("3338", why)
+            # The recorded private work item's provenance token; the refusal
+            # sentence that carries it was scrubbed (#4055 chunk 4), and the
+            # token is stable.
+            self.assertIn("tracker-f3ef4205", why)
             for wired in jobs.IMPLEMENTED:
                 self.assertIn(wired, why, mode)
 

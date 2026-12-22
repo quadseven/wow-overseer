@@ -6,13 +6,17 @@
 
 import { html, raw } from "./ui.js";
 import { families, guilds } from "./families.js";
+import { openModal } from "./modal.js";
 
 const providers = [];
 let scrim = null;
 let input = null;
 let list = null;
+let status = null;
+let shortcutBtn = null;
+let slashEnabled = true;
+let modal = null;
 let seq = 0;
-let lastFocus = null;
 
 export function addProvider(fn) { providers.push(fn); }
 
@@ -52,11 +56,15 @@ function ensure() {
   scrim.className = "scrim search-scrim";
   scrim.hidden = true;
   scrim.innerHTML = html`<div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
-<div class="search-row"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input type="search" placeholder="Character, item, quest or dungeon" aria-label="Search" aria-controls="search-results" autocomplete="off" enterkeyhint="go"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
-<div class="search-results" id="search-results" role="listbox" aria-label="Results"></div></div>`.s;
+<div class="search-row"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" placeholder="Character, item, quest or dungeon" aria-label="Search" autocomplete="off" enterkeyhint="go"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
+<div class="search-status sr-only" role="status" aria-live="polite"></div>
+<div class="search-results" id="search-results" role="listbox" aria-label="Results"></div>
+<div class="search-foot"><button type="button" class="btn btn-ghost search-shortcut-btn" data-action="slash-shortcut" data-slot="slash-toggle" aria-pressed="true">Slash shortcut: On</button><span class="search-hint">Ctrl+K / Cmd+K</span></div></div>`.s;
   document.body.appendChild(scrim);
   input = scrim.querySelector("input");
   list = scrim.querySelector(".search-results");
+  status = scrim.querySelector(".search-status");
+  shortcutBtn = scrim.querySelector('[data-slot="slash-toggle"]');
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim || e.target.closest("[data-close]")) close();
     else if (e.target.closest(".search-hit")) close(true);
@@ -67,6 +75,19 @@ function ensure() {
 
 function hits() { return Array.from(list.querySelectorAll(".search-hit")); }
 
+function setActive(all, index) {
+  if (!all.length || index < 0 || index >= all.length) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    return;
+  }
+  all.forEach((a, k) => a.setAttribute("aria-selected", k === index ? "true" : "false"));
+  input.setAttribute("aria-expanded", "true");
+  const id = all[index].id || (typeof all[index].getAttribute === "function" ? all[index].getAttribute("id") : "");
+  if (id) input.setAttribute("aria-activedescendant", id);
+  else input.removeAttribute("aria-activedescendant");
+}
+
 function onKey(e) {
   const all = hits();
   const i = all.findIndex((a) => a.getAttribute("aria-selected") === "true");
@@ -74,13 +95,11 @@ function onKey(e) {
     e.preventDefault();
     if (!all.length) return;
     const j = e.key === "ArrowDown" ? Math.min(all.length - 1, i + 1) : Math.max(0, i - 1);
-    all.forEach((a, k) => a.setAttribute("aria-selected", k === j ? "true" : "false"));
-    all[j].scrollIntoView({ block: "nearest" });
+    setActive(all, j);
+    if (typeof all[j].scrollIntoView === "function") all[j].scrollIntoView({ block: "nearest" });
   } else if (e.key === "Enter") {
     const pick = all[i >= 0 ? i : 0];
     if (pick) { e.preventDefault(); location.hash = pick.getAttribute("href"); close(true); }
-  } else if (e.key === "Escape") {
-    e.preventDefault(); close();
   }
 }
 
@@ -101,36 +120,69 @@ export function orderGroups(groups) {
 }
 
 function renderGroups(groups) {
-  return groups.map((g) => html`<div class="search-group">${g.label}</div>${g.rows.map((r) => html`<a class="search-hit" role="option" aria-selected="false" href="${r.href}"${r.item ? raw(' data-item="' + Number(r.item) + '"') : ""}><span class="name"${r.color ? html` style="color:${r.color}"` : ""}>${r.name}</span><span class="sub">${r.sub || ""}</span></a>`)}`).join("");
+  let idx = 0;
+  return groups.map((g) => html`<div class="search-group">${g.label}</div>${g.rows.map((r) => html`<a class="search-hit" id="${"search-hit-" + (idx++)}" role="option" aria-selected="false" href="${r.href}"${r.item ? raw(' data-item="' + Number(r.item) + '"') : ""}><span class="name"${r.color ? html` style="color:${r.color}"` : ""}>${r.name}</span><span class="sub">${r.sub || ""}</span></a>`)}`).join("");
 }
 
 async function run(text) {
   const q = text.trim().toLowerCase();
   const mine = ++seq;
   if (!q) {
+    if (status) status.textContent = "";
     // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
     list.innerHTML = renderGroups([{ label: "Quick", rows: QUICK_ROWS }]);
-    const first = hits()[0];
-    if (first) first.setAttribute("aria-selected", "true");
+    setActive(hits(), 0);
     return;
   }
   const answers = await Promise.all(providers.map((p) => Promise.resolve().then(() => p(q)).catch(() => [])));
-  if (mine !== seq) return;
+  if (mine !== seq || !isOpen()) return;
   const groups = orderGroups(answers.flat().filter((g) => g && g.rows && g.rows.length));
   if (!groups.length) {
-    list.innerHTML = html`<div class="search-note">Nothing matches "${text.trim()}".</div>`.s;
+    const msg = 'Nothing matches "' + text.trim() + '".';
+    list.innerHTML = html`<div class="search-note">${msg}</div>`.s;
+    if (status) status.textContent = msg;
+    setActive([], -1);
     return;
   }
+  if (status) status.textContent = "";
   // nosemgrep: elder-js-unescaped-html-sink -- renderGroups escapes every field via ui.js html tag
   list.innerHTML = renderGroups(groups);
-  const first = hits()[0];
-  if (first) first.setAttribute("aria-selected", "true");
+  setActive(hits(), 0);
+}
+
+export function syncShortcut(on) {
+  slashEnabled = on !== false;
+  if (!shortcutBtn) return;
+  shortcutBtn.setAttribute("aria-pressed", slashEnabled ? "true" : "false");
+  shortcutBtn.textContent = "Slash shortcut: " + (slashEnabled ? "On" : "Off");
+}
+
+export function shouldOpenSearchKey(e, opts) {
+  const o = opts || {};
+  if (!e || o.isOpen) return false;
+  const key = String(e.key || "");
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && key.toLowerCase() === "k") return true;
+  if (key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (o.slashEnabled === false) return false;
+  const active = o.activeElement;
+  const tag = (active && active.tagName) || "";
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || (active && active.isContentEditable)) return false;
+  return true;
 }
 
 export function open() {
   ensure();
-  lastFocus = document.activeElement;
+  syncShortcut(slashEnabled);
+  const prev = document.activeElement;
   scrim.hidden = false;
+  if (!modal) {
+    modal = openModal({
+      scrim,
+      dialog: scrim.querySelector(".search-box") || scrim,
+      onClose: (opts) => close(opts && opts.quiet),
+      returnFocus: prev,
+    });
+  }
   input.value = "";
   run("");
   // Focus now, not on a timer: whatever is typed straight after "/" goes to
@@ -143,7 +195,15 @@ export function open() {
 export function close(navigated) {
   if (!scrim || scrim.hidden) return;
   scrim.hidden = true;
-  if (!navigated && lastFocus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+  if (input) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  if (modal) {
+    const m = modal;
+    modal = null;
+    m.close({ quiet: !!navigated });
+  }
 }
 
 export function isOpen() { return !!scrim && !scrim.hidden; }

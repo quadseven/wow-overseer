@@ -6,6 +6,7 @@ import { html, duration, plural, classVar, memberHref } from "../ui.js";
 import { peek } from "../api.js";
 import { since, clock } from "../models/time.js";
 import { guildRuns, formedAt, endedAt, lastAt, bossText, chose, cause } from "../models/guildruns.js";
+import { openModal } from "../modal.js";
 
 export function titleCase(s) {
   return String(s || "").replace(/(^|[\s-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
@@ -138,19 +139,18 @@ export function stepRows(list) {
 
 // ---- the phone's bottom sheet --------------------------------------------
 
-let open = null; // {scrim, back}
+let open = null; // {scrim, modal}
 
-export function closeSheet() {
+export function closeSheet(quiet) {
   if (!open) return;
-  const { scrim, back, onKey } = open;
+  const { scrim, modal } = open;
   open = null;
-  document.removeEventListener("keydown", onKey);
   scrim.remove();
-  if (back && back.isConnected) back.focus({ preventScroll: true });
+  if (modal) modal.close({ quiet: !!quiet });
 }
 
 export function openSheet(r, back) {
-  closeSheet();
+  closeSheet(true);
   const guild = r.guild || "";
   const scrim = document.createElement("div");
   scrim.className = "scrim g-run-scrim";
@@ -163,15 +163,21 @@ ${seatChips(r)}
 <div class="g-steps">${stepRows(steps(r))}</div>
 <div class="g-sheet-actions"><a class="btn btn-secondary" href="${runHref(r)}" data-sheet="close">Full page</a><button type="button" class="btn btn-primary" data-sheet="close">Close</button></div>
 </div>`.s;
-  const onKey = (e) => { if (e.key === "Escape") closeSheet(); };
   scrim.addEventListener("click", (e) => {
-    if (e.target === scrim || e.target.closest('[data-sheet="close"]')) closeSheet();
+    if (e.target === scrim || e.target.closest('[data-sheet="close"]')) {
+      const link = e.target.closest('a[data-sheet="close"]');
+      closeSheet(!!link);
+    }
   });
-  document.addEventListener("keydown", onKey);
-  // Known before it is on the page, so anything that closes it from here on
-  // finds it.
-  open = { scrim, back, onKey };
   document.body.appendChild(scrim);
+  const modal = openModal({
+    scrim,
+    dialog: scrim.querySelector(".g-run-sheet") || scrim,
+    onClose: (opts) => closeSheet(opts && opts.quiet),
+    returnFocus: back,
+  });
+  // Known before focus moves, so anything that closes it from here on finds it.
+  open = { scrim, modal };
   const first = scrim.querySelector("button");
   if (first) first.focus({ preventScroll: true });
 }

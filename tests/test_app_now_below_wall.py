@@ -249,31 +249,29 @@ def full_reads(
         "/api/live": live,
         "/api/spectate": spectate,
         "/api/v2/operator": {"enabled": operator_on},
-        "/api/v2/stuck": {
-            "checked_at": 1000,
-            "members": [
-                {
-                    "name": "Zug",
-                    "step": "walking",
-                    "blocker": "waiting",
-                    "since": 100,
-                    "kind": "stall",
-                },
-                {
-                    "name": "Og",
-                    "step": "bags",
-                    "blocker": "bag room",
-                    "since": 400,
-                    "kind": "hold",
-                },
-            ],
-        },
         "/api/v2/roster": {
             "checked_at": 1000,
             "members": [
                 {"name": "Grug", "guild": "Cave", "life": "ghost", "online": True},
-                {"name": "Og", "guild": "Cave", "life": "dead", "online": True},
+                {
+                    "name": "Og",
+                    "guild": "Cave",
+                    "life": "dead",
+                    "online": True,
+                    "stuck": True,
+                    "stuck_kind": "hold",
+                    "since": 400,
+                },
                 {"name": "Pogg", "guild": "Cave", "life": "alive", "online": True},
+                {
+                    "name": "Zug",
+                    "guild": "Bonkers",
+                    "life": "alive",
+                    "online": True,
+                    "stuck": True,
+                    "stuck_kind": "stall",
+                    "since": 100,
+                },
             ],
         },
         "/api/v2/guild?guild=cave": {
@@ -357,20 +355,18 @@ class SingleStatementRule(unittest.TestCase):
         self.assertFalse([n for n in fold.walk() if "runcard" in n.classes])
         self.assertFalse([n for n in fold.walk() if "arow" in n.classes])
 
-    def test_each_problem_count_appears_once_with_one_needs_sentence(self):
-        text = self.tree.root.all_text()
-        self.assertEqual(text.count("1 family stalled"), 1)
-        self.assertEqual(text.count("2 stuck"), 1)
-        self.assertEqual(text.count("2 ghosts"), 1)
-        # One link per problem.
+    def test_each_problem_has_one_chip_link_and_one_unified_summary(self):
+        # One link per problem, no duplicate Attention list or separate needs-note.
         self.assertEqual(self.markup.count('href="#/members?stuck=1"'), 1)
         self.assertEqual(self.markup.count('href="#/members?ghost=1"'), 1)
-        # Ghost names and longest stuck in one sentence under the chips.
-        (note,) = self.tree.find("needs-note")
-        note_text = note.all_text()
-        self.assertIn("Grug, Og", note_text)
-        self.assertIn("longest stuck", note_text)
-        self.assertIn("1 leads a stalled family", note_text)
+        self.assertEqual(self.tree.find("needs-note"), [])
+        # Ghost names and longest stuck folded into the page-head summary.
+        (summary,) = self.tree.find("summary")
+        summary_text = summary.all_text()
+        self.assertIn("1 family stalled", summary_text)
+        self.assertIn("2 ghosts (Grug, Og)", summary_text)
+        self.assertIn("2 stuck (longest ", summary_text)
+        self.assertIn("1 leads a stalled family", summary_text)
 
 
 @needs_node

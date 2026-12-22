@@ -1,4 +1,4 @@
-"""A need becomes a name, and only when it is unambiguous (infra#2829).
+"""A need becomes a name, and only when it is unambiguous (tracker-21331e4f).
 
 Same bar kin.py's plea parsing sets for itself: the near-misses are worth as
 much as the hits, because a false positive here is a fabricated voice line in
@@ -38,7 +38,7 @@ class ParseAskTest(unittest.TestCase):
         """Asked by somebody who is not the crafter, every time.
 
         This used to ask as Grug for all fourteen products, which since
-        infra#3197 is Grug asking Grug for a sword - self-address, and now
+        tracker-f28d2174 is Grug asking Grug for a sword - self-address, and now
         correctly no ask at all. The asker moved rather than the assertion:
         who makes what is the thing under test, and it has not changed.
         """
@@ -111,7 +111,7 @@ class ParseAskTest(unittest.TestCase):
 
 
 class SelfAddressTest(unittest.TestCase):
-    """Nobody answers themselves (infra#3197).
+    """Nobody answers themselves (tracker-f28d2174).
 
     The captured loop, verbatim from `overseer_chat`: one sentence, 58 times
     in three minutes, because Og's own answer parsed as a fresh ask whose
@@ -147,7 +147,7 @@ class SelfAddressTest(unittest.TestCase):
 
 
 class HandoverIsNotARequestTest(unittest.TestCase):
-    """materials.py's own line carries both trigger words (infra#3197)."""
+    """materials.py's own line carries both trigger words (tracker-f28d2174)."""
 
     def test_a_character_narrating_its_own_handover_asks_nothing(self):
         self.assertIsNone(

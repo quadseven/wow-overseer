@@ -9,12 +9,14 @@ again: the member stood at its home out of the loop's zone, the loop rung
 returned None, and its own wandering took it back into the zone it had left.
 """
 
+import dataclasses
 import unittest
 
 import deathloop
 import guildjobs
 import guildlevel
 import guildroute
+import levelroute
 from test_guildlevel_open_quests import (
     HILLSBRAD,
     QUESTS,
@@ -129,6 +131,67 @@ class TheResumedWalk(unittest.TestCase):
                 at_home(), loop_of(), (hearthed(8), refused_walk(8)), None, CAP
             )
         )
+
+
+class TheCappedMembersWalk(unittest.TestCase):
+    """A capped member's walk on comes from a second chooser when the ordinary
+    one refuses (guildjobs._capped_hub_choice). It keeps the same zones out."""
+
+    RECENT = (hearthed(8), refused_walk(8))
+
+    def world(self):
+        # Open quests unread, so the quest bands alone decide: the hubs below
+        # the cap's own bands are the second chooser's.
+        return guildlevel.world(QUESTS, master_rows())
+
+    def hub_zone(self, leveling=None, avoided=()):
+        """Zone of the hub the resumed walk goes to, or None."""
+        level = guildlevel.LEVEL_CAP
+        leveling = leveling or self.world()
+        step = guildjobs.death_loop_resume(
+            at_home(level=level),
+            loop_of(level=level),
+            self.RECENT,
+            leveling,
+            CAP,
+            avoided_zones=avoided,
+        )
+        if step is None:
+            return None
+        self.assertEqual(step.action, guildlevel.ACTION)
+        (walk,) = step.rows
+        spawn = int(walk.command.split()[1].split(":")[1])
+        (zone,) = {
+            hub.zone_id
+            for hub in levelroute.HUBS
+            if hub.key in leveling.masters and leveling.masters[hub.key].spawn == spawn
+        }
+        return zone
+
+    def test_it_is_walked_on_outside_the_loop_zone(self):
+        self.assertNotIn(self.hub_zone(), (None, HILLSBRAD))
+
+    def test_it_never_walks_to_a_zone_it_avoids(self):
+        # Each zone it is walked to becomes one it avoids, until none is left.
+        avoided = []
+        while (zone := self.hub_zone(avoided=avoided)) is not None:
+            self.assertNotIn(zone, [HILLSBRAD, *avoided])
+            avoided.append(zone)
+        self.assertGreater(len(avoided), 1)
+
+    def test_it_never_walks_to_a_hub_with_roaming_elites(self):
+        zones = []
+        while True:
+            roamers = {
+                side: dict.fromkeys(zones, guildlevel.LEVEL_CAP + 3)
+                for side in ("alliance", "horde")
+            }
+            zone = self.hub_zone(dataclasses.replace(self.world(), roamers=roamers))
+            if zone is None:
+                break
+            self.assertNotIn(zone, [HILLSBRAD, *zones])
+            zones.append(zone)
+        self.assertGreater(len(zones), 1)
 
 
 if __name__ == "__main__":

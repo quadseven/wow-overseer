@@ -21,6 +21,16 @@ given" (classquest.within_level keeps it). The giver, ender, spawn guids
 and coordinates are fixture-only. No cause is keyed on a quest id: the
 lane cannot read the live world, and such strings have claimed causes
 the world database contradicts (#1953).
+
+The rows give no creature level, but the classic world database they
+mirror does: creature_template.maxlevel is 6 for the sailor, 7 for the
+marine and 8 for Benedict. The second fixture carries those levels and
+pins what the hunt ceiling (classquest.within_level, member level +
+classquest.OVERLEVEL_MAX) does with them: the take band that
+levelroute.ABOVE and questers.WORTH_BELOW draw from the quest's levels,
+the objectives a level-5 holder hunts, that a holder below the last
+objective waits for its levels and files no broken row (#1728), and
+that a level-6 holder reaches Benedict.
 """
 
 import unittest
@@ -32,9 +42,13 @@ from test_questers import ORC, giver, mirra, quest, spawn
 DUROTAR = 14
 QUEST_ID, SAILOR, MARINE, BENEDICT = 784, 3128, 3129, 3192
 GIVER = 8784
+# creature_template.maxlevel of the sailor, the marine and Benedict.
+WORLD_LEVELS = (6, 7, 8)
 
 
-def betrayers_world():
+def betrayers_world(levels=(0, 0, 0)):
+    # The ticket's rows, with the three objectives at `levels`.
+    sailor, marine, benedict = levels
     row = quest(QUEST_ID, DUROTAR, 7, min_level=3, title="Vanquish the Betrayers")
     row.update(
         npc1=SAILOR,
@@ -47,17 +61,31 @@ def betrayers_world():
     spawns = (
         [
             spawn(
-                17840 + i, SAILOR, 100.0 + 10 * i, 0.0, level=0, name="Kul Tiras Sailor"
+                17840 + i,
+                SAILOR,
+                100.0 + 10 * i,
+                0.0,
+                level=sailor,
+                name="Kul Tiras Sailor",
             )
             for i in range(29)
         ]
         + [
             spawn(
-                17880 + i, MARINE, 500.0 + 10 * i, 0.0, level=0, name="Kul Tiras Marine"
+                17880 + i,
+                MARINE,
+                500.0 + 10 * i,
+                0.0,
+                level=marine,
+                name="Kul Tiras Marine",
             )
             for i in range(18)
         ]
-        + [spawn(17920, BENEDICT, 800.0, 0.0, level=0, name="Lieutenant Benedict")]
+        + [
+            spawn(
+                17920, BENEDICT, 800.0, 0.0, level=benedict, name="Lieutenant Benedict"
+            )
+        ]
     )
     return questers.catalogue(
         [row],
@@ -72,7 +100,7 @@ def betrayers_world():
     )
 
 
-def quester(status=None, sailors=0, marines=0, benedicts=0):
+def quester(status=None, sailors=0, marines=0, benedicts=0, level=7):
     log = {} if status is None else {QUEST_ID: status}
     counts = (
         {}
@@ -80,7 +108,7 @@ def quester(status=None, sailors=0, marines=0, benedicts=0):
         else {QUEST_ID: {SAILOR: sailors, MARINE: marines, BENEDICT: benedicts}}
     )
     return mirra(
-        level=7,
+        level=level,
         race=ORC,
         zone_id=DUROTAR,
         x=0.0,
@@ -115,7 +143,7 @@ class VanquishTheBetrayers(unittest.TestCase):
 
     def test_it_is_not_a_group_s_quest(self):
         betrayers = betrayers_world().quest(QUEST_ID)
-        self.assertFalse(classquest._elite_only(betrayers))
+        self.assertFalse(classquest.elite_only(betrayers))
         self.assertEqual(classquest.blocker_of(betrayers, quester())[0], "")
 
     def test_a_quester_holding_it_hunts_each_creature_in_turn(self):
@@ -163,6 +191,66 @@ class VanquishTheBetrayers(unittest.TestCase):
         self.assertEqual(state, questers.LEDGER_STALLED)
         held = questers.known_broken("Mirra", {}, {("Mirra", QUEST_ID): state})
         self.assertEqual(held, frozenset())
+
+
+class TheQuestAtItsWorldLevels(unittest.TestCase):
+    """The same rows with the objectives at their world levels (6, 7, 8).
+
+    Every expectation here is hand-worked from the quest's own levels and
+    the documented gates: a quester takes a quest from four levels under it
+    (min_level 3, and levelroute.ABOVE keeps 7 > 3 + 3 out while it admits
+    4) to four levels over it (questers.WORTH_BELOW keeps 11, drops 12);
+    the hunt ceiling keeps a spawn whose level is under member level +
+    classquest.OVERLEVEL_MAX."""
+
+    def test_the_take_band_runs_from_four_under_the_quest_to_four_over(self):
+        cat = betrayers_world(WORLD_LEVELS)
+        for level, wanted in ((3, False), (4, True), (11, True), (12, False)):
+            with self.subTest(level=level):
+                self.assertEqual(
+                    questers.open_to(cat, quester(level=level), QUEST_ID), wanted
+                )
+
+    def test_a_level_below_an_objective_hunts_only_what_it_reaches(self):
+        # A level-5 holder hunts level < 8: the nearest short objective's
+        # spawn is a level-6 sailor, never the level-8 Benedict.
+        cat = betrayers_world(WORLD_LEVELS)
+        move = questers.plan(
+            cat, quester(questers.STATUS_INCOMPLETE, level=5), questers.Clock(), 0.0
+        ).move
+        self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
+        self.assertEqual((move.spot.entry, move.spot.level), (SAILOR, 6))
+
+    def test_a_holder_below_the_last_objective_waits_and_does_not_stall(self):
+        # Ten sailors and eight marines are dead and Benedict (level 8)
+        # stands over a level-5 quester's ceiling. The quest waits for the
+        # quester's levels (#1728): its stall clock does not run, so two
+        # hours of play and more file no broken row and drop nothing. The
+        # ticket's historical stall rows predate this protection.
+        cat = betrayers_world(WORLD_LEVELS)
+        member = quester(questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=5)
+        clock = questers.Clock()
+        last = 0
+        for minute in range(0, 241, 5):
+            p = questers.plan(cat, member, clock, minute * 60.0, last_quest=last)
+            self.assertEqual(p.broken, ())
+            if p.move is not None:
+                last = p.move.quest
+
+    def test_a_level_that_reaches_the_last_objective_hunts_it(self):
+        # Benedict spawns at level 8 and a level-6 holder's ceiling is 9,
+        # so the last objective is hunted at count 1, toward its spawn.
+        cat = betrayers_world(WORLD_LEVELS)
+        member = quester(questers.STATUS_INCOMPLETE, sailors=10, marines=8, level=6)
+        move = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual((move.kind, move.quest), (classquest.HUNT, QUEST_ID))
+        self.assertEqual(move.spot.entry, BENEDICT)
+        step = questers.step_for(member, move, 0.0, cat.quest(QUEST_ID))
+        self.assertEqual(
+            [row.command for row in step.rows],
+            ["hunt-spawn creature:3192 count:1 max:480"],
+        )
+        self.assertEqual(step.walk.command, "walk-to-spawn creature:17920 near:12")
 
 
 if __name__ == "__main__":

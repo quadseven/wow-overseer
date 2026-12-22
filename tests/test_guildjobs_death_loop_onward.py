@@ -122,60 +122,6 @@ class TheOnwardWalk(unittest.TestCase):
         )
         self.assertEqual(spawn, int(choice.master.spawn))
 
-    def test_a_capped_loop_hearth_includes_a_safe_onward_walk(self):
-        m = bound_in_elwynn(level=guildlevel.LEVEL_CAP)
-        loop = loop_of(level=guildlevel.LEVEL_CAP)
-        step = guildjobs.death_loop_hearth(
-            m,
-            loop,
-            (),
-            leveling(),
-            guildroute.FAR_WALK_YARDS,
-            avoided_zones=(139,),
-        )
-        self.assertEqual(len(step.rows), 2, step.rows)
-        walk = step.rows[1]
-        self.assertEqual(walk.kind, "job")
-        self.assertIn("then walks on to", step.said)
-        spawn = int(walk.command.split()[1].split(":")[1])
-        self.assertNotIn(spawn, HILLSBRAD_HUBS)
-        self.assertNotEqual(spawn, spawn_of("plaguelands-a"))
-
-    def test_a_capped_loop_hearth_resume_keeps_the_walk_out_of_avoided_zones(self):
-        m = bound_in_elwynn(
-            level=guildlevel.LEVEL_CAP,
-            map_id=EASTERN_KINGDOMS,
-            x=GOLDSHIRE_INN[0],
-            y=GOLDSHIRE_INN[1],
-            zone_id=ELWYNN,
-        )
-        loop = loop_of(level=guildlevel.LEVEL_CAP)
-        recent = (
-            guildjobs.Recent(NAME, "hearth", 8, "applied"),
-            guildjobs.Recent(
-                NAME,
-                guildlevel.ACTION,
-                8,
-                "error",
-                refusal="character is held by another verb",
-                retryable=True,
-                reason="character is held by another verb",
-            ),
-        )
-        step = guildjobs.death_loop_resume(
-            m,
-            loop,
-            recent,
-            leveling(),
-            guildroute.FAR_WALK_YARDS,
-            avoided_zones=(139,),
-        )
-        self.assertIsNotNone(step)
-        self.assertEqual(step.action, guildlevel.ACTION)
-        spawn = int(step.rows[0].command.split()[1].split(":")[1])
-        self.assertNotIn(spawn, HILLSBRAD_HUBS)
-        self.assertNotEqual(spawn, spawn_of("plaguelands-a"))
-
 
 class TheHearthAlone(unittest.TestCase):
     def test_no_world_read_keeps_the_hearth_alone(self):
@@ -202,7 +148,7 @@ class TheHearthAlone(unittest.TestCase):
         )
         self.assertEqual([r.kind for r in step.rows], ["hearth"])
 
-    def test_a_capped_member_with_a_readable_home_gets_the_onward_walk(self):
+    def test_a_capped_member_hearths_then_walks_on_outside_the_loop(self):
         m = bound_in_elwynn(level=guildlevel.LEVEL_CAP)
         step = guildjobs.death_loop_hearth(
             m,
@@ -212,6 +158,11 @@ class TheHearthAlone(unittest.TestCase):
             guildroute.FAR_WALK_YARDS,
         )
         self.assertEqual([r.kind for r in step.rows], ["hearth", "job"])
+        hearth, walk = step.rows
+        self.assertEqual((hearth.kind, hearth.command), ("hearth", "use"))
+        self.assertTrue(walk.command.startswith("walk-to-spawn creature:"), walk)
+        spawn = int(walk.command.split()[1].split(":")[1])
+        self.assertNotIn(spawn, HILLSBRAD_HUBS)
 
 
 if __name__ == "__main__":

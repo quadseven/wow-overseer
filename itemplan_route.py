@@ -16,10 +16,11 @@ that already walks a family to a banker or the guild vault, writes
 window and refuses a row for an item a quest in the log names.
 
 THE GUARD. Every move passes the loot policy first (`lootpolicy.allowed`
-with the deposit kinds): the guild vault takes only what the policy files
-under BANK_OR_AUCTION, the holder's own bank also takes a bound piece that
-stays with its holder, and an upgrade for a guildmate, an unread fact or a
-quest-log hold never moves. A deposit never writes a sale, so an epic is never
+with the deposit kinds): the guild vault takes what the policy files under
+BANK_OR_AUCTION and common trade stock the policy marks bankable (#4167), the
+holder's own bank also takes a bound piece that stays with its holder, and an
+upgrade for a guildmate, an unread fact, gray or junk, or a quest-log hold
+never moves. A deposit never writes a sale, so an epic is never
 sold by this route. A judge that is missing or fails deposits nothing.
 
 PURE. Decisions and rows in, moves out. No MySQL, no clock.
@@ -120,6 +121,49 @@ def routes_for(plan_, stack_rows, judge, keep_names=()) -> Routed:
             )
         )
     return Routed(tuple(moves), tuple(held))
+
+
+def guild_bank_short(
+    plan_, stack_rows, judge, routed, guild_free, keep_names=()
+) -> bool:
+    """Did the plan fill the guild bank and still hold gear meant for it (#4485)?
+
+    `guild_free` is the plan's own {(family, tab): free slots} and `routed` what
+    `routes_for` made of the same plan. Counted is a carried piece of gear the
+    plan offered the guild bank and could place nowhere, when the loot policy
+    lets it into the vault. A slot given to a piece the policy then refuses is
+    still free, so that many counted pieces are no shortage. No free slot at all
+    answers False: `guildbank.tabs_full` says when that means full, and it is
+    also how a family that may not deposit reads. The judge is asked only until
+    the answer is known.
+    """
+    raid = itemplan.GUILD_TAB_RAID
+    room = sum(n for (_family, tab), n in (guild_free or {}).items() if tab != raid)
+    given = sum(
+        1 for d in plan_.decisions if d.route == itemplan.GUILD_BANK and d.tab != raid
+    )
+    if room <= 0 or given < room:
+        return False
+    used = sum(1 for m in routed.moves if m.to == bank.GUILD and m.tab != raid)
+    spare = given - used
+    by_key = {stack.key: (stack, row) for stack, row in stack_rows}
+    for d in plan_.decisions:
+        if (
+            not d.stuck
+            or itemplan.GUILD_BANK not in d.options
+            or d.from_loc not in itemplan.CARRIED
+            or d.key not in by_key
+        ):
+            continue
+        stack, row = by_key[d.key]
+        if not stack.gear or bag_pressure.owner_keeps(row.get("name", ""), keep_names):
+            continue
+        if _refusal(stack, row, d, judge, to_guild=True):
+            continue
+        spare -= 1
+        if spare < 0:
+            return True
+    return False
 
 
 def _refusal(stack, row, d, judge, to_guild) -> str:

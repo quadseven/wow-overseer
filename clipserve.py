@@ -14,6 +14,7 @@ from typing import BinaryIO, Callable
 CHUNK = 64 * 1024
 
 CONTENT_TYPE = "video/mp4"
+POSTER_TYPE = "image/jpeg"
 
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
@@ -76,10 +77,12 @@ def stream(
     return sent
 
 
-def headers(size: int, span, *, send: Callable[[str, str], None]) -> int:
+def headers(
+    size: int, span, *, send: Callable[[str, str], None], content_type=CONTENT_TYPE
+) -> int:
     """Send the entity headers for `span` (None = whole file). Returns the
     status: 200 whole, 206 partial."""
-    send("Content-Type", CONTENT_TYPE)
+    send("Content-Type", content_type)
     send("Accept-Ranges", "bytes")
     if span is None:
         send("Content-Length", str(size))

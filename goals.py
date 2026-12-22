@@ -764,6 +764,7 @@ def strategy_for(goal: Mapping) -> str:
 # `new rpg` travels, takes quests and visits vendors, and the two coexist:
 # Bork had both and was the only character in the family with a quest log.
 LIFE_STRATEGY = "nc +new rpg"
+NEGATE_LIFE_STRATEGY = "nc -new rpg"
 
 # Self-preservation in combat. This was `co +flee` until #1298, and from roll
 # 65 on that command did nothing: upstream #2825 ("Clean up fleeing v1")
@@ -872,6 +873,9 @@ def life_strategies(
     gathering: bool = False,
     in_town: bool = False,
     campaign: bool = False,
+    dungeon_run: bool = False,
+    avoided_zones: frozenset = frozenset(),
+    zone_id: int = 0,
 ) -> list:
     """What keeps this character playing, given whether it leads the party.
 
@@ -945,8 +949,21 @@ def life_strategies(
     `leads`, `aimed` and `travelling` by construction, which is why it is a
     fifth flag and not a fifth branch: the leader on a gathering trip needs to
     be able to loot a node exactly as much as the follower beside it does.
+
+    `dungeon_run` MEANS THE FAMILY'S JOB IS A DUNGEON, OR THIS CHARACTER STANDS
+    ON A DUNGEON MAP (#4500), and it takes `new rpg` off a follower whatever
+    aim it carries. An aim left over from a town errand is no reason to travel
+    in there: a follower that kept one was granted the strategy inside, walked
+    off alone and died, and the run ended one member short. The walk to the
+    door needs nothing from here. mod-overseer lends the strategy to a member
+    it escorts, and lends it again on its next poll when somebody took it off.
+    The leader's branches are unchanged.
     """
-    if in_town and not travelling:
+    if dungeon_run and not leads:
+        base = _with_gathering(
+            _life_strategies(leads=False, aimed=False, travelling=False), gathering
+        )
+    elif in_town and not travelling:
         base = _in_town_strategies(leads)
     elif campaign and leads and not travelling:
         base = _with_gathering(_campaign_leader_strategies(), gathering)
@@ -960,6 +977,16 @@ def life_strategies(
     # or combat defense supplied by the branches above.
     if campaign and GRIND_OFF not in base:
         base.append(GRIND_OFF)
+    # A member standing in a zone the death loop leaves avoided must not be
+    # granted `new rpg`: the bot would keep wandering or grinding there.
+    # Withhold it so the escape (hearth or level walk) can get the member out
+    # before normal idle travel resumes (#4062).
+    if zone_id and zone_id in avoided_zones:
+        take_off = NEGATE_LIFE_STRATEGY
+        if LIFE_STRATEGY in base:
+            base[base.index(LIFE_STRATEGY)] = take_off
+        elif take_off not in base:
+            base.insert(0, take_off)
     return base
 
 

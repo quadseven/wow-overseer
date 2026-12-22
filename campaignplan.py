@@ -74,9 +74,13 @@ drop chance times its item level gain, summed over the members), and
 `progress`, the raid progression a run gives (the Molten Core attunement in
 Blackrock Depths, the Upper Spire key in the Lower Spire). A capped family
 runs, in order: a run that advances the attunement now; one that advances
-the key; a run in the family's band before one whose bosses top out well
-under its weakest member (BELOW_BAND, #2715), unless that run drops a
-planned fire resistance piece; then the most expected item levels, halved
+the key; while a member must walk to Lothos Riftwaker and the family stands
+off the Eastern Kingdoms, a Blackrock Mountain door, then another Eastern
+Kingdoms door, and no door on its own continent is offered while one over
+there is ready (`_toward_lothos`, #4092); a run in the family's band
+before one whose bosses top out well under its weakest member
+(BELOW_BAND, #2715), unless that run drops a planned fire resistance
+piece; then the most expected item levels, halved
 for a run across a continent crossing; the least of its target done; path
 order. While a run in the band is only held back as stalled, a run below
 the band is not offered in its place (#2715). A door whose band stops
@@ -263,6 +267,19 @@ def unstarted(rows) -> dict | None:
 
 
 LEVEL_CAP = 60
+
+# LOTHOS RIFTWAKER stands on Blackrock Mountain, on the Eastern Kingdoms, and
+# gives Attunement to the Core and takes its Core Fragment back. The attunement
+# step (attunestep.py) walks a family to him only once it is on that
+# continent, and leaves getting there to this planner (#4092). The doors of
+# Blackrock Mountain stand beside him, and Blackrock Depths drops the fragment.
+EASTERN_KINGDOMS = 0
+BLACKROCK_MOUNTAIN = frozenset({"blackrock-depths", "lower-blackrock-spire"})
+# Option.lothos, said.
+LOTHOS_SAID = {
+    2: "stands on Blackrock Mountain beside Lothos Riftwaker",
+    1: "takes the family to the Eastern Kingdoms, where Lothos Riftwaker stands",
+}
 
 # How close the family's mean level may come to a door's ceiling before the
 # next door goes first (see WHICH ONE above).
@@ -758,6 +775,10 @@ class Option:
     progress_rank: int = 0  # 2 the attunement, 1 the key, 0 neither now
     continent: str = ""  # the continent the door stands on
     crossing: bool = False  # the door is across a continent crossing
+    # For a capped family off the Eastern Kingdoms whose members must walk
+    # to Lothos Riftwaker (`_lothos`): 2 a Blackrock Mountain door, 1 another
+    # Eastern Kingdoms door, 0 otherwise.
+    lothos: int = 0
     level: int = 0  # the weakest member's level
     mean_level: float = 0.0  # the family's mean level
     bosses: tuple | None = None  # (lowest, highest) boss level, None unread
@@ -1062,7 +1083,26 @@ def _gear_facts(facts: Facts, run: Run) -> dict:
     home = council._home_continent(list(facts.level_rows))
     out["continent"] = council.CONTINENT_NAMES.get(door, "")
     out["crossing"] = door is not None and home is not None and door != home
+    out["lothos"] = _lothos(facts, run, door, home)
     return out
+
+
+def _lothos(facts: Facts, run: Run, door: int | None, home: int | None) -> int:
+    """How far a run takes a capped family toward Lothos Riftwaker (#4092).
+
+    Only for a family whose members must walk to him (preraid.Progress.lothos)
+    and that stands off the Eastern Kingdoms: 2 for a Blackrock Mountain door,
+    1 for another Eastern Kingdoms door, 0 for the rest. A family already on
+    the Eastern Kingdoms is the attunement step's to walk, and an attuned one
+    has no need of him, so both keep the planner's ordinary choice."""
+    if facts.weakest[1] < LEVEL_CAP or door != EASTERN_KINGDOMS:
+        return 0
+    if home is None or home == EASTERN_KINGDOMS:
+        return 0
+    attune = (facts.progress or {}).get("blackrock-depths")
+    if attune is None or not attune.needed or not attune.lothos:
+        return 0
+    return 2 if run.keyword in BLACKROCK_MOUNTAIN else 1
 
 
 def shares_map(run: Run) -> bool:
@@ -1146,8 +1186,10 @@ def options(facts: Facts) -> list:
             )
         )
     if _band_is_held(facts, kinds, level):
-        out = [o for o in out if not o.below_band or o.fire or o.progress_rank]
-    return _without_poor_doors(out)
+        out = [
+            o for o in out if not o.below_band or o.fire or o.progress_rank or o.lothos
+        ]
+    return _toward_lothos(_without_poor_doors(out))
 
 
 def _band_is_held(facts: Facts, kinds: dict, level: int) -> bool:
@@ -1173,7 +1215,19 @@ def _without_poor_doors(opts: list) -> list:
     there to take. A door that advances the raid stays."""
     if not any(o.ready and not o.troubled and not o.poor for o in opts):
         return opts
-    return [o for o in opts if not o.poor or o.progress_rank]
+    return [o for o in opts if not o.poor or o.progress_rank or o.lothos]
+
+
+def _toward_lothos(opts: list) -> list:
+    """`opts` less every door that leaves a capped family off the Eastern
+    Kingdoms while its members must walk to Lothos Riftwaker, when a ready,
+    untroubled door over there is offered (#4092). Ranking alone leaves the
+    choice open: Jev is asked over the same options, and on 2026-12-11 the
+    planner kept queueing Dire Maul for Jug's and Zug's families, so neither
+    ever crossed."""
+    if not any(o.lothos and o.ready and not o.troubled for o in opts):
+        return opts
+    return [o for o in opts if o.lothos]
 
 
 def _order(option: Option) -> int:
@@ -1187,6 +1241,7 @@ def rank(option: Option) -> tuple:
             not option.ready,
             option.troubled,
             -option.progress_rank,
+            -option.lothos,
             option.below_band and not option.fire,
             -option.value,
             option.done / max(option.target, 1),
@@ -1218,6 +1273,12 @@ def heuristic_why(pick: Option) -> str:
 
 
 def _heuristic_why(pick: Option) -> str:
+    if pick.capped and pick.lothos:
+        return "%s %s, and the family needs him for Attunement to the Core (%s)" % (
+            pick.place,
+            LOTHOS_SAID[pick.lothos],
+            pick.why,
+        )
     if pick.capped and pick.progress_rank:
         return "%s advances the raid's progression: %s (%s)" % (
             pick.place,

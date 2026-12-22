@@ -45,6 +45,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import situation
+
 IDLE = "idle"
 GO = "go"
 GATHER = "gather"
@@ -117,7 +119,8 @@ TOTAL_SECONDS = 3600.0
 COOLDOWN_SECONDS = 7200.0
 # A released bag hold with stacks a vendor will now buy tries again sooner: the
 # two-hour cooldown is as long as the hold's own bound, so one failed walk would
-# leave the sale that ends the hold unreachable (#1678).
+# leave the sale that ends the hold unreachable (#1678). So does a family still
+# held for bag room when `sale_waits` says a trip would sell something (#4485).
 FLOOR_SALE_COOLDOWN_SECONDS = 1800.0
 # How long a campaign may have waited for its run before no errand holds it any
 # longer. The same 45 minutes as bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS,
@@ -285,21 +288,60 @@ def note_run(state: State) -> State:
 
 
 def run_wait_until(
-    state: State, now: float, *, run_queued: bool, no_room: bool = False
+    state: State,
+    now: float,
+    *,
+    run_queued: bool,
+    no_room: bool = False,
+    ordered: float = 0.0,
 ) -> float:
     """When the door may claim this family again, or 0.0 when it may now.
 
     The door waits only while a run is queued for the family, its last errand
     has ended, and no run has opened since (`ran_since`). A member with no free
-    bag slot at all (`no_room`) cannot loot, which is a real blocker, so it is
-    never made to wait; being under the comfortable floor is not that.
+    bag slot at all (`no_room`) cannot loot, which is a real blocker, so after
+    an errand that reached its counter it is not made to wait; being under the
+    comfortable floor is not that.
+
+    A WALK THAT NEVER LANDED WAS THE TRY (#4106). `no_room` skips the wait
+    only after an errand that reached its counter. One released `unlanded`
+    made no room, and starting it again UNLANDED_RETRY_SECONDS later only
+    takes the traveller from the campaign and every other pass once more:
+    wow-dev 2026-12-11, Tug's family, two members at 0 free slots, cycled a
+    bag-room errand it could not land for 8.5 hours.
+
+    THE WAIT STARTS AGAIN WHEN THE QUEUE SENDS THE FAMILY IN (#4500). `ordered`
+    is when it wrote the dungeon job whose run has not opened yet, 0.0 for none.
+    Counted from the last errand alone, the wait could end minutes after that
+    order, and the errand took the dungeon job off again. The queue asked every
+    member's room before it wrote the job, so `no_room` does not cut this short.
     """
-    if not run_queued or no_room or state.active or not state.ended:
+    if run_queued and not state.active and ordered:
+        until = ordered + RUN_WAIT_SECONDS
+        if now < until:
+            return until
+    if no_room and not state.unlanded:
+        return 0.0
+    if not run_queued or state.active or not state.ended:
         return 0.0
     if state.ran_since:
         return 0.0
     until = state.ended + RUN_WAIT_SECONDS
     return until if now < until else 0.0
+
+
+def sale_waits(count: int, set_off, sold: bool) -> bool:
+    """Would a trip for bag room now sell something the last one did not (#4485)?
+
+    `count` is the stacks the family's vendor pass would sell now, `set_off`
+    the same count when the family's last bag-room errand started (None when
+    none is known), and `sold` whether a vendor bought anything from the family
+    since. A trip that sold nothing is not repeated for the same stacks: the
+    count must have grown, or the long cooldown stands.
+    """
+    if count <= 0:
+        return False
+    return set_off is None or sold or count > set_off
 
 
 def should_start(
@@ -342,8 +384,8 @@ def should_start(
     this errand must not take its job off `dungeon` after that release and hold
     it for up to another hour.
 
-    `floor_sale` means a released hold has stacks to sell, and shortens the
-    cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
+    `floor_sale` means a released hold has stacks to sell, or `sale_waits`,
+    and shortens the cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
     """
     if state.active or in_run:
         return ""
@@ -696,14 +738,9 @@ def vendor_stops(rows, side: int = 0, kind: str = "vendor") -> list:
     same read serves bankers: pass kind="banker" for the label."""
     out = []
     for row in rows or ():
-        group = row.get("enemy_group")
-        if group is not None:
-            try:
-                if int(group) & 1 or (side and int(group) & side):
-                    continue
-            except (TypeError, ValueError):
-                continue
         try:
+            if situation.hostile(row.get("enemy_group"), side) is True:
+                continue
             spot = {
                 "map_id": int(row["map_id"]),
                 "x": float(row["x"]),
@@ -1089,6 +1126,18 @@ def walk_ended(standing: str, aim: str, intent_kind: str, intent_fresh: bool) ->
     return bool(
         standing and standing == aim and intent_fresh and intent_kind != WALKING_KIND
     )
+
+
+def unlanded_cause(leader: str, intent_kind: str, intent_fresh: bool) -> str:
+    """What held the leader off the errand's walk, for the release line of a
+    walk that never landed (#4106), from the module's intent book
+    (`bridge._walk_intent_signal`)."""
+    kind = str(intent_kind or "")
+    if not intent_fresh or kind in ("", "none"):
+        return "the module's intent book had no fresh walk for %s" % leader
+    if kind == WALKING_KIND:
+        return "the module still drove %s on the errand walk" % leader
+    return "the module drove %s on '%s' instead of the errand walk" % (leader, kind)
 
 
 def end(state: State, now: float, why: str) -> tuple:

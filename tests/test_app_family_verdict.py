@@ -255,6 +255,64 @@ class FamilyVerdict(unittest.TestCase):
         text = render(reads(**{"/api/agenda": None}))
         self.assertNotIn("fam-verdict", text)
 
+    def test_page_head_renders_structured_header_tones_and_unmeasured_fallback(self):
+        healthy_roster = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "follows": "",
+                },
+            ]
+        )
+        ok_head = render(reads(**{"/api/v2/roster": healthy_roster})).split(
+            "</header>", 1
+        )[0]
+        self.assertIn('<header class="page-head">', ok_head)
+        self.assertIn('<a class="page-head-back" href="#/now">', ok_head)
+        self.assertIn("<h1>Family board</h1>", ok_head)
+        self.assertIn('<span class="page-head-aside">Grug&#39;s family</span>', ok_head)
+        self.assertIn(
+            '<div class="page-head-actions"><nav class="seg fam-pick"', ok_head
+        )
+        self.assertIn('<p class="summary summary-ok" data-tone="ok">', ok_head)
+        self.assertIn("Grug is walking to the vendor in Stormwind.", ok_head)
+
+        stalled_head = render(reads(**{"/api/agenda": STALLED})).split("</header>", 1)[
+            0
+        ]
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', stalled_head)
+
+        unmeasured_head = render(reads(**{"/api/agenda": None})).split("</header>", 1)[
+            0
+        ]
+        self.assertIn(
+            '<p class="summary summary-warn" data-tone="warn">', unmeasured_head
+        )
+        self.assertIn(
+            '<span class="unmeasured">The agenda is not measured.</span>',
+            unmeasured_head,
+        )
+
 
 def member_rows(text):
     return text.split('class="fam-member stretch-card')[1:]
@@ -322,6 +380,162 @@ class FamilyMembers(unittest.TestCase):
         rows = member_rows(render(reads(**{"/api/v2/roster": moving})))
         self.assertIn("Following Grug", rows[1])
         self.assertNotIn("waiting on", rows[1])
+
+    def test_unmeasured_stuck_member_shows_ring_tag_kind_and_blocker(self):
+        unmeasured = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": CHECKED_AT - 53 * 60,
+                    "stuck_kind": "hold",
+                    "blocker": "Waiting for vendor trip to complete.",
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "hold",
+                    "blocker": "Left 180 yards behind Grug, read as following, not walking back.",
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": unmeasured})))
+        # Timed stuck head shows duration, kind badge, and blocker below rosterLine.
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn('<span class="tag tag-warn">Stuck 53m</span>', rows[0])
+        self.assertIn('<span class="tag tag-neutral">hold</span>', rows[0])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Waiting for vendor trip to complete.</span>',
+            rows[0],
+        )
+        self.assertLess(
+            rows[0].index("Walking to the vendor"),
+            rows[0].index("fam-blocker"),
+        )
+        # Unmeasured stuck follower still gets the ring, fallback label, kind, and blocker.
+        self.assertTrue(rows[1].startswith(' is-stuck"'))
+        self.assertIn(
+            '<span class="tag tag-warn">Stuck, since not measured</span>',
+            rows[1],
+        )
+        self.assertIn('<span class="tag tag-neutral">hold</span>', rows[1])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Left 180 yards behind Grug, read as following, not walking back.</span>',
+            rows[1],
+        )
+        self.assertLess(rows[1].index("waiting on Grug"), rows[1].index("fam-blocker"))
+        # Healthy member renders no stuck ring, no stuck tag, no kind tag, and no blocker line.
+        self.assertFalse(rows[2].startswith(' is-stuck"'))
+        self.assertNotIn("Stuck", rows[2])
+        self.assertNotIn("tag-neutral", rows[2])
+        self.assertNotIn("fam-blocker", rows[2])
+
+    def test_stuck_edge_cases_for_missing_roster_non_stuck_and_empty_fields(self):
+        edge = roster(
+            members=[
+                # Stuck with empty blocker and empty stuck_kind: keeps ring and Stuck tag, omits empty elements.
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+                # Non-stuck with stray blocker/kind fields: renders no stuck ring, tag, kind, or blocker.
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "hold",
+                    "blocker": "Stale blocker text",
+                    "follows": "Grug",
+                },
+                # Og is omitted from roster so ros.member("Og") is null.
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": edge})))
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn(
+            '<span class="tag tag-warn">Stuck, since not measured</span>',
+            rows[0],
+        )
+        self.assertNotIn("tag-neutral", rows[0])
+        self.assertNotIn("fam-blocker", rows[0])
+
+        for row in (rows[1], rows[2]):
+            self.assertFalse(row.startswith(' is-stuck"'))
+            self.assertNotIn("Stuck", row)
+            self.assertNotIn("tag-neutral", row)
+            self.assertNotIn("fam-blocker", row)
+
+    def test_stuck_omits_only_the_empty_optional_element(self):
+        partial = roster(
+            members=[
+                {
+                    "name": "Grug",
+                    "doing": "Walking to the vendor",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "walk restarts",
+                    "blocker": "",
+                    "follows": "",
+                },
+                {
+                    "name": "Bork",
+                    "doing": "Following Grug",
+                    "waiting": "",
+                    "stuck": True,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "Waiting for Grug, who is not in the world.",
+                    "follows": "Grug",
+                },
+                {
+                    "name": "Og",
+                    "doing": "Questing",
+                    "waiting": "",
+                    "stuck": False,
+                    "since": None,
+                    "stuck_kind": "",
+                    "blocker": "",
+                    "follows": "",
+                },
+            ]
+        )
+        rows = member_rows(render(reads(**{"/api/v2/roster": partial})))
+        self.assertTrue(rows[0].startswith(' is-stuck"'))
+        self.assertIn('<span class="tag tag-neutral">walk restarts</span>', rows[0])
+        self.assertNotIn("fam-blocker", rows[0])
+
+        self.assertTrue(rows[1].startswith(' is-stuck"'))
+        self.assertNotIn("tag-neutral", rows[1])
+        self.assertIn(
+            '<span class="small warn fam-blocker">Waiting for Grug, who is not in the world.</span>',
+            rows[1],
+        )
 
 
 @unittest.skipUnless(shutil.which("node"), "node is needed for the actual view")
@@ -423,6 +637,100 @@ class FamilyDangerRouteChips(unittest.TestCase):
         self.assertIn("var(--cls-paladin", text)
         self.assertIn(">G</a>", text)
         self.assertNotIn(">Gr</a>", text)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed for the actual view")
+class FamilyCraftPhase(unittest.TestCase):
+    def render_phase(self, rows):
+        payload = family()
+        if rows is not None:
+            payload["craft_phase"] = rows
+        return render(reads(**{"/api/family": payload}))
+
+    def test_an_open_craft_window_shows_the_phase_crafter_end_and_reason(self):
+        text = self.render_phase(
+            [
+                {
+                    "family": "Grug",
+                    "crafter": "Mira",
+                    "phase": "craft",
+                    "since": 100000,
+                    "ends": 103600,
+                    "last_end": None,
+                    "log": [
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 90000,
+                            "end": 93600,
+                            "reason": "an earlier window ended",
+                        },
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 100000,
+                            "end": 103600,
+                            "reason": "the cool-down passed and the crafter is free of runs",
+                        },
+                    ],
+                }
+            ]
+        )
+        self.assertIn("fam-phase", text)
+        self.assertIn("Craft phase", text)
+        self.assertIn("Mira is held for crafting until", text)
+        self.assertIn(
+            "Reason: the cool-down passed and the crafter is free of runs", text
+        )
+        self.assertNotIn("an earlier window ended", text)
+
+    def test_an_idle_phase_shows_no_window_end(self):
+        text = self.render_phase(
+            [
+                {
+                    "family": "Grug",
+                    "crafter": "Mira",
+                    "phase": "idle",
+                    "since": 103600,
+                    "ends": None,
+                    "last_end": 103600,
+                    "log": [
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 100000,
+                            "end": 103600,
+                            "reason": "the window reached its maximum length",
+                        }
+                    ],
+                }
+            ]
+        )
+        self.assertIn("Idle phase", text)
+        self.assertIn("Mira is not in a craft window.", text)
+        self.assertIn("Reason: the window reached its maximum length", text)
+        self.assertNotIn("held for crafting until", text)
+
+    def test_absent_or_empty_craft_phase_renders_nothing(self):
+        for rows in (None, []):
+            with self.subTest(rows=rows):
+                self.assertNotIn("fam-phase", self.render_phase(rows))
+
+    def test_phase_text_from_the_read_is_escaped(self):
+        text = self.render_phase(
+            [
+                {
+                    "crafter": "<img src=x onerror=alert(1)>",
+                    "phase": "craft",
+                    "ends": None,
+                    "log": [{"reason": "<script>alert(1)</script>"}],
+                }
+            ]
+        )
+        self.assertIn("&lt;img", text)
+        self.assertIn("&lt;script&gt;", text)
+        self.assertNotIn("<img src=x", text)
+        self.assertNotIn("<script>alert(1)</script>", text)
 
 
 if __name__ == "__main__":

@@ -16,12 +16,19 @@ objective on the start map, read from a negative RequiredNpcOrGo); rows are
 built as the bridge reads them.
 """
 
+import ast
+import pathlib
 import unittest
 
 import classquest
 import deathloop
 import guildjobs
+from test_classquest import book as class_book
 from test_classquest import class_plan, class_steps, qrow, who
+from test_classquest_crossing import eastern
+from test_classquest_item_start import TOME_DWARF, paladin, tome_in_bags
+from test_classquest_item_start import book as tome_book
+from test_classquest_unblock import GRATE, affray_book, member
 
 DK = 6
 ENCLAVE = 609
@@ -203,6 +210,61 @@ class TheGround(unittest.TestCase):
         self.assertEqual(
             guildjobs._death_ground_hold(knight(), cross, None, {STABLES_ZONE}), ""
         )
+
+
+class AMoveWithNoSpot(unittest.TestCase):
+    """#4469: a move that carries no spawn has no objective on anyone's death
+    ground. The hold read a spawn from it all the same and raised, and that
+    ended the pass for every member it planned."""
+
+    # The status the core gives a quest its member failed.
+    FAILED = 5
+
+    def cases(self):
+        """kind -> (the member, its book, the row its step must write)."""
+        return {
+            classquest.ABANDON: (
+                member(quest_log={1719: self.FAILED}),
+                affray_book([GRATE]),
+                "abandon quest:1719",
+            ),
+            classquest.TAKE: (
+                paladin(
+                    quests_done=frozenset({2997, 1645}),
+                    carried=tome_in_bags(TOME_DWARF),
+                ),
+                tome_book(),
+                "take quest:1646",
+            ),
+            classquest.CROSS: (eastern(), None, "cross-to-map map:1"),
+        }
+
+    def test_every_kind_classquest_builds_with_no_spot_has_a_case(self):
+        """The kinds are read from classquest's own Move calls, so a new kind
+        with no spot fails here until it is planned below."""
+        tree = ast.parse(pathlib.Path(classquest.__file__).read_text("utf-8"))
+        kinds = {
+            getattr(classquest, call.args[0].id)
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "Move"
+            and isinstance(call.args[0], ast.Name)
+            and isinstance(call.args[3], ast.Constant)
+            and call.args[3].value is None
+        }
+        self.assertEqual(kinds - {classquest.BLOCKED}, set(self.cases()))
+
+    def test_each_kind_is_planned_while_a_zone_is_avoided(self):
+        for kind, (m, quests, command) in self.cases().items():
+            with self.subTest(kind=kind):
+                move, _blocked = classquest.next_move(quests or class_book(), m)
+                self.assertEqual((move.kind, move.spot), (kind, None))
+                result = class_plan([m], b=quests, avoided={m.name: {int(m.zone_id)}})
+                self.assertEqual(
+                    [r.command for s in class_steps(result) for r in s.rows],
+                    [command],
+                )
 
 
 if __name__ == "__main__":

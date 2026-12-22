@@ -18,6 +18,7 @@ import ast
 import pathlib
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 
@@ -31,6 +32,18 @@ BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
 )
 EVERY_CLASS = frozenset(range(1, 12))
+# `_bag_floor_relief_sales` and the pieces of it that read no database.
+RELIEF = (
+    "_drop_floor_relief",
+    "_floor_relief_common_gear",
+    "_floor_waited",
+    "_carried_floor_sales",
+    "_grant_floor_relief",
+    "_sale_guid",
+    "_count_sales",
+    "_accepted_floor_sales",
+    "_bag_floor_relief_sales",
+)
 
 
 def _gear(guid, holder="Trog", **extra):
@@ -355,13 +368,17 @@ class LootPolicyFloorRelief(unittest.TestCase):
             "_floor_relief_recipe_inputs": lambda names: ([], {}, {}),
             "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
             "bag_pressure": SimpleNamespace(
-                RECIPE_CLASS=9, bag_floor_sales=lambda *args, **kwargs: (candidate,)
+                RECIPE_CLASS=9,
+                bag_floor_sales=lambda *args, **kwargs: (candidate,),
+                vendor_candidates=lambda rows, keep_names: (),
             ),
             "OWNER_KEEPS": (),
             "_FLOOR_RELIEF_SALES": relief,
             "_FLOOR_RELIEF_LOCK": threading.Lock(),
+            "_FLOOR_WAIT_SINCE": {},
+            "time": time,
         }
-        mod = ast.Module(body=[found["_bag_floor_relief_sales"]], type_ignores=[])
+        mod = ast.Module(body=[found[name] for name in RELIEF], type_ignores=[])
         try:
             exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
         except Exception as exc:
@@ -374,6 +391,108 @@ class LootPolicyFloorRelief(unittest.TestCase):
         self.assertEqual(relief, {})
         self.assertEqual(run(["Trog"], {"Trog": 0}, [], {}, {}), (candidate,))
         self.assertIn(("Trog", 906), relief)
+
+
+class FloorTargetCountsQueuedSalesOnly(unittest.TestCase):
+    """#3731: the floor target counts the gear a pass queues, not every stack
+    the vendor reader calls sellable. A Jork-shaped member (2 free slots, two
+    declined carried pieces, nine vendor-sellable stacks the writer never sells)
+    was starved by the old count: `4 - 2 - 9` needed nothing, so the trip sold
+    nothing and the family sat at the floor."""
+
+    FITS = {11: disposition.FIT_NOBODY, 12: disposition.FIT_NOBODY}
+
+    def _declined(self):
+        return [_gear(11, holder="Jork"), _gear(12, holder="Jork")]
+
+    def test_unwritten_vendor_stacks_do_not_starve_declined_gear(self):
+        starved = bag_pressure.bag_floor_sales(
+            {"Jork": 2},
+            self._declined(),
+            (),
+            fits=self.FITS,
+            declined_guids={11, 12},
+            existing_counts={"Jork": 9},
+        )
+        self.assertEqual(starved, ())
+
+    def test_only_queued_gear_counts_toward_the_floor_target(self):
+        relieved = bag_pressure.bag_floor_sales(
+            {"Jork": 2},
+            self._declined(),
+            (),
+            fits=self.FITS,
+            declined_guids={11, 12},
+            existing_counts={},
+            already_selling=frozenset(),
+        )
+        self.assertEqual({c.item_guid for c in relieved}, {11, 12})
+
+    def test_a_queued_piece_is_not_picked_again(self):
+        picked = bag_pressure.bag_floor_sales(
+            {"Jork": 2},
+            self._declined(),
+            (),
+            fits=self.FITS,
+            declined_guids={11, 12},
+            existing_counts={"Jork": 1},
+            already_selling=frozenset({11}),
+        )
+        self.assertEqual([c.item_guid for c in picked], [12])
+
+    def _bridge_relief(self):
+        tree = ast.parse(BRIDGE)
+        found = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+        }
+        self.assertIn("_bag_floor_relief_sales", found)
+        captured = []
+
+        def fake_floor_sales(*args, **kwargs):
+            captured.append(kwargs)
+            return ()
+
+        ns = {
+            "_at_floor": lambda names, free: ["Jork"],
+            "_floor_relief_gear_inputs": lambda names, rows, fits: (set(), set()),
+            "_floor_relief_recipe_inputs": lambda names: ([], {}, {}),
+            "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
+            "bag_pressure": SimpleNamespace(
+                RECIPE_CLASS=9,
+                bag_floor_sales=fake_floor_sales,
+                vendor_candidates=lambda rows, keep_names: (),
+            ),
+            "OWNER_KEEPS": (),
+            "_FLOOR_RELIEF_SALES": {},
+            "_FLOOR_RELIEF_LOCK": threading.Lock(),
+            "_FLOOR_WAIT_SINCE": {},
+            "time": time,
+        }
+        mod = ast.Module(body=[found[name] for name in RELIEF], type_ignores=[])
+        exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
+        return ns["_bag_floor_relief_sales"], captured
+
+    def test_bridge_relief_ignores_unqueued_sellable_stacks(self):
+        run, captured = self._bridge_relief()
+        run(["Jork"], {"Jork": 2}, [], {}, {"Jork": 9}, None)
+        self.assertEqual(captured[-1]["existing_counts"], {})
+        self.assertEqual(captured[-1]["already_selling"], frozenset())
+
+    def test_bridge_relief_counts_queued_gear_per_holder(self):
+        run, captured = self._bridge_relief()
+        queued = [SimpleNamespace(holder="Jork", item_guid=11)]
+        run(["Jork"], {"Jork": 2}, [], {}, {"Jork": 9}, None, queued=queued)
+        self.assertEqual(captured[-1]["existing_counts"], {"Jork": 1})
+        self.assertEqual(captured[-1]["already_selling"], frozenset({11}))
+
+    def test_floor_call_site_passes_only_accepted_gear(self):
+        self.assertIn(
+            "queued=_accepted_floor_sales(gear_sales, refused_gear)",
+            BRIDGE,
+            "the floor relief call site must pass only accepted gear sales",
+        )
 
 
 if __name__ == "__main__":

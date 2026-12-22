@@ -25,6 +25,7 @@ import decree  # noqa: E402
 import jobs  # noqa: E402
 import map_server  # noqa: E402
 import orderrecord  # noqa: E402
+import passwatch  # noqa: E402
 import profloop  # noqa: E402
 import raidrun  # noqa: E402
 
@@ -326,6 +327,23 @@ def _q(qid, keyword, runs, status, position):
 
 
 class OnePassDecides(unittest.TestCase):
+    def test_live_molten_core_order_keeps_its_raid_job(self):
+        move = campaignqueue.step(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            {"job": "raid:moltencore", "dungeon_runs_done": 1},
+        )
+        self.assertFalse(move.writes)
+
+    def test_finished_molten_core_order_releases_job_before_next_order(self):
+        move = campaignqueue.step(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            {"job": "raid:moltencore", "dungeon_runs_done": 2},
+        )
+        self.assertEqual(1, move.finish)
+        self.assertTrue(move.quest)
+        self.assertEqual(0, move.start)
+        self.assertEqual("", move.keyword)
+
     def test_a_queued_head_is_started_with_a_fresh_count(self):
         move = campaignqueue.step(
             [_q(1, "ragefire", 50, "queued", 0)],
@@ -417,7 +435,9 @@ class FakeWorld:
             self.jobs.append((name, jobs.dungeon_job(keyword), source))
         return len(names), len(names)
 
-    def drive_raid(self, keyword, family, names, source="", withheld=None):
+    def drive_raid(
+        self, keyword, family, names, source="", withheld=None, first_kill=False
+    ):
         self.raid_orders = getattr(self, "raid_orders", []) + [(keyword, family)]
         for name in names:
             self.row(name).update(job=jobs.raid_job(keyword))
@@ -478,11 +498,17 @@ def _queue_pass(world, holds=None, stuck=None, extra=None, queue_hold=None, **ho
             # mod-overseer#671, and the pass says nothing about it.
             "_fetch_module_crossing": lambda: "",
             "crossing": crossing,
+            "passwatch": passwatch,
             "_mark_queue": world.mark,
             "_drive_dungeon": world.drive,
             "_drive_raid": world.drive_raid,
             "raidrun": raidrun,
             "_insert_job": world.insert_job,
+            "_jobs_of": lambda names: {
+                r["name"]: str(r["job"] or "")
+                for r in world.roster
+                if r["name"] in names
+            },
             "_reset_campaign_done": world.reset,
             "_aim_family_quest": world.clear_family_quest,
             "_PACE_QUESTING": {},
@@ -544,6 +570,140 @@ class BagHoldStuckRoster(unittest.TestCase):
         _queue_pass(world, stuck=stuck)
 
         self.assertEqual({"Grog": ("Grog",), "Zug": ("Zug",)}, stuck)
+
+
+class TheFinishedRaidReleasesItsQueuedSlice(unittest.TestCase):
+    """The bridge hands the finished Molten Core order's yielded slice back
+    to the profession loop, including when that order was the last row."""
+
+    def run_pass(self, queue, runs_done):
+        world = FakeWorld(queue)
+        for row in world.family("Zug"):
+            row["job"] = "raid:moltencore"
+        world.row("Zug")["dungeon_runs_done"] = runs_done
+        released = []
+        _queue_pass(world, extra={"_prof_loop_release_after_mc": released.append})
+        return world, released
+
+    def test_a_finished_last_row_releases_the_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0)], runs_done=2
+        )
+        self.assertEqual("done", world.queue[0]["status"])
+        self.assertEqual(["Zug"], released)
+
+    def test_a_finished_order_with_a_successor_releases_the_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=2,
+        )
+        self.assertEqual(["done", "queued"], [r["status"] for r in world.queue])
+        self.assertEqual(["Zug"], released)
+
+    def test_a_live_order_keeps_its_slice(self):
+        world, released = self.run_pass(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=1,
+        )
+        self.assertEqual(["active", "queued"], [r["status"] for r in world.queue])
+        self.assertEqual([], released)
+
+
+class TheFinishedOrderGivesItsJobBack(unittest.TestCase):
+    """A finished raid order's own job goes back to quest, so the profession
+    loop has its gap (#3765); a live raid order is never overwritten (#3743)."""
+
+    def zug_job(self, queue, runs_done, job="raid:moltencore"):
+        world = FakeWorld(queue)
+        for row in world.family("Zug"):
+            row["job"] = job
+        world.row("Zug")["dungeon_runs_done"] = runs_done
+        _queue_pass(world, extra={"_prof_loop_release_after_mc": lambda key: None})
+        return world
+
+    def test_the_step_names_the_job_the_finished_order_owned(self):
+        for queue in (
+            [_q(1, "moltencore", 2, "active", 0)],
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+        ):
+            move = campaignqueue.step(
+                queue, {"job": "raid:moltencore", "dungeon_runs_done": 2}
+            )
+            self.assertTrue(move.quest)
+            self.assertEqual("raid:moltencore", move.released_raid_job)
+
+    def test_a_dungeon_finish_names_no_raid_job(self):
+        move = campaignqueue.step(
+            [_q(1, "ragefire", 2, "active", 0)],
+            {"job": "dungeon:ragefire", "dungeon_runs_done": 2},
+        )
+        self.assertIsNone(move.released_raid_job)
+
+    def test_a_finished_last_row_returns_the_family_to_quest(self):
+        world = self.zug_job([_q(1, "moltencore", 2, "active", 0)], runs_done=2)
+        self.assertEqual("quest", world.row("Zug")["job"])
+
+    def test_a_finished_order_gives_a_successor_its_craft_turn(self):
+        world = self.zug_job(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=2,
+        )
+        self.assertEqual("quest", world.row("Zug")["job"])
+        self.assertEqual(["done", "queued"], [r["status"] for r in world.queue])
+
+    def test_a_live_order_keeps_its_raid_job(self):
+        world = self.zug_job(
+            [_q(1, "moltencore", 2, "active", 0), _q(2, "moltencore", 2, "queued", 1)],
+            runs_done=1,
+        )
+        self.assertEqual("raid:moltencore", world.row("Zug")["job"])
+
+    def test_a_quest_move_without_an_ended_job_leaves_a_raid_job_alone(self):
+        # The restart case of #3743: an empty queue, a person's raid order.
+        world = FakeWorld([])
+        for row in world.family("Zug"):
+            row["job"] = "raid:moltencore"
+        move = campaignqueue.Move(quest=True, why="the queue ran out")
+        ns = _load(
+            ["_apply_queue_move"],
+            {
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "_mark_queue": world.mark,
+                "_jobs_of": lambda names: {
+                    r["name"]: str(r["job"] or "")
+                    for r in world.roster
+                    if r["name"] in names
+                },
+                "_insert_job": world.insert_job,
+            },
+        )
+        ns["_apply_queue_move"](move, ["Zug"], "Zug")
+        self.assertEqual("raid:moltencore", world.row("Zug")["job"])
+
+    def test_another_raid_job_is_not_the_finished_orders(self):
+        world = FakeWorld([])
+        for row in world.family("Zug"):
+            row["job"] = "raid:onyxia"
+        move = campaignqueue.Move(
+            quest=True, released_raid_job="raid:moltencore", why="x"
+        )
+        ns = _load(
+            ["_apply_queue_move"],
+            {
+                "campaignqueue": campaignqueue,
+                "jobs": jobs,
+                "_mark_queue": world.mark,
+                "_jobs_of": lambda names: {
+                    r["name"]: str(r["job"] or "")
+                    for r in world.roster
+                    if r["name"] in names
+                },
+                "_insert_job": world.insert_job,
+            },
+        )
+        ns["_apply_queue_move"](move, ["Zug"], "Zug")
+        self.assertEqual("raid:onyxia", world.row("Zug")["job"])
 
 
 class TheQueueAdvancesByItself(unittest.TestCase):
@@ -744,7 +904,7 @@ class TheQueueAdvancesByItself(unittest.TestCase):
 def _drive_with_full_bags(withheld):
     """bridge._drive_dungeon, run for real with every bag near full."""
     ns = _load(
-        ["_withheld", "_drive_dungeon"],
+        ["_withheld", "_campaign_bags", "_drive_dungeon"],
         {
             "jobs": jobs,
             "log": _Log(),

@@ -1,6 +1,8 @@
 """The questers' play (questers.py, #924): every quest in reach, zone by zone,
 and a quest that stops progressing is broken with its reason."""
 
+import dataclasses
+import inspect
 import unittest
 from unittest import mock
 
@@ -12,6 +14,7 @@ import questers
 import questledger
 
 ELWYNN, NORTHSHIRE, WESTFALL, REDRIDGE, DUSKWOOD = 12, 9, 40, 44, 10
+BARRENS = 17
 BADLANDS = 15
 HUMAN, ORC = 1, 2
 PRIEST, WARRIOR = 5, 1
@@ -94,6 +97,9 @@ def world(
     extra_spawns=(),
     extra_loot=(),
     drop=(),
+    extra_objects=(),
+    extra_chests=(),
+    extra_focus=(),
 ):
     """Northshire (sorted under its area, 9), Goldshire in Elwynn (12), two
     zones further on, and quests a Human priest may not take."""
@@ -144,7 +150,19 @@ def world(
     # The spawned givers and enders catalogue() reads: `drop` takes the spawn
     # out of these while `starts` and `ends` still name it.
     givers = [g for g in givers if g["guid"] not in drop]
-    return questers.catalogue(quests, givers, spawns, list(extra_loot), starts, ends)
+    objects = [dict(o, creature=False) for o in extra_objects]
+    focus = [dict(f) for f in extra_focus]
+    return questers.catalogue(
+        quests,
+        givers,
+        spawns,
+        list(extra_loot),
+        starts,
+        ends,
+        object_rows=objects,
+        chest_rows=list(extra_chests),
+        focus_rows=focus,
+    )
 
 
 def mirra(**kw):
@@ -297,6 +315,64 @@ class EveryQuestInReach(unittest.TestCase):
         tried = [questers.Attempt("Mirra", "take quest:1", "applied", age_minutes=2)]
         p = questers.plan(world(), mirra(x=0.0), questers.Clock(), 0.0, tried=tried)
         self.assertNotEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
+
+    def test_northwatch_uses_the_live_log_status_from_a_refused_take(self):
+        northwatch = quest(891, 17, 20, min_level=13, kill=3393)
+        northwatch.update(
+            npc2=3455, npc_count2=1, npc3=3454, npc_count3=1, item1=5078, item_count1=10
+        )
+        droppers = (3393, 3455, 3454, 3385, 3386)
+        cat = world(
+            extra_quests=[northwatch],
+            # The brief has no giver or ender row. Use a fixture-only relation
+            # separate from the objective creatures and synthetic distances.
+            extra_givers=[
+                giver(891, role, 1891, 2891, 0, 0, map_id=1)
+                for role in ("start", "end")
+            ],
+            extra_spawns=[
+                spawn(2891 + i, entry, 40 * i, 0, level=20, map_id=1)
+                for i, entry in enumerate(droppers, 1)
+            ],
+            extra_loot=[{"item": 5078, "entry": entry} for entry in droppers],
+        )
+        member = mirra(level=20, race=ORC, zone_id=17, map_id=1)
+        # DoQuest writes the status it read from the live log into its result.
+        # The saved log used by the planner is still empty in this fixture.
+        for reason, status, age, expected in (
+            ("already in the quest log", 3, 1, classquest.HUNT),
+            ("already in the quest log", 1, 1, classquest.TURN_IN),
+            (
+                "already in the quest log",
+                3,
+                classquest.TAKE_SETTLE_MINUTES,
+                classquest.TAKE,
+            ),
+            ("no giver of that quest in reach", 0, 1, classquest.TAKE),
+        ):
+            with self.subTest(reason=reason, status=status, age=age):
+                tried = questers.attempts(
+                    [
+                        {
+                            "target_name": member.name,
+                            "command": "take quest:891",
+                            "source": guildjobs.source_for(
+                                questers.ACTION, member.name
+                            ),
+                            "status": "error",
+                            "age": age,
+                            "result": (
+                                '{"outcome":"refused","reason":"%s",'
+                                '"who":"Mirra","quest_id":891,"giver":%d,"holder":"creature",'
+                                '"status":%d,"retryable":true,"request":"take quest:891"}'
+                                % (reason, 2891 if status else 0, status)
+                            ),
+                        }
+                    ]
+                )
+                plan = questers.plan(cat, member, questers.Clock(), 0.0, tried=tried)
+                self.assertEqual(plan.broken, ())
+                self.assertEqual((plan.move.kind, plan.move.quest), (expected, 891))
 
 
 class AQuestTheBotDropsAsBelowItIsNotTaken(unittest.TestCase):
@@ -756,6 +832,13 @@ class AFailedCrossingPassesTheZoneOver(unittest.TestCase):
             (LOCH_MODAN, [60]),
         )
 
+    def test_with_no_crossing_free_on_the_realm_it_goes_on_foot(self):
+        """The realm's crossings are all under way (#4454): no row was refused,
+        so no clock holds the crossing, and the quester still has work."""
+        p = questers.plan(self.cat, self.member, questers.Clock(), 0.0, no_boat=True)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 60))
+        self.assertIsNone(p.boat)
+
     def test_once_the_crossing_clock_lapses_the_zone_is_chosen_again(self):
         young = self.plan(crossing_row(BERTH, True, age=2))
         self.assertEqual((young.move.kind, young.move.quest), (classquest.TAKE, 60))
@@ -862,6 +945,60 @@ class Steps(unittest.TestCase):
         self.assertEqual(p.move.kind, classquest.HUNT)
         self.assertIsNone(
             questers.step_for(member, p.move, 0, cat.quest(1), hunt=False)
+        )
+
+    def test_zalazane_hunts_only_outstanding_objectives_before_hand_in(self):
+        qid = 826
+        zalazane = quest(qid, 14, 10, races=HORDE_MASK, kill=3206, count=8)
+        zalazane.update(npc2=3207, npc_count2=8, item1=4866, item_count1=1)
+        cat = world(
+            extra_quests=[zalazane],
+            extra_givers=[
+                giver(qid, role, 8260, 3188, 0, 0, map_id=1)
+                for role in ("start", "end")
+            ],
+            extra_spawns=[
+                spawn(8261, 3205, 10, 0, level=10, map_id=1),
+                spawn(8262, 3206, 20, 0, level=9, map_id=1),
+                spawn(8263, 3207, 30, 0, level=9, map_id=1),
+            ],
+            extra_loot=[{"item": 4866, "entry": 3205}],
+        )
+        member = mirra(race=ORC, level=10, map_id=1, zone_id=14)
+        take = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (take.kind, take.quest, take.spot.entry), (classquest.TAKE, qid, 3188)
+        )
+
+        for item, voodoo, hexed, expected in (
+            (0, 7, 5, "creature:3205 item:4866 count:1"),
+            (1, 7, 5, "creature:3206 count:1"),
+            (1, 8, 5, "creature:3207 count:3"),
+        ):
+            with self.subTest(objectives=(item, voodoo, hexed)):
+                member = mirra(
+                    race=ORC,
+                    level=10,
+                    map_id=1,
+                    zone_id=14,
+                    quest_log={qid: questers.STATUS_INCOMPLETE},
+                    quest_progress={qid: item + voodoo + hexed},
+                    quest_objectives={qid: {3206: voodoo, 3207: hexed}},
+                    quest_item_objectives={qid: {4866: item}},
+                )
+                move = questers.plan(cat, member, questers.Clock(), 0.0).move
+                step = questers.step_for(member, move, 0, cat.quest(qid))
+                self.assertEqual(
+                    [row.command for row in step.rows],
+                    [f"hunt-spawn {expected} max:480"],
+                )
+
+        member.quest_progress[qid] = 17
+        member.quest_objectives[qid][3207] = 8
+        turn_in = questers.plan(cat, member, questers.Clock(), 0.0).move
+        self.assertEqual(
+            (turn_in.kind, turn_in.quest, turn_in.spot.entry),
+            (classquest.TURN_IN, qid, 3188),
         )
 
 
@@ -972,6 +1109,71 @@ class Broken(unittest.TestCase):
             [(quest_id, questers.NO_OBJECTIVES)],
         )
         self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, quest_id))
+
+    def quest870_world(self, other_quest=None):
+        """Quest 870's rows: no objective columns, SpecialFlags 2 and an
+        areatrigger_involvedrelation row (trigger 216); creature 3448 both
+        gives and takes it, spawned."""
+        row = quest(870, BARRENS, 13, min_level=10, title="The Forgotten Pools")
+        row.update(special=2, area_trigger=1, npc_count1=0)
+        rows = [row] if other_quest is None else [row, other_quest]
+        givers = [
+            giver(r["id"], role, 3448, 3448, 5, 0, map_id=1, name="Tonga Runetotem")
+            for r in rows
+            for role in ("start", "end")
+        ]
+        return questers.catalogue(
+            rows,
+            givers,
+            [spawn(2001, 200, 150, 0, level=13, map_id=1)],
+            [],
+            [started(r["id"], 3448) for r in rows],
+            [ended(r["id"], 3448) for r in rows],
+        )
+
+    def test_an_area_trigger_quest_is_skipped_in_favor_of_a_workable_quest(self):
+        other = quest(9870, BARRENS, 13, kill=200)
+        other.update(special=2, area_trigger=1)
+        cat = self.quest870_world(other)
+        member = mirra(level=13, race=ORC, zone_id=BARRENS, map_id=1)
+        p, _ = self._play(member, 0, cat=cat)
+
+        self.assertEqual([(b.quest, b.held) for b in p.broken], [(870, False)])
+        self.assertIn("requires area-trigger credit", p.broken[0].reason)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 9870))
+
+    def test_an_area_trigger_quest_does_not_draw_the_quester_to_its_zone(self):
+        member = mirra(level=13, race=ORC, zone_id=14, map_id=1)
+        self.assertEqual(questers.next_zone(self.quest870_world(), member), (0, []))
+
+    def test_a_held_area_trigger_quest_breaks_with_the_trigger_reason(self):
+        cat = self.quest870_world()
+        member = mirra(
+            level=13,
+            race=ORC,
+            zone_id=BARRENS,
+            map_id=1,
+            quest_log={870: questers.STATUS_INCOMPLETE},
+        )
+        p, _ = self._play(member, 115, cat=cat)
+        self.assertEqual(p.broken, ())
+        p, _ = self._play(member, 120, cat=cat)
+
+        self.assertEqual([(b.quest, b.held) for b in p.broken], [(870, True)])
+        self.assertIn("requires area-trigger credit", p.broken[0].reason)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.ABANDON, 870))
+
+    def test_a_completed_area_trigger_quest_is_still_turned_in(self):
+        member = mirra(
+            level=13,
+            race=ORC,
+            zone_id=BARRENS,
+            map_id=1,
+            quest_log={870: questers.STATUS_COMPLETE},
+        )
+        p, _ = self._play(member, 0, cat=self.quest870_world())
+        self.assertEqual(p.broken, ())
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TURN_IN, 870))
 
     def test_failed_trial_of_the_lake_explains_its_missing_objectives(self):
         # Fixture values are the ticket's world rows; quest() defaults all
@@ -1979,6 +2181,23 @@ class Broken(unittest.TestCase):
         self.assertEqual(p.broken, ())
         self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 1))
 
+    def test_live_status_from_duplicate_take_overrides_saved_quest_log(self):
+        member = mirra(quest_log={1: questers.STATUS_INCOMPLETE})
+        tried = [
+            questers.Attempt(
+                "Mirra",
+                "take quest:1",
+                "error",
+                reason=questledger.ALREADY_IN_LOG,
+                age_minutes=1,
+                live_quest_status=questers.STATUS_COMPLETE,
+            )
+        ]
+
+        settled = questers.settled(member, tried)
+
+        self.assertEqual(settled.quest_log[1], questers.STATUS_COMPLETE)
+
     def test_a_hand_in_refused_three_times_is_broken_with_the_worlds_words(self):
         tried = [
             questers.Attempt(
@@ -2982,6 +3201,88 @@ class ASummonedObjectEnder(unittest.TestCase):
 
         self.assertEqual((plan.move.kind, plan.move.quest), (classquest.TURN_IN, 470))
 
+    def test_cave_mushrooms_chest_source_is_not_unsourced(self):
+        # Quest 947, Cave Mushrooms: requires 5x Scaber Stalk (5271) and
+        # 1x Death Cap (5270), both held by gameobject chests 11714 and
+        # 11713 in Darkshore. No creature drops them; the quester clicks
+        # the mushroom chests instead.
+        mushrooms = quest(947, 148, 17, min_level=12, title="Cave Mushrooms")
+        mushrooms.update(item1=5271, item_count1=5, item2=5270, item_count2=1)
+        cat = world(
+            extra_quests=[mushrooms],
+            extra_givers=[
+                giver(
+                    947,
+                    "start",
+                    39064,
+                    3583,
+                    6427,
+                    497,
+                    map_id=1,
+                    name="Barithras Moonshade",
+                ),
+                giver(
+                    947,
+                    "end",
+                    39064,
+                    3583,
+                    6427,
+                    497,
+                    map_id=1,
+                    name="Barithras Moonshade",
+                ),
+            ],
+            extra_objects=[
+                {
+                    "guid": 48672,
+                    "entry": 11714,
+                    "map_id": 1,
+                    "x": 6823,
+                    "y": -669,
+                    "name": "Scaber Stalk",
+                    "creature": False,
+                },
+                {
+                    "guid": 48682,
+                    "entry": 11713,
+                    "map_id": 1,
+                    "x": 6809,
+                    "y": -745,
+                    "name": "Death Cap",
+                    "creature": False,
+                },
+            ],
+            extra_chests=[
+                {"item": 5271, "entry": 11714},
+                {"item": 5270, "entry": 11713},
+            ],
+        )
+        q = cat.quest(947)
+        self.assertEqual(q.items, ((5271, 5), (5270, 1)))
+        self.assertTrue(questers._chested(q))
+        self.assertEqual(classquest.unsourced_items(q), ())
+
+        member = mirra(
+            level=17,
+            map_id=1,
+            zone_id=148,
+            quest_log={947: questers.STATUS_INCOMPLETE},
+            quest_progress={947: 0},
+            quest_item_objectives={947: {}},
+        )
+
+        # Not broken before the stall: chests are a valid source.
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+
+        # After 2 hours of play the quest still stalls only as STALLED, never
+        # as STALLED_UNSOURCED_ITEM: the chest source is valid, so the quest
+        # is not unsourced and not broken.
+        clock = questers.Clock()
+        for i in range(1, 13):
+            plan = questers.plan(cat, member, clock, 600.0 * i)
+        self.assertEqual(plan.broken, ())
+
     def test_an_incomplete_quest_whose_object_spawns_are_gone_is_still_broken(self):
         member = mirra(quest_log={40: 3})
         cat = object_world(object_ended(40, 270, guid=5001, x=300.0))
@@ -3010,3 +3311,333 @@ class ASummonedObjectEnder(unittest.TestCase):
         p = questers.plan(cat, mirra(quest_log={40: 1}), questers.Clock(), 0.0)
         self.assertEqual([b.quest for b in p.broken], [40])
         self.assertNotEqual(p.move.kind, classquest.ABANDON)
+
+
+class AQuestOnlyAChestHolds(unittest.TestCase):
+    """A required item no creature drops that a spawned chest holds: the
+    no-creature diagnostic does not call the quest unsourceable, the nearest
+    reachable chest is the move, and a stall of it is plain STALLED
+    (quest 808 Minshina's Skull, #3679; quest 947 Cave Mushrooms above)."""
+
+    def test_minshinas_skull_chest_source_is_not_unsourced(self):
+        # Quest 808, Minshina's Skull (#3679): requires 1x Minshina's Skull
+        # (4864), which no creature drops. The catalogue reads it as a chest
+        # row: gameobject loot entry 2424 holds the item in the Imprisoned
+        # Darkspear (gameobject 3237), three spawns on map 1 in Durotar. The
+        # stale rows that read the loot entry as a creature and broke the
+        # quest as unsourceable predate the chest pass; with the object
+        # spawned the pass selects the reachable chest instead.
+        skull = quest(808, DUROTAR, 9, min_level=4, title="Minshina's Skull")
+        skull.update(npc_count1=0, item1=4864, item_count1=1)
+        cat = world(
+            extra_quests=[skull],
+            extra_givers=[
+                giver(808, role, 8080, 880, 0, 0, map_id=1, name="Minshina")
+                for role in ("start", "end")
+            ],
+            extra_objects=[
+                {
+                    "guid": 8081 + i,
+                    "entry": 3237,
+                    "map_id": 1,
+                    "x": 100.0 + 10.0 * i,
+                    "y": 0.0,
+                    "name": "Imprisoned Darkspear",
+                    "creature": False,
+                }
+                for i in range(3)
+            ],
+            extra_chests=[{"item": 4864, "entry": 3237}],
+        )
+        q = cat.quest(808)
+        # The ticket's own premise: the skull is a required item and no
+        # creature drops it.
+        self.assertEqual(q.items, ((4864, 1),))
+        self.assertEqual(q.drops, ())
+        # The no-creature diagnostic: the chest holds the skull, so nothing
+        # of the quest is unsourced and the quest has a chest to open.
+        self.assertEqual(classquest.unsourced_items(q), ())
+        self.assertTrue(questers._chested(q))
+        self.assertEqual(
+            {(u.verb, u.item, u.targets) for u in q.uses},
+            {(classquest.USE_OBJECT, 4864, (3237,))},
+        )
+
+        member = mirra(
+            level=9,
+            race=ORC,
+            map_id=1,
+            zone_id=DUROTAR,
+            x=110.0,
+            quest_log={808: questers.STATUS_INCOMPLETE},
+            quest_progress={808: 0},
+            quest_item_objectives={808: {4864: 0}},
+        )
+
+        # All three spawns are openable chest spots, and the quest is
+        # workable: no stall clock runs for it on its own.
+        self.assertEqual(
+            sorted(spot.guid for _use, spot in questers.chest_spots(member, 808, q)),
+            [8081, 8082, 8083],
+        )
+        self.assertFalse(questers._unhuntable(cat, member, 808))
+        # The reachable chest is selected: of the three spawns, the one
+        # nearest the quester standing at x=110 (guid 8082).
+        chest = questers._nearest_chest(member, 808, q)
+        self.assertIsNotNone(chest)
+        use, spot = chest
+        self.assertEqual(
+            (use.verb, use.item, use.targets),
+            (classquest.USE_OBJECT, 4864, (3237,)),
+        )
+        self.assertEqual((spot.guid, spot.map_id, spot.entry), (8082, 1, 3237))
+        plan = questers.plan(cat, member, questers.Clock(), 0.0)
+        self.assertEqual(plan.broken, ())
+        self.assertEqual(
+            (plan.move.kind, plan.move.quest, plan.move.spot.guid),
+            (classquest.USE, 808, 8082),
+        )
+        step = questers.step_for(member, plan.move, 0, q)
+        self.assertEqual([row.command for row in step.rows], ["use-gameobject 3237"])
+
+        # Two hours of play without progress break the held quest as plain
+        # STALLED, never as STALLED_UNSOURCED: a chest source is a source.
+        clock = questers.Clock()
+        found = []
+        for minute in range(0, 135, 5):
+            plan = questers.plan(cat, member, clock, minute * 60.0, last_quest=808)
+            found += [b.reason for b in plan.broken if b.quest == 808]
+        self.assertEqual(found[:1], [questers.STALLED])
+        self.assertNotIn(questers.STALLED_UNSOURCED, found)
+
+
+class SpellFocusUseItem(unittest.TestCase):
+    """A USE_HERE use makes a required item beside a spell-focus gameobject:
+    the quester hunts the source item when it does not carry it, and uses the
+    carried item at the focus when it does (quest 746 Broken Tools)."""
+
+    def broken_tools_world(self):
+        q = quest(746, BARRENS, 4, title="Broken Tools")
+        q["item1"] = 4703
+        q["item_count1"] = 1
+        q["source1"] = 4702
+        return world(
+            extra_quests=[q],
+            extra_givers=[
+                giver(746, "start", 1746, 140, 0, 0, map_id=1),
+                giver(746, "end", 1746, 140, 0, 0, map_id=1),
+            ],
+            # Bael'dun Diggers (2989, 41%) and Appraisers (2990, 34%) drop
+            # Prospector's Pick (4702), QuestRequired.  Rows read from
+            # acore_world.creature_loot_template where entry IN (2989, 2990)
+            # and item=4702; spawn coordinates from acore_world.creature;
+            # the forge from acore_world.gameobject joined to
+            # acore_world.gameobject_template where name='Forge' on map 1.
+            extra_loot=[
+                {"item": 4702, "entry": 2989},
+                {"item": 4702, "entry": 2990},
+            ],
+            # Real Bael'dun Keep spawns on map 1 (The Barrens).
+            extra_spawns=[
+                spawn(
+                    26584,
+                    2989,
+                    -1894.65,
+                    404.89,
+                    map_id=1,
+                    name="Bael'Dun Digger",
+                ),
+                spawn(
+                    26585,
+                    2990,
+                    -1904.52,
+                    435.403,
+                    map_id=1,
+                    name="Bael'Dun Appraiser",
+                ),
+            ],
+            # Bael'dun Keep forge (gameobject 147285, guid 13360) is a spell
+            # focus of focus id 3 at (-1996.56, -3608.46) on map 1.
+            extra_objects=[
+                {
+                    "guid": 13360,
+                    "entry": 147285,
+                    "map_id": 1,
+                    "x": -1996.56,
+                    "y": -3608.46,
+                    "name": "Forge",
+                }
+            ],
+            extra_focus=[{"focus": 3, "entry": 147285}],
+        )
+
+    def held_member(self, carried=frozenset()):
+        return mirra(
+            zone_id=BARRENS,
+            x=-1800.0,
+            y=500.0,
+            map_id=1,
+            quest_log={746: questers.STATUS_INCOMPLETE},
+            quests_done=frozenset({1, 2, 3, 6}),
+            carried=carried,
+        )
+
+    def test_hunts_the_source_item_when_not_carried(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 746))
+        self.assertIn(p.move.spot.entry, (2989, 2990))
+
+    def test_uses_the_carried_item_at_the_focus(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(
+            cat, self.held_member(carried=frozenset({4702})), questers.Clock(), 0.0
+        )
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.USE, 746))
+        self.assertEqual(p.move.use.item, 4702)
+        self.assertEqual(p.move.use.verb, classquest.USE_HERE)
+        self.assertEqual(p.move.spot.entry, 147285)
+        step = questers.step_for(
+            self.held_member(carried=frozenset({4702})), p.move, 0, cat.quest(746)
+        )
+        self.assertEqual([r.command for r in step.rows], ["use-item-here item:4702"])
+
+    def test_no_longer_reports_4703_unsourced(self):
+        cat = self.broken_tools_world()
+        p = questers.plan(cat, self.held_member(), questers.Clock(), 0.0)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.HUNT, 746))
+        self.assertIn(p.move.spot.entry, (2989, 2990))
+        reasons = [b.reason for b in p.broken if b.quest == 746]
+        self.assertNotIn(questers.STALLED_UNSOURCED, reasons)
+
+
+class AReputationCompletionGate(unittest.TestCase):
+    """A quest whose only gate is a completion faction requirement
+    (RequiredFactionId1/Value1) is not judged NO_OBJECTIVES (#4378)."""
+
+    def _faction_quest(self, qid=1368, faction=92, value=3000):
+        row = quest(qid, ELWYNN, 4, title="Gelkis Alliance")
+        row["completion_faction_id1"] = faction
+        row["completion_faction_value1"] = value
+        row["npc_count1"] = 0
+        return row
+
+    def _faction_world(self, faction=92, value=3000):
+        row = self._faction_quest(faction=faction, value=value)
+        return world(
+            extra_quests=[row],
+            extra_givers=[
+                giver(1368, "start", 2001, 100, 0, 0),
+                giver(1368, "end", 2001, 100, 0, 0),
+            ],
+            extra_starts=[started(1368, 100)],
+            extra_ends=[ended(1368, 100)],
+        )
+
+    def test_not_no_objectives_when_faction_not_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        self.assertEqual(cat.facts[1368].completion_rep1, (92, 3000))
+        mirra_unmet = mirra(reputation={92: 0})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_unmet,
+            )
+        self.assertEqual(reason, questers.REP_GATE)
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_not_no_objectives_when_faction_met(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        mirra_met = mirra(reputation={92: 3000})
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_met,
+            )
+        # The world rows name a reputation objective, so the quest is not
+        # objective-free; the quester meets it, so the gate is not the
+        # blocker either. What is left is this quester's own stall.
+        self.assertNotEqual(reason, questers.NO_OBJECTIVES)
+        self.assertNotEqual(reason, questers.REP_GATE)
+        self.assertEqual(reason, questers.STALLED)
+
+    def test_met_faction_gate_before_the_stall_is_not_broken(self):
+        cat = self._faction_world()
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                cat.quest(1368),
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS - 1,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 3000}),
+            )
+        self.assertEqual(reason, "")
+
+    def test_no_objectives_when_no_faction_gate(self):
+        cat = self._faction_world(faction=0, value=0)
+        world_quest = cat.quest(1368)
+        self.assertIsNone(cat.facts[1368].completion_rep1)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+            )
+        self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_unknown_reputation_falls_through(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        mirra_unknown = mirra()  # reputation is None
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                cat.facts[1368],
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra_unknown,
+            )
+        # Standing is unknown: not treated as met, falls through to NO_OBJECTIVES.
+        self.assertEqual(reason, questers.NO_OBJECTIVES)
+
+    def test_scripted_event_wins_over_an_unmet_faction_gate(self):
+        cat = self._faction_world()
+        world_quest = cat.quest(1368)
+        facts = dataclasses.replace(cat.facts[1368], scripted_event=True)
+        with mock.patch.object(questers, "_ender_missing", return_value=""):
+            reason = questers._broken_reason(
+                world_quest,
+                facts,
+                questers.STATUS_INCOMPLETE,
+                questers.STALL_SECONDS,
+                frozenset(),
+                {},
+                member=mirra(reputation={92: 0}),
+            )
+        # A scripted event is the blocker before any reputation gate.
+        self.assertEqual(reason, questers.SCRIPTED_EVENT)
+
+    def test_the_scripted_event_gate_is_carved_once(self):
+        # The stall branch once carried the scripted-event gate twice; the
+        # second copy could never fire (#4379 review).
+        source = inspect.getsource(questers._broken_reason)
+        self.assertEqual(source.count("if facts.scripted_event:"), 1)

@@ -1660,9 +1660,10 @@ class TheFirstTabIsFundedByTheFamily(unittest.TestCase):
         self.assertEqual(calls, 2)
         self.assertEqual(
             text.count("saving=saving)")
-            + text.count('saving=guildbank.tabs_full((setup or {}).get("tab_items"),'),
+            + text.count("saving=_saving_for_tab(setup, purchased_tabs))"),
             2,
         )
+        self.assertIn("saving = _saving_for_tab(setup, purchased_tabs)\n", text)
 
     def test_the_tab_size_matches_the_bank_module(self):
         import bank

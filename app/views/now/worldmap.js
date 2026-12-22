@@ -23,11 +23,25 @@ const CONTESTED = {
 };
 export const GHOST = "#9aa4b8";
 export const MATE = "#d9c79c";
+export const STUCK = "#f59e0b";
 const MEMBER_LABEL_STROKE = 3;
 const ZONE_LABEL_STROKE = 2.4;
 
 const views = new Map(); // map key -> viewBox, kept across redraws
 const clickGuards = new WeakMap(); // map element -> its current gesture's click guard
+const mapStates = new WeakMap(); // map element -> { key, compact, pinned, clearPin }
+
+function stateOf(boxEl, o) {
+  let st = mapStates.get(boxEl);
+  if (!st) {
+    st = { key: o.key, compact: !!o.compact, pinned: null, clearPin: null };
+    mapStates.set(boxEl, st);
+  } else if (st.key !== o.key) {
+    st.key = o.key;
+    st.pinned = null;
+  }
+  return st;
+}
 
 function mix(hex, toward, t) {
   const a = parseInt(hex.slice(1), 16), b = parseInt(toward.slice(1), 16);
@@ -148,13 +162,18 @@ function fitLabels(zones, dots, vb, px) {
   return shown;
 }
 
+function stuckText(d) {
+  if (!d.stuck) return "";
+  return d.stuckFor ? " (stuck " + d.stuckFor + ")" : " (stuck)";
+}
+
 function dotRows(dots, ppu, px) {
   return dots.map((d) => {
     const r = px(d.family ? 5.5 : 3.2);
-    const label = d.name + (d.ghost ? " (ghost)" : "") + (d.fallback ? " (zone centre, position not read)" : "");
+    const label = d.name + stuckText(d) + (d.ghost ? " (ghost)" : "") + (d.fallback ? " (zone centre, position not read)" : "");
     return Object.assign({}, d, {
       r, label, fs: px(12), lx: d.x - px(10), ly: d.y - r - px(5),
-      labeled: d.head || d.fallback || (d.family && ppu > 0.9),
+      labeled: d.head || d.stuck || d.fallback || (d.family && ppu > 0.9),
     });
   });
 }
@@ -164,9 +183,13 @@ function dotSvg(d, px, linked) {
   const ring = d.fallback
     ? `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r)}" fill="none" stroke="${c}" stroke-width="${f1(px(2))}" stroke-dasharray="${f1(px(2))} ${f1(px(2))}"></circle>`
     : `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r * 2.2)}" fill="${c}" fill-opacity=".25"></circle><circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r)}" fill="${c}" stroke="#1a1208" stroke-width="${f1(px(1.5))}"></circle>`;
+  const stuckRing = d.stuck
+    ? `<circle class="wm-stuck-ring" cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(d.r + px(4.5))}" fill="none" stroke="${STUCK}" stroke-width="${f1(px(2.5))}" stroke-opacity=".9"></circle>`
+    : "";
   const hit = `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${f1(px(22))}" fill="transparent"></circle>`;
-  if (!linked) return `<g class="wm-dot">${ring}</g>`;
-  return `<a class="wm-dot" href="#/m/${encodeURIComponent(d.name)}" aria-label="${esc(d.label)}">${hit}${ring}</a>`;
+  const cls = d.stuck ? "wm-dot is-stuck" : "wm-dot";
+  if (!linked) return `<g class="${cls}">${stuckRing}${ring}</g>`;
+  return `<a class="${cls}" href="#/m/${encodeURIComponent(d.name)}" aria-label="${esc(d.label)}">${hit}${stuckRing}${ring}</a>`;
 }
 
 function labelSvg(zones, shown, dots, px) {
@@ -181,9 +204,13 @@ function labelSvg(zones, shown, dots, px) {
 // count, drawn at the members' centre. The badge's index is its place in
 // the draw's cluster list, which the tap handler zooms to.
 function clusterSvg(c, i, px) {
-  const badge = `<circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(13))}" fill="#2a1f0e" stroke="#e8d9b0" stroke-width="${f1(px(1.5))}"></circle>`
+  const hasStuck = c.stuck > 0;
+  const stroke = hasStuck ? STUCK : "#e8d9b0";
+  const strokeWidth = hasStuck ? px(2.5) : px(1.5);
+  const badge = `<circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(13))}" fill="#2a1f0e" stroke="${stroke}" stroke-width="${f1(strokeWidth)}"></circle>`
     + `<text x="${f1(c.x)}" y="${f1(c.y)}" text-anchor="middle" dominant-baseline="central" class="wm-cluster-n" font-size="${f1(px(12))}">${c.names.length}</text>`;
-  return `<g class="wm-cluster" data-cluster="${i}" role="button" aria-label="${c.names.length} characters here: ${esc(c.names.join(", "))}"><circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(22))}" fill="transparent"></circle>${badge}</g>`;
+  const stuckNote = hasStuck ? ` (${c.stuck} stuck)` : "";
+  return `<g class="wm-cluster${hasStuck ? " is-stuck" : ""}" data-cluster="${i}" role="button" tabindex="0" aria-label="${c.names.length} characters here${stuckNote}: ${esc(c.names.join(", "))}"><circle cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(px(22))}" fill="transparent"></circle>${badge}</g>`;
 }
 
 function observerSvg(observer, px) {
@@ -194,7 +221,7 @@ function observerSvg(observer, px) {
   return `<a class="wm-observer" href="#/m/${encodeURIComponent(name)}" aria-label="${label}"><title>${label}</title><polygon points="${points}" fill="#9fd0e0" stroke="#1a1208" stroke-width="${f1(px(1.5))}"></polygon></a>`;
 }
 
-function svgMarkup(o, vb, ppu, grouped) {
+function svgMarkup(o, vb, ppu, grouped, pinned) {
   const C = o.shape, id = o.key.replace(/[^a-z0-9]/gi, "");
   const px = (v) => v / ppu;
   const zones = zoneRows(C, ppu, px);
@@ -214,27 +241,50 @@ function svgMarkup(o, vb, ppu, grouped) {
   const useFilters = !o.compact;
   const coast = (C.coast || []).map((d) => `<path d="${esc(d)}" fill="none" stroke="#9fd0e0" stroke-opacity=".22" stroke-width="18"${useFilters ? ` filter="url(#wmg${id})"` : ""}></path>`).join("")
     + (C.coast || []).map((d) => `<path d="${esc(d)}" fill="#b49c6c" stroke="#3b2c17" stroke-width="2.4"></path>`).join("");
-  const zonePaths = zones.map((z) => `<path class="wm-zone" data-zone="${esc(z.z.name)}" d="${esc(z.z.d)}" fill="${z.tint}"${CONTESTED[z.z.label] ? ' stroke-dasharray="5 4"' : ""}></path>`).join("");
+  const zonePaths = zones.map((z) => {
+    const interactive = o.compact
+      ? ""
+      : ` tabindex="0" role="button" aria-label="${esc(z.z.label)}" aria-pressed="${pinned === z.z.name ? "true" : "false"}"`;
+    return `<path class="wm-zone" data-zone="${esc(z.z.name)}"${interactive} d="${esc(z.z.d)}" fill="${z.tint}"${CONTESTED[z.z.label] ? ' stroke-dasharray="5 4"' : ""}></path>`;
+  }).join("");
   const defs = useFilters
     ? `<defs><filter id="wmt${id}" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="n"></feTurbulence><feColorMatrix in="n" type="saturate" values="0" result="g"></feColorMatrix><feComponentTransfer in="g" result="t"><feFuncA type="linear" slope="0.18"></feFuncA></feComponentTransfer><feComposite in="t" in2="SourceGraphic" operator="in" result="tex"></feComposite><feMerge><feMergeNode in="SourceGraphic"></feMergeNode><feMergeNode in="tex"></feMergeNode></feMerge></filter><filter id="wmg${id}"><feGaussianBlur stdDeviation="6"></feGaussianBlur></filter></defs>`
     : "";
   const zoneGroup = useFilters ? `<g filter="url(#wmt${id})">${zonePaths}</g>` : `<g>${zonePaths}</g>`;
-  return `<svg class="wm-svg" viewBox="${vb.map(f1).join(" ")}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="${esc(C.name + " map with " + o.dots.length + " characters marked")}">`
+  const svgTab = o.compact ? "" : ' tabindex="0"';
+  return `<svg class="wm-svg"${svgTab} viewBox="${vb.map(f1).join(" ")}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="${esc(C.name + " map with " + o.dots.length + " characters marked")}">`
     + defs + coast + zoneGroup + labelSvg(zones, shown, dots, px)
     + (o.observers || []).map((observer) => observerSvg(observer, px)).join("")
     + dots.map((d) => dotSvg(d, px, !o.compact)).join("")
     + clusters.map((c, i) => clusterSvg(c, i, px)).join("") + `</svg>`;
 }
 
-function chrome(o) {
-  const head = `<div class="wm-title"><span class="wm-name">${esc(o.shape.name)}</span><span class="wm-hover" data-hover>${esc(o.summary || "")}</span></div>`;
-  if (o.compact) return head;
-  return head + `<div class="wm-zoom"><button type="button" class="wm-btn" data-zoom="in" aria-label="Zoom in"><i class="ph ph-plus" aria-hidden="true"></i></button><button type="button" class="wm-btn" data-zoom="out" aria-label="Zoom out"><i class="ph ph-minus" aria-hidden="true"></i></button><button type="button" class="wm-btn" data-zoom="reset" aria-label="Reset view"><i class="ph ph-arrows-in" aria-hidden="true"></i></button></div>`
-    + `<div class="wm-legend" aria-hidden="true"><span><span class="wm-key fam"></span>family</span><span><span class="wm-key mate"></span>guildmate</span><span><span class="wm-key fall"></span>position not read</span><span>dashed: contested</span></div>`;
+function chromeHead(o, statusText) {
+  const live = o.compact ? "" : ' role="status" aria-live="polite" aria-atomic="true"';
+  return `<div class="wm-title"><span class="wm-name">${esc(o.shape.name)}</span><span class="wm-hover" data-hover${live}>${esc(statusText)}</span></div>`;
+}
+
+function chromeControls() {
+  return `<div class="wm-controls">`
+    + `<div class="wm-zoom"><button type="button" class="wm-btn" data-zoom="in" aria-label="Zoom in"><i class="ph ph-plus" aria-hidden="true"></i></button><button type="button" class="wm-btn" data-zoom="out" aria-label="Zoom out"><i class="ph ph-minus" aria-hidden="true"></i></button><button type="button" class="wm-btn" data-zoom="reset" aria-label="Reset view"><i class="ph ph-arrows-in" aria-hidden="true"></i></button></div>`
+    + `<div class="wm-pan" role="group" aria-label="Pan map"><button type="button" class="wm-btn wm-pan-up" data-pan="up" aria-label="Pan up"><i class="ph ph-caret-up" aria-hidden="true"></i></button><button type="button" class="wm-btn wm-pan-left" data-pan="left" aria-label="Pan left"><i class="ph ph-caret-left" aria-hidden="true"></i></button><button type="button" class="wm-btn wm-pan-right" data-pan="right" aria-label="Pan right"><i class="ph ph-caret-right" aria-hidden="true"></i></button><button type="button" class="wm-btn wm-pan-down" data-pan="down" aria-label="Pan down"><i class="ph ph-caret-down" aria-hidden="true"></i></button></div>`
+    + `</div>`;
+}
+
+function chromeLegend() {
+  return `<div class="wm-legend" aria-hidden="true"><span><span class="wm-key fam"></span>family</span><span><span class="wm-key mate"></span>guildmate</span><span><span class="wm-key stuck"></span>stuck</span><span><span class="wm-key fall"></span>position not read</span><span>dashed: contested</span></div>`;
+}
+
+function mountMarkup(o, svg, statusText) {
+  const stage = `<div class="wm-stage" data-map-stage>${svg}</div>`;
+  if (o.compact) return stage + chromeHead(o, statusText);
+  // Controls precede the SVG stage in DOM order so keyboard users reach
+  // zoom and pan buttons before stepping through SVG zones and markers.
+  return chromeHead(o, statusText) + chromeControls() + stage + chromeLegend();
 }
 
 function mapSignature(o, vb, ppu) {
-  const dots = (o.dots || []).map((d) => [d.name, f1(d.x), f1(d.y), d.color, d.ghost ? 1 : 0, d.fallback ? 1 : 0]);
+  const dots = (o.dots || []).map((d) => [d.name, f1(d.x), f1(d.y), d.color, d.ghost ? 1 : 0, d.fallback ? 1 : 0, d.stuck ? 1 : 0, d.stuckFor || ""]);
   const observers = (o.observers || []).map((d) => [d.name, f1(d.x), f1(d.y)]);
   return JSON.stringify([o.key, o.shape && o.shape.name, !!o.compact, vb.map(f1), f1(ppu), o.summary || "", dots, observers]);
 }
@@ -256,6 +306,8 @@ export function draw(boxEl, o) {
   const full = [0, 0, W, H];
   let vb = views.get(o.key) || o.focus || full;
   let clustersNow = [];
+  const st = stateOf(boxEl, o);
+  const statusText = () => (st.pinned ? (o.whoIn ? o.whoIn(st.pinned) : st.pinned) : (o.summary || ""));
   const paint = () => {
     const ppu = pixelsPerUnit(vb, boxEl.clientWidth || 600, boxEl.clientHeight || 500);
     // The grouping is refreshed even on a signature hit: draw() rebinds
@@ -267,8 +319,24 @@ export function draw(boxEl, o) {
       return;
     }
     if (typeof boxEl.setAttribute === "function") boxEl.setAttribute("data-map-sig", sig);
-    boxEl.innerHTML = svgMarkup(o, vb, ppu, grouped) + chrome(o);
-    bindHover(boxEl, o);
+    const svg = svgMarkup(o, vb, ppu, grouped, st.pinned);
+    const stage = typeof boxEl.querySelector === "function" ? boxEl.querySelector("[data-map-stage]") : null;
+    if (stage && st.compact === !!o.compact) {
+      // Keep chrome (controls and live status region) mounted across redraws
+      // so keyboard focus stays on active buttons and assistive tech observes
+      // live-region updates in place.
+      // nosemgrep: elder-js-unescaped-html-sink -- svgMarkup escapes all dynamic values with esc()
+      stage.innerHTML = svg;
+      const nameEl = boxEl.querySelector(".wm-name");
+      if (nameEl) nameEl.textContent = o.shape.name;
+      const line = boxEl.querySelector("[data-hover]");
+      if (line) line.textContent = statusText();
+    } else {
+      st.compact = !!o.compact;
+      // nosemgrep: elder-js-unescaped-html-sink -- mountMarkup escapes all dynamic values with esc()
+      boxEl.innerHTML = mountMarkup(o, svg, statusText());
+    }
+    bindHover(boxEl, o, st);
   };
   paint();
   if (o.compact) return;
@@ -276,13 +344,48 @@ export function draw(boxEl, o) {
     vb = clamp(v, H);
     views.set(o.key, vb);
     if (repaint) paint();
-    else boxEl.querySelector("svg").setAttribute("viewBox", vb.map(f1).join(" "));
+    else {
+      const svg = boxEl.querySelector("svg");
+      if (svg) svg.setAttribute("viewBox", vb.map(f1).join(" "));
+    }
   };
   const zoomBy = (k) => {
     const [x, y, w, h] = vb;
     const nw = Math.min(W, Math.max(180, w * k)), nh = nw * (h / w);
     set([x + (w - nw) / 2, y + (h - nh) / 2, nw, nh], true);
   };
+  const panBy = (dxFrac, dyFrac) => {
+    const [x, y, w, h] = vb;
+    set([x + w * dxFrac, y + h * dyFrac, w, h], false);
+  };
+  const focusAfterCluster = (names) => {
+    const root = (typeof boxEl.querySelector === "function" && boxEl.querySelector("[data-map-stage]")) || boxEl;
+    let target = null;
+    if (typeof root.querySelectorAll === "function" && names && names.length) {
+      const wanted = new Set(names.map((nm) => "#/m/" + encodeURIComponent(nm)));
+      for (const dot of root.querySelectorAll(".wm-dot")) {
+        if (wanted.has(dot.getAttribute && dot.getAttribute("href"))) {
+          target = dot;
+          break;
+        }
+      }
+    }
+    target = target
+      || (typeof root.querySelector === "function" && (root.querySelector(".wm-dot") || root.querySelector(".wm-cluster") || root.querySelector(".wm-svg")));
+    if (target && typeof target.focus === "function") target.focus();
+  };
+  const expandCluster = (cg, restoreFocus) => {
+    const c = clustersNow[Number(cg.getAttribute("data-cluster"))];
+    if (!c) return;
+    const wasFocused = restoreFocus || (typeof document !== "undefined" && document.activeElement === cg);
+    // Zoom to the members' bounds, with room around them.
+    const span = Math.max(c.x1 - c.x0, (c.y1 - c.y0) * (vb[2] / vb[3]));
+    const w = Math.min(vb[2], Math.max(220, span + 160));
+    const h = w * (vb[3] / vb[2]);
+    set([(c.x0 + c.x1) / 2 - w / 2, (c.y0 + c.y1) / 2 - h / 2, w, h], true);
+    if (wasFocused) focusAfterCluster(c.names);
+  };
+  const PAN_DIRS = { up: [0, -0.2], down: [0, 0.2], left: [-0.2, 0], right: [0.2, 0] };
   boxEl.onclick = (e) => {
     const b = e.target.closest("[data-zoom]");
     if (b) {
@@ -290,45 +393,106 @@ export function draw(boxEl, o) {
       if (z === "in") zoomBy(0.7); else if (z === "out") zoomBy(1.4); else set(full, true);
       return;
     }
+    const p = e.target.closest("[data-pan]");
+    if (p) {
+      const dir = PAN_DIRS[p.getAttribute("data-pan")];
+      if (dir) panBy(dir[0], dir[1]);
+      return;
+    }
     const cg = e.target.closest("[data-cluster]");
-    if (!cg) return;
-    const c = clustersNow[Number(cg.getAttribute("data-cluster"))];
-    if (!c) return;
-    // Zoom to the members' bounds, with room around them.
-    const span = Math.max(c.x1 - c.x0, (c.y1 - c.y0) * (vb[2] / vb[3]));
-    const w = Math.min(vb[2], Math.max(220, span + 160));
-    const h = w * (vb[3] / vb[2]);
-    set([(c.x0 + c.x1) / 2 - w / 2, (c.y0 + c.y1) / 2 - h / 2, w, h], true);
+    if (cg) expandCluster(cg, false);
+  };
+  boxEl.onkeydown = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "ArrowUp") { e.preventDefault(); panBy(0, -0.2); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); panBy(0, 0.2); return; }
+    if (e.key === "ArrowLeft") { e.preventDefault(); panBy(-0.2, 0); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); panBy(0.2, 0); return; }
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(0.7); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomBy(1.4); return; }
+    if (e.key === "0" || e.key === "Home") { e.preventDefault(); set(full, true); return; }
+    if (e.key === "Escape") {
+      if (st.clearPin && st.clearPin()) e.preventDefault();
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      const cg = e.target && e.target.closest && e.target.closest("[data-cluster]");
+      if (cg) {
+        e.preventDefault();
+        expandCluster(cg, true);
+      }
+    }
   };
   boxEl.onwheel = (e) => { e.preventDefault(); zoomBy(e.deltaY > 0 ? 1.15 : 0.87); };
   bindPanZoom(boxEl, () => vb, (v, repaint) => set(v, repaint));
 }
 
-function bindHover(boxEl, o) {
+function bindHover(boxEl, o, st) {
   const line = boxEl.querySelector("[data-hover]");
   const svg = boxEl.querySelector("svg");
   if (!line || !svg) return;
-  // A tapped zone pins its who-is-here line: touch has no hover to hold
-  // it open. Tapping the bare map again lets go.
-  let pinned = null;
+  const state = st || stateOf(boxEl, o);
+  // A tapped or keyboard-activated zone pins its who-is-here line: touch and
+  // keyboard users have no hover to hold it open. Tapping the bare map,
+  // toggling the zone again, or pressing Escape lets go.
   const show = (name) => { line.textContent = o.whoIn ? o.whoIn(name) : name; };
+  const syncPressed = () => {
+    if (typeof svg.querySelectorAll !== "function") return;
+    for (const z of svg.querySelectorAll("[data-zone]")) {
+      z.setAttribute("aria-pressed", z.getAttribute("data-zone") === state.pinned ? "true" : "false");
+    }
+  };
+  state.clearPin = () => {
+    if (!state.pinned) return false;
+    state.pinned = null;
+    line.textContent = o.summary || "";
+    syncPressed();
+    return true;
+  };
   svg.addEventListener("pointerover", (e) => {
-    if (pinned) return;
+    if (state.pinned) return;
     const p = e.target.closest && e.target.closest("[data-zone]");
     if (p) show(p.getAttribute("data-zone"));
   });
-  svg.addEventListener("pointerleave", () => { if (!pinned) line.textContent = o.summary || ""; });
+  svg.addEventListener("pointerleave", () => { if (!state.pinned) line.textContent = o.summary || ""; });
+  svg.addEventListener("focusin", (e) => {
+    if (state.pinned) return;
+    const p = e.target && e.target.closest && e.target.closest("[data-zone]");
+    if (p) show(p.getAttribute("data-zone"));
+  });
+  svg.addEventListener("focusout", () => { if (!state.pinned) line.textContent = o.summary || ""; });
+  svg.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const p = e.target && e.target.closest && e.target.closest("[data-zone]");
+    if (!p) return;
+    e.preventDefault();
+    const name = p.getAttribute("data-zone");
+    if (state.pinned === name) {
+      state.pinned = null;
+      line.textContent = o.summary || "";
+    } else {
+      state.pinned = name;
+      show(name);
+    }
+    syncPressed();
+    if (typeof p.setAttribute === "function") {
+      p.setAttribute("aria-pressed", state.pinned === name ? "true" : "false");
+    }
+  });
   svg.addEventListener("click", (e) => {
     const p = e.target.closest && e.target.closest("[data-zone]");
     if (p) {
-      pinned = p.getAttribute("data-zone");
-      show(pinned);
+      state.pinned = p.getAttribute("data-zone");
+      show(state.pinned);
+      syncPressed();
+      if (typeof p.setAttribute === "function") p.setAttribute("aria-pressed", "true");
       return;
     }
     const onDot = e.target.closest && (e.target.closest(".wm-dot") || e.target.closest("[data-cluster]"));
     if (!onDot) {
-      pinned = null;
+      state.pinned = null;
       line.textContent = o.summary || "";
+      syncPressed();
     }
   });
 }
@@ -371,7 +535,7 @@ function bindPanZoom(boxEl, getVb, setVb) {
     return { x, y, vb, ppu: pixelsPerUnit(vb, rect.width, rect.height), moved, id };
   };
   boxEl.onpointerdown = (e) => {
-    if (e.target.closest("[data-zoom]")) return;
+    if (e.target.closest("[data-zoom]") || e.target.closest("[data-pan]")) return;
     const svg = svgOf();
     if (!svg) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -441,8 +605,8 @@ function bindPanZoom(boxEl, getVb, setVb) {
     if (!dragged) return;
     dragged = false;
     // A touch pinch may leave no synthetic click. The next explicit zoom
-    // button is its own action and must still work.
-    if (e.target.closest("[data-zoom]")) return;
+    // or pan button is its own action and must still work.
+    if (e.target.closest("[data-zoom]") || e.target.closest("[data-pan]")) return;
     e.preventDefault();
     e.stopPropagation();
   };
@@ -490,6 +654,7 @@ export function clusterDots(dots, ppu, limitPx) {
     const xs = members.map((d) => d.x), ys = members.map((d) => d.y);
     clusters.push({
       names: members.map((d) => d.name),
+      stuck: members.filter((d) => d.stuck).length,
       x: xs.reduce((sum, x) => sum + x, 0) / members.length,
       y: ys.reduce((sum, y) => sum + y, 0) / members.length,
       x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys),
@@ -499,12 +664,12 @@ export function clusterDots(dots, ppu, limitPx) {
 }
 
 // The dots for one continent: every member named in `people` (name ->
-// {family, color, ghost, head}) that /api/map places there.
+// {family, color, ghost, stuck, stuckFor, head}) that /api/map places there.
 export function dotsFor(shape, cont, mapDots, people) {
   return (mapDots || []).filter((d) => d.continent === cont && people.has(d.name)).map((d) => {
     const p = people.get(d.name);
     const xy = place(shape, d);
-    return { name: d.name, x: xy.x, y: xy.y, zone: d.zone, family: p.family, head: p.head, ghost: p.ghost, instance: !!d.instance, color: p.ghost ? GHOST : p.family ? p.color : MATE };
+    return { name: d.name, x: xy.x, y: xy.y, zone: d.zone, family: p.family, head: p.head, ghost: p.ghost, stuck: !!p.stuck, stuckFor: p.stuckFor || null, instance: !!d.instance, color: p.ghost ? GHOST : p.family ? p.color : MATE };
   });
 }
 
@@ -515,6 +680,6 @@ export function fallbackDots(shape, placedNames, members) {
   return members.filter((m) => !placedNames.has(m.name) && m.present && m.zone).map((m) => {
     const z = find(m.zone);
     if (!z) return null;
-    return { name: m.name, x: n(z.cx), y: n(z.cy), zone: z.name, family: true, head: false, ghost: false, fallback: true, color: m.class_colour || MATE };
+    return { name: m.name, x: n(z.cx), y: n(z.cy), zone: z.name, family: true, head: false, ghost: false, stuck: !!m.stuck, stuckFor: m.stuckFor || null, fallback: true, color: m.class_colour || MATE };
   }).filter(Boolean);
 }

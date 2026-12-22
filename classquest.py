@@ -32,6 +32,15 @@ quest, and a quest no PrevQuestID opens waits on any one of the quests whose
 NextQuestID names it (THE CORE READS NextQuestID TOO). A member has a reward when it knows the spell or has been rewarded any
 quest of the same class and reward.
 
+A COMPLETE QUEST IS HANDED IN WHATEVER IT REWARDS (#4400). The chain above is
+walked only for a reward the member lacks. A quest the log holds complete that
+grants no spell, or whose spell the member already has (the second Call of Air
+variant, Cenarion Aid, Magecraft), is on no such chain; `handins` gives each one
+its own turn-in move, ahead of the chain's moves, so a level-60 raid seat does
+not carry it, unrewarded, for ever. A quest that opens past the classic cap
+(MAX_QUEST_LEVEL) up to MAX_HANDIN_LEVEL is in the book for that hand-in alone
+(Book.late): it is never taken, hunted, or owed, and its spell is no reward group.
+
 WHAT IT REFUSES, WITH A NAMED BLOCKER (a member never waits in silence):
   group    a quest that suggests a group or whose objective is an elite: left
            for the ask path (guildsocial), named so here;
@@ -141,6 +150,8 @@ import math
 import zlib
 from dataclasses import dataclass, field, replace
 
+import situation
+
 # The class a class QuestSortID names, and the class bit AllowableClasses holds.
 CLASS_OF_SORT = {
     -81: 1,  # warrior
@@ -174,6 +185,12 @@ WARRIOR = 1
 # The classic range: a class quest is built for a member that can take it by
 # this level. Beyond it (Outland and Northrend class quests) is another job.
 MAX_QUEST_LEVEL = 45
+
+# A quest that opens past that cap is still handed in when the log holds it
+# complete (#4400): Cenarion Aid and Magecraft open at 50, Emphasis on Sacrifice
+# at 60. LATE_QUESTS_SQL reads those up to the realm's level cap, for the hand-in
+# and nothing else (Book.late).
+MAX_HANDIN_LEVEL = 60
 
 # THE DEATH KNIGHT STARTS AT 55 (2026-10-08). Its starting chain (QuestSortID
 # -372, 71 quests, all level 55) is the class's only class quest range this
@@ -270,7 +287,7 @@ MAINHAND_CASTS = {12842: (53343, 1552)}
 # focus 1552; the gameobjects are read from gameobject_template (type 8). The
 # take does not hand the sword over (it is the quest's ItemDrop4, not its
 # StartItem): it is looted from a Battle-worn Sword chest (gameobject 190584)
-# on Acherus, so these items are read in the chest read (CHEST_SQL) too.
+# on Acherus, so these items are read in the questworld chest read too.
 #
 # THE WARLOCK'S BINDINGS (2026-10-10). Each The Binding hands its item over on
 # the take and asks for one Summoned Voidwalker (5676), Succubus (5677) or
@@ -307,6 +324,8 @@ FOCUS_ITEMS = {
     # type 223 whose own row names quest 9504 (Data4). Read without it, the bag
     # had no use and 9504 read SOURCE for every draenei shaman.
     23749: 223,
+    # QUEST 746 BROKEN TOOLS: Prospector's Pick (4702) works at the Forge, focus 3.
+    4702: 3,
 }
 # Trial of the Lake (28) gives its Shrine Bauble as an ItemDrop, which is
 # recovered from a lake container and used at the shrine beside its ender.
@@ -413,6 +432,37 @@ CROSS_RETRY_MINUTES = 10
 CROSS_AT_ONCE_PREFIX = "the realm already has as many crossings as it allows"
 CROSS_CAP_RETRY_MIN_MINUTES = 4
 CROSS_CAP_RETRY_SPAN_MINUTES = 6
+
+
+# THE REALM'S CROSSING CEILING (#4454), as the module's Overseer.Cross.AtOnce
+# (its default is this 2). `cross-to-map` and `ride-to-stop` rows share it. The
+# bridge reads CROSSINGS_AT_ONCE so the two are set together, and counts the
+# rows still open before a planner asks for a crossing (cross_slots_free).
+CROSSINGS_AT_ONCE = 2
+# How long an open crossing row counts as under way: the module ends a crossing
+# at 30 minutes, and a row left open past this is no longer one.
+CROSS_OPEN_SECONDS = CROSS_COOLDOWN_MINUTES * 60
+
+
+def cross_slots_free(open_rows, at_once=CROSSINGS_AT_ONCE):
+    """The crossings the realm can still take, from the crossing rows still
+    open (pending, claimed or verifying); None when the count could not be
+    read."""
+    if open_rows is None:
+        return None
+    return max(0, int(at_once) - int(open_rows))
+
+
+def cross_wait_line(name) -> str:
+    """The line of a member whose crossing waits for a free slot."""
+    return "%s waits for a boat: every crossing the realm allows is taken" % name
+
+
+def cross_slot_empty(status, detail) -> bool:
+    """Whether a crossing row's answer leaves the slot it was given free: the
+    module turned the member down (a fight, a flight) and not because the realm
+    is full. A row still under way keeps its slot."""
+    return str(status or "") == "error" and not is_cross_cap_refusal(detail)
 
 
 def is_cross_cap_refusal(refusal) -> bool:
@@ -682,10 +732,53 @@ class FarSlots:
                 self.free += 1
 
 
+class CrossSlots(FarSlots):
+    """The crossings the realm has room for this pass (cross_slots_free),
+    spent as planners start them. `free` None means the count is unknown and
+    nothing is held back. `waits` is the line of each member held for want of
+    one: one sentence whatever the count, so it is logged once per wait. `held`
+    is the line of each (name, command) that waits after it ran out of time
+    (crosshold.holds)."""
+
+    def __init__(self, free=None, held=None):
+        super().__init__(free)
+        self.waits: dict = {}
+        self.held: dict = dict(held or {})
+
+    def held_line(self, name, command) -> str:
+        """Why `name` may not ask for this crossing now, "" when it may."""
+        return self.held.get((name, command), "")
+
+    def held_of(self, name) -> dict:
+        """command -> why `name` may not ask for that crossing now."""
+        return {c: line for (who, c), line in self.held.items() if who == name}
+
+    def wait(self, name) -> str:
+        """Record and return the line of a member held for want of a slot."""
+        self.waits[name] = cross_wait_line(name)
+        return self.waits[name]
+
+    def rations(self, step) -> bool:
+        """Whether `step` needs one of these slots: it rides a boat or
+        zeppelin, and the count is known."""
+        rows = getattr(step, "rows", ()) or ()
+        return self.free is not None and bool(rows) and is_cross_row(rows[0].command)
+
+
 # A member this near its hunting ground is hunting; this near a giver is there.
 HUNT_REACH = 400.0
 # Spawns this close are one pack, for choosing the densest part of a field.
 PACK_YARDS = 120.0
+
+# A DROPPER THIS POOR IS NOT HUNTED WHEN A BETTER ONE SPAWNS. The percent a
+# creature's loot row gives a required item (DROP_SQL's `chance`): below this,
+# one kill in a thousand, a hunt of it does not move the objective in two hours
+# of play, so its spawns are no hunt target while another spawned creature
+# drops the same item at this chance or more. Bronze Tube (item 4371) drops at
+# 0.02 percent from the Bael'dun Excavators, the densest pack of its dropper
+# spawns, and at 0.87 to 1.9 percent from a Venture Co. Machine Smith. An
+# unknown chance (0) ranks nothing.
+POOR_DROP_PERCENT = 0.1
 # A creature of this rank or above (elite, rare elite, boss) is a group kill.
 ELITE_RANK = 1
 
@@ -713,9 +806,14 @@ _PROVIDED = "q.StartItem AS provided0, " + "".join(
 # starts a later quest of the chain is found here (wow-overseer#2297).
 _REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 
-# Every class quest of the classic range, one row each.
+# The items a quest lets the member choose one of when it is rewarded.
+_REWARD_CHOICES = "".join(
+    "q.RewardChoiceItemID%d AS choice%d, " % (i, i) for i in range(1, 7)
+)
+
+# The columns and the class filter of every class quest read.
 # Built from this module's own integer constants only (S608 does not apply).
-QUESTS_SQL = (
+_CLASS_QUESTS = (
     "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
     "q.MinLevel AS min_level, q.AllowableRaces AS races, "
     "COALESCE(a.AllowableClasses, 0) AS classes, "
@@ -727,6 +825,7 @@ QUESTS_SQL = (
     + _ITEMS
     + _PROVIDED
     + _REWARD_ITEMS
+    + _REWARD_CHOICES
     + "0 AS pad FROM acore_world.quest_template q "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE (a.AllowableClasses IN ("
@@ -734,25 +833,42 @@ QUESTS_SQL = (
     + ") OR q.QuestSortID IN ("
     + _SORTS
     + ")) "
-    "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
+    "AND q.LogTitle NOT LIKE '<%%' "
+    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%' "
+)
+
+# Every class quest of the classic range, one row each.
+QUESTS_SQL = (
+    _CLASS_QUESTS
+    + "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
     + str(1 << (DEATH_KNIGHT - 1))
     + " OR q.QuestSortID = -372 THEN "
     + str(MAX_DEATH_KNIGHT_QUEST_LEVEL)
     + " ELSE "
     + str(MAX_QUEST_LEVEL)
-    + " END AND q.LogTitle NOT LIKE '<%%' "
-    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%'"
+    + " END"
+)
+
+# Every class quest past the classic range that a member at the level cap may
+# hold complete (Book.late). A death knight quest QUESTS_SQL read already is
+# left to it by `build`.
+LATE_QUESTS_SQL = _CLASS_QUESTS + "AND q.MinLevel BETWEEN %d AND %d" % (
+    MAX_QUEST_LEVEL + 1,
+    MAX_HANDIN_LEVEL,
 )
 
 # The creatures that start and end each quest, with every spawn of them, and
 # the creature's FactionGroup and EnemyGroup bits (factiontemplate_dbc, 0 when
 # the template is not there): a giver of the other side, or one hostile to the
-# member's side, offers it nothing (questers.hostile_givers, #1998).
+# member's side, offers it nothing (questers.hostile_givers, #1998). Each
+# spawn's spawntimesecs is read too: a take refused at a giver that waits to
+# respawn is held for the wait, not asked every pass through it
+# (questers.take_held, #3906).
 GIVERS_SQL = (
     "SELECT s.quest AS quest, 'start' AS role, c.guid AS guid, c.id AS entry, "
     "c.map AS map_id, c.position_x AS x, c.position_y AS y, ct.name AS name, "
     "c.position_z AS z, COALESCE(ft.FactionGroup, 0) AS faction_group, "
-    "COALESCE(ft.EnemyGroup, 0) AS enemy_group "
+    "COALESCE(ft.EnemyGroup, 0) AS enemy_group, c.spawntimesecs AS respawn "
     "FROM acore_world.creature_queststarter s "
     "JOIN acore_world.creature c ON c.id = s.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -760,7 +876,8 @@ GIVERS_SQL = (
     "WHERE s.quest IN ({quests}) "
     "UNION ALL "
     "SELECT e.quest, 'end', c.guid, c.id, c.map, c.position_x, c.position_y, ct.name, "
-    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0) "
+    "c.position_z, COALESCE(ft.FactionGroup, 0), COALESCE(ft.EnemyGroup, 0), "
+    "c.spawntimesecs "
     "FROM acore_world.creature_questender e "
     "JOIN acore_world.creature c ON c.id = e.id "
     "JOIN acore_world.creature_template ct ON ct.entry = c.id "
@@ -804,22 +921,6 @@ CONDITIONS_SQL = (
 TRAINED_SQL = (
     "SELECT DISTINCT SpellId AS spell FROM acore_world.trainer_spell "
     "WHERE SpellId IN ({spells})"
-)
-
-# Which creatures drop a required item.
-LOOT_SQL = (
-    "SELECT l.Item AS item, ct.entry AS entry FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Item IN ({items}) UNION ALL "
-    "SELECT r.Item AS item, ct.entry AS entry "
-    "FROM acore_world.creature_loot_template l "
-    "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
-    "JOIN acore_world.creature_template ct ON ct.lootid = l.Entry "
-    "WHERE l.Reference <> 0 AND r.Item IN ({items}) UNION ALL "
-    "SELECT qi.ItemId AS item, ct.entry AS entry "
-    "FROM acore_world.creature_questitem qi "
-    "JOIN acore_world.creature_template ct ON ct.entry = qi.CreatureEntry "
-    "WHERE qi.ItemId IN ({items})"
 )
 
 # The items whose on-use spell is bound to named creatures, in either of the
@@ -888,15 +989,6 @@ SUMMONERS_SQL = (
 HELD_SQL = (
     "SELECT l.Entry AS container, l.Item AS item "
     "FROM acore_world.item_loot_template l WHERE l.Entry IN ({items})"
-)
-
-# The chests (gameobject type 3) whose loot holds a required item, or an item a
-# use needs that the take does not hand over (a source item, a FOCUS_ITEMS item).
-CHEST_SQL = (
-    "SELECT l.Item AS item, g.entry AS entry "
-    "FROM acore_world.gameobject_loot_template l "
-    "JOIN acore_world.gameobject_template g ON g.type = 3 AND g.Data1 = l.Entry "
-    "WHERE l.Item IN ({items})"
 )
 
 # Every spawn of the gameobjects a quest uses (a chest, an objective, a spell
@@ -975,6 +1067,9 @@ class Spawn:
     near: int = 0
     # True for a creature giver, or scripted creature ground; false for objects.
     creature: bool = False
+    # A giver's FactionTemplate EnemyGroup (situation.deals_with), None when the
+    # row does not say.
+    enemy_group: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1034,6 +1129,10 @@ class Quest:
     droppable: frozenset = frozenset()
     # (required item, creature entry that drops it) for every dropper with a spawn.
     drops: tuple = ()
+    # (item, creature entry) each USE_HERE source item the quest needs and
+    # the creatures that drop it (a source field when a dropper spawns).
+    source_drops: tuple = ()
+    source_fields: tuple = ()
     # (kind, entry) of each non-creature start: a gameobject or an item.
     other_starts: tuple = ()
     # quest_template_addon.ExclusiveGroup: a positive group lets a player take
@@ -1056,6 +1155,8 @@ class Quest:
     needs: tuple = ()
     # The items RewardItem1-4 hand over (the book's own reading of the reward).
     reward_items: tuple = ()
+    # Whether the reward is also one item of a choice (RewardChoiceItemID1-6).
+    reward_choice: bool = False
     # (item, quest id) for each item that starts this quest and is the reward of
     # a quest of the book: 1646 is started by item 6916, the reward of 1645.
     item_from: tuple = ()
@@ -1090,9 +1191,27 @@ class Book:
     trained: frozenset = frozenset()
     # Spawns of the Undercity orb used to reach class quests on map 530.
     isle_orbs: tuple = ()
+    # Quests past the classic cap, for the hand-in of a complete one alone
+    # (`handins`): no move takes, hunts or owes one.
+    late: dict = field(default_factory=dict)
 
     def quest_ids(self) -> list:
-        return sorted(self.quests)
+        return sorted({*self.quests, *self.late})
+
+    def quest(self, quest_id):
+        """The Quest of a move, one past the classic cap too, or None."""
+        qid = int(quest_id)
+        return self.quests.get(qid) or self.late.get(qid)
+
+    def delivers(self, member) -> frozenset:
+        """The items the member's complete quests past the classic cap ask for
+        at the hand-in."""
+        return frozenset(
+            i
+            for q in self.late.values()
+            if _status(member, q.id) == STATUS_COMPLETE
+            for i, _n in q.items
+        )
 
     def spell_ids(self) -> list:
         return sorted({s for q in self.quests.values() for s in q.spells})
@@ -1108,7 +1227,7 @@ class Book:
             i: replace(q, uses=(), provided=()) if q.uses else q
             for i, q in self.quests.items()
         }
-        return Book(quests, self.groups, self.trained, self.isle_orbs)
+        return replace(self, quests=quests)
 
     def watch_items(self) -> list:
         """The item entries to read from a member's bags: every use item, the
@@ -1206,7 +1325,11 @@ def _givers(giver_rows) -> tuple:
     starts, ends = {}, {}
     for r in giver_rows or ():
         side = starts if r.get("role") == "start" else ends
-        spawn = replace(_spawn(r), creature=bool(_int(r.get("creature"), 1)))
+        spawn = replace(
+            _spawn(r),
+            creature=bool(_int(r.get("creature"), 1)),
+            enemy_group=r.get("enemy_group"),
+        )
         side.setdefault(_int(r.get("quest")), []).append(spawn)
     return starts, ends
 
@@ -1249,6 +1372,37 @@ def _droppers(loot_rows) -> dict:
     out = {}
     for r in loot_rows or ():
         out.setdefault(_int(r.get("item")), set()).add(_int(r.get("entry")))
+    return out
+
+
+def _poor_droppers(loot_rows, by_entry) -> dict:
+    """item entry -> the creature entries that drop it too poorly to hunt.
+
+    A dropper is poor when every loot row of it for the item states a chance
+    under POOR_DROP_PERCENT (a 0 is an unknown chance and makes it not poor) and
+    another dropper of the item that has a spawn (`by_entry`) states one at or
+    over it. An item whose spawned droppers are all poor, or whose chances are
+    unknown, has none: the hunt is then as it was."""
+    chances: dict = {}
+    for r in loot_rows or ():
+        try:
+            chance = float(r.get("chance") or 0)
+        except (TypeError, ValueError):
+            chance = 0.0
+        seen = chances.setdefault(_int(r.get("item")), {})
+        seen.setdefault(_int(r.get("entry")), []).append(chance)
+    out: dict = {}
+    for item, by_creature in chances.items():
+        # `by_entry` holds only creatures with a spawn row: a better dropper
+        # nobody can meet must not make another one poor.
+        spawned = {e: cs for e, cs in by_creature.items() if by_entry.get(e)}
+        if not any(c >= POOR_DROP_PERCENT for cs in spawned.values() for c in cs):
+            continue
+        poor = {
+            e for e, cs in spawned.items() if all(0 < c < POOR_DROP_PERCENT for c in cs)
+        }
+        if poor:
+            out[item] = frozenset(poor)
     return out
 
 
@@ -1441,13 +1595,22 @@ def _mainhand_cast(qid, aims):
 
 
 def _quest(
-    r, klass, starts, ends, by_entry, droppers, aims, others=None, held=None
+    r,
+    klass,
+    starts,
+    ends,
+    by_entry,
+    droppers,
+    aims,
+    others=None,
+    held=None,
+    poor=None,
 ) -> Quest:
     kills = _pairs(r, "npc", "npc_count", 4, True)
     items = _pairs(r, "item", "item_count", 6)
     entries = {e for e, _n in kills}
     for item, _n in items:
-        entries |= droppers.get(item, set())
+        entries |= droppers.get(item, set()) - (poor or {}).get(item, frozenset())
     qid = _int(r.get("id"))
     provided = _provided(r)
     inside = tuple(i for p in provided for i in (held or {}).get(p, ()))
@@ -1457,6 +1620,21 @@ def _quest(
         if use.verb == USE_HERE and use.item in ENDPOINT_USE_ITEMS
         else use
         for use in _uses(r, items, provided + inside, droppers, aims)
+    )
+    source_drops = tuple(
+        (use.item, e)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+    )
+    source_fields = tuple(
+        (use.item, sp)
+        for use in uses
+        if use.verb == USE_HERE
+        for e in sorted(droppers.get(use.item, ()))
+        if by_entry.get(e)
+        for sp in by_entry.get(e, ())
     )
     return Quest(
         qid,
@@ -1485,6 +1663,8 @@ def _quest(
             for e in sorted(droppers.get(i, ()))
             if by_entry.get(e)
         ),
+        source_drops,
+        source_fields,
         tuple((others or {}).get(qid, ())),
         max(0, _int(r.get("exclusive"))),
         _sources(r),
@@ -1492,6 +1672,7 @@ def _quest(
         reward_items=tuple(
             i for i in (_int(r.get("ritem%d" % n)) for n in range(1, 5)) if i > 0
         ),
+        reward_choice=any(_int(r.get("choice%d" % n)) > 0 for n in range(1, 7)),
         item_slots=tuple(_int(r.get("item%d" % n)) for n in range(1, 7)),
     )
 
@@ -1532,13 +1713,14 @@ def build(
     held_rows=(),
     condition_rows=(),
     isle_orb_rows=(),
+    late_rows=(),
 ) -> Book:
     """The Book from the world's rows.
 
     `giver_rows` are GIVERS_SQL's, `spawn_rows` SPAWNS_SQL's for every creature
     an objective names (a creature to kill, one that drops a required item, or
-    one an item is used on) and `loot_rows` LOOT_SQL's. `use_rows` are
-    USE_ITEMS_SQL's, `chest_rows` CHEST_SQL's and `object_rows`
+    one an item is used on) and `loot_rows` questworld.DROP_SQL's. `use_rows` are
+    USE_ITEMS_SQL's, `chest_rows` questworld.OBJECT_LOOT_SQL's and `object_rows`
     OBJECT_SPAWNS_SQL's: with none of them no quest has a use, as on a world
     read before the verbs existed. `start_rows` are STARTERS_SQL's: the quests a
     gameobject or an item starts. `summon_rows` are SUMMONERS_SQL's over the
@@ -1546,12 +1728,14 @@ def build(
     hand over. `condition_rows` are CONDITIONS_SQL's: what each quest needs
     rewarded before it is offered (Quest.needs).
     isle_orb_rows are spawns of the Undercity Orb that brings Blood Elves to
-    map 530.
+    map 530. `late_rows` are LATE_QUESTS_SQL's, whose enders are in `giver_rows`:
+    they make Book.late.
     """
     starts, ends = _givers(giver_rows)
     others = _other_starts(start_rows)
     by_entry = _with_scripted_kills(_spawns_by_entry(spawn_rows))
     droppers = _droppers(loot_rows)
+    poor = _poor_droppers(loot_rows, by_entry)
     aims = (
         _targets(use_rows),
         _targets(chest_rows, "item", "entry"),
@@ -1566,7 +1750,7 @@ def build(
         klass = klass_of(r)
         if klass or every:
             quest = _quest(
-                r, klass, starts, ends, by_entry, droppers, aims, others, held
+                r, klass, starts, ends, by_entry, droppers, aims, others, held, poor
             )
             # With the other starters read (start_rows given), a quest nothing
             # starts is not a class quest anyone can have.
@@ -1590,7 +1774,19 @@ def build(
         {k: sorted(v) for k, v in groups.items()},
         trained,
         isle_orbs,
+        _late(late_rows, quests, ends),
     )
+
+
+def _late(rows, quests, ends) -> dict:
+    """quest id -> Quest of each LATE_QUESTS_SQL row the book does not hold: its
+    enders and what it asks for, with no starter and no objective spawn."""
+    aims = ({}, {}, {}, {}, {}, {})
+    return {
+        _int(r.get("id")): _quest(r, klass_of(r), {}, ends, {}, {}, aims)
+        for r in rows or ()
+        if klass_of(r) and _int(r.get("id")) not in quests
+    }
 
 
 def _with_openers(quests, quest_rows) -> dict:
@@ -1699,6 +1895,13 @@ def _nearest(member, spawns):
     """The spawn nearest the member on its map, None when none is."""
     here = [s for s in spawns if int(s.map_id) == int(member.map_id)]
     return min(here, key=lambda s: (_yards(member, s), s.guid)) if here else None
+
+
+def own_side(member, givers) -> list:
+    """The givers of a quest that deal with the member's side (#4506). A quest
+    both sides may do has a giver on each, and the nearest one alone sent
+    Alliance shamans to the Horde's shaman trainers for Elemental Mastery."""
+    return [s for s in givers if situation.deals_with(s.enemy_group, member.race)]
 
 
 def _avoids(spawn, avoid) -> bool:
@@ -2051,7 +2254,7 @@ def _missing_item_blocker(quest: Quest, member, use: Use) -> tuple:
 def _use_blocker(quest: Quest, member) -> tuple:
     """(kind, sentence) when a quest with uses cannot be done now, else
     ("", "")."""
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if _unmet(quest):
         return _source_blocker(quest)
@@ -2091,7 +2294,7 @@ def _all_elite(spawns) -> bool:
     return bool(spawns) and all(s.rank >= ELITE_RANK for s in spawns)
 
 
-def _elite_only(quest: Quest) -> bool:
+def elite_only(quest: Quest) -> bool:
     """True when some objective can be met only at an elite: every spawn of a
     creature it kills, of every creature that drops an item it needs, or of
     every creature an item is used on is elite (or rare), or every creature a
@@ -2115,8 +2318,8 @@ def _elite_only(quest: Quest) -> bool:
 
 def solo_fields(quest: Quest) -> tuple:
     """The objective spawns a member hunts alone: every one but the elites,
-    unless an objective is met only at elites (a group's hunt, _elite_only)."""
-    if _elite_only(quest):
+    unless an objective is met only at elites (a group's hunt, elite_only)."""
+    if elite_only(quest):
         return quest.fields
     return tuple(s for s in quest.fields if s.rank < ELITE_RANK)
 
@@ -2129,7 +2332,7 @@ def blocker_of(quest: Quest, member) -> tuple:
         return _use_blocker(quest, member)
     if quest.objects:
         return OBJECT, "%s needs a gameobject used, which no verb does" % quest.title
-    if _elite_only(quest):
+    if elite_only(quest):
         return GROUP, "%s's objective is an elite" % quest.title
     if (quest.kills or quest.items) and not quest.fields and _unmet(quest):
         return _source_blocker(quest)
@@ -2185,14 +2388,19 @@ def _variant_move(book: Book, member, reward_id: int, seen=frozenset()):
     if not status and _unopened(quest, done):
         return _opener_move(book, member, quest, reward_id, seen)
     if status == STATUS_COMPLETE:
-        return TURN_IN, quest, _nearest(member, quest.enders), reward_id
+        return (
+            TURN_IN,
+            quest,
+            _nearest(member, own_side(member, quest.enders)),
+            reward_id,
+        )
     if status == STATUS_INCOMPLETE:
         return HUNT, quest, None, reward_id
     if status == STATUS_FAILED:
         return ABANDON, quest, None, reward_id
     if not quest.starters and _item_start(quest):
         return _item_take(book, member, quest, reward_id, seen)
-    return TAKE, quest, _nearest(member, quest.starters), reward_id
+    return TAKE, quest, _nearest(member, own_side(member, quest.starters)), reward_id
 
 
 def _item_start(quest: Quest) -> tuple:
@@ -2388,7 +2596,8 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         there = live.to_map if live.kind == CROSS else -1
         if live.blocker == MAP and quest is not None:
             there = cross_map(
-                member, list(quest.starters) + list(quest.enders) + list(quest.fields)
+                member,
+                own_side(member, (*quest.starters, *quest.enders)) + list(quest.fields),
             )
         return Owed(live.quest, title, live.klass, live.blocker, live.said, there)
     return None
@@ -2411,12 +2620,9 @@ def _no_creature(quest: Quest, word: str) -> str:
 def _move_of(member, option, key, avoid=None, held_off=frozenset()) -> Move:
     kind, quest, spot, reward_id = option
     reward = key[1]
-    why = "%s (%s quest %d) for spell %s" % (
-        quest.title,
-        MARK,
-        quest.id,
-        "/".join(str(s) for s in reward),
-    )
+    why = "%s (%s quest %d)" % (quest.title, MARK, quest.id)
+    if reward:
+        why += " for spell %s" % "/".join(str(s) for s in reward)
     if kind == HUNT:
         return _hunt_move(member, quest, why, (avoid or {}).get(quest.id, ()), held_off)
     if kind == ABANDON:
@@ -2445,17 +2651,21 @@ def _move_of(member, option, key, avoid=None, held_off=frozenset()) -> Move:
             why,
         )
     if spot is None:
-        ends = quest.enders if kind == TURN_IN else quest.starters
+        every = quest.enders if kind == TURN_IN else quest.starters
+        ends = own_side(member, every)
         word = "ender" if kind == TURN_IN else "giver"
-        block, said = (
-            (
-                MAP,
-                "%s has no %s on the member's map%s"
-                % (quest.title, word, _across(member, ends)),
+        if ends:
+            block = MAP
+            said = "%s has no %s on the member's map%s" % (
+                quest.title,
+                word,
+                _across(member, ends),
             )
-            if ends
-            else (SOURCE, _no_creature(quest, word))
-        )
+        elif every:
+            block = SOURCE
+            said = "every %s of %s serves the other side" % (word, quest.title)
+        else:
+            block, said = SOURCE, _no_creature(quest, word)
         blocked = Move(BLOCKED, quest.id, quest.klass, None, said, block, why)
         return _crossing(member, quest, why, blocked, ends)
     verb = "hands in" if kind == TURN_IN else "takes"
@@ -2560,6 +2770,27 @@ def _slow_respawns(book: Book) -> dict:
         for entry, times in seen.items()
         if len(times) <= SLOW_SPAWNS
     }
+
+
+def giver_wait(quest) -> int:
+    """Minutes to wait before a refused take of `quest` is asked again: its
+    givers' soonest starter respawn, rounded up, within RESPAWN_MIN_MINUTES and
+    RESPAWN_CAP_MINUTES (_slow_respawns, over the givers). 0 unless every start
+    is one of SLOW_SPAWNS or fewer creature spawns whose own respawn time is
+    read and rounds up to the wait floor: a giver the world brings back sooner,
+    or one of many spawns, is asked again at once, and a refusal at one is a
+    fact about the quest as it always was (questers.take_held, #3906)."""
+    if not quest.starters or len(quest.starters) > SLOW_SPAWNS:
+        return 0
+    if any(kind != "creature" for kind, _entry in quest.other_starts):
+        return 0
+    times = [int(s.respawn) for s in quest.starters]
+    if not times or min(times) <= 0:
+        return 0
+    soonest = -(-min(times) // 60)
+    if soonest < RESPAWN_MIN_MINUTES:
+        return 0
+    return min(RESPAWN_CAP_MINUTES, soonest)
 
 
 def spawn_entries(book: Book) -> dict:
@@ -2821,15 +3052,47 @@ def no_party_why(move: Move) -> str:
     return "no spawn of its objective is on the member's map for a party to walk to"
 
 
+def handins(book: Book, member) -> list:
+    """The hand-in Move of every class quest of the member's class that its log
+    holds complete, those with an ender on the member's map first, then the
+    lowest quest id (wow-overseer#4400).
+
+    `moves` walks only the chain of a reward spell the member lacks. A complete
+    quest that grants no spell (Cenarion Aid, Magecraft), or whose spell the
+    member already knows or was rewarded through a sibling variant (the second
+    Call of Air), is on no such chain and was never handed in: ten level-60
+    raid seats held fifteen of them at status 1 on 2026-12-19. A held, complete
+    quest is owed a hand-in whatever it rewards; the module walks the member to
+    the nearest ender and turns it in, as it does a chain's last quest. An ender
+    on another map is a CROSS or a named blocker, as for a chain."""
+    out = []
+    for qid in book.quest_ids():
+        quest = book.quest(qid)
+        if quest.klass != int(member.class_id) or qid in member.quests_done:
+            continue
+        if _status(member, qid) != STATUS_COMPLETE:
+            continue
+        option = (TURN_IN, quest, _nearest(member, own_side(member, quest.enders)), qid)
+        out.append(_move_of(member, option, (quest.klass, ())))
+    return sorted(out, key=lambda m: m.kind != TURN_IN)
+
+
 def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     """(the move to make or None, [blocker sentences]) for one member.
 
     The first move that is not blocked wins; every blocked one is named, so a
-    member that does nothing says why. A later reward's CROSS does not pass
-    over an earlier reward held here (_held_here, NO BOAT BACK)."""
+    member that does nothing says why. A complete quest is handed in before
+    anything else is worked (`handins`), across the water too: that crossing
+    ends with the hand-in. A later reward's CROSS does not pass over an earlier
+    reward held here (_held_here, NO BOAT BACK)."""
     blocked = []
     held = None
-    for move in moves(book, member, avoid, held_off):
+    ready = handins(book, member)
+    # A chain's own hand-in is named once, as the hand-in: left in the chain's
+    # place it waits behind the take of every earlier reward (#4400).
+    complete = {m.quest for m in ready}
+    chain = moves(book, member, avoid, held_off)
+    for move in ready + [m for m in chain if m.quest not in complete]:
         if move.kind == BLOCKED:
             move = _isle_orb_route(book, member, move)
         if move.kind == BLOCKED:

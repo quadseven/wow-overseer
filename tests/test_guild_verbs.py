@@ -100,6 +100,14 @@ WRITERS = {
     ("bridge.py", "_death_party_disband_row", "classparty.DISBAND"): lambda: [
         classparty.DISBAND
     ],
+    (
+        "bridge.py",
+        "_craft_trip_party_up",
+        "classparty.up_command(state.helpers)",
+    ): lambda: [classparty.up_command(["HealerA", "DamageA"])],
+    ("bridge.py", "_craft_trip_close", "classparty.DISBAND"): lambda: [
+        classparty.DISBAND
+    ],
     ("bridge.py", "_start_guild_run", "comp.command(door.keyword)"): lambda: [
         _composition().command("dm")
     ],

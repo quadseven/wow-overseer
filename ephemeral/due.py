@@ -1,26 +1,27 @@
 """`eph due`: open `awaiting-live-check` issues that have a runnable proof.
 
 An issue body names its decree with one line, `Proof: decree <id>`. A ticket is
-due when that decree is on the default branch, proves that issue, and nothing
-under `<results_dir>/<decree>/` exists yet (no batch record, no result), or
-every batch there was decided `unclear` and there are fewer than
-MAX_UNCLEAR_BATCHES of them. Read-only: it lists, it never writes to GitHub or the cluster.
+due when that decree is on the default branch, proves that issue, and no batch
+under `<results_dir>/<decree>/` holds its slot: a decided batch of an older
+version of the decree does not, and neither do fewer than MAX_UNCLEAR_BATCHES
+batches of the current version decided `unclear`. Read-only: it lists, it
+never writes to GitHub or the cluster.
 """
 
 import base64
-import json
 import pathlib
 import re
 import tempfile
 
+from . import batchstore
 from .miniyaml import YamlError, loads
 
 LABEL_WAITING = "awaiting-live-check"
 DEFAULT_TICKET_REPOS = ("quadseven/wow-overseer", "quadseven/mod-overseer")
-# Batches decided `unclear` before a decree stops coming due (see has_submission).
-MAX_UNCLEAR_BATCHES = 3
+# Batches decided `unclear` before a decree stops coming due (see has_active_submission).
+MAX_UNCLEAR_BATCHES = batchstore.MAX_UNCLEAR_BATCHES
 PROOF_RE = re.compile(
-    r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.M
+    r"^[ \t]*Proof:[ \t]+decree[ \t]+([a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE
 )
 
 
@@ -32,40 +33,10 @@ def proof_decree(body):
 
 def proves_issue(decree, repo, n, default_repo=None):
     """True when the decree's `proves` names issue n of repo."""
-    proves = (decree or {}).get("proves")
-    if isinstance(proves, int) and not isinstance(proves, bool):
-        return (default_repo is None or repo == default_repo) and proves == n
-    if not isinstance(proves, list):
-        return False
-    for p in proves:
-        if isinstance(p, dict) and p.get("issue") == n and p.get("repo", repo) == repo:
-            return True
-    return False
-
-
-def has_submission(results_dir, decree_id):
-    """True while the decree's last batch still holds its slot.
-
-    A batch decided `unclear` (an INVALID run, or fix presence unverified)
-    posts nothing, so the decree comes due again until it has
-    MAX_UNCLEAR_BATCHES unclear batches. Any pending, unreadable or
-    other decided batch keeps it submitted.
-    """
-    d = pathlib.Path(results_dir) / decree_id
-    if not (d.is_dir() and any(d.iterdir())):
-        return False
-    batches = sorted(d.glob("batch-*.json"))
-    if not batches:
-        return True
-    for b in batches:
-        decision = d / f"decision-{b.stem[len('batch-') :]}.json"
-        try:
-            outcome = json.loads(decision.read_text(encoding="utf-8"))["outcome"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return True
-        if outcome != "unclear":
-            return True
-    return len(batches) >= MAX_UNCLEAR_BATCHES
+    targets = batchstore.normalize_proves(
+        (decree or {}).get("proves"), default_repo or repo
+    )
+    return any(p.get("issue") == n and p.get("repo", repo) == repo for p in targets)
 
 
 def fetch_decree_text(gh, repo, decree_id):
@@ -114,14 +85,18 @@ def due(gh, cfg, repos=None):
             if "pull_request" in it:
                 continue
             did = proof_decree(it.get("body"))
-            if not did or has_submission(cfg.results_dir, did):
+            if not did:
                 continue
-            if proves_issue(
-                load_decree(gh, cfg.decree_repo, did),
-                repo,
-                it["number"],
-                default_repo=cfg.decree_repo,
+            text = fetch_decree_text(gh, cfg.decree_repo, did)
+            if text is None or batchstore.has_active_submission(
+                cfg.results_dir, did, batchstore.decree_hash(text)
             ):
+                continue
+            try:
+                decree = loads(text)
+            except YamlError:
+                continue
+            if proves_issue(decree, repo, it["number"], default_repo=cfg.decree_repo):
                 out.append((it.get("created_at", ""), repo, it["number"], did))
     out.sort()
     return [(repo, number, did) for _, repo, number, did in out]
@@ -155,7 +130,9 @@ def submit_due(cfg, gh, count, opts, submit_fn, errors, out=print):
                 path.write_text(text, encoding="utf-8")
                 submit_fn(path, dict(args, dry_run=True))
                 # The dry run took time; a racing submit may have landed meanwhile.
-                if has_submission(cfg.results_dir, did):
+                if batchstore.has_active_submission(
+                    cfg.results_dir, did, batchstore.decree_hash(text)
+                ):
                     raise ValueError("a submission appeared since the dry run")
                 if not dry:
                     submit_fn(path, dict(args, dry_run=False))

@@ -100,6 +100,8 @@ class BrokenKind(StrEnum):
     # The world rows say why no quester can work it.
     NO_OBJECTIVES = "no-objectives"
     SCRIPTED_EVENT = "scripted-event"
+    AREA_TRIGGER = "area-trigger"
+    REP_GATE = "reputation-gate"
     GIVER_MISSING = "giver-missing"
     ENDER_MISSING = "ender-missing"
     OBJECT_ENDER_MISSING = "object-ender-missing"
@@ -162,6 +164,7 @@ _NO_OBJECTIVES = (
     "a quester can work"
 )
 _SCRIPTED_EVENT = "the quest completes only by a scripted event no lone quester drives"
+_AREA_TRIGGER = "requires area-trigger credit that the lone-quester planner cannot earn"
 _SOURCE_MISSING = "an objective's creature or item is never found in the world"
 _REFUSED_TAKE = "the quest giver would not give it"
 _REFUSED_TURN_IN = "the turn-in NPC would not take it"
@@ -180,6 +183,11 @@ _VERDICTS = {
     BrokenKind.FAILED_EXPLAINED: _Verdict(FAILED_REASON, "; "),
     BrokenKind.NO_OBJECTIVES: _Verdict(_NO_OBJECTIVES),
     BrokenKind.SCRIPTED_EVENT: _Verdict(_SCRIPTED_EVENT),
+    BrokenKind.AREA_TRIGGER: _Verdict(_AREA_TRIGGER),
+    BrokenKind.REP_GATE: _Verdict(
+        "a completion faction gate the quester does not meet; "
+        "the quest is not objective-free, it is reputation-gated"
+    ),
     BrokenKind.GIVER_MISSING: _Verdict("the quest giver is not in the world"),
     BrokenKind.ENDER_MISSING: _Verdict("the turn-in NPC is not in the world"),
     BrokenKind.OBJECT_ENDER_MISSING: _Verdict("the turn-in object is not in the world"),
@@ -254,6 +262,8 @@ def _stall_kind(text):
 _EXACT_KINDS = (
     BrokenKind.NO_OBJECTIVES,
     BrokenKind.SCRIPTED_EVENT,
+    BrokenKind.AREA_TRIGGER,
+    BrokenKind.REP_GATE,
     BrokenKind.GIVER_MISSING,
     BrokenKind.ENDER_MISSING,
     BrokenKind.OBJECT_ENDER_MISSING,

@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from typing import NamedTuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -28,6 +29,7 @@ import pymysql
 
 import achievements
 import apiv2
+import apiv3
 from apiv2 import members as v2_members
 from apiv2 import operator as v2_operator
 from apiv2 import presence as v2_presence
@@ -45,6 +47,7 @@ import campaignplan
 import campaignqueue
 import chat
 import classreagents
+import clientstate
 import clipcutter
 import clipledger
 import clipserve
@@ -92,6 +95,7 @@ import nowstatus
 import raidgear
 import raidroles
 import preraid
+import preraidcatalog
 import raidready
 import raidsupply
 import readcache
@@ -114,6 +118,7 @@ log = logging.getLogger("wow-map")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GEO = Geometry.load(HERE)
+ZONE_NAMES = recap.zone_names(GEO.continents)
 # The frozen client talent tables, read once at import exactly as GEO is.
 # `character_talent` stores nothing but spell ids, and acore_world's own
 # talent_dbc and talenttab_dbc are EMPTY tables, so this committed file is
@@ -161,12 +166,9 @@ MODEL_CACHE = modelviewer.DiskCache(
 
 # Aura sampling is deliberately separate from /api/family and /api/wall.
 # Those endpoints are polled frequently and read cheap snapshot rows; this one
-# asks each live character through the worldserver command queue. The short
-# cache prevents overlapping page polls from turning into probe storms.
-AURA_CACHE_SECONDS = 5.0
+# asks each live character through the worldserver command queue. Its short
+# window is a row of ROUTE_META, so overlapping page polls share one sample.
 AURA_PROBE_TIMEOUT_SECONDS = 3.0
-_AURA_CACHE_LOCK = threading.Lock()
-_AURA_CACHE: tuple[float, tuple, dict] | None = None
 
 # This is only the local, committed talent reference. It names the small set of
 # aura spell ids that are talent ranks; every other spell stays an id. The
@@ -191,6 +193,14 @@ _AURA_SUPPORT_SPELL_NAMES = {
 }
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_UPSTREAM_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def _fetch_upstream(url: str) -> tuple[int, bytes]:
     # S310: `url` is modelviewer.UPSTREAM plus an allowlisted, charset-checked
     # path - never anything the request wrote - so no scheme other than
@@ -198,11 +208,24 @@ def _fetch_upstream(url: str) -> tuple[int, bytes]:
     req = urllib.request.Request(  # noqa: S310
         url, headers={"User-Agent": modelviewer.USER_AGENT})
     try:
-        with urllib.request.urlopen(  # noqa: S310
+        with _UPSTREAM_OPENER.open(
                 req, timeout=modelviewer.UPSTREAM_TIMEOUT_SECONDS) as resp:
-            return resp.status, resp.read()
+            raw_length = resp.headers.get("Content-Length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = -1
+                if content_length > modelviewer.MAX_ASSET_BYTES:
+                    raise ValueError("upstream model asset exceeds size limit")
+            body = resp.read(modelviewer.MAX_ASSET_BYTES + 1)
+            if len(body) > modelviewer.MAX_ASSET_BYTES:
+                raise ValueError("upstream model asset exceeds size limit")
+            return resp.status, body
     except urllib.error.HTTPError as e:
-        return e.code, b""
+        code = e.code
+        e.close()
+        return code, b""
 
 
 MODELS = modelviewer.Store(MODEL_CACHE, _fetch_upstream)
@@ -259,6 +282,11 @@ _DIRECTOR_TOKEN = os.environ.get("OVERSEER_DIRECTOR_TOKEN", "").strip()
 # and the three cutter POSTs. Unset, those four routes refuse (503): they fail
 # closed. The value comes from the deployment's secret store, never the repo.
 CUTTER_TOKEN = os.environ.get("CUTTER_TOKEN", "").strip()
+
+# Optional bearer secret for POST /api/frame. Unset, the route relies on the
+# non-simple Content-Type check and the private network; set, every frame POST
+# must carry Authorization: Bearer <token> (compared in constant time).
+_FRAME_TOKEN = os.environ.get("OVERSEER_FRAME_TOKEN", "").strip()
 
 # What the inner voice is told the character IS. panel.py has its own copy
 # for the panel's own labels; importing it here would couple the prompt's
@@ -566,30 +594,14 @@ def _build_auras_payload(rosters: dict, responses: dict,
             "members": members}
 
 
-def _cached_auras_payload(rosters: dict) -> dict:
-    """Share one short-lived live sample without changing other poll routes."""
-    global _AURA_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _AURA_CACHE_LOCK:
-        now = time.monotonic()
-        if (_AURA_CACHE is not None and now < _AURA_CACHE[0]
-                and signature == _AURA_CACHE[1]):
-            return _AURA_CACHE[2]
-        # Keep one cold-cache request in flight. The sample has a fixed
-        # timeout, and callers arriving during it reuse the result rather than
-        # enqueueing the same family probes again.
-        responses = _sample_auras(rosters)
-        payload = _build_auras_payload(rosters, responses)
-        _AURA_CACHE = (time.monotonic() + AURA_CACHE_SECONDS, signature, payload)
-        return payload
+def _live_auras_payload(rosters: dict) -> dict:
+    """One live sample of the rosters. The route cache keeps it for a moment."""
+    return _build_auras_payload(rosters, _sample_auras(rosters))
 
 
-# The meter asks ONE member per family (the probe answers for the family), on
-# the same short cache as the auras and for the same reason: the page polls,
-# and every poll must not become a row per family on the command queue.
-METER_CACHE_SECONDS = 5.0
-_METER_CACHE_LOCK = threading.Lock()
-_METER_CACHE: tuple[float, tuple, dict] | None = None
+# The meter asks ONE member per family (the probe answers for the family). Its
+# short window is a row of ROUTE_META, for the same reason as the auras: the
+# page polls, and every poll must not become a row per family on the queue.
 
 
 def _meter_probe_result(row: dict) -> dict:
@@ -643,20 +655,11 @@ def _sample_meter(rosters: dict, timeout: float = AURA_PROBE_TIMEOUT_SECONDS) ->
         conn.close()
 
 
-def _cached_meter_payload(rosters: dict) -> dict:
-    global _METER_CACHE
-    signature = tuple((key, tuple(names)) for key, names in sorted(rosters.items()))
-    with _METER_CACHE_LOCK:
-        now = time.monotonic()
-        if (_METER_CACHE is not None and now < _METER_CACHE[0]
-                and signature == _METER_CACHE[1]):
-            return _METER_CACHE[2]
-        payload = meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
-        _METER_CACHE = (time.monotonic() + METER_CACHE_SECONDS, signature, payload)
-        return payload
+def _live_meter_payload(rosters: dict) -> dict:
+    return meter.payload(list(rosters), _sample_meter(rosters), int(time.time()))
 
 
-def _fetch_profiles(names) -> dict:
+def _fetch_profiles(names, rd: realmread.Reader | None = None) -> dict:
     """{name: {"class": id, "race": id}} for a family, from `characters`.
 
     WHY THIS EXISTS AT ALL. A card for a logged-out member has no snapshot row
@@ -674,16 +677,20 @@ def _fetch_profiles(names) -> dict:
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is placeholders only, one per roster name; every
+    # value is bound by the driver.
+    sql = (
+        "SELECT name, class, race FROM characters "  # noqa: S608
+        f"WHERE name IN ({holes})"
+    )
+    if rd is not None:
+        rows = rd.must(sql, tuple(names))
+        return {r["name"]: {"class": r["class"], "race": r["race"]}
+                for r in rows}
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is placeholders only, one per roster name; every
-            # value is bound by the driver.
-            cur.execute(
-                "SELECT name, class, race FROM characters "  # noqa: S608
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return {r["name"]: {"class": r["class"], "race": r["race"]}
                     for r in cur.fetchall()}
     finally:
@@ -775,7 +782,7 @@ def _creature_names(fetch, entries) -> dict:
     return {e: dict(_CREATURE_NAMES[e]) for e in wanted if e in _CREATURE_NAMES}
 
 
-def fetch_now_facts(names):
+def fetch_now_facts(names, rd: realmread.Reader | None = None):
     """name -> the facts nowstatus composes a tile's sentence from.
 
     Three small reads: the roster rows (job, aim), the module's intent book
@@ -788,24 +795,37 @@ def fetch_now_facts(names):
     if not names:
         return {}
     holes = ", ".join(["%s"] * len(names))
+    roster_sql = (
+        "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
+        "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
+        f"WHERE name IN ({holes})"
+    )
+    intent_sql = (
+        "SELECT leader_name, family, current_kind, current_owner, "
+        "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
+        "AS current_for, members_state, "
+        "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
+        "FROM overseer_family_intent"
+    )
+    if rd is not None:
+        roster = rd.must(roster_sql, tuple(names))
+        intents = rd.rows(intent_sql, what="overseer_family_intent")
+        steps = rd.rows(nowstatus.READ_SQL, (nowstatus.KEEP_HOURS,), what="overseer_steps")
+        now_at = int(rd.must("SELECT UNIX_TIMESTAMP() AS now_at")[0]["now_at"])
+        creatures = _creature_names(
+            lambda sql, params: [
+                dict(row) for row in rd.rows(sql, params, what="creature_template")
+            ],
+            [r.get("current_target") for r in intents],
+        )
+        return nowstatus.build_facts(names, roster, intents, steps, now_at, creatures)
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, family, `lead`, enabled, job, travel_npc, learn_skill, "  # noqa: S608
-                "dungeon_runs_wanted, dungeon_runs_done FROM overseer_roster "
-                f"WHERE name IN ({holes})",
-                tuple(names),
-            )
+            cur.execute(roster_sql, tuple(names))
             roster = list(cur.fetchall())
             try:
-                cur.execute(
-                    "SELECT leader_name, family, current_kind, current_owner, "
-                    "current_target, TIMESTAMPDIFF(SECOND, current_since, NOW()) "
-                    "AS current_for, members_state, "
-                    "TIMESTAMPDIFF(SECOND, module_at, NOW()) AS module_age "
-                    "FROM overseer_family_intent"
-                )
+                cur.execute(intent_sql)
                 intents = list(cur.fetchall())
             except pymysql.err.MySQLError as exc:
                 if not (exc.args and exc.args[0] in (1054, 1146)):
@@ -841,7 +861,7 @@ def fetch_now_facts(names):
         conn.close()
 
 
-def _fetch_family(names=None) -> list[dict]:
+def _fetch_family(names=None, rd: realmread.Reader | None = None) -> list[dict]:
     """The family's fresh snapshot rows, in one query.
 
     Deliberately the same 60s freshness rule as /api/map:
@@ -856,24 +876,26 @@ def _fetch_family(names=None) -> list[dict]:
     if not names:
         return []
     holes = ", ".join(["%s"] * len(names))
+    # S608: `holes` is a run of "%s" placeholders whose only input is
+    # the LENGTH of the roster - five per family, from the database.
+    # Every VALUE is still bound by the driver on the line below,
+    # nothing from the request reaches this string, and this endpoint
+    # takes no name parameter at all. Hard-coding five placeholders
+    # to dodge the f-string would silently query the wrong number of
+    # characters the day the family gains or loses somebody.
+    sql = (
+        "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
+        "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
+        "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
+        "FROM overseer_snapshot "
+        f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND"
+    )
+    if rd is not None:
+        return rd.must(sql, tuple(names))
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            # S608: `holes` is a run of "%s" placeholders whose only input is
-            # the LENGTH of the roster - five per family, from the database.
-            # Every VALUE is still bound by the driver on the line below,
-            # nothing from the request reaches this string, and this endpoint
-            # takes no name parameter at all. Hard-coding five placeholders
-            # to dodge the f-string would silently query the wrong number of
-            # characters the day the family gains or loses somebody.
-            cur.execute(
-                "SELECT guid, name, level, race, class, health, max_health, "  # noqa: S608
-                "in_combat, is_bot, group_leader, map_id, zone_id, pos_x, pos_y, "
-                "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age_seconds "
-                "FROM overseer_snapshot "
-                f"WHERE name IN ({holes}) AND updated_at > NOW() - INTERVAL 60 SECOND",
-                tuple(names),
-            )
+            cur.execute(sql, tuple(names))
             return list(cur.fetchall())
     finally:
         conn.close()
@@ -1328,7 +1350,7 @@ def _item_payload(entry: int) -> dict | None:
     payload = itemsource.build_item(
         entry, shaped, fetched["rows"], craftbook=CRAFTBOOK,
         skill_names={v: k.title() for k, v in goals.SKILL_IDS.items()},
-        dungeons=achievements.MAP_NAMES, zones=recap.zone_names(GEO.continents),
+        dungeons=achievements.MAP_NAMES, zones=ZONE_NAMES,
         costs=ITEM_COSTS)
     with _ITEM_CACHE_LOCK:
         _ITEM_CACHE.put(entry, payload)
@@ -2236,32 +2258,47 @@ def _ensure_stream_store() -> None:
             cur.execute(sql)
 
 
-def _fetch_watch_spots() -> list | None:
-    """The live spots a Watcher arrival is checked against; None when unreadable,
-    which reads as not arrived."""
+_watch_state_missing = False
+
+
+def _read_watch_state() -> dict | None:
+    """The module's confirmed per-camera watch row, or None.
+
+    The writer is `quadseven/mod-overseer` at the pinned AC_OVERSEER_SHA, not
+    this repo (see director.WATCH_STATE_TABLE for the exact source locations).
+    Until it publishes a row there is no confirmed viewpoint, so this returns
+    None and the card does not claim one. A missing table (1146) is that same
+    state, logged once, not a 503: the site must keep serving the order.
+    """
+    global _watch_state_missing
     try:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT name, map_id, instance_id, pos_x, pos_y, pos_z, in_combat, "
-                "group_leader FROM overseer_snapshot "
-                "WHERE updated_at > NOW() - INTERVAL 60 SECOND"
-            )
-            return [director.spot_from_row(r) for r in cur.fetchall()]
-    except pymysql.err.MySQLError:
-        log.exception("spectate: the live spots could not be read")
+            cur.execute(director.WATCH_STATE_SQL, (director.WATCHER_NAME,))
+            return cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            if not _watch_state_missing:
+                _watch_state_missing = True
+                log.warning(
+                    "spectate: %s is not created yet; no confirmed watch state",
+                    director.WATCH_STATE_TABLE,
+                )
+            return None
+        log.exception("spectate: the confirmed watch state could not be read")
         return None
 
 
-def _spectate_card(row: dict | None) -> dict:
-    """The /api/spectate state for `row`. When the director's note says it is
-    following, the Watcher's live spot is read from overseer_snapshot to confirm
-    it: spectate_state with no spots always downgrades an arrival, so the spots
-    must be passed in the one call that decides, not fetched after it."""
-    note = str((row or {}).get("note") or "")
-    target = str((row or {}).get("target") or "")
-    if director.mandate_active(row) and director.note_state(note, target) == "arrived":
-        return director.spectate_state(row, _fetch_watch_spots())
-    return director.spectate_state(row)
+def _spectate_card(row: dict | None, watch: dict | None = None) -> dict:
+    """The /api/spectate state for `row` and the module's confirmed watch row.
+
+    The row's note and the Watcher's live position are not passed here: they
+    are intent, not proof. Only the module's `attached` row makes the card say
+    the camera is watching. With no row (`watch` None after the read) the state
+    is explicit that the viewpoint is not confirmed.
+    """
+    if watch is None:
+        watch = _read_watch_state()
+    return director.spectate_state(row, watch)
 
 
 def _read_watch_order() -> dict | None:
@@ -2505,7 +2542,7 @@ def _cards_for_council() -> list:
     )
 
 
-def _fetch_eye() -> dict:
+def _fetch_eye(rd: realmread.Reader | None = None) -> dict:
     """The four counts the rollup is built from.
 
     THE GUILD COUNT IS A REAL READ. The Eye reports no guild because the guild
@@ -2519,27 +2556,40 @@ def _fetch_eye() -> dict:
     family_of = {n: key for key, group in groups for n in group}
     names = list(family_of)
     holes = ", ".join(["%s"] * len(names))
-    with realmread.Session(_connect) as rd:
+    reader_cm = (
+        contextlib.nullcontext(rd) if rd is not None else realmread.Session(_connect)
+    )
+    with reader_cm as reader:
         # Same 60s freshness rule as /api/map: the two surfaces must not
         # disagree about who is in the world.
-        snapshot_rows = rd.rows(
+        snapshot_rows = reader.rows(
             "SELECT name, is_bot, group_leader FROM overseer_snapshot "
             "WHERE updated_at > NOW() - INTERVAL 60 SECOND",
             (), what="overseer_snapshot")
-        family_rows = rd.rows(
+        family_rows = reader.rows(
             f"SELECT name FROM characters WHERE name IN ({holes})",  # noqa: S608
             tuple(names), what="characters")
-        realm_rows = rd.rows(
+        realm_rows = reader.rows(
             "SELECT COUNT(*) AS characters FROM characters",
             (), what="characters")
-        guild_rows = rd.rows(
+        guild_rows = reader.rows(
             "SELECT COUNT(*) AS guilds FROM guild",
             (), what="guild")
-        db_now = rd.db_now()
+        db_now = reader.db_now()
     for row in family_rows:
         row["family"] = family_of.get(row["name"], "")
     return {"snapshot_rows": snapshot_rows, "family_rows": family_rows,
             "realm_rows": realm_rows, "guild_rows": guild_rows, "now": db_now}
+
+
+def eye_reading(rd: realmread.Reader | None = None) -> dict:
+    """The eye's rollup, for a read that composes it in process (apiv3).
+
+    The tiers and the strip /api/eye serves, without that route's watch
+    tiles: a composed page asks what the realm is, not whose picture moved.
+    Public, so no handler reads a private name off this module.
+    """
+    return eye.build_eye(**_fetch_eye(rd=rd))
 
 
 # --- what the guild still needs before it can raid (infra#3508) --------------
@@ -3029,38 +3079,69 @@ def _fetch_raid_supply(rd, guild_ids: list) -> dict:
         spot["bank_drink"] += int(row.get("units") or 0)
     return out
 # preraid's catalog of every piece the level 60 dungeons drop or reward. The
-# world's loot tables do not change under a running server, so it is read
-# once per process and kept, like the bridge planner's copy (#280).
-_PRERAID_CATALOG: dict | None = None
+# world's loot tables do not change under a running server, so it is read once
+# per process and kept (preraidcatalog.CatalogFlight, wow-overseer#3900). It is
+# built on a session of its own, single flight, in the background: the
+# readiness answer waits for it at most PRERAID_CATALOG_WAIT_SECONDS and
+# otherwise says the plan is still being read, so a slow or failing catalog
+# never takes the rest of the page down with it.
+PRERAID_CATALOG_WAIT_SECONDS = float(
+    os.environ.get("PRERAID_CATALOG_WAIT_SECONDS", "3")
+)
 
 
 def _preraid_catalog(rd) -> dict:
-    """preraid's catalog, read once; {} when this realm cannot answer."""
-    global _PRERAID_CATALOG
-    if _PRERAID_CATALOG is not None:
-        return _PRERAID_CATALOG
-    drops = rd.rows(preraid.DROPS_SQL, (), what="level 60 loot")
-    anchors = rd.rows(preraid.ANCHORS_SQL, (), what="wing bosses")
-    rewards = rd.rows(preraid.REWARDS_SQL, (), what="dungeon rewards")
+    """preraid's catalog from `rd`; {} when this realm cannot answer. Each read
+    is timed, so a cold build's cost shows in the log by stage."""
+    started = time.monotonic()
+    stages: dict = {}
+
+    def read(name: str, sql: str, args: tuple, what: str) -> list:
+        began = time.monotonic()
+        out = rd.rows(sql, args, what=what)
+        stages[name] = round(time.monotonic() - began, 2)
+        return out
+
+    drops = read("drops", preraid.DROPS_SQL, (), "level 60 loot")
+    anchors = read("anchors", preraid.ANCHORS_SQL, (), "wing bosses")
+    rewards = read("rewards", preraid.REWARDS_SQL, (), "dungeon rewards")
     entries = preraid.catalog_entries(drops, rewards)
-    items = rd.rows(
+    items = read(
+        "items",
+        # S608: the placeholders are sized by a list this process owns; every
+        # value is bound.
         preraid.ITEMS_SQL.format(holes=preraid.holes(len(entries))),  # noqa: S608
-        tuple(entries) or (0,), what="level 60 items")
+        tuple(entries) or (0,), "level 60 items")
     found = preraid.catalog(drops, anchors, rewards, items)
-    if found:
-        _PRERAID_CATALOG = found
-        log.info("raid: read the level 60 dungeon catalog, %d pieces", len(found))
+    log.info("raid: level 60 catalog read in %.2fs %s, %d pieces",
+             time.monotonic() - started, stages, len(found))
     return found
 
 
+def _build_preraid_catalog() -> dict:
+    """The catalog on its own session, so a timeout here cannot take the
+    readiness read's cursor down with it."""
+    with realmread.Session(_connect) as rd:
+        return _preraid_catalog(rd)
+
+
+_CATALOG_FLIGHT = preraidcatalog.CatalogFlight(
+    lambda: _build_preraid_catalog(), wait=PRERAID_CATALOG_WAIT_SECONDS
+)
+
+
 def _fetch_preraid(rd, names: list) -> dict:
-    """The pre-raid plan's reads for `names`, on the raid fetch's cursor."""
+    """The pre-raid plan's reads for `names`, on the raid fetch's cursor. The
+    catalog comes from its flight, waited for at most the flight's wait; its
+    state rides along so the view can say why there is no plan."""
+    items, state = _CATALOG_FLIGHT.get()
     holes = preraid.holes(len(names))
     args = tuple(names)
     # S608: `holes` is a run of placeholders sized by a list this process
     # owns; every value is bound.
     return {
-        "items": _preraid_catalog(rd),
+        "items": items,
+        "catalog": state,
         "member_rows": rd.rows(preraid.MEMBERS_SQL.format(holes=holes),  # noqa: S608
                                args, what="preraid members"),
         "worn_rows": rd.rows(preraid.WORN_SQL.format(holes=holes),  # noqa: S608
@@ -3160,6 +3241,10 @@ def _fetch_raidgoals() -> dict:
     name_holes = ", ".join(["%s"] * len(plan_names))
     spells = raidgoals.craft_spells()
     spell_holes = ", ".join(["%s"] * len(spells))
+    # THE CATALOG STARTS FIRST, before any base read, so a cold build runs
+    # beside them and never after them on the request's critical path. Nothing
+    # waits on it here: _fetch_preraid collects it, bounded.
+    _CATALOG_FLIGHT.start()
     with realmread.Session(_connect) as rd:
         # S608 throughout: every `holes` is a run of placeholders sized by
         # a list this process owns, and every VALUE is still bound by the
@@ -4389,6 +4474,30 @@ def _fetch_streams() -> list:
         return list(cur.fetchall())
 
 
+_SPECTATE_RECOVER_LOCK = threading.Lock()
+
+
+def _watcher_stream_row(rows: list) -> dict | None:
+    for r in rows:
+        if director.is_watcher(str(r.get("character") or "")):
+            return r
+    return None
+
+
+def _read_watcher_stream() -> dict | None:
+    try:
+        return _watcher_stream_row(_fetch_streams())
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] == 1146:
+            return None
+        log.exception("spectate: could not read watcher stream state")
+        return None
+    except AttributeError:
+        if not callable(getattr(pymysql, "connect", None)):
+            return None
+        raise
+
+
 def _request_stream(name: str, mode: str) -> None:
     """Ask for a client. REPLACE, so re-watching a character that ended
     earlier reuses its row rather than colliding on the primary key."""
@@ -4571,10 +4680,9 @@ def _cleared_run_cards(f: dict) -> list:
     events = [e for e in f["event_rows"] if e["kind"] != "death"]
     first_worn = recap.first_equips(f["event_rows"])
     cards = []
-    for run in f["run_rows"]:
-        card = achievements.assemble_run(
-            run, events, f["death_rows"], f["items"], f["icons"],
-            f["boss_drops"], f["roster"], f["now"], first_worn, f["book"])
+    for card in achievements.assemble_runs(
+        f["run_rows"], events, f["death_rows"], f["items"], f["icons"],
+        f["boss_drops"], f["roster"], f["now"], first_worn, f["book"]):
         if card["cleared"] and card["at"]:
             cards.append({
                 "map_id": card["map_id"], "dungeon": card["dungeon"],
@@ -4796,6 +4904,44 @@ _CLIP_FACT_RUNS_SQL = (
     " ORDER BY started_at DESC LIMIT 500"
 )
 
+
+def clip_shelf(ctx) -> dict:
+    """The saved clip shelf /api/clips serves, as one public read.
+
+    Ready rows with a file, newest first, the missed moments, and the
+    loot facts a loot clip carries. The route and the v3 clips page
+    share this read, so the ledger rules are decided once and no
+    caller reaches into a private handler or copies a query.
+    """
+    rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
+                         what="the clip shelf")
+    lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
+                         what="the clip shelf")
+    ids = clipledger.loot_event_ids(rows)
+    facts = {}
+    if ids:
+        holes = ", ".join(["%s"] * len(ids))
+        fact_rows = ctx.read.rows(
+            _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
+            tuple(ids),
+            what="the clip shelf items")
+        maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
+        firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
+        runs = (ctx.read.rows(
+            _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
+                holes=", ".join(["%s"] * len(maps))),
+            (*maps, min(firsts)),
+            what="the clip shelf runs") if maps and firsts else [])
+        facts = clipledger.loot_facts(
+            fact_rows, ITEMS.icons, achievements.MAP_NAMES,
+            ZONE_NAMES, runs)
+    root = _clips_root()
+    posters = {r["file_name"] for r in rows if root and r.get("file_name")
+               and clipcutter.poster_name(r["file_name"])
+               and os.path.isfile(os.path.join(
+                   root, clipcutter.poster_name(r["file_name"])))}
+    return clipledger.shelf([*rows, *lost], facts, posters)
+
 _LEDGER_DOWN = object()
 
 
@@ -4807,9 +4953,13 @@ def _ready_clip_path(name: str):
     root = os.path.realpath(CLIPS_DIR) if CLIPS_DIR else ""
     if not root or not os.path.isdir(root):
         return ""
+    # A poster is asked by its own name and judged by its video's row: the
+    # ledger holds the MP4, and only a ready clip's frame is ever served.
+    poster = name.endswith(".jpg")
+    asked = name[:-4] + ".mp4" if poster else name
     try:
         with realmread.Session(_connect) as rd:
-            rows = rd.rows(_CLIP_FILE_SQL, (name,), what="a clip file")
+            rows = rd.rows(_CLIP_FILE_SQL, (asked,), what="a clip file")
     except (pymysql.err.MySQLError, OSError):
         # What a ledger read raises: the driver's errors (the same class the
         # rest of this file catches) and a refused or dropped connection. A
@@ -4819,6 +4969,10 @@ def _ready_clip_path(name: str):
     stored = (rows[0].get("file_name") or "") if rows else ""
     if not stored or stored != os.path.basename(stored) or stored.startswith("."):
         return ""
+    if poster:
+        stored = clipcutter.poster_name(stored) or ""
+        if not stored:
+            return ""
     full = os.path.realpath(os.path.join(root, stored))
     return full if full.startswith(root + os.sep) and os.path.isfile(full) else ""
 
@@ -5210,6 +5364,18 @@ _FRAMES_LOCK = threading.Lock()
 # it the record that was last touched longest ago goes. Four times the
 # streams that can run at once is more than any watch wall shows.
 MAX_FRAMES = 4 * stream.MAX_CHANNELS
+# Whether each streamed character's game client is in the world, as the client
+# host's watchdog last reported it (clientstate.py). In memory for the same
+# reasons as _FRAMES, bounded the same way.
+_CLIENTS: dict = {}
+_CLIENTS_LOCK = threading.Lock()
+
+
+def _with_client_state(cards) -> None:
+    """Give every streamed card in `cards` its `client` (clientstate.annotate)."""
+    with _CLIENTS_LOCK:
+        records = dict(_CLIENTS)
+    clientstate.annotate(cards, records, time.time())
 # The last time the cutter's poll named each stream path, epoch seconds: the
 # only per-view clock a streamed view has. The poll names the views whose
 # recorder is running, so this proves a running recorder, not a moving
@@ -5279,37 +5445,72 @@ def _split_app_build(rel: str) -> tuple[str, str]:
 # (readcache.py). Keyed by path and query; only a 200 is kept, so an error is
 # never served to anyone who did not cause it. The answer still carries its
 # ETag and `no-cache`, because _send runs for every caller.
+# THE ROUTE TABLE. One row per plain GET on either port that the map server
+# keeps or guards. `ttl` and `stale` are readcache seconds: a 200 is kept for
+# `ttl`, and for `stale` more it is still served at once while one build
+# refreshes it (readcache.py). A row with ttl 0 is never kept. `writes_probe`
+# marks a GET whose build writes (a probe row on the command queue, an expired
+# stream): the read-only port never runs it, and serves a kept answer or 503.
+# The v2 shared builds (apiv2/_context.py shared_build) keep the default window of
+# SHARED_READS: SHARED_READ_SECONDS and no stale window.
+class RouteMeta(NamedTuple):
+    ttl: float
+    stale: float
+    writes_probe: bool = False
+
+
 SHARED_READ_SECONDS = 5.0
-SHARED_READS = readcache.ReadCache(SHARED_READ_SECONDS)
 # THE SLOW READS (#2319) take over a second to build cold, so each also keeps
-# a stale window (readcache.py): inside SHARED_READ_SECONDS the cached answer
-# is served at once; for the window after it the old answer is still served at
-# once while one build refreshes it; past the window a caller waits for a
-# build. Only a 200 is ever kept, and a refresh that fails keeps the good one.
-# Every path here is a plain read keyed by path and query, with no per-caller
-# data (tests/test_shared_reads.py lists them and the parameters they take).
-# The decree, council and health routes are #2051's, not these.
+# a stale window: inside SHARED_READ_SECONDS the cached answer is served at
+# once; for the window after it the old answer is still served at once while
+# one build refreshes it; past the window a caller waits for a build. Only a
+# 200 is ever kept, and a refresh that fails keeps the good one. Every path
+# here is a plain read keyed by path and query, with no per-caller data
+# (tests/test_shared_reads.py lists them and the parameters they take). The
+# council and health routes are still #2051's, not these. The decree console's
+# poll joined them in #3624: its GET is a plain read, and a cold build pays the
+# Jev card, so it shares a build and a stale window like the rest. Its POST (an
+# order) stays out of the cache and drops the entry.
 SLOW_READ_STALE_SECONDS = 30.0
 # The aura and meter probes describe a fight in progress: a short window.
 LIVE_PROBE_STALE_SECONDS = 10.0
-SHARED_READ_WINDOWS = {
-    "/api/raidgoals": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/levelroute": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/needs": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/wealth": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/agenda": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildgear": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildprofessions": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildrouting": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/guildruns": (SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
-    "/api/auras": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
-    "/api/meter": (SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS),
+ROUTE_META = {
+    "/api/decree": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/raidgoals": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/levelroute": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/needs": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/wealth": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/agenda": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildgear": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildprofessions": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildrouting": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/guildruns": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/loot": RouteMeta(SHARED_READ_SECONDS, SLOW_READ_STALE_SECONDS),
+    "/api/auras": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
+    "/api/meter": RouteMeta(SHARED_READ_SECONDS, LIVE_PROBE_STALE_SECONDS, writes_probe=True),
+    # /api/runtimeline reads one post-run report per recent run id (#1603), so
+    # it is shared too rather than read once per open family page.
+    "/api/map": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/wall": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/runtimeline": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/live": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    "/api/eye": RouteMeta(SHARED_READ_SECONDS, 0.0),
+    # Expires stream rows on every read: never kept, never served on the
+    # read-only port.
+    "/api/watch": RouteMeta(0.0, 0.0, writes_probe=True),
 }
-# /api/runtimeline reads one post-run report per recent run id (#1603), so it
-# is shared too rather than read once per open family page.
-SHARED_GET_PATHS = frozenset({
-    "/api/map", "/api/wall", "/api/runtimeline", "/api/live", "/api/eye",
-}) | frozenset(SHARED_READ_WINDOWS)
+# The rows a caller shares: every GET with a window.
+SHARED_GET_PATHS = frozenset(p for p, meta in ROUTE_META.items() if meta.ttl > 0)
+# The (ttl, stale) view of the rows that keep a stale window (the slow reads
+# and the live probes); the shared-read tests read it.
+SHARED_READ_WINDOWS = {p: (m.ttl, m.stale) for p, m in ROUTE_META.items() if m.stale > 0}
+# Every builder on the shared cache opens its own realm reader (readcache.share),
+# so a background refresh never reads through a request's closed session.
+SHARED_READS = readcache.ReadCache(
+    SHARED_READ_SECONDS,
+    open_reader=lambda: realmread.Session(_connect),
+    build_context=FAMILIES.request,
+)
 
 
 class _Captured:
@@ -5453,6 +5654,159 @@ def _will_gzip(handler, ctype: str, body: bytes) -> bool:
     )
 
 
+_SEMANTIC_VOLATILE_KEYS = frozenset((
+    "uptime_seconds",
+    "when_seconds",
+    "generated_at",
+    "freshest_seconds",
+    "checked_at",
+))
+_SEMANTIC_HINTS = (
+    b'"uptime_seconds"',
+    b'"when_seconds"',
+    b'"generated_at"',
+    b'"freshest_seconds"',
+    b'"checked_at"',
+    b'"now"',
+    b'"xp_per_hour"',
+    b'"level_60_projection"',
+)
+
+
+def _is_json_number(val) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_series_point(pt) -> bool:
+    return isinstance(pt, list) and len(pt) >= 2 and _is_json_number(pt[0])
+
+
+def _is_series_payload(data: dict) -> bool:
+    return (
+        "basis" in data
+        and isinstance(data.get("level"), list)
+        and isinstance(data.get("xp_per_hour"), list)
+        and ("guild" in data or "xp_per_hour_24h" in data)
+    )
+
+
+def _series_anchor_ts(level: list, xp_per_hour: list):
+    for series in (level, xp_per_hour):
+        if series and _is_series_point(series[-1]):
+            return series[-1][0]
+    return None
+
+
+def _shift_series_points(
+    points: list, anchor_ts, *, endpoints_only: bool = False
+) -> list:
+    if not points:
+        return []
+    if not endpoints_only:
+        return [
+            [pt[0] - anchor_ts, *pt[1:]] if _is_series_point(pt) else pt
+            for pt in points
+        ]
+    shifted = [list(pt) if isinstance(pt, list) else pt for pt in points]
+    for idx in {0, len(shifted) - 1}:
+        pt = shifted[idx]
+        if _is_series_point(pt):
+            pt[0] = pt[0] - anchor_ts
+    return shifted
+
+
+def _normalize_series_projection(proj, anchor_ts) -> tuple[object, bool]:
+    if not (isinstance(proj, dict) and _is_json_number(proj.get("at"))):
+        return proj, False
+    if anchor_ts is not None:
+        return {**proj, "at": proj["at"] - anchor_ts}, True
+    if proj.get("remaining_xp") == 0:
+        return {**proj, "at": 0}, True
+    return proj, False
+
+
+def _normalize_series_payload(data: dict) -> tuple[dict, bool]:
+    """Normalize rolling now-anchored timestamps in /api/v2/series payloads."""
+    if not _is_series_payload(data):
+        return data, False
+    level = data["level"]
+    xp_per_hour = data["xp_per_hour"]
+    anchor_ts = _series_anchor_ts(level, xp_per_hour)
+    out = dict(data)
+    changed = False
+    if anchor_ts is not None:
+        if xp_per_hour:
+            out["xp_per_hour"] = _shift_series_points(xp_per_hour, anchor_ts)
+            changed = True
+        if level:
+            out["level"] = _shift_series_points(
+                level, anchor_ts, endpoints_only="guild" not in data
+            )
+            changed = True
+    proj, proj_changed = _normalize_series_projection(
+        data.get("level_60_projection"), anchor_ts
+    )
+    if proj_changed:
+        out["level_60_projection"] = proj
+        changed = True
+    return out, changed
+
+
+def _strip_volatile_json(val, depth: int = 0) -> tuple[object, bool]:
+    if isinstance(val, dict):
+        changed = False
+        out = {}
+        for k, v in val.items():
+            if k in _SEMANTIC_VOLATILE_KEYS:
+                changed = True
+                continue
+            if depth == 0 and k == "now" and _is_json_number(v):
+                changed = True
+                continue
+            cleaned, sub_changed = _strip_volatile_json(v, depth + 1)
+            if sub_changed:
+                changed = True
+            out[k] = cleaned
+        return out, changed
+    if isinstance(val, list):
+        changed = False
+        out_list = []
+        for item in val:
+            cleaned, sub_changed = _strip_volatile_json(item, depth + 1)
+            if sub_changed:
+                changed = True
+            out_list.append(cleaned)
+        return out_list, changed
+    return val, False
+
+
+def _json_semantic_digest(body: bytes) -> tuple[bytes, bool]:
+    """Return (sha256_digest, is_semantic) for a JSON body.
+
+    Ignores volatile clock fields and normalizes rolling /api/v2/series
+    timestamps so clock-only rebuilds share a weak ETag and gzip cache entry.
+    Bodies with no volatile fields hash raw bytes directly in one pass.
+    """
+    if not any(hint in body for hint in _SEMANTIC_HINTS):
+        return hashlib.sha256(body).digest(), False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return hashlib.sha256(body).digest(), False
+    semantic = False
+    if isinstance(data, dict):
+        data, series_changed = _normalize_series_payload(data)
+        if series_changed:
+            semantic = True
+    cleaned, stripped = _strip_volatile_json(data, 0)
+    if stripped:
+        semantic = True
+    if not semantic:
+        return hashlib.sha256(body).digest(), False
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).digest(), True
+
+
 def _gzipped(
     handler,
     ctype: str,
@@ -5467,8 +5821,12 @@ def _gzipped(
     is_json = kind == _GZIP_JSON
     cache = _GZIP_JSON_KEPT if is_json else _GZIP_KEPT
     limit = GZIP_JSON_KEPT_MAX if is_json else GZIP_KEPT_MAX
-    body_digest = digest if digest is not None else hashlib.sha256(body).digest()
-    key = (kind, len(body), body_digest)
+    if is_json:
+        body_digest = digest if digest is not None else _json_semantic_digest(body)[0]
+        key = (kind, body_digest)
+    else:
+        body_digest = digest if digest is not None else hashlib.sha256(body).digest()
+        key = (kind, len(body), body_digest)
     with _GZIP_KEPT_LOCK:
         kept = cache.get(key)
         if kept is not None:
@@ -5485,9 +5843,30 @@ def _gzipped(
     return packed
 
 
-def _etag_from_digest(digest: bytes) -> str:
-    """A strong validator from a SHA-256 digest: same bytes, same tag."""
-    return '"' + digest.hex()[:24] + '"'
+def _etag_from_digest(digest: bytes, *, weak: bool = False, gz: bool = False) -> str:
+    """A strong or weak validator from a SHA-256 digest."""
+    suffix = "-gz" if gz else ""
+    prefix = "W/" if weak else ""
+    return f'{prefix}"{digest.hex()[:24]}{suffix}"'
+
+
+def _opaque_etag(tag: str) -> str:
+    t = tag.strip()
+    return t[2:] if t.startswith("W/") else t
+
+
+def _etag_matches(asked: str, tag: str) -> bool:
+    """RFC 9110 weak comparison for If-None-Match."""
+    if not asked or not tag:
+        return False
+    target = _opaque_etag(tag)
+    for part in asked.split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if candidate == "*" or _opaque_etag(candidate) == target:
+            return True
+    return False
 
 
 def _etag(body: bytes) -> str:
@@ -5517,6 +5896,13 @@ def _fetch_decree() -> dict:
     with realmread.Session(_connect) as rd:
         roster_rows = rd.rows(_ROSTER_FULL, (), fallback=_ROSTER_OLD,
                               what="overseer_roster")
+        # THE OUTCOME ROWS ARE INDEX-BACKED. `idx_source_id (source, id)`,
+        # shipped by the worldserver's own migrations and ensured in bridge.py
+        # (_ensure_command_source_index), answers this as a backward scan of
+        # this surface's own entries, newest first. With no key led by
+        # `source`, ORDER BY id DESC walks the primary key back through the
+        # whole table when this console's rows sit deep in it - the walk
+        # _fetch_guild_routes ordered out of its own read.
         command_rows = rd.rows(
             "SELECT id, target_name, command, kind, status, detail, "
             "source, created_at FROM overseer_command WHERE source = %s "
@@ -5525,10 +5911,27 @@ def _fetch_decree() -> dict:
         # THE NEWEST JOB ROW PER CHARACTER, FROM ANY SOURCE. The goal loop
         # and the Discord bridge write job rows too, and this is what lets
         # decree.py tell "a later order replaced it" from "it never took".
-        newest_job_rows = rd.rows(
-            "SELECT target_name, MAX(id) AS id FROM overseer_command "
-            "WHERE kind = 'job' GROUP BY target_name",
-            (), what="overseer_command")
+        # Scope to the targets and ID tail present in command_rows so
+        # idx_kind_target_id (kind, target_name, id) scans only active targets
+        # in the recent tail; skip the read when command_rows has no job rows.
+        job_rows = [
+            r for r in command_rows
+            if str(r.get("kind") or "") == decree.JOB_KIND and r.get("target_name")
+        ]
+        if job_rows:
+            job_targets = sorted({str(r["target_name"]) for r in job_rows})
+            min_job_id = min(int(r.get("id") or 0) for r in job_rows)
+            holes = ", ".join(["%s"] * len(job_targets))
+            newest_job_sql = (
+                "SELECT target_name, MAX(id) AS id FROM overseer_command "
+                "WHERE kind = 'job' AND target_name IN ({holes}) AND id >= %s "
+                "GROUP BY kind, target_name"
+            )
+            newest_job_rows = rd.rows(
+                newest_job_sql.format(holes=holes),  # noqa: S608 - placeholders only, values bound
+                (*job_targets, min_job_id), what="overseer_command")
+        else:
+            newest_job_rows = []
         _with_family(rd, roster_rows)
         # The campaign queue (#209). The bridge's table, so a realm whose
         # bridge predates it reads as nothing queued.
@@ -6091,7 +6494,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(CLIPS_PREFIX):
                 self._clip_file(unquote(path[len(CLIPS_PREFIX):]))
                 return
-            if path.startswith(apiv2.PREFIX):
+            if path.startswith((apiv2.PREFIX, apiv3.PREFIX)):
                 with FAMILIES.request():
                     self._v2(path, parse_qs(urlsplit(self.path).query))
                 return
@@ -6118,8 +6521,9 @@ class Handler(BaseHTTPRequestHandler):
             return stand_in.sent
 
         try:
-            ttl, stale = SHARED_READ_WINDOWS.get(path, (None, None))
-            self._send(*SHARED_READS.get(_shared_key(path, query), build, ttl=ttl, stale=stale))
+            meta = ROUTE_META[path]
+            self._send(*SHARED_READS.get(
+                _shared_key(path, query), build, ttl=meta.ttl, stale=meta.stale))
         except _NotShared as refused:
             self._send(*(refused.sent or (500, "text/plain", b"no answer")))
 
@@ -6226,7 +6630,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self.send_response(206 if span else 200)
-            clipserve.headers(size, span, send=self.send_header)
+            clipserve.headers(size, span, send=self.send_header,
+                              content_type=(clipserve.POSTER_TYPE
+                                            if found.endswith(".jpg")
+                                            else clipserve.CONTENT_TYPE))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             first, last = span if span else (0, size - 1)
@@ -6236,9 +6643,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # the player seeked away or closed; nothing to report
 
     def _v2(self, path: str, query: dict) -> None:
-        """GET /api/v2/... - the reads the operations app adds (apiv2/)."""
-        _answer(self, lambda q, ctx: apiv2.handle(path, q, ctx), query,
-                "v2 read failed: " + path)
+        """GET /api/v2/... and /api/v3/... - the reads the operations app
+        adds (apiv2/, apiv3/), one package per prefix and one answer shape."""
+        package = apiv3 if path.startswith(apiv3.PREFIX) else apiv2
+        _answer(self, lambda q, ctx: package.handle(path, q, ctx), query,
+                ("v3" if package is apiv3 else "v2") + " read failed: " + path)
 
     def _jquery_file(self, _query: dict) -> None:
         # Wowhead's model viewer needs jQuery. Vendored (3.7.1, verified
@@ -6285,7 +6694,8 @@ class Handler(BaseHTTPRequestHandler):
         # The zone REGIONS, built from zones.json by tools/gen_shapes.py.
         # Served rather than inlined so the page and the dots keep reading
         # the same committed geometry.
-        self._send_file("shapes.json", "application/json")
+        self._send_file("shapes.json", "application/json",
+                        cache_control="public, max-age=86400")
 
     @_get_route("realm query failed")
     def _realm(_query: dict, _ctx) -> tuple[int, dict]:
@@ -6360,6 +6770,10 @@ class Handler(BaseHTTPRequestHandler):
         payload["families"] = known
         payload["observers"] = family.build_observers(
             _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+        # Whether each streamed character's client is in the world: `present`
+        # alone stays true for a character the world holds headless.
+        _with_client_state(payload.get("members"))
+        _with_client_state(payload["observers"])
         # The craft phase and its log (#2369): the bridge leaves them in the
         # memo store; a world without the store, or a request with no reader,
         # reads as no windows rather than a failed page.
@@ -6382,8 +6796,9 @@ class Handler(BaseHTTPRequestHandler):
         # may be stale.
         rosters = FAMILIES.families()
         everyone = FAMILIES.names()
-        rows = _fetch_family(everyone)
-        profiles = _fetch_profiles(everyone)
+        rd = getattr(ctx, "read", None)
+        rows = _fetch_family(everyone, rd=rd)
+        profiles = _fetch_profiles(everyone, rd=rd)
         built = []
         for key, names in rosters.items():
             mine = [r for r in rows if r["name"] in names]
@@ -6391,26 +6806,31 @@ class Handler(BaseHTTPRequestHandler):
                 mine, GEO, names, {n: profiles[n] for n in names if n in profiles})))
         all_names = everyone + [director.WATCHER_NAME]
         try:
-            facts = fetch_now_facts(all_names)
-        except (pymysql.err.MySQLError, OSError):
+            facts = fetch_now_facts(all_names, rd=rd)
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             # The tiles still draw; each says its sentence is unavailable.
             log.exception("wall status feed failed")
             facts = False
         observers = family.build_observers(
-            _fetch_family([director.WATCHER_NAME]), GEO, (director.WATCHER_NAME,))
+            _fetch_family([director.WATCHER_NAME], rd=rd), GEO, (director.WATCHER_NAME,))
+        # The client state rides on each streamed card into the wall's members,
+        # where the Now page reads it (clientstate.py).
+        for _key, built_payload in built:
+            _with_client_state(built_payload.get("members"))
+        _with_client_state(observers)
         # The roster's re-read of an Idle member (#2192): batched once across
         # every Idle tile on the wall, reusing the request's realm reader.
         try:
-            if ctx is not None and getattr(ctx, "read", None) is not None:
-                reread = v2_members.idle_rereader(ctx.read, all_names)
+            if rd is not None:
+                reread = v2_members.idle_rereader(rd, all_names)
                 payload = watchwall.build_heads(
                     built, observers, facts=facts, reread=reread)
             else:
-                with realmread.Session(_connect) as rd:
-                    reread = v2_members.idle_rereader(rd, all_names)
+                with realmread.Session(_connect) as fallback_rd:
+                    reread = v2_members.idle_rereader(fallback_rd, all_names)
                     payload = watchwall.build_heads(
                         built, observers, facts=facts, reread=reread)
-        except (pymysql.err.MySQLError, OSError):
+        except (pymysql.err.MySQLError, realmread.Gap, OSError):
             log.exception("wall idle re-read failed")
             payload = watchwall.build_heads(built, observers, facts=facts)
         return 200, payload
@@ -6419,15 +6839,15 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/auras - current aura samples for the fixed family rosters.
 
         This endpoint deliberately takes no character or family selector. The
-        only targets are names read from the server-owned family roster, and
-        the short cache keeps this live probe separate from the fast snapshot
+        only targets are names read from the server-owned family roster. Its
+        ROUTE_META window keeps this live probe separate from the fast snapshot
         polling performed by /api/family and /api/wall.
         """
         if query:
             self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
             return
         try:
-            payload = _cached_auras_payload(FAMILIES.families())
+            payload = _live_auras_payload(FAMILIES.families())
             self._send(200, "application/json", json.dumps(payload).encode())
         except (pymysql.err.MySQLError, OSError):
             log.exception("aura probe failed")
@@ -6437,13 +6857,13 @@ class Handler(BaseHTTPRequestHandler):
         """GET /api/meter - each family's damage, healing and threat this fight.
 
         No selector, like /api/auras: the families come from the roster. One
-        live probe per family, cached for METER_CACHE_SECONDS.
+        live probe per family, kept for its ROUTE_META window.
         """
         if query:
             self._send(400, "application/json", b'{"error": "no query parameters accepted"}')
             return
         try:
-            payload = _cached_meter_payload(FAMILIES.families())
+            payload = _live_meter_payload(FAMILIES.families())
             self._send(200, "application/json", json.dumps(payload).encode())
         except (pymysql.err.MySQLError, OSError):
             log.exception("meter probe failed")
@@ -6475,7 +6895,7 @@ class Handler(BaseHTTPRequestHandler):
                                       guild_sizes=_fetch_guild_sizes(names))
         payload["provenance"] = recap.provenance_index(
             equip_rows, fetched["equipment_rows"], achievements.MAP_NAMES,
-            recap.zone_names(GEO.continents))
+            ZONE_NAMES)
         return 200, payload
 
     @_get_route("raid goals query failed")
@@ -6539,7 +6959,7 @@ class Handler(BaseHTTPRequestHandler):
         fetched = _fetch_loot()
         council = fetched.get("council_rows") or []
         payload = lootstory.build_loot(
-            fetched["rows"], recap.zone_names(GEO.continents),
+            fetched["rows"], ZONE_NAMES,
             items=fetched["items"], icons=fetched["icons"], book=fetched["book"],
             council=lootcouncil.by_item_guid(council),
             clips=fetched.get("clips"))
@@ -6714,7 +7134,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = runtimeline.build_run_timeline(
             fetched["rows"], fetched["families"], present=fetched["present"],
             deaths=fetched["deaths"], bosses=fetched["bosses"],
-            zones=recap.zone_names(GEO.continents), reports=fetched["reports"],
+            zones=ZONE_NAMES, reports=fetched["reports"],
             clips=fetched.get("clips"), path_of=_clip_path)
         return 200, payload
 
@@ -6779,7 +7199,7 @@ class Handler(BaseHTTPRequestHandler):
             items={int(row["entry"]): row for row in item_rows},
             icons=ITEMS.icons, book=ITEMS,
             dungeons=achievements.MAP_NAMES,
-            zones=recap.zone_names(GEO.continents), **fetched)
+            zones=ZONE_NAMES, **fetched)
         payload["board"] = recap.build_lootboard(
             board_map, achievements.MAP_NAMES.get(board_map,
                                                   places.map_name(board_map)),
@@ -6831,7 +7251,7 @@ class Handler(BaseHTTPRequestHandler):
         # Blanking this one would be the worst failure on the page: a
         # rollup that exists to say what is NOT real, rendering empty,
         # reads as a realm where nothing is real at all.
-        payload = eye.build_eye(**_fetch_eye())
+        payload = eye_reading()
         # The watch wall's own tiles, so the watched set and the live flag are
         # the page's, built with no snapshot rows (only names and URLs are used).
         wall = watchwall.build_heads(
@@ -7155,6 +7575,10 @@ class Handler(BaseHTTPRequestHandler):
                     "error": order.refusal, "section": order.section,
                 }).encode())
                 return
+            # An accepted order must show on the next poll, so the shared GET
+            # answer built before it is dropped rather than served stale for
+            # its window (#3624). A refusal wrote nothing and keeps it.
+            SHARED_READS.discard(_shared_key("/api/decree", {}))
             log.info("decree: section=%s asked=%d changed=%d",
                      order.section, order.asked, changed)
             self._send(200, "application/json",
@@ -7310,6 +7734,13 @@ class Handler(BaseHTTPRequestHandler):
         picture and then its status separately is two chances for the panel to
         show an image with the wrong status attached.
         """
+        if _FRAME_TOKEN:
+            scheme, _, secret = (self.headers.get("Authorization") or "").partition(" ")
+            if scheme.lower() != "bearer" or not hmac.compare_digest(
+                secret.strip().encode(), _FRAME_TOKEN.encode()
+            ):
+                self._send(401, "application/json", b'{"error": "frame token required"}')
+                return
         query = parse_qs(urlsplit(self.path).query)
         name = query.get("name", [""])[0]
         if not _NAME_RE.fullmatch(name):
@@ -7317,6 +7748,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         status = query.get("status", [frames.OK])[0]
         detail = query.get("detail", [""])[0]
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        allowed = (
+            ("image/jpeg", "application/json")
+            if status in (frames.BLACK, frames.FAILED)
+            else ("image/jpeg",)
+        )
+        if ctype not in allowed:
+            # A page on another origin can POST without a CORS preflight only
+            # with a simple Content-Type (text/plain, form data). Refusing
+            # simple types before reading the body blocks browser CSRF and lets
+            # end_headers() close the connection when a body is unread.
+            self._send(
+                415,
+                "application/json",
+                b'{"error": "send image/jpeg or application/json"}',
+            )
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -7324,7 +7772,13 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > frames.MAX_FRAME_BYTES:
             self._send(413, "application/json", b'{"error": "frame too large"}')
             return
-        body = self.rfile.read(length) if length else b""
+        body = self._read_body_within_deadline(length)
+        if body is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return
+        if len(body) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return
         why = frames.refusal(name, status, body, detail)
         if why:
             # A sentence, not a bare 400: the agent posting these runs on
@@ -7343,6 +7797,36 @@ class Handler(BaseHTTPRequestHandler):
                      " - " + frames.clean_detail(detail) if detail else "")
         self._send(200, "application/json",
                    json.dumps(frames.describe(_FRAMES[name], time.time())).encode())
+
+    def _clientstate_post(self) -> None:
+        """POST /api/streamclient?name=X&state=connected|disconnected[&since=UNIX]
+
+        The client host's watchdog, once a minute per streamed character: is
+        its game client in the world (clientstate.py). No body. The answer is
+        what a card will now say about that client.
+        """
+        query = parse_qs(urlsplit(self.path).query)
+        name = query.get("name", [""])[0]
+        if not _NAME_RE.fullmatch(name):
+            self._send(400, "application/json", b'{"error": "not a character name"}')
+            return
+        state = query.get("state", [""])[0]
+        why = clientstate.refusal(state)
+        if why:
+            self._send(400, "application/json", json.dumps({"error": why}).encode())
+            return
+        now = time.time()
+        since = clientstate.parse_since(query.get("since", [""])[0], now)
+        with _CLIENTS_LOCK:
+            prior = _CLIENTS.get(name)
+            _CLIENTS[name] = clientstate.accept(prior, state, since, now)
+            while len(_CLIENTS) > MAX_FRAMES:
+                del _CLIENTS[min(_CLIENTS, key=lambda n: _CLIENTS[n]["at"])]
+            record = dict(_CLIENTS[name])
+        if not prior or prior.get("state") != state:
+            log.info("client: %s reported %s", name, state)
+        self._send(200, "application/json",
+                   json.dumps(clientstate.describe(record, now)).encode())
 
     @_get_route("party status query failed")
     def _party_status(_query: dict, _ctx) -> tuple[int, dict]:
@@ -7457,7 +7941,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             origin = gearorigin.origins(
                 wanted, **_fetch_gear_origin(wanted), craftbook=CRAFTBOOK,
-                zones=recap.zone_names(GEO.continents))
+                zones=ZONE_NAMES)
         except Exception:
             log.exception("gear origin read failed for %s; the sheet "
                           "draws without origin lines", wanted)
@@ -7563,7 +8047,9 @@ class Handler(BaseHTTPRequestHandler):
 
         The groups in flight, the last thirty that ended with their outcomes,
         and each (dungeon, band, composition) record the coordinator learns
-        from. No parameters: it is one realm's guild runs. A world without the
+        from; `resting`, the doors a guild is not asking for now because it
+        keeps losing there, with the runs that decided it and when the rest
+        ends. No parameters: it is one realm's guild runs. A world without the
         table (the bridge creates it) answers empty rather than 503; any other
         failed read is _answer's 503.
         """
@@ -7571,6 +8057,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = guildrun.page(guildrun.recent(rd, n=GUILD_RUNS_LIMIT))
         # Why each run that came back went the way it did.
         guildrun.with_stories(rd, payload["recent"])
+        payload["resting"] = guildrun.resting_doors(rd)
         return 200, payload
 
     @_get_route("guild seats query failed", default=str)
@@ -7624,14 +8111,21 @@ class Handler(BaseHTTPRequestHandler):
         # A failed read answers 503 (_answer).
         row = _read_watch_order()
         active = director.mandate_active(row)
+        state = director.spectate_state(row, _read_watch_state())
         return 200, {
             "watcher": director.WATCHER_NAME,
             "enabled": bool(_DIRECTOR_TOKEN),
             "active": active,
             "spec": row["spec"] if active else "",
+            # The order's target is intent; `watch` below is the confirmed
+            # viewpoint the camera actually holds.
             "target": row["target"] if active else "",
             "note": row["note"] if row else "",
             "expires_in": int(row["ttl"]) if active else 0,
+            "state": state["state"],
+            "arrived": state["arrived"],
+            "reason": state["reason"],
+            "watch": state["watch"],
             "usage": director.USAGE,
         }
 
@@ -7687,28 +8181,54 @@ class Handler(BaseHTTPRequestHandler):
         state = _spectate_card(_read_watch_order())
         state["watcher"] = director.WATCHER_NAME
         state["stream"] = family.broadcast_url(director.WATCHER_NAME) or ""
+        recovery = director.recovery_summary(_read_watcher_stream(), time.time())
+        if recovery is not None:
+            state["recovery"] = recovery
         return 200, state
 
     def _spectate_post(self) -> None:
-        """POST /api/spectate - point the camera, or stop it.
+        """POST /api/spectate - point the camera, stop it, or recover its encoder.
 
-        The body carries exactly one of {"run": <id>}, {"character": "<name>"}
-        or {"stop": true}. Behind the operator switch (OPERATOR_ROUTES), not a
-        token: no secret reaches a browser. Each is turned into an order by
-        director (an integer, a name read through parse_watch's grammar, or
-        `off`), so no free text from the request reaches SQL except as that
-        bound, checked value. A different target, or a stop, inside the dwell
-        is a 409 with the wait. Read-then-write, not a transaction: two clicks
-        in the same instant both pass, and the later write wins, which is the
-        same outcome the dwell gives a click one second later.
+        The body carries exactly one of {"run": <id>}, {"character": "<name>"},
+        {"stop": true} or {"recover": true}. Behind the operator switch
+        (OPERATOR_ROUTES), not a token: no secret reaches a browser. Each is
+        turned into an order by director (an integer, a name read through
+        parse_watch's grammar, or `off`), so no free text from the request
+        reaches SQL except as that bound, checked value. A different target, or
+        a stop, inside the dwell is a 409 with the wait. Read-then-write, not a
+        transaction: two clicks in the same instant both pass, and the later
+        write wins, which is the same outcome the dwell gives a click one
+        second later.
         """
         request = self._read_json_body()
         if request is None:
             return
-        given = [k for k in ("run", "character", "stop") if k in request]
+        given = [k for k in ("run", "character", "stop", "recover") if k in request]
         if len(given) != 1:
             self._send(400, "application/json", json.dumps(
-                {"error": "send exactly one of run, character or stop"}).encode())
+                {"error": "send exactly one of run, character, stop or recover"}).encode())
+            return
+        if given[0] == "recover":
+            if request.get("recover") is not True:
+                self._send(400, "application/json", json.dumps(
+                    {"error": "recover must be true"}).encode())
+                return
+            try:
+                with _SPECTATE_RECOVER_LOCK:
+                    row = _watcher_stream_row(_fetch_streams())
+                    verdict = director.recovery_verdict(row, time.time())
+                    if verdict.queue:
+                        _request_stream(director.WATCHER_NAME, stream.CAM)
+                self._send(200, "application/json", json.dumps({
+                    "ok": True,
+                    "recovering": True,
+                    "queued": verdict.queue,
+                    "retry_in": verdict.retry_in,
+                    "estimate_seconds": verdict.estimate_seconds,
+                }).encode())
+            except Exception:
+                log.exception("spectate recovery failed")
+                self._send(503, "application/json", b'{"error": "world unreachable"}')
             return
         if given[0] == "run":
             spec = director.spectate_spec(request.get("run"))
@@ -7796,8 +8316,15 @@ class Handler(BaseHTTPRequestHandler):
             # app (app/api.js) and the seer (vision.py) already send it.
             self._send(415, "application/json", b'{"error": "send application/json"}')
             return None
+        raw = self._read_body_within_deadline(length)
+        if raw is None:
+            self._send(408, "application/json", b'{"error": "body not received in time"}')
+            return None
+        if len(raw) < length:
+            self._send(400, "application/json", b'{"error": "body shorter than Content-Length"}')
+            return None
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(raw)
         except ValueError:
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
@@ -7805,6 +8332,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error": "not json"}')
             return None
         return body
+
+    def _read_body_within_deadline(self, length: int) -> bytes | None:
+        """Read up to `length` body bytes within `self.timeout` seconds total, or None.
+
+        The deadline starts when the body read starts, so a client that
+        trickles one byte at a time cannot hold a server thread past it. A peer
+        that closes early returns the short bytes so the caller can answer 400.
+        """
+        if length <= 0:
+            return b""
+        deadline = time.monotonic() + self.timeout
+        settimeout = getattr(getattr(self, "connection", None), "settimeout", None)
+        pull = getattr(self.rfile, "read1", self.rfile.read)
+        chunks = []
+        remaining = length
+        try:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                if settimeout is not None:
+                    settimeout(left)
+                chunk = pull(min(remaining, 65536))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except TimeoutError:
+            return None
+        finally:
+            if settimeout is not None:
+                settimeout(self.timeout)
+        return b"".join(chunks)
 
     def _send_file(self, name: str, ctype: str, transform=None, path: str = "",
                    cache_control: str = "no-store", *,
@@ -7836,6 +8396,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, ctype, body, cache_control, revalidate=False, **kw)
 
+    def _etag_for_get(self, code: int, ctype: str, body: bytes,
+                      cache_control: str, revalidate: bool,
+                      will_gz: bool) -> tuple[str, bytes | None, str]:
+        if not (revalidate and code == 200 and "immutable" not in cache_control
+                and getattr(self, "command", "") == "GET"):
+            return "", None, cache_control
+        if cache_control == "no-store":
+            cache_control = "no-cache"
+        if ctype.split(";")[0].strip() == _GZIP_JSON:
+            digest, weak_tag = _json_semantic_digest(body)
+        else:
+            digest, weak_tag = hashlib.sha256(body).digest(), False
+        return _etag_from_digest(digest, weak=weak_tag, gz=will_gz), digest, cache_control
+
     def _send(self, code: int, ctype: str, body: bytes,
               cache_control: str = "no-store", *,
               revalidate: bool = True,
@@ -7851,19 +8425,13 @@ class Handler(BaseHTTPRequestHandler):
         # front of the pod is configured outside this repo, and a cold load
         # was measured at several MB of plain JSON. The gzipped form gets a
         # "-gz" tag, so the two representations never share a validator.
-        tag = ""
-        digest: bytes | None = None
-        if (revalidate and code == 200 and cache_control == "no-store"
-                and getattr(self, "command", "") == "GET"):
-            cache_control = "no-cache"
-            digest = hashlib.sha256(body).digest()
-            tag = _etag_from_digest(digest)
         will_gz = _will_gzip(self, ctype, body)
+        tag, digest, cache_control = self._etag_for_get(
+            code, ctype, body, cache_control, revalidate, will_gz
+        )
         if tag:
-            if will_gz:
-                tag = tag[:-1] + '-gz"'
             asked = self.headers.get("If-None-Match", "") if getattr(self, "headers", None) else ""
-            if tag in [t.strip() for t in asked.split(",")]:
+            if _etag_matches(asked, tag):
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", cache_control)
@@ -7940,9 +8508,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self) -> None:
         # Every response, however it was built, says not to leak the page's
-        # address and not to be indexed (basepath.PRIVACY_HEADERS): the one
-        # place all of them pass through, so a new response cannot forget.
-        for name, value in basepath.PRIVACY_HEADERS:
+        # address and not to be indexed (basepath.PRIVACY_HEADERS), and carries
+        # the baseline browser security headers (basepath.SECURITY_HEADERS):
+        # the one place all of them pass through, so a new response cannot forget.
+        for name, value in (*basepath.PRIVACY_HEADERS, *basepath.SECURITY_HEADERS):
             self.send_header(name, value)
         # The same one place closes a kept-alive connection whose request
         # body is still (partly) on the socket. send_header sets
@@ -7985,29 +8554,7 @@ class Handler(BaseHTTPRequestHandler):
         `entry`, `quality`, `icon` and where it dropped (`context`). A realm
         with no ledger yet answers an empty shelf. A failed read answers 503 (_answer).
         """
-        rows = ctx.read.rows(_CLIP_SHELF_SQL, (clipledger.SHELF_LIMIT,),
-                             what="the clip shelf")
-        lost = ctx.read.rows(_CLIP_MISSED_SQL, (clipledger.MISSED_LIMIT,),
-                             what="the clip shelf")
-        ids = clipledger.loot_event_ids(rows)
-        facts = {}
-        if ids:
-            holes = ", ".join(["%s"] * len(ids))
-            fact_rows = ctx.read.rows(
-                _CLIP_FACTS_SQL.format(holes=holes),  # noqa: S608 - placeholders only
-                tuple(ids),
-                what="the clip shelf items")
-            maps = sorted({r["map"] for r in fact_rows if r.get("map") is not None})
-            firsts = [r["first_seen"] for r in fact_rows if r.get("first_seen")]
-            runs = (ctx.read.rows(
-                _CLIP_FACT_RUNS_SQL.format(  # noqa: S608 - placeholders only
-                    holes=", ".join(["%s"] * len(maps))),
-                (*maps, min(firsts)),
-                what="the clip shelf runs") if maps and firsts else [])
-            facts = clipledger.loot_facts(
-                fact_rows, ITEMS.icons, achievements.MAP_NAMES,
-                recap.zone_names(GEO.continents), runs)
-        return 200, clipledger.shelf([*rows, *lost], facts)
+        return 200, clip_shelf(ctx)
 
     def _cutter_refused(self) -> bool:
         """True after answering a cutter call that lacks the cutter token."""
@@ -8166,6 +8713,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/director": _director_post,
         "/api/spectate": _spectate_post,
         "/api/frame": _frame_post,
+        "/api/streamclient": _clientstate_post,
         # The cutter routes need the shared CUTTER_TOKEN as a bearer header
         # (_cutter_refused); with it unset they refuse.
         "/api/clips/claim": _clips_claim,
@@ -8184,6 +8732,22 @@ class ReadOnlyHandler(Handler):
     """
 
     POST_ROUTES: dict = {}
+
+    def do_GET(self):  # noqa: N802 (stdlib naming)
+        # A GET that writes never runs here. The kept answer is served when
+        # the route cache holds one; otherwise the port answers 503.
+        path = self.path.split("?", 1)[0]
+        meta = ROUTE_META.get(path)
+        if meta is not None and meta.writes_probe:
+            query = parse_qs(urlsplit(self.path).query)
+            kept = SHARED_READS.peek(_shared_key(path, query))
+            if kept is not None:
+                self._send(*kept)
+                return
+            self._send(503, "application/json",
+                       b'{"error": "this read is served by the main port only"}')
+            return
+        super().do_GET()
 
     def parse_request(self) -> bool:
         if not super().parse_request():

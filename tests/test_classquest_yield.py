@@ -26,7 +26,7 @@ import guildjobs
 import legacy_ladder
 import standstill
 from test_classquest import class_plan, who
-from test_classquest_stall_release import failing, stuck, take_failed
+from test_classquest_stall_release import failing, stuck, take_failed, walk
 from test_guildlevel import world
 
 BARRENS = 17
@@ -125,13 +125,24 @@ class TheYield(unittest.TestCase):
         result = plan([fits()], failing(10, 40), mail=POST)
         self.assertEqual(step_of(result).action, classquest.ACTION)
 
-    def test_a_stand_counted_before_the_failures_still_waits_for_quiet(self):
-        # The stood-still hearth keeps its own rule: no row for the member
-        # while it stood.
+    def test_a_stand_counted_before_refused_failures_hearths_home(self):
+        # Rows the module refused asked nothing of the member, so they do not
+        # hold the stood-still hearth (#4431): the yield leaves it no other
+        # step, and the hearth is the way off its spot.
         result = plan(
             [fits()], failing(10, 40, 70), still={"Bigzug": standstill.STILL_MINUTES}
         )
-        self.assertIsNone(step_of(result))
+        self.assertEqual(step_of(result).action, "hearth")
+
+    def test_a_walk_that_ran_while_it_stood_still_waits_for_quiet(self):
+        # A row that ran is something asked of it: no hearth over it.
+        result = plan(
+            [fits()],
+            failing(10, 40, 70) + (walk(5),),
+            still={"Bigzug": standstill.STILL_MINUTES},
+        )
+        step = step_of(result)
+        self.assertTrue(step is None or step.action != "hearth", step)
 
     def test_diggos_tame_refusals_count(self):
         recent = (

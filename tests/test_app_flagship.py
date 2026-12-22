@@ -303,6 +303,7 @@ def card(sources):
     )
     files = {
         "tooltip.js": app_file("tooltip.js"),
+        "modal.js": app_file("modal.js"),
         "ui.js": app_file("ui.js"),
         "api.js": TOOLTIP_API_STUB,
     }
@@ -458,6 +459,7 @@ class TheBankCategories(unittest.TestCase):
         files = {
             "views/economy.js": app_file("views/economy.js"),
             "models/time.js": app_file("models/time.js"),
+            "focus.js": app_file("focus.js"),
             "ui.js": app_file("ui.js"),
             "router.js": app_file("router.js"),
             "families.js": app_file("families.js"),
@@ -497,6 +499,7 @@ def run_markup():
     )
     files = {
         "views/_runs.js": app_file("views/_runs.js"),
+        "modal.js": app_file("modal.js"),
         "models/time.js": app_file("models/time.js"),
         "models/guildruns.js": app_file("models/guildruns.js"),
         "ui.js": app_file("ui.js"),
@@ -571,8 +574,17 @@ class TheRunSeats(unittest.TestCase):
             r"@media \(pointer: coarse\)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css
         )
         self.assertTrue(blocks, "no touch-screen block in app.css")
-        rule = r"\.seat-chip\s*\{[^}]*min-height:\s*44px"
-        self.assertTrue(any(re.search(rule, b) for b in blocks))
+        seat_rules = [
+            m.group(1)
+            for b in blocks
+            for m in re.finditer(r"\.seat-chip\s*\{([^}]*)\}", b)
+        ]
+        self.assertTrue(seat_rules, "no coarse-pointer .seat-chip rule in app.css")
+        self.assertTrue(any(re.search(r"min-height:\s*44px", r) for r in seat_rules))
+        self.assertTrue(any(re.search(r"min-width:\s*44px", r) for r in seat_rules))
+        self.assertTrue(
+            any(re.search(r"justify-content:\s*center", r) for r in seat_rules)
+        )
 
 
 if __name__ == "__main__":

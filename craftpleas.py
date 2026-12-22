@@ -1,4 +1,4 @@
-"""Turning a need into a name (infra#2829).
+"""Turning a need into a name (tracker-21331e4f).
 
 Pure module, same seam as kin.py: a chat line goes in, and a typed Ask comes
 out naming who the family already decided handles that need. No SQL, no
@@ -27,7 +27,7 @@ nothing" is a worse failure than an accept the crafter cannot yet honour.
 Both gaps are said here rather than routed around, the same way
 professions.BLOCKERS says what its own module still needs.
 
-WHAT WENT WRONG ON STREAM, AND WHAT IT CHANGED HERE (infra#3197). Three
+WHAT WENT WRONG ON STREAM, AND WHAT IT CHANGED HERE (tracker-f28d2174). Three
 faults, all of them in this file, all of them visible in one screenful:
 
     [Party] [Grog]: Grog give Og 20 Linen Cloth. Og need it for tailoring.
@@ -48,7 +48,7 @@ faults, all of them in this file, all of them visible in one screenful:
      Verified live: `overseer_trade` holds `learn tailoring` at 'planned'
      since 2026-08-26 and `character_skills` gives Og herbalism only. So
      `answer` now takes the live skills and says the true thing or nothing
-     at all - see mod-overseer#160, #167 and #168 for why the learn has
+     at all - see tracker-b5907860, tracker-e80cfc70 and tracker-a9dd6e78 for why the learn has
      never happened.
 """
 
@@ -116,7 +116,7 @@ _NEED_RE = re.compile(
     re.I | re.X,
 )
 
-# A HANDOVER IS NOT A REQUEST (infra#3197). materials.py announces a stack
+# A HANDOVER IS NOT A REQUEST (tracker-f28d2174). materials.py announces a stack
 # moving in one sentence that carries both trigger words:
 #
 #     Grog give Og 20 Linen Cloth. Og need it for tailoring.
