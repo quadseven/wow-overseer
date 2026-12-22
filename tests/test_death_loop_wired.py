@@ -53,6 +53,16 @@ class TheJudgement(unittest.TestCase):
         new = [death(20, killer="Boar"), death(25, killer="Boar")]
         self.assertIn("Clunk", deathloop.judge(new, {"Clunk": 21})[1])
 
+    def test_a_rover_is_judged_avoided_without_a_loop(self):
+        # Twelve same-level deaths across three zones inside a day: the memo
+        # must carry every zone while the stuck listing names no loop (#4341).
+        rows = [
+            death(2 + i * 100, zone=(44, 11, 12)[i % 3], level=21) for i in range(12)
+        ]
+        loops, _risks, avoided = deathloop.judge(rows, {"Clunk": 21})
+        self.assertEqual({}, loops)
+        self.assertEqual({"Clunk": {44, 11, 12}}, avoided)
+
     def test_the_planner_runs_the_intervention_on_the_judged_risk(self):
         _loops, risks, avoided = deathloop.judge(deaths(2, level=17), {"Clunk": 17})
         result = plan([member()], risks=risks, avoided=avoided)
