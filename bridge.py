@@ -6802,7 +6802,8 @@ def _mc_hold_family(family: str, fam: dict, rows: list) -> None:
             log.warning("moltencore: %s: the started order %d goes back to queued: %s",
                         campaignqueue._family(family), hold.row_id, gap)
             _apply_queue_move(campaignqueue.Move(
-                quest=True, why="Molten Core waits until its raid can enter"),
+                quest=True, released_raid_job=jobs.raid_job(mcorder.KEYWORD),
+                why="Molten Core waits until its raid can enter"),
                 names, family)
     if hold.move_to is not None:
         with _connect() as conn, conn.cursor() as cur:
