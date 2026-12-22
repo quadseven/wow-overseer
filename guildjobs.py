@@ -10172,14 +10172,17 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
     return int(newest.age_minutes) < minutes
 
 
-# CLASS QUESTS COME FIRST (#1921): crossings started by the PvP and quester
-# passes do not hold a class quest's crossing back. Those passes still cool on
-# every crossing row; the class step runs first and gets its own crossing row.
+# CLASS QUESTS COME FIRST (#1921): a crossing row the PvP or the quester pass
+# wrote for a member does not hold that member's class quest crossing back.
+# Another member's rows never do (crossing_cooling reads one name). The member's
+# own class crossing and every other action still cool it, and the PvP and
+# quester passes still cool on every crossing row of the member.
 CLASS_CROSS_SKIPS = frozenset({pvpgear.CROSS_ACTION, QUESTER_CROSS_ACTION})
 
 
 def class_crossing_cooling(name, recent) -> bool:
-    """crossing_cooling for a class quest's crossing, skipping lower-priority rows."""
+    """crossing_cooling for a class quest's crossing: the rows of the PvP and
+    quester passes (CLASS_CROSS_SKIPS) do not count."""
     return crossing_cooling(name, recent, CLASS_CROSS_SKIPS)
 
 

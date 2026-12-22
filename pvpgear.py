@@ -993,8 +993,7 @@ def _hold_fillers(by_name: dict, aims: dict, moves: dict, recent, maps) -> None:
 
 def _map_number(map_id) -> int | None:
     """Normalize the snapshot map without discarding independent queue evidence."""
-    # AI-REVIEW 2026-11-27 [nemotron-3.5-super-vl] 4714430606/4714430622 (Elder, PR #3315):
-    # Map reads can fail while the module's queue acknowledgement still holds.
+    # A map read can fail while the module's queue acknowledgement still holds.
     try:
         return int(map_id)
     except (TypeError, ValueError, OverflowError):

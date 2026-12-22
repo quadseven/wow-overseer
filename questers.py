@@ -4145,11 +4145,14 @@ def settled(member, tried):
     return replace(member, quest_log=log_now, quests_done=frozenset(done))
 
 
-def _quester_boat(member, move, crossings, clock, now):
-    """Use the same island boat gate before and after deciding a quest stalled."""
+def _quester_boat(member, move, crossings, clock, now, no_boat=False, waits=None):
+    """(boat step or None, what it does, why it is held) for a spot across the
+    island's shore, or None when the move needs no boat (#2194). Every held
+    boat pauses the quest's stall clock: a refused or cooling one in
+    guildjobs.island_boat_step, one held by `waits` or `no_boat` here."""
     if move.spot is None:
         return None
-    return guildjobs.island_boat_step(
+    island = guildjobs.island_boat_step(
         member,
         move,
         move.spot,
@@ -4160,6 +4163,16 @@ def _quester_boat(member, move, crossings, clock, now):
         clock,
         now,
     )
+    if island is None or island[0] is None:
+        return island
+    boat, said, _note = island
+    held = (waits or {}).get(boat.rows[0].command, "")
+    if not held and no_boat:
+        held = classquest.cross_wait_line(member.name)
+    if not held:
+        return island
+    clock.pause(member.name, move.quest, now)
+    return None, said, held
 
 
 def plan(
@@ -4217,8 +4230,9 @@ def plan(
         waits=waits,
     )
     if move is not None and move.kind == classquest.ABANDON:
-        # AI-REVIEW 2026-11-27 [nemotron-3.5-super-vl] 4714430610 (Elder, PR #3315):
-        # The first held boat pass can reach the stall limit before the boat gate pauses its clock.
+        # The clock is read before the boat gate can pause it, so the first
+        # held pass can call a sound quest stalled. A quest whose boat is held
+        # now, and whose clock is under the limit once paused, is kept.
         retry = [
             b
             for b in found
@@ -4235,9 +4249,13 @@ def plan(
                 avoid,
                 clock=clock,
                 aim=aim,
+                no_boat=no_boat,
+                waits=waits,
             )
             if candidate is not None and candidate.quest == move.quest:
-                pending = _quester_boat(member, candidate, crossings, clock, now)
+                pending = _quester_boat(
+                    member, candidate, crossings, clock, now, no_boat, waits
+                )
                 if (
                     pending is not None
                     and pending[0] is None
@@ -4252,14 +4270,9 @@ def plan(
     if move is not None and move.spot is not None:
         # A spot across the island's shore is reached by the boat, or held with
         # a named reason (#2194), as a class quest's is (#2182).
-        island = _quester_boat(member, move, crossings, clock, now)
+        island = _quester_boat(member, move, crossings, clock, now, no_boat, waits)
         if island is not None:
             boat, _said, note = island
-            if boat is not None:
-                held = (waits or {}).get(boat.rows[0].command, "")
-                if held or no_boat:
-                    boat = None
-                    note = held or classquest.cross_wait_line(member.name)
             if boat is None:
                 move, why = None, note or "%s waits on its last crossing" % member.name
     if boat is None and move is not None and move.spot is not None:
