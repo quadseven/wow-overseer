@@ -26,7 +26,8 @@ CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, command,
   source, status, result, created_at, kind, updated_at);
 CREATE TABLE overseer_death (character_name, created_at);
 CREATE TABLE overseer_raid_seat (name);
-CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map);
+CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map, class, race);
+CREATE TABLE character_spell (guid, spell);
 CREATE TABLE character_queststatus (guid, quest, status);
 CREATE TABLE character_queststatus_rewarded (guid, quest);
 CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
@@ -34,6 +35,12 @@ CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
 ATTACH ':memory:' AS acore_world;
 CREATE TABLE acore_world.quest_template (ID, MinLevel);
 CREATE TABLE acore_world.quest_template_addon (ID, AllowableClasses);
+CREATE TABLE acore_world.trainer (Id, Type, Requirement);
+CREATE TABLE acore_world.trainer_spell (TrainerId, SpellId, ReqLevel, ReqAbility1);
+CREATE TABLE acore_world.creature_default_trainer (CreatureId, TrainerId);
+CREATE TABLE acore_world.creature (id, map);
+CREATE TABLE acore_world.creature_template (entry, faction);
+CREATE TABLE acore_world.factiontemplate_dbc (ID, EnemyGroup);
 INSERT INTO acore_world.quest_template VALUES (8254, 50), (1525, 10), (7848, 55);
 INSERT INTO acore_world.quest_template_addon VALUES (8254, 16), (1525, 64), (7848, 0);
 """
@@ -87,7 +94,8 @@ class World:
     def seat(self, guid, name, quests=None, level=60, continent=0, done=()):
         self.db.execute("INSERT INTO overseer_raid_seat VALUES (?)", (name,))
         self.db.execute(
-            "INSERT INTO characters VALUES (?, ?, ?, ?)", (guid, name, level, continent)
+            "INSERT INTO characters (guid, name, level, map) VALUES (?, ?, ?, ?)",
+            (guid, name, level, continent),
         )
         for quest, status in (quests or {}).items():
             self.db.execute(
