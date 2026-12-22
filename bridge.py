@@ -1626,9 +1626,12 @@ _GATHER_SEATS_SQL = (
     "SELECT s.name, s.level, s.race, s.zone_id, s.map_id, s.in_combat, "
     "  s.health, s.group_leader, "
     "  MAX(IF(k.skill = 182, k.value, 0)) AS herb, "
-    "  MAX(IF(k.skill = 186, k.value, 0)) AS mining "
+    "  MAX(IF(k.skill = 186, k.value, 0)) AS mining, "
+    "  MAX(p.value) AS saved "
     "FROM overseer_snapshot s "
     "LEFT JOIN character_skills k ON k.guid = s.guid AND k.skill IN (182, 186) "
+    "LEFT JOIN acore_playerbots.playerbots_db_store p "
+    "  ON p.guid = s.guid AND p.`key` = 'nc' "
     "WHERE s.is_bot = 1 AND s.updated_at > NOW() - INTERVAL 60 SECOND "
     "  AND s.name IN (%s) GROUP BY s.guid, s.name, s.level, s.race, s.zone_id, s.map_id, "
     "  s.in_combat, s.health, s.group_leader"
@@ -1655,6 +1658,7 @@ def _fetch_gather_seats(names: list, instance_maps) -> list:
             in_combat=bool(r["in_combat"]),
             race=int(r["race"] or 0),
             zone_id=int(r["zone_id"] or 0),
+            saved=r["saved"],
         )
         for r in rows
     ]
@@ -34051,8 +34055,9 @@ class Bridge(discord.Client):
 
     async def _guild_gather_loop(self) -> None:
         """Raid seats under level 60 that hold Herbalism or Mining are told to
-        pick up the nodes they pass (guildgather.py): `nc +gather`, `nc +loot`.
-        No walk is written; the grant rides their questing and travelling."""
+        pick up the nodes they pass (guildgather.py), when their saved
+        strategies lack what it takes. No walk is written; the grant rides
+        their questing and travelling."""
         await self.wait_until_ready()
         cycle = float(os.environ.get("GUILD_GATHER_SECONDS", "600"))
         await asyncio.sleep(min(cycle, 300.0))
