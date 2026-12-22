@@ -563,6 +563,7 @@ class TheAdapter(unittest.TestCase):
             "learnaim": learnaim,
             "guildwork": guildwork,
             "guildbank": guildbank,
+            "_TAB_WANT": guildbank.TabWant(),
             "_fetch_guild_bank_setup": lambda names: self.setup,
             "_natural_contributors": lambda cands, names: frozenset(cands),
             "TOWN_ERRAND_SETTLE_SECONDS": 60.0,

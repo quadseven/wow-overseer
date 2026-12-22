@@ -22346,7 +22346,8 @@ class Bridge(discord.Client):
         master = _guild_master(setup)
         # SAVING FOR THE NEXT TAB WHILE EVERY TAB IS FULL (#1967): the
         # master keeps its price rather than bank the family's gifts away.
-        saving = guildbank.tabs_full((setup or {}).get("tab_items"), purchased_tabs)
+        # The same while the item plan wants more slots than are free (#4485).
+        saving = _saving_for_tab(setup, purchased_tabs)
         deposits = guildbank.gold_deposits(
             members, master=master, purchased_tabs=purchased_tabs,
             buyer=_setup_buyer(setup, names, leader), saving=saving)
@@ -22569,8 +22570,7 @@ class Bridge(discord.Client):
             master=_guild_master(setup),
             purchased_tabs=purchased_tabs,
             buyer=_setup_buyer(setup, names, leader),
-            saving=guildbank.tabs_full((setup or {}).get("tab_items"),
-                                       purchased_tabs))
+            saving=_saving_for_tab(setup, purchased_tabs))
         if not deposits:
             return
         positions = await asyncio.to_thread(
@@ -47888,6 +47888,48 @@ def _bank_plan_leaves(names: list) -> tuple:
     return leaves, unread, gift_books
 
 
+# Whether the item plan wants more guild bank slots than are free (#4485).
+_TAB_WANT = guildbank.TabWant()
+
+
+def _note_tab_want(names, plan_, pairs, judge, routed, guild_free) -> None:
+    """Count this plan toward the guild's next tab, and say when it is wanted.
+
+    Nothing is counted when the guild bank was not read or no tab for gear is
+    left to buy, nor within TAB_WANT_SPACING_SECONDS of the last plan."""
+    now = time.monotonic()
+    tab = guildbank.next_gear_tab(len(guild_free or {}))
+    if not guild_free or tab is None or not any(
+            _TAB_WANT.due(name, tab, now) for name in names):
+        return
+    short = itemplan_route.guild_bank_short(
+        plan_, pairs, judge, routed, guild_free, keep_names=OWNER_KEEPS)
+    if _TAB_WANT.note(names, tab, short, now):
+        log.info(
+            "guild bank: tab %d (%d gold) is wanted for %s: in two plans running "
+            "the item plan gave out all %d free slot(s) and still carried gear "
+            "for the guild bank, so the family may pay for it",
+            tab, guildbank.tab_cost(tab) // 10_000, ", ".join(names),
+            sum(guild_free.values()))
+
+
+def _saving_for_tab(setup, purchased_tabs: int) -> bool:
+    """Does the guild master keep the next tab's price (#1967, #4485)?
+
+    While every tab is full, and until two item plans agree that no tab is
+    wanted: a restart forgets what the plans said, and banking the family's
+    gifts in that gap would lose them to a vault no tab is bought from."""
+    setup = setup or {}
+    if guildbank.tabs_full(setup.get("tab_items"), purchased_tabs):
+        return True
+    tab = guildbank.next_gear_tab(purchased_tabs)
+    if purchased_tabs <= 0 or tab is None or not itemplan_route.enabled():
+        return False
+    wanted = _TAB_WANT.wanted(
+        str(setup.get("master") or ""), tab, time.monotonic())
+    return wanted is not False
+
+
 def _itemplan_bank_routes(names: list) -> "itemplan_route.Routed":
     """The item plan's GUILD_BANK and BANK_PERSONAL decisions as bank moves.
 
@@ -47934,6 +47976,7 @@ def _itemplan_bank_routes(names: list) -> "itemplan_route.Routed":
 
         routed = itemplan_route.routes_for(
             report.plan, pairs, judge, keep_names=OWNER_KEEPS)
+        _note_tab_want(key, report.plan, pairs, judge, routed, extras.guild_free)
         # THE DRY RUN, LOGGED: what the bank routes will move, one line per
         # move, before the bank pass writes a row for it.
         for holder, item, guid, where, command in itemplan_route.dry_run(routed):
@@ -51693,7 +51736,7 @@ def _insert_weapon_equip(row: dict) -> int:
 
 def _tab_gifts(names: list, facts: dict, hub, positions: dict) -> tuple:
     """guildbank.plan_tab_gifts over the members standing at the hub mailbox;
-    nothing when the guild has a tab with room, no master in the family, or
+    nothing when the guild has the slots it wants, no master in the family, or
     nobody's gold was earned (natural.py). No judgement here."""
     setup = _fetch_guild_bank_setup(names)
     master = str((setup or {}).get("master") or "")
@@ -51710,7 +51753,10 @@ def _tab_gifts(names: list, facts: dict, hub, positions: dict) -> tuple:
         master_mailed=int(setup.get("master_mailed_copper", 0)),
         eligible=_natural_contributors(names, names),
         # A full bank asks the family for the next tab too (#1967).
-        tabs_full=guildbank.tabs_full(setup.get("tab_items"), purchased))
+        tabs_full=guildbank.tabs_full(setup.get("tab_items"), purchased),
+        # And one the item plan has run out of slots in (#4485).
+        tab_wanted=_TAB_WANT.wanted(master, guildbank.next_gear_tab(purchased),
+                                    time.monotonic()) is True)
 
 
 def _insert_fund_letter(gift, command: str) -> int:
