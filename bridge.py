@@ -25770,10 +25770,14 @@ class Bridge(discord.Client):
         except pymysql.err.MySQLError:
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
-            if _is_crossing(step):
-                _CROSSINGS_STARTING.discard(step.holder)
-                self._boats_waiting().back(step.holder)
-            self._job_steps.pop(step.holder, None)
+            try:
+                if _is_crossing(step):
+                    self._boats_waiting().back(step.holder)
+                    # A step cancelled while its row was written still has its
+                    # mark, and a count under way may have missed that row.
+                    await self._boat_row_written(step.holder)
+            finally:
+                self._job_steps.pop(step.holder, None)
 
     async def _resume_job_walks_once(self) -> None:
         """Carry on the walks a restart cut (#4458), once per process.

@@ -286,6 +286,39 @@ class OneClaimForEveryPass(unittest.TestCase):
 
         self.assertFalse(asyncio.run(race()))
 
+    def test_a_step_stopped_while_its_row_is_written_keeps_its_mark_for_the_count(self):
+        """The count under way read the realm before the row was in it."""
+        realm = Realm(self, open_rows=1)
+        stops = asyncio.Event()
+
+        async def slow_count():
+            before = realm.open
+            stops.set()
+            for _ in range(20):
+                await asyncio.sleep(0)
+            starting = len(bridge._CROSSINGS_STARTING)
+            return classquest.CrossSlots(max(0, 2 - before - starting))
+
+        async def race():
+            writes = asyncio.Event()
+
+            async def writing(_step, _row, _cap):
+                writes.set()
+                await asyncio.Event().wait()
+
+            realm.runner._run_step_row = writing
+            step = asyncio.create_task(realm.runner._run_job_step(boat("Aa"), 300.0))
+            await writes.wait()
+            with mock.patch.object(bridge, "_cross_slots_now", slow_count):
+                claim = asyncio.create_task(realm.runner._claim_boat("Bb"))
+                await stops.wait()
+                realm.open += 1  # Aa's row lands, and its step is stopped
+                step.cancel()
+                return await claim
+
+        self.assertFalse(asyncio.run(race()))
+        self.assertEqual(bridge._CROSSINGS_STARTING, set())
+
     def test_a_trainer_trip_gets_no_boat_the_list_took(self):
         realm = Realm(self, open_rows=1)
         realm.wait("Aa")
