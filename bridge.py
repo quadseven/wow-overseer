@@ -23972,7 +23972,10 @@ class Bridge(discord.Client):
         trainees = await asyncio.to_thread(_fetch_trainees, names) if names else []
         if not trainees:
             return
-        recent = await asyncio.to_thread(_guild_train_rows)
+        payers = [t for t in trainees
+                  if t.online and (t.due.affords(t.money)
+                                   or t.class_id == classquest.DEATH_KNIGHT)]
+        recent = await asyncio.to_thread(_guild_train_rows, [t.name for t in payers])
         log.info("%s", classtrain.summary(recent))
         if classtrain.unsupported(classtrain.within(recent, classtrain.UNSUPPORTED_SECONDS)):
             log.info("%s this worldserver refuses `walk-to-trainer class` as malformed; "
@@ -23981,10 +23984,7 @@ class Bridge(discord.Client):
             return
         now = time.monotonic()
         busy = self._guild_walkers_busy(now)
-        candidates = [t.name for t in trainees
-                      if t.online and t.name not in busy
-                      and (t.due.affords(t.money)
-                           or t.class_id == classquest.DEATH_KNIGHT)]
+        candidates = [t.name for t in payers if t.name not in busy]
         row_walks = now >= self._mail_walk_unsupported_until
         walkers = (await asyncio.to_thread(_route_walkers, candidates, names, row_walks)
                    if candidates else {})
@@ -43999,24 +43999,73 @@ def _respec_walk_rows() -> list:
              "%" + classtrain.NO_TRAINER_REASON + "%"))
 
 
-def _guild_train_rows() -> list:
-    """The last day's class walks plus each member's latest older refusal."""
+# The four statements of _guild_train_rows (its docstring says why each is
+# there). `{sources}` and `{ids}` are placeholder lists. The first reads one
+# index entry for each source, and the others name their rows as values an
+# index can find: none serves `source LIKE` beside a time, so the one statement
+# these replace looked up every class walk ever written (#4473).
+_TRAIN_COLUMNS = (
+    "SELECT id, target_name, source, status, detail, result, target_arg, "
+    "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age FROM overseer_command "
+)
+_TRAIN_NEWEST_SQL = (
+    "SELECT source, MAX(id) AS newest FROM overseer_command "
+    "WHERE source LIKE %s GROUP BY source"
+)
+_TRAIN_DAY_SQL = _TRAIN_COLUMNS + (
+    "WHERE source IN ({sources}) AND created_at > NOW() - INTERVAL 1 DAY"
+)
+_TRAIN_REFUSED_LAST_SQL = _TRAIN_COLUMNS + (
+    "WHERE id IN ({ids}) AND status = 'error' AND (result REGEXP %s "
+    "OR (created_at > NOW() - INTERVAL %s DAY "
+    "AND (result LIKE %s OR result LIKE %s)))"
+)
+_TRAIN_NO_TRAINER_SQL = _TRAIN_COLUMNS + (
+    "WHERE source IN ({sources}) AND created_at > NOW() - INTERVAL %s DAY "
+    "AND status = 'error' AND (result LIKE %s OR result LIKE %s)"
+)
+
+
+def _guild_train_rows(names) -> list:
+    """The last day's class walks, and the older refusals that hold `names`.
+
+    `names` are the members the pass may move. Its planner takes two things
+    from this log: the walks of the last day, everybody's, and each member's
+    newest row. So an older row is read only for a member of `names` with no
+    walk in the last day, and only a refusal: its newest walk of all when that
+    was refused for good or for having no trainer, else its refusals for
+    having no trainer inside STRANDED_READ_DAYS.
+    """
+    what = "class trainer walks"
+    no_trainer = (classtrain.STRANDED_READ_DAYS,
+                  "%" + classtrain.NO_TRAINER_REASON + "%",
+                  "%" + classtrain.NO_REACHABLE_TRAINER_REASON + "%")
+
+    def marks(values):
+        return ",".join(["%s"] * len(values))
+
     with _connect() as conn, conn.cursor() as cur:
-        return _corps_read(
-            cur, "class trainer walks",
-            "SELECT id, target_name, source, status, detail, result, target_arg, "
-            "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age FROM overseer_command "
-            "WHERE source LIKE %s AND (created_at > NOW() - INTERVAL 1 DAY "
-            "OR (status = 'error' AND ((created_at > NOW() - INTERVAL %s DAY "
-            "AND (result LIKE %s OR result LIKE %s)) "
-            "OR (result REGEXP %s "
-            "AND id IN (SELECT MAX(id) FROM overseer_command "
-            "WHERE source LIKE %s GROUP BY source)))))",
-            (classtrain.SOURCE + ":%", classtrain.STRANDED_READ_DAYS,
-             "%" + classtrain.NO_TRAINER_REASON + "%",
-             "%" + classtrain.NO_REACHABLE_TRAINER_REASON + "%",
-             '"retryable"[[:space:]]*:[[:space:]]*false',
-             classtrain.SOURCE + ":%"))
+        newest = {str(r["source"]): r["newest"] for r in _corps_read(
+            cur, what, _TRAIN_NEWEST_SQL, (classtrain.SOURCE + ":%",))}
+        if not newest:
+            return []
+        rows = _corps_read(
+            cur, what, _TRAIN_DAY_SQL.format(sources=marks(newest)), tuple(newest))
+        walked = {str(r["source"]) for r in rows}
+        quiet = sorted({"%s:%s" % (classtrain.SOURCE, n) for n in names}
+                       & set(newest) - walked)
+        if not quiet:
+            return rows
+        last = _corps_read(
+            cur, what, _TRAIN_REFUSED_LAST_SQL.format(ids=marks(quiet)),
+            (*(newest[s] for s in quiet),
+             '"retryable"[[:space:]]*:[[:space:]]*false', *no_trainer))
+        left = sorted(set(quiet) - {str(r["source"]) for r in last})
+        if left:
+            last += _corps_read(
+                cur, what, _TRAIN_NO_TRAINER_SQL.format(sources=marks(left)),
+                (*left, *no_trainer))
+        return rows + last
 
 
 def _guild_cross_rows() -> tuple:

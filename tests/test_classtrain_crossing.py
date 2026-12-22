@@ -17,6 +17,7 @@ import modsource
 from _stub_modules import PYMYSQL, fresh_import, stub_modules
 
 with stub_modules(pymysql=PYMYSQL):
+    import classquest
     import classtrain
     import guildjobs
     import guildlevel
@@ -556,18 +557,54 @@ bridge = _import_bridge()
 
 class BridgeTrainerCrossingWiring(unittest.TestCase):
     def test_train_rows_read_both_no_trainer_refusals(self):
-        seen = {}
+        seen = []
 
         def fake(cur, what, sql, params):
-            seen["params"] = params
-            return []
+            seen.append(params)
+            newest = [{"source": "guildtrain:Shamy", "newest": 7}]
+            return newest if len(seen) == 1 else []
 
         with mock.patch.object(bridge, "_connect"):
             with mock.patch.object(bridge, "_corps_read", side_effect=fake):
-                bridge._guild_train_rows()
-        joined = " ".join(map(str, seen["params"]))
-        self.assertIn(classtrain.NO_TRAINER_REASON, joined)
-        self.assertIn(classtrain.NO_REACHABLE_TRAINER_REASON, joined)
+                bridge._guild_train_rows(["Shamy"])
+        # Her newest walk first, then the refusals behind it.
+        self.assertEqual(len(seen), 4)
+        for params in seen[2:]:
+            joined = " ".join(map(str, params))
+            self.assertIn(classtrain.NO_TRAINER_REASON, joined)
+            self.assertIn(classtrain.NO_REACHABLE_TRAINER_REASON, joined)
+
+    def test_the_older_refusals_are_read_for_who_the_pass_may_move(self):
+        """An online member that can pay, and an online death knight, whose
+        walk off the start map needs no gold (#4473)."""
+        knight = classquest.DEATH_KNIGHT
+        trainees = [
+            _trainee("Shamy"),
+            replace(
+                _trainee("Broke", money=499),
+                due=classtrain.Due(count=1, copper=500, cheapest=500),
+            ),
+            _trainee("Away", online=False),
+            _trainee("Bony", class_id=knight, money=0),
+            _trainee("Gone", class_id=knight, money=0, online=False),
+        ]
+        # A malformed walk of today ends the pass right after the read.
+        refused = {
+            "target_name": "Shamy",
+            "source": "guildtrain:Shamy",
+            "age": 1,
+            "detail": classtrain.MALFORMED,
+        }
+        bot = bridge.Bridge.__new__(bridge.Bridge)
+        with (
+            mock.patch.object(bridge, "_names_of", return_value=["Shamy"]),
+            mock.patch.object(bridge, "_fetch_trainees", return_value=trainees),
+            mock.patch.object(
+                bridge, "_guild_train_rows", return_value=[refused]
+            ) as read,
+        ):
+            asyncio.run(bot._guild_train_once())
+        read.assert_called_once_with(["Shamy", "Bony"])
 
     def test_dues_members_sql_reads_race(self):
         self.assertIn("c.race", bridge._DUES_MEMBERS_SQL)
