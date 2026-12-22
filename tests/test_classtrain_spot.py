@@ -196,7 +196,7 @@ class ThePass(unittest.TestCase):
 
     def run_pass(self, member, rows, stands, passes=1):
         bot = bridge.Bridge.__new__(bridge.Bridge)
-        bot._train_walks = {}
+        bot._train_walks, bot._mail_walk_tasks = {}, set()
         bot._job_steps = {}
         bot._mail_walk_unsupported_until = 0.0
         with (
@@ -228,6 +228,16 @@ class ThePass(unittest.TestCase):
         asked, said = self.run_pass(trainee(), [row()], walker(), passes=2)
         self.assertEqual(asked, 0)
         self.assertEqual(len(said), 1, said)
+
+    def test_a_knight_that_moved_waits_the_knights_pause_first(self):
+        """Its spot is new at every pass while it fights its way about."""
+        x, y, z = GROUND
+        moved = walker(at=(x + 60, y, z))
+        pause = classtrain.KNIGHT_COOLDOWN_MINUTES
+        for age, asked in ((pause, 0), (pause + 1, 1)):
+            self.assertEqual(
+                self.run_pass(trainee(), [row(age=age)], moved)[0], asked, age
+            )
 
     def test_a_knight_that_moved_is_asked(self):
         x, y, z = GROUND

@@ -530,7 +530,9 @@ def recent_walkers(
     """Members cooling down or held by their latest non-retryable refusal.
 
     No-trainer refusals go through stranded() so the planner can offer a
-    crossing. A member in knights has a shorter time-based cooldown. A passing
+    crossing. A member in knights has a shorter time-based cooldown, and it holds
+    after such a refusal too: no crossing leaves the start map, and a knight that
+    fights its way about is on a new spot at every pass (`refused_here`). A passing
     refusal (`_passing_refusal`) holds the member only TRANSIENT_RETRY_MINUTES.
     """
     out = set()
@@ -549,7 +551,7 @@ def recent_walkers(
         order = (age, -_int(row.get("id")))
         if who not in newest or order < newest[who][0]:
             newest[who] = (order, row, result)
-        if age <= window and not _is_no_trainer_refusal(result):
+        if age <= window and (who in knights or not _is_no_trainer_refusal(result)):
             out.add(who)
     if walkers is not None:
         levels = levels or {}

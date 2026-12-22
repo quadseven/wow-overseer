@@ -636,7 +636,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             return 901
 
         bot = bridge.Bridge.__new__(bridge.Bridge)
-        bot._train_walks = {}
+        bot._train_walks, bot._mail_walk_tasks = {}, set()
         bot._job_steps = {}
         bot._mail_walk_unsupported_until = 0.0
 
@@ -693,7 +693,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             return {"Shamy": OUTLAND}, frozenset()
 
         bot = bridge.Bridge.__new__(bridge.Bridge)
-        bot._train_walks = {}
+        bot._train_walks, bot._mail_walk_tasks = {}, set()
         bot._job_steps = {}
         bot._mail_walk_unsupported_until = 0.0
 
@@ -755,7 +755,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
         ):
             with self.subTest(map_id=map_id, level=level):
                 bot = bridge.Bridge.__new__(bridge.Bridge)
-                bot._train_walks = {}
+                bot._train_walks, bot._mail_walk_tasks = {}, set()
                 bot._job_steps = {}
                 bot._mail_walk_unsupported_until = 0.0
                 with (
