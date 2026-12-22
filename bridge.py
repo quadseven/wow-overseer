@@ -2780,6 +2780,12 @@ def _individual_family(cohort=None) -> str | None:
         return None
 
 
+# member -> the last aim `_aim_members_alone` wrote for it. The town slot does
+# not see those writes, so without this a leader's aim from them reads as an
+# unknown writer's and stands in a queued run's way for minutes (#4500).
+_ALONE_AIMS: dict = {}
+
+
 def _aim_members_alone(names, target) -> int:
     """Aim each of `names` at `target` on its own; how many rows changed (#2406).
 
@@ -2800,6 +2806,8 @@ def _aim_members_alone(names, target) -> int:
                     return landed
                 raise
             landed += cur.rowcount
+    if landed:
+        _ALONE_AIMS.update(dict.fromkeys(names, str(target)))
     return landed
 
 
@@ -32296,6 +32304,20 @@ class Bridge(discord.Client):
             log.info("town slot: %s keeps %s's short town stop at %r - the "
                      "campaign stages after it", leader, stop.claimant, column)
             return
+        # AN AIM AN INDIVIDUAL TOWN PASS WROTE IS THE BRIDGE'S OWN, SO IT DOES
+        # NOT WAIT OUT AN ORPHAN'S CLOCK (#4500): the run defers staging for as
+        # long as it stands. Matched on the exact aim, so the coordinator's own
+        # `at:` walk is left alone. Looked up: isolated tests load this alone.
+        alone = globals().get("_ALONE_AIMS", {})
+        if column and alone.get(leader) == column:
+            released = await asyncio.to_thread(
+                _release_trade_errand, leader, column)
+            if released:
+                alone.pop(leader, None)
+            log.warning("town slot: handed %s's own town walk %r back so the "
+                        "campaign can stage (released=%s)", leader, column,
+                        released)
+            return
         # Reconcile an empty column too: the same aim can start a new stand
         # after the world clears it, even if our previous release was refused.
         holder = slot.campaign_release(leader=leader, column=column,
@@ -49525,7 +49547,8 @@ def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
     compare-and-swap, so an aim written after the read stands, and a pass that
     still wants its walk writes it again into the empty column. `for_run` also
     puts a trainer walk back, as the campaign does for its leader: the learn
-    stays pending. The leader's aim is the town slot's. Returns the names.
+    stays pending. `leaders` are left out: after an errand the leader's aim is
+    the town slot's. Returns the names.
     """
     cleared = []
     for name in sorted(set(names) - set(leaders)):
@@ -49537,24 +49560,26 @@ def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
         elif _is_economy_aim(aim):
             done = _release_trade_errand(name, aim)
         else:
-            log.info("%s: follower %s keeps its aim %r, which is no town errand",
+            log.info("%s: %s keeps its aim %r, which is no town errand",
                      "run start" if for_run else "town errand", name, aim)
             continue
         if done:
             cleared.append(name)
-            log.info("%s: follower %s's own aim %r is handed back",
+            log.info("%s: %s's own aim %r is handed back",
                      "run start" if for_run else "town errand", name, aim)
     return cleared
 
 
 def _clear_aims_for_run(names) -> None:
-    """Hand the followers' aims back before the family is sent in (#4500).
+    """Hand every member's town aim back before the family is sent in (#4500).
 
-    Not while a member is on a dungeon job already: then the run is under way
-    and an aim on a follower may be the module's own escort to the door."""
+    THE LEADER'S TOO: the module defers staging while he carries any aim, and
+    does not clear a town aim itself when he arrives. Not while a member is on
+    a dungeon job already: then the run is under way, and an aim may be the
+    module's own walk or escort to the door."""
     if any(jobs.is_dungeon_job(job) for job in _jobs_of(names).values()):
         return
-    _hand_back_member_aims(names, _roster_leads(), for_run=True)
+    _hand_back_member_aims(names, (), for_run=True)
 
 
 def _town_errand_release_jobs(names: list) -> str:

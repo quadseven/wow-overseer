@@ -173,12 +173,20 @@ class BeforeTheFamilyIsSentIn(World):
                 self.bridge._clear_aims_for_run(NAMES)
                 self.assertEqual(self.aims[OTHER], "")
 
+    def test_the_leaders_aim_is_cleared_too(self):
+        # The run waited for a walk to a mailbox that had already ended.
+        for aim in ("vendor", POINT, TRAINER):
+            with self.subTest(aim):
+                self.aims[LEAD] = aim
+                self.bridge._clear_aims_for_run(NAMES)
+                self.assertEqual(self.aims[LEAD], "")
+
     def test_a_run_under_way_keeps_its_escorts(self):
         # The module's own walk to the door is a point in the same column.
-        self.aims[OTHER] = POINT
+        self.aims = {LEAD: POINT, OTHER: POINT}
         self.job[LEAD] = RUN
         self.bridge._clear_aims_for_run(NAMES)
-        self.assertEqual(self.aims[OTHER], POINT)
+        self.assertEqual(self.aims, {LEAD: POINT, OTHER: POINT})
 
     def drive(self, free):
         cursor = mock.MagicMock(rowcount=1)
@@ -208,11 +216,30 @@ class BeforeTheFamilyIsSentIn(World):
 
     def test_the_queue_clears_them_before_it_writes_the_job(self):
         self.assertEqual(self.drive(free=20), ["aims", RUN, RUN])
-        self.assertEqual(self.aims[OTHER], "")
+        self.assertEqual(self.aims, {LEAD: "", OTHER: ""})
 
     def test_a_withheld_run_clears_nothing(self):
         self.assertEqual(self.drive(free=0), [])
-        self.assertEqual(self.aims[OTHER], "banker")
+        self.assertEqual(self.aims, {LEAD: "vendor", OTHER: "banker"})
+
+
+class AnAimWrittenForOneMember(World):
+    def write(self, rowcount):
+        conn = mock.MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value.rowcount = rowcount
+        with (
+            mock.patch.object(self.bridge, "_connect", lambda: conn),
+            mock.patch.object(self.bridge, "_ALONE_AIMS", {}) as known,
+        ):
+            self.bridge._aim_members_alone([LEAD], POINT)
+            return dict(known)
+
+    def test_it_is_remembered_as_the_bridges_own(self):
+        self.assertEqual(self.write(rowcount=1), {LEAD: POINT})
+
+    def test_one_that_did_not_land_is_not(self):
+        self.assertEqual(self.write(rowcount=0), {})
 
 
 if __name__ == "__main__":
