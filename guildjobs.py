@@ -107,6 +107,7 @@ PURE MODULE: rows in, steps and sentences out. No MySQL, no clock.
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import json
 import logging
@@ -5683,6 +5684,52 @@ class _PlannerState:
     refused: dict = field(default_factory=dict)
     class_instead: list = field(default_factory=list)
     standing: list = field(default_factory=list)  # (member, step, held class step)
+    left_out: set = field(default_factory=set)  # names (_own_error_only)
+
+
+# ONE MEMBER'S ERROR IS ITS OWN (#4469). An AttributeError in one member's class
+# move ended the pass of its whole family, and in a guild's pass it would have
+# ended it for every member. A member's planning writes as it goes: it counts a
+# step against its guild, takes a far walk, a hunt or a crossing, marks itself
+# busy and moves its hunt clock. So each member is planned on books that are
+# copied first and put back when it raises, and the members after it are planned
+# as if it had never been asked. Planning the pass again without it was the
+# other way: it doubles the time on the event loop for each such member, and the
+# owing clock writes to the database as it is read.
+def _copied(part):
+    """A copy of a pass's books: every container and slot count in them is
+    copied, the frozen steps, moves and strings they hold are shared."""
+    if isinstance(part, dict):
+        return {key: _copied(value) for key, value in part.items()}
+    if isinstance(part, (list, set)):
+        return type(part)(part)
+    if isinstance(part, (_PlannerState, _Boats, classquest.FarSlots, classquest.Hunts)):
+        twin = copy.copy(part)
+        vars(twin).update({key: _copied(value) for key, value in vars(part).items()})
+        return twin
+    return part
+
+
+@contextlib.contextmanager
+def _own_error_only(name, inputs, state):
+    """Keep what one member's planning raises to that member: put back what it
+    took, name it in the pass's `left_out`, and log its traceback at ERROR,
+    every pass it happens. A step it was given in an earlier part of the pass
+    stands. Reads after the block go through `state`: its parts are replaced."""
+    books = [(b, _copied(b)) for b in (state, inputs.hunts) if b is not None]
+    try:
+        yield
+    except Exception as error:
+        for book, before in books:
+            vars(book).update(vars(before))
+        said = "%s is left out of the rest of this pass: planning it raised %s" % (
+            name,
+            type(error).__name__,
+        )
+        state.left_out.add(name)
+        if all(step.holder != name for step in state.steps):
+            state.lines[name] = said
+        log.exception("guild jobs: %s", said)
 
 
 def _plan_counters():
@@ -5734,23 +5781,30 @@ def _plan_members(inputs, state):
     planning_members = [m for m in all_members if m.role != FAMILY] + list(
         inputs.family_members
     )
-    class_eligible = {
-        m.name
-        for m in planning_members
-        if (m.role != FAMILY or familyclass.enabled())
-        and _planned_class_owed(
-            m, inputs.classes, inputs.recent, inputs.hunts, inputs.now, inputs.asks
-        )
-        is not None
-    }
+    class_eligible = set()
+    for m in planning_members:
+        with _own_error_only(m.name, inputs, state):
+            if _class_eligible(m, inputs):
+                class_eligible.add(m.name)
     ordered = _class_ordered(
-        planning_members,
+        [m for m in planning_members if m.name not in state.left_out],
         inputs.classes,
         inputs.recent,
         class_eligible=class_eligible,
     )
     for member in ordered:
-        _plan_ordered_member(member, inputs, state)
+        with _own_error_only(member.name, inputs, state):
+            _plan_ordered_member(member, inputs, state)
+
+
+def _class_eligible(m, inputs) -> bool:
+    """Whether the member owes a class quest this pass may offer it."""
+    if m.role == FAMILY and not familyclass.enabled():
+        return False
+    owed = _planned_class_owed(
+        m, inputs.classes, inputs.recent, inputs.hunts, inputs.now, inputs.asks
+    )
+    return owed is not None
 
 
 def _plan_ordered_member(member, inputs, state):
@@ -6147,19 +6201,26 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
 
 def _finish_plan(inputs, state):
     """Attach owed-quest holds and return the complete immutable plan."""
-    all_members = _all_plan_members(inputs)
-    owed, released = owed_members(
-        all_members,
-        inputs.classes,
-        inputs.recent,
-        inputs.hunts,
-        inputs.now,
-        inputs.owing or classquest.Owing(),
-        asks=inputs.asks,
-    )
+    all_members = [m for m in _all_plan_members(inputs) if m.name not in state.left_out]
+    owing = inputs.owing or classquest.Owing()
+    owed, released, yields = {}, {}, []
+    for m in all_members:
+        with _own_error_only(m.name, inputs, state):
+            held, let_go = owed_members(
+                [m],
+                inputs.classes,
+                inputs.recent,
+                inputs.hunts,
+                inputs.now,
+                owing,
+                asks=inputs.asks,
+            )
+            yields += class_yields([m], inputs.classes, inputs.recent)
+            owed.update(held)
+            released.update(let_go)
     state.class_holds = _class_hold_reasons(
         all_members,
-        inputs.family_candidates,
+        [c for c in inputs.family_candidates if c.name not in state.left_out],
         inputs.family_holds,
         state.steps,
         state.lines,
@@ -6175,6 +6236,10 @@ def _finish_plan(inputs, state):
         state.class_holds,
     )
     state.notes += owed_notes(owed, released)
+    # Read before the plan is built: a member that raises here replaces state's
+    # parts (_own_error_only).
+    loop_lines = _loop_lines(inputs, state, all_members)
+    isle_lines = _isle_lines(inputs, state, all_members)
     return JobsPlan(
         steps=tuple(state.steps),
         lines=state.lines,
@@ -6187,11 +6252,11 @@ def _finish_plan(inputs, state):
         helps=tuple(state.helps),
         owed=owed,
         released=released,
-        yields=class_yields(all_members, inputs.classes, inputs.recent),
+        yields=tuple(yields),
         ask_yields=tuple(state.ask_yields),
         class_instead=tuple(state.class_instead),
-        loop_lines=_loop_lines(inputs, state, all_members),
-        isle_lines=_isle_lines(inputs, state, all_members),
+        loop_lines=loop_lines,
+        isle_lines=isle_lines,
         boat_waits=tuple(state.boats.slots.waits.values()),
         boat_standby=tuple(state.boats.standby),
         pigs=inputs.pigs,
@@ -6218,11 +6283,13 @@ def _loop_lines(inputs, state, all_members) -> tuple:
     for name, loop in sorted((inputs.loops or {}).items()):
         if name in escaped:
             continue
-        m = seen.get(name)
-        out.append(
-            "%s gets no death-loop escape from %s: %s"
-            % (name, loop.place, _loop_line_reason(m, loop, inputs, state))
-        )
+        with _own_error_only(name, inputs, state):
+            why = "an error left it out of this pass"
+            if name not in state.left_out:
+                why = _loop_line_reason(seen.get(name), loop, inputs, state)
+            out.append(
+                "%s gets no death-loop escape from %s: %s" % (name, loop.place, why)
+            )
     return tuple(out)
 
 
@@ -6267,19 +6334,20 @@ def _isle_lines(inputs, state, all_members) -> tuple:
     for m in sorted(all_members, key=lambda m: m.name):
         if m.name in levelled or not m.online:
             continue
-        if not classic.is_starting_land(m.map_id, m.zone_id):
-            continue
-        loop = _offer_for(inputs.loops, m.name)
-        why = _level_outgrown(m, world, loop)[0]
-        if not why:
-            continue
-        reason = _isle_line_reason(m, inputs, state)
-        # A held crossing's own line already says why the zone is outgrown.
-        where = "" if why in reason else ", where %s" % why
-        out.append(
-            "%s at level %d gets no level step off map %d%s: %s"
-            % (m.name, int(m.level), int(m.map_id), where, reason)
-        )
+        with _own_error_only(m.name, inputs, state):
+            if not classic.is_starting_land(m.map_id, m.zone_id):
+                continue
+            loop = _offer_for(inputs.loops, m.name)
+            why = _level_outgrown(m, world, loop)[0]
+            if not why:
+                continue
+            reason = _isle_line_reason(m, inputs, state)
+            # A held crossing's own line already says why the zone is outgrown.
+            where = "" if why in reason else ", where %s" % why
+            out.append(
+                "%s at level %d gets no level step off map %d%s: %s"
+                % (m.name, int(m.level), int(m.map_id), where, reason)
+            )
     return tuple(out)
 
 
@@ -6872,8 +6940,12 @@ def _grant_crossings(inputs, state) -> None:
     """Give the realm's free crossings to the queue in order. A member that
     gets none is refused as any step is, so its fallbacks still run, and stands
     by for the slot when they give it nothing."""
+    queue = []
+    for ask in state.boats.asks:
+        member, step, _roster = ask
+        with _own_error_only(member.name, inputs, state):
+            queue.append((member.name, _cross_first(member, step), ask))
     boats = state.boats
-    queue = [(m.name, _cross_first(m, s), (m, s, r)) for m, s, r in boats.asks]
     missed = []
     for name, _first, (member, step, roster) in cross_turns(queue, inputs.recent):
         if not boats.slots.take(name):
@@ -6884,13 +6956,21 @@ def _grant_crossings(inputs, state) -> None:
         if roster:
             _count_focus(state.tally, member, step, inputs.fields)
     for member, step, roster in missed:
-        why = boats.slots.wait(member.name)
-        if roster:
-            _commit_roster_step(member, step, inputs, state, no_boat=why)
-        else:
-            state.class_holds[member.name] = _class_hold_reason(member.name, why)
-        if member.name not in state.busy and len(boats.standby) < CROSS_STANDBY:
-            boats.standby.append(step)
+        with _own_error_only(member.name, inputs, state):
+            _miss_crossing(member, step, roster, inputs, state)
+
+
+def _miss_crossing(member, step, roster, inputs, state) -> None:
+    """Refuse a queued crossing that got no slot, and plan its member's
+    fallback or let it stand by."""
+    boats = state.boats
+    why = boats.slots.wait(member.name)
+    if roster:
+        _commit_roster_step(member, step, inputs, state, no_boat=why)
+    else:
+        state.class_holds[member.name] = _class_hold_reason(member.name, why)
+    if member.name not in state.busy and len(boats.standby) < CROSS_STANDBY:
+        boats.standby.append(step)
 
 
 def _allowance(step, counters, per_guild, looping=None):
@@ -7132,27 +7212,32 @@ def _start_standing_steps(inputs, state) -> None:
     for r in inputs.recent or ():
         age = int(r.age_minutes)
         newest[r.name] = min(age, newest.get(r.name, age))
-    started = state.counters["standing"]
     for member, step, refused in sorted(
         state.standing, key=lambda kept: -newest.get(kept[0].name, math.inf)
     ):
-        if _step_refusal(member, state.busy, started, STANDING_STEPS_PER_GUILD, step):
-            continue
-        if (
-            state.far is not None
-            and any(map(_far_walk_command, _step_walks(step)))
-            and not state.far.take(member.name)
-        ):
-            continue
-        started[member.guild] = started.get(member.guild, 0) + 1
-        state.busy.add(member.name)
-        state.steps.append(step)
-        state.lines[member.name] = step.said
-        state.class_instead.append(_instead_line(member, step, refused))
-        state.boats.standby = [
-            s for s in state.boats.standby if s.holder != member.name
-        ]
-        _count_focus(state.tally, member, step, inputs.fields)
+        with _own_error_only(member.name, inputs, state):
+            _start_standing_step(member, step, refused, inputs, state)
+
+
+def _start_standing_step(member, step, refused, inputs, state) -> None:
+    """Start one kept step (_start_standing_steps) when its guild's standing
+    allowance and, for a far walk, the realm's far walk slots have room."""
+    started = state.counters["standing"]
+    if _step_refusal(member, state.busy, started, STANDING_STEPS_PER_GUILD, step):
+        return
+    if (
+        state.far is not None
+        and any(map(_far_walk_command, _step_walks(step)))
+        and not state.far.take(member.name)
+    ):
+        return
+    started[member.guild] = started.get(member.guild, 0) + 1
+    state.busy.add(member.name)
+    state.steps.append(step)
+    state.lines[member.name] = step.said
+    state.class_instead.append(_instead_line(member, step, refused))
+    state.boats.standby = [s for s in state.boats.standby if s.holder != member.name]
+    _count_focus(state.tally, member, step, inputs.fields)
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):

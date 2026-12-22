@@ -45003,7 +45003,9 @@ def _family_danger(members, book, recent) -> dict:
             if spot is None or not familyclass.needs_ground_read(m, spot):
                 continue
             top = _gather_danger(int(spot.map_id), float(spot.x), float(spot.y))
-        except (pymysql.err.MySQLError, OSError, TypeError, ValueError):
+        except Exception:
+            # Whatever one member's move raises is that member's own (#4469):
+            # its ground stays unread, which holds its walk, and the pass goes on.
             log.exception("guild jobs: the giver's ground of %s could not be read",
                           m.name)
             continue
