@@ -873,6 +873,19 @@ def bank_first(why: str, sellable, bank_routed: int, free_slots=None) -> bool:
         return True
     if free_slots is None:
         return False
+    return _vendor_cannot_free_the_floor(sellable, free_slots)
+
+
+def _vendor_cannot_free_the_floor(sellable, free_slots) -> bool:
+    """Whether no member's vendor sale lifts them past the bag floor.
+
+    A member carrying nothing a vendor would buy cannot be lifted, so his
+    free-slot reading is not needed. A member carrying a stack with no
+    free-slot reading keeps the vendor. The lift test is
+    bag_pressure.family_sale_slots' own: only a reading inside
+    0..FLOOR_FREE_SLOTS can be lifted past the floor, so a reading outside
+    that range is not a member the vendor frees.
+    """
     for name, count in (sellable or {}).items():
         if int(count) == 0:
             continue
