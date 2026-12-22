@@ -4,7 +4,16 @@ from fixproof import Probe, at_least
 from fixprobes._sql import rows
 
 # The boat was given: a crossing turned down ends within the minute.
-_RAN = "AND {row}.updated_at > {row}.created_at + INTERVAL 1 MINUTE "
+_RAN = "AND o.updated_at > o.created_at + INTERVAL 1 MINUTE "
+_AFTER_ANOTHER = (
+    "AND EXISTS (SELECT 1 FROM overseer_command x WHERE x.id <> o.id "
+    "AND x.created_at >= o.created_at - INTERVAL 45 MINUTE "
+    "AND x.created_at < o.created_at "
+    "AND (x.command LIKE 'cross-to-map %' OR x.command LIKE 'ride-to-stop %') "
+    "AND x.updated_at > x.created_at + INTERVAL 1 MINUTE "
+    "AND x.updated_at >= o.created_at - INTERVAL 3 MINUTE "
+    "AND x.updated_at <= o.created_at)"
+)
 
 PROBE = Probe(
     pr=4477,
@@ -14,18 +23,8 @@ PROBE = Probe(
     "that serve it run every 2 minutes, a guild job pass up to an hour apart. The "
     "rows do not say whether a crossing's quest was finished, so one for an "
     "unfinished quest counts too",
-    chances=rows("classquest-cross", _RAN.format(row="o")),
-    effects=rows(
-        "classquest-cross",
-        _RAN.format(row="o")
-        + "AND EXISTS (SELECT 1 FROM overseer_command x WHERE x.id <> o.id "
-        "AND x.created_at >= o.created_at - INTERVAL 45 MINUTE "
-        "AND x.created_at < o.created_at "
-        "AND (x.command LIKE 'cross-to-map %' OR x.command LIKE 'ride-to-stop %') "
-        + _RAN.format(row="x")
-        + "AND x.updated_at >= o.created_at - INTERVAL 3 MINUTE "
-        "AND x.updated_at <= o.created_at)",
-    ),
+    chances=rows("classquest-cross", _RAN),
+    effects=rows("classquest-cross", _RAN + _AFTER_ANOTHER),
     expect=at_least(30),
     hours=24,
     before_chances=58,

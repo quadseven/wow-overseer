@@ -25765,8 +25765,9 @@ class Bridge(discord.Client):
         except pymysql.err.MySQLError:
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
-            _CROSSINGS_STARTING.discard(step.holder)
-            self._boats_waiting().back(step.holder)
+            if _is_crossing(step):
+                _CROSSINGS_STARTING.discard(step.holder)
+                self._boats_waiting().back(step.holder)
             self._job_steps.pop(step.holder, None)
 
     async def _resume_job_walks_once(self) -> None:
