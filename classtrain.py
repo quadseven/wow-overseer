@@ -599,6 +599,15 @@ NO_REACHABLE_TRAINER_REASON = (
     "is reachable by a safe crossing"
 )
 NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
+# What the module says of a death knight's way up to Acherus, since it judges that
+# way by legs (#4498); before, it gave NO_REACHABLE_TRAINER_REASON. It marks both
+# retryable, because another spot may have a way, so they hold the spot alone. Its two
+# other sentences (no gryphon on the map, a gryphon that would not take the knight)
+# are not retryable and hold the whole map like any such refusal (_holds_walk).
+GRYPHON_REASONS = (
+    "no way on foot leads from here to the gryphon up to Acherus",
+    "the way on foot to the gryphon up to Acherus is too long to judge from here",
+)
 # The module marks this refusal retryable, but repeating the same class walk
 # cannot cross the island's shore. The bridge must ask for a boat or hearth.
 WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
@@ -665,14 +674,22 @@ def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
 
 def refused_here(rows, walkers, *, levels=None) -> dict:
     """name -> map for each member that stands where a class walk of its own was
-    refused for having no trainer it can reach, inside SPOT_MINUTES.
+    refused for having no trainer, or no gryphon, it can reach, inside SPOT_MINUTES.
 
     `stranded` knows the newest walk alone, by its map: a member that crossed,
     was refused over there and came back is asked again from the first spot. This
     one reads every refusal of the day. A walk that went well, a move of
     SPOT_YARDS or a new level frees the member."""
-    spots = _refused_spots(rows, walkers, levels, _is_no_trainer_refusal)
+    spots = _refused_spots(rows, walkers, levels, _has_no_way)
     return {name: _int(result.get("map")) for name, result in spots.items()}
+
+
+def _is_gryphon_refusal(result: dict) -> bool:
+    return str(result.get("reason") or "").startswith(GRYPHON_REASONS)
+
+
+def _has_no_way(result: dict) -> bool:
+    return _is_no_trainer_refusal(result) or _is_gryphon_refusal(result)
 
 
 def bad_ground_here(rows, walkers, *, levels=None) -> dict:
@@ -738,19 +755,23 @@ def _same_spot(result, walker) -> bool:
     )
 
 
-def held_knight_notes(walkers, refused_here) -> list:
-    """One sentence for each death knight that waits on the start map, for the log.
+def held_knight_notes(rows, walkers, *, levels=None) -> list:
+    """One sentence for each death knight that refused_here holds on the start map,
+    for the log.
 
-    The module's refusal names trainers. What stops such a knight is the way to
-    the gryphon: the module wants one navmesh path that ends at it, and the core
-    cuts a path at a few hundred yards."""
+    A module that judges the way to the gryphon by legs says itself what is wrong with
+    it (GRYPHON_REASONS). An older one names trainers: it wants one navmesh path that
+    ends at the gryphon, and the core cuts a path at a few hundred yards."""
     notes = []
-    for name in sorted(refused_here):
+    spots = _refused_spots(rows, walkers, levels, _has_no_way)
+    for name, result in sorted(spots.items()):
         walker = walkers[name]
         if walker.map_id != classquest.DEATH_KNIGHT_START_MAP:
             continue
         why = "too far for one path to the gryphon"
-        if walker.at[2] > ACHERUS_DECK_Z:
+        if _is_gryphon_refusal(result):
+            why = str(result["reason"])
+        elif walker.at[2] > ACHERUS_DECK_Z:
             why = "no path from the deck to the gryphon"
         notes.append("%s waits where its class walk was refused: %s" % (name, why))
     return notes
