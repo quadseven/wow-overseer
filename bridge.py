@@ -3701,7 +3701,8 @@ def _mail_gear_reachable(names, mail_gear: dict, free_slots: dict) -> dict:
 
 def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
-    pass counted them for its trip decision."""
+    pass counted them for its trip decision: none for a member it leaves
+    behind, whatever that member carries."""
     for name in names:
         _VENDOR_SELLABLE[str(name)] = int((sellable or {}).get(name, 0))
 
@@ -19280,10 +19281,12 @@ class Bridge(discord.Client):
         # A FOLLOWER HELD PAST THE BOUND IS LEFT BEHIND (#1983): the trip is
         # judged on the goods of the members who walk with the leader, so it
         # goes once for them and does not re-arm on the absent member's stacks.
+        left_behind = getattr(held_seller_for_leader, "left_behind", ())
         trip_names, trip_free, trip_sellable = vendor_stall.without_left_behind(
-            names, free_slots, sellable_counts,
-            getattr(held_seller_for_leader, "left_behind", ()),
-        )
+            names, free_slots, sellable_counts, left_behind)
+        # AND NO TRIP SELLS FOR IT, so its count is none, not unread (#4485):
+        # an unread member keeps the family held for a vendor it never reaches.
+        globals().get("_note_vendor_sellable", lambda *a: None)(left_behind, {})
         mode = await self._vendor_pass_mode(
             trip_names, trip_free, trip_sellable, in_run,
             held_seller_for_leader=bool(held_seller_for_leader),
