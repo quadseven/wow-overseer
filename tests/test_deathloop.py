@@ -702,17 +702,9 @@ def rover_deaths(n, every=100, start=2, level=21):
 class ARoverLeavesEveryZoneItDiedInAvoided(unittest.TestCase):
     """A member dying a dozen times a day across zones at one level (#4341).
 
-    Measured on the dev realm on 2026-12-17: a level-53 member died 20 times
-    in a day spread over six zones - six in Western Plaguelands, four each in
-    Searing Gorge and Blasted Lands, two each elsewhere - never twelve in one,
-    and the level 52->53 gain had reset each zone's same-level window. The
-    judgement returned no zones, the memo plan dropped its death_avoid_zones
-    row, and both gates the contract shipped - the life loop's withhold and
-    the module's avoidedZones chooser - had an empty set while the member kept
-    dying in every one of the zones. The day's rule reads the member's whole
-    death list too: every zone that took one of the streak's deaths is held
-    out. The listing stays zone-keyed: no loop is named, nothing changes in
-    the stuck read."""
+    No zone reaches a per-zone rule, so without the rover rule nothing is held
+    out while the member keeps dying. Every zone that took one of the streak's
+    deaths is held out; the listing stays zone-keyed and names no loop."""
 
     def test_a_dozen_deaths_across_three_zones_at_one_level_is_avoided(self):
         rows = rover_deaths(12)

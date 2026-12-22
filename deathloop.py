@@ -213,22 +213,31 @@ def _zone_loop(name, deaths, level_now, min_deaths=MIN_DEATHS) -> Loop | None:
     return None
 
 
+def _slow_streak(deaths, level_now) -> list:
+    """The deaths (newest first) the day-long rules count: back from the newest
+    over SLOW_WINDOW_SECONDS, ended by the first death at another level, and
+    none at all once the member's level has moved on."""
+    newest = deaths[0]
+    if level_now is not None and int(level_now) != newest.level:
+        return []
+    streak = []
+    for d in deaths:
+        if d.age - newest.age > SLOW_WINDOW_SECONDS or d.level != newest.level:
+            break
+        streak.append(d)
+    return streak
+
+
 def _slow_zone_loop(name, deaths, level_now) -> Loop | None:
     """The slow loop in one zone's deaths (newest first), or None (#2615).
 
     Counted from the zone's newest death back over SLOW_WINDOW_SECONDS, and
     only while the level holds: a death at another level ends the count, so a
     level gained inside the day starts it again."""
-    newest = deaths[0]
-    if level_now is not None and int(level_now) != newest.level:
-        return None
-    window = []
-    for d in deaths:
-        if d.age - newest.age > SLOW_WINDOW_SECONDS or d.level != newest.level:
-            break
-        window.append(d)
+    window = _slow_streak(deaths, level_now)
     if len(window) < SLOW_MIN_DEATHS:
         return None
+    newest = window[0]
     return Loop(
         name=name,
         zone=newest.zone,
@@ -365,34 +374,15 @@ def risks(rows, levels=None) -> dict:
 def _rover_zones(deaths, level_now) -> set:
     """The zones a day of same-level deaths spread over zones leaves avoided.
 
-    A ROVER (#4341). Measured on the dev realm on 2026-12-17: a level-53
-    member died 20 times in a day over six zones - six in Western
-    Plaguelands, four each in Searing Gorge and Blasted Lands, two each in
-    Blackrock Mountain, Burning Steppes and Badlands - never twelve in one,
-    and the level 52->53 gain had reset each zone's same-level window. So the
-    per-zone rules below returned nothing, the memo plan dropped its
-    death_avoid_zones row, and both gates the contract ships - the life loop's
-    withhold for a member standing in an avoided zone and the module's
-    avoidedZones chooser - were left an empty set while the member went on
-    dying in every one of the zones (138 deaths in four days). The day's rule
-    reads the member's whole death list too: the streak of deaths at the
-    newest death's level (ended by the first death at another level, like the
-    slow rule counts) within SLOW_WINDOW_SECONDS of the newest one, at
-    SLOW_MIN_DEATHS or more, holds out every zone that took one of them. The
-    streak's anchor is the member's newest death, AVOID_SECONDS old at most -
-    a day without a death anywhere ends it - and the member's level now
-    differing from the streak's clears it, as a level gain clears every rule
-    here. Pure."""
-    newest = deaths[0]
-    if newest.age > AVOID_SECONDS:
+    A rover (#4341) dies all day at one level without ever reaching a per-zone
+    rule, so those rules hold out nothing and the member keeps walking back
+    into the same zones. This reads the slow rule's streak over the member's
+    whole death list: SLOW_MIN_DEATHS or more hold out every zone that took
+    one. A level gain clears it, and so do AVOID_SECONDS without a death
+    anywhere. Pure."""
+    if deaths[0].age > AVOID_SECONDS:
         return set()
-    if level_now is not None and int(level_now) != newest.level:
-        return set()
-    streak = []
-    for d in deaths:
-        if d.level != newest.level or d.age - newest.age > SLOW_WINDOW_SECONDS:
-            break
-        streak.append(d)
+    streak = _slow_streak(deaths, level_now)
     if len(streak) < SLOW_MIN_DEATHS:
         return set()
     return {d.zone for d in streak if d.zone}
