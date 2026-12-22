@@ -2226,7 +2226,7 @@ class Slot:
             column=column,
             retaskable=retaskable,
             holder=self.holder,
-            wants=self.wants,
+            wants=self._queue_for(claimant, now),
             last_served=self._served,
             now=now,
             urgent=urgent,
@@ -2287,6 +2287,25 @@ class Slot:
         if priority_after is None:
             return False
         return now - _own_wait(claimant, self.wants, now) >= priority_after
+
+    def _queue_for(self, claimant: str, now: float) -> list:
+        """The wants `claimant` is ranked against (#4106).
+
+        THE OWNER OF THE RESERVATION DOES NOT QUEUE BEHIND A PASS IT HOLDS BACK.
+        `_gate` refuses every other pass while the reservation stands, so a pass
+        that has waited longer cannot take the column, and an owner that stood
+        aside for it left the leader with nobody until the errand gave up. A
+        pass past STARVED_SECONDS is let through `_gate`, so it stays in the
+        queue and is still served before the owner. An earned priority turn is
+        let through too, and needs no place here: `decide` does not queue it.
+        """
+        if not self.reserved_by(claimant, now):
+            return self.wants
+        return [
+            want
+            for want in self.wants
+            if want.claimant == claimant or self._starved(want.claimant, now)
+        ]
 
     def _starved(self, claimant: str, now: float) -> bool:
         """Whether `claimant` has waited STARVED_SECONDS for the traveller."""
