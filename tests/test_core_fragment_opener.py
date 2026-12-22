@@ -150,6 +150,27 @@ class TheYesesOfOnePass(unittest.TestCase):
         out = self.replies(mates, answers=recorded_yeses()[1:])
         self.assertEqual([(r.member, r.role) for r in out.replies], [("Whakk", "dps")])
 
+    def test_a_full_ask_waiting_for_its_start_still_takes_an_opener(self):
+        # Run 9401's ask was full for three minutes before the realm let it go.
+        full = ask(7, "Clobba", "tank,dps,dps,dps", target=BRD, state="filled")
+        out = plan(
+            cave(whakk(), mate("Spare", 60, MAGE)),
+            asks=[full],
+            answers=recorded_yeses(),
+            needs=attuned("Clobba"),
+            can_form=False,
+        )
+        self.assertEqual([(r.member, r.role) for r in out.replies], [("Whakk", "dps")])
+
+    def test_a_full_ask_with_no_holder_takes_nobody_more(self):
+        out = plan(
+            cave(whakk()),
+            asks=[ask(7, "Clobba", "tank,dps,dps,dps", target=BRD, state="filled")],
+            answers=recorded_yeses(),
+            can_form=False,
+        )
+        self.assertEqual(out.replies, ())
+
     def test_it_is_not_asked_twice(self):
         mates = [m for m in cave(whakk()) if m.name != "Durg"]
         out = self.replies(
