@@ -10495,7 +10495,11 @@ def _spot_hold(m, move, zones, loop) -> str:
     death ground, or "". The spot's own zone decides; where the geometry
     holds no zone id (the knight start map has none), a spot on the member's
     own map counts while the member itself stands in an avoided zone,
-    because the member's live zone read is then the spot's own."""
+    because the member's live zone read is then the spot's own. A move with
+    no spot (an abandon, an item-started take) walks nowhere, so no death
+    ground holds it (#4469)."""
+    if move.spot is None:
+        return ""
     spot = _class_spot(move)
     zone = places.zone_id_at(spot.map_id, spot.x, spot.y)
     on_ground = zone in zones or (
