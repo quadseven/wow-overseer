@@ -3738,7 +3738,8 @@ def _note_vendor_sellable(names, sellable: dict) -> None:
 
 def _restore_vendor_counts() -> None:
     """The sale counts the store still holds: _memo_read leaves out a row past
-    its `expires`, so none older than VENDOR_COUNT_MEMO_SECONDS. Blocking.
+    its `expires`, so none older than VENDOR_COUNT_MEMO_SECONDS, and answers {}
+    for a store it cannot read. Blocking.
 
     on_ready runs this again on a reconnect. A member this process has counted
     keeps that count: every row in the store was written from such a count, so
@@ -3749,8 +3750,8 @@ def _restore_vendor_counts() -> None:
         if name in _VENDOR_SELLABLE:
             continue
         if type(count) is not int or count < 0:
-            log.error("bridge memo: invalid %s memo for %s: %r; the row is deleted",
-                      VENDOR_COUNT_MEMO, name, count)
+            log.error("bridge memo: the %s memo for %s is no count (%s); the row "
+                      "is deleted", VENDOR_COUNT_MEMO, name, type(count).__name__)
             _memo_delete(VENDOR_COUNT_MEMO, name)
             continue
         _VENDOR_SELLABLE[name] = restored[name] = count

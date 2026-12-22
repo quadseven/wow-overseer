@@ -145,6 +145,15 @@ class ASaleCountOutlivesARestart(unittest.TestCase):
         self.bridge._restore_vendor_counts()
         self.assertEqual({"Morwick": 7}, self.bridge._VENDOR_SELLABLE)
 
+    def test_a_store_that_cannot_be_read_is_said_and_the_start_goes_on(self):
+        self.count(Morwick=0)
+        gone = PYMYSQL.err.ProgrammingError(1146, "Table doesn't exist")
+        with (
+            mock.patch.object(self.bridge, "_connect", side_effect=gone),
+            self.assertLogs(self.bridge.log, "ERROR"),
+        ):
+            self.assertEqual({}, self.restart())
+
     def test_a_row_that_is_no_count_is_said_and_deleted(self):
         for value in ("true", '"2"', "-1", "null", "1.5"):
             with self.subTest(value=value):
