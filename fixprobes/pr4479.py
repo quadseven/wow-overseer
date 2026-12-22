@@ -1,4 +1,4 @@
-"""#4477: a crossing that ends goes at once to a finished class quest that waits."""
+"""#4479: a crossing that ends goes at once to a finished class quest that waits."""
 
 from fixproof import Probe, at_least
 from fixprobes._sql import rows
@@ -16,7 +16,7 @@ _AFTER_ANOTHER = (
 )
 
 PROBE = Probe(
-    pr=4477,
+    pr=4479,
     ticket=4400,
     what="class quest crossings started within 3 minutes of another one's end",
     covers="the waiting list of finished class quests (boatqueue.py): the passes "

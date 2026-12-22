@@ -25686,7 +25686,8 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
-    async def _run_job_step(self, step, cap: float, walk_id: int = 0) -> None:
+    async def _run_job_step(self, step, cap: float, walk_id: int = 0,
+                            ashore: bool = False) -> None:
         """Write one job step's rows in order, each after the last has answered.
 
         The corps runner's shape (`_run_corps_step`), with this pass's own log
@@ -25698,9 +25699,13 @@ class Bridge(discord.Client):
 
         `walk_id` is the step's walk row when an earlier process wrote it
         (_resume_job_walk): it is followed, not asked for again.
+
+        `ashore` is the step of a member that has just landed (_walk_on_ashore).
+        The gate does not hold its walk: the refusals it counts were asked on the
+        other side of the sea, and a held member stays on the dock (#4400).
         """
         try:
-            if not walk_id and await self._retry_held("guild jobs", step):
+            if not walk_id and not ashore and await self._retry_held("guild jobs", step):
                 return
             if _is_crossing(step) and not await self._claim_boat(step.holder):
                 log.info("guild jobs: %s", classquest.cross_wait_line(step.holder))
@@ -25955,7 +25960,7 @@ class Bridge(discord.Client):
                  ", ".join(r.command for r in rest))
         # A new walk, so a new hold: the crossing may have used most of the old.
         self._job_steps[step.holder] = time.monotonic()
-        await self._run_job_step(ashore, cap)
+        await self._run_job_step(ashore, cap, ashore=True)
 
     async def _class_use_row(self, step, row, cap: float) -> bool:
         """Write a class quest use row and follow what the module answered

@@ -1,16 +1,16 @@
-"""The live probe of #4477, on rows from before its fix and after it."""
+"""The live probe of #4479, on rows from before its fix and after it."""
 
 import unittest
 
 from _probe_world import REFUSED, World
-from fixprobes.pr4477 import PROBE
+from fixprobes.pr4479 import PROBE
 from fixproof import LIVE, NO_EFFECT
 
 MINUTE = 1 / 60
 
 
 class TheNextBoat(unittest.TestCase):
-    """#4477: a crossing that ends goes at once to a finished class quest."""
+    """#4479: a crossing that ends goes at once to a finished class quest."""
 
     def world(self, wait):
         """32 class quest crossings, each `wait` minutes after a trainer

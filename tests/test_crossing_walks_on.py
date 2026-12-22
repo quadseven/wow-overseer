@@ -9,12 +9,14 @@ same ship had taken it back. The members here are invented.
 import asyncio
 import json
 import unittest
+from unittest import mock
 
 import classquest
 import guildcorps
 import guildjobs
 from test_classquest import EASTERN, KALIMDOR, book
 from test_classquest_crossing import eastern
+from test_guildsocial_bridge import bridge
 from test_job_walks_resume import ENDED, NAME, Process, Realm
 
 COMPLETE = classquest.STATUS_COMPLETE
@@ -104,9 +106,9 @@ class TheBridge(unittest.TestCase):
     def full(self):
         return crossing(WALK, HAND_IN)
 
-    def run_through(self, step, *events):
+    def run_through(self, step, *events, process=None):
         """One bridge, `events` played each time a row is under way."""
-        process = Process(self.sea)
+        process = process or Process(self.sea)
 
         async def life():
             task = bridge_task(process, step)
@@ -132,6 +134,38 @@ class TheBridge(unittest.TestCase):
         )
         self.assertEqual(self.sea.commands(), ["cross-to-map map:1"])
         self.assertEqual(self.sea.memos, {})
+
+    def test_walks_refused_before_the_crossing_do_not_leave_it_on_the_dock(self):
+        """Five refused walks hold the member's next one for hours, which is
+        longer than the trip. They were asked on the other side of the sea."""
+        refused = {
+            "status": "error",
+            "command": WALK,
+            "result": '{"outcome":"refused","reason":"no road","retryable":true}',
+        }
+        asked = []
+
+        def rows(_holder, source, *_command):
+            asked.append(source)
+            walks = source == guildjobs.source_for(classquest.ACTION + "-walk", NAME)
+            return [dict(refused, id=n, age=30 + n) for n in range(5) if walks]
+
+        process = Process(self.sea)
+        del process.bridge._retry_held  # the real gate
+        with (
+            mock.patch.object(bridge, "_retry_rows", rows),
+            mock.patch.object(bridge, "_retry_rows_of", rows),
+        ):
+            walk = guildjobs.landing_step(self.full(), self.full().rows[1:])
+            with process.patched():
+                self.assertTrue(asyncio.run(process.bridge._retry_held("gate", walk)))
+            asked.clear()
+            self.run_through(
+                self.full(), self.sea.land, self.sea.end_walk, process=process
+            )
+        self.assertEqual(self.sea.commands(), ["cross-to-map map:1", WALK, HAND_IN])
+        # The crossing itself still asks the gate.
+        self.assertEqual(asked, [guildjobs.source_for(classquest.CROSS_ACTION, NAME)])
 
     def test_a_restart_at_sea_carries_it_on(self):
         self.cut(self.full())
