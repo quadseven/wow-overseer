@@ -27975,9 +27975,14 @@ class Bridge(discord.Client):
         # ONE ERRAND PER RUN ATTEMPT: a family whose errand ended is not
         # claimed again while its queued run has not opened, unless a member
         # has no free slot at all. The queue's dungeon job stands meanwhile.
+        # Counted again from the queue's own order (#4500). Looked up: the
+        # adapter tests load this method in isolation.
+        ordered = globals().get("_run_ordered_at", lambda *a: 0.0)
         wait_until = townerrand.run_wait_until(
             state, now, run_queued=bool(campaign_waiting),
-            no_room=any(int(free or 0) <= 0 for free in free_slots.values()))
+            no_room=any(int(free or 0) <= 0 for free in free_slots.values()),
+            ordered=(await asyncio.to_thread(ordered, leader, now)
+                     if campaign_waiting else 0.0))
         if wait_until:
             if why:
                 _say_errand_waits_for_run(names, state, why, wait_until - now,
@@ -49501,6 +49506,32 @@ def _town_errand_jobs(names: list) -> int:
     return written
 
 
+# The newest job order of a leader, and whether a run of his opened since.
+_RUN_ORDER_SQL = (
+    "SELECT oc.command AS command, oc.source AS source, "
+    "TIMESTAMPDIFF(SECOND, oc.created_at, NOW()) AS age, "
+    "EXISTS (SELECT 1 FROM overseer_dungeon_run r WHERE r.leader_name = %s "
+    "AND r.started_at >= oc.created_at) AS opened "
+    "FROM overseer_command oc WHERE oc.target_name = %s AND oc.kind = 'job' "
+    "AND oc.status <> 'error' ORDER BY oc.id DESC LIMIT 1"
+)
+
+
+def _run_ordered_at(leader: str, now: float) -> float:
+    """When the campaign queue sent `leader`'s family into a dungeon whose run
+    has not opened yet, on the clock of `now`; 0.0 when it did not (#4500).
+
+    Read from the job row, so a bridge restart does not forget it. Any later
+    job order ends it. Blocking."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_RUN_ORDER_SQL, (leader, leader))
+        row = cur.fetchone()
+    if (not row or row["opened"] or str(row["source"]) != campaignqueue.SOURCE
+            or not jobs.is_dungeon_job(row["command"])):
+        return 0.0
+    return now - int(row["age"])
+
+
 def _say_errand_waits_for_run(names, state, why: str, left: float,
                               label: str = "") -> None:
     """Say once per window that the errand waits for the queued run."""
@@ -49509,9 +49540,9 @@ def _say_errand_waits_for_run(names, state, why: str, left: float,
     if said.get(key) == state.ended:
         return
     said[key] = state.ended
-    log.info("town errand: %s%s, but the family's last errand ended and its "
-             "queued run has not opened; the errand waits for the run, for up "
-             "to %d more minutes", why, label, int(left // 60) + 1)
+    log.info("town errand: %s%s, but the family's queued run has not opened "
+             "since its last errand or its order; the errand waits for the "
+             "run, for up to %d more minutes", why, label, int(left // 60) + 1)
 
 
 def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
