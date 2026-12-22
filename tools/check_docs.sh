@@ -5,10 +5,15 @@
 # Checks:
 #   1. AGENTS.md has the sync marker and a repo-specific part below it.
 #   2. The repo-specific part has no H1 (# heading).
-#   3. The repo-specific part has exactly six H2 (##) headings, in order.
+#   3. The repo-specific part has exactly six H2 (##) headings, in order,
+#      and may end with a seventh, `## Pitfalls`.
 #   4. The repo-specific part is closed by the repo-specific end marker.
 #   5. CLAUDE.md is a pointer to AGENTS.md (mentions AGENTS.md, does not
 #      duplicate the shared block or workflow detail).
+#
+# The generated fleet rules block, from its BEGIN line to its END line, is not
+# repo-specific text: checks 2 to 4 skip it. A BEGIN line without an END line
+# hides the rest of the file, so those checks fail.
 #
 # Usage: bash tools/check_docs.sh
 #
@@ -29,7 +34,8 @@ if ! grep -qF "$MARKER" "$AGENTS"; then
 fi
 
 # 2. Repo-specific part has no H1
-repo_part="$(sed -n "/^${MARKER}$/,\$p" "$AGENTS")"
+repo_part="$(sed -n "/^${MARKER}$/,\$p" "$AGENTS" \
+  | sed '/^<!-- BEGIN fleet-rules /,/^<!-- END fleet-rules -->$/d')"
 if printf '%s\n' "$repo_part" | grep -qE '^# '; then
   echo "check_docs: repo-specific part of $AGENTS has an H1; remove it" >&2
   fail=1
@@ -43,7 +49,8 @@ Build, test, lint
 Checks on a pull request
 How it ships
 How work moves here"
-if [ "$h2_headings" != "$expected" ]; then
+if [ "$h2_headings" != "$expected" ] && [ "$h2_headings" != "$expected
+Pitfalls" ]; then
   echo "check_docs: repo-specific part of $AGENTS headings are not the six expected headings in order:" >&2
   printf '%s\n' "$h2_headings" >&2
   fail=1
