@@ -6768,11 +6768,8 @@ def _mc_hold_family(family: str, fam: dict, rows: list) -> None:
     _mc_hold_say(family, hold.line)
 
 
-def _mc_family(family: str, fam: dict, rows: list) -> bool:
-    """One pass of the Molten Core self-order for one family. True when the
-    queue moved. Writes only the queue row; the queue seats and starts it."""
-    if not mcorder.enabled():
-        return False
+def _mc_decide(family: str, fam: dict, rows: list) -> mcorder.Decision:
+    """mcorder's answer for one family now. Reads only, whatever the switch."""
     now = time.time()
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(mcorder.LAST_SQL, (family, mcorder.KEYWORD, mcorder.SOURCE))
@@ -6780,18 +6777,29 @@ def _mc_family(family: str, fam: dict, rows: list) -> bool:
     last = None
     if done:
         last = spirerun.Last(float(done["finished_at"] or 0), bool(done["cleared"]),
-                             done["status"] == "cancelled")
+                             done["status"] == "cancelled",
+                             bool(done.get("replaced")))
     why = mcorder.waiting(rows, last, now)
     if why:
-        _mc_say(family, why)
-        return False
+        return mcorder.Decision(mcorder.WAIT, why)
     read = _mc_roster(family, list(fam["names"]))
     if read is None:
-        _mc_say(family, "short: nobody could be placed in the raid")
-        return False
+        return mcorder.Decision(
+            mcorder.SHORT, "short: nobody could be placed in the raid")
     roster, _, ready = read
-    decision = mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum(),
-                              ready)
+    return mcorder.decide(rows, last, now, roster, raidrun.first_kill_quorum(),
+                          ready)
+
+
+def _mc_family(family: str, fam: dict, rows: list) -> bool:
+    """One pass of the Molten Core self-order for one family. True when the
+    queue moved. Writes only the queue row; the queue seats and starts it.
+    With the self-order off it writes nothing, and logs that and what would
+    hold the order next (#3734)."""
+    decision = _mc_decide(family, fam, rows)
+    if not mcorder.enabled():
+        _mc_say(family, mcorder.off_line(decision))
+        return False
     if decision.action != mcorder.ORDER:
         _mc_say(family, decision.line)
         return False
@@ -31318,9 +31326,8 @@ class Bridge(discord.Client):
         return {k: v for k, v in pending.items() if k not in stood}
 
     async def _mc_pass(self, pending: dict, fams: dict) -> bool:
-        """Each family's Molten Core self-order pass; True when any queue moved."""
-        if not mcorder.enabled():
-            return False
+        """Each family's Molten Core self-order pass; True when any queue moved.
+        With the self-order off, each family's pass only logs why (_mc_family)."""
         moved = False
         held = set(_MC_PARKED.values())
         for key, fam in fams.items():
