@@ -921,6 +921,13 @@ class JobsPlan:
     # past where it stands, that got no level step this pass, and why (#2400).
     # Its own field for the same reason as loop_lines.
     isle_lines: tuple = ()
+    # One line per member whose crossing waits for one of the realm's crossings
+    # to end (#4454). Its own field for the same reason as loop_lines.
+    boat_waits: tuple = ()
+    # The crossings that missed this pass's last free slot, in their order, for
+    # members the pass gave nothing else: asked in turn when the member given
+    # the slot is turned down at once (bridge._run_boat_step).
+    boat_standby: tuple = ()
     # guild -> {skill: name} of each trade's guinea pig (guineapig.pick).
     pigs: dict = field(default_factory=dict)
     # name -> the (skill, skill) each approved raid seat should hold
@@ -5452,6 +5459,7 @@ def _plan(
     hunts=None,
     now=0.0,
     far_slots=None,
+    cross_slots=None,
     owing=None,
     still=None,
     supply=None,
@@ -5493,7 +5501,9 @@ def _plan(
     take no class quest step; `hunts` the classquest.Hunts clock (None keeps no
     clock, so no hunt ever stalls) and `now` its time in seconds; `far_slots`
     the far walks the realm can still take (None when not counted): class
-    quest walks past it wait. Among seats that owe a class quest, members
+    quest walks past it wait; `cross_slots` the crossings it can still take
+    (None when not counted), shared by every step that rides a boat or
+    zeppelin (_Boats). Among seats that owe a class quest, members
     without a recent class action come before those whose last class action is
     older; class_priority and level break ties. Settled seats keep their normal
     role, guild and name order. `owing` the classquest.Owing clock (None keeps
@@ -5594,6 +5604,7 @@ def _plan(
     state = _PlannerState(
         counters=_plan_counters(),
         far=classquest.FarSlots(far_slots) if far_slots is not None else None,
+        boats=_Boats(classquest.CrossSlots(cross_slots)),
         busy=busy,
         preexisting_busy=set(busy),
         trades=_plan_trades(members, recent, focus),
@@ -5601,6 +5612,7 @@ def _plan(
     )
     state.assigned = _lay_assigned_trades(members, crafters, state.trades)
     _plan_members(inputs, state)
+    _grant_crossings(inputs, state)
     return _finish_plan(inputs, state)
 
 
@@ -5652,6 +5664,7 @@ class _PlanInputs:
 class _PlannerState:
     counters: dict
     far: Any
+    boats: Any
     busy: set
     preexisting_busy: set
     trades: dict
@@ -5768,6 +5781,7 @@ def _plan_ordered_member(member, inputs, state):
             _offer_for(inputs.pets, member.name),
             loop=_offer_for(inputs.loops, member.name),
             avoid_zones=_member_value(inputs.avoided, member.name, ()),
+            boats=state.boats,
         )
         if why:
             state.class_holds[member.name] = why
@@ -5794,6 +5808,7 @@ def _plan_ordered_member(member, inputs, state):
             mounts=inputs.mounts,
             loop=_offer_for(inputs.loops, member.name),
             avoid_zones=_member_value(inputs.avoided, member.name, ()),
+            boats=state.boats,
         )
         return
     if member.role in (MAINTENANCE, SUMMONER, RAIDER):
@@ -6038,16 +6053,27 @@ def _member_room_offer(member, inputs, state):
     return _member_value(inputs.equip_room, member.name)
 
 
-def _commit_roster_step(member, step, inputs, state):
-    """Apply walk limits, choose a safe crossing fallback, and record a step."""
+def _commit_roster_step(member, step, inputs, state, no_boat=""):
+    """Apply walk limits, choose a safe crossing fallback, and record a step.
+    A crossing queues for one of the realm's (_Boats) and is recorded by
+    _grant_crossings, which calls back with `no_boat` for one that got none."""
     started, allowance = _allowance(
         step, state.counters, inputs.per_guild, inputs.loops
     )
-    why = _step_refusal(member, state.busy, started, allowance, step) or job_walk_held(
-        member, step, inputs.recent
-    )
+    if state.boats.slots.rations(step):
+        started, allowance = {}, 1  # the realm's slot is its only allowance
+        why = no_boat or _boat_refusal(member, step, inputs.recent, state.busy)
+        if not why:
+            if state.boats.ask(member, step, state.busy, roster=True):
+                return
+            why = no_boat = state.boats.slots.waits[member.name]
+    else:
+        why = _step_refusal(
+            member, state.busy, started, allowance, step
+        ) or job_walk_held(member, step, inputs.recent)
     if why:
-        state.notes.append(why)
+        if not no_boat:
+            state.notes.append(why)
         state.refused[member.name] = why
         if step.action == classquest.ACTION:
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
@@ -6066,13 +6092,18 @@ def _commit_roster_step(member, step, inputs, state):
                 inputs.campaign,
             ),
         )
+        if crossing is not None and state.boats.slots.rations(crossing):
+            if state.boats.ask(member, crossing, state.busy, roster=True):
+                state.lines[member.name] = crossing.said
+                return
+            crossing = None
         if crossing is not None:
             step = crossing
             state.notes.append(
                 "%s takes its boat off the isle instead of waiting" % member.name
             )
         else:
-            spent = started.get(member.guild, 0) >= int(allowance)
+            spent = bool(no_boat) or started.get(member.guild, 0) >= int(allowance)
             refused = step
             step = profession_instead(member, refused, inputs, state)
             if step is not None:
@@ -6148,6 +6179,8 @@ def _finish_plan(inputs, state):
         class_instead=tuple(state.class_instead),
         loop_lines=_loop_lines(inputs, state, all_members),
         isle_lines=_isle_lines(inputs, state, all_members),
+        boat_waits=tuple(state.boats.slots.waits.values()),
+        boat_standby=tuple(state.boats.standby),
         pigs=inputs.pigs,
         assigned=state.assigned,
     )
@@ -6281,6 +6314,7 @@ def _plan_family_class_member(
     mounts=None,
     loop=None,
     avoid_zones=(),
+    boats=None,
 ) -> None:
     """Plan an idle family member's class step in the shared fair order.
 
@@ -6340,10 +6374,16 @@ def _plan_family_class_member(
         class_holds[m.name] = _class_hold_reason(m.name, gap_hold)
         _release_slots(m.name, far, None)
         return
+    unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+    if boats is not None and boats.slots.rations(step):
+        why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
+        if why:
+            class_holds[m.name] = _class_hold_reason(m.name, why)
+        return
     started, allowance = _allowance(step, counters, per_guild)
     why = (
         _step_refusal(m, busy, started, allowance, step)
-        or familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
+        or unsafe
         or job_walk_held(m, step, recent)
     )
     if why:
@@ -6447,6 +6487,7 @@ def _plan_class_only_member(
     pet=None,
     loop=None,
     avoid_zones=(),
+    boats=None,
 ):
     """Offer an unassigned seat its class step, then a hunter's first pet (a
     class tool, #3499), returning a hold reason. Nothing else is offered here.
@@ -6491,6 +6532,9 @@ def _plan_class_only_member(
             lines[member.name] = said
     if step is None:
         return ""
+    if boats is not None and boats.slots.rations(step):
+        why = _queue_class_boat(member, step, recent, boats, busy)
+        return _class_hold_reason(member.name, why) if why else ""
     started, allowance = _allowance(step, counters, per_guild)
     why = _step_refusal(member, busy, started, allowance, step) or job_walk_held(
         member, step, recent
@@ -6706,6 +6750,129 @@ def _rides_across(step) -> bool:
 def _level_crossing(step) -> bool:
     """A level step whose row rides a boat or zeppelin (level_cross_step)."""
     return step.action == guildlevel.ACTION and _rides_across(step)
+
+
+# THE REALM'S CROSSINGS ARE COUNTED BEFORE THEY ARE PLANNED (#4454). The realm
+# takes classquest.CROSSINGS_AT_ONCE at once and refuses the rest, and each
+# planner learned of it from the refusal. Read on the dev realm for the 24 hours
+# before 2026-12-22 03:00 UTC: 231 of 467 `cross-to-map` rows were refused at
+# that cap, and each class quest one had taken one of its guild's six class
+# quest steps from a member with work on its own map. So with the free crossings
+# known (plan's `cross_slots`) a step that rides is not started where it is
+# chosen: it queues, and once every member is planned the slots go to the queue
+# in _cross_turns' order. The slot is then its only allowance; the per-guild ones
+# are left to the steps that walk.
+#
+# WHO GOES FIRST: a member with a finished quest to hand in, and one the boat is
+# the only way out for (_cross_first), then #2184's order (_cross_order_key).
+# That head start is spent by a crossing the member was not refused at the cap
+# inside CROSS_TURN_MINUTES, however it ended: with no such end, a few finished
+# quests whose crossings keep failing would hold every slot, and the isle and
+# everybody else would never sail.
+CROSS_TURN_MINUTES = 3 * 60
+
+
+@dataclass
+class _Boats:
+    """The crossings asked for in one pass, and what became of them."""
+
+    slots: Any  # classquest.CrossSlots
+    asks: list = field(default_factory=list)  # (member, step, roster)
+    standby: list = field(default_factory=list)
+
+    def ask(self, member, step, busy, roster=False) -> bool:
+        """Queue the crossing, holding its member; False, with the member's
+        wait recorded, when the realm has no crossing free."""
+        if not self.slots.free:
+            self.slots.wait(member.name)
+            return False
+        self.asks.append((member, step, roster))
+        busy.add(member.name)
+        return True
+
+
+def _boat_refusal(m, step, recent, busy) -> str:
+    """Why a crossing may not queue for a slot, "" when it may: the member
+    cannot start a step, or the retry gate the bridge asks before it writes the
+    row holds this crossing (_gate_line), whichever planner's it is. A slot
+    given to a crossing the gate then holds would stay empty."""
+    return _step_refusal(m, busy, {}, 1, step) or _gate_line(m, step, recent)
+
+
+def _queue_class_boat(m, step, recent, boats, busy, unsafe="") -> str:
+    """Queue a class-only or family member's crossing; why it waits, or ""."""
+    why = _boat_refusal(m, step, recent, busy) or unsafe
+    if why or boats.ask(m, step, busy):
+        return why
+    return boats.slots.waits[m.name]
+
+
+def _cross_first(m, step) -> bool:
+    """Whether a crossing hands in a finished quest, or its member stands off
+    the classic continents' mainlands, where no walk leads anywhere else."""
+    if off_mainland(m.map_id, m.x, m.y):
+        return True
+    if step.action == ATTUNE_ACTION:
+        return m.attune.command.startswith(attunestep.TURN_IN)
+    if step.action != classquest.ACTION:
+        return False
+    return (m.quest_log or {}).get(int(step.key)) == classquest.STATUS_COMPLETE
+
+
+def off_mainland(map_id, x, y) -> bool:
+    """Whether a place is one only a boat leaves: a map other than the two
+    classic continents, or an island of theirs (weaponskill.ground_of)."""
+    if map_id is None:
+        return False
+    if int(map_id) not in classquest.CONTINENTS:
+        return True
+    return weaponskill.ground_of(map_id, x, y) != weaponskill.MAINLAND
+
+
+def cross_turns(asks, recent) -> list:
+    """`asks`, (name, first, anything) triples, in the order the realm's free
+    crossings go to them: `first` (_cross_first) ahead unless it had a turn
+    lately (CROSS_TURN_MINUTES), then _cross_order_key, then as they came."""
+    state = _cross_order_state(recent)
+    turned = {
+        r.name
+        for r in recent or ()
+        if r.action in CROSS_ACTIONS
+        and int(r.age_minutes) < CROSS_TURN_MINUTES
+        and not classquest.is_cross_cap_refusal(r.refusal)
+    }
+    return sorted(
+        asks,
+        key=lambda ask: (
+            not ask[1] or ask[0] in turned,
+            _cross_order_key(ask[0], state),
+        ),
+    )
+
+
+def _grant_crossings(inputs, state) -> None:
+    """Give the realm's free crossings to the queue in order. A member that
+    gets none is refused as any step is, so its fallbacks still run, and stands
+    by for the slot when they give it nothing."""
+    boats = state.boats
+    queue = [(m.name, _cross_first(m, s), (m, s, r)) for m, s, r in boats.asks]
+    missed = []
+    for name, _first, (member, step, roster) in cross_turns(queue, inputs.recent):
+        if not boats.slots.take(name):
+            state.busy.discard(name)
+            missed.append((member, step, roster))
+            continue
+        state.steps.append(step)
+        if roster:
+            _count_focus(state.tally, member, step, inputs.fields)
+    for member, step, roster in missed:
+        why = boats.slots.wait(member.name)
+        if roster:
+            _commit_roster_step(member, step, inputs, state, no_boat=why)
+        else:
+            state.class_holds[member.name] = _class_hold_reason(member.name, why)
+        if member.name not in state.busy:
+            boats.standby.append(step)
 
 
 def _allowance(step, counters, per_guild, looping=None):
@@ -8886,6 +9053,12 @@ def retry_held(m, step, recent) -> str:
     clocks, profession_pace) are not read here."""
     if getattr(step, "action", "") != classquest.ACTION:
         return ""
+    return _gate_line(m, step, recent)
+
+
+def _gate_line(m, step, recent) -> str:
+    """The retry gate's line for the step's first source, whoever planned it
+    (retry_held), "" when the gate lets it go."""
     source = retrygate.first_source(step)
     action = action_of(source)
     if not action or source != source_for(action, m.name):

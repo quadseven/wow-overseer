@@ -432,6 +432,32 @@ CROSS_CAP_RETRY_MIN_MINUTES = 4
 CROSS_CAP_RETRY_SPAN_MINUTES = 6
 
 
+# THE REALM'S CROSSING CEILING (#4454), as the module's Overseer.Cross.AtOnce
+# (its default is this 2). `cross-to-map` and `ride-to-stop` rows share it. The
+# bridge reads CROSSINGS_AT_ONCE so the two are set together, and counts the
+# rows still open before a planner asks for a crossing (cross_slots_free).
+CROSSINGS_AT_ONCE = 2
+# How long an open crossing row counts as under way: the module ends a crossing
+# at 30 minutes, and a row left open past this is no longer one.
+CROSS_OPEN_SECONDS = CROSS_COOLDOWN_MINUTES * 60
+
+
+def cross_slots_free(open_rows, at_once=CROSSINGS_AT_ONCE):
+    """The crossings the realm can still take, from the crossing rows still
+    open (pending, claimed or verifying); None when the count could not be
+    read."""
+    if open_rows is None:
+        return None
+    return max(0, int(at_once) - int(open_rows))
+
+
+def cross_slot_empty(status, detail) -> bool:
+    """Whether a crossing row's answer leaves the slot it was given free: the
+    module turned the member down (a fight, a flight) and not because the realm
+    is full. A row still under way keeps its slot."""
+    return str(status or "") == "error" and not is_cross_cap_refusal(detail)
+
+
 def is_cross_cap_refusal(refusal) -> bool:
     """Whether `refusal` is the realm's concurrent-crossing cap refusal."""
     return str(refusal or "").startswith(CROSS_AT_ONCE_PREFIX)
@@ -697,6 +723,30 @@ class FarSlots:
             self.holders.discard(name)
             if self.free is not None:
                 self.free += 1
+
+
+class CrossSlots(FarSlots):
+    """The crossings the realm has room for this pass (cross_slots_free),
+    spent as planners start them. `free` None means the count is unknown and
+    nothing is held back. `waits` is the line of each member held for want of
+    one: one sentence whatever the count, so it is logged once per wait."""
+
+    def __init__(self, free=None):
+        super().__init__(free)
+        self.waits: dict = {}
+
+    def wait(self, name) -> str:
+        """Record and return the line of a member held for want of a slot."""
+        self.waits[name] = (
+            "%s waits for a boat: every crossing the realm allows is taken" % name
+        )
+        return self.waits[name]
+
+    def rations(self, step) -> bool:
+        """Whether `step` needs one of these slots: it rides a boat or
+        zeppelin, and the count is known."""
+        rows = getattr(step, "rows", ()) or ()
+        return self.free is not None and bool(rows) and is_cross_row(rows[0].command)
 
 
 # A member this near its hunting ground is hunting; this near a giver is there.
