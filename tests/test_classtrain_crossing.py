@@ -556,25 +556,7 @@ bridge = _import_bridge()
 
 
 class BridgeTrainerCrossingWiring(unittest.TestCase):
-    def test_train_rows_read_both_no_trainer_refusals(self):
-        seen = []
-
-        def fake(cur, what, sql, params):
-            seen.append(params)
-            newest = [{"source": "guildtrain:Shamy", "newest": 7}]
-            return newest if len(seen) == 1 else []
-
-        with mock.patch.object(bridge, "_connect"):
-            with mock.patch.object(bridge, "_corps_read", side_effect=fake):
-                bridge._guild_train_rows(["Shamy"])
-        # Her newest walk first, then the refusals behind it.
-        self.assertEqual(len(seen), 4)
-        for params in seen[2:]:
-            joined = " ".join(map(str, params))
-            self.assertIn(classtrain.NO_TRAINER_REASON, joined)
-            self.assertIn(classtrain.NO_REACHABLE_TRAINER_REASON, joined)
-
-    def test_the_older_refusals_are_read_for_who_the_pass_may_move(self):
+    def test_the_older_walks_are_read_for_who_the_pass_may_move(self):
         """An online member that can pay, and an online death knight, whose
         walk off the start map needs no gold (#4473)."""
         knight = classquest.DEATH_KNIGHT

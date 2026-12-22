@@ -23989,7 +23989,8 @@ class Bridge(discord.Client):
         walkers = (await asyncio.to_thread(_route_walkers, candidates, names, row_walks)
                    if candidates else {})
         levels = {t.name: t.level for t in trainees}
-        stranded = classtrain.stranded(recent, levels=levels)
+        refused_here = classtrain.refused_here(recent, walkers, levels=levels)
+        stranded = {**classtrain.stranded(recent, levels=levels), **refused_here}
         needs_crossing = any(
             t.name in stranded for t in trainees
             if t.online and t.due.affords(t.money) and t.name not in busy
@@ -24012,10 +24013,13 @@ class Bridge(discord.Client):
             busy,
             cap=self._guild_walk_cap(), stranded=stranded,
             trainer_spawns=trainer_spawns, cross_recent=cross_recent,
-            binds=binds, hearthed=hearthed, cross_slots=slots)
+            binds=binds, hearthed=hearthed, cross_slots=slots,
+            refused_here=refused_here)
         _log_capped("guild training", notes)
         _log_changed("guild training", classtrain.out_of_reach_notes(trainees),
                      ("out of reach", _cohort_key(cohort)), capped=False)
+        _log_changed("guild training", classtrain.held_knight_notes(walkers, refused_here),
+                     ("held", _cohort_key(cohort)), capped=False)
         _log_changed("guild training", slots.waits.values() if slots else (),
                      ("boat", _cohort_key(cohort)), capped=False)
         started = 0
@@ -43286,7 +43290,8 @@ def _holders_at_mailbox(holders: list, positions: dict) -> set:
 
 # A holder's fresh snapshot row, with what a mail run is gated on (#185).
 _ROUTE_WALKER_SQL = (
-    "SELECT name, map_id, zone_id, pos_x, pos_y, in_combat FROM overseer_snapshot "
+    "SELECT name, map_id, zone_id, pos_x, pos_y, pos_z, in_combat "
+    "FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 
@@ -43999,7 +44004,7 @@ def _respec_walk_rows() -> list:
              "%" + classtrain.NO_TRAINER_REASON + "%"))
 
 
-# The four statements of _guild_train_rows (its docstring says why each is
+# The three statements of _guild_train_rows (its docstring says why each is
 # there). `{sources}` and `{ids}` are placeholder lists. The first reads one
 # index entry for each source, and the others name their rows as values an
 # index can find: none serves `source LIKE` beside a time, so the one statement
@@ -44015,31 +44020,19 @@ _TRAIN_NEWEST_SQL = (
 _TRAIN_DAY_SQL = _TRAIN_COLUMNS + (
     "WHERE source IN ({sources}) AND created_at > NOW() - INTERVAL 1 DAY"
 )
-_TRAIN_REFUSED_LAST_SQL = _TRAIN_COLUMNS + (
-    "WHERE id IN ({ids}) AND status = 'error' AND (result REGEXP %s "
-    "OR (created_at > NOW() - INTERVAL %s DAY "
-    "AND (result LIKE %s OR result LIKE %s)))"
-)
-_TRAIN_NO_TRAINER_SQL = _TRAIN_COLUMNS + (
-    "WHERE source IN ({sources}) AND created_at > NOW() - INTERVAL %s DAY "
-    "AND status = 'error' AND (result LIKE %s OR result LIKE %s)"
-)
+_TRAIN_LAST_SQL = _TRAIN_COLUMNS + "WHERE id IN ({ids})"
 
 
 def _guild_train_rows(names) -> list:
-    """The last day's class walks, and the older refusals that hold `names`.
+    """The last day's class walks, and the last walk of each of `names`.
 
     `names` are the members the pass may move. Its planner takes two things
     from this log: the walks of the last day, everybody's, and each member's
     newest row. So an older row is read only for a member of `names` with no
-    walk in the last day, and only a refusal: its newest walk of all when that
-    was refused for good or for having no trainer, else its refusals for
-    having no trainer inside STRANDED_READ_DAYS.
+    walk in the last day, and it is its newest, whatever came of it: an older
+    refusal behind a walk that went well holds nobody (#4483).
     """
     what = "class trainer walks"
-    no_trainer = (classtrain.STRANDED_READ_DAYS,
-                  "%" + classtrain.NO_TRAINER_REASON + "%",
-                  "%" + classtrain.NO_REACHABLE_TRAINER_REASON + "%")
 
     def marks(values):
         return ",".join(["%s"] * len(values))
@@ -44052,20 +44045,13 @@ def _guild_train_rows(names) -> list:
         rows = _corps_read(
             cur, what, _TRAIN_DAY_SQL.format(sources=marks(newest)), tuple(newest))
         walked = {str(r["source"]) for r in rows}
-        quiet = sorted({"%s:%s" % (classtrain.SOURCE, n) for n in names}
-                       & set(newest) - walked)
-        if not quiet:
-            return rows
-        last = _corps_read(
-            cur, what, _TRAIN_REFUSED_LAST_SQL.format(ids=marks(quiet)),
-            (*(newest[s] for s in quiet),
-             '"retryable"[[:space:]]*:[[:space:]]*false', *no_trainer))
-        left = sorted(set(quiet) - {str(r["source"]) for r in last})
-        if left:
-            last += _corps_read(
-                cur, what, _TRAIN_NO_TRAINER_SQL.format(sources=marks(left)),
-                (*left, *no_trainer))
-        return rows + last
+        last = sorted(newest[s] for s in
+                      {"%s:%s" % (classtrain.SOURCE, n) for n in names}
+                      & set(newest) - walked)
+        if last:
+            rows += _corps_read(
+                cur, what, _TRAIN_LAST_SQL.format(ids=marks(last)), tuple(last))
+        return rows
 
 
 def _guild_cross_rows() -> tuple:
