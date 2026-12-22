@@ -5,21 +5,22 @@
 #
 # quest-354-at-quest-level was disproven on both arms with one ledger check, so a
 # failed arm could not say which step of the quest never moved. This decree puts
-# four end checks before the ledger check, and each names a step: a hunt for one
-# of the three required items was asked, its creature was killed, its item was
-# looted, and the quest was handed in. A hand-in stands for the steps before it.
-# The ticket's Proof line has to name this decree. The window is one hour: three
-# hunts of up to 480 seconds each, with a sale between them when the bags fill.
+# five end checks before the ledger check, and each names a step: a hunt for one
+# of the three required items was asked, none was refused for a full bag, its
+# creature was killed, its item was looted, and the quest was handed in. A
+# hand-in stands for the steps before it. The bag step is there because the cast
+# starts with two free slots and a refused hunt is held for four hours
+# (questers.BAG_HUNT_RETRY_MINUTES), longer than any run.
 #
-# THE FIX COMMIT is the last one on main before the change it tests, because a
-# decree cannot name the commit it is merged in. A control image without that
-# commit lacks the change too. Judge a run only when the treatment's bridge
-# commit holds BAG_HUNT_RELEASE_SLOTS (questers.py).
+# NO FIX IS UNDER TEST. The commit below is the one that brought the first
+# decree, so both arms may end alike; the run is there to name the step. The
+# ticket's Proof line has to name this decree. The window is one hour: three
+# hunts of up to 480 seconds each, and the walks between them.
 decree: v1
 id: quest-354-works-at-quest-level
 proves:
   - {repo: quadseven/wow-overseer, issue: 3021, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
-fix: {repo: quadseven/wow-overseer, commit: "576da86ac398cb32e21d71e56ea4dfa610da636c"}
+fix: {repo: quadseven/wow-overseer, commit: "0515c5354742b7130c014cfab554156ad8efb8a5"}
 world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
 runs: {control: 3, treatment: 3}
 duration: 1h
@@ -65,6 +66,19 @@ observe:
                      OR command LIKE 'hunt-spawn creature:1656 item:2830 count:1 %')
                 AND created_at >= @t0)
     expect: {scalar: ">= 1"}
+  - name: no-hunt-was-refused-for-a-full-bag
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grakk' AND source LIKE 'guildjobs:quester:%'
+        AND (command LIKE 'hunt-spawn creature:1654 item:2829 count:1 %'
+             OR command LIKE 'hunt-spawn creature:1655 item:2828 count:1 %'
+             OR command LIKE 'hunt-spawn creature:1656 item:2830 count:1 %')
+        AND result LIKE '%no free bag slot%' AND created_at >= @t0
+        AND NOT EXISTS (SELECT 1 FROM character_queststatus_rewarded
+                        WHERE guid = @Grakk AND quest = 354)
+    expect: {scalar: "= 0"}
   - name: a-dropper-was-killed
     role: check
     when: end

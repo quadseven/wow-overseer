@@ -1,5 +1,5 @@
 """Deaths in the Family (quest 354, level 11, Tirisfal Glades): a quester can
-plan every step from the world rows, and what its hunt waits on.
+plan every step from the world rows.
 
 The ticket's world rows (#3021): QuestLevel 11, MinLevel 7, and three required
 items of one each, Gregor's Remains (2829), Nissa's Remains (2828) and
@@ -167,57 +167,6 @@ class ItHuntsTheDropperOfEachItemStillShort(unittest.TestCase):
             [classquest.TAKE] + [classquest.HUNT] * 3 + [classquest.TURN_IN],
         )
         self.assertEqual(sorted(hunted), sorted(DROPPER.values()))
-
-
-BAGS_FULL = "the character has no free bag slot"
-
-
-def refused_for_bags(age):
-    """The hunt row of Nissa's remains, refused after the corpse's other loot
-    filled the last slot: the kill happened and the item stayed on the body."""
-    return questers.Attempt(
-        "Mirra",
-        "hunt-spawn creature:1655 item:2828 count:1 max:480",
-        "error",
-        reason=BAGS_FULL,
-        age_minutes=age,
-    )
-
-
-class AHuntRefusedForBagRoomResumesOnceTheSaleMadeRoom(unittest.TestCase):
-    """Every recorded hunt of these three droppers on the realm was refused for
-    a bag slot (#3021), and the refusal then held the quester off the quest for
-    four hours whatever its bags read afterwards. With three separate kills to
-    make, one refusal ended the quest's day. A read of at least four free
-    general slots, after the sale, ends the hold; one the core still refuses
-    is held for the full window by the second refusal."""
-
-    def held(self, tried, **kw):
-        member = quester((), questers.STATUS_INCOMPLETE, **kw)
-        return questers.plan(deaths_world(), member, questers.Clock(), 0.0, tried=tried)
-
-    def test_a_refusal_with_the_bags_still_cramped_holds_the_hunt(self):
-        for free in (None, 0, 2, 3):
-            with self.subTest(free_slots=free):
-                plan = self.held([refused_for_bags(10)], free_slots=free)
-                self.assertIsNone(plan.move)
-
-    def test_a_refusal_followed_by_four_free_slots_hunts_again(self):
-        plan = self.held([refused_for_bags(10)], free_slots=4)
-        self.assertEqual(
-            (plan.move.kind, plan.move.quest),
-            (classquest.HUNT, DEATHS),
-        )
-
-    def test_a_second_refusal_in_the_window_holds_whatever_the_bags_read(self):
-        both = [refused_for_bags(10), refused_for_bags(100)]
-        plan = self.held(both, free_slots=8)
-        self.assertIsNone(plan.move)
-
-    def test_the_hold_ends_by_itself_after_the_retry_window(self):
-        old = [refused_for_bags(questers.BAG_HUNT_RETRY_MINUTES)]
-        plan = self.held(old, free_slots=0)
-        self.assertEqual(plan.move.kind, classquest.HUNT)
 
 
 if __name__ == "__main__":

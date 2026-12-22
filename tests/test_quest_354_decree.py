@@ -1,8 +1,9 @@
 """The decree that proves quest 354's live box names each step of the quest.
 
 The first decree, quest-354-at-quest-level, was disproven on both arms with one
-ledger check, so a failed arm could not say whether no hunt was asked for, nothing
-died, nothing was looted, or the hand-in never went through (#3021).
+ledger check, so a failed arm could not say whether no hunt was asked for, a full
+bag stopped it, nothing died, nothing was looted, or the hand-in never went through
+(#3021).
 """
 
 import pathlib
@@ -15,6 +16,7 @@ DECREE_DIR = pathlib.Path(__file__).resolve().parent.parent / "data" / "decrees"
 TICKET = 3021
 STAGES = (
     "a-hunt-was-asked",
+    "no-hunt-was-refused-for-a-full-bag",
     "a-dropper-was-killed",
     "a-required-item-was-looted",
     "quest-354-was-handed-in",
@@ -73,7 +75,7 @@ class Quest354Decree(unittest.TestCase):
     def test_the_hunt_checks_read_the_row_each_hunt_writes(self):
         for _path, doc in decrees_proving_the_ticket():
             for row in doc.get("observe", []):
-                if row.get("name") in STAGES[:3]:
+                if row.get("name") in STAGES[:4]:
                     with self.subTest(check=row["name"]):
                         for creature, item in (
                             (1654, 2829),
