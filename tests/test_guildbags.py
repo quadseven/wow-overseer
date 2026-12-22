@@ -169,6 +169,7 @@ class LiveCaller(unittest.IsolatedAsyncioTestCase):
             _guild_still={},
             _class_owed_by={},
             _log_purses=mock.Mock(),
+            _boats_first=mock.AsyncMock(),
             _class_book_for_plan=lambda facts: None,
         )
         for name in (
