@@ -44,3 +44,29 @@ python3 liveproof/report.py --apply    # comments the evidence, then closes
 Without `--apply` nothing is commented or closed. With it, an issue that is already closed is skipped, and a failed comment stops the close.
 
 The CronJob that runs the probes on a schedule is a follow-up.
+
+## Fix probes: did a merged fix change the realm? (#4453)
+
+The probes above settle one ticket's box. A fix probe asks a different question: this fix is in the running image, so did the realm change? The probes are `PROBES` in `fixprobes.py`, one per fix, and the file's header is the guide to adding one. `fixproof.py` decides the verdict from counts.
+
+| | Question | Where it runs | What it cannot say |
+|---|---|---|---|
+| A decree (`data/decrees/`, [EPHEMERAL.md](EPHEMERAL.md)) | Does the change cause the effect, against a control? | An ephemeral world with a cast and state it arranges | Whether the case comes up on the live realm, or the fix reaches it there |
+| A ticket probe (`liveproof/probes/`) | Is this ticket's Live box true now? | The live realm, when someone runs it | Which deploy made it true |
+| A fix probe (`fixprobes.py`) | Since this fix went live, did its effect appear? | The live realm | What else changed in the same window: it has no control but the same count from before the fix |
+
+A probe names the path its fix covers, counts the chances the fix had and the effects it shows, and carries both counts from the same length of time before the fix. The verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| UNREAD | A read failed; the reason holds the error |
+| NOT DEPLOYED | The running build does not hold the fix |
+| UNPROVEN | The count from before the fix already met the expectation |
+| NO CHANCE | Nothing the fix covers has come up |
+| WAITING | The window is not full, or the chances are too few to decide |
+| LIVE | The expected effect is there |
+| NO EFFECT | The window is full, the chances came, and the effect is absent |
+
+`tests/test_fixprobes.py` refuses a probe that would read UNPROVEN, one whose earlier window held no chance, and one that names no path.
+
+Nothing runs these probes yet. The bridge pass that reads them after each start, keeps when each fix went live, and serves the verdicts is the next part of #4453.
