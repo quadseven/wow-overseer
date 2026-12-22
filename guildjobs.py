@@ -10231,7 +10231,8 @@ def _landing_rows(m, move, book, recent, cap) -> tuple:
     quest = book.quest(move.quest) if book is not None else None
     if quest is None or (m.quest_log or {}).get(quest.id) != classquest.STATUS_COMPLETE:
         return ()
-    ender = next((s for s in quest.enders if int(s.map_id) == int(move.to_map)), None)
+    enders = classquest.own_side(m, quest.enders)
+    ender = next((s for s in enders if int(s.map_id) == int(move.to_map)), None)
     if ender is None:
         return ()
     ashore = replace(move, kind=classquest.TURN_IN, spot=ender)

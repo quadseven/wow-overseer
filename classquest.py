@@ -150,6 +150,8 @@ import math
 import zlib
 from dataclasses import dataclass, field, replace
 
+import situation
+
 # The class a class QuestSortID names, and the class bit AllowableClasses holds.
 CLASS_OF_SORT = {
     -81: 1,  # warrior
@@ -1065,6 +1067,9 @@ class Spawn:
     near: int = 0
     # True for a creature giver, or scripted creature ground; false for objects.
     creature: bool = False
+    # A giver's FactionTemplate EnemyGroup (situation.deals_with), None when the
+    # row does not say.
+    enemy_group: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1320,7 +1325,11 @@ def _givers(giver_rows) -> tuple:
     starts, ends = {}, {}
     for r in giver_rows or ():
         side = starts if r.get("role") == "start" else ends
-        spawn = replace(_spawn(r), creature=bool(_int(r.get("creature"), 1)))
+        spawn = replace(
+            _spawn(r),
+            creature=bool(_int(r.get("creature"), 1)),
+            enemy_group=r.get("enemy_group"),
+        )
         side.setdefault(_int(r.get("quest")), []).append(spawn)
     return starts, ends
 
@@ -1888,6 +1897,13 @@ def _nearest(member, spawns):
     return min(here, key=lambda s: (_yards(member, s), s.guid)) if here else None
 
 
+def own_side(member, givers) -> list:
+    """The givers of a quest that deal with the member's side (#4506). A quest
+    both sides may do has a giver on each, and the nearest one alone sent
+    Alliance shamans to the Horde's shaman trainers for Elemental Mastery."""
+    return [s for s in givers if situation.deals_with(s.enemy_group, member.race)]
+
+
 def _avoids(spawn, avoid) -> bool:
     return any(
         int(spawn.map_id) == int(m)
@@ -2372,14 +2388,19 @@ def _variant_move(book: Book, member, reward_id: int, seen=frozenset()):
     if not status and _unopened(quest, done):
         return _opener_move(book, member, quest, reward_id, seen)
     if status == STATUS_COMPLETE:
-        return TURN_IN, quest, _nearest(member, quest.enders), reward_id
+        return (
+            TURN_IN,
+            quest,
+            _nearest(member, own_side(member, quest.enders)),
+            reward_id,
+        )
     if status == STATUS_INCOMPLETE:
         return HUNT, quest, None, reward_id
     if status == STATUS_FAILED:
         return ABANDON, quest, None, reward_id
     if not quest.starters and _item_start(quest):
         return _item_take(book, member, quest, reward_id, seen)
-    return TAKE, quest, _nearest(member, quest.starters), reward_id
+    return TAKE, quest, _nearest(member, own_side(member, quest.starters)), reward_id
 
 
 def _item_start(quest: Quest) -> tuple:
@@ -2575,7 +2596,8 @@ def owed(book: Book, member, avoid=None, held_off=frozenset(), yielded=frozenset
         there = live.to_map if live.kind == CROSS else -1
         if live.blocker == MAP and quest is not None:
             there = cross_map(
-                member, list(quest.starters) + list(quest.enders) + list(quest.fields)
+                member,
+                own_side(member, (*quest.starters, *quest.enders)) + list(quest.fields),
             )
         return Owed(live.quest, title, live.klass, live.blocker, live.said, there)
     return None
@@ -2629,17 +2651,21 @@ def _move_of(member, option, key, avoid=None, held_off=frozenset()) -> Move:
             why,
         )
     if spot is None:
-        ends = quest.enders if kind == TURN_IN else quest.starters
+        every = quest.enders if kind == TURN_IN else quest.starters
+        ends = own_side(member, every)
         word = "ender" if kind == TURN_IN else "giver"
-        block, said = (
-            (
-                MAP,
-                "%s has no %s on the member's map%s"
-                % (quest.title, word, _across(member, ends)),
+        if ends:
+            block = MAP
+            said = "%s has no %s on the member's map%s" % (
+                quest.title,
+                word,
+                _across(member, ends),
             )
-            if ends
-            else (SOURCE, _no_creature(quest, word))
-        )
+        elif every:
+            block = SOURCE
+            said = "every %s of %s serves the other side" % (word, quest.title)
+        else:
+            block, said = SOURCE, _no_creature(quest, word)
         blocked = Move(BLOCKED, quest.id, quest.klass, None, said, block, why)
         return _crossing(member, quest, why, blocked, ends)
     verb = "hands in" if kind == TURN_IN else "takes"
@@ -3046,7 +3072,7 @@ def handins(book: Book, member) -> list:
             continue
         if _status(member, qid) != STATUS_COMPLETE:
             continue
-        option = (TURN_IN, quest, _nearest(member, quest.enders), qid)
+        option = (TURN_IN, quest, _nearest(member, own_side(member, quest.enders)), qid)
         out.append(_move_of(member, option, (quest.klass, ())))
     return sorted(out, key=lambda m: m.kind != TURN_IN)
 
