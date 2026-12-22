@@ -75,6 +75,6 @@ observe:
              WHERE c.guid = @cast0 AND c.map = 530))
           OR (status = 'error' AND JSON_UNQUOTE(JSON_EXTRACT(
             CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.outcome')) = 'refused'
-           AND (detail LIKE 'no transport%' OR detail LIKE 'no same-map transport%'))
+           AND detail LIKE '%For Outland, the Dark Portal requires level 58%')
         )
     expect: {scalar: "= 1"}

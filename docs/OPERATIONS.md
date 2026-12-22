@@ -73,6 +73,8 @@ first-kill queue row a typed order writes. It never rewrites the lineup.
 
 The log has one `moltencore:` line per family per change: ordered, short (by
 how many seats, tanks or healers), or waiting behind a named queue row.
+With the variable off, the line says so and adds what would hold the order
+next if it were on; nothing is written.
 
 The order is written only when the formed seats are ready: the quorum counts
 a seat only at level 60. Attunement is not counted: on this realm
@@ -178,7 +180,7 @@ is counted once, including across watcher restarts.
 flags repeating per-character failure signatures:
 
 - `lava`: `stands in lava` or `is in lava again`, 5 or more times in 10 minutes
-  for one character (owning ticket `quadseven/mod-overseer#1573`).
+  for one character (owning ticket tracked privately).
 - `walk_restart`: `the walk has ended and restarted N times` with `N` of 5 or
   more for one character.
 - `refusal`: the same refusal text repeated 10 or more times in 60 minutes for

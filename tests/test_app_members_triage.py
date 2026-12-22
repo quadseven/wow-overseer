@@ -480,10 +480,442 @@ class TheTriageCss(unittest.TestCase):
     def test_the_triage_bar_is_sticky(self):
         rule = self._rule(".ro-triage")
         self.assertIn("position: sticky", rule)
-        self.assertIn("top: 44px", rule)
+        self.assertIn("top: var(--tabs-h)", rule)
 
     def test_the_card_blocker_clamps_to_two_lines(self):
         self.assertIn("-webkit-line-clamp: 2", self._rule(".ro-blocker"))
+
+    def test_desktop_table_scrolls_horizontally_and_keeps_ilvl_unwrapped(self):
+        self.assertIn("overflow-x: auto", self._rule(".ro-table"))
+        self.assertIn(
+            "white-space: nowrap", self._rule(".ro-table .table td:nth-child(7)")
+        )
+        self.assertNotIn(".ro-table .table td:nth-child(6)", self.CSS)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheDesktopZoneAndUnsharedBlockers(unittest.TestCase):
+    """The desktop table shows Zone after Guild (with notMeasured() fallback),
+    grouped stuck mode only hides per-row blockers when a named family states a
+    shared blocker, and pageLine() does not claim a member waited longest when
+    no stuck member has a measured since timestamp."""
+
+    MIXED_ROSTER = {
+        "checked_at": 100000,
+        "basis": "",
+        "families": {"Grug": ["Grug", "Bork"], "Zug": ["Zug", "Zork"]},
+        "stalled_families": [
+            {
+                "leader": "Grug",
+                "members": ["Grug", "Bork"],
+                "since": 96820,
+                "blocker": SHARED_GRUG,
+            }
+        ],
+        "members": [
+            member(
+                "Grug",
+                60,
+                "Warrior",
+                "Cave",
+                "Stormwind",
+                family="Grug",
+                lead=True,
+                stuck=True,
+                since=96820,
+                blocker=SHARED_GRUG,
+                step="Idle at Trade District",
+            ),
+            member(
+                "Bork",
+                60,
+                "Rogue",
+                "Cave",
+                "Stormwind",
+                family="Grug",
+                stuck=True,
+                since=96820,
+                blocker=SHARED_GRUG,
+                step="Waiting at mailbox",
+            ),
+            member(
+                "Zug",
+                60,
+                "Warrior",
+                "Bonkers",
+                "Silverpine Forest",
+                family="Zug",
+                lead=True,
+                stuck=True,
+                since=82000,
+                blocker="town errand, no vendor within reach",
+                step="Selling grey loot",
+            ),
+            member(
+                "Zork",
+                60,
+                "Druid",
+                "Bonkers",
+                "",
+                family="Zug",
+                stuck=True,
+                since=95680,
+                blocker="waiting on quest turn-in",
+                step="Pathing to Sepulcher",
+            ),
+            member(
+                "Loner",
+                39,
+                "Shaman",
+                "Hollow",
+                "The Barrens",
+                family="",
+                stuck=True,
+                since=97480,
+                blocker="bags full, no vendor in zone",
+                step="Walking to Crossroads",
+            ),
+            member(
+                "Drifter",
+                41,
+                "Hunter",
+                "Hollow",
+                None,
+                family="",
+                stuck=False,
+                step="Questing",
+            ),
+        ],
+    }
+
+    def _render_roster(self, roster, start="#/members"):
+        reads = {"/api/v2/roster": roster, "/api/guildgear": GUILDGEAR}
+        script = (
+            "const c = ctx(undefined, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+        ) % (json.dumps(reads),)
+        return run(start, script)
+
+    def _row_of(self, table_part, name):
+        for chunk in table_part.split("<tr>"):
+            if ('href="#/m/' + name + '"') in chunk:
+                return chunk.split("</tr>", 1)[0]
+        raise AssertionError("no table row for " + name)
+
+    def test_desktop_table_renders_zone_column_after_guild_with_unmeasured_fallback(
+        self,
+    ):
+        out = self._render_roster(self.MIXED_ROSTER, "#/members")
+        _, table_part = region(out).split('<div class="card ro-table">', 1)
+        thead = table_part.split("<thead>", 1)[1].split("</thead>", 1)[0]
+        self.assertIn('<th scope="col">Guild</th><th scope="col">Zone</th>', thead)
+
+        grug_row = self._row_of(table_part, "Grug")
+        self.assertIn("<td>Cave</td><td>Stormwind</td>", grug_row)
+
+        zork_row = self._row_of(table_part, "Zork")
+        self.assertIn(
+            '<td>Bonkers</td><td><span class="unmeasured">not measured</span></td>',
+            zork_row,
+        )
+
+        drifter_row = self._row_of(table_part, "Drifter")
+        self.assertIn(
+            '<td>Hollow</td><td><span class="unmeasured">not measured</span></td>',
+            drifter_row,
+        )
+
+    def test_grouped_stuck_view_shows_blockers_for_mixed_family_and_solo_members(self):
+        out = self._render_roster(self.MIXED_ROSTER, "#/members?stuck=1")
+        cards_part, table_part = region(out).split('<div class="card ro-table">', 1)
+
+        # Named stalled family states its shared blocker once and hides per-row blockers.
+        self.assertEqual(1, cards_part.count("Shared blocker, stated once: "))
+        self.assertEqual(1, table_part.count("Shared blocker, stated once: "))
+        self.assertIn('colspan="11"', table_part)
+        self.assertNotIn('class="muted ro-blocker"', card_of(cards_part, "Grug"))
+        self.assertNotIn('class="muted ro-blocker"', card_of(cards_part, "Bork"))
+        self.assertIn('<td class="muted"></td>', self._row_of(table_part, "Grug"))
+        self.assertIn('<td class="muted"></td>', self._row_of(table_part, "Bork"))
+
+        # Mixed-blocker family has no shared blocker header and shows each member's blocker.
+        self.assertIn("Zug&#39;s family", cards_part)
+        self.assertIn("Zug&#39;s family", table_part)
+        self.assertIn(
+            '<span class="muted ro-blocker">town errand, no vendor within reach</span>',
+            card_of(cards_part, "Zug"),
+        )
+        self.assertIn(
+            '<span class="muted ro-blocker">waiting on quest turn-in</span>',
+            card_of(cards_part, "Zork"),
+        )
+        self.assertIn(
+            '<td class="muted">town errand, no vendor within reach</td>',
+            self._row_of(table_part, "Zug"),
+        )
+        self.assertIn(
+            '<td class="muted">waiting on quest turn-in</td>',
+            self._row_of(table_part, "Zork"),
+        )
+
+        # Solo stuck member under "Not in a family" never lifts a shared blocker.
+        self.assertIn("Not in a family", cards_part)
+        self.assertIn("Not in a family", table_part)
+        self.assertIn(
+            '<span class="muted ro-blocker">bags full, no vendor in zone</span>',
+            card_of(cards_part, "Loner"),
+        )
+        self.assertIn(
+            '<td class="muted">bags full, no vendor in zone</td>',
+            self._row_of(table_part, "Loner"),
+        )
+
+    def test_unmeasured_wait_times_do_not_claim_a_member_waited_longest(self):
+        unmeasured_roster = {
+            "checked_at": 100000,
+            "basis": "",
+            "families": {},
+            "stalled_families": [],
+            "members": [
+                member(
+                    "Grug",
+                    38,
+                    "Warrior",
+                    "Cave",
+                    "Stranglethorn Vale",
+                    stuck=True,
+                    since=None,
+                    blocker="Died 6 times in 18m",
+                ),
+                member(
+                    "Vex",
+                    40,
+                    "Mage",
+                    "Cave",
+                    "Scarlet Monastery",
+                    stuck=True,
+                    since=None,
+                    blocker="4 wipes in 22m",
+                ),
+            ],
+        }
+        out = self._render_roster(unmeasured_roster, "#/members")
+        self.assertIn("2 members are stuck. Wait time is not measured.", out)
+        self.assertNotIn("Grug has waited longest", out)
+        self.assertNotIn("has waited longest", out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the app's modules")
+class TheDualStateBadges(unittest.TestCase):
+    """Dead-and-stuck and ghost-and-stuck members show both stuck duration and
+    their Dead/Ghost tag across cards, desktop rows, profile headers and gear
+    views, while staying counted and matched by the Ghosts chip."""
+
+    DUAL_ROSTER = {
+        "checked_at": 100000,
+        "basis": "",
+        "families": {},
+        "stalled_families": [],
+        "members": [
+            member(
+                "Grug",
+                38,
+                "Warrior",
+                "Cave",
+                "Stranglethorn Vale",
+                stuck=True,
+                since=94600,
+                blocker="Died 6 times in 18m",
+                step="Dying in Stranglethorn Vale",
+                life="dead",
+                online=True,
+            ),
+            member(
+                "Vex",
+                40,
+                "Death Knight",
+                "Cave",
+                "Scarlet Monastery",
+                stuck=True,
+                since=None,
+                blocker="4 wipes in 22m on Herod",
+                step="Run wipe in Scarlet Monastery",
+                life="ghost",
+                online=True,
+            ),
+            member(
+                "Bork",
+                35,
+                "Warrior",
+                "Bonkers",
+                "Arathi Highlands",
+                stuck=True,
+                since=98500,
+                blocker="Trainer refused spell",
+                step="Waiting on class quest",
+                life="alive",
+                online=True,
+            ),
+            member(
+                "Ugga",
+                36,
+                "Priest",
+                "Bonkers",
+                "Desolace",
+                stuck=False,
+                life="ghost",
+                online=True,
+                step="Running back to corpse",
+            ),
+        ],
+    }
+
+    DUAL_GEAR = {
+        "empty_warn": 6,
+        "empty_warn_level": 20,
+        "slots": 17,
+        "guilds": [
+            {
+                "name": "Cave",
+                "members": [
+                    gear("Grug", 38, "Warrior", "Cave", 34, 17, 0, True, None, []),
+                    gear("Vex", 40, "Death Knight", "Cave", 38, 17, 0, True, None, []),
+                ],
+            },
+            {
+                "name": "Bonkers",
+                "members": [
+                    gear("Bork", 35, "Warrior", "Bonkers", 30, 17, 0, True, None, []),
+                    gear("Ugga", 36, "Priest", "Bonkers", 32, 17, 0, True, None, []),
+                ],
+            },
+        ],
+    }
+
+    def _render_dual(self, start="#/members"):
+        reads = {"/api/v2/roster": self.DUAL_ROSTER, "/api/guildgear": self.DUAL_GEAR}
+        script = (
+            "const c = ctx(undefined, %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+        ) % (json.dumps(reads),)
+        return run(start, script)
+
+    def test_cards_and_table_rows_render_dual_state_badges(self):
+        out = self._render_dual()
+        cards_part, table_part = region(out).split('<div class="card ro-table">', 1)
+
+        grug_card = card_of(cards_part, "Grug")
+        self.assertIn('class="state-pair"', grug_card)
+        self.assertIn("Stuck 1h 30m", grug_card)
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', grug_card)
+
+        vex_card = card_of(cards_part, "Vex")
+        self.assertIn('class="state-pair"', vex_card)
+        self.assertIn("Stuck, since not measured", vex_card)
+        self.assertIn('class="tag tag-bad state-life">Ghost</span>', vex_card)
+
+        bork_card = card_of(cards_part, "Bork")
+        self.assertIn("Stuck 25m", bork_card)
+        self.assertNotIn("state-pair", bork_card)
+        self.assertNotIn("state-life", bork_card)
+
+        ugga_card = card_of(cards_part, "Ugga")
+        self.assertIn("Ghost", ugga_card)
+        self.assertNotIn("Stuck", ugga_card)
+
+        # Desktop table tail matches mobile cards for dead/ghost stuck members.
+        self.assertIn(
+            '<span class="state-pair"><span class="warn">1h 30m</span><span class="tag tag-bad state-life">Dead</span></span>',
+            table_part,
+        )
+        self.assertIn(
+            '<span class="state-pair"><span class="dim">since not measured</span><span class="tag tag-bad state-life">Ghost</span></span>',
+            table_part,
+        )
+
+    def test_ghosts_chip_and_count_include_dead_and_ghost_stuck_members(self):
+        out = self._render_dual("#/members?ghost=1")
+        # 3 dead/ghost total: Grug (dead+stuck), Vex (ghost+stuck), Ugga (ghost)
+        self.assertIn("<b>3</b> dead or ghost", out)
+        body = region(out)
+        self.assertIn('href="#/m/Grug"', body)
+        self.assertIn('href="#/m/Vex"', body)
+        self.assertIn('href="#/m/Ugga"', body)
+        self.assertNotIn('href="#/m/Bork"', body)
+
+    def test_profile_header_and_gear_table_render_dual_state(self):
+        reads = {"/api/v2/roster": self.DUAL_ROSTER, "/api/guildgear": self.DUAL_GEAR}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            shutil.copytree(APP, root)
+            (root / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            code = (
+                "const START = '#/m/Grug';\n%s\n"
+                "const Member = (await import(%s)).default;\n"
+                "const Gear = (await import(%s)).default;\n"
+                "const reads = %s;\n"
+                "const mc = {view: 'member', section: 'members', params: {name: 'Grug'}, query: {}, hash: '#/m/Grug', isPhone: false,"
+                " get: (p) => (p in reads ? {data: reads[p], at: 1, error: null} : {data: undefined, at: 0, error: null, loading: true})};\n"
+                "const gc = {view: 'gear', section: 'members', params: {tab: 'table'}, query: {}, hash: '#/members/gear/table', isPhone: false,"
+                " get: (p) => (p in reads ? {data: reads[p], at: 1, error: null} : {data: undefined, at: 0, error: null, loading: true})};\n"
+                "console.log(JSON.stringify({member: Member.render(mc).s, gear: Gear.render(gc).s}));"
+            ) % (
+                PAGE,
+                json.dumps((root / "views" / "member.js").as_uri()),
+                json.dumps((root / "views" / "gear.js").as_uri()),
+                json.dumps(reads),
+            )
+            proc = subprocess.run(
+                [shutil.which("node"), "--input-type=module", "-e", code],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertIn('class="state-pair"', got["member"])
+        self.assertIn("Stuck 1h 30m", got["member"])
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', got["member"])
+        self.assertIn('class="state-pair"', got["gear"])
+        self.assertIn("Stuck 1h 30m", got["gear"])
+        self.assertIn('class="tag tag-bad state-life">Dead</span>', got["gear"])
+
+    def test_members_view_renders_structured_page_head_tones_and_fallbacks(self):
+        stuck_html = render("#/members")
+        self.assertIn('<header class="page-head">', stuck_html)
+        self.assertIn('<span class="page-head-aside">', stuck_html)
+        self.assertIn('<p class="summary summary-warn" data-tone="warn">', stuck_html)
+        clean_roster = {
+            "checked_at": 90000,
+            "stalled_families": [],
+            "members": [
+                member("Grug", 60, "Warrior", "Cave", "Elwynn Forest", step="Questing"),
+            ],
+        }
+        clean_html = run(
+            "#/members",
+            "const c = ctx('roster', %s);\nconsole.log(JSON.stringify(V.render(c).s));"
+            % json.dumps({"/api/v2/roster": clean_roster, "/api/guildgear": GUILDGEAR}),
+        )
+        self.assertIn(
+            '<p class="summary summary-ok" data-tone="ok">Nobody is stuck right now.</p>',
+            clean_html,
+        )
+        loading_html = run(
+            "#/members",
+            "console.log(JSON.stringify(V.render(ctx('roster', {})).s));",
+        )
+        self.assertIn('<p class="summary">Reading roster status...</p>', loading_html)
+        failed_html = run(
+            "#/members",
+            "const c = {view: 'members', section: 'members', params: {}, query: {}, hash: '#/members', isPhone: false,\n"
+            "  get: () => ({data: undefined, at: 0, error: new Error('HTTP 503')})};\n"
+            "console.log(JSON.stringify(V.render(c).s));",
+        )
+        self.assertIn(
+            '<p class="summary summary-bad" data-tone="bad">Roster status is <span class="unmeasured">not measured</span>: the world did not answer.</p>',
+            failed_html,
+        )
 
 
 if __name__ == "__main__":

@@ -18,21 +18,28 @@ FROM python:3.12-slim
 
 RUN pip install --no-cache-dir discord.py==2.4.0 PyMySQL==1.1.1
 
+# The frame decoder a new clip's poster is cut with (clipcutter.write_poster).
+# Without it every upload still lands, with no poster; with it the shelf card
+# shows the moment instead of a bare Play button.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY core.py bridge.py voice.py transform.py world_data.py \
      map_core.py map_server.py events.py \
      panel.py family.py families.py goals.py individual.py protect.py fanout.py chat.py \
      kin.py keep.py cast.py bonds.py council.py family_value.py persona.py \
-     bonkers.py retire.py retrygate.py strayfollow.py memberloop.py guildgather.py lowrung.py\
+     bonkers.py retire.py crosshold.py retrygate.py boatqueue.py strayfollow.py memberloop.py guildgather.py lowrung.py\
      quests.py overhear.py questbook.py questuntaken.py seatquests.py questcatalogue.py questworld.py questledger.py questtickets.py similar_issues.py corpstickets.py \
-     questshare.py bankerloop.py questers.py travel.py stream.py frames.py \
-     professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py trainjob.py \
+     questshare.py bankerloop.py questers.py travel.py stream.py frames.py clientstate.py \
+     professions.py craft.py craft_supply.py auction.py gearup.py weaponskill.py jobs.py jobwalks.py trainjob.py \
      craft_rhythm.py \
      skillgoal.py gatheraim.py gatherband.py farmassign.py farmjob.py \
      flightlearn.py \
      followhold.py \
-     learnaim.py reagentplan.py recipebook.py \
+     learnaim.py reagentplan.py recipebook.py recipemanual.py \
      craftpleas.py materials.py \
      gear.py gearorigin.py itemsource.py handover.py whiteweapon.py \
      armory.py wealth.py questlog.py modelviewer.py \
@@ -40,7 +47,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      achievements.py recap.py agenda.py eye.py decree.py priorities.py operatorhold.py meter.py zone_danger.py \
      dungeonplan.py dungeonpath.py raidgoals.py raidcraft.py raidprep.py raidlineup.py mcencounters.py raidgear.py raidfloor.py raidroles.py raidteams.py tankaudit.py teamsync.py attunestep.py raidready.py roadtoragnaros.py raidrun.py spirerun.py raidsupply.py readcache.py readtimeout.py passwatch.py \
      dungeonprogression.py dungeonquests.py hydraxian.py \
-     guildcraft.py guildcover.py tradespec.py tradeturn.py guildbank.py guildshare.py guildroute.py orders.py guildpost.py guildwork.py workorders.py workorderstore.py guildfund.py classtrain.py healerrespec.py classcasts.py racespells.py taughtspells.py purse.py vendorsale.py bankbags.py natural.py guildcorps.py guildjobs.py familytools.py freeorders.py seatbags.py guildtrades.py guineapig.py guildlevel.py classquest.py steps.py classask.py classparty.py classuse.py classhunt.py guildrun.py guildfacts.py guildpug.py guildranks.py familyseat.py familyclass.py seatmeter.py guildsocial.py guildsaid.py deathask.py deathparty.py crafters.py recruit.py interview.py clipledger.py clipcutter.py clipserve.py eventclips.py \
+     guildcraft.py guildcover.py tradespec.py tradeturn.py guildbank.py guildshare.py guildroute.py orders.py strategyhold.py strategymend.py guildpost.py guildwork.py workorders.py workorderstore.py guildfund.py classtrain.py healerrespec.py classcasts.py racespells.py taughtspells.py purse.py vendorsale.py bankbags.py natural.py guildcorps.py guildjobs.py familytools.py freeorders.py seatbags.py guildtrades.py guineapig.py guildlevel.py classquest.py steps.py classask.py classparty.py classuse.py classhunt.py guildrun.py guildfacts.py guildpug.py guildranks.py familyseat.py familyclass.py seatmeter.py guildsocial.py guildsaid.py deathask.py deathparty.py crafters.py recruit.py interview.py clipledger.py clipcutter.py clipserve.py eventclips.py \
      bag_pressure.py lootpolicy.py bag_upgrade.py bag_economy.py bag_market.py guildbags.py disposition.py bagfate.py tidy.py \
      lockbox.py clearance.py \
      item_plan.py itemplan.py itemplan_shadow.py itemplan_data.py itemplan_reads.py itemplan_vendor.py itemplan_disenchant.py itemplan_route.py enchantfor.py \
@@ -48,7 +55,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      lootcouncil.py statweights.py \
      bank.py bankpolicy.py guildledger.py setswap.py bankforecast.py housedemand.py \
      mailrun.py mountbuy.py holdings.py hunterpet.py \
-     realm.py realmread.py basepath.py appbuild.py deployinfo.py realmmaint.py watchwall.py nowstatus.py realmnav.py classic.py \
+     realm.py realmread.py basepath.py appbuild.py deployinfo.py fixproof.py fixpass.py passrecord.py realmmaint.py watchwall.py nowstatus.py realmnav.py classic.py \
      needs.py partystatus.py partyvoice.py lootcard.py lootstory.py epicjourney.py towntrip.py \
      townerrand.py deathcells.py profloop.py holdclock.py production.py townslot.py claims.py tradechoice.py \
      hearthcast.py hearthcast_data.py strandhearth.py \
@@ -57,7 +64,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      vendor_stall.py \
      campaignqueue.py dungeonpace.py dungeonstall.py errandgate.py standin.py speakgate.py \
      campaignhandoff.py campaignplan.py dungeonladder.py director.py levelroute.py \
-     preraid.py preraidcatalog.py fireplan.py recipehunt.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
+     preraid.py preraidcatalog.py fireplan.py recipehunt.py flasktrip.py craftpug.py gearscore.py gearupgrades.py pvpgear.py equipscore.py \
      runtimeline.py runreport.py runstory.py places.py commandwords.py orderrecord.py \
      vclient.py guildgear.py gearfetch.py gearrouting.py gearroutingexec.py gearroutingread.py gearroomwait.py \
      situation.py standstill.py deathhold.py deathavoid.py deathloop.py mcorder.py restsupply.py classreagents.py vision.py llmmode.py llmpool.py jev_movement.py jev_family_intent.py jev_outcomes.py leadcmd.py strategybook.py rebind.py \
@@ -68,10 +75,15 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      index.html /app/
 
 # The operations app (index.html above loads it): its modules and styles, and
-# the /api/v2 endpoints. Whole directories, so a new view or endpoint is a new
-# file and not a new line here.
+# the /api/v2 and /api/v3 endpoints. Whole directories, so a new view or
+# endpoint is a new file and not a new line here.
 COPY app /app/app
 COPY apiv2 /app/apiv2
+COPY apiv3 /app/apiv3
+
+# The fix probes, a file per fix (fixprobes/__init__.py). The bridge and the site
+# list this directory at their start, and one without it does not start.
+COPY fixprobes /app/fixprobes
 
 # The scheduled metric collector is another runtime entry point.
 # AI-REVIEW 2026-11-01 [codex/in-process/release-sequence] METRIC-IMAGE-891

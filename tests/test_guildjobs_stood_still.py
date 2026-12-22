@@ -12,14 +12,17 @@ history, and a member with no job and no outgrown zone gets no step.
 
 A player whose character will not move from a spot uses the hearthstone. So a
 member that has stood within STILL_YARDS of one point for STILL_MINUTES, alive,
-out of combat, below the level cap, with no level gained and no guild job row
-written for it in that time, hearths home to its inn (kind='hearth' `use`, the
+out of combat, below the level cap (or capped with a home that fits it), with
+no level gained and no guild job row the module did not refuse written for it in
+that time, hearths home to its inn (kind='hearth' `use`, the
 gear walk's hearth), where its own AI starts again.
 """
 
 import pathlib
 import unittest
+from unittest import mock
 
+import classquest
 import guildjobs
 import guildlevel
 import guildroute
@@ -121,7 +124,63 @@ class TheHearth(unittest.TestCase):
         self.assertEqual(step.rows[0].source, "guildjobs:hearth:Highlights")
         self.assertIn("stood", step.said)
         self.assertIn("70 minutes", step.said)
+        self.assertIn("no job offered", step.said)
         self.assertEqual(result.lines["Highlights"], step.said)
+
+    def test_a_member_at_the_bag_floor_is_not_hearthed(self):
+        # Bags below the free-slot floor: a bounded escape, not a hearth.
+        self.assertEqual(
+            hearths(plan([member(free_slots=3)], still={"Highlights": 70})), []
+        )
+
+    def test_a_member_held_by_a_class_quest_is_not_hearthed(self):
+        # Class quests in the log: a named hold, not a hearth.
+        book = classquest.Book(
+            quests={
+                123: classquest.Quest(
+                    id=123,
+                    title="Test",
+                    klass=1,
+                    min_level=1,
+                    races=0,
+                    prev=0,
+                    reward=0,
+                    display=0,
+                    group=0,
+                )
+            }
+        )
+        self.assertEqual(
+            hearths(
+                plan(
+                    [member(quest_log={123: 1})],
+                    still={"Highlights": 70},
+                    classes=book,
+                )
+            ),
+            [],
+        )
+
+    def test_a_member_with_an_ordinary_quest_in_its_log_is_still_hearthed(self):
+        # A quest in the log that is not a class quest does not hold the member:
+        # it hearths home as "no job offered".
+        self.assertEqual(
+            len(
+                hearths(
+                    plan(
+                        [member(quest_log={999: 1})],
+                        still={"Highlights": 70},
+                    )
+                )
+            ),
+            1,
+        )
+
+    def test_a_member_fighting_in_place_is_not_hearthed(self):
+        # In combat: bounded escape, the in_combat guard already says no.
+        self.assertEqual(
+            hearths(plan([member(in_combat=True)], still={"Highlights": 120})), []
+        )
 
     def test_not_before_the_hour(self):
         self.assertEqual(hearths(plan([member()], still={"Highlights": 50})), [])
@@ -184,6 +243,9 @@ class TheHearth(unittest.TestCase):
         self.assertFalse(read(None))
 
     def test_not_fighting_dead_offline_or_at_the_cap(self):
+        # At the cap with the level world unread, its home cannot be judged;
+        # a capped member with a home that fits it is in
+        # test_hearth_guards_capped_and_refused.py.
         for m in (
             member(in_combat=True),
             member(alive=False),
@@ -215,6 +277,176 @@ class TheBridgeKeepsTheClock(unittest.TestCase):
         self.assertIn(
             "still=standstill.all_minutes(self._guild_still, time.monotonic())", bridge
         )
+
+    def test_persist_guild_standstill_writes_unix_timestamps_and_prunes_cleared(self):
+        mono_start = 1000.0
+        mono_now = mono_start + 70 * MINUTE
+        wall_now = 1_800_000_000.0
+        still_member = member("StillBot")
+        offline_member = member("GoneBot", online=False)
+        anchors = standstill.track({}, [still_member, member("GoneBot")], mono_start)
+        previous_names = set(anchors)
+        anchors = standstill.track(anchors, [still_member, offline_member], mono_now)
+
+        entries = standstill.memo_entries(
+            anchors, mono_now, wall_now, zones={"StillBot": EVERSONG}
+        )
+        self.assertEqual(entries["StillBot"]["since"], int(wall_now - 70 * MINUTE))
+        self.assertEqual(entries["StillBot"]["seen"], int(wall_now))
+        self.assertEqual(entries["StillBot"]["zone_id"], EVERSONG)
+        self.assertEqual(
+            standstill.memo_drops(
+                previous_names, anchors.keys(), {"StillBot", "GoneBot"}
+            ),
+            ["GoneBot"],
+        )
+
+        upserts = []
+        deletes = []
+        with (
+            mock.patch.object(
+                bridge, "_memo_upsert", side_effect=lambda *args: upserts.append(args)
+            ),
+            mock.patch.object(
+                bridge, "_memo_delete", side_effect=lambda *args: deletes.append(args)
+            ),
+        ):
+            bridge._persist_guild_standstill(
+                anchors,
+                [still_member, offline_member],
+                previous_names,
+                mono_now,
+                wall_now,
+            )
+
+        self.assertEqual(len(upserts), 1)
+        self.assertEqual(upserts[0][0:2], (standstill.MEMO_KIND, "StillBot"))
+        self.assertEqual(upserts[0][2]["since"], int(wall_now - 70 * MINUTE))
+        self.assertEqual(deletes, [(standstill.MEMO_KIND, "GoneBot")])
+
+    def test_restore_memos_preserves_since_across_monotonic_reset_and_skips_bad_rows(
+        self,
+    ):
+        mono_before = 5000.0
+        wall_before = 1_800_000_000.0
+        still_member = member("StillBot")
+        anchors = standstill.track({}, [still_member], mono_before - 70 * MINUTE)
+        anchors = standstill.track(anchors, [still_member], mono_before)
+        entries = standstill.memo_entries(anchors, mono_before, wall_before)
+
+        # Bridge restarts 5 minutes later with a fresh, smaller monotonic clock.
+        mono_after = 120.0
+        wall_after = wall_before + 5 * MINUTE
+        raw_memos = {
+            "StillBot": (entries["StillBot"], float(entries["StillBot"]["since"])),
+            "StaleBot": (
+                {
+                    "map_id": OUTLAND,
+                    "x": 1.0,
+                    "y": 2.0,
+                    "level": 7,
+                    "since": int(wall_after - standstill.FORGET_SECONDS - 600),
+                    "seen": int(wall_after - standstill.FORGET_SECONDS - 10),
+                },
+                float(wall_after - standstill.FORGET_SECONDS - 600),
+            ),
+            "BadBot": ({"map_id": "not-an-int", "x": 1.0, "y": 2.0}, 100.0),
+            "MissingBot": ("not-a-dict", 100.0),
+        }
+
+        restored = standstill.restore_memos(raw_memos, mono_after, wall_after)
+        self.assertEqual(set(restored), {"StillBot"})
+        tracked = standstill.track(restored, [still_member], mono_after)
+        self.assertEqual(standstill.minutes(tracked, "StillBot", mono_after), 75)
+        repersisted = standstill.memo_entries(tracked, mono_after, wall_after)
+        self.assertEqual(repersisted["StillBot"]["since"], entries["StillBot"]["since"])
+        self.assertEqual(repersisted["StillBot"]["seen"], int(wall_after))
+
+    def test_start_guild_job_pass_restores_persisted_standstill_after_restart(self):
+        import asyncio
+        import types
+
+        wall_before = 1_800_000_000.0
+        wall_after = wall_before + 10 * MINUTE
+        mono_after = 200.0
+        still_member = member("StillBot")
+        persisted_since = int(wall_before - 70 * MINUTE)
+        stored = {
+            "StillBot": (
+                {
+                    "map_id": OUTLAND,
+                    "x": round(still_member.x, 2),
+                    "y": round(still_member.y, 2),
+                    "level": still_member.level,
+                    "since": persisted_since,
+                    "seen": int(wall_before),
+                },
+                float(persisted_since),
+            )
+        }
+        reads = []
+
+        def fake_read(kind):
+            reads.append(kind)
+            return dict(stored) if kind == standstill.MEMO_KIND else {}
+
+        def fake_upsert(kind, subject, value, since, expires):
+            if kind == standstill.MEMO_KIND:
+                stored[subject] = (dict(value), float(since))
+
+        def fake_delete(kind, subject):
+            if kind == standstill.MEMO_KIND:
+                stored.pop(subject, None)
+
+        class _StopAfterPersist(Exception):
+            pass
+
+        restarted = types.SimpleNamespace(
+            _guild_still={},
+            _guild_still_restored=False,
+            _job_steps={},
+            _claims=types.SimpleNamespace(guild_busy=lambda _self: set()),
+            _stranded_knights_freed=lambda _members: set(),
+            _guild_walk_cap=lambda: guildroute.FAR_WALK_YARDS,
+            _job_walks_unsupported={},
+            _class_hunts=types.SimpleNamespace(slots=None, items=True),
+            _class_hunt_unsupported_until=0.0,
+            _class_hunt_itemless_until=0.0,
+        )
+
+        with (
+            mock.patch.object(bridge, "_memo_read", side_effect=fake_read),
+            mock.patch.object(bridge, "_memo_upsert", side_effect=fake_upsert),
+            mock.patch.object(bridge, "_memo_delete", side_effect=fake_delete),
+            mock.patch.object(
+                bridge, "_banker_vaults", side_effect=_StopAfterPersist()
+            ),
+            mock.patch.object(bridge.time, "monotonic", return_value=mono_after),
+            mock.patch.object(bridge.time, "time", return_value=wall_after),
+        ):
+            with self.assertRaises(_StopAfterPersist):
+                asyncio.run(
+                    bridge.Bridge._start_guild_job_pass(
+                        restarted, None, {}, [still_member]
+                    )
+                )
+
+            self.assertTrue(restarted._guild_still_restored)
+            self.assertEqual(reads, [standstill.MEMO_KIND])
+            self.assertEqual(
+                standstill.minutes(restarted._guild_still, "StillBot", mono_after), 80
+            )
+            self.assertEqual(stored["StillBot"][0]["since"], persisted_since)
+            self.assertEqual(stored["StillBot"][0]["seen"], int(wall_after))
+
+            # Subsequent pass does not re-read memos once restored.
+            with self.assertRaises(_StopAfterPersist):
+                asyncio.run(
+                    bridge.Bridge._start_guild_job_pass(
+                        restarted, None, {}, [still_member]
+                    )
+                )
+            self.assertEqual(reads, [standstill.MEMO_KIND])
 
 
 if __name__ == "__main__":

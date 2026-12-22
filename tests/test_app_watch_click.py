@@ -186,6 +186,7 @@ def live_section(read, sp=None, op=ON):
     for path in (
         "views/now/live.js",
         "views/_runs.js",
+        "modal.js",
         "models/time.js",
         "models/guildruns.js",
     ):
@@ -249,6 +250,7 @@ class TheWiring(unittest.TestCase):
         out = run_node(
             {
                 "api.js": app_file("api.js"),
+                "focus.js": app_file("focus.js"),
                 "ui.js": app_file("ui.js"),
                 "views/_spectate.js": app_file("views/_spectate.js"),
                 "views/now/whep.js": app_file("views/now/whep.js"),

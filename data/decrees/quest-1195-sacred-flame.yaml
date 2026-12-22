@@ -1,0 +1,57 @@
+# Quest 1195 "The Sacred Flame" in Thunder Bluff (QuestLevel 25, MinLevel 20) asks
+# for one Filled Etched Phial (item 5868). The world rows name no source for it:
+# no creature drops it, no chest holds it, the take does not hand it over, and
+# no use makes it. A quester holding the quest stalls as STALLED_UNSOURCED_ITEM.
+# With a dropper that yields the phial, a quester takes it, hunts the dropper,
+# and hands it in. Written for #4363: the test in
+# tests/test_quest_1195_sacred_flame.py pins the planner behaviour on a fixture;
+# this decree proves it in the live world once a source for item 5868 exists.
+# The hunt/kill/completion observations were removed from this PR because the
+# PR adds no source row for item 5868 to the world rows; those checks belong in
+# a follow-up decree once a source exists. This decree pins the no-source case:
+# without a source, the quest stays incomplete.
+decree: v1
+id: quest-1195-sacred-flame
+proves:
+  - {repo: quadseven/wow-overseer, issue: 4363, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+  - {repo: quadseven/wow-overseer, issue: 4363, criterion: "Live: The ledger reason is gone or explained"}
+fix: {repo: quadseven/wow-overseer, commit: "a8f55305"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 90m
+cast:
+  - who: Hulani
+    set: {alive: true, level: 25, quests: {1195: incomplete}, at: {creature: "Flame Speaker"}, free_backpack_slots: 1}
+    ceiling: "level 25 to 25, quest 1195 status, position at the quest giver, and 1 free backpack slot for the phial; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Hulani, quest: 1195}
+  - at: 0s
+    roster: {who: Hulani, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-1195-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Hulani AND quest = 1195 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Hulani' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: quest-1195-stays-incomplete-without-a-source
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 1195 AND guid = @Hulani AND state = 'completed'
+    expect: {scalar: "= 0"}

@@ -1,0 +1,93 @@
+# A family on the farm job, between hops with no farm aim, holds its leader where it stands instead of
+# handing it `new rpg` to travel on a status of its own (mod-overseer issue 1521).
+#
+# Before the fix FamilyHoldsInTown answered true only for `town run`, so a family on `farm` was not held:
+# on every party poll an idle leader with no aim was granted `new rpg` ("overseer: '<name>' leads but did
+# not carry `new rpg` - granting it"), and upstream rolled a status of its own for it (a wander, a far
+# grind spot, a flight), which is how a farming family left its field between hops. The fix (mod-overseer
+# pull 1526) counts any farm row as a hold, so the leader is never granted the strategy while it has no
+# aim. The same pull lets DoJob accept `farm:<item entry>` and `farm:<skill>`; this decree orders the bare
+# `farm`, which both images accept, so the job reaches the family in both arms and only the hold differs.
+#
+# The start: the Grug family on the town hold job (held in both images, so the leader carries no
+# `new rpg` and no grant line is written before the act), grouped under its roster head Grug, all five at
+# the Stormwind inn. The bridge is off, so nothing ever sets a farm aim: every minute of the window is
+# "between hops", the half of the box this decree can show.
+#
+# Why the control fails: the control image does not hold a family on `farm`, so the first party poll after
+# the act grants Grug `new rpg` and logs the grant line. The treatment holds the family and logs none. A
+# leader that left the inn zone with no aim is the box's own measure and is checked too.
+#
+# The criterion is narrower than the issue's box and matches no checkbox, so a pass posts evidence and
+# ticks nothing. The box reads "during one complete farm session, the leader changes zone only while a
+# farm aim is set, with no event-driven zone change while the aim is empty". Differences:
+# - only the aim-empty half: with the bridge off no farm aim is ever set, so a zone change under an aim is
+#   not exercised;
+# - the zone is read from the leader's `overseer_snapshot.zone_id`, not from the bridge's `event` thought
+#   rows, which a bridge-off world does not write;
+# - a 15 minute window, not a whole farm session.
+#
+# Unverified until the first run: that the template still has the Grug family on `town run` with Grug as
+# its enabled head (start preconditions make a world that does not INVALID), and that the inn is in
+# Stormwind City, zone 1519 (the start precondition reads it).
+# Fix: mod-overseer pull 1526, named by its squash merge on main.
+decree: v1
+id: farm-family-leader-holds-with-no-aim
+proves:
+  - {repo: quadseven/mod-overseer, issue: 1521, criterion: "a family on job='farm' with no farm aim holds its leader: the leader is never granted `new rpg` and stays in its starting zone for 15 minutes"}
+fix: {repo: quadseven/mod-overseer, commit: "a187a56eb6c5e8c53283db9dac66c2acb9503bfe"}
+world: {class: lean, image: follow-dev, bridge: "off", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 15m
+cast:
+  - who: family:grug
+    set: {alive: true, health_pct: 100, at: {creature: "Innkeeper Allison"}}
+    ceiling: "nothing granted but position"
+arrange:
+  - group: {members: family:grug, leader: Grug}
+act:
+  # A job row for a character who is not online is refused ("target not online"); the cast-online
+  # precondition holds the act until the roster has logged in.
+  - at: 0s
+    roster: {who: family:grug, job: "farm"}
+observe:
+  - name: cast-online
+    role: precondition
+    when: start
+    online: cast
+  - name: grug-heads-a-family-held-on-the-town-job-with-no-aim
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster
+      WHERE family = 'Grug' AND enabled = 1 AND job = 'town run'
+        AND name IN (SELECT name FROM characters WHERE guid IN (@cast))
+        AND (name <> 'Grug' OR (lead = 1 AND travel_npc = ''))
+    expect: {scalar: "= 5"}
+  - name: grug-starts-in-stormwind
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (SELECT guid FROM characters WHERE name = 'Grug') AND map_id = 0 AND zone_id = 1519
+    expect: {scalar: "= 1"}
+  - name: the-farm-job-reached-grug
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command WHERE target_name = 'Grug' AND source = 'eph-judge' AND kind = 'job' AND command = 'farm' AND created_at >= @t0 AND status IN ('applied', 'unchanged')
+    expect: {scalar: ">= 1"}
+  - name: grug-is-still-on-the-farm-job
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_roster WHERE name = 'Grug' AND job = 'farm'
+    expect: {scalar: "= 1"}
+  - name: grug-was-never-granted-new-rpg
+    role: check
+    log: {pattern: "overseer: 'Grug' leads but did not carry `new rpg` - granting it", expect: {at_most: 0}}
+  - name: grug-stayed-in-stormwind
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_snapshot WHERE guid IN (SELECT guid FROM characters WHERE name = 'Grug') AND map_id = 0 AND zone_id = 1519 AND updated_at >= @t0
+    expect: {scalar: "= 1"}

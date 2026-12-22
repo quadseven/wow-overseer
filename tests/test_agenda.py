@@ -623,6 +623,17 @@ class AStalledFamilyNamesItsBlocker(unittest.TestCase):
         self.assertIn("Nothing the bridge recorded says why", out["stall_blocker"])
         self.assertIn("Og has no errand and no hold", out["stall_line"])
 
+    def test_idle_stalled_or_empty_leader_preserves_its_planner_hold(self):
+        for doing in ("Idle", "Stalled", ""):
+            with self.subTest(doing=doing):
+                got = agenda.stall_blocker(
+                    "Og", {"doing": doing, "waiting": "waiting on class quest"}
+                )
+                self.assertEqual(got, "Og: waiting on class quest.")
+        out = stalled_with({"doing": "Idle", "waiting": "waiting on class quest"})
+        self.assertIn("waiting on class quest", out["stall_blocker"])
+        self.assertIn("waiting on class quest", out["stall_line"])
+
     def test_a_reading_that_failed_is_said_too(self):
         out = stalled_with(None)
         self.assertIn("could not be taken", out["stall_blocker"])

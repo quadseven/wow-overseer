@@ -36,6 +36,7 @@ import dungeonstall as stall  # noqa: E402
 import errandgate  # noqa: E402
 import jev_family_intent  # noqa: E402
 import jobs  # noqa: E402
+import passwatch  # noqa: E402
 import raidrun  # noqa: E402
 
 SFK = 33
@@ -211,6 +212,46 @@ class AReachableClearWithAnOptionalBossLeftIsNotAStall(unittest.TestCase):
     two such runs must not bar the door (#2740)."""
 
     ST = dict(map_id=109, portal="sunken-temple")
+
+    def test_one_refusal_steps_the_family_down_once_without_reforming(self):
+        reason = REFUSED_109.replace("stopped:", "stopped: All bosses cleared!;")
+        world = StallWorld(
+            [_q(7, "sunken-temple", 3, "active", 0)],
+            [ledger_row(1, **self.ST)],
+            [boss(1, 0, 367), stalled(1, reason)],
+        )
+        for member in world.family("Zug"):
+            member["job"] = "dungeon:sunken-temple"
+
+        lines = _pass(world)
+        self.assertEqual("cancelled", world.queue[0]["status"])
+        self.assertEqual({jobs.DEFAULT}, {m["job"] for m in world.family("Zug")})
+        lines += _pass(world)
+        self.assertFalse([j for j in world.jobs if j[1] == "dungeon:sunken-temple"])
+        self.assertEqual(1, len(world.records))
+        self.assertIn("optional bit 7", world.records[0][7])
+        self.assertLessEqual(len(world.records[0][7]), 255)
+        self.assertEqual(1, sum("optional bit 7" in line for line in lines))
+
+    def test_required_boss_outweighs_the_modules_clear_message(self):
+        reason = REFUSED_109.replace("stopped:", "stopped: All bosses cleared!;")
+        run = ledger_row(1, **self.ST)
+        events = [boss(1, 0, 303), stalled(1, reason)]
+        self.assertIsNotNone(stall.stall_of(run, events))
+        head = _q(7, "sunken-temple", 3, "active", 0)
+        self.assertEqual({}, stall.stuck_doors([run], events, head))
+
+    def test_only_the_latest_refusal_on_the_current_door_steps_down(self):
+        head = _q(7, "sunken-temple", 3, "active", 0)
+        runs = [ledger_row(1, **self.ST)]
+        events = [boss(1, 0, 367), stalled(1, REFUSED_109)]
+        other = {**head, "keyword": "shadowfang"}
+        self.assertEqual({}, stall.stuck_doors(runs, events, other))
+        events.append(stalled(1, NO_MOVEMENT))
+        self.assertEqual({}, stall.stuck_doors(runs, events, head))
+        events.pop()
+        runs.append(ledger_row(2, outcome="complete", **self.ST))
+        self.assertEqual({}, stall.stuck_doors(runs, events, head))
 
     def test_a_run_missing_only_the_optional_encounter_did_not_stall(self):
         events = [boss(7, 0, 367), stalled(7, REFUSED_109)]
@@ -623,6 +664,7 @@ def _pass(world):
             "_fetch_queue_roster": world.fetch_roster,
             "_fetch_module_crossing": lambda: "",
             "crossing": crossing,
+            "passwatch": passwatch,
             "_mark_queue": world.mark,
             "_drive_dungeon": world.drive,
             "_drive_raid": world.drive_raid,

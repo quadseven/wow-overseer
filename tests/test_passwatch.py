@@ -7,11 +7,13 @@ about it was "restart gate: campaign_queue has not completed a cycle in 30
 minutes" at 22:20:54.
 """
 
+import ast
 import asyncio
 import sys
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -93,40 +95,135 @@ class WatchTest(unittest.TestCase):
 
 class SamplerTest(unittest.TestCase):
     def test_busy_app_work_is_counted_and_idle_waits_are_not(self):
-        ready, stop = threading.Event(), threading.Event()
+        sampler = passwatch.Sampler(root=str(ROOT / "tests"))
 
         def busy_planner():
-            ready.set()
-            while not stop.is_set():
-                sum(range(200))
+            sampler.add({1: sys._getframe()})
 
         def idle_waiter():
-            stop.wait()
+            # Model a suspended wait with real app work beneath it on the stack.
+            waiting = SimpleNamespace(
+                f_code=threading.Event.wait.__code__, f_back=sys._getframe()
+            )
+            sampler.add({2: waiting})
 
-        threads = [
-            threading.Thread(target=busy_planner, daemon=True),
-            threading.Thread(target=idle_waiter, daemon=True),
-        ]
-        for t in threads:
-            t.start()
-        ready.wait(2)
-        sampler = passwatch.Sampler(root=str(ROOT / "tests"))
-        try:
-            for _ in range(20):
-                sampler.add(sys._current_frames(), skip=(threading.get_ident(),))
-        finally:
-            stop.set()
-            for t in threads:
-                t.join(2)
-        line = sampler.report()
-        self.assertIn("busy_planner (test_passwatch.py)", line)
-        self.assertNotIn("idle_waiter", line)
-        self.assertTrue(line.startswith("20 samples; busy in: "), line)
+        busy_planner()
+        idle_waiter()
+        self.assertEqual(
+            sampler.report(), "2 samples; busy in: busy_planner (test_passwatch.py) 50%"
+        )
         self.assertEqual(sampler.report(), "0 samples; no app work seen")
 
     def test_off_switch(self):
         self.assertTrue(passwatch.sampler_enabled({}))
         self.assertFalse(passwatch.sampler_enabled({"CPU_SAMPLER": "off"}))
+
+
+class StageTimerTest(unittest.TestCase):
+    def test_the_summary_names_every_stage_and_family_and_the_slowest_of_each(self):
+        now = [100.0]
+        timer = passwatch.StageTimer(clock=lambda: now[0])
+        now[0] += 2.0
+        timer.stage("queue and roster")
+        now[0] += 700.0
+        timer.stage("dungeon quests")
+        now[0] += 3.0
+        timer.stage("leave town")
+        now[0] += 40.0
+        timer.family("Grug")
+        now[0] += 5.0
+        timer.family("Zug")
+        self.assertEqual(
+            timer.summary(),
+            "750.0s total; slowest stage dungeon quests 700.0s; "
+            "slowest family step Grug 40.0s; stages queue and roster 2.0s, "
+            "dungeon quests 700.0s, leave town 3.0s, family steps 45.0s; "
+            "family steps by family Grug 40.0s, Zug 5.0s",
+        )
+
+    def test_family_steps_can_be_the_slowest_stage(self):
+        now = [0.0]
+        timer = passwatch.StageTimer(clock=lambda: now[0])
+        now[0] += 10.0
+        timer.stage("planner")
+        now[0] += 30.0
+        timer.family("Grug")
+        now[0] += 20.0
+        timer.family("Zug")
+        self.assertIn("slowest stage family steps 50.0s", timer.summary())
+
+    def test_a_pass_with_no_family_and_an_untimed_pass_say_so(self):
+        now = [0.0]
+        timer = passwatch.StageTimer(clock=lambda: now[0])
+        now[0] += 4.0
+        timer.stage("queue and roster")
+        self.assertEqual(
+            timer.summary(),
+            "4.0s total; slowest stage queue and roster 4.0s; "
+            "stages queue and roster 4.0s; family steps none",
+        )
+        self.assertEqual(
+            passwatch.StageTimer(clock=lambda: 7.0).summary(),
+            "0.0s total; no stages timed",
+        )
+
+
+def _queue_pass(pending):
+    """One _campaign_queue_once over recording stubs; (calls, log lines).
+
+    The method is loaded from bridge.py the way the campaign queue tests
+    load it, so the timing line asserted here is the shipped wiring, not a
+    copy of it. Every optional hook is absent, as those fixtures leave it.
+    """
+    calls = []
+    log = _Log()
+
+    async def mc_requeue(me, rows, fams, stood):
+        return rows
+
+    src = (ROOT / "bridge.py").read_text(encoding="utf-8")
+    node = next(
+        n
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_campaign_queue_once"
+    )
+    ns = {
+        "asyncio": asyncio,
+        "campaignqueue": SimpleNamespace(
+            pending_by_family=lambda rows: dict(rows),
+            families=lambda rows: dict(rows),
+        ),
+        "crossing": SimpleNamespace(note_module_crossing=lambda crosses: False),
+        "log": log,
+        "passwatch": passwatch,
+        "_fetch_module_crossing": lambda: "",
+        "_fetch_queue_rows": lambda: pending,
+        "_fetch_queue_roster": lambda: {key: {} for key in pending},
+        "_prune_bag_hold_stuck": lambda fams: None,
+        "_mc_requeue": mc_requeue,
+    }
+    module = ast.Module(body=[node], type_ignores=[])
+    exec(compile(module, "bridge.py", "exec"), ns)  # noqa: S102 - bridge.py's own source
+
+    def hook(name, result=None):
+        async def call(*args):
+            calls.append(name)
+            return result
+
+        return call
+
+    async def family_once(key, rows, fams, held):
+        calls.append("family " + key)
+
+    me = SimpleNamespace(
+        _plan_campaigns=hook("planner", False),
+        _campaign_owns_travel=hook("travel"),
+        _dungeonquest_pass=hook("dungeon quests", set()),
+        _leave_town_when_done=hook("leave town"),
+        _campaign_queue_family_once=family_once,
+    )
+    asyncio.run(ns["_campaign_queue_once"](me))
+    return calls, log.lines
 
 
 class WiringTest(unittest.TestCase):
@@ -136,6 +233,37 @@ class WiringTest(unittest.TestCase):
         body = src[start : src.index("async def _note_stalls", start)]
         watch = body.index('passwatch.watch("queue", self._campaign_queue_once(), log)')
         self.assertLess(watch, body.index('_mark_pass_completed("campaign_queue")'))
+
+    def test_one_pass_logs_one_timing_line_and_steps_every_family(self):
+        calls, lines = _queue_pass({"Grug": [1], "Zug": [2]})
+        self.assertEqual(
+            [
+                "planner",
+                "travel",
+                "dungeon quests",
+                "leave town",
+                "family Grug",
+                "family Zug",
+            ],
+            calls,
+        )
+        timing = [line for line in lines if line.startswith("queue: timing ")]
+        self.assertEqual(1, len(timing), lines)
+        for named in (
+            "slowest stage",
+            "dungeon quests",
+            "family steps",
+            "family steps by family Grug",
+            "Zug",
+        ):
+            self.assertIn(named, timing[0])
+
+    def test_an_empty_pass_still_logs_where_its_time_went(self):
+        calls, lines = _queue_pass({})
+        self.assertNotIn("family Grug", calls)
+        timing = [line for line in lines if line.startswith("queue: timing ")]
+        self.assertEqual(1, len(timing), lines)
+        self.assertIn("family steps none", timing[0])
 
     def test_the_bridge_starts_the_sampler(self):
         src = (ROOT / "bridge.py").read_text(encoding="utf-8")

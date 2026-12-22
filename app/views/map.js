@@ -1,15 +1,16 @@
 // The world map: Kalimdor or the Eastern Kingdoms, drawn from shapes.json,
-// with both families and their guildmates placed from /api/map. Drag to pan,
-// wheel or the buttons to zoom, a dot opens the member.
+// with both families and their guildmates placed from /api/map. Drag, arrow
+// keys, or pan buttons pan; pinch, wheel, or buttons zoom; dots open members.
 
-import { html, raw, plural, state, classVar } from "../ui.js";
+import { html, raw, plural, state, classVar, notMeasured, pageHead } from "../ui.js";
 import * as D from "./now/data.js";
 import * as wm from "./now/worldmap.js";
 import { stopPicture } from "./_spectate.js";
-import { roster as rosterModel } from "../models/roster.js";
+import { roster as rosterModel, stuckFor } from "../models/roster.js";
 import { wall as wallModel } from "../models/wall.js";
 
-const READS = ["/shapes.json", "/api/map", "/api/wall", "/api/guildgear", "/api/v2/roster"];
+const READS = ["/api/map", "/api/wall", "/api/v2/roster"];
+const ONCE = ["/shapes.json"];
 const PICK = [["kal", "Kalimdor"], ["ek", "Eastern Kingdoms"]];
 const SEP = " \u00b7 ";
 
@@ -20,20 +21,38 @@ const pickOf = (ctx) => (ctx.params.continent === "ek" ? "ek" : "kal");
 function people(roster, gear, wall) {
   const out = new Map();
   const ghosts = roster.ghostNames();
+  const stuck = roster.stuckNames();
   if (roster.ready) {
     roster.members.forEach((m) => {
       const cls = classVar(m["class"]);
-      out.set(m.name, { family: !!m.family, color: m.family ? cls : wm.MATE, ghost: ghosts.has(m.name), head: !!m.lead, cls });
+      out.set(m.name, {
+        family: !!m.family,
+        color: m.family ? cls : wm.MATE,
+        ghost: ghosts.has(m.name),
+        stuck: stuck.has(m.name),
+        stuckFor: stuckFor(m, roster.checkedAt),
+        head: !!m.lead,
+        cls,
+      });
     });
   } else if (D.ok(gear)) {
     (gear.data.guilds || []).forEach((g) => (g.members || []).forEach((m) => {
-      out.set(m.name, { family: false, color: wm.MATE, ghost: false, head: false, cls: classVar(m["class"]) });
+      out.set(m.name, { family: false, color: wm.MATE, ghost: false, stuck: false, stuckFor: null, head: false, cls: classVar(m["class"]) });
     }));
   }
   wall.members.forEach((m) => {
     if (!m.family || (roster.ready && !out.has(m.name))) return;
-    const head = m.role === "father" || m.role === "chief" || m.leader === true || !!out.get(m.name)?.head;
-    out.set(m.name, { family: true, color: m.class_colour || wm.MATE, ghost: ghosts.has(m.name), head, cls: classVar(m["class"]) });
+    const prev = out.get(m.name);
+    const head = m.role === "father" || m.role === "chief" || m.leader === true || !!prev?.head;
+    out.set(m.name, {
+      family: true,
+      color: m.class_colour || wm.MATE,
+      ghost: ghosts.has(m.name),
+      stuck: !!prev?.stuck,
+      stuckFor: prev?.stuckFor || null,
+      head,
+      cls: classVar(m["class"]),
+    });
   });
   return out;
 }
@@ -73,6 +92,13 @@ function model(ctx) {
       const candidate = shapes.data[continent];
       if (!candidate) continue;
       for (const dot of wm.fallbackDots(candidate, placed, family)) {
+        const p = who.get(dot.name);
+        if (p) {
+          dot.stuck = !!p.stuck;
+          dot.stuckFor = p.stuckFor || null;
+          dot.ghost = !!p.ghost;
+          if (p.ghost) dot.color = wm.GHOST;
+        }
         // A zone name found on both maps does not locate the member.
         fallbackByName.set(dot.name, fallbackByName.has(dot.name) ? null : { continent, dot });
       }
@@ -144,6 +170,57 @@ function familyChips(m) {
 // its show-all is tapped.
 const shownZones = new Set();
 
+// Whether the operator opened the attention disclosure above the map, kept
+// across periodic redraws.
+let warnOpen = false;
+
+function mapSummary(ctx, m) {
+  if (!m) {
+    const failed = ctx.get("/api/map").error || ctx.get("/shapes.json").error;
+    if (failed) return { summary: html`World map positions are ${notMeasured()}: the map read did not answer.`, tone: "bad" };
+    return { summary: "Reading world map positions...", tone: "" };
+  }
+  if (m.missing) {
+    return { summary: html`This continent is ${notMeasured()}: shapes.json has no map shape for it.`, tone: "warn" };
+  }
+  const roster = m.rosterReady ? html`Roster total: ${m.who.size}.` : html`Roster: ${notMeasured()}.`;
+  const hasAttention = !m.rosterReady || m.offMap.length > 0 || m.unread.length > 0 || m.map.unplaced > 0;
+  return {
+    summary: html`
+Of ours on this continent: ${m.counts.placed} placed, ${m.counts.instanced} in an instance, ${m.counts.unread} position not read.
+${roster}`,
+    tone: hasAttention ? "warn" : "ok",
+  };
+}
+
+function warningBar(m) {
+  const tags = [];
+  const items = [];
+  if (!m.rosterReady) {
+    tags.push("roster unavailable");
+    items.push("The roster did not answer. Counts cover the members the map knows about.");
+  }
+  if (m.offMap.length) {
+    tags.push(m.offMap.length + " off-map");
+    items.push("Not on a map this page draws: " + offMapText(m.offMap) + ".");
+  }
+  if (m.unread.length) {
+    tags.push(plural(m.unread.length, "unread position"));
+    items.push("Position not read on either map (" + m.unread.length + "): " + m.unread.join(", ") + ".");
+  }
+  if (m.map.unplaced > 0) {
+    tags.push(m.map.unplaced + " unplaced in world");
+    items.push(plural(m.map.unplaced, "character") + " in the world could not be placed on any map.");
+  }
+  if (!items.length) return "";
+  const headline = plural(items.length, "item") + (items.length === 1 ? " needs" : " need") + " attention: " + tags.join(", ");
+  return html`<details class="wm-warn" data-map-warn${warnOpen ? raw(" open") : ""}>
+<summary><i class="ph ph-caret-right wm-warn-caret" aria-hidden="true"></i><span class="wm-warn-title num">${headline}</span></summary>
+<div class="wm-warn-body">
+${items.map((text) => html`<p class="wm-warn-item">${text}</p>\n`)}</div>
+</details>`;
+}
+
 function whereList(m) {
   const byZone = new Map();
   m.dots.forEach((d) => {
@@ -154,46 +231,54 @@ function whereList(m) {
   const zones = [...byZone.entries()].sort((a, b) => b[1].length - a[1].length);
   if (!zones.length) return state("empty", "None of ours is on this continent right now.");
   return html`<div class="where">${zones.map(([zone, ds]) => {
-    const sorted = ds.sort((a, b) => Number(b.family) - Number(a.family));
+    const sorted = ds.sort((a, b) => (Number(!!b.stuck) - Number(!!a.stuck)) || (Number(b.family) - Number(a.family)));
     const open = shownZones.has(zone);
     const shown = open ? sorted : sorted.slice(0, 8);
     return html`<div class="card where-card"><span class="b">${zone}</span><span class="dim small">${ds.length} here</span><span class="where-who">${shown.map((d) => {
       const p = m.who.get(d.name) || {};
-      return html`<span class="where-one"><a href="#/m/${encodeURIComponent(d.name)}" style="color:${p.cls || "var(--color-text)"}"${d.family ? raw(' class="b"') : ""}>${d.name}${d.ghost ? " (ghost)" : ""}${d.fallback ? " (zone centre, position not read)" : ""}</a></span>`;
+      const stuckTag = d.stuck ? html` <span class="where-stuck">${d.stuckFor ? "(stuck " + d.stuckFor + ")" : "(stuck)"}</span>` : "";
+      return html`<span class="where-one"><a href="#/m/${encodeURIComponent(d.name)}" style="color:${p.cls || "var(--color-text)"}"${d.family ? raw(' class="b"') : ""}>${d.name}${stuckTag}${d.ghost ? " (ghost)" : ""}${d.fallback ? " (zone centre, position not read)" : ""}</a></span>`;
     })}</span>${!open && sorted.length > 8 ? html`<button type="button" class="btn btn-secondary where-more" data-showall="${zone}">Show all ${sorted.length}</button>` : ""}</div>`;
   })}</div>`;
 }
 
 export default {
   css: ["views/now.css", "views/map.css"],
-  reads: () => READS,
+  reads: (ctx) => (ctx && ctx.get("/api/v2/roster").error ? READS.concat("/api/guildgear") : READS),
+  once: ONCE,
   every: 15000,
   title: () => "World map",
   render(ctx) {
     const pick = pickOf(ctx);
     const m = model(ctx);
     const seg = html`<nav class="seg" aria-label="Continent">${PICK.map(([k, label]) => html`<a href="#/now/map?c=${k}"${k === pick ? raw(' aria-current="page"') : ""}>${label}</a>`)}</nav>`;
-    const head = html`<a class="back" href="#/now"><i class="ph ph-caret-left" aria-hidden="true"></i>Now</a><div class="head-row"><h1>World map</h1>${seg}</div>`;
+    const { summary, tone } = mapSummary(ctx, m);
+    const head = pageHead({
+      title: "World map",
+      back: { href: "#/now", label: "Now" },
+      actions: seg,
+      summary,
+      tone,
+    });
     if (!m) {
       const failed = ctx.get("/api/map").error || ctx.get("/shapes.json").error;
       return html`${head}${failed ? state("error", "The world did not answer", "Positions come from /api/map, which did not answer, so no dot is drawn.") : html`<div class="wm"><div class="wm-wait">Unrolling the map...</div></div>`}`;
     }
     if (m.missing) return html`${head}${state("unmeasured", "This continent is not drawn", "shapes.json has no shape for it, so no position can be placed on it.")}`;
-    return html`${head}${familyChips(m)}
+    return html`${head}
+${warningBar(m)}
+${familyChips(m)}
 <div class="wm" data-map-box="full"></div>
-<p class="dim small wm-hint">Drag to pan. Pinch or use the buttons to zoom. Tap a dot for the member, tap a zone to see who is in it.</p>
-${m.rosterReady ? "" : html`<p class="dim small">The roster did not answer. Counts cover the members the map knows about.</p>`}
-<p class="dim small">Of ours on this continent: ${m.counts.placed} placed${SEP}${m.counts.instanced} in an instance${SEP}${m.counts.unread} position not read.</p>
-${m.offMap.length ? html`<p class="dim small">Not on a map this page draws: ${offMapText(m.offMap)}.</p>` : ""}
-${m.unread.length ? html`<p class="dim small">Position not read on either map (${m.unread.length}): ${m.unread.join(", ")}.</p>` : ""}
-${m.rosterReady ? html`<p class="dim small">Roster total: ${m.who.size}.</p>` : ""}
-${m.map.unplaced ? html`<p class="dim small">${plural(m.map.unplaced, "character")} in the world could not be placed on any map.</p>` : ""}
+<p class="dim small wm-hint">Drag, use the arrow keys, or use the pan buttons to pan. Pinch or use the buttons to zoom. Select a dot for the member, a cluster to zoom in, or a zone to see who is in it.</p>
 ${whereList(m)}`;
   },
   after(main, ctx) {
     stopPicture();
     const m = model(ctx);
     if (!m || m.missing) return;
+    main.querySelectorAll("[data-map-warn]").forEach((el) => el.addEventListener("toggle", () => {
+      warnOpen = !!el.open;
+    }));
     main.querySelectorAll("[data-showall]").forEach((b) => b.addEventListener("click", () => {
       shownZones.add(b.getAttribute("data-showall"));
       window.dispatchEvent(new Event("overseer:redraw"));
@@ -207,13 +292,18 @@ ${whereList(m)}`;
         list = [];
         counts.set(d.zone, list);
       }
-      list.push(d.name);
+      list.push(d);
     });
+    const whoText = (list) => list
+      .slice()
+      .sort((a, b) => Number(!!b.stuck) - Number(!!a.stuck))
+      .map((d) => d.name + (d.stuck ? (d.stuckFor ? " (stuck " + d.stuckFor + ")" : " (stuck)") : ""))
+      .join(", ");
     const summary = "Of ours here: " + m.counts.placed + " placed, " + m.counts.instanced + " in an instance, " + m.counts.unread + " position not read";
     const key = "full-" + m.cont;
     const paint = () => wm.draw(box, {
       key, shape: m.shape, dots: m.dots, observers: m.observers, compact: false, focus: null, summary,
-      whoIn: (zone) => wm.zoneLabel(m.shape, zone) + (counts.get(zone) ? ": " + counts.get(zone).join(", ") : ""),
+      whoIn: (zone) => wm.zoneLabel(m.shape, zone) + (counts.get(zone) ? ": " + whoText(counts.get(zone)) : ""),
     });
     main.querySelectorAll("[data-fam]").forEach((b) => b.addEventListener("click", () => {
       const names = new Set((m.wall.families().get(b.getAttribute("data-fam")) || []).map((x) => x.name));

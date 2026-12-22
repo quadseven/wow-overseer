@@ -61,6 +61,17 @@ def unread(row):
     return None
 
 
+def recipe(**kw):
+    """A carried, unbound recipe with a vendor price (item class 9)."""
+    row = piece(item_class=9, inventory_type=0, quality=2, subclass=0, sell_price=450)
+    row.update(kw)
+    return row
+
+
+def listed(count):
+    return lambda row: count
+
+
 # Required level above the cap: no class can ever wear it.
 UNWEARABLE = dict(required_level=80)
 
@@ -130,10 +141,11 @@ class RuleTwoUsableOrNobody(unittest.TestCase):
         v = lootpolicy.decide(row, EVERY_CLASS, nobody)
         self.assertEqual(v.route, DISENCHANT)
 
-    def test_a_bound_piece_that_cannot_be_disenchanted_is_held(self):
+    def test_a_bound_piece_that_cannot_be_disenchanted_is_sold(self):
+        # Held, it filled its holder's bags for good (#4204).
         row = piece(instance_flags=1, disenchant_id=0, **UNWEARABLE)
         v = lootpolicy.decide(row, EVERY_CLASS, nobody)
-        self.assertEqual(v.route, HOLD)
+        self.assertEqual(v.route, VENDOR)
 
     def test_a_bound_piece_somebody_could_use_stays_with_its_holder(self):
         v = lootpolicy.decide(piece(instance_flags=1), EVERY_CLASS, nobody)
@@ -188,6 +200,14 @@ class RuleThreeVendorOnlyGrayAndJunk(unittest.TestCase):
                             item_class=klass,
                             inventory_type=inv,
                         )
+                        if (
+                            klass == 15
+                            and quality < lootpolicy.EPIC
+                            and lootpolicy.is_bound(row)
+                        ):
+                            # Bound, nobody uses it, nobody can break it
+                            # down: it is sold, not held for good (#4204).
+                            continue
                         for judge in (yes(["A"]), nobody, unread, None):
                             v = lootpolicy.decide(row, EVERY_CLASS, judge)
                             self.assertNotEqual(v.route, VENDOR, row)
@@ -195,6 +215,85 @@ class RuleThreeVendorOnlyGrayAndJunk(unittest.TestCase):
     def test_unread_quality_is_held(self):
         row = piece(quality=None)
         self.assertEqual(lootpolicy.decide(row, EVERY_CLASS, nobody).route, HOLD)
+
+
+class RecipeVendorFallback(unittest.TestCase):
+    """The item plan's R9 exit, honored by the policy (#3731): a recipe its
+    holder listed twice, each time returned unsold, is routed SELL_VENDOR by
+    the plan, and the policy used to refuse that row for ever by shelving
+    every recipe as BANK_OR_AUCTION. The threshold is the plan's own two
+    failed listings (docs/ITEM_PLAN.md, rule R9)."""
+
+    def test_a_recipe_at_the_failed_listing_threshold_goes_to_the_vendor(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody, failed_listings=listed(2))
+        self.assertEqual(v.route, VENDOR)
+        self.assertTrue(lootpolicy.allowed(v, "sell"))
+
+    def test_a_recipe_past_the_threshold_goes_to_the_vendor(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody, failed_listings=listed(5))
+        self.assertEqual(v.route, VENDOR)
+
+    def test_a_recipe_below_the_threshold_stays_shelved(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody, failed_listings=listed(1))
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+        self.assertFalse(lootpolicy.allowed(v, "sell"))
+
+    def test_a_recipe_never_listed_stays_shelved(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody, failed_listings=listed(0))
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_an_unread_listing_count_keeps_the_recipe(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody, failed_listings=unread)
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_no_listing_judge_keeps_the_recipe(self):
+        v = lootpolicy.decide(recipe(), EVERY_CLASS, nobody)
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_a_bound_recipe_never_falls_back(self):
+        row = recipe(instance_flags=1)
+        v = lootpolicy.decide(row, EVERY_CLASS, nobody, failed_listings=listed(2))
+        self.assertEqual(v.route, HOLD)
+        self.assertFalse(lootpolicy.allowed(v, "sell"))
+
+    def test_a_recipe_with_no_vendor_price_never_falls_back(self):
+        v = lootpolicy.decide(
+            recipe(sell_price=0), EVERY_CLASS, nobody, failed_listings=listed(2)
+        )
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_a_rare_recipe_at_the_threshold_stays_shelved(self):
+        # R9 lists only common or uncommon recipes; a rare one banks, and a
+        # raid recipe is never sold (docs/ITEM_PLAN.md, rule R9).
+        v = lootpolicy.decide(
+            recipe(quality=3), EVERY_CLASS, nobody, failed_listings=listed(2)
+        )
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_an_epic_recipe_at_the_threshold_stays_shelved(self):
+        v = lootpolicy.decide(
+            recipe(quality=4), EVERY_CLASS, nobody, failed_listings=listed(2)
+        )
+        self.assertEqual(v.route, BANK_OR_AUCTION)
+
+    def test_a_common_recipe_at_the_threshold_goes_to_the_vendor(self):
+        v = lootpolicy.decide(
+            recipe(quality=1), EVERY_CLASS, nobody, failed_listings=listed(2)
+        )
+        self.assertEqual(v.route, VENDOR)
+
+    def test_a_quest_named_recipe_stays_held(self):
+        v = lootpolicy.decide(
+            recipe(quest_needed=True), EVERY_CLASS, nobody, failed_listings=listed(2)
+        )
+        self.assertEqual(v.route, HOLD)
+
+    def test_the_fallback_is_for_recipes_only(self):
+        row = piece(
+            item_class=7, inventory_type=0, quality=2, subclass=0, sell_price=450
+        )
+        v = lootpolicy.decide(row, EVERY_CLASS, nobody, failed_listings=listed(2))
+        self.assertEqual(v.route, BANK_OR_AUCTION)
 
 
 class FailClosed(unittest.TestCase):

@@ -263,6 +263,7 @@ class Move:
               from nothing
     quest     return every member to job=quest (the queue ran out)
     why       the sentence the bridge logs
+    released_raid_job  the raid job this completion may replace with quest
     """
 
     finish: int = 0
@@ -274,6 +275,7 @@ class Move:
     quest: bool = False
     why: str = ""
     first_kill: bool = False
+    released_raid_job: str | None = None
 
     @property
     def writes(self) -> bool:
@@ -767,6 +769,18 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
     if done >= runs or acquired:
         if len(rows) > 1:
             nxt = rows[1]
+            if keyword == raidrun.MOLTEN_CORE:
+                # Finish this order first. The next pass offers the persisted
+                # trade turn before the queued successor may take the job.
+                return Move(
+                    finish=int(head["id"]),
+                    acquired_item=target if acquired else 0,
+                    quest=True,
+                    released_raid_job=jobs.raid_job(keyword),
+                    why=("item %d is owned; " % target if acquired else "")
+                    + "%s is done at %d of %d; the next order waits for a trade turn"
+                    % (place, done, runs),
+                )
             return Move(
                 finish=int(head["id"]),
                 acquired_item=target if acquired else 0,
@@ -789,6 +803,9 @@ def step(rows: list, leader: dict | None, owned_items: set | None = None) -> Mov
             finish=int(head["id"]),
             acquired_item=target if acquired else 0,
             quest=True,
+            released_raid_job=jobs.raid_job(keyword)
+            if keyword == raidrun.MOLTEN_CORE
+            else None,
             why=("item %d is owned; " % target if acquired else "")
             + "%s is done at %d of %d and the queue is empty; back to %s"
             % (place, done, runs, jobs.DEFAULT),
@@ -1094,6 +1111,9 @@ class Facts:
     without a run, `hold` the previous bag hold reading, `armed` whether any
     member already carries this dungeon's job, `craft_window` whether the
     family's crafter is inside its bounded craft window (#2369).
+    `cannot_relieve` is the members at the floor no vendor trip can free
+    (bridge `_vendor_cannot_relieve`, #3731): a stuck hold does not wait on
+    them, the same rule `_drive_dungeon` applies.
     """
 
     errand_active: bool = False
@@ -1106,6 +1126,7 @@ class Facts:
     town_since: float | None = None
     stall: float = 0.0
     craft_window: bool = False
+    cannot_relieve: frozenset = frozenset()
 
 
 def _held(since: float | None, now: float, stall: float) -> float:
@@ -1152,17 +1173,48 @@ def _gear_gate(facts: Facts, now: float):
     return Withhold(GATE_GEAR, "gear-up first: " + ", ".join(short))
 
 
-def _bag_stuck_gate(facts: Facts, now: float, free_slots: dict):
+def _stuck_members(facts: Facts, now: float, free_slots: dict) -> tuple:
+    """The members a released hold names, or () while room is still being made,
+    nobody is at the floor, or the hold stood past its forget bound."""
     progress = bag_pressure.bag_hold_progress(
         facts.hold, free_slots, now, running=facts.errand_active
     )
     if progress is None:
-        return None
-    if progress.released and (
-        now - progress.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS
+        return ()
+    # As in bridge `_bag_hold_stuck` (#3615): only a hold an earlier
+    # reading already released is forgotten, so a first reading after a
+    # very long gap still names the stuck members.
+    if (
+        facts.hold is not None
+        and facts.hold.released
+        and progress.released
+        and now - progress.since >= bag_pressure.BAG_HOLD_FORGET_SECONDS
     ):
-        return None
-    stuck = bag_pressure.bag_hold_stuck(progress)
+        return ()
+    return bag_pressure.bag_hold_stuck(progress)
+
+
+def _without_unfreeable(facts: Facts, now: float, free_slots: dict) -> dict:
+    """`free_slots` without the stuck members no vendor trip can free (#3731).
+
+    A STUCK HOLD WAITS ONLY ON A MEMBER A VENDOR CAN RELIEVE, as in bridge
+    `_drive_dungeon` since #4231. Read live on 2026-12-12 12:25: Zug's family
+    withheld for "Zork, Zrog at the bag floor and no town pass has made room
+    (Zork carries nothing a vendor will buy: 78 stack(s) kept ...)". A member
+    the vendor pass never read is not in `cannot_relieve` and still holds.
+    """
+    cannot = set(facts.cannot_relieve or ())
+    if not cannot:
+        return free_slots
+    stuck = _stuck_members(facts, now, free_slots)
+    drop = cannot.intersection(stuck)
+    if not drop:
+        return free_slots
+    return {name: free for name, free in free_slots.items() if name not in drop}
+
+
+def _bag_stuck_gate(facts: Facts, now: float, free_slots: dict):
+    stuck = _stuck_members(facts, now, free_slots)
     if not stuck:
         return None
     return Withhold(
@@ -1200,7 +1252,7 @@ def decide_admission(family, keyword: str, facts: Facts, now: float):
     chain's order, and a gate that releases (a ceiling passed, nothing short)
     lets the next one speak.
     """
-    free_slots = facts.free_slots or {}
+    free_slots = _without_unfreeable(facts, now, facts.free_slots or {})
     for gate in (
         _errand_gate(facts),
         _craft_gate(facts),

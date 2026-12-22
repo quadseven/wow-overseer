@@ -32,7 +32,7 @@ class TheWatchWallIsBothHeads(unittest.TestCase):
         self.assertIn('"/api/wall": _wall,', SERVER)
         handler = between(SERVER, "    def _wall(", "    def _armory(")
         self.assertIn("rosters = FAMILIES.families()", handler)
-        self.assertIn("_fetch_family(everyone)", handler)
+        self.assertIn("_fetch_family(everyone, rd=rd)", handler)
         self.assertIn("watchwall.build_heads(", handler)
         self.assertNotIn("query.get", handler)
         # _answer logs the failure and sends the 503 (#1701).

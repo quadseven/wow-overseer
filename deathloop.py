@@ -86,7 +86,8 @@ RUN_KIND = "run-wipe"
 
 SQL = (
     "SELECT character_name AS name, zone, map, level, killer_name AS killer, "
-    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM overseer_death "
+    "TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age, "
+    "UNIX_TIMESTAMP(created_at) AS at FROM overseer_death "
     "WHERE character_name IN ({holes}) "
     "AND created_at > NOW() - INTERVAL %s SECOND ORDER BY id"
 )
@@ -109,6 +110,7 @@ class Loop:
     last_age: int
     slow: bool = False
     run: int = 0
+    first_at: int | None = None
 
     @property
     def place(self) -> str:
@@ -140,6 +142,7 @@ class _Death:
     map_id: int
     level: int
     killer: str
+    at: int | None = None
 
 
 def _int(value, default=0) -> int:
@@ -157,6 +160,7 @@ def _deaths_of(rows) -> dict:
         age = row.get("age")
         if not name or age is None:
             continue
+        at = row.get("at")
         out.setdefault(name, []).append(
             _Death(
                 age=max(0, _int(age)),
@@ -164,6 +168,7 @@ def _deaths_of(rows) -> dict:
                 map_id=_int(row.get("map")),
                 level=_int(row.get("level")),
                 killer=str(row.get("killer") or ""),
+                at=_int(at) if at is not None else None,
             )
         )
     for deaths in out.values():
@@ -203,8 +208,24 @@ def _zone_loop(name, deaths, level_now, min_deaths=MIN_DEATHS) -> Loop | None:
             level=level,
             first_age=window[-1].age,
             last_age=newest.age,
+            first_at=window[-1].at,
         )
     return None
+
+
+def _slow_streak(deaths, level_now) -> list:
+    """The deaths (newest first) the day-long rules count: back from the newest
+    over SLOW_WINDOW_SECONDS, ended by the first death at another level, and
+    none at all once the member's level has moved on."""
+    newest = deaths[0]
+    if level_now is not None and int(level_now) != newest.level:
+        return []
+    streak = []
+    for d in deaths:
+        if d.age - newest.age > SLOW_WINDOW_SECONDS or d.level != newest.level:
+            break
+        streak.append(d)
+    return streak
 
 
 def _slow_zone_loop(name, deaths, level_now) -> Loop | None:
@@ -213,16 +234,10 @@ def _slow_zone_loop(name, deaths, level_now) -> Loop | None:
     Counted from the zone's newest death back over SLOW_WINDOW_SECONDS, and
     only while the level holds: a death at another level ends the count, so a
     level gained inside the day starts it again."""
-    newest = deaths[0]
-    if level_now is not None and int(level_now) != newest.level:
-        return None
-    window = []
-    for d in deaths:
-        if d.age - newest.age > SLOW_WINDOW_SECONDS or d.level != newest.level:
-            break
-        window.append(d)
+    window = _slow_streak(deaths, level_now)
     if len(window) < SLOW_MIN_DEATHS:
         return None
+    newest = window[0]
     return Loop(
         name=name,
         zone=newest.zone,
@@ -233,6 +248,7 @@ def _slow_zone_loop(name, deaths, level_now) -> Loop | None:
         first_age=window[-1].age,
         last_age=newest.age,
         slow=True,
+        first_at=window[-1].at,
     )
 
 
@@ -355,6 +371,23 @@ def risks(rows, levels=None) -> dict:
     return out
 
 
+def _rover_zones(deaths, level_now) -> set:
+    """The zones a day of same-level deaths spread over zones leaves avoided.
+
+    A rover (#4341) dies all day at one level without ever reaching a per-zone
+    rule, so those rules hold out nothing and the member keeps walking back
+    into the same zones. This reads the slow rule's streak over the member's
+    whole death list: SLOW_MIN_DEATHS or more hold out every zone that took
+    one. A level gain clears it, and so do AVOID_SECONDS without a death
+    anywhere. Pure."""
+    if deaths[0].age > AVOID_SECONDS:
+        return set()
+    streak = _slow_streak(deaths, level_now)
+    if len(streak) < SLOW_MIN_DEATHS:
+        return set()
+    return {d.zone for d in streak if d.zone}
+
+
 def avoided_zones(rows, levels=None) -> dict:
     """name -> the zones a formed loop leaves avoided until a level gain.
 
@@ -364,7 +397,11 @@ def avoided_zones(rows, levels=None) -> dict:
     (the member's level now differs from the loop's) clears the avoidance, and
     so does AVOID_SECONDS without a death in the zone. The slow rule counts
     too (#3664): a member dying a dozen times a day in one zone, never five in
-    an hour, is still held out of it for the same bound."""
+    an hour, is still held out of it for the same bound. And the rover rule
+    (#4341) counts the member's whole day: a dozen same-level deaths spread
+    over zones - none of them twelve in one, so no per-zone rule fires - hold
+    out every zone that took one. The stuck listing stays zone-keyed: this
+    widens only what the contract holds out, never what a reader lists."""
     levels = levels or {}
     out = {}
     for name, deaths in _deaths_of(rows).items():
@@ -380,7 +417,7 @@ def avoided_zones(rows, levels=None) -> dict:
                 _zone_loop(name, zone_deaths, levels.get(name)) is not None
                 or _slow_zone_loop(name, zone_deaths, levels.get(name)) is not None
             )
-        }
+        } | _rover_zones(deaths, levels.get(name))
         if zones:
             out[name] = zones
     return out

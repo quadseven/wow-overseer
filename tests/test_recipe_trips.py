@@ -116,6 +116,23 @@ class EveryLadderRungTheTrainerSellsNow(unittest.TestCase):
         )
 
 
+class ASupplyCastIsBoughtWithItsRung(unittest.TestCase):
+    def test_smelt_tin_is_due_for_a_miner_holding_only_bronze(self):
+        # #2415: Smelt Tin (3304) is no rung, so a ladder walk alone never
+        # sent a miner to buy the bar its Bronze rung eats.
+        mining = craft.SKILL_IDS["mining"]
+        self.assertEqual(
+            (mining,),
+            guildjobs.recipes_due(60, RICH, {mining: (70, 150)}, {2659}, (mining,)),
+        )
+        self.assertEqual(
+            (),
+            guildjobs.recipes_due(
+                60, RICH, {mining: (70, 150)}, {2659, 3304}, (mining,)
+            ),
+        )
+
+
 class ARungNoTrainerSellsIsSkipped(unittest.TestCase):
     def test_every_ladder_at_every_value_with_an_empty_book(self):
         # The ladder walk now meets auto-learned and plan-taught rungs, which

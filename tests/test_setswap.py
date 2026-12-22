@@ -109,7 +109,7 @@ class TheExistingBankPlanFetchesTheUpgrade(unittest.TestCase):
             _bank_forecast=lambda names: types.SimpleNamespace(over_target={}),
             _campaign_waiting=lambda names: False,
             # The item plan is not consulted: every executor is off here (#2604).
-            _bank_plan_leaves=lambda names: ({}, False),
+            _bank_plan_leaves=lambda names: ({}, False, {}),
             # The item plan's bank routes are not consulted here (#2136).
             itemplan_route=itemplan_route,
             _itemplan_bank_routes=lambda names: itemplan_route.Routed(),

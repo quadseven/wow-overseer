@@ -1,9 +1,8 @@
-"""The acore_world loot and chest reads of the quest catalogue (#3768).
+"""The shared acore_world quest loot and chest queries (#3768).
 
-questcatalogue.py used to keep its own copy of the creature drop and chest
-SQL, beside a second copy in classquest.py. The catalogue now reads both
-through load(read, scope): one place owns the query text, and a fix such as
-the creature_questitem branch (#1931) lands once.
+The quest catalogue reads both queries through load(read, scope).
+The bridge uses the same queries for class quests and questers and supplies
+the item scope for each read.
 
 load(read, scope) takes the item ids a quest asks for and returns LootFacts,
 the rows of the two reads as the driver returned them. An empty scope reads
@@ -15,17 +14,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# `chance` is the percent a direct creature loot row gives the item, 0 where the
+# world does not say it per item (a reference group, a creature_questitem row,
+# a loot group row): 0 means unknown, never "never drops".
 DROP_SQL = (
-    "SELECT l.Item AS item, c.entry AS entry FROM acore_world.creature_loot_template l "
+    "SELECT l.Item AS item, c.entry AS entry, l.Chance AS chance "
+    "FROM acore_world.creature_loot_template l "
     "JOIN acore_world.creature_template c ON c.lootid = l.Entry WHERE l.Item IN ({ids}) "
-    "UNION SELECT r.Item, c.entry FROM acore_world.creature_loot_template l "
+    "UNION SELECT r.Item, c.entry, 0 FROM acore_world.creature_loot_template l "
     "JOIN acore_world.reference_loot_template r ON r.Entry = l.Reference "
     "JOIN acore_world.creature_template c ON c.lootid = l.Entry "
     "WHERE l.Reference <> 0 AND r.Item IN ({ids}) "
     # A quest-only drop can be listed in creature_questitem without an
     # ordinary loot-template row (Ghoul Rib for Ghoulish Effigy, #1931;
     # the same class the quester loot read fixed for quest 167).
-    "UNION SELECT qi.ItemId AS item, c.entry AS entry "
+    "UNION SELECT qi.ItemId AS item, c.entry AS entry, 0 "
     "FROM acore_world.creature_questitem qi "
     "JOIN acore_world.creature_template c ON c.entry = qi.CreatureEntry "
     "WHERE qi.ItemId IN ({ids})"

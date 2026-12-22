@@ -1,3 +1,4 @@
+import ast
 import unittest
 import os
 import pathlib
@@ -9,6 +10,30 @@ sys.path.insert(0, os.path.dirname(__file__))
 import test_orders  # noqa: E402,F401
 import orders  # noqa: E402
 import steps  # noqa: E402
+
+
+def _kinds_named(node):
+    """The expressions that name a move kind in one node of classquest.py."""
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Move":
+        return [k.value for k in node.keywords if k.arg == "kind"] or node.args[:1]
+    if isinstance(node, ast.Tuple) and len(node.elts) > 1:
+        return node.elts[:1] if getattr(node.elts[1], "id", "") == "quest" else []
+    if isinstance(node, ast.Compare):
+        left = getattr(node.left, "id", getattr(node.left, "attr", ""))
+        sides = node.comparators if left == "kind" else []
+        return [one for side in sides for one in getattr(side, "elts", [side])]
+    return []
+
+
+def kinds_made():
+    """Every move kind classquest.py can make, read from its source, so that a new
+    one is in this set the day it is written: the constants a Move is built with,
+    those a move option starts with (`(TURN_IN, quest, ...)`), and those a kind is
+    compared with."""
+    tree = ast.parse(pathlib.Path(classquest.__file__).read_text())
+    named = [name for node in ast.walk(tree) for name in _kinds_named(node)]
+    constants = {n.id for n in named if isinstance(n, ast.Name) and n.id.isupper()}
+    return {getattr(classquest, name) for name in constants}
 
 
 def move(kind, **values):
@@ -94,6 +119,48 @@ class ClassQuestStepsTests(unittest.TestCase):
             rows, [("Example", expected.command, "quest", expected.source)]
         )
 
+    def test_isle_orb_sends_the_click_as_a_crossing(self):
+        spot = classquest.Spawn(1, 184503, 0, 0, 0, "Orb")
+        result, rows = self.sent(move(classquest.ISLE_ORB, quest=42, spot=spot))
+        expected = orders.Order(
+            "Example",
+            "use-gameobject 184503",
+            "guildjobs:classquest-cross:Example",
+            "quest",
+        )
+        self.assertEqual(result, [expected])
+        self.assertEqual(
+            rows, [("Example", expected.command, "quest", expected.source)]
+        )
+
+    def test_every_kind_classquest_can_make_is_known(self):
+        """One it does not know fails here, not in the live comparison (#4400)."""
+        kinds = kinds_made()
+        # The kinds next_move's readers name today; the source may add to them.
+        self.assertLessEqual(
+            {
+                "take",
+                "hunt",
+                "turnin",
+                "use",
+                "blocked",
+                "abandon",
+                "cross",
+                "isle_orb",
+            },
+            kinds,
+        )
+        spot = classquest.Spawn(1, 123, 1, 0, 0, "Target")
+        use = classquest.Use(classquest.USE_OBJECT, targets=(123,))
+        for kind in sorted(kinds):
+            with self.subTest(kind=kind):
+                full = move(kind, quest=42, spot=spot, use=use, to_map=1, why="why")
+                result, rows = self.sent(full)
+                if kind == classquest.BLOCKED:
+                    self.assertEqual((result, rows), ("why", []))
+                else:
+                    self.assertEqual(len(rows), 1)
+
     def test_blocked_move_sends_nothing_and_returns_reason(self):
         blocked = move(classquest.BLOCKED, quest=42, why="missing trainer")
         result, rows = self.sent(blocked)
@@ -108,6 +175,7 @@ class ClassQuestStepsTests(unittest.TestCase):
             move(classquest.TURN_IN, quest=None),
             move(classquest.HUNT, quest=42, spot=None),
             move(classquest.HUNT, quest=None, spot=spot),
+            move(classquest.ISLE_ORB, quest=42, spot=None),
         )
         for quest_move in cases:
             with self.subTest(move=quest_move):
@@ -131,6 +199,11 @@ class ClassQuestStepsTests(unittest.TestCase):
             ),
             move(classquest.CROSS, quest=42, to_map=1),
             move(classquest.ABANDON, quest=42),
+            move(
+                classquest.ISLE_ORB,
+                quest=42,
+                spot=classquest.Spawn(1, 123, 0, 0, 0),
+            ),
         )
         verbs = set()
         for quest_move in cases:
@@ -169,7 +242,12 @@ from unittest import mock  # noqa: E402
 
 from test_guildsocial_bridge import bridge  # noqa: E402
 import guildcorps  # noqa: E402
+import guildjobs  # noqa: E402
 from test_classquest import class_plan, class_steps, who  # noqa: E402
+from test_classquest_gameobject_starters import (  # noqa: E402
+    blood_elf_warlock,
+    book as orb_book,
+)
 
 
 def planned_step(**over):
@@ -199,6 +277,16 @@ class TheShadowMode(unittest.TestCase):
         self.assertIn("Bigzug hunt match=false", line)
         self.assertIn("new=job/hunt-spawn creature:", line)
         self.assertIn("old=job/walk-to-spawn creature:", line)
+
+    def test_the_orb_matches_the_row_the_bridge_writes(self):
+        step, _doing, _note = guildjobs.class_step(
+            blood_elf_warlock(), orb_book(), [], 5000
+        )
+        self.assertEqual(
+            steps.shadow_line(step.move, step.rows),
+            "classquest executor: Test isle_orb match=true"
+            " new=quest/use-gameobject 184503 old=quest/use-gameobject 184503",
+        )
 
     def test_a_blocked_move_names_no_order_on_either_side(self):
         line = steps.shadow_line(move(classquest.BLOCKED, why="no spawn"), ())

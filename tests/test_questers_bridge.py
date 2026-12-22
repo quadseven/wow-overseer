@@ -119,6 +119,8 @@ class Pass:
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
+        # The crossing rows open on the realm; None is a count not read.
+        self.open_crossings = None
         self.tried = ()
         self.started, self.recorded, self.shared, self.asked = [], [], [], []
         self.self = types.SimpleNamespace(
@@ -131,6 +133,8 @@ class Pass:
         for method in (
             "_quester_ledger",
             "_quester_start",
+            "_start_quester_boats",
+            "_begin_quester_move",
             "_quester_death_loop_step",
             "_quester_may_sell",
             "_retry_held",
@@ -192,6 +196,8 @@ class Pass:
                 _quester_judged_write=self._write_judged,
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
+                _crossings_open=lambda: self.open_crossings,
+                _crossings_held=dict,
                 _fetch_quester_death_facts=self._death_facts,
                 _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
@@ -349,6 +355,9 @@ class TheQuesterPass(unittest.TestCase):
             _job_steps={},
             _quester_last={},
             _start_quester_step=lambda step, cap: started.append(step),
+        )
+        bridge_state._begin_quester_move = types.MethodType(
+            bridge.Bridge._begin_quester_move, bridge_state
         )
 
         first = questers.plan(cat, member, clock, 0.0)
@@ -724,6 +733,48 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(
             [(b.quest, b.reason) for b in recorded], [(3, questers.ENDER_MISSING)]
         )
+
+    def test_a_held_unique_reward_quest_the_plan_no_longer_reports_is_cleared_not_broken(
+        self,
+    ):
+        # A quest whose fixed unique reward is already owned is held by the
+        # plan, not marked broken (#3547). A stale memo from an earlier
+        # refusal must be cleared instead of re-emitted as a broken ledger row.
+        recorded = []
+        state = types.SimpleNamespace(_quester_unledgered=0.0)
+        ledger = {}
+        held = {5401: questers.REWARD_REFUSAL}
+        member = quester(
+            name="Mirra",
+            quest_log={5401: 1},
+            owned_unique_rewards={5401: 12846},
+        )
+
+        async def inline_to_thread(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            mock.patch.object(bridge.asyncio, "to_thread", new=inline_to_thread),
+            mock.patch.object(
+                bridge,
+                "_record_quest_broken",
+                side_effect=lambda row: recorded.append(row) or True,
+            ),
+        ):
+            asyncio.run(
+                bridge.Bridge._quester_ledger(
+                    state,
+                    member,
+                    types.SimpleNamespace(broken=()),
+                    held,
+                    ledger,
+                    {},
+                    0.0,
+                )
+            )
+
+        self.assertEqual(held, {})
+        self.assertEqual(recorded, [])
 
     def test_a_broken_quest_the_ledger_lost_is_written_again(self):
         # The ledger's own pass reads only the log: while the quest is still

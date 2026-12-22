@@ -55,9 +55,11 @@ def summary(pass_name: str, exc: BaseException) -> str | None:
 
 def log_pass_failure(log, pass_name: str, message: str) -> None:
     """Call inside an `except Exception:` block. A tagged read timeout logs one
-    warning line; anything else logs `message` with its traceback as before."""
+    warning line; anything else logs `message` with its traceback as before.
+    Either line is logged as the caller's, and the one without its exception
+    carries the failure as `pass_error`: passrecord.py counts it by both."""
     line = summary(pass_name, sys.exc_info()[1])
     if line is None:
-        log.exception(message)
+        log.exception(message, stacklevel=2)
     else:
-        log.warning(line)
+        log.warning(line, extra={"pass_error": line}, stacklevel=2)

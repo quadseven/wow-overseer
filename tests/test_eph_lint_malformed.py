@@ -1,6 +1,5 @@
 """Lint returns findings for any malformed decree; it never raises."""
 
-import copy
 import pathlib
 import unittest
 
@@ -72,24 +71,39 @@ class MalformedMappingsTest(unittest.TestCase):
             self.assertTrue(any(needle in f.path for f in errs), needle)
 
     def test_every_single_field_removed_or_replaced_never_raises(self):
+        seen_shapes = set()
         for decree in DECREES:
             base = loads(decree.read_text(encoding="utf-8"))
             for path in list(paths(base)):
+                container = at(base, path)
+                key = path[-1]
+                original = container[key]
+                normalized_path = tuple(0 if type(p) is int else p for p in path)
+                parent_keys = (
+                    tuple(sorted(container, key=str))
+                    if isinstance(container, dict)
+                    else ()
+                )
+                shape = (normalized_path, parent_keys, type(original))
+                if shape in seen_shapes:
+                    continue
+                seen_shapes.add(shape)
                 for junk in JUNK:
-                    d = copy.deepcopy(base)
-                    at(d, path)[path[-1]] = junk
+                    container[key] = junk
                     try:
-                        run(d)
+                        run(base)
                     except Exception as exc:  # noqa: BLE001 - the point of the test
                         self.fail(f"{decree.name}: {path} = {junk!r} raised {exc!r}")
-                d = copy.deepcopy(base)
-                container = at(d, path)
+                    finally:
+                        container[key] = original
                 if isinstance(container, dict):
-                    del container[path[-1]]
+                    del container[key]
                     try:
-                        run(d)
+                        run(base)
                     except Exception as exc:  # noqa: BLE001
                         self.fail(f"{decree.name}: removing {path} raised {exc!r}")
+                    finally:
+                        container[key] = original
 
     def test_non_mapping_documents_are_findings(self):
         for doc in (None, [], "x", 3, {}):

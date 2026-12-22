@@ -4,7 +4,7 @@ Pure module, same seam as bag_pressure.py, disposition.py and craft_supply.py:
 facts about held reagents in, a job mode and a sentence out. Nothing here talks
 to MySQL, to Discord or to the worldserver.
 
-WHY THIS EXISTS (infra#3696, the keystone of infra#3731). `job='craft'` is a
+WHY THIS EXISTS (tracker-5d5deae9, the keystone of tracker-a5cf68aa). `job='craft'` is a
 PERMISSION in mod_overseer.cpp's DriveCraft - "jobIt->second != 'craft'" skips
 anyone it was not told about - and the SAME column read one layer up stands the
 quest drive down for every non-quest value. So the two halves of a profession
@@ -40,7 +40,7 @@ sanctioned write path precisely because it asks `jobs.why_not` first.
 
 IT NEVER WRITES `travel_npc`, AND THAT IS A RULE RATHER THAN AN OVERSIGHT. This
 project has been burned repeatedly by a second writer for that column
-(infra#3703, infra#3708, infra#3728): a background pass that latches it pins
+(tracker-8cabd791, tracker-8352ce91, tracker-2ecc0e42): a background pass that latches it pins
 the family in a shop for half an hour. The only sanctioned writers are the
 existing economy passes. This module's whole output is a job mode.
 """
@@ -71,7 +71,7 @@ import professions
 # it did not, mod_overseer.cpp reads every non-quest value as "the quest drive
 # stands down, full stop, until each mode gets its own drive built". Setting
 # `farm` would stand the family down harder than `craft` does, with nothing in
-# its place. That is infra#3338's whole lesson, one mode along.
+# its place. That is tracker-f3ef4205's whole lesson, one mode along.
 #
 # `quest` is the mode that actually gathers, and the evidence is not a guess.
 # craft.py's own docstring records it: "GATHERING trades (mining, herbalism,
@@ -132,7 +132,7 @@ class Reagent:
 
 
 # ---------------------------------------------------------------------------
-# THE GATHERED REAGENT PER RECIPE (infra#3696).
+# THE GATHERED REAGENT PER RECIPE (tracker-5d5deae9).
 #
 # THIS IS NOT A THIRD COPY OF A MAP THAT ALREADY EXISTS TWICE. That was the
 # first thing checked, because `craft_supply.REAGENT` and
@@ -161,12 +161,12 @@ class Reagent:
 # `Spell.dbc`, NOT AGAINST A WIKI. That file (/azerothcore/env/dist/data/dbc/
 # Spell.dbc in the worldserver pod, 49839 records x 234 fields) is the one the
 # server itself loaded, so it cannot disagree with the world the family lives
-# in - the same source infra#3689 used to catch two wrong facts in the
+# in - the same source tracker-fedba3eb used to catch two wrong facts in the
 # Tailoring table, and the same one `acore_world` cannot substitute for
 # (`spell_dbc` holds 4492 override rows, none of them these, and
 # `skilllineability_dbc` is an empty shell). The parse was proved against a
 # known-good value before any new fact was read off it: spell 2963 resolves to
-# Reagent[0]=2589, ReagentCount[0]=2, which is exactly what infra#3689
+# Reagent[0]=2589, ReagentCount[0]=2, which is exactly what tracker-fedba3eb
 # established by hand. Reagent[] is fields 52-59 and ReagentCount[] 60-67.
 #
 # Every row here is cross-checked against the recipe note and its spell's
@@ -187,7 +187,7 @@ class Reagent:
 #   vendor row of any reagent below does.
 #
 #   THAT DISTINCTION IS LOAD-BEARING AND IT CORRECTS THE ISSUE'S OWN PROSE.
-#   infra#3696 and infra#3731 both state that none of the five live materials
+#   tracker-5d5deae9 and tracker-a5cf68aa both state that none of the five live materials
 #   is vendor-buyable. Six NPCs do in fact sell Peacebloom, twelve sell
 #   Bruiseweed, and one sells Linen Cloth. Every one of those rows is limited
 #   stock on a restock timer: 1 to 3 units every 3600 to 43200 seconds. A
@@ -228,13 +228,13 @@ class Reagent:
 #   the family roaming for an item the world will never drop. Filed as its own
 #   gap rather than papered over here.
 #
-#   THE BARS STAY ABSENT AND THE ORE HAS NOW ARRIVED (infra#3738 -> #3747 ->
+#   THE BARS STAY ABSENT AND THE ORE HAS NOW ARRIVED (tracker-e2e899e1 -> #3747 ->
 #   #3748). The obvious fix was to name a smelt spell in `craft_spell` and let
 #   DriveCraft cast it, since smelting is the same SPELL_EFFECT_CREATE_ITEM
 #   shape as everything else here. Checked against the running worldserver's own
 #   Spell.dbc, that alone does not work: EVERY smelt spell in the game carries
 #   `RequiresSpellFocus = 3`, which SpellFocusObject.dbc resolves to "Forge",
-#   and DriveCraft casts in place. So infra#3747 added the focus field and left
+#   and DriveCraft casts in place. So tracker-e977da5e added the focus field and left
 #   BOTH the bars and the ore out of this table, with an explicit reason for the
 #   ore: "adding Copper Ore here would make Grog read as SHORT and send the
 #   whole family mining for something he still could not turn into a bar, which
@@ -243,7 +243,7 @@ class Reagent:
 #
 #   THIS IS THAT CHANGE, SO THAT REASONING INVERTS - and it inverts completely
 #   rather than partially, which is the bit worth being precise about. The
-#   deadlock infra#3747 feared needs BOTH halves to be true: the ore must be
+#   deadlock tracker-e977da5e feared needs BOTH halves to be true: the ore must be
 #   judgeable AND the ore must be useless. `bridge._forge_once` walks the
 #   leader to a spawned Forge and `craft.RECIPES` now carries Smelt Copper, so
 #   the second half is false: a mining trip that comes back with Copper Ore
@@ -305,7 +305,7 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     3865: (Reagent(4338, "Mageweave Cloth", 4),),
     18401: (Reagent(14047, "Runecloth", 4),),
     # FIRST AID - the same Linen the bolts want, which is the competition
-    # infra#3731 names between Tailoring and First Aid for one material.
+    # tracker-a5cf68aa names between Tailoring and First Aid for one material.
     # Nothing here arbitrates that; both simply read as short at once, and one
     # gathering trip answers both. And it is not a hypothetical competition:
     # live on 2026-09-13 the whole family held ONE Linen Cloth between them
@@ -342,7 +342,7 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     3945: (Reagent(2838, "Heavy Stone", 1),),
     12585: (Reagent(7912, "Solid Stone", 2),),
     19788: (Reagent(12365, "Dense Stone", 2),),
-    # MINING - the ore a smelt consumes, which is the entry infra#3747 wrote
+    # MINING - the ore a smelt consumes, which is the entry tracker-e977da5e wrote
     # down as deferred and this change lands (see the block above). Copper Ore
     # is gathered exactly the way Rough Stone is - 14 `gameobject_loot_template`
     # rows, the copper veins the family's two miners already walk past - so a
@@ -350,6 +350,10 @@ GATHERED: dict[int, tuple[Reagent, ...]] = {
     # the family at the same time. The Copper BAR this produces is not here and
     # must not be: it comes off a cast, not a walk.
     2657: (Reagent(2770, "Copper Ore", 1),),
+    # Smelt Tin (#2415), the Bronze rung's supply cast: Tin Ore is gathered
+    # the same way, and the Tin BAR it produces is not here for the same
+    # reason the Copper Bar is not.
+    3304: (Reagent(2771, "Tin Ore", 1),),
     fireplan.SMELT_SPELL: (
         Reagent(fireplan.DARK_IRON_ORE, "Dark Iron Ore", fireplan.ORE_PER_BAR),
     ),
@@ -582,6 +586,51 @@ def casts_in_hand(craft_spell: int, held: dict) -> int | None:
     )
 
 
+# WHAT A SMELT EATS THAT NO GATHERING TRIP RETURNS (#2415). Smelt Bronze
+# (2659) eats 1x Copper Bar (2840) and 1x Tin Bar (3576), both off a cast,
+# so GATHERED cannot judge it: `casts_in_hand` answered None, the errand
+# choice read that as ore for 0 casts, and the Bronze rung was never cast
+# at all. Not GATHERED, for BAG_FEED's reason: a bar comes off a cast, not
+# a walk, so a miner short of one must not send the family gathering for it.
+SMELT_FED: dict[int, tuple[Reagent, ...]] = {
+    2659: (Reagent(2840, "Copper Bar", 1), Reagent(3576, "Tin Bar", 1)),
+}
+# The supply cast for each bar Smelt Bronze eats, Tin first (#2415): the bar
+# entry, then the smelt that makes it. Smelt Copper (2657) is the rung below
+# Bronze and auto-learned; Smelt Tin (3304) is craft.RUNG_SUPPLY's.
+_BRONZE_SUPPLY = ((3576, 3304), (2840, 2657))
+
+
+def _smelt_casts(spell: int, held: dict) -> int:
+    """Casts of a smelt the bags allow: its bars, else its gathered ore."""
+    fed = SMELT_FED.get(int(spell or 0))
+    if fed:
+        return min(int(held.get(r.entry, 0) or 0) // r.per_cast for r in fed)
+    return casts_in_hand(spell, held) or 0
+
+
+def _bronze_supply(name: str, smelt: int, held: dict):
+    """(spell, why) for the bar Smelt Bronze is missing, or (0, '').
+
+    A bar is supplied only while none is in hand and its ore is: one Tin Bar
+    in the bags is a Bronze cast waiting, not a reason to smelt Tin down to
+    the last ore, and a miner with neither bar nor ore keeps its craft
+    errand the way a miner with no Copper Ore always has. Any other smelt
+    has no supply cast.
+    """
+    if smelt != 2659:
+        return 0, ""
+    for bar, supply in _BRONZE_SUPPLY:
+        label = next(r.label for r in SMELT_FED[2659] if r.entry == bar)
+        ore = casts_in_hand(supply, held) or 0
+        if int(held.get(bar, 0) or 0) < 1 and ore >= 1:
+            return supply, (
+                "%s smelts (spell %d, ore for %d cast(s)) first: Smelt Bronze "
+                "(2659) eats a %s and none is in hand" % (name, supply, ore, label)
+            )
+    return 0, ""
+
+
 def town_stop_crafts(standing: dict, held_by: dict) -> dict:
     """name -> craft_spell of the smelts worth a forge walk on a town stop.
 
@@ -593,7 +642,7 @@ def town_stop_crafts(standing: dict, held_by: dict) -> dict:
     for name, spell in standing.items():
         if craft.focus_for(spell) not in craft.FOCUS_AIMS:
             continue
-        if casts_in_hand(spell, held_by.get(name, {})):
+        if _smelt_casts(spell, held_by.get(name, {})):
             out[name] = spell
     return out
 
@@ -1023,9 +1072,27 @@ def _crew_entries(spend) -> set:
 
 def feeds(craft_spell: int) -> tuple:
     """The reagents a stand on this recipe counts: GATHERED, then BAG_FEED,
-    then an Enchanting rung's or rod's DISENCHANT_FED (#2411)."""
+    an Enchanting rung's or rod's DISENCHANT_FED (#2411), then a smelt's
+    bars (#2415)."""
     spell = int(craft_spell or 0)
-    return GATHERED.get(spell) or BAG_FEED.get(spell) or DISENCHANT_FED.get(spell, ())
+    return (
+        GATHERED.get(spell)
+        or BAG_FEED.get(spell)
+        or DISENCHANT_FED.get(spell)
+        or SMELT_FED.get(spell, ())
+    )
+
+
+def _smelt_entries(spell) -> set:
+    """Every entry the smelt choice reads: its ore, and for Smelt Bronze
+    both bars and the ore behind each supply cast (#2415)."""
+    spell = int(spell or 0)
+    out = {r.entry for r in GATHERED.get(spell, ())}
+    out.update(r.entry for r in SMELT_FED.get(spell, ()))
+    if spell == 2659:
+        for _bar, supply in _BRONZE_SUPPLY:
+            out.update(r.entry for r in GATHERED.get(supply, ()))
+    return out
 
 
 def reagents_to_count(
@@ -1062,9 +1129,8 @@ def reagents_to_count(
         wanted.add(bolt.entry)
         wanted.update(r.entry for r in GATHERED.get(weave, ()))
     wanted.update(_crew_entries(spend))
-    for spell in (spend, craft.smelt_errand(name, skills, primaries)):
-        for reagent in GATHERED.get(int(spell or 0), ()):
-            wanted.add(reagent.entry)
+    wanted.update(r.entry for r in GATHERED.get(int(spend or 0), ()))
+    wanted |= _smelt_entries(craft.smelt_errand(name, skills, primaries))
     trades = professions.assigned(name) if primaries is None else primaries
     if bags_wanted > 0 and "tailoring" in trades:
         wanted.update((BOLT_OF_LINEN, LINEN_CLOTH))
@@ -1192,6 +1258,25 @@ def _unheld_why(name: str, spell: int) -> str:
     )
 
 
+def _smelt_choice(name, skills, held, primaries, known, dark_iron_enabled, spend):
+    """(smelt, supplying, refusal): the smelt this character may cast, with
+    Smelt Bronze's supply cast first (#2415), or the Errand that refuses it
+    - a trainer recipe not held, or Dark Iron while it is disabled."""
+    smelt = craft.smelt_errand(name, skills, primaries)
+    if smelt and not craft.holds(smelt, known):
+        return 0, "", Errand(name=name, spell=spend, why=_unheld_why(name, smelt))
+    if smelt == fireplan.SMELT_SPELL and not dark_iron_enabled:
+        return (
+            0,
+            "",
+            Errand(name=name, spell=spend, why="Dark Iron smelting is disabled"),
+        )
+    supply, supplying = _bronze_supply(name, smelt, held)
+    if supply and not craft.holds(supply, known):
+        return 0, "", Errand(name=name, spell=spend, why=_unheld_why(name, supply))
+    return supply or smelt, supplying, None
+
+
 def _spend_or_smelt(
     name: str,
     skills: dict,
@@ -1202,7 +1287,7 @@ def _spend_or_smelt(
 ) -> Errand:
     """Spend, or smelt? The choice `errand` makes after the bag errand.
 
-    THE ALTERNATION infra#3748 ASKED FOR, AND IT LIVES HERE RATHER THAN IN
+    THE ALTERNATION tracker-29f4693e ASKED FOR, AND IT LIVES HERE RATHER THAN IN
     `craft` FOR THE REASON THAT ISSUE GAVE: "a character holds one
     `craft_spell`, so something must choose when Grog smelts ore into bars and
     when he spends bars on bolts. This needs held-inventory counts that
@@ -1230,13 +1315,13 @@ def _spend_or_smelt(
         recipe waiting on a smelt.
       * Otherwise it spends. A miner who CAN craft, crafts.
 
-    WHY THE CRAFT WINS THE TIE RATHER THAN THE SMELT. infra#3731 is about the
+    WHY THE CRAFT WINS THE TIE RATHER THAN THE SMELT. tracker-a5cf68aa is about the
     crafting trades; Mining is the supply line, not the goal. A miner who can
     cast its real recipe should be casting it, and the bars it is not smelting
     this session are not lost - the ore keeps. The reverse preference would
     have every miner smelt down to its last ore before crafting anything, which
     maximises Mining and stalls Blacksmithing and Engineering, which is the
-    exact complaint infra#3738 was filed about wearing different clothes.
+    exact complaint tracker-e2e899e1 was filed about wearing different clothes.
 
     AND THE SMELT CANNOT STARVE THE CRAFT OF ITS OWN REAGENT, because the two
     never consume the same item. Copper Ore feeds only the smelt; Rough Stone
@@ -1262,11 +1347,11 @@ def _spend_or_smelt(
         if not craft.holds(spell, known):
             spend, weaving = 0, _unheld_why(name, spell)
             break
-    smelt = craft.smelt_errand(name, skills, primaries)
-    if smelt and not craft.holds(smelt, known):
-        return Errand(name=name, spell=spend, why=_unheld_why(name, smelt))
-    if smelt == fireplan.SMELT_SPELL and not dark_iron_enabled:
-        return Errand(name=name, spell=spend, why="Dark Iron smelting is disabled")
+    smelt, supplying, refusal = _smelt_choice(
+        name, skills, held, primaries, known, dark_iron_enabled, spend
+    )
+    if refusal is not None:
+        return refusal
 
     if not smelt:
         return Errand(
@@ -1279,12 +1364,12 @@ def _spend_or_smelt(
             % (name, spend),
         )
 
-    ore = casts_in_hand(smelt, held) or 0
+    ore = _smelt_casts(smelt, held)
     if ore < 1:
         return Errand(
             name=name,
             spell=spend,
-            why="%s could smelt with spell %d but holds ore for %d cast(s), so "
+            why="%s could smelt with spell %d but holds reagents for %d cast(s), so "
             "its craft errand (spell %d) stands and the gathering trip that "
             "restocks one restocks the other" % (name, smelt, ore, spend),
         )
@@ -1295,26 +1380,29 @@ def _spend_or_smelt(
             name=name,
             spell=smelt,
             smelting=True,
-            why="%s smelts (spell %d, ore for %d cast(s)) because no gathering "
-            "trip produces what its craft errand (spell %d) consumes - a "
-            "smelted bar or an own-crafted intermediate - so casting is the "
-            "only thing that can move it" % (name, smelt, ore, spend),
+            why=supplying
+            or "%s smelts (spell %d, reagents for %d cast(s)) because no "
+            "gathering trip produces what its craft errand (spell %d) "
+            "consumes - a smelted bar or an own-crafted intermediate - so "
+            "casting is the only thing that can move it"
+            % (name, smelt, ore, spend),
         )
     if casts < 1:
         return Errand(
             name=name,
             spell=smelt,
             smelting=True,
-            why="%s smelts (spell %d, ore for %d cast(s)) because its craft "
-            "errand (spell %d) has reagents for %d cast(s) - the ore is "
-            "here and the craft's own material is not"
+            why=supplying
+            or "%s smelts (spell %d, reagents for %d cast(s)) because its "
+            "craft errand (spell %d) has reagents for %d cast(s) - the "
+            "smelt's material is here and the craft's own is not"
             % (name, smelt, ore, spend, casts),
         )
     return Errand(
         name=name,
         spell=spend,
         why="%s spends rather than smelts: its craft errand (spell %d) has "
-        "reagents for %d cast(s) in hand, and the %d cast(s) of ore keep "
+        "reagents for %d cast(s) in hand, and the %d smelt cast(s) keep "
         "until it runs out" % (name, spend, casts, ore),
     )
 
@@ -1345,13 +1433,14 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
             thinnest_entry=bag[0].entry,
         )
 
-    fed = DISENCHANT_FED.get(spell)
+    fed = DISENCHANT_FED.get(spell) or SMELT_FED.get(spell)
     if fed:
         # AN ENCHANTER IS SAT DOWN, NEVER SENT OUT (#2411). Its errand is an
         # Enchanting rung or rod only while a cast of dust is in hand
         # (`_enchant_first`), and no gathering trip returns with dust, so a
         # short enchanter argues for nothing; a stocked one sits the family
-        # down to craft like any stocked crafter.
+        # down to craft like any stocked crafter. A bar-fed smelt (#2415)
+        # reads the same way: no gathering trip returns with a bar either.
         thin = min(fed, key=lambda r: int(held.get(r.entry, 0)) // r.per_cast)
         casts = int(held.get(thin.entry, 0)) // thin.per_cast
         stocked = casts >= STOCK_CASTS
@@ -1361,7 +1450,7 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
             verdict=STOCKED if stocked else UNJUDGED,
             casts=casts,
             thinnest=thin.label,
-            why="%s holds %d %s, enough for %d casts of Enchanting spell %d - "
+            why="%s holds %d %s, enough for %d casts of spell %d - "
             "%s"
             % (
                 name,
@@ -1371,7 +1460,7 @@ def stand(name: str, craft_spell: int, held: dict) -> Stand:
                 spell,
                 "enough to sit down for"
                 if stocked
-                else "disenchanting, not a gathering trip, fills it, so this "
+                else "a cast, not a gathering trip, fills it, so this "
                 "argues for neither",
             ),
             thinnest_entry=thin.entry,
@@ -1435,7 +1524,7 @@ def standing_mode(job_by_name: dict, exempt=()) -> str:
 
     A JOB IS FAMILY-WIDE BY CONSTRUCTION (jobs.py's docstring has the full
     argument: mod-overseer gates `new rpg` to the leader alone, so a per
-    character mode is infra#2812's 937-yard scatter one layer up). The column
+    character mode is tracker-1ab73de6's 937-yard scatter one layer up). The column
     is per row all the same, and a fan-out can land partially - `_set_job`
     itself counts written against called and reports the difference. So the
     rows CAN disagree, and when they do this module must not act: deciding a
@@ -1481,7 +1570,7 @@ def rhythm(stands, standing: str) -> Rhythm:
     `dungeon` while a campaign runs, `train` while somebody walks to a trainer,
     `rest` - this returns no mode at all. That is not caution for its own sake:
     the dungeon coordinator's SOLE trigger is the leader's `job` being
-    `dungeon` (mod-overseer#88/#144), so a pass that helpfully switched the
+    `dungeon` (tracker-da1b2fe7/tracker-f3c8be9f), so a pass that helpfully switched the
     family to `quest` mid-run would end the run. A background decision must
     never outrank a standing order it knows nothing about.
 
@@ -1491,12 +1580,12 @@ def rhythm(stands, standing: str) -> Rhythm:
     their own reagents on the same walk, so one trip serves all five at once.
     A crafting session is EXCLUSIVE: it produces nothing for a member who has
     no materials, and leaves them standing at a counter in exactly the silent
-    idle infra#3696 was filed about. So one short member is enough to make
+    idle tracker-5d5deae9 was filed about. So one short member is enough to make
     gathering the better use of everyone's time, while crafting has to earn
     every member before it is worth sitting the family down.
 
     Gathering is also never wasted, which is what makes that asymmetry cheap.
-    infra#3731 wants Skinning, Mining and Herbalism maxed too, and those climb
+    tracker-a5cf68aa wants Skinning, Mining and Herbalism maxed too, and those climb
     only while roaming; the same roaming earns the levels the higher-rank
     trainers need. An unnecessary gathering trip still makes progress on three
     of the professions the epic is about. An unnecessary crafting session makes
@@ -1591,7 +1680,7 @@ def report(plan: Rhythm) -> str:
     """One line for the log, naming what a person would otherwise have to run
     a query to discover.
 
-    THIS IS HALF THE DELIVERABLE, NOT DECORATION. infra#3696's own words: "a
+    THIS IS HALF THE DELIVERABLE, NOT DECORATION. tracker-5d5deae9's own words: "a
     character with a correct errand and no materials is indistinguishable from
     one with nothing to do", because DriveCraft's reagent pre-filter is a bare
     `continue`. So every pass says which characters are starved, of what, and
@@ -1938,6 +2027,7 @@ def take_requests(
     now: float,
     zone_minimums=None,
     listed=None,
+    names=(),
 ) -> list:
     """Route every request not already acted on; return the new routes.
 
@@ -1953,6 +2043,10 @@ def take_requests(
     none of falls back to a family member who holds the gathering trade - the
     inverse of `escalate_requests` - so the rhythm can vote gathering instead
     of holding job=craft on a purchase with nothing to buy.
+
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     _refresh(pending, requests, now)
     routed = []
@@ -1980,24 +2074,51 @@ def take_requests(
             base=base,
         )
         routed.append(pending[key])
-    _fallback_buy_routes(pending, listed, kinds, skills, held, now)
+    _fallback_buy_routes(pending, listed, kinds, skills, held, now, names)
     return routed
 
 
-def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> None:
+def _gatherers(route: Route, kinds, skills) -> list:
+    """The family members who hold the trade that gathers the route's reagent,
+    the route's own gatherer first and then its requester. Empty when no trade
+    gathers the reagent (a kill drop, or a non-trade item) or nobody holds it."""
+    kind = (kinds or {}).get(int(route.request.entry))
+    if kind is None or not skills:
+        return []
+    item_class, subclass = int(kind[0]), int(kind[1])
+    trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
+    if not trade:
+        return []
+    requester = route.request.character
+    return sorted(
+        (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
+        key=lambda name: (name != route.who, name != requester, name.casefold()),
+    )
+
+
+def _fallback_buy_routes(
+    pending, listed, kinds, skills, held, now: float, names=()
+) -> None:
     """Move an open buy route the house cannot answer to a family gatherer, once.
 
     The inverse of `escalate_requests`: a buy route open past GATHER_SECONDS
     whose reagent the house lists none of is routed to gather for a member who
     holds the trade, so the family leaves job=craft to gather it rather than
-    casting nothing while a purchase has nothing to buy. Written in place.
+    casting nothing while a purchase has nothing to buy. The member is the
+    route's own gatherer when it still holds the trade, and its base is kept
+    then, so gathering already counted is not rebased. Every open buy route
+    also carries whether the house was read and listed none of its reagent,
+    recomputed on every pass, because that is the fact `requested_stands`
+    needs the moment the route is routed rather than once the window has
+    passed (#3643). Written in place.
 
-    Every open buy route also carries whether the house was read and listed
-    none of its reagent, recomputed on every pass, because that is the fact
-    `requested_stands` needs the moment the route is routed rather than once
-    the window has passed (#3643).
+    `names` scopes the fallback to this family pass: a buy route owned by
+    another family is left in place and is not reassigned to one of this
+    family's gatherers.
     """
     for key, route in sorted(pending.items()):
+        if names and route.request.character not in names:
+            continue
         if route.closed or route.how != ROUTE_BUY:
             continue
         entry = int(route.request.entry)
@@ -2010,29 +2131,23 @@ def _fallback_buy_routes(pending, listed, kinds, skills, held, now: float) -> No
             continue
         if listed is not None and listed.get(entry, 0) > 0:
             continue  # the house lists it, keep buying
-        kind = kinds.get(entry)
-        if kind is None:
-            continue
-        item_class, subclass = int(kind[0]), int(kind[1])
-        trade = GATHER_TRADES.get(subclass, "") if item_class == TRADE_GOODS else ""
-        if not trade:
-            continue
-        holders = sorted(
-            (name for name, trades in skills.items() if int(trades.get(trade, 0)) > 0),
-            key=lambda name: (name != route.request.character, name.casefold()),
-        )
+        holders = _gatherers(route, kinds, skills)
         if not holders:
             continue
         who = holders[0]
+        if who == route.who:
+            base = route.base
+        elif who == route.request.character:
+            base = 0
+        else:
+            base = int(held.get((who, entry), 0))
         pending[key] = replace(
             route,
             how=ROUTE_GATHER,
             who=who,
             why="the house lists none of %s, so %s gathers it"
             % (route.request.label, who),
-            base=(
-                int(held.get((who, entry), 0)) if who != route.request.character else 0
-            ),
+            base=base,
         )
 
 
@@ -2062,20 +2177,44 @@ def settle_requests(pending, held: dict) -> list:
     return closed
 
 
-def escalate_requests(pending, now: float) -> list:
-    """Send every gather route open past GATHER_SECONDS to the house, once."""
+def escalate_requests(
+    pending, now: float, listed=None, kinds=None, skills=None, names=None
+) -> list:
+    """Send every gather route open past GATHER_SECONDS to the house, once.
+
+    When `names` is given, only routes owned by this family pass are touched:
+    `names` is the set of characters the pass read, and a route whose
+    requester is not among them belongs to another family's memo entry and is
+    left in place. An unrelated pass escalating a zero-stock gather route
+    owned elsewhere would rewrite another family's shared `_ClockMemo` and
+    rebaseline its gathered stock. When `names` is omitted, every open
+    overdue gather is bought, as it always was.
+
+    A route whose reagent the house lists none of (`listed` None, the house
+    not read, counts as none) stays a gather route while a family member can
+    gather it: buying would move the family to a purchase nothing can make,
+    and `take_requests` would route it straight back, rebasing what the
+    gatherer has collected. It is bought the pass the house lists it. The
+    route keeps its `who` and `base`, so the buy only changes how and why.
+    Without `kinds` and `skills` no family member is counted as a gatherer, so
+    every overdue gather is bought, as it always was.
+    """
     moved = []
     for key, route in sorted(pending.items()):
+        if names and route.request.character not in names:
+            continue
         if (
             route.closed
             or route.how != ROUTE_GATHER
             or now - route.since < GATHER_SECONDS
         ):
             continue
+        stocked = listed is not None and int(listed.get(route.request.entry, 0)) > 0
+        if not stocked and _gatherers(route, kinds, skills):
+            continue
         pending[key] = replace(
             route,
             how=ROUTE_BUY,
-            who=route.request.character,
             why="gathering had not answered it in %d hours, so it is bought"
             % (GATHER_SECONDS // 3600),
         )
@@ -2233,6 +2372,14 @@ CRAFT_WINDOW_IDLE = "idle"
 CRAFT_WINDOW_REASON_OPENED = "the cool-down passed and the crafter is free of runs"
 CRAFT_WINDOW_REASON_LENGTH = "the window reached its maximum length"
 CRAFT_WINDOW_REASON_GONE = "the crafter is no longer on the roster"
+# Box 4 of #2369: the crafter's Mining and Blacksmithing points (the
+# `character_skills` ids) are read when a window opens and when it closes, so
+# the log row of a window says what it gained. A window with no gain is a
+# named failure; a window with a missing read on either side is `unread`.
+CRAFT_WINDOW_POINT_SKILLS = {"mining": 186, "blacksmithing": 164}
+CRAFT_WINDOW_VERDICT_GAIN = "gain"
+CRAFT_WINDOW_VERDICT_NO_GAIN = "no gain"
+CRAFT_WINDOW_VERDICT_UNREAD = "unread"
 
 
 def craft_window_enabled(environ=None) -> bool:
@@ -2258,6 +2405,9 @@ class CraftWindow:
     ends: float | None = None
     last_end: float | None = None
     log: tuple = ()
+    # The crafter's points read when the standing window opened (None: not
+    # read, or no window stands).
+    points_start: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2270,6 +2420,9 @@ class CraftWindowFacts:
     in_run: bool = False
     armed: bool = False
     town_active: bool = False
+    # The crafter's points now, {"mining": n, "blacksmithing": n}; None when
+    # the read failed or the crafter has no row for a skill.
+    points: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2304,6 +2457,46 @@ def _craft_window_row(state: CraftWindow, start: float, end: float, reason: str)
         "end": end,
         "reason": reason,
     }
+
+
+def craft_window_points(value) -> dict | None:
+    """`value` as a complete points read, or None: every scheduled skill must
+    stand as a plain number, so a partial or junk read never counts."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for name in CRAFT_WINDOW_POINT_SKILLS:
+        got = value.get(name)
+        if isinstance(got, bool) or not isinstance(got, (int, float)):
+            return None
+        out[name] = int(got)
+    return out
+
+
+def _craft_window_closed_row(state: CraftWindow, row: dict, after) -> dict:
+    """The close row with the points proof: before, after, gain, verdict.
+
+    The verdict compares the two reads only. Either read missing is
+    `unread` (gain None), never a gain nobody saw; a gain of zero or less is
+    `no gain`, the failure box 4 names, and the row already carries the
+    window's start and end as its time range.
+    """
+    before = craft_window_points(state.points_start)
+    after = craft_window_points(after)
+    gain = None
+    verdict = CRAFT_WINDOW_VERDICT_UNREAD
+    if before is not None and after is not None:
+        gain = sum(after.values()) - sum(before.values())
+        verdict = (
+            CRAFT_WINDOW_VERDICT_GAIN if gain > 0 else CRAFT_WINDOW_VERDICT_NO_GAIN
+        )
+    return dict(
+        row,
+        points_before=before,
+        points_after=after,
+        gain=gain,
+        verdict=verdict,
+    )
 
 
 def _craft_window_logged(state: CraftWindow, row: dict) -> tuple:
@@ -2342,7 +2535,11 @@ def plan_craft_window(
             end, reason = float(state.ends), CRAFT_WINDOW_REASON_LENGTH
         else:
             end, reason = now, CRAFT_WINDOW_REASON_GONE
-        row = _craft_window_row(state, float(state.started), end, reason)
+        row = _craft_window_closed_row(
+            state,
+            _craft_window_row(state, float(state.started), end, reason),
+            facts.points,
+        )
         closed = CraftWindow(
             state.family,
             state.crafter,
@@ -2371,6 +2568,7 @@ def plan_craft_window(
         ends=ends,
         last_end=state.last_end,
         log=_craft_window_logged(state, row),
+        points_start=craft_window_points(facts.points),
     )
     return CraftWindowPlan(opened, row)
 
@@ -2398,6 +2596,7 @@ def craft_window_encode(state: CraftWindow) -> dict:
         "ends": state.ends,
         "last_end": state.last_end,
         "log": list(state.log),
+        "points_start": state.points_start,
     }
 
 
@@ -2426,6 +2625,9 @@ def craft_window_decode(family: str, value) -> CraftWindow:
         ends=num("ends"),
         last_end=num("last_end"),
         log=log,
+        points_start=craft_window_points(
+            value.get("points_start") if isinstance(value, dict) else None
+        ),
     )
 
 
@@ -2455,6 +2657,7 @@ def craft_window_page(rows, now: float) -> list:
                 "since": state.started if open_now else state.last_end,
                 "ends": state.ends if open_now else None,
                 "last_end": state.last_end,
+                "points_start": state.points_start if open_now else None,
                 "log": list(state.log),
             }
         )

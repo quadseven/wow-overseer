@@ -350,7 +350,12 @@ SQL are checked against a snapshot of the game databases
 - `free_backpack_slots: N` (1 to 16) deletes items from the highest used backpack slots of the
   world's own copy until N are free, so an `items` grant has a slot (the family carries full
   backpacks). It grants nothing and needs no ceiling by itself.
-- A grant (level, money, skills, spells, items) needs a `ceiling`, and a grant
+- `free_slots: N` (0 or more) fills the backpack and the worn general bags (item_template class 1,
+  subclass 0; a quiver or soul bag is no room) of the world's own copy with one-count grey vendor-junk
+  stacks down to exactly N free general slots. It runs after `free_backpack_slots` and `items`, so a
+  named grant keeps its slot, and it only fills: a count above the room the character has after its
+  grants is refused. The filler is a grant, so it needs a `ceiling`.
+- A grant (level, money, skills, spells, items, `free_slots` filler) needs a `ceiling`, and a grant
   above what the ceiling text allows is rejected.
 - At least one precondition and one check. This only stops a decree with no
   observations of one kind; whether the scenario is reached is shown by a run.
@@ -381,11 +386,15 @@ A ticket names its decree with one body line, `Proof: decree <id>`, on a line of
 its own. `python3 -m ephemeral due` lists the open `awaiting-live-check` issues
 in `quadseven/wow-overseer` and `quadseven/mod-overseer` whose Proof line names a
 decree that is on the default branch, proves that issue (either `proves` form),
-and has no files yet under `<results_dir>/<id>/` (no
-submission record and no result). A decree whose every batch was decided
+and no batch under `<results_dir>/<id>/` holds its
+slot. A decree whose every batch of the current version was decided
 `unclear` (an INVALID run, or fix presence unverified) posts nothing, so it comes
-due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A pending
-batch, any other outcome or an unreadable decision keeps it off the list. It
+due again until it has `MAX_UNCLEAR_BATCHES` (3) such batches (#3596). A decided
+batch of an older version (the batch record's `decree_sha256` is not the hash of
+the decree now on the default branch) holds nothing either, so a rewritten decree
+comes due again under the same id instead of needing a rename. A pending
+batch, any other outcome for the current version, or an unreadable decision keeps
+it off the list. It
 prints `owner/name#N <id>` oldest first and writes nothing.
 `submit --due N --control-history FILE` submits the first N due decrees (read from
 the default branch) with `--control auto`, one batch each. Each is tried as a dry
@@ -675,6 +684,21 @@ naming the container and image, and is deleted, so its node slot and quota come
 back on the same pass instead of at the Job's deadline. This reads the
 namespace's pods; if they cannot be read, the pass goes on without the check.
 
+A started Job whose pod the scheduler refuses for memory for longer than
+`unschedulable_grace_seconds` is suspended again, with the reason in its
+`eph/requeued` annotation. It is waiting, not lost: the rest of its batch stays
+queued, and it can start again from the next pass.
+
+A node's `max_worlds` of 0 drains it: nothing starts there, and its queued Jobs
+move to a node that admits them, as below. Use it for a node whose label,
+client-data claim or memory cannot hold a world, so its queue does not wait
+for the 24 hour age-out.
+
+When a node's entry moves to a new client-data claim, its queued Jobs still name
+the old claim, which no configured node names any more. Such a Job can never
+start where it is, so it moves the same way, to any node that admits it. A Job
+on a node listed in `never_nodes` stays where it is.
+
 A queued Job is bound to a node by its client-data claim, fixed at submit time,
 and a suspended Job's volumes cannot change. When the Job's own node refuses it
 for a node reason (at its world cap, short of disk, short of memory) and another
@@ -792,8 +816,12 @@ lines. The box is ticked only when every
 declared pair meets the decree rule (control `FAIL`, treatment `PASS`) and one
 checkbox uniquely matches its exact text or prefix and every completed run has
 a UTC start time. Missing or ambiguous boxes are reported without a body edit.
+When the box ticks, the comment opens with a `## Ticket evidence` section that
+quotes the box and the verdict, so the shared ticket evidence workflow, which
+trusts the configured App, closes the ticket once no box is left. A batch that
+falls short posts the table alone and the ticket stays open.
 `--dry-run` prints the exact comment and makes no issue changes. This command
-never closes an issue.
+never closes an issue; the shared workflow does.
 
 The runner config names each class template in `template_images`. A dated tag
 (`host/path:lean-<stamp>`) is used as written. `host/path:newest` makes `submit` list the

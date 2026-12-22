@@ -563,6 +563,7 @@ class TheAdapter(unittest.TestCase):
             "learnaim": learnaim,
             "guildwork": guildwork,
             "guildbank": guildbank,
+            "_TAB_WANT": guildbank.TabWant(),
             "_fetch_guild_bank_setup": lambda names: self.setup,
             "_natural_contributors": lambda cands, names: frozenset(cands),
             "TOWN_ERRAND_SETTLE_SECONDS": 60.0,
@@ -663,6 +664,37 @@ class TheAdapter(unittest.TestCase):
         asyncio.run(self.ns["_town_errand_once"](self.fam))
         return self.ns["_TOWN_ERRANDS"][("Bork", "Grug")]
 
+    def start_for_room(self, gap, waits, needed=True):
+        self.ns["_campaign_waiting"] = lambda names: True
+        self.ns["_bag_errand_needed"] = lambda *a: needed
+        self.ns["_released_floor_members"] = lambda names, store: frozenset()
+        self.ns["_mail_gear_holders"] = lambda names: {}
+        self.ns["_fetch_free_slots"] = lambda names: {"Bork": 0, "Grug": 9}
+        self.ns["_errand_sale_waits"] = lambda names, now: waits
+        self.set_off = []
+        self.ns["_note_errand_set_off"] = lambda *a: self.set_off.append(a)
+        ended = te.State(ended=self.now - gap)
+        return asyncio.run(
+            self.ns["_town_errand_start"](
+                self.fam, ended, ["Bork", "Grug"], "Grug", False, self.now, ""
+            )
+        )
+
+    def test_a_waiting_sale_starts_after_half_an_hour(self):
+        # #4485: a family held for bag room, its hold not yet released, waited
+        # out two hours with a dozen stacks a vendor would buy.
+        self.assertTrue(self.start_for_room(1800.0, waits=True).active)
+        self.assertEqual(
+            self.set_off, [(["Bork", "Grug"], te.BAG_PRESSURE_WHY, self.now)]
+        )
+
+    def test_nothing_to_sell_waits_the_two_hours(self):
+        self.assertFalse(self.start_for_room(7199.0, waits=False).active)
+        self.assertTrue(self.start_for_room(7200.0, waits=False).active)
+
+    def test_a_family_that_needs_no_room_is_not_sent(self):
+        self.assertFalse(self.start_for_room(1800.0, waits=True, needed=False).active)
+
     def test_the_family_is_sent_to_the_capital_and_held_in_town(self):
         state = self.tick()
         self.assertEqual(te.GO, state.phase)
@@ -696,6 +728,76 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual(te.DONE, state.phase)
         self.assertTrue(state.unlanded)
         self.assertEqual([("Grug", "at:0:100,100,10")], released)
+
+    def test_a_release_during_the_pass_is_not_written_over(self):
+        # #3731: the trade turn released the family's errand at 02:31:43 while
+        # a pass was under way, and the pass wrote its stale errand back. The
+        # errand then held the travel column until 02:48 with nobody at the
+        # hub, and the economy's vendor aim waited on it every pass.
+        released = []
+
+        async def _town_errand_release(names, leader, slot, label):
+            slot.unreserve("town errand")
+            released.append(leader)
+
+        self.fam._town_errand_release = _town_errand_release
+        state = self.tick()
+        self.assertTrue(state.active)
+        key = ("Bork", "Grug")
+        settle = self.fam._settled_positions
+
+        async def released_mid_pass(names):
+            # What _trade_turn_family writes, without the errand's lock.
+            self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+            self.fam.slot.unreserve("town errand")
+            return await settle(names)
+
+        self.fam._settled_positions = released_mid_pass
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(["Grug"], released)
+        self.assertEqual("-town errand", self.fam.slot.reserved[-1])
+
+    def unlanded_release_line(self):
+        """Drive the errand until its walk is released unlanded; the one
+        release line the pass logged."""
+        said = []
+
+        async def _town_errand_release(*a):
+            pass
+
+        self.fam._town_errand_release = _town_errand_release
+        self.ns["dataclasses"] = __import__("dataclasses")
+        self.ns["log"] = types.SimpleNamespace(
+            info=lambda fmt, *a: said.append(fmt % a if a else fmt)
+        )
+        state = self.tick()
+        while state.active:
+            state = self.tick(60.0)
+        self.assertTrue(state.unlanded)
+        released = [line for line in said if te.DID_NOT_LAND in line]
+        self.assertEqual(1, len(released), said)
+        return released[0]
+
+    def test_an_unlanded_release_names_what_held_the_leader(self):
+        # #4106: the module kept the leader on a fetch for a straggler, and
+        # the release line said only that the walk did not land.
+        self.ns["_walk_intent_signal"] = lambda leader: ("fetch", True)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module drove Grug on 'fetch' instead of the errand walk, so "
+            "the family goes back to its campaign",
+            line,
+        )
+
+    def test_an_unlanded_release_with_no_intent_reader_still_names_a_cause(self):
+        self.ns.pop("_walk_intent_signal", None)
+        line = self.unlanded_release_line()
+        self.assertIn(
+            "the module's intent book had no fresh walk for Grug, so the "
+            "family goes back to its campaign",
+            line,
+        )
 
     def test_an_aim_the_book_still_walks_is_never_handed_back(self):
         # A walk in the module's hand (`errand`) is the module's to finish or
@@ -807,6 +909,42 @@ class TheAdapter(unittest.TestCase):
     def test_a_member_with_no_free_slot_still_triggers_the_errand(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=0))
         self.assertTrue(state.active)
+
+    def test_no_free_slot_does_not_restart_a_walk_that_never_landed(self):
+        # #4106: the bag-room errand released unlanded was the run attempt's
+        # one try; a member at 0 free slots no longer restarts it.
+        said = []
+        names, _leader = self.ns["_family_of"](None)
+        self.ns["_campaign_waiting"] = lambda names: True
+        self.ns["_fetch_free_slots"] = lambda names: self.free_with(first=0)
+        self.ns["_bag_errand_needed"] = lambda *a: True
+        self.ns["log"] = types.SimpleNamespace(
+            info=lambda fmt, *a: said.append(fmt % a if a else fmt)
+        )
+        before = te.State(ended=self.now - te.UNLANDED_RETRY_SECONDS - 1, unlanded=True)
+        state = asyncio.run(
+            self.fam._town_errand_start(before, names, "Grug", False, self.now, "")
+        )
+        self.assertFalse(state.active)
+        self.assertEqual([], self.jobs)
+        self.assertTrue(any("waits for the run" in line for line in said), said)
+        self.assertTrue(any(te.BAG_PRESSURE_WHY in line for line in said), said)
+
+    def test_an_order_into_the_dungeon_starts_the_wait_again(self):
+        # #4500: the last errand is out of its window, but the queue sent the
+        # family in twelve minutes ago and the run has not opened yet.
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - 12 * 60
+        said = []
+        state = self.ended_errand_start(ended_ago=long_ago, said=said)
+        self.assertFalse(state.active)
+        self.assertEqual([], self.jobs)
+        self.assertTrue(any("18" in line or "19" in line for line in said), said)
+
+    def test_an_order_older_than_the_window_holds_no_errand(self):
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - long_ago
+        self.assertTrue(self.ended_errand_start(ended_ago=long_ago).active)
 
     def test_a_member_below_the_comfortable_floor_does_not(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=2))
@@ -1891,6 +2029,25 @@ class TheFloorSaleCooldown(unittest.TestCase):
         self.assertEqual("", self._start(60.0, True))
 
 
+class WhatATripWouldSell(unittest.TestCase):
+    """townerrand.sale_waits: no second trip for stacks the last one kept."""
+
+    def test_nothing_to_sell_is_no_trip(self):
+        self.assertFalse(te.sale_waits(0, None, False))
+        self.assertFalse(te.sale_waits(0, 13, True))
+
+    def test_a_stack_and_no_known_trip_is_one(self):
+        self.assertTrue(te.sale_waits(1, None, False))
+
+    def test_a_trip_that_sold_nothing_needs_a_larger_count(self):
+        self.assertFalse(te.sale_waits(13, 13, False))
+        self.assertFalse(te.sale_waits(12, 13, False))
+        self.assertTrue(te.sale_waits(14, 13, False))
+
+    def test_a_trip_that_sold_something_may_go_again_for_the_rest(self):
+        self.assertTrue(te.sale_waits(5, 13, True))
+
+
 class ARunMakesTheBagsNewForTheCooldown(unittest.TestCase):
     """#2116. wow-dev 2026-11-09: Zug's run ended 04:12 with members at 0 to 3
     free slots, the last errand had ended 03:11, and the two hour cooldown kept
@@ -2214,6 +2371,28 @@ class TheRunWait(unittest.TestCase):
             0.0, te.run_wait_until(self.ended(), 200.0, run_queued=True, no_room=True)
         )
         self.assertEqual(0.0, te.run_wait_until(te.State(), 200.0, run_queued=True))
+
+    def test_the_order_into_the_dungeon_starts_the_window_again(self):
+        now = 100.0 + te.RUN_WAIT_SECONDS + 60.0
+        for no_room in (False, True):
+            until = te.run_wait_until(
+                self.ended(),
+                now,
+                run_queued=True,
+                no_room=no_room,
+                ordered=now - 720.0,
+            )
+            self.assertEqual(now - 720.0 + 1800.0, until)
+
+    def test_an_order_without_a_queued_run_or_out_of_its_window_is_no_wait(self):
+        now = 100.0 + 2 * te.RUN_WAIT_SECONDS
+        for queued, ordered in ((False, now - 60.0), (True, now - 1800.0)):
+            self.assertEqual(
+                0.0,
+                te.run_wait_until(
+                    self.ended(), now, run_queued=queued, ordered=ordered
+                ),
+            )
 
     def test_the_window_is_thirty_minutes_and_env_tunable(self):
         self.assertEqual(1800.0, te.RUN_WAIT_SECONDS)

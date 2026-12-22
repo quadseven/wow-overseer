@@ -13,8 +13,9 @@
 #
 #   - initializes mod-overseer if it is missing, and warns when the checked
 #     out commit is not the one this commit pins (CI tests the pin);
-#   - reads `test-cmd` out of check.yml's unittest job and runs exactly that,
-#     so there is no second copy here to drift from CI;
+#   - reads `test-cmd` out of check.yml's unittest job and runs that command
+#     with the hosted three-shard selector stripped, so local runs the full
+#     suite and there is no second copy here to drift from CI;
 #   - sets CI=true as the runner does, so a test gated on CI fails instead of
 #     skipping when its dependency is missing.
 #
@@ -63,6 +64,14 @@ job_value() {
   printf '%s\n' "$value"
 }
 
+# CI's unittest job is a three-shard matrix (#3853); this local wrapper runs
+# the complete suite. Strip the hosted-only selector suffix from the command
+# CI runs, so both read the same check.yml line and neither keeps a copy.
+local_unittest_cmd() {
+  job_value unittest test-cmd \
+    | sed -E 's/ --shards [0-9]+ --shard \$\{\{ matrix\.shard \}\}$//'
+}
+
 ruff_cmd() {
   local version
   version="$(job_value lint ruff-version)"
@@ -94,7 +103,7 @@ run_unittest() {
   command -v python3 >/dev/null || die "python3 is not on PATH (compile_check.py runs on it, as in CI)"
   ensure_submodule
   local cmd
-  cmd="$(job_value unittest test-cmd)"
+  cmd="$(local_unittest_cmd)"
   echo "== unittest: $cmd"
   # The same string CI's Test step runs, from this checkout's own tracked
   # check.yml, under the shell flags GitHub's runner uses for a run step.
@@ -126,7 +135,7 @@ case "$mode" in
     ;;
   print)
     # Assigned first so a failed read exits here instead of printing blank.
-    test_cmd="$(job_value unittest test-cmd)"
+    test_cmd="$(local_unittest_cmd)"
     ruff="$(ruff_cmd)"
     printf 'unittest: %s\n' "$test_cmd"
     printf 'ruff: %s\n' "$ruff"
