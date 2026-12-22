@@ -44933,11 +44933,12 @@ def _crossings_open():
 _CROSSINGS_ENDED_SQL = (
     "SELECT o.id, o.target_name, o.command, o.status, o.detail, "
     "UNIX_TIMESTAMP(o.updated_at) AS ended FROM ("
-    + " UNION ALL ".join(["SELECT CONCAT('guildjobs:', %s, ':') AS head"]
-                         * len(guildjobs.CROSS_ACTIONS))
-    + ") a JOIN overseer_snapshot s "
+    # One for each of guildjobs.CROSS_ACTIONS.
+    "SELECT %s AS action UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s "
+    "UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s"
+    ") a JOIN overseer_snapshot s "
     "JOIN overseer_command o FORCE INDEX (idx_source_created) "
-    "ON o.source = CONCAT(a.head, s.name) "
+    "ON o.source = CONCAT('guildjobs:', a.action, ':', s.name) "
     "AND o.created_at > NOW() - INTERVAL %s DAY "
     "WHERE o.status IN ('applied', 'unchanged')"
 )
