@@ -59,6 +59,12 @@ leads, and the run row and a chat line credit the proposer ("Auren's Deadmines
 group is heading in"). A member no longer free withdraws; a surplus yes is
 declined. Nothing here seats anyone who did not say yes.
 
+A DOOR OPENER BESIDE THE CORE FRAGMENT'S SEEKER (#4101). The fragment lies
+behind Blackrock Depths' Shadowforge gates, so an ask there with a member on
+Attunement to the Core in its party draws a yes from a free guildmate who opens
+them (guildrun.opens_lock), in a damage seat. With none free the run goes
+anyway, and Formation.opener says so.
+
 PURE: rows in, a Pass out. The bridge reads, writes the rows and the chat lines,
 and writes the finder row exactly as the old coordinator did.
 """
@@ -1202,6 +1208,9 @@ class Formation:
     said: str
     # Seated members from outside the guild (guildpug, #591).
     pugs: tuple = ()
+    # Who opens the gate before the Core Fragment, or that nobody does; ""
+    # when nobody in the party is after the fragment (_opener_words).
+    opener: str = ""
 
     @property
     def key(self) -> str:
@@ -1340,12 +1349,55 @@ def _with_key(chosen: list, yes: list, free: dict, door) -> list | None:
     return None
 
 
-def seat(ask: Ask, answers: list, free: dict, door, faction: str):
+def _unopened(party, door, holders) -> guildrun.Lock | None:
+    """The lock inside `door` that nobody in `party` opens, when one of them is
+    in `holders` (_fragment_holders) and so needs what lies behind it."""
+    lock = guildrun.lock_of(door)
+    if lock is None or not any(m.name in holders for m in party):
+        return None
+    return None if any(guildrun.opens_lock(m, lock) for m in party) else lock
+
+
+def _with_opener(chosen: list, yes: list, free: dict, door, holders) -> list:
+    """`chosen`, with the last damage seat a yes holds given to a yes that opens
+    the lock before the Core Fragment. Unchanged when the party needs none, no
+    such yes was said, or only holders and the asker sit in the damage seats."""
+    lock = _unopened([m for m, _a in chosen], door, holders)
+    if lock is None:
+        return chosen
+    opener = next(
+        (
+            (free[a.member], a)
+            for a in yes
+            if a.role == DPS
+            and free[a.member].deals_damage()
+            and guildrun.opens_lock(free[a.member], lock)
+        ),
+        None,
+    )
+    if opener is None:
+        return chosen
+    for i in range(len(chosen) - 1, 1, -1):
+        member, answer = chosen[i]
+        if answer is not None and member.name not in holders:
+            return chosen[:i] + [opener] + chosen[i + 1 :]
+    return chosen
+
+
+def _fits(chosen: list, door, faction: str) -> bool:
+    """Whether the levels of everyone but the helpers fit the door."""
+    levels = [m.level for m, a in chosen if not _helping(a)]
+    return bool(guildrun.fitting_doors(levels, [door], faction))
+
+
+def seat(ask: Ask, answers: list, free: dict, door, faction: str, holders=frozenset()):
     """(Composition, seated answers, declined answers, helpers) from the
     asker and its yeses only, or None when they do not seat a group.
 
     `free` is name -> Member for the members free right now. The asker takes
-    the seat its tree plays; the tank leads.
+    the seat its tree plays; the tank leads. `holders` are the names after the
+    Core Fragment (_fragment_holders): one in the party seats a yes that opens
+    the way to it, unless that would leave the party unfit for the door.
     """
     asker = free.get(ask.asker)
     if asker is None:
@@ -1357,8 +1409,10 @@ def seat(ask: Ask, answers: list, free: dict, door, faction: str):
     chosen = _with_key(chosen, yes, free, door)
     if chosen is None:
         return None
-    beneficiaries = [m.level for m, a in chosen if not _helping(a)]
-    if not guildrun.fitting_doors(beneficiaries, [door], faction):
+    opened = _with_opener(chosen, yes, free, door, holders)
+    if _fits(opened, door, faction):
+        chosen = opened
+    elif not _fits(chosen, door, faction):
         return None
     used = {a.id for _m, a in chosen if a is not None}
     helper_names = tuple(m.name for m, a in chosen if _helping(a))
@@ -1499,9 +1553,9 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
     free = board.free
     for ask in still:
         door = board.doors[ask.target]
-        seated = seat(
-            ask, board.current(ask), free, door, board.factions.get(ask.guild, "")
-        )
+        holders = _fragment_holders(board, door)
+        faction = board.factions.get(ask.guild, "")
+        seated = seat(ask, board.current(ask), free, door, faction, holders)
         if seated is None:
             continue
         if not can_form or form is not None:
@@ -1523,8 +1577,48 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
             helpers=helpers,
             said=formed_line(ask.asker, speaker, door),
             pugs=pugs,
+            opener=_opener_words(board, ask.guild, comp.members, door, holders),
         )
     return form, filled
+
+
+def _fragment_holders(board: _Board, door) -> frozenset:
+    """The free members after the Core Fragment behind `door` (Need.attunement)."""
+    return frozenset(
+        name
+        for name, needs in board.needs.items()
+        if any(n.attunement and n.keyword == door.keyword for n in needs)
+    )
+
+
+def _opener_words(board: _Board, guild: str, party, door, holders) -> str:
+    """One line on the gate before the Core Fragment for a party with a member
+    after it: who opens it, or why nobody does. "" for any other party."""
+    lock = guildrun.lock_of(door)
+    seekers = ", ".join(m.name for m in party if m.name in holders)
+    if lock is None or not seekers:
+        return ""
+    if _unopened(party, door, holders) is None:
+        opener = next(m for m in party if guildrun.opens_lock(m, lock))
+        return guildrun.lock_words(opener, lock)
+    unseated = sorted(
+        m.name for m in _free_guildmates(board, guild) if guildrun.opens_lock(m, lock)
+    )
+    why = (
+        "%s could and has no seat in this group" % ", ".join(unseated)
+        if unseated
+        else "nobody free in %s does" % guild
+    )
+    return (
+        "no member opens %s (%s or Lockpicking %d), so %s cannot reach the Core Fragment; %s"
+        % (
+            lock.gate,
+            lock.key_name,
+            lock.skill,
+            seekers,
+            why,
+        )
+    )
 
 
 def _open_seats(ask: Ask, current: list) -> list:
@@ -1573,23 +1667,18 @@ def _candidates(board: _Board, ask: Ask, open_seats: list, spoken: set) -> list:
     return options
 
 
-def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
-    """Up to ANSWERS_PER_PASS new yeses to one ask; each answerer joins
-    `spoken`."""
+def _picks(board: _Board, ask: Ask, spoken: set) -> list:
+    """(role, name, stance, need) of up to ANSWERS_PER_PASS members who say yes
+    to this ask now, an opener among them when the party needs one."""
     door = board.doors[ask.target]
     current = board.current(ask)
     open_seats = _open_seats(ask, current)
     helpers = sum(1 for a in current if a.state == YES and a.stance == HELPS)
     carriers = sum(1 for a in current if a.state == YES and a.stance == CARRIES)
-    out = []
-    # Lines already chosen for another helper on this ask are avoided too, so
-    # two helpers never emit the same nonempty sentence (#3683); both keep
-    # their yes replies. `said` carries each member's own recent wording.
-    chosen: list = []
-    for _scarce, _neg, name, mate, stance, need in _candidates(
-        board, ask, open_seats, spoken
-    ):
-        if len(out) >= ANSWERS_PER_PASS:
+    options = _candidates(board, ask, open_seats, spoken)
+    picks = []
+    for _scarce, _neg, name, mate, stance, need in options:
+        if len(picks) >= ANSWERS_PER_PASS:
             break
         role = _seat_for(mate.member, open_seats, door)
         if not role or (stance == HELPS and helpers >= MAX_HELPERS):
@@ -1601,6 +1690,58 @@ def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
         open_seats.remove(role)
         helpers += 1 if stance == HELPS else 0
         carriers += 1 if stance == CARRIES else 0
+        picks.append((role, name, stance, need))
+    return _with_opener_pick(board, ask, options, picks)
+
+
+def _with_opener_pick(board: _Board, ask: Ask, options: list, picks: list) -> list:
+    """`picks`, with a free opener of the lock before the Core Fragment when the
+    party they make has a member after it and nobody who opens it.
+
+    The opener takes the place of the last damage dealer picked now. When the
+    damage seats were filled by earlier yeses it says a yes beside them, and
+    `seat` gives it one of their seats. Only a member the door's band fits
+    (NEED) is asked: it is no helper or carry beyond the group's own limits."""
+    door = board.doors[ask.target]
+    holders = _fragment_holders(board, door)
+    free = board.free
+    names = [ask.asker]
+    names += [a.member for a in board.current(ask) if a.state == YES]
+    names += [name for _role, name, _stance, _need in picks]
+    party = [free[n] for n in names if n in free]
+    lock = _unopened(party, door, holders)
+    if lock is None:
+        return picks
+    opener = next(
+        (
+            (DPS, name, stance, need)
+            for _scarce, _neg, name, mate, stance, need in options
+            if stance == NEED
+            and name not in board.lent
+            and mate.member.deals_damage()
+            and guildrun.opens_lock(mate.member, lock)
+        ),
+        None,
+    )
+    if opener is None:
+        return picks
+    for i in range(len(picks) - 1, -1, -1):
+        role, name, _stance, _need = picks[i]
+        if role == DPS and name not in holders:
+            return picks[:i] + [opener] + picks[i + 1 :]
+    return picks + [opener]
+
+
+def _answers_to(board: _Board, ask: Ask, spoken: set) -> list:
+    """The new yeses to one ask (_picks), each worded; each answerer joins
+    `spoken`."""
+    door = board.doors[ask.target]
+    out = []
+    # Lines already chosen for another helper on this ask are avoided too, so
+    # two helpers never emit the same nonempty sentence (#3683); both keep
+    # their yes replies. `said` carries each member's own recent wording.
+    chosen: list = []
+    for role, name, stance, need in _picks(board, ask, spoken):
         said = board.said.get(name, ())
         if isinstance(said, Mapping):
             avoid = {**said, **{line: 0 for line in chosen}}

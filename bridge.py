@@ -5514,6 +5514,13 @@ async def _member_loop_needs(mates, held, needs, doors) -> dict:
     return out
 
 
+def _say_opener(ask, words: str) -> None:
+    """Log who opens the gate before the Core Fragment for a run with a member
+    after it, or that nobody does (guildsocial.Formation.opener, #4101)."""
+    if words:
+        log.info("guild run %s: %s", ask.guild, words)
+
+
 def _note_riders(form, needs) -> None:
     """Remember each member seated in a formed run for a rare node."""
     riders = _RIDERS
@@ -29411,6 +29418,8 @@ class Bridge(discord.Client):
                      ", ".join(social.form.composition.names),
                      " (%s)" % key_said if key_said else "") if run_id else "",
                  "; " + "; ".join(social.notes) if social.notes else "")
+        if run_id:
+            _say_opener(social.form.ask, social.form.opener)
         recipe = (guildrun.door_recipe(
             social.form.door, facts.get("recipes", {}).get(social.form.ask.guild),
             social.form.composition.levels) if run_id else "")
