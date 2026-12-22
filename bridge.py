@@ -4376,14 +4376,15 @@ def _drop_floor_relief(names):
             del _FLOOR_RELIEF_SALES[key]
 
 
-def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keeps):
+def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keeps,
+                              refused):
     """(gear rows, fits, queued sales) of the common gear at the floor (#4485).
 
     `_SURPLUS_GEAR_SQL` starts at uncommon, so the relief never saw a common
     piece: a member with no free slot and a dozen common shields the policy
     keeps for a guildmate had nothing to release. Only pieces the ordinary sale
     pass offers a vendor are read, so tools, quest items and the owner's marks
-    are out already, and those the policy lets go count as queued."""
+    are out already, and those not in `refused` count as queued."""
     offered = {
         int(c.item_guid): c
         for c in bag_pressure.vendor_candidates(rows, keep_names=OWNER_KEEPS)
@@ -4395,7 +4396,57 @@ def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keep
         return [], {}, ()
     sales = tuple(offered[int(r["item_guid"])] for r in common)
     return (common, bag_pressure.family_fits(common, worn, names),
-            _accepted_floor_sales(sales, _policy_refused_pairs(sales)))
+            _accepted_floor_sales(sales, refused))
+
+
+# (holder, item guid) -> when the relief first saw the piece on a member at the
+# floor. Process memory: a restart starts the wait again.
+_FLOOR_WAIT_SINCE: dict = {}
+
+
+def _floor_waited(names, at_floor, gear_rows) -> dict:
+    """item guid -> seconds it has waited on a member at the bag floor (#4485).
+
+    `lootpolicy.floor_relief_allows` releases a guildmate's upgrade after
+    GUILDMATE_UPGRADE_WAIT_SECONDS at one to three free slots, and nothing
+    told it how long that was. A member that leaves the floor, or a piece that
+    leaves its bags, loses its clock."""
+    now = time.monotonic()
+    carried = {(str(r["holder"]), int(r["item_guid"])) for r in gear_rows
+               if str(r["holder"]) in at_floor}
+    for key in [k for k in _FLOOR_WAIT_SINCE if k[0] in names and k not in carried]:
+        del _FLOOR_WAIT_SINCE[key]
+    return {key[1]: now - _FLOOR_WAIT_SINCE.setdefault(key, now) for key in carried}
+
+
+def _carried_floor_sales(sales, at_floor, bank_keeps) -> tuple:
+    """The picks still carried by their holder and not kept by the bank policy.
+
+    The inventory is read again before a policy exception is granted: a stale
+    or mismatched candidate must never acquire a vendor permission."""
+    try:
+        carried = _fetch_floor_sale_scope(sorted(at_floor),
+                                          sorted({int(c.item_guid) for c in sales}))
+    except Exception:
+        log.exception("bag floor: cannot validate carried sale scope")
+        carried = frozenset()
+    return tuple(c for c in sales
+                 if (c.holder, int(c.item_guid)) in carried
+                 and int(c.item_guid) not in (bank_keeps or {}))
+
+
+def _grant_floor_relief(sales, free_slots, waited, recipe_guids) -> None:
+    """Record what lets exactly these rows through the writer's policy."""
+    relief = {
+        (cand.holder, int(cand.item_guid)): {
+            "free_slots": free_slots.get(cand.holder),
+            "waited_seconds": waited.get(int(cand.item_guid), 0.0),
+            "recipe_useless": int(cand.item_guid) in recipe_guids,
+        }
+        for cand in sales
+    }
+    with _FLOOR_RELIEF_LOCK:
+        _FLOOR_RELIEF_SALES.update(relief)
 
 
 def _fetch_floor_sale_scope(names, guids):
@@ -4447,7 +4498,7 @@ def _floor_relief_recipe_inputs(names):
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
     fits: dict, sellable_counts: dict, bank_keeps=None, queued=(),
-    rows=(), equip_rows=(), worn=(),
+    rows=(), equip_rows=(), worn=(), refused=frozenset(),
 ) -> tuple:
     """Extra vendor sales for family members at or below the bag floor (#3731).
 
@@ -4467,54 +4518,35 @@ def _bag_floor_relief_sales(
 
     `rows`, `equip_rows` and `worn` are the pass's own reads; from them
     `_floor_relief_common_gear` adds the common gear `gear_rows` leaves out.
+    `refused` is the ordinary sales the writer would not write
+    (`_refused_ordinary_sales`).
     """
     at_floor = _at_floor(names, free_slots)
+    _drop_floor_relief(names)
+    common, common_fits, common_queued = _floor_relief_common_gear(
+        names, at_floor, rows, equip_rows, worn, bank_keeps, refused)
+    gear_rows = [*gear_rows, *common]
+    fits = {**fits, **common_fits}
+    queued = (*queued, *common_queued)
+    queued_counts: dict = {}
+    _count_sales(queued_counts, queued)
+    waited = _floor_waited(names, at_floor, gear_rows)
     if not at_floor:
-        with _FLOOR_RELIEF_LOCK:
-            for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
-                del _FLOOR_RELIEF_SALES[key]
         return ()
-    if equip_rows:
-        common, common_fits, common_queued = _floor_relief_common_gear(
-            names, at_floor, rows, equip_rows, worn, bank_keeps)
-        gear_rows = [*gear_rows, *common]
-        fits = {**fits, **common_fits}
-        queued = (*(queued or ()), *common_queued)
     holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
     recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
-    queued_counts: dict = {}
-    for sale in queued or ():
-        queued_counts[str(sale.holder)] = queued_counts.get(str(sale.holder), 0) + 1
-    queued_guids = frozenset(int(sale.item_guid) for sale in queued or ())
     sales = bag_pressure.bag_floor_sales(
         free_slots, gear_rows, recipe_rows,
         fits=fits, holder_upgrades=holder_upgrades,
-        declined_guids=declined_guids, known_spells=known_spells,
-        family_skills=family_skills, keep_names=OWNER_KEEPS,
-        existing_counts=queued_counts, already_selling=queued_guids,
+        declined_guids=declined_guids, waited_seconds=waited,
+        known_spells=known_spells, family_skills=family_skills,
+        keep_names=OWNER_KEEPS,
+        existing_counts=queued_counts,
+        already_selling=frozenset(int(q.item_guid) for q in queued),
     )
-    # Re-read the inventory scope before granting a policy exception. A stale
-    # or mismatched candidate must never acquire a vendor permission.
-    try:
-        carried = _fetch_floor_sale_scope(sorted(at_floor),
-                                          sorted({int(c.item_guid) for c in sales}))
-    except Exception:
-        log.exception("bag floor: cannot validate carried sale scope")
-        carried = frozenset()
-    sales = tuple(c for c in sales
-                  if (c.holder, int(c.item_guid)) in carried
-                  and int(c.item_guid) not in (bank_keeps or {}))
-    recipe_guids = {int(r["item_guid"]) for r in recipe_rows}
-    relief = {}
-    for cand in sales:
-        relief[(cand.holder, int(cand.item_guid))] = {
-            "free_slots": free_slots.get(cand.holder),
-            "recipe_useless": int(cand.item_guid) in recipe_guids,
-        }
-    with _FLOOR_RELIEF_LOCK:
-        for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
-            del _FLOOR_RELIEF_SALES[key]
-        _FLOOR_RELIEF_SALES.update(relief)
+    sales = _carried_floor_sales(sales, at_floor, bank_keeps)
+    _grant_floor_relief(sales, free_slots, waited,
+                        {int(r["item_guid"]) for r in recipe_rows})
     return sales
 
 
@@ -18869,8 +18901,13 @@ class Bridge(discord.Client):
         equipped_bag_slots = await asyncio.to_thread(
             _fetch_equipped_bag_slots, names
         )
+        # ONLY WHAT THE WRITER WOULD WRITE IS COUNTED (#4485). Looked up: the
+        # economy tests load this pass in isolation.
+        refused_ordinary = await asyncio.to_thread(
+            globals().get("_refused_ordinary_sales", lambda *a: frozenset()),
+            names, rows, bag_rows, equipped_bag_slots)
         sellable_counts = _sellable_per_holder(
-            rows, bag_rows, equipped_bag_slots, names,
+            rows, bag_rows, equipped_bag_slots, names, refused_ordinary,
         )
         # A LOCKBOX NO FAMILY ROGUE CAN PICK IS VENDOR GOODS (#88), so it
         # counts toward what a trip could sell like any other.
@@ -19011,8 +19048,6 @@ class Bridge(discord.Client):
         )
         bank_keeps = await asyncio.to_thread(_bank_policy, names, True)
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
-        globals().get("_drop_floor_relief", lambda names: None)(names)
-        globals().get("_forget_carried_copies", lambda names: None)(names)
         refused_gear = await asyncio.to_thread(refuse, gear_sales)
         _count_sales(sellable_counts, gear_sales, refused_gear)
         floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
@@ -19021,14 +19056,12 @@ class Bridge(discord.Client):
         floor_sales = await asyncio.to_thread(
             floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
             bank_keeps, queued=_accepted_floor_sales(gear_sales, refused_gear),
-            rows=rows, equip_rows=equip_rows, worn=worn,
+            rows=rows, equip_rows=equip_rows, worn=worn, refused=refused_ordinary,
         )
         floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
         floor_sales = _accepted_floor_sales(
             floor_sales, await asyncio.to_thread(refuse, floor_sales))
-        # A common piece is in the ordinary count already (#4485).
-        _count_sales(sellable_counts, floor_sales, globals().get(
-            "_ordinary_sale_pairs", lambda rows: frozenset())(rows))
+        _count_sales(sellable_counts, floor_sales)
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -40325,13 +40358,6 @@ def _count_sales(counts: dict, sales, refused=frozenset()) -> None:
         counts[sale.holder] = counts.get(sale.holder, 0) + 1
 
 
-def _ordinary_sale_pairs(rows) -> frozenset:
-    """The (holder, item guid) of each stack `_sellable_per_holder` counted
-    from these carried rows, so a floor sale of one is not counted twice."""
-    return frozenset((c.holder, c.item_guid) for c in
-                     bag_pressure.vendor_candidates(rows, keep_names=OWNER_KEEPS))
-
-
 def _accepted_floor_sales(sales, refused) -> tuple:
     """Keep only floor sales that the writer's policy would permit."""
     return tuple(sale for sale in sales
@@ -40342,8 +40368,8 @@ def _policy_refused_pairs(sales) -> frozenset:
     """The (holder, item guid) of each sale the loot policy keeps from a vendor.
 
     Blocking: the pass runs it in a thread. It asks the writer's own question
-    (`_loot_policy_blocks`: `_policy_verdict` and `lootpolicy.allowed`), so
-    the count cannot drift from the sale it predicts. A stack whose facts are
+    (the operator's keep list, then `_loot_policy_blocks`: `_policy_verdict`
+    and `lootpolicy.allowed`), so the count cannot drift from the sale it predicts. A stack whose facts are
     unread is refused, as the writer holds it; a failed read refuses nothing,
     so a broken read cannot hide a real trip.
     """
@@ -40362,7 +40388,7 @@ def _policy_refused_pairs(sales) -> frozenset:
     for sale in sales:
         guid = int(_sale_guid(sale))
         row = rows.get(guid)
-        if row is None:
+        if row is None or _KEEP.blocks(sale.holder, "guid:%d" % guid):
             refused.add((sale.holder, guid))
             continue
         verdict = _policy_verdict(sale.holder, row, classes)
@@ -40785,8 +40811,37 @@ def _report_vendor_claim(slot, aimed: bool, inserted: int) -> None:
     )
 
 
+def _refused_ordinary_sales(names, rows, bag_rows, equipped_bag_slots) -> frozenset:
+    """The (holder, item guid) of each junk or spare bag sale of this pass that
+    the writer would turn away (#4485); blocking.
+
+    The writer's own questions (`_policy_refused_pairs`) and the bank policy,
+    whose pieces the pass takes out before it writes. Without them a member read "carries 13 stack(s) a
+    vendor will buy" while the writer refused every one, and the run hold and
+    the town trip waited on sales nobody would write. The relief granted by the
+    pass before and the kept bag reads are dropped first, so the answer is this
+    pass's own. A bank policy that cannot be read refuses nothing here, as
+    `_policy_refused_pairs` does: a broken read must not hide a real trip."""
+    _drop_floor_relief(names)
+    _forget_carried_copies(names)
+    sales = bag_pressure.vendor_candidates(
+        rows, keep_names=OWNER_KEEPS,
+    ) + bag_pressure.bag_candidates(
+        bag_rows, equipped_bag_slots, keep_names=OWNER_KEEPS,
+    )
+    try:
+        banked = _bank_policy(names)
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("economy: cannot read the bank policy for the trip count, "
+                      "so what it keeps is counted")
+        banked = {}
+    return _policy_refused_pairs(sales) | {
+        (s.holder, s.item_guid) for s in sales if s.item_guid in banked}
+
+
 def _sellable_per_holder(rows: list, bag_rows: list,
-                         equipped_bag_slots: dict, names: list) -> dict:
+                         equipped_bag_slots: dict, names: list,
+                         refused=frozenset()) -> dict:
     """How many carried stacks a vendor would actually take, per holder.
 
     THE "COULD A TRIP EVEN HELP?" INPUT to `bag_pressure.family_town_run_needed`
@@ -40804,6 +40859,9 @@ def _sellable_per_holder(rows: list, bag_rows: list,
     "nothing to sell" to the predicate, so filling them in explicitly is what
     keeps a holder with genuinely nothing from being confused with a holder
     nobody measured.
+
+    `refused` is `_refused_ordinary_sales`' answer: a stack in it is one the
+    writer turns away, so it is not counted.
     """
     counts = {str(name): 0 for name in names}
     selected = bag_pressure.vendor_candidates(
@@ -40813,7 +40871,7 @@ def _sellable_per_holder(rows: list, bag_rows: list,
     )
     for candidate in selected:
         holder = str(getattr(candidate, "holder", "") or "")
-        if holder:
+        if holder and (holder, candidate.item_guid) not in refused:
             counts[holder] = counts.get(holder, 0) + 1
     return counts
 

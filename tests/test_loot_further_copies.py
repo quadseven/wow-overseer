@@ -287,7 +287,8 @@ class TheReliefSeesCommonGear(BridgeCase):
 
     def setUp(self):
         self.shields = [
-            _gear(g, holder="Mule", **NOT_STOCK, **SHIELD) for g in (101, 102, 103)
+            _gear(g, holder="Mule", sell_price=8725, **NOT_STOCK, **SHIELD)
+            for g in (101, 102, 103)
         ]
         self.wanted = lootpolicy.Verdict(UPGRADE, "an upgrade for Zrog", ("Zrog",))
         self.sold = lootpolicy.Verdict(VENDOR, "a common piece")
@@ -297,7 +298,12 @@ class TheReliefSeesCommonGear(BridgeCase):
             _floor_relief_recipe_inputs=([], {}, {}),
             _guild_classes=EVERY_CLASS,
             _fetch_epic_facts=[dict(r, holder="Mule") for r in self.shields],
+            _bank_policy={},
         )
+        blocks = mock.patch.object(self.bridge._KEEP, "blocks", return_value=False)
+        blocks.start()
+        self.addCleanup(blocks.stop)
+        self.addCleanup(self.bridge._FLOOR_WAIT_SINCE.clear)
         for name, answer in {
             "_policy_verdict": lambda holder, row, classes: self.verdicts[
                 row["item_guid"]
@@ -323,6 +329,9 @@ class TheReliefSeesCommonGear(BridgeCase):
     def relieve(self, free=0, **over):
         reads = dict(rows=self.shields, equip_rows=self.shields, worn=())
         reads.update(over)
+        reads["refused"] = self.bridge._refused_ordinary_sales(
+            ["Mule"], reads["rows"], [], {}
+        )
         sales = self.bridge._bag_floor_relief_sales(
             ["Mule"], {"Mule": free}, [], {}, {}, **reads
         )
@@ -341,9 +350,8 @@ class TheReliefSeesCommonGear(BridgeCase):
     def test_the_copy_the_policy_keeps_is_released_last(self):
         # One slot short of the target of four: of three equal copies the
         # highest guid goes, and the policy keeps the lowest.
-        shields = [dict(r, sell_price=8725) for r in self.shields]
         picked = bag_pressure.bag_floor_sales(
-            {"Mule": 3}, shields, declined_guids={101, 102, 103}
+            {"Mule": 3}, self.shields, declined_guids={101, 102, 103}
         )
         self.assertEqual([s.item_guid for s in picked], [103])
 
@@ -370,7 +378,6 @@ class TheReliefSeesCommonGear(BridgeCase):
 
     def test_a_grant_is_made_again_on_the_next_pass(self):
         for _pass in range(2):
-            self.bridge._drop_floor_relief(["Mule"])
             self.assertEqual(self.relieve(), [101, 102, 103])
             self.assertTrue(self.written(101))
 
@@ -379,12 +386,124 @@ class TheReliefSeesCommonGear(BridgeCase):
         self.bridge._drop_floor_relief(["Og"])
         self.assertTrue(self.written(101))
 
-    def test_a_common_piece_is_counted_once(self):
-        pairs = self.bridge._ordinary_sale_pairs(self.shields)
-        counts = {"Mule": 3}
-        sales = bag_pressure.vendor_candidates(self.shields)
-        self.bridge._count_sales(counts, sales, pairs)
-        self.assertEqual(counts, {"Mule": 3})
+    def test_a_guildmates_upgrade_is_released_after_the_wait(self):
+        # Two free slots: the relief releases it after the thirty minutes
+        # lootpolicy.floor_relief_allows states, and not before.
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.relieve(free=2)
+            self.assertFalse(self.written(103))
+            clock.return_value = 5000.0 + 1799
+            self.relieve(free=2)
+            self.assertFalse(self.written(103))
+            clock.return_value = 5000.0 + 1800
+            self.assertEqual(self.relieve(free=2), [102, 103])
+            self.assertTrue(self.written(103))
+            # Four free slots is the target, so the lowest copy stays.
+            self.assertFalse(self.written(101))
+
+    def test_leaving_the_floor_starts_the_wait_again(self):
+        clock = mock.Mock(return_value=5000.0)
+        with mock.patch.object(self.bridge.time, "monotonic", clock):
+            self.relieve(free=2)
+            clock.return_value += 1000
+            self.relieve(free=4)
+            clock.return_value += 1000
+            self.relieve(free=2)
+            self.assertFalse(self.written(103))
+            self.assertEqual(
+                set(self.bridge._FLOOR_WAIT_SINCE.values()), {clock.return_value}
+            )
+
+    def test_a_piece_that_left_the_bags_loses_its_clock(self):
+        self.relieve(free=2)
+        self.shields.pop()
+        self.relieve(free=2)
+        self.assertEqual(
+            set(self.bridge._FLOOR_WAIT_SINCE), {("Mule", 101), ("Mule", 102)}
+        )
+
+
+class TheCountIsWhatTheWriterWrites(BridgeCase):
+    """ "carries N stack(s) a vendor will buy" names the rows that get written."""
+
+    def setUp(self):
+        def stack(guid, **fields):
+            return _gear(guid, holder="Mule", **NOT_STOCK, **fields)
+
+        cloth = dict(item_class=7, subclass=5, inventory_type=0, quality=1, bonding=0)
+        self.rows = [
+            stack(101, **SHIELD),
+            stack(102, **SHIELD),
+            stack(103, **SHIELD),
+            stack(201, **dict(cloth, quality=0)),  # a gray
+            stack(202, **dict(cloth, quest_needed=True)),
+            stack(203, **cloth),  # the operator's keep list
+            stack(204, **cloth),  # the bank policy's
+            stack(205, **cloth),  # facts unread
+        ]
+        facts = {r["item_guid"]: r for r in self.rows if r["item_guid"] != 205}
+        self.cursor = mock.MagicMock(lastrowid=1)
+        conn = mock.MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = self.cursor
+        placed = types.SimpleNamespace(holder="Mule", item="Cloth", where="the bank")
+        self.banked = {204: placed}
+        self.patch(
+            _connect=conn,
+            _guild_classes=EVERY_CLASS,
+            _rare_wanted_by=("Zrog",),
+            _carried_copies=copies(101, 102, 103)(None),
+            _bank_policy=self.banked,
+            _disenchant_instead=None,
+        )
+        for target, name, answer in (
+            (
+                self.bridge,
+                "_fetch_epic_facts",
+                lambda guids: [facts[g] for g in guids if g in facts],
+            ),
+            (
+                self.bridge._KEEP,
+                "blocks",
+                lambda holder, command: command.split()[0] == "guid:203",
+            ),
+        ):
+            patcher = mock.patch.object(target, name, side_effect=answer)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def count(self):
+        refused = self.bridge._refused_ordinary_sales(["Mule"], self.rows, [], {})
+        return self.bridge._sellable_per_holder(self.rows, [], {}, ["Mule"], refused)
+
+    def write(self):
+        offered = bag_pressure.vendor_candidates(self.rows)
+        self.assertEqual(len(offered), 8)
+        kept_out = self.bridge._without_bank_keeps(offered, self.banked, "test")
+        return sum(1 for sale in kept_out if self.bridge._insert_sell(sale))
+
+    def test_the_count_is_the_rows_written(self):
+        # By hand: two further shields and the gray. One shield is kept for
+        # Zrog, and the quest, keep, bank and unread stacks stay.
+        self.assertEqual(self.write(), 3)
+        self.assertEqual(self.count(), {"Mule": 3})
+        self.assertEqual(
+            bag_pressure.floor_reason("Mule", self.count()["Mule"], self.rows),
+            "Mule carries 3 stack(s) a vendor will buy",
+        )
+
+    def test_a_member_with_only_kept_stacks_is_told_why(self):
+        self.rows = [r for r in self.rows if r["item_guid"] in (101, 202)]
+        self.assertEqual(self.count(), {"Mule": 0})
+        reason = bag_pressure.floor_reason("Mule", 0, self.rows)
+        self.assertIn("nothing a vendor will buy: 2 stack(s) kept", reason)
+        self.assertIn(bag_pressure.KEPT_BY_POLICY, reason)
+
+    def test_an_unread_bank_policy_hides_no_sale(self):
+        with mock.patch.object(self.bridge, "_bank_policy", side_effect=OSError):
+            with self.assertLogs(level="ERROR"):
+                self.assertEqual(self.count(), {"Mule": 4})
 
 
 if __name__ == "__main__":

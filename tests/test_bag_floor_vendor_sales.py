@@ -18,6 +18,7 @@ import ast
 import pathlib
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 
@@ -31,6 +32,18 @@ BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
 )
 EVERY_CLASS = frozenset(range(1, 12))
+# `_bag_floor_relief_sales` and the pieces of it that read no database.
+RELIEF = (
+    "_drop_floor_relief",
+    "_floor_relief_common_gear",
+    "_floor_waited",
+    "_carried_floor_sales",
+    "_grant_floor_relief",
+    "_sale_guid",
+    "_count_sales",
+    "_accepted_floor_sales",
+    "_bag_floor_relief_sales",
+)
 
 
 def _gear(guid, holder="Trog", **extra):
@@ -355,13 +368,17 @@ class LootPolicyFloorRelief(unittest.TestCase):
             "_floor_relief_recipe_inputs": lambda names: ([], {}, {}),
             "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
             "bag_pressure": SimpleNamespace(
-                RECIPE_CLASS=9, bag_floor_sales=lambda *args, **kwargs: (candidate,)
+                RECIPE_CLASS=9,
+                bag_floor_sales=lambda *args, **kwargs: (candidate,),
+                vendor_candidates=lambda rows, keep_names: (),
             ),
             "OWNER_KEEPS": (),
             "_FLOOR_RELIEF_SALES": relief,
             "_FLOOR_RELIEF_LOCK": threading.Lock(),
+            "_FLOOR_WAIT_SINCE": {},
+            "time": time,
         }
-        mod = ast.Module(body=[found["_bag_floor_relief_sales"]], type_ignores=[])
+        mod = ast.Module(body=[found[name] for name in RELIEF], type_ignores=[])
         try:
             exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
         except Exception as exc:
@@ -443,13 +460,17 @@ class FloorTargetCountsQueuedSalesOnly(unittest.TestCase):
             "_floor_relief_recipe_inputs": lambda names: ([], {}, {}),
             "_fetch_floor_sale_scope": lambda names, guids: frozenset(),
             "bag_pressure": SimpleNamespace(
-                RECIPE_CLASS=9, bag_floor_sales=fake_floor_sales
+                RECIPE_CLASS=9,
+                bag_floor_sales=fake_floor_sales,
+                vendor_candidates=lambda rows, keep_names: (),
             ),
             "OWNER_KEEPS": (),
             "_FLOOR_RELIEF_SALES": {},
             "_FLOOR_RELIEF_LOCK": threading.Lock(),
+            "_FLOOR_WAIT_SINCE": {},
+            "time": time,
         }
-        mod = ast.Module(body=[found["_bag_floor_relief_sales"]], type_ignores=[])
+        mod = ast.Module(body=[found[name] for name in RELIEF], type_ignores=[])
         exec(compile(mod, "bridge.py", "exec"), ns)  # noqa: S102
         return ns["_bag_floor_relief_sales"], captured
 
