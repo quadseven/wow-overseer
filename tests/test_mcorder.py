@@ -30,6 +30,7 @@ import test_attunestep
 import attunestep
 import campaignplan
 import campaignqueue
+import jobs
 import mcorder
 import nowstatus
 import raidrun
@@ -305,6 +306,7 @@ def load_hold(read, parked=None):
         "mcorder": mcorder,
         "raidrun": AT_QUORUM,
         "campaignqueue": campaignqueue,
+        "jobs": jobs,
         "time": time,
         "log": Log(),
         "_MC_HOLD_SAID": {},
@@ -325,6 +327,8 @@ class TheHoldInTheBridge(unittest.TestCase):
         self.assertEqual([(mcorder.YIELD_SQL, (263, mcorder.SOURCE))], sql)
         self.assertFalse(any("cancelled" in t for t, _ in sql))
         self.assertEqual([True], [m.quest for m in moves])
+        # The order no longer stands, so the job it wrote goes with it.
+        self.assertEqual(["raid:moltencore"], [m.released_raid_job for m in moves])
         self.assertEqual({263: "Grug"}, parked)
 
     def test_an_order_that_can_enter_is_unparked_and_untouched(self):
