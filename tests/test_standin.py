@@ -759,7 +759,7 @@ class _Exempt(unittest.TestCase):
 
 class TheFamilyRunsWithoutOg(_Exempt):
     def drive(self, gates_hold=False):
-        seen = {"gear": [], "slots": [], "town_first": []}
+        seen = {"aims": [], "gear": [], "slots": [], "town_first": []}
         inserted = []
 
         @contextlib.contextmanager
@@ -794,6 +794,8 @@ class TheFamilyRunsWithoutOg(_Exempt):
             _hand_to_town=lambda *a: 0,
             _keep_in_town=lambda names: 0,
             _quest_while_stuck=lambda *a: 0,
+            # A member sitting out keeps an errand of its own too (#4500).
+            _clear_aims_for_run=lambda names: seen["aims"].append(list(names)),
             _connect=connect,
         ):
             written = bridge._drive_dungeon(

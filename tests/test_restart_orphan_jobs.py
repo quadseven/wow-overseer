@@ -55,6 +55,9 @@ class _World(unittest.TestCase):
             ("_last_job_source", lambda name: self.sources.get(name, "")),
             ("_campaign_waiting", lambda names: self.waiting),
             ("_insert_job", self._write),
+            # tests/test_member_aims_handed_back.py drives the followers' aims.
+            ("_hand_back_member_aims", lambda names, leaders: []),
+            ("_roster_leads", set),
         ):
             patcher = mock.patch.object(bridge, name, fake)
             patcher.start()
