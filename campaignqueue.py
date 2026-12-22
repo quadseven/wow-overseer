@@ -691,6 +691,18 @@ def pending_by_family(queue_rows: list) -> dict:
     return out
 
 
+def standing_raid_job(rows: list) -> str | None:
+    """The job of the raid order that stands for one family, or None.
+
+    `rows` are its pending rows. An order stands from its start until its row is
+    finished; a queued raid has written no job yet, and a finished one is gone
+    from the rows, so what it left on the roster may be replaced."""
+    head = rows[0] if rows else {}
+    if str(head.get("status") or "") != ACTIVE:
+        return None
+    return jobs.raid_job(str(head.get("keyword") or ""))
+
+
 def families(roster_rows: list) -> dict:
     """family -> {"leader": row, "names": [enabled names]} off the roster.
 

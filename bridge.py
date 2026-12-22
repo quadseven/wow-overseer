@@ -7371,6 +7371,19 @@ def _queued_run_door(family: str) -> tuple:
     return True, (int(door["map"]), float(door["x"]), float(door["y"]))
 
 
+def _raid_order_stands(family: str, held: list) -> bool:
+    """Whether one of the jobs `held` is that of the family's standing raid
+    order. True when the queue cannot be read: a failed read ends no raid."""
+    try:
+        rows = campaignqueue.pending_by_family(_fetch_queue_rows()).get(family)
+    except Exception:
+        log.exception("raid order: the queue of %s could not be read; its raid "
+                      "job stands", family)
+        return True
+    order = campaignqueue.standing_raid_job(rows or [])
+    return order is not None and order in {str(j).strip().lower() for j in held}
+
+
 def _farm_job_near_door(job: str, door, skills: dict) -> bool:
     """Whether a farm job's nodes lie within the family's regroup reach
     (farmjob.REACH_YARDS) of the queued run's door. No door, no node spawn or
@@ -15151,6 +15164,12 @@ class Bridge(discord.Client):
         facts = dataclasses.replace(facts, jobs=on_job, run_queued=door_known)
         facts = dataclasses.replace(
             facts, trade_turn=key in globals().get("_TRADE_TURN", ()))
+        # A RAID ORDER ENDS WHEN ITS JOB IS REPLACED (#3743), so the queue owns
+        # the job while one stands, whatever _queue_owns_job lets go for.
+        if (any(jobs.is_raid_job(j) for j in on_job.values())
+                and await asyncio.to_thread(
+                    _raid_order_stands, key, list(on_job.values()))):
+            facts = dataclasses.replace(facts, queue_owns=True, trade_turn=False)
         gather_why = facts.gather_why
         if key not in _PROF_LOOPS:
             await asyncio.to_thread(_prof_loop_restore, key)
@@ -31218,13 +31237,9 @@ class Bridge(discord.Client):
             fam = fams.get(key)
             if fam is not None and rows:
                 try:
-                    active_mc = (
-                        rows[0].get("status") == campaignqueue.ACTIVE
-                        and rows[0].get("keyword") == raidrun.MOLTEN_CORE
-                    )
-                    if active_mc:
+                    if campaignqueue.standing_raid_job(rows):
                         # A prior finished run may be visible while this
-                        # operator order is still active. Never turn its raid
+                        # raid order is still active. Never turn its raid
                         # job into a craft or quest job before completion.
                         pass
                     else:
