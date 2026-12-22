@@ -29612,6 +29612,11 @@ class Bridge(discord.Client):
         records = guildrun.shape_records(facts.get("history", []), facts["now"])
         # LEVEL ORDER: a door a guild has cleared ranks below one it has not.
         cleared = guildrun.cleared_doors(facts.get("history", []))
+        # A DOOR THE GUILD KEEPS LOSING RESTS (#4457), and starts again with a
+        # changed dungeon module.
+        door_runs = guildrun.guild_doors(facts.get("history", []), facts["now"],
+                                         facts.get("module_changed"))
+        _say_door_rests(self, door_runs, facts["now"])
         social = guildsocial.plan_pass(
             mates, held, [a for a in facts["asks"] if a.kind == guildsocial.KIND_DUNGEON],
             facts["answers"], needs, doors,
@@ -29619,9 +29624,10 @@ class Bridge(discord.Client):
             room=max(0, bounds.max_groups - in_flight),
             can_form=spaced and in_flight < bounds.max_groups,
             campaigns=facts["campaigns"], records=records, cleared=cleared, lent=lent,
-            recipes=facts.get("recipes"))
+            recipes=facts.get("recipes"), door_runs=door_runs)
         try:
             social = await _guild_social_doors(getattr(self, "_jev", None), social)
+            _say_passed_over(social.posts)
             pug_pass = (_guild_pug_plan(social, facts, mates, held, doors, pug_all, bounds)
                         if pugs_on else None)
             social = _with_class_asks(social, quest_pass)
@@ -37602,7 +37608,7 @@ def _fetch_guild_run_facts(bounds) -> dict:
         )
         by_guild = {r["guild"]: int(r["n"]) for r in cur.fetchall()}
         cur.execute(
-            "SELECT guild, keyword, band, composition, state, outcome, deaths, ended_at "
+            "SELECT id, guild, keyword, band, composition, state, outcome, deaths, ended_at "
             "FROM overseer_guild_run WHERE state = 'ended' ORDER BY id DESC LIMIT 2000"
         )
         history = list(cur.fetchall())
@@ -38242,6 +38248,60 @@ def _guild_social_drops(cur) -> dict:
     return found
 
 
+def _say_door_rests(bridge, door_runs: dict, now) -> None:
+    """Log each door's rest once, when it is first seen: the runs that were lost
+    and when it ends (guildrun.GuildDoor.words). A loss that ends during the
+    rest moves its end, and is said again."""
+    ends = {key: door.rest_ends for key, door in door_runs.items() if door.rests(now)}
+    said = getattr(bridge, "_door_rests_said", {})
+    for (guild, keyword), end in sorted(ends.items()):
+        if said.get((guild, keyword)) != end:
+            log.info("guild social: %s", door_runs[(guild, keyword)].words(
+                guild, guildrun._place(keyword)))
+    bridge._door_rests_said = ends
+
+
+def _say_passed_over(posts) -> None:
+    """Log each new ask that passed over a resting door, with the door it asks
+    for instead and the runs behind the rest (guildsocial.Post.rested)."""
+    for post in posts:
+        if post.rested:
+            log.info("guild social: %s asks for %s; %s", post.asker,
+                     post.target_label, post.rested)
+
+
+# WHEN THE DUNGEON MODULE LAST CHANGED (#4457). The worldserver reports the
+# commit it runs and writes the report again at every start, so the bridge keeps
+# the last commit it saw, and when that one first ran, in its memo store.
+_DUNGEON_MODULE_SQL = "SELECT value, reported_at FROM overseer_build WHERE name = %s"
+_DUNGEON_MODULE_KEEP_SECONDS = 10 * 365 * 86400
+
+
+def _dungeon_module_changed(cur):
+    """When the running dungeon module last changed (guildrun.module_change),
+    or None when it has not since the bridge first saw it, or the realm has no
+    build report. A change is kept as it is seen."""
+    try:
+        cur.execute(_DUNGEON_MODULE_SQL, (guildrun.DUNGEON_MODULE,))
+    except pymysql.err.MySQLError as exc:
+        if exc.args and exc.args[0] in (1054, 1146):
+            return None
+        raise
+    built = cur.fetchone() or {}
+    cur.execute(guildrun.MODULE_SEEN_SQL,
+                (guildrun.MODULE_SEEN_KIND, guildrun.DUNGEON_MODULE))
+    kept = cur.fetchone()
+    changed, keep = guildrun.module_change(
+        json.loads(kept["value"]) if kept else None,
+        str(built.get("value") or ""), built.get("reported_at"))
+    if keep:
+        log.info("guild social: the dungeon module runs %s%s", keep["commit"][:12],
+                 "; every door's record starts again" if changed else "")
+        _memo_upsert(guildrun.MODULE_SEEN_KIND, guildrun.DUNGEON_MODULE, keep, time.time(),
+                     time.time() + _DUNGEON_MODULE_KEEP_SECONDS)
+    return changed
+
+
 def _fetch_guild_social_facts(bounds) -> dict:
     """The formation pass's facts (_fetch_guild_run_facts) plus what the
     social layer reads: the asks and answers, what each member wears and
@@ -38255,6 +38315,7 @@ def _fetch_guild_social_facts(bounds) -> dict:
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT NOW() AS now")
         now = (cur.fetchone() or {}).get("now")
+        module_changed = _dungeon_module_changed(cur)
         cur.execute(guildsocial.ASKS_SQL, (guildsocial.ASKS_READ_MINUTES,))
         asks = [guildsocial.ask_from_row(r) for r in cur.fetchall()]
         answers = []
@@ -38330,6 +38391,7 @@ def _fetch_guild_social_facts(bounds) -> dict:
         "quests": guildsocial.quests_by_name(quest_rows),
         "gear": guildsocial.gear_by_name(facts["rows"], worn, skills),
         "campaigns": campaigns, "drops": drops, "pug_calls": pug_calls,
+        "module_changed": module_changed,
         "lendable": lendable, "death_loops": death_loops,
         "death_risks": death_risks,
     })
@@ -39026,11 +39088,13 @@ def _start_social_run(form) -> int:
         carry_start = _guild_carry_start(cur, form)
         cur.execute(
             "INSERT INTO overseer_guild_run (guild, band, composition, keyword, tank, "
-            "proposer, members, dungeon_by, composition_by, carry_start) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'ask', 'answers', %s)",
+            "proposer, members, dungeon_by, composition_by, carry_start, "
+            "prior_rate, prior_runs) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'ask', 'answers', %s, %s, %s)",
             (form.ask.guild[:24], form.band[:8], form.key[:40], door.keyword[:32],
              comp.tank.name[:12], form.ask.asker[:12],
-             guildrun.members_text(comp)[:255], carry_start),
+             guildrun.members_text(comp)[:255], carry_start,
+             form.prior.smoothed if form.prior.runs else None, form.prior.runs),
         )
         run_id = int(cur.lastrowid)
         if form.pugs:
