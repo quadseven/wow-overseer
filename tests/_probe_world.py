@@ -84,12 +84,14 @@ class World:
         result="",
         source="",
         status="delivered",
+        ended=None,
     ):
         """One guild job row, `hour` hours after the fix went live. `source` is
-        another pass's name, for a row that is no guild job's."""
+        another pass's name, for a row that is no guild job's. `ended` is the hour
+        its last change came."""
         self.db.execute(
             "INSERT INTO overseer_command (target_name, command, source, status, "
-            "result, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "result, created_at, kind, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 member,
                 command,
@@ -98,6 +100,7 @@ class World:
                 result,
                 LIVE_AT + hour * HOUR,
                 action if action == "hearth" else "",
+                LIVE_AT + (hour if ended is None else ended) * HOUR,
             ),
         )
 

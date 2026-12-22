@@ -10143,11 +10143,12 @@ def class_crossing_cooling(name, recent) -> bool:
     return crossing_cooling(name, recent, CLASS_CROSS_SKIPS)
 
 
-def _cross_step(m, move, recent):
-    """(step or None, what it does, note) for a CROSS move: one
-    `cross-to-map map:<id>` row, no walk (the module walks to the berth). The
-    member is held where it is, with no row, while its last crossing is young
-    or while it is dead."""
+def _cross_step(m, move, recent, book=None, cap=0.0):
+    """(step or None, what it does, note) for a CROSS move: a
+    `cross-to-map map:<id>` row, no walk before it (the module walks to the
+    berth), and after it what the member does ashore (_landing_rows). The member
+    is held where it is, with no row, while its last crossing is young or while
+    it is dead."""
     if not m.alive:
         return None, move.said, _held_note(m, 0)
     if class_crossing_cooling(m.name, recent):
@@ -10164,10 +10165,64 @@ def _cross_step(m, move, recent):
                 "",
                 source_for(classquest.CROSS_ACTION, m.name),
             ),
+            *_landing_rows(m, move, book, recent, cap),
         ),
         goal=classquest.MAP_WORDS.get(int(move.to_map), ""),
     )
     return step, move.said, ""
+
+
+# ASHORE, A MEMBER WALKS ON AT ONCE (#4400). The module hands a member its own AI
+# back the moment it lands, on the dock beside the ship. The next guild job pass
+# comes up to an hour later. A member with a finished quest was let go so, was on
+# the same ship again a minute later, and had crossed for nothing: of the members
+# that landed for a class quest in one day, eight crossed to the same map twice or
+# more. So the crossing for a finished quest carries the walk to its ender and the
+# hand-in, and the bridge writes them when it lands (bridge._class_cross_row).
+def _landing_rows(m, move, book, recent, cap) -> tuple:
+    """The rows after a crossing that hands in a finished quest: the walk to its
+    ender on the other side, then the hand-in when the bags have room for what
+    the quest gives. Without room the walk alone: it takes the member off the
+    dock and to where the next pass makes room. () for any other crossing, and
+    for an ender the walk to which keeps killing the member (deadly_way_note)."""
+    quest = book.quest(move.quest) if book is not None else None
+    if quest is None or (m.quest_log or {}).get(quest.id) != classquest.STATUS_COMPLETE:
+        return ()
+    ender = next((s for s in quest.enders if int(s.map_id) == int(move.to_map)), None)
+    if ender is None:
+        return ()
+    ashore = replace(move, kind=classquest.TURN_IN, spot=ender)
+    if deadly_way_note(m, ashore, recent):
+        return ()
+    walk, row = _quest_rows(m, ashore, _class_spot(ashore), cap)
+    need = class_room_needed(m, ashore, book)
+    room = m.free_slots is None or int(m.free_slots) >= need
+    return (walk, row) if room else (walk,)
+
+
+def _quest_rows(m, move, spot, cap) -> tuple:
+    """(the walk to `spot`, the take or hand-in made there)."""
+    verb = "turnin" if move.kind == classquest.TURN_IN else "take"
+    return (
+        guildcorps.Row(
+            "job",
+            spot.command + _cap_word(cap),
+            "",
+            source_for(classquest.ACTION + "-walk", m.name),
+        ),
+        guildcorps.Row(
+            "quest",
+            "%s quest:%d" % (verb, int(move.quest)),
+            "",
+            source_for(classquest.ACTION, m.name),
+        ),
+    )
+
+
+def landing_step(step, rows):
+    """The step of a member that came ashore: `rows` are what its crossing's step
+    left, the walk first."""
+    return replace(step, walk=rows[0], rows=tuple(rows[1:]), goal="")
 
 
 def _no_walk_step(m, move, book, recent, cap, kept, crafters, master):
@@ -10176,7 +10231,7 @@ def _no_walk_step(m, move, book, recent, cap, kept, crafters, master):
     not walked (deadly_way_note), or room made in the bags first
     (class_room_step); None when the move walks to its spot."""
     if move.kind == classquest.CROSS:
-        return _cross_step(m, move, recent)
+        return _cross_step(m, move, recent, book, cap)
     deadly = deadly_way_note(m, move, recent)
     if deadly:
         return None, "", deadly
@@ -10800,26 +10855,14 @@ def _class_move_step(
         return step, move.said, note
     if move.kind == classquest.USE:
         return _use_step(m, move, spot, cap), move.said, note
-    verb = "turnin" if move.kind == classquest.TURN_IN else "take"
+    walk, row = _quest_rows(m, move, spot, cap)
     step = guildcorps.Step(
         m.name,
         classquest.ACTION,
         int(move.quest),
         move.said,
-        rows=(
-            guildcorps.Row(
-                "quest",
-                "%s quest:%d" % (verb, int(move.quest)),
-                "",
-                source_for(classquest.ACTION, m.name),
-            ),
-        ),
-        walk=guildcorps.Row(
-            "job",
-            spot.command + _cap_word(cap),
-            "",
-            source_for(classquest.ACTION + "-walk", m.name),
-        ),
+        rows=(row,),
+        walk=walk,
         goal=spot.name,
     )
     return step, move.said, note

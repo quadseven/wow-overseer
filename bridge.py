@@ -25688,7 +25688,10 @@ class Bridge(discord.Client):
                 return
             log.info("guild jobs: %s's %s walk (row %d) from before the restart is "
                      "carried on: %s", step.holder, step.action, walk.walk_id, why)
-            await self._run_job_step(step, walk.cap, walk.walk_id)
+            if classquest.is_cross_row(step.walk.command):
+                await self._walk_on_ashore(step, walk.walk_id, step.rows, walk.cap)
+            else:
+                await self._run_job_step(step, walk.cap, walk.walk_id)
         except pymysql.err.MySQLError:
             log.exception("guild jobs: %s's walk from before the restart could not be "
                           "read; it is let go", step.holder)
@@ -25731,10 +25734,10 @@ class Bridge(discord.Client):
         if classuse.is_use_row(row.command):
             return await self._class_use_row(step, row, cap)
         # A class quest crossing row is written once and left to the module:
-        # it takes up to half an hour, and the next pass reads its answer from
-        # the log (guildjobs.crossing_cooling). Nothing follows it in the step.
+        # it takes up to half an hour. What follows it in the step is run when
+        # the member lands (_walk_on_ashore).
         if classquest.is_cross_row(row.command):
-            await self._class_cross_row(step, row)
+            await self._class_cross_row(step, row, cap)
             return False
         # A class quest hunt row (classhunt.py) is followed to its end.
         if classhunt.is_hunt_row(row.command):
@@ -25778,13 +25781,15 @@ class Bridge(discord.Client):
             await asyncio.sleep(guildjobs.RECALL_ASK_SECONDS)
         return False
 
-    async def _class_cross_row(self, step, row) -> None:
-        """Write a class quest `cross-to-map` row ONCE and log what it answers
-        within CORPS_ROW_FOLLOW_SECONDS. The row is never written again here: a
-        crossing still under way past the follow is the module's, and its
+    async def _class_cross_row(self, step, row, cap: float) -> None:
+        """Write a crossing row ONCE and log what it answers within
+        CORPS_ROW_FOLLOW_SECONDS. The row is never written again here. A crossing
+        with nothing after it is left to the module once the follow is over: its
         result (arrived, or a refusal with its reason) is read from the log by
-        the next pass (guildjobs.class_walls, crossing_cooling)."""
-        row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+        the next pass (guildjobs.class_walls, crossing_cooling). One for a
+        finished quest is followed ashore (_walk_on_ashore)."""
+        rest = jobwalks.rows_after(step, row)
+        row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
         _CROSSINGS_STARTING.discard(step.holder)
         if not row_id:
             return
@@ -25794,6 +25799,30 @@ class Bridge(discord.Client):
         log.info("guild jobs: %s (crossing row %d for %s): %s", step.said, row_id,
                  step.holder, str(answer.get("detail") or answer.get("status")
                                   or "under way"))
+        if rest:
+            await self._walk_on_ashore(step, row_id, rest, cap, answer)
+
+    async def _walk_on_ashore(self, step, row_id: int, rest, cap: float,
+                              answer=None) -> None:
+        """Follow crossing row `row_id` to its end and, when the member lands,
+        run `rest` at once: the walk to its quest's ender, then the hand-in. The
+        module gives a landed member its own AI back beside the ship, and one was
+        aboard again within a minute (guildjobs._landing_rows, #4400)."""
+        if str((answer or {}).get("status") or "") not in ("applied", "error"):
+            answer = await self._await_corps_answer(
+                row_id, float(classquest.CROSS_OPEN_SECONDS))
+        # Before the first row, as in _run_job_step: never written twice.
+        await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
+        if str((answer or {}).get("status") or "") != "applied":
+            log.info("guild jobs: %s did not land (crossing row %d): %s", step.holder,
+                     row_id, str((answer or {}).get("detail") or "no answer"))
+            return
+        ashore = guildjobs.landing_step(step, rest)
+        log.info("guild jobs: %s is ashore and goes on at once: %s", step.holder,
+                 ", ".join(r.command for r in rest))
+        # A new walk, so a new hold: the crossing may have used most of the old.
+        self._job_steps[step.holder] = time.monotonic()
+        await self._run_job_step(ashore, cap)
 
     async def _class_use_row(self, step, row, cap: float) -> bool:
         """Write a class quest use row and follow what the module answered

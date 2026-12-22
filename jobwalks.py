@@ -20,6 +20,7 @@ import json
 import math
 from dataclasses import asdict, dataclass
 
+import classquest
 import guildcorps
 import guildroute
 import vendorsale
@@ -123,6 +124,8 @@ def judge(walk, row, later, stands) -> tuple:
     )
     if answer.state == guildroute.WALKING:
         return CARRY, "the walk is still under way"
+    if classquest.is_cross_row(walk.step.walk.command):
+        return _judge_landing(row, stands)
     if answer.state != guildroute.ARRIVED:
         return LET_GO, answer.said
     if stands is None or float(stands["at"]) < float(row["ended"]):
@@ -132,6 +135,22 @@ def judge(walk, row, later, stands) -> tuple:
     if not _is_there(json.loads(row["result"]), stands):
         return LET_GO, "the member has moved on from where the walk ended"
     return CARRY, "the walk arrived and the member still stands there"
+
+
+def _judge_landing(row, stands) -> tuple:
+    """judge for a crossing that has ended. Its result names the map it landed
+    on and no spot, so a member that landed is carried on while it is alive on
+    that map, wherever its own play took it since (#4400)."""
+    body = json.loads(row.get("result") or "{}")
+    if row.get("status") != "applied" or body.get("outcome") != "arrived":
+        return LET_GO, "the crossing ended without landing"
+    if stands is None or float(stands["at"]) < float(row["ended"]):
+        return WAIT, "no position of it is newer than the landing"
+    if int(stands["health"] or 0) <= 0:
+        return LET_GO, "the member is dead"
+    if int(stands["map_id"]) != int(body.get("map", -1)):
+        return LET_GO, "the member has left the map it landed on"
+    return CARRY, "the member landed and is still on that map"
 
 
 def _is_there(body, stands) -> bool:
