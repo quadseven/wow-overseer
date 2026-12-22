@@ -594,6 +594,9 @@ NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
 # The module marks this refusal retryable, but repeating the same class walk
 # cannot cross the island's shore. The bridge must ask for a boat or hearth.
 WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
+# The module gives a walk no ground to set out on, or runs out of it on the way.
+# It marks this retryable, because another start may have ground.
+BAD_GROUND_REASON = "the ground toward the trainer does not hold"
 # How far back the talent reset pass (healerrespec) reads the log for such a
 # refusal: a member left on a map with no trainer is not asked again for as long
 # as it stays. The class walks need no bound: each member's newest row decides.
@@ -602,7 +605,9 @@ STRANDED_READ_DAYS = 30
 # same spot (#4483). Two death knights on the start map were asked 71 times in a
 # day from where they stood, and got the same answer each time. The answer is
 # about the ground the walk starts from, so it holds within this many yards of
-# that spot, for the day the bridge reads the log back.
+# that spot, for the day the bridge reads the log back. So does the answer that
+# the ground does not hold (#4486): one member got it 36 times in five days
+# without having moved.
 SPOT_YARDS = 50.0
 SPOT_MINUTES = 24 * 60
 # Acherus floats over the start map's ground: its decks lie above this height
@@ -658,6 +663,33 @@ def refused_here(rows, walkers, *, levels=None) -> dict:
     was refused over there and came back is asked again from the first spot. This
     one reads every refusal of the day. A walk that went well, a move of
     SPOT_YARDS or a new level frees the member."""
+    spots = _refused_spots(rows, walkers, levels, _is_no_trainer_refusal)
+    return {name: _int(result.get("map")) for name, result in spots.items()}
+
+
+def bad_ground_here(rows, walkers, *, levels=None) -> dict:
+    """name -> the trainer it was sent to, for each member that stands where a
+    class walk of its own began that found no ground, inside SPOT_MINUTES. The
+    trainer is "its trainer" when the answer does not name it. The same things
+    free the member as in `refused_here`."""
+    spots = _refused_spots(rows, walkers, levels, _is_bad_ground)
+    return {name: _trainer_name(result) for name, result in spots.items()}
+
+
+def _trainer_name(result: dict) -> str:
+    trainer = result.get("trainer")
+    named = trainer.get("name") if isinstance(trainer, dict) else ""
+    return str(named or "its trainer")
+
+
+def _is_bad_ground(result: dict) -> bool:
+    return result.get("reason") == BAD_GROUND_REASON
+
+
+def _refused_spots(rows, walkers, levels, holds) -> dict:
+    """name -> the module's answer to the newest walk of the member's day that
+    `holds` and that began where the member stands, unless a walk went well
+    since."""
     levels = levels or {}
     out, freed = {}, set()
     for row in sorted(rows or (), key=_newest_first):
@@ -672,12 +704,12 @@ def refused_here(rows, walkers, *, levels=None) -> dict:
             continue
         result = _result_of(row)
         if (
-            _is_no_trainer_refusal(result)
+            holds(result)
             and _int(row.get("age"), 10**9) <= SPOT_MINUTES
             and _same_level(row, levels.get(name))
             and _same_spot(result, (walkers or {}).get(name))
         ):
-            out[name] = _int(result.get("map"))
+            out[name] = result
     return out
 
 
@@ -714,6 +746,15 @@ def held_knight_notes(walkers, refused_here) -> list:
             why = "no path from the deck to the gryphon"
         notes.append("%s waits where its class walk was refused: %s" % (name, why))
     return notes
+
+
+def bad_ground_notes(bad_ground) -> list:
+    """One sentence for each member bad_ground_here holds, for the log."""
+    return [
+        "%s waits where its class walk began: the ground toward %s does not hold"
+        % (name, trainer)
+        for name, trainer in sorted(bad_ground.items())
+    ]
 
 
 def _friendly(class_id, race_id, trainer_spawns):
@@ -963,12 +1004,13 @@ def is_stranded_knight(trainee: Trainee, walker) -> bool:
 def _plan_walk_step(
     trainee: Trainee,
     walker,
-    started: dict[str, int],
-    per_guild: int,
-    cap: float,
+    state: dict,
     gryphon: bool = False,
 ) -> tuple[Walk | None, str]:
     """Plan one trainer walk for a ready trainee, or explain why it waits."""
+    if trainee.name in state["bad_ground"]:
+        return None, ""  # bad_ground_notes says why
+    started, per_guild = state["started"], state["per_guild"]
     why = walk_refusal(walker, trainee.name, gryphon)
     if why:
         return None, "%s waits: %s" % (trainee.name, why)
@@ -986,7 +1028,7 @@ def _plan_walk_step(
             trainee.due.count,
             trainee.due.copper,
             trainee.money,
-            cap,
+            state["cap"],
             gryphon=gryphon,
         ),
         "",
@@ -1006,14 +1048,7 @@ def _step_for_trainee(
             return None, ""  # held_knight_notes says why
         if t.name in state["busy"]:
             return None, "%s is already on a guild walk" % t.name
-        return _plan_walk_step(
-            t,
-            state["walkers"][t.name],
-            state["started"],
-            state["per_guild"],
-            state["cap"],
-            gryphon=True,
-        )
+        return _plan_walk_step(t, state["walkers"][t.name], state, gryphon=True)
     if not t.due.count:
         return None, ""
     if not t.due.affords(t.money):
@@ -1040,9 +1075,7 @@ def _step_for_trainee(
             state["hearthed"],
             counted=state["counted"],
         )
-    return _plan_walk_step(
-        t, walker, state["started"], state["per_guild"], state["cap"]
-    )
+    return _plan_walk_step(t, walker, state)
 
 
 def plan(
@@ -1061,6 +1094,7 @@ def plan(
     hearthed=frozenset(),
     cross_slots=None,
     refused_here=(),
+    bad_ground=(),
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -1083,6 +1117,9 @@ def plan(
     A death knight on the start map takes no boat, so its strand alone holds
     nothing: it waits while it is in `refused_here` (the function of that name),
     and held_knight_notes names it.
+
+    A member in `bad_ground` (see bad_ground_here) is not walked, and
+    bad_ground_notes names it. A stranded one still crosses.
     """
     slots = cross_slots or classquest.CrossSlots()
     known_guilds = dict(guild_of or {})
@@ -1107,6 +1144,7 @@ def plan(
         "cap": cap,
         "counted": slots.free is not None,
         "refused_here": frozenset(refused_here),
+        "bad_ground": frozenset(bad_ground),
         **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []

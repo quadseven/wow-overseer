@@ -1,5 +1,5 @@
 """A class walk refused for want of a way is not asked again from the same spot
-(#4483).
+(#4483), nor is one that found no ground (#4486).
 
 The rule is the ticket's: an ask refused for this reason waits until the member
 stands somewhere else, or for a stated time. The time is a day and "somewhere
@@ -10,6 +10,7 @@ place here is invented.
 import asyncio
 import json
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import classquest
@@ -24,6 +25,9 @@ NO_WAY = (
     "no trainer of this character's class with a class spell to teach it "
     "is reachable by a safe crossing"
 )
+# The module's sentence in both answers, from its walk_refusals.json fixture: no
+# first step at all, and no further step on the way.
+BAD_GROUND = "the ground toward the trainer does not hold"
 MINUTES_A_DAY = 24 * 60
 
 
@@ -46,6 +50,13 @@ def row(name="Bony", age=60, at=GROUND, map_id=START_MAP, reason=NO_WAY, **colum
 
 def rode(name="Bony", age=30):
     return row(name, age, status="applied", result='{"outcome":"aboard"}')
+
+
+def no_ground(name="Bony", age=60, outcome="refused", trainer="Farseer", **place):
+    walk = row(name, age, reason=BAD_GROUND, **place)
+    result = dict(json.loads(walk["result"]), outcome=outcome, retryable=True)
+    result["trainer"] = trainer and {"name": trainer, "x": 1, "y": 2}
+    return dict(walk, result=json.dumps(result))
 
 
 def walker(name="Bony", at=GROUND, map_id=START_MAP):
@@ -124,6 +135,53 @@ class WhyAKnightWaits(unittest.TestCase):
         self.assertEqual(self.notes(GROUND, map_id=1), [])
 
 
+class WhoStandsWhereTheGroundDidNotHold(unittest.TestCase):
+    def here(self, *rows, at=GROUND, level=60):
+        return classtrain.bad_ground_here(
+            rows, {"Bony": walker(at=at)}, levels={"Bony": level}
+        )
+
+    def test_both_answers_hold_the_spot_the_walk_began_on(self):
+        for outcome in ("refused", "ground_refused"):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(
+                    self.here(no_ground(outcome=outcome)), {"Bony": "Farseer"}
+                )
+
+    def test_a_day_a_move_a_level_and_a_good_walk_free_it(self):
+        x, y, z = GROUND
+        self.assertEqual(self.here(no_ground(age=MINUTES_A_DAY + 1)), {})
+        self.assertEqual(self.here(no_ground(), at=(x + 51, y, z)), {})
+        self.assertEqual(self.here(no_ground(), level=61), {})
+        self.assertEqual(self.here(no_ground(age=60), rode(age=30)), {})
+
+    def test_the_two_reasons_are_told_apart(self):
+        walkers, levels = {"Bony": walker()}, {"Bony": 60}
+        self.assertEqual(self.here(row()), {})
+        self.assertEqual(
+            classtrain.refused_here([no_ground()], walkers, levels=levels), {}
+        )
+
+    def test_an_answer_that_names_no_trainer_still_holds(self):
+        for trainer in (None, "", "a word"):
+            walk = no_ground(trainer=None)
+            result = dict(json.loads(walk["result"]), trainer=trainer)
+            with self.subTest(trainer=trainer):
+                self.assertEqual(
+                    self.here(dict(walk, result=json.dumps(result))),
+                    {"Bony": "its trainer"},
+                )
+
+    def test_the_line_names_the_trainer_and_the_ground(self):
+        self.assertEqual(
+            classtrain.bad_ground_notes({"Bony": "Farseer"}),
+            [
+                "Bony waits where its class walk began: "
+                "the ground toward Farseer does not hold"
+            ],
+        )
+
+
 class TheSnapshotSaysWhereItStands(unittest.TestCase):
     def test_the_walker_carries_its_place(self):
         state = {"map_id": 609, "pos_x": "1.5", "pos_y": 2, "pos_z": 3}
@@ -161,7 +219,9 @@ class ThePass(unittest.TestCase):
             for _ in range(passes):
                 asyncio.run(bot._guild_train_once())
         return insert.call_count, [
-            line for line in logged.output if "to the gryphon" in line
+            line
+            for line in logged.output
+            if "to the gryphon" in line or "does not hold" in line
         ]
 
     def test_a_knight_is_not_asked_again_from_the_same_spot(self):
@@ -183,6 +243,34 @@ class ThePass(unittest.TestCase):
         self.assertEqual(self.run_pass(payer, rows, walker(map_id=1))[0], 0)
         far = walker(map_id=1, at=(9000.0, 0.0, 0.0))
         self.assertEqual(self.run_pass(payer, rows, far)[0], 1)
+
+    def test_a_payer_is_not_walked_again_where_the_ground_did_not_hold(self):
+        """The three hours a walk always waits have passed."""
+        payer = trainee(class_id=7, due=classtrain.Due(copper=0, count=1))
+        rows = [no_ground(age=200, map_id=1)]
+        asked, said = self.run_pass(payer, rows, walker(map_id=1), passes=2)
+        self.assertEqual((asked, len(said)), (0, 1), said)
+        x, y, z = GROUND
+        moved = walker(map_id=1, at=(x + 60, y, z))
+        self.assertEqual(self.run_pass(payer, rows, moved), (1, []))
+
+    def test_a_knight_is_not_asked_again_where_the_ground_did_not_hold(self):
+        asked, said = self.run_pass(trainee(), [no_ground(age=30)], walker())
+        self.assertEqual((asked, len(said)), (0, 1), said)
+
+    def test_a_stranded_member_still_crosses_from_bad_ground(self):
+        payer = trainee(class_id=7, due=classtrain.Due(copper=0, count=1))
+        spawns = [{"map": 0, "class_id": 7, "enemy_group": 0}]
+        walks, _notes = classtrain.plan(
+            [replace(payer, race_id=1)],
+            {"Bony": replace(walker(map_id=1), zone_id=148)},
+            set(),
+            set(),
+            stranded={"Bony": 1},
+            trainer_spawns=spawns,
+            bad_ground={"Bony": "Farseer"},
+        )
+        self.assertEqual([type(walk) for walk in walks], [classtrain.Cross])
 
 
 if __name__ == "__main__":

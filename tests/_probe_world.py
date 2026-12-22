@@ -4,6 +4,7 @@ Each probe's own SQL runs over it, on rows from before its fix and rows from aft
 it. The members are invented.
 """
 
+import json
 import math
 import re
 import sqlite3
@@ -101,6 +102,28 @@ class World:
                 LIVE_AT + hour * HOUR,
                 action if action == "hearth" else "",
                 LIVE_AT + (hour if ended is None else ended) * HOUR,
+            ),
+        )
+
+    def trainer_walk(
+        self, name, hour, reason, x=0, map_id=609, level=60, status="error", result=None
+    ):
+        """A class trainer walk `hour` hours after the fix went live that ended
+        for `reason`, begun `x` yards along. `result` is another answer."""
+        answer = {"reason": reason, "map": map_id, "from": {"x": x, "y": 0, "z": 100}}
+        at = LIVE_AT + hour * HOUR
+        self.db.execute(
+            "INSERT INTO overseer_command (target_name, command, source, kind, "
+            "status, target_arg, result, created_at, updated_at) "
+            "VALUES (?, 'walk-to-trainer class', ?, 'cast', ?, ?, ?, ?, ?)",
+            (
+                name,
+                "guildtrain:" + name,
+                status,
+                str(level),
+                json.dumps(answer) if result is None else result,
+                at,
+                at,
             ),
         )
 

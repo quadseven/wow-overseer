@@ -23991,6 +23991,7 @@ class Bridge(discord.Client):
         levels = {t.name: t.level for t in trainees}
         refused_here = classtrain.refused_here(recent, walkers, levels=levels)
         stranded = {**classtrain.stranded(recent, levels=levels), **refused_here}
+        bad_ground = classtrain.bad_ground_here(recent, walkers, levels=levels)
         needs_crossing = any(
             t.name in stranded for t in trainees
             if t.online and t.due.affords(t.money) and t.name not in busy
@@ -24014,11 +24015,13 @@ class Bridge(discord.Client):
             cap=self._guild_walk_cap(), stranded=stranded,
             trainer_spawns=trainer_spawns, cross_recent=cross_recent,
             binds=binds, hearthed=hearthed, cross_slots=slots,
-            refused_here=refused_here)
+            refused_here=refused_here, bad_ground=bad_ground)
         _log_capped("guild training", notes)
         _log_changed("guild training", classtrain.out_of_reach_notes(trainees),
                      ("out of reach", _cohort_key(cohort)), capped=False)
-        _log_changed("guild training", classtrain.held_knight_notes(walkers, refused_here),
+        _log_changed("guild training",
+                     classtrain.held_knight_notes(walkers, refused_here)
+                     + classtrain.bad_ground_notes(bad_ground),
                      ("held", _cohort_key(cohort)), capped=False)
         _log_changed("guild training", slots.waits.values() if slots else (),
                      ("boat", _cohort_key(cohort)), capped=False)
