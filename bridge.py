@@ -23985,6 +23985,8 @@ class Bridge(discord.Client):
             trainer_spawns=trainer_spawns, cross_recent=cross_recent,
             binds=binds, hearthed=hearthed, cross_slots=slots)
         _log_capped("guild training", notes)
+        _log_changed("guild training", classtrain.out_of_reach_notes(trainees),
+                     ("out of reach", _cohort_key(cohort)), capped=False)
         _log_changed("guild training", slots.waits.values() if slots else (),
                      ("boat", _cohort_key(cohort)), capped=False)
         started = 0
@@ -43461,8 +43463,10 @@ _CLASS_TRAINER_SQL = (
     "WHERE t.Type = 0 GROUP BY t.Requirement, ts.SpellId"
 )
 _CLASS_KNOWN_SQL = (
-    "SELECT c.name, c.class AS class_id, c.race AS race_id, c.level, cs.spell "
-    "FROM characters c LEFT JOIN character_spell cs ON cs.guid = c.guid "
+    "SELECT c.name, c.class AS class_id, c.race AS race_id, c.level, cs.spell, "
+    "c.map, c.zone, h.mapId AS bind_map, h.zoneId AS bind_zone "
+    "FROM characters c LEFT JOIN character_homebind h ON h.guid = c.guid "
+    "LEFT JOIN character_spell cs ON cs.guid = c.guid "
     "AND (cs.spell IN (SELECT ts.SpellId FROM acore_world.trainer_spell ts "
     "JOIN acore_world.trainer t ON t.Id = ts.TrainerId WHERE t.Type = 0) "
     # The spells a learn row teaches and Bear Form (taughtspells.py, #792).
@@ -43484,6 +43488,7 @@ def _class_trainer_rows(cur) -> dict:
 NPC_FLAG_TRAINER_CLASS = 0x20
 _CLASS_TRAINER_SPAWNS_SQL = (
     "SELECT cr.map, t.Requirement AS class_id, ft.EnemyGroup AS enemy_group "
+    ", t.Id AS trainer, cr.position_x AS x, cr.position_y AS y "
     "FROM acore_world.creature cr "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
     "JOIN acore_world.creature_default_trainer cdt ON cdt.CreatureId = ct.entry "
@@ -43492,11 +43497,21 @@ _CLASS_TRAINER_SPAWNS_SQL = (
     "WHERE t.Type = 0 AND t.Requirement > 0 AND (ct.npcflag & %s) <> 0 "
     "AND " + towntrip.REAL_SPAWN_SQL
 )
+# Which trainer teaches which spell (#4463): _CLASS_TRAINER_SQL folds them all
+# into one row per class and spell.
+_CLASS_TRAINER_TEACHES_SQL = (
+    "SELECT ts.TrainerId AS trainer, ts.SpellId AS spell "
+    "FROM acore_world.trainer_spell ts "
+    "JOIN acore_world.trainer t ON t.Id = ts.TrainerId WHERE t.Type = 0"
+)
 _CLASS_TRAINER_SPAWNS: list = []
 
 
 def _class_trainer_spawns() -> list | None:
-    """Real class trainer spawns by map and side, read once; None on SQL error."""
+    """Real class trainer spawns by map and side, each with the spells it
+    teaches, read once; None on SQL error. When only the spells are unread (or
+    the table is empty) the rows say nothing of them, so no spell is judged out of reach, and the next
+    pass reads again (classtrain.with_spells)."""
     if not _CLASS_TRAINER_SPAWNS:
         try:
             with _connect() as conn, conn.cursor() as cur:
@@ -43505,7 +43520,17 @@ def _class_trainer_spawns() -> list | None:
         except pymysql.err.MySQLError as exc:
             log.warning("class trainer spawns read failed: %s", exc)
             return None
-        _CLASS_TRAINER_SPAWNS.extend(dict(row) for row in rows)
+        try:
+            with _connect() as conn, conn.cursor() as cur:
+                cur.execute(_CLASS_TRAINER_TEACHES_SQL)
+                teaches = cur.fetchall()
+        except pymysql.err.MySQLError as exc:
+            log.warning("which class trainer teaches what is unread, so no spell "
+                        "is judged out of reach: %s", exc)
+            teaches = None
+        if not teaches:
+            return classtrain.with_spells(rows, None)
+        _CLASS_TRAINER_SPAWNS.extend(classtrain.with_spells(rows, teaches))
     return _CLASS_TRAINER_SPAWNS
 
 
@@ -43515,6 +43540,7 @@ def _class_training_due(names: list, casts_only: bool = False) -> dict:
     passively (classcasts.py), for its purchase order (purse.py)."""
     if not names:
         return {}
+    spawns = _class_trainer_spawns()
     with _connect() as conn, conn.cursor() as cur:
         trainer = _class_trainer_rows(cur)
         rows = _corps_read(cur, "known class spells",
@@ -43525,12 +43551,13 @@ def _class_training_due(names: list, casts_only: bool = False) -> dict:
         ) % ",".join(["%s"] * len(names))
         skill_rows = _corps_read(cur, "known skills", skills_sql, list(names))
 
-    known, level, klass, race, skills = {}, {}, {}, {}, {}
+    known, level, klass, race, skills, at = {}, {}, {}, {}, {}, {}
     for row in rows:
         name = str(row["name"])
         level[name] = int(row.get("level") or 0)
         klass[name] = int(row.get("class_id") or 0)
         race[name] = int(row.get("race_id") or 0)
+        at[name] = classtrain.grounds(row)
         spells = known.setdefault(name, set())
         if row.get("spell"):
             spells.add(int(row["spell"]))
@@ -43543,7 +43570,8 @@ def _class_training_due(names: list, casts_only: bool = False) -> dict:
 
     return {name: classtrain.due(trainer.get(klass[name], ()), known[name], level[name],
                                  klass[name] if casts_only else None,
-                                 race[name] or None, klass[name], skills.get(name))
+                                 race[name] or None, klass[name], skills.get(name),
+                                 classtrain.reachable(klass[name], race[name], spawns, at[name]))
             for name in known}
 
 

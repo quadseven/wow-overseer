@@ -24,8 +24,18 @@ leave in a member's purse (guildwork.dues_for's `reserve`) and what the guild
 fund tops a short member up to (guildfund.py).
 
 THE RULE IS THE PROFILE'S. Which spells count is `spell_state`, the same rule
-the Standing card shows (apiv2/training.py reads it from here), so the page
-and the pass cannot disagree about what a member is waiting on.
+the Standing card shows (apiv2/training.py reads it from here). The card lists
+every spell a class trainer in the world would teach; the pass leaves out those
+no trainer the member can reach teaches (`reachable`).
+
+A TRAINER IT CAN REACH (#4463). In the week to 2026-12-22 seven level 60 mages
+took 190 of the 410 crossings that landed, back and forth between the two
+classic continents, for spells taught on map 530 alone: the teleport to
+Shattrath, and the portals to the Exodar and Silvermoon City. Each continent has
+a mage trainer, and none there teaches those. A spell counts as waiting only while a trainer
+of the member's side teaches it on the classic continents, on the land the
+member stands on or on the one its hearthstone is bound on, and a crossing goes
+only to a map where one teaches a spell the member can buy on arrival.
 
 PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
 """
@@ -33,7 +43,7 @@ PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import classcasts
 import classic
@@ -42,6 +52,7 @@ import dungeonplan
 import guildjobs
 import guildlevel
 import guildroute
+import places
 import racespells
 import situation
 import taughtspells
@@ -123,6 +134,11 @@ class Due:
     copper: int = 0  # every spell trainable now, together
     count: int = 0
     cheapest: int = 0  # the cheapest one, 0 when there is none
+    # (spell, cost) of each one whose required spells are all known already, so
+    # a trainer that teaches it and nothing else would sell it.
+    ready: tuple = field(default=(), compare=False)
+    # The spells that would wait too, had a trainer in reach taught them.
+    out_of_reach: tuple = field(default=(), compare=False)
 
     def affords(self, money) -> bool:
         """Whether the purse covers at least one waiting spell."""
@@ -137,6 +153,7 @@ def due(
     race_id=None,
     own_class=None,
     skills=None,
+    reachable=None,
 ) -> Due:
     """The class spells one trainer visit can teach, and what they cost.
 
@@ -160,6 +177,10 @@ def due(
     With `class_id`, only the spells a member of that class casts or holds
     passively (classcasts.py): what the member's purchase order saves for
     first (purse.py, #771).
+
+    With `reachable` (the function of that name), only the spells in it; the
+    others are named in `out_of_reach`. None judges nothing: a world that could
+    not be read keeps nobody from its trainer.
     """
     known = taughtspells.with_held_rows(known, own_class)
     known.update(
@@ -183,24 +204,118 @@ def due(
         )
         and not taughtspells.refused(row["spell"], known, own_class)
     ]
-    costs = []
+    every = _chain(pending, known)
+    costs = (
+        every
+        if reachable is None
+        else _chain([r for r in pending if _int(r["spell"]) in reachable], known)
+    )
+    out_of_reach = tuple(sorted(set(every) - set(costs)))
+    if not costs:
+        return Due(out_of_reach=out_of_reach)
+    ready = tuple(
+        sorted(
+            (_int(row["spell"]), costs[_int(row["spell"])])
+            for row in pending
+            if _int(row["spell"]) in costs and all(n in known for n in _needs(row))
+        )
+    )
+    return Due(
+        sum(costs.values()), len(costs), min(costs.values()), ready, out_of_reach
+    )
+
+
+def _chain(pending, known) -> dict:
+    """spell -> cost of every `pending` row a visit teaches in dependency order."""
+    costs = {}
     taught = set(known)
-    counted = set()
     progressed = True
     while progressed:
         progressed = False
         for row in pending:
             spell = _int(row["spell"])
-            if spell in counted:
+            if spell in costs:
                 continue
             if all(n in taught for n in _needs(row)):
-                counted.add(spell)
                 taught.add(spell)
-                costs.append(_int(row.get("cost")))
+                costs[spell] = _int(row.get("cost"))
                 progressed = True
-    if not costs:
-        return Due()
-    return Due(sum(costs), len(costs), min(costs))
+    return costs
+
+
+def payable(due_now, money) -> frozenset | None:
+    """The waiting spells the purse covers and nothing else holds back, None
+    when the `Due` does not name its spells."""
+    if not due_now.ready:
+        return None
+    return frozenset(spell for spell, cost in due_now.ready if cost <= _int(money))
+
+
+# Map 530 is two lands: Outland, and the isles and woods the Draenei and the
+# Blood Elves start in, which boats and orbs join to the classic continents.
+STARTING_LANDS = "the starting lands"
+
+
+def ground(map_id, zone_id):
+    """The land a place is on: its map, or STARTING_LANDS, None when unread."""
+    if classic.is_starting_land(map_id, zone_id):
+        return STARTING_LANDS
+    return None if map_id is None else _int(map_id, -1)
+
+
+def grounds(row) -> frozenset:
+    """The lands a member can be trained on: the classic continents, the one it
+    stands on (`map`, `zone`) and the one its hearthstone is bound on
+    (`bind_map`, `bind_zone`)."""
+    stands = ground(row.get("map"), row.get("zone"))
+    bound = ground(row.get("bind_map"), row.get("bind_zone"))
+    return frozenset({*classic.CLASSIC_CONTINENTS, stands, bound} - {None})
+
+
+def with_spells(spawns, teaches) -> list:
+    """The class trainer spawn rows, each with the `ground` it stands on and the
+    `spells` it teaches, out of (trainer, spell) rows. With `teaches` None (that
+    read failed) the rows come back without `spells`, and nothing is judged by
+    them. A spawn row carries no zone id, so its position names the zone."""
+    if teaches is None:
+        return [dict(row) for row in spawns or ()]
+    lists: dict = {}
+    for row in teaches:
+        lists.setdefault(_int(row["trainer"]), set()).add(_int(row["spell"]))
+    out = []
+    for row in spawns or ():
+        map_id = _int(row["map"], -1)
+        zone = (
+            places.zone_id_at(map_id, row["x"], row["y"])
+            if map_id == classic.OUTLAND_MAP
+            else 0
+        )
+        spells = frozenset(lists.get(_int(row["trainer"]), ()))
+        out.append(dict(row, ground=ground(map_id, zone), spells=spells))
+    return out
+
+
+def reachable(class_id, race_id, trainer_spawns, at) -> frozenset | None:
+    """The spells a trainer of the member's class and side teaches on the lands
+    `at` (see `grounds`), None when who teaches what is unread."""
+    rows = list(trainer_spawns or ())
+    if not rows or any("spells" not in row for row in rows):
+        return None
+    spells: set = set()
+    for row in _friendly(class_id, race_id, rows):
+        if row["ground"] in at:
+            spells |= row["spells"]
+    return frozenset(spells)
+
+
+def out_of_reach_notes(trainees) -> list:
+    """One sentence per member with a spell no trainer it can reach teaches."""
+    return [
+        "%s is taken to no trainer for class spell(s) %s: none it can reach "
+        "teaches them" % (t.name, ", ".join(map(str, t.due.out_of_reach)))
+        for t in trainees or ()
+        if t.due.out_of_reach
+    ]
 
 
 @dataclass(frozen=True)
@@ -522,32 +637,43 @@ def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
     return out
 
 
-def trainer_maps(class_id: int, race_id: int, trainer_spawns) -> frozenset[int]:
-    """Map IDs holding at least one class trainer for (class_id, race_id)."""
+def _friendly(class_id, race_id, trainer_spawns):
+    """The spawn rows of the class's trainers that do not attack the race."""
     cid = _int(class_id)
     side = situation.side_mask([_int(race_id)]) if race_id else 0
     if cid <= 0:
-        return frozenset()
-    maps = set()
+        return
     for row in trainer_spawns or ():
         if _int(row.get("class_id")) != cid:
             continue
-        map_id = row.get("map")
-        if map_id is None:
-            continue
         if side and situation.hostile(row.get("enemy_group"), side) is True:
             continue
-        maps.add(_int(map_id))
-    return frozenset(maps)
+        yield row
+
+
+def trainer_maps(
+    class_id: int, race_id: int, trainer_spawns, spells=None
+) -> frozenset[int]:
+    """Map IDs holding at least one class trainer for (class_id, race_id). With
+    `spells`, one that teaches at least one of them; a row that does not say
+    what it teaches counts."""
+    return frozenset(
+        _int(row["map"])
+        for row in _friendly(class_id, race_id, trainer_spawns)
+        if row.get("map") is not None
+        and (spells is None or "spells" not in row or row["spells"] & spells)
+    )
 
 
 def _portal_exit(team: str, valid_maps, wall_set) -> tuple[int, str] | None:
-    """One-hop Outland exit when its destination holds a trainer and is unwalled."""
+    """The boat off map 530, unless it is walled or no classic continent holds a
+    trainer: the other continent is one more crossing from where it lands."""
     boat_map = guildlevel.BOAT_EXITS.get(team)
     if boat_map is None:
         return None
     dest = int(boat_map)
-    if dest in valid_maps and dest not in wall_set:
+    open_maps = set(valid_maps) - set(wall_set)
+    if dest not in wall_set and open_maps & set(classic.CLASSIC_CONTINENTS):
         return dest, guildlevel.EXITS[team]
     return None
 
@@ -687,7 +813,12 @@ def _plan_stranded_crossing(
             "%s waits on a map change: unknown side for class trainer crossing"
             % trainee.name,
         )
-    valid_maps = trainer_maps(trainee.class_id, trainee.race_id, trainer_spawns)
+    valid_maps = trainer_maps(
+        trainee.class_id,
+        trainee.race_id,
+        trainer_spawns,
+        payable(trainee.due, trainee.money),
+    )
     walls = guildjobs.class_walls(trainee.name, cross_recent)
     trip = crossing_for(
         team, here, _int(getattr(walker, "zone_id", 0)), valid_maps, walls

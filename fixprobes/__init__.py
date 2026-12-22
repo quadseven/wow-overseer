@@ -38,6 +38,8 @@ TO ADD ONE, in the pull request that carries the fix, write fixprobes/pr1234.py:
    (`source`, `target_name`, `created_at`, a guid) inside the window.
 6. overseer_death, overseer_raid_seat, characters and overseer_command each keep
    names in their own collation, so a join on a name names one with COLLATE.
+   Name the indexed side's: overseer_command's is utf8mb4_0900_ai_ci, and a
+   compare in another one leaves its index and times out.
 7. Put the fix's rows, before it and after it, in tests/test_fixprobe_1234.py.
 8. SQL that only this probe uses stays in its file; _sql.py holds what several do.
 
