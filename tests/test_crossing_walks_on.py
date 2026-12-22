@@ -17,7 +17,14 @@ import guildjobs
 from test_classquest import EASTERN, KALIMDOR, book
 from test_classquest_crossing import eastern
 from test_guildsocial_bridge import bridge
-from test_job_walks_resume import ENDED, NAME, Process, Realm
+from test_job_walks_resume import (  # noqa: F401 - unittest calls the last two
+    ENDED,
+    NAME,
+    Process,
+    Realm,
+    setUpModule,
+    tearDownModule,
+)
 
 COMPLETE = classquest.STATUS_COMPLETE
 WALK, HAND_IN = "walk-to-spawn creature:36094 max:20000", "turnin quest:8254"
@@ -56,8 +63,10 @@ class Sea(Realm):
     SLOW = ("walk-to-", "cross-to-map")
 
     def land(self, status="applied", body=None, detail=""):
-        self.end_walk(status, body or landed(), detail)
+        # Ashore first: a bridge that reads between the two must not find a row
+        # that landed and a member still at sea.
         self.stand(1300.0, -4400.0, continent=1)
+        self.end_walk(status, body or landed(), detail)
 
 
 class ThePlan(unittest.TestCase):
