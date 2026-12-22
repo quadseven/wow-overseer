@@ -23,7 +23,7 @@ REFUSED = '{"outcome":"refused"}'
 
 SCHEMA = """
 CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, command,
-  source, status, result, created_at, kind);
+  source, status, result, created_at, kind, updated_at);
 CREATE TABLE overseer_death (character_name, created_at);
 CREATE TABLE overseer_raid_seat (name);
 CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map);
@@ -43,6 +43,7 @@ def as_sqlite(sql):
     """The probe's MySQL in SQLite's words. Times here are Unix seconds."""
     sql = re.sub(r"FROM_UNIXTIME\((\d+)\)", r"\1", sql)
     sql = re.sub(r"INTERVAL (\d+) HOUR", lambda m: str(int(m[1]) * HOUR), sql)
+    sql = re.sub(r"INTERVAL (\d+) MINUTE", lambda m: str(int(m[1]) * 60), sql)
     sql = re.sub(
         r"CAST\(SUBSTRING_INDEX\((\S+), '([^']+)', -1\) AS UNSIGNED\)",
         r"CAST(REPLACE(\1, '\2', '') AS INTEGER)",
