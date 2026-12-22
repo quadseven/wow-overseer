@@ -595,6 +595,14 @@ KNOWN_SPELLS_SQL = (
 )
 
 
+# The class spells these members know (#2622), out of the ones that use an item.
+MEMBER_SPELLS_SQL = (
+    "SELECT c.name AS member, cs.spell AS spell FROM characters c "
+    "JOIN character_spell cs ON cs.guid = c.guid "
+    "WHERE c.name IN (%s) AND cs.spell IN (%s)"
+)
+
+
 def known_spells_by_member(rows) -> dict:
     """{member: frozenset[spell_id]} from `KNOWN_SPELLS_SQL` rows."""
     out: dict = {}
