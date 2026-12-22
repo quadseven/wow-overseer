@@ -376,6 +376,7 @@ def run_fast(main):
 # Before a loop's first cycle, or a wait: none of them is the loop's work.
 QUIET = {
     "_resume_job_walks_once",
+    "_read_class_book_ahead",
     "_for_other_families",
     "_economy_for_every_family",
 }

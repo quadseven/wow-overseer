@@ -26981,7 +26981,7 @@ class Bridge(discord.Client):
         await self._resume_job_walks_once()
         cycle = float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
                                      str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
-        await asyncio.sleep(min(cycle, 420.0))
+        await self._read_class_book_ahead(min(cycle, 420.0))
         while not self.is_closed():
             try:
                 await self._guild_jobs_once()
@@ -26991,6 +26991,38 @@ class Bridge(discord.Client):
                     log, "guild jobs", "guild jobs pass failed; retrying next cycle")
             await self._for_other_families("guild jobs", self._guild_jobs_once)
             await self._sleep_until_next_pass(cycle)
+
+    async def _read_class_book_ahead(self, wait: float) -> None:
+        """Wait `wait` seconds for the first job pass, and read the class quest
+        book in that time (#4473).
+
+        The job pass read it, once per process, and a timeout of its loot read
+        cost that whole pass. Here a timeout costs a retry. A book still unread
+        when the wait ends is read by the pass as before: a pass planned
+        without the book would end every member's owed clock.
+        """
+        left = wait
+        while True:
+            began = time.monotonic()
+            again = False
+            try:
+                await asyncio.to_thread(_class_book)
+            except pymysql.err.MySQLError as exc:
+                again = left - CLASS_BOOK_RETRY_SECONDS > time.monotonic() - began
+                log.warning("class quests: the book could not be read (%s: %s); %s",
+                            getattr(exc, "read_name", type(exc).__name__), exc,
+                            "asked again in %d s" % CLASS_BOOK_RETRY_SECONDS
+                            if again else "the job pass reads it")
+            except Exception:
+                # The loop waits here, so an error must not keep it from starting.
+                log.exception("class quests: the book could not be built ahead of "
+                              "the job pass, which tries again")
+            left -= time.monotonic() - began
+            if not again:
+                break
+            await asyncio.sleep(CLASS_BOOK_RETRY_SECONDS)
+            left -= CLASS_BOOK_RETRY_SECONDS
+        await asyncio.sleep(max(0.0, left))
 
     async def _guild_logout_watch_loop(self) -> None:
         """Log why a member of an always-online guild left the world (#874)."""
@@ -45175,9 +45207,12 @@ _QUEST_FACTS_RETRY_SECONDS = 600
 
 
 # THE CLASS QUEST BOOK (classquest.py): every class quest of the classic range,
-# its givers and its objective's spawns, read from acore_world once per process.
-# A read the realm cannot answer is None and asked again next pass.
+# its givers and its objective's spawns, read from acore_world once per process,
+# ahead of the first job pass (Bridge._read_class_book_ahead). A read the realm
+# cannot answer is None and asked again next pass.
 _CLASS_BOOK: "classquest.Book | None" = None
+# How long the read ahead of the first job pass waits before it asks again.
+CLASS_BOOK_RETRY_SECONDS = 60.0
 # Set when the book was built with no `conditions` rows (a schema without the
 # table or column, or a realm with none): the cached book then reads each
 # quest's NextQuestID as before, which sends a paladin to a Redemption step the

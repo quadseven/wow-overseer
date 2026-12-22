@@ -353,6 +353,7 @@ class AWalkUnderWay(Case):
                         ),
                     )
                 owner._boats_first = mock.AsyncMock()
+                owner._read_class_book_ahead = mock.AsyncMock()
                 owner._for_other_families = mock.AsyncMock()
                 owner._sleep_until_next_pass = mock.AsyncMock()
                 with (
@@ -386,6 +387,7 @@ class AWalkUnderWay(Case):
 
         with (
             mock.patch.object(bridge.asyncio, "sleep", mock.AsyncMock()),
+            mock.patch.object(bridge, "_class_book"),
             mock.patch.object(bridge, "_mark_pass_completed"),
             self.assertLogs(bridge.log, "ERROR") as logged,
         ):
