@@ -49,6 +49,43 @@ _BONDING = {
 _INSTANCE_SOULBOUND = 0x1
 
 
+# EVERY (QUEST, ITEM) PAIR THE WORLD NAMES, READ IN ONE PASS (#4473). A quest
+# names an item in eleven columns, which no index covers, so asking "which
+# quest names this item" of quest_template itself scans every quest again for
+# each carried stack. This turns the eleven columns into rows: quest_template
+# is joined to the numbers 1 to 11, so it is read once, and the reader looks
+# the item up in the result. DISTINCT is what keeps it one read: MySQL merges
+# a plain derived table into the statement around it and scans again for each
+# stack, and it never merges one with DISTINCT.
+_QUEST_ITEM_COLUMNS = (
+    "RequiredItemId1",
+    "RequiredItemId2",
+    "RequiredItemId3",
+    "RequiredItemId4",
+    "RequiredItemId5",
+    "RequiredItemId6",
+    "ItemDrop1",
+    "ItemDrop2",
+    "ItemDrop3",
+    "ItemDrop4",
+    "StartItem",
+)
+_QUEST_ITEM_CASE = (
+    "CASE n.n "
+    + " ".join(
+        f"WHEN {n} THEN q.{column}" for n, column in enumerate(_QUEST_ITEM_COLUMNS, 1)
+    )
+    + " END"
+)
+_QUEST_ITEMS_SQL = (
+    f"SELECT DISTINCT q.ID, q.AllowableRaces, {_QUEST_ITEM_CASE} AS item "  # noqa: S608 - module constants only
+    "FROM acore_world.quest_template q JOIN ("
+    + " UNION ALL ".join(
+        f"SELECT {n} AS n" for n in range(1, len(_QUEST_ITEM_COLUMNS) + 1)
+    )
+    + f") n ON {_QUEST_ITEM_CASE} <> 0"
+)
+
 # WHETHER A QUEST ITEM IS STILL A QUEST ITEM (#144), as one SQL expression
 # both readers splice in: bridge._VENDOR_ITEMS_SQL, which decides the sale,
 # and map_server's Bags read, which says on the page what will happen. One
@@ -76,7 +113,7 @@ _INSTANCE_SOULBOUND = 0x1
 # it start a quest not yet rewarded? QUEST_NEEDED_SQL gates it to class 12;
 # the guild sale also asks it of a consumable (#1592), which a quest may name.
 STACK_QUEST_NEEDED_SQL = (
-    "((it.startquest > 0 AND NOT EXISTS ("
+    "((it.startquest > 0 AND NOT EXISTS ("  # noqa: S608 - module constants only
     "SELECT 1 FROM character_queststatus_rewarded qr "
     "WHERE qr.guid = ci.guid AND qr.quest = it.startquest)) OR EXISTS ("
     "SELECT 1 FROM character_queststatus qs "
@@ -89,16 +126,15 @@ STACK_QUEST_NEEDED_SQL = (
     # it could still do, so the answer is to go and finish it, not to sell or
     # destroy the item. Counts a quest not rewarded whose race gate lets the
     # holder's race take it (AllowableRaces 0 is every race), at any level.
-    " OR EXISTS ("
-    "SELECT 1 FROM acore_world.quest_template qt2 "
-    "WHERE ii.itemEntry IN ("
-    "qt2.RequiredItemId1, qt2.RequiredItemId2, qt2.RequiredItemId3, "
-    "qt2.RequiredItemId4, qt2.RequiredItemId5, qt2.RequiredItemId6, "
-    "qt2.ItemDrop1, qt2.ItemDrop2, qt2.ItemDrop3, qt2.ItemDrop4, qt2.StartItem) "
-    "AND NOT EXISTS (SELECT 1 FROM character_queststatus_rewarded qr2 "
+    # The two holder tests sit in the MAX and not in the WHERE (#4473): with
+    # them in the WHERE, MySQL walks the whole list of pairs for each stack
+    # instead of looking the item up by key.
+    " OR COALESCE((SELECT MAX("
+    "NOT EXISTS (SELECT 1 FROM character_queststatus_rewarded qr2 "
     "WHERE qr2.guid = ci.guid AND qr2.quest = qt2.ID) "
     "AND (qt2.AllowableRaces = 0 OR (qt2.AllowableRaces & (1 << ("
-    "(SELECT ch.race FROM characters ch WHERE ch.guid = ci.guid) - 1))) <> 0)))"
+    "(SELECT ch.race FROM characters ch WHERE ch.guid = ci.guid) - 1))) <> 0)) "
+    "FROM (" + _QUEST_ITEMS_SQL + ") qt2 WHERE qt2.item = ii.itemEntry), 0))"
 )
 QUEST_NEEDED_SQL = "(it.class = 12 AND " + STACK_QUEST_NEEDED_SQL + ")"
 
