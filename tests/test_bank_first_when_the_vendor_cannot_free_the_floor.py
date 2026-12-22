@@ -96,38 +96,51 @@ class TheVendorCannotFreeTheFloor(unittest.TestCase):
         self.assertTrue(te.bank_first(WHY, SELLABLE, BANK_ROUTED, free))
 
     def test_an_errand_that_is_not_for_bag_room_never_banks_first(self):
-        self.assertFalse(
-            te.bank_first("gear in the post", SELLABLE, BANK_ROUTED, FREE))
+        self.assertFalse(te.bank_first("gear in the post", SELLABLE, BANK_ROUTED, FREE))
 
     def test_the_call_without_free_slots_keeps_the_old_answer(self):
         # Callers that cannot read free slots keep the zero-sum rule
         # exactly: any sellable stack at all keeps the vendor, none banks.
         self.assertFalse(te.bank_first(WHY, SELLABLE, BANK_ROUTED))
-        self.assertTrue(
-            te.bank_first(WHY, {name: 0 for name in SELLABLE}, BANK_ROUTED))
+        self.assertTrue(te.bank_first(WHY, {name: 0 for name in SELLABLE}, BANK_ROUTED))
 
 
 class TheBankRouteFollowsTheSameJudgement(unittest.TestCase):
     def test_the_route_aims_at_the_banker_for_the_hand_worked_family(self):
         kind, spot, _line = te.bank_route(
-            WHY, SELLABLE, BANK_ROUTED, CAMP, bankers(CITY), None, HEAD,
-            hub_has_banker=False, free_slots=FREE)
+            WHY,
+            SELLABLE,
+            BANK_ROUTED,
+            CAMP,
+            bankers(CITY),
+            None,
+            HEAD,
+            hub_has_banker=False,
+            free_slots=FREE,
+        )
         self.assertEqual(te.ROUTE_BANKER, kind)
         self.assertEqual(CITY["x"], spot["x"])
 
     def test_the_route_stands_down_when_the_vendor_can_lift_a_member(self):
         sellable = dict(SELLABLE, Birch=5)
         kind, spot, _line = te.bank_route(
-            WHY, sellable, BANK_ROUTED, CAMP, bankers(CITY), None, HEAD,
-            hub_has_banker=False, free_slots=FREE)
+            WHY,
+            sellable,
+            BANK_ROUTED,
+            CAMP,
+            bankers(CITY),
+            None,
+            HEAD,
+            hub_has_banker=False,
+            free_slots=FREE,
+        )
         self.assertEqual("", kind)
         self.assertEqual({}, spot)
 
 
 class TheFloorIsTheTownRunFloor(unittest.TestCase):
     def test_the_errands_floor_is_bag_pressures_town_run_floor(self):
-        self.assertEqual(
-            bag_pressure.TOWN_RUN_FREE_SLOTS, te.FLOOR_FREE_SLOTS)
+        self.assertEqual(bag_pressure.TOWN_RUN_FREE_SLOTS, te.FLOOR_FREE_SLOTS)
 
 
 if __name__ == "__main__":
