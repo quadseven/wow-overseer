@@ -200,6 +200,7 @@ class BeforeTheFamilyIsSentIn(World):
             _hand_to_town=lambda *a: 0,
             _keep_in_town=lambda *a: None,
             _bag_hold_why=lambda *a: "",
+            _door_refuses=lambda names, slots: {},
             _clear_aims_for_run=lambda names: (order.append("aims"), clear(names)),
             _insert_job=lambda *row: order.append(row[1]),
         ):

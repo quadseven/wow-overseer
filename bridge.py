@@ -5232,6 +5232,40 @@ def _admission_shadow(keyword: str, mode: str, names):
     return settle
 
 
+# What mod-overseer's door reads before it opens a run: a member with this few
+# free slots or fewer who carries a gray or white item with a price, no quest
+# item (its CarriesSomethingAVendorBuys). It does not ask our loot policy.
+_DOOR_SEES_SALE_SQL = (
+    "SELECT c.name AS name, MIN(it.name) AS item FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.name IN (%s) AND it.Quality < 2 AND it.SellPrice > 0 "
+    "AND it.class <> 12 AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22)) "
+    "GROUP BY c.name"
+)
+
+
+def _door_refuses(names, free_slots: dict) -> dict:
+    """member -> an item for which the module will not open the run (#4500).
+
+    The bridge lets go of a member no vendor can relieve; the module holds the
+    door for that same member while it carries anything a vendor buys, a white
+    shield kept for a guildmate or a guild tabard included. A family sent in
+    then stands before a shut door. THIS MIRRORS THE MODULE'S RULE AND GOES WITH
+    IT: when the door stops counting items our rules keep, this must too, or the
+    bridge holds a family the module would let in."""
+    full = _at_floor(names, free_slots)
+    if not full:
+        return {}
+    sql = _DOOR_SEES_SALE_SQL % ",".join(["%s"] * len(full))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, full)
+        return {str(row["name"]): str(row["item"]) for row in cur.fetchall()}
+
+
 def _drive_dungeon(keyword: str, wanted: int, names=None,
                    source: str = "overseer:goal", withheld=None,
                    claim_store=None) -> tuple:
@@ -5318,6 +5352,7 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
         return _withheld(withheld, reason)
 
     free_slots = _fetch_free_slots(names)
+    bags_as_read = dict(free_slots)
     # A member no vendor can clear does not hold the family (#1261).
     release = globals().get("_floor_release")
     if release is not None:
@@ -5369,6 +5404,19 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
                  "(wow-overseer#265)", keyword or "(default)", len(names), waits)
         _keep_in_town(names)
         return _withheld(withheld, waits)
+
+    # THE MODULE'S DOOR HAS THE LAST WORD (#4500): a member let go of above can
+    # still keep it shut. Looked up like the gates above.
+    shut = globals().get("_door_refuses", lambda names, slots: {})(
+        names, bags_as_read)
+    if shut:
+        settle("bag-hold-stuck")
+        globals()["_quest_while_stuck"](names, mode, tuple(sorted(shut)))
+        return _withheld(withheld, "the dungeon door stays shut for %s, so the "
+                         "family quests until there is room" % "; ".join(
+                             "%s (%d free slots, carries %s, which a vendor buys)"
+                             % (name, bags_as_read[name], item)
+                             for name, item in sorted(shut.items())))
 
     settle(None)
     # NO FOLLOWER GOES IN ON AN ERRAND OF ITS OWN (#4500). Looked up like the
