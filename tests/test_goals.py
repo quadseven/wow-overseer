@@ -739,7 +739,7 @@ class SkillGoalIssuesNoCombatStrategyTest(unittest.TestCase):
         self.assertEqual(drive.skill_id, goals.SKILL_IDS["tailoring"])
         self.assertEqual(drive.observed, 40)
         self.assertEqual(drive.target, 225)
-        self.assertEqual(drive.beneficiary, "Grug")
+        self.assertEqual(drive.character, "Grug")
 
     def test_a_skill_with_no_id_commands_nobody(self):
         """Unreachable on the live path - `_observe_goal` returns None for a
