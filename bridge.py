@@ -3541,6 +3541,17 @@ _BAG_HOLD_SAID: dict[tuple, float] = {}
 # own trip decision used, so the dungeon quest hold waits on a vendor trip
 # only when that trip would make room.
 _VENDOR_SELLABLE: dict[str, int] = {}
+# The counts above in the memo store, so a restart does not leave every member
+# unread until its family's next vendor pass ends (#4485): that pass waits for
+# the families before it, and a stuck hold keeps a member nobody has counted.
+# A count goes back for an hour after it was stored, longer than such a wait
+# and short enough that old bags do not decide a run; an unchanged one is
+# stored again only after ten minutes.
+VENDOR_COUNT_MEMO = "vendor_sellable"
+VENDOR_COUNT_MEMO_SECONDS = 3600.0
+VENDOR_COUNT_RENEW_SECONDS = 600.0
+# name -> (count, wall time) as last sent to the store or read from it.
+_VENDOR_COUNT_STORED: dict[str, tuple] = {}
 
 
 def _prune_bag_hold_stuck(families: dict) -> None:
@@ -3710,9 +3721,36 @@ def _mail_gear_reachable(names, mail_gear: dict, free_slots: dict) -> dict:
 def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
     pass counted them for its trip decision: none for a member it leaves
-    behind, whatever that member carries."""
-    for name in names:
-        _VENDOR_SELLABLE[str(name)] = int((sellable or {}).get(name, 0))
+    behind, whatever that member carries. Each count goes to the memo store
+    with its time, on the memo writer's thread."""
+    wall = time.time()
+    for name in map(str, names):
+        count = int((sellable or {}).get(name, 0))
+        _VENDOR_SELLABLE[name] = count
+        stored, at = _VENDOR_COUNT_STORED.get(name, (None, 0.0))
+        if stored == count and wall - at < VENDOR_COUNT_RENEW_SECONDS:
+            continue
+        _VENDOR_COUNT_STORED[name] = (count, wall)
+        _MEMO_WRITER.submit(_memo_job, _memo_upsert, VENDOR_COUNT_MEMO, name,
+                            count, wall, wall + VENDOR_COUNT_MEMO_SECONDS)
+
+
+def _restore_vendor_counts() -> None:
+    """The sale counts the store still holds. A member this process has
+    counted keeps that count: on_ready runs again on a reconnect. Blocking."""
+    restored = {}
+    for name, (count, since) in _memo_read(VENDOR_COUNT_MEMO).items():
+        if name in _VENDOR_SELLABLE:
+            continue
+        if type(count) is not int or count < 0:
+            log.error("bridge memo: invalid %s memo for %s: %r",
+                      VENDOR_COUNT_MEMO, name, count)
+            continue
+        _VENDOR_SELLABLE[name] = restored[name] = count
+        _VENDOR_COUNT_STORED[name] = (count, since)
+    if restored:
+        log.info("bridge memo: restored what a vendor would buy from %d "
+                 "member(s): %s", len(restored), restored)
 
 
 def _vendor_sale_counts(names) -> dict[str, int | None]:
@@ -11930,6 +11968,7 @@ class Bridge(discord.Client):
         if owing is not None:
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
+        await asyncio.to_thread(_restore_vendor_counts)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
