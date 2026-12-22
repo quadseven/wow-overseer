@@ -13483,7 +13483,7 @@ class Bridge(discord.Client):
         entry needs no C++ change and why no coordinate is ever authored.
 
         A SECOND PASS BELOW HANDLES `craft_supply.REAGENTS` (tracker-7a8ba596/
-        #3611's Tailoring/Leatherworking thread and dye) - kept as its own
+        tracker-6ceded1c's Tailoring/Leatherworking thread and dye) - kept as its own
         block rather than folded into the loop above because a REAGENTS
         recipe can name TWO vendor reagents on one cast (thread AND dye),
         which needs a per-candidate SET of held counts and can queue more
@@ -25051,7 +25051,7 @@ class Bridge(discord.Client):
         and writes the rows a step names, through the same runner shape the
         corps uses. Every row is a player's own verb: the module's walk to a
         trainer, a vendor, a mailbox or a spawn (tracker-37b1d492,
-        #621, #707), a `buy`, a `send` or a `sell`. Never a give, never a GM
+        tracker-ea375a85, tracker-cc126294), a `buy`, a `send` or a `sell`. Never a give, never a GM
         command, never a coordinate this process computed: a field is a node
         spawn and a door is a meeting stone spawn, named by id.
 
