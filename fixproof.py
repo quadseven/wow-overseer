@@ -2,7 +2,7 @@
 
 A fix can merge with green tests, deploy and change nothing, and nobody finds
 out. #4401 did: nine late class quests waited to be handed in, and it handed in
-none. So a fix ships with a probe (fixprobes.py): one SELECT for its chances, the
+none. So a fix ships with a probe (fixprobes/): one SELECT for its chances, the
 rows it could have changed, and one for its effects, over a window of `hours`.
 
 THE VERDICTS (`judge`):
@@ -82,7 +82,7 @@ def at_most(count: int) -> Expect:
 
 @dataclass(frozen=True)
 class Probe:
-    """One fix and how the realm shows it. fixprobes.py has an example.
+    """One fix and how the realm shows it. fixprobes/__init__.py has an example.
 
     `chances` and `effects` are SELECTs of the columns `id`, `member` and `at`,
     one row per thing counted, so the rows behind a count can be shown.
@@ -216,7 +216,7 @@ def _over(select: str, since: float, until: float) -> str:
 def count_sql(probe: Probe, since: float, until: float) -> tuple[str, str]:
     """The two counts over a window: (chances, effects)."""
     chances, effects = (
-        "SELECT COUNT(*) AS n FROM (%s) AS found" % _over(select, since, until)  # noqa: S608 - reviewed constants from fixprobes.py and two integers
+        "SELECT COUNT(*) AS n FROM (%s) AS found" % _over(select, since, until)  # noqa: S608 - reviewed constants from fixprobes/ and two integers
         for select in (probe.chances, probe.effects)
     )
     return chances, effects
