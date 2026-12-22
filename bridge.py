@@ -244,6 +244,7 @@ import standin
 import places
 import standstill
 import strategybook
+import strategyhold
 import strayfollow
 import memberloop
 import tabard
@@ -552,7 +553,48 @@ def _orders_store():
     return orders.MySqlStore(_connect, strict=True)
 
 
+_STRATEGY_HOLD_ROWS_SQL = (
+    "SELECT kind, command, status, "
+    "TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS quiet FROM overseer_command "
+    "WHERE target_name = %s AND created_at > NOW() - INTERVAL %s SECOND"
+)
+_LAST_DEATH_SQL = (
+    "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS ago "
+    "FROM overseer_death WHERE character_name = %s "
+    "AND created_at > NOW() - INTERVAL %s SECOND"
+)
+
+
+def _strategy_held(name: str) -> str:
+    """Why a strategy command to `name` would save a held member's list
+    (strategyhold), "" when it may be sent. A realm without the death log is
+    judged by the command rows alone."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_STRATEGY_HOLD_ROWS_SQL, (name, strategyhold.ROW_SECONDS))
+        rows = [dict(row) for row in cur.fetchall()]
+        try:
+            cur.execute(_LAST_DEATH_SQL, (name, strategyhold.REVIVAL_SECONDS))
+            died = (cur.fetchone() or {}).get("ago")
+        except pymysql.err.MySQLError as exc:
+            if not (exc.args and exc.args[0] in (1054, 1146)):
+                raise
+            died = None
+    return strategyhold.why_held(rows, died)
+
+
 def _insert_command(cmd: core.InsertCommand) -> int:
+    """Queue a bot command; its row id, 0 when it was not written.
+
+    Every `nc` and `co` command of the bridge is written here, so this is where
+    one is kept from a member under a hold (#4490). The caller sends it again on a
+    later pass."""
+    if strategyhold.saves(cmd.command) and not strategyhold.from_a_person(cmd.source):
+        held = _strategy_held(cmd.target_name)
+        if held:
+            log.info("not sending %r to %s: it may be held still, and the command would "
+                     "save its strategies as they are now; %s",
+                     cmd.command, cmd.target_name, held)
+            return 0
     row_id = orders.send(_orders_store(), orders.command_order(cmd))
     # Written AFTER the row: a strategy order the table refused is not one the
     # operator has, so the book must not replay it after a roll (#1553).
@@ -1993,14 +2035,17 @@ def _reapply_strategies(reapplier) -> int:
     for name, owed in by_name.items():
         written = 0
         try:
-            for command in leadcmd.for_character(owed, name in leads):
-                _insert_command(core.InsertCommand(name, command, strategybook.REAPPLY_SOURCE))
-                written += 1
+            commands = leadcmd.for_character(owed, name in leads)
+            for command in commands:
+                written += bool(_insert_command(
+                    core.InsertCommand(name, command, strategybook.REAPPLY_SOURCE)))
         except pymysql.err.MySQLError:
             log.exception("strategy reapply: a row for %s was refused; "
                           "retrying next pass", name)
             continue
         sent += written
+        if written < len(commands):
+            continue  # held (_insert_command says why): still owed
         reapplier.paid(name)
         paid.append(name)
     if paid:
@@ -34160,13 +34205,16 @@ class Bridge(discord.Client):
         seats = await asyncio.to_thread(
             _fetch_gather_seats, sorted(guildgather.seat_names()), instances)
         rows = guildgather.plan(seats, seen, time.monotonic())
+        told = []
         for name, command, source in rows:
-            await asyncio.to_thread(
-                _insert_command, core.InsertCommand(name, command, source))
-        told = sorted({r[0] for r in rows})
+            if await asyncio.to_thread(
+                    _insert_command, core.InsertCommand(name, command, source)):
+                told.append(name)
+            else:
+                seen.pop(name, None)  # held: told again on the next pass
         log.info("guild gather: %d of %d raid seat(s) in the world told to "
                  "gather%s", len(told), len(seats),
-                 (": " + ", ".join(told)) if told else "")
+                 (": " + ", ".join(sorted(told))) if told else "")
 
     async def _member_ride_loop(self) -> None:
         """A rider whose run is over, and who stands outside, leaves its group
