@@ -118,6 +118,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import attunestep
+import boatqueue
 import campaignplan
 import classask
 import classic
@@ -930,6 +931,10 @@ class JobsPlan:
     # members the pass gave nothing else: asked in turn when the member given
     # the slot is turned down at once (bridge._run_boat_step).
     boat_standby: tuple = ()
+    # The crossings that hand in a finished class quest, given a slot or not, in
+    # the order the slots go to them (boatqueue.Waiting): the bridge offers each
+    # crossing that comes free to them first (#4400).
+    boat_queue: tuple = ()
     # guild -> {skill: name} of each trade's guinea pig (guineapig.pick).
     pigs: dict = field(default_factory=dict)
     # name -> the (skill, skill) each approved raid seat should hold
@@ -1110,6 +1115,10 @@ def passing_hearth_row(r) -> bool:
     )
 
 
+# The module's refusal when the realm runs as many crossings as it allows.
+FULL_REALM = frozenset({classquest.CROSS_AT_ONCE_PREFIX + " (Overseer.Cross.AtOnce)"})
+
+
 def retry_passing(source) -> frozenset:
     """The refusals the shared retry gate (retrygate.hold) leaves out for a
     step whose first row is `source`: this pass's hearth asks again on the
@@ -1118,6 +1127,11 @@ def retry_passing(source) -> frozenset:
     (#2138). Empty for every other source."""
     if action_of(source) == "hearth":
         return PASSING_HEARTH_REASONS
+    if action_of(source) in CROSS_ACTIONS:
+        # A full realm is no failure of the member's crossing (#4400): five
+        # refusals at the ceiling held a finished quest for three hours.
+        # crossing_cooling still spaces the asks.
+        return FULL_REALM
     if action_of(source) == hunterpet.ACTION + "-walk":
         # A tame walk refused for the hunter's own state asks again on the
         # short clock (_step_row_wait), so the gate must not give it up (#3499).
@@ -6259,6 +6273,12 @@ def _finish_plan(inputs, state):
         isle_lines=isle_lines,
         boat_waits=tuple(state.boats.slots.waits.values()),
         boat_standby=tuple(state.boats.standby),
+        boat_queue=tuple(
+            w
+            for _name, _first, w in cross_turns(
+                [(w.name, True, w) for w in state.boats.finished], inputs.recent
+            )
+        ),
         pigs=inputs.pigs,
         assigned=state.assigned,
     )
@@ -6865,10 +6885,18 @@ class _Boats:
     slots: Any  # classquest.CrossSlots
     asks: list = field(default_factory=list)  # (member, step, roster)
     standby: list = field(default_factory=list)
+    finished: list = field(default_factory=list)  # boatqueue.Waiting
 
     def ask(self, member, step, busy, roster=False) -> bool:
         """Queue the crossing, holding its member; False, with the member's
-        wait recorded, when the realm has no crossing free."""
+        wait recorded, when the realm has no crossing free. A crossing for a
+        finished quest is kept either way (JobsPlan.boat_queue)."""
+        if _hands_in(member, step) and all(
+            w.name != member.name for w in self.finished
+        ):
+            self.finished.append(
+                boatqueue.Waiting(member.name, int(step.key), int(member.map_id), step)
+            )
         if not self.slots.free:
             self.slots.wait(member.name)
             return False
@@ -6900,6 +6928,11 @@ def _cross_first(m, step) -> bool:
         return True
     if step.action == ATTUNE_ACTION:
         return m.attune.command.startswith(attunestep.TURN_IN)
+    return _hands_in(m, step)
+
+
+def _hands_in(m, step) -> bool:
+    """Whether a class quest step is for a quest the member has finished."""
     if step.action != classquest.ACTION:
         return False
     return (m.quest_log or {}).get(int(step.key)) == classquest.STATUS_COMPLETE

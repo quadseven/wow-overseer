@@ -79,6 +79,7 @@ import leadcmd
 import attunestep
 import dungeonquests
 import hydraxian
+import boatqueue
 import bonds
 import campaignhandoff
 import campaignplan
@@ -22831,6 +22832,8 @@ class Bridge(discord.Client):
         cycle = float(os.environ.get("QUESTER_CYCLE_SECONDS", "120"))
         while not self.is_closed():
             if os.environ.get("QUESTERS", "on") == "on":
+                await self._boats_first(
+                    float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
                 try:
                     await self._quester_once()
                 except Exception:
@@ -22997,7 +23000,7 @@ class Bridge(discord.Client):
             if self._quester_start(m, plan, cat, cap, mono, hunt_verb and hunts_left > 0,
                                    sale, None if slots.free is None else boats):
                 hunts_left -= 1
-        self._start_quester_boats(boats, crossings, slots, cap, mono)
+        await self._start_quester_boats(boats, crossings, slots, cap, mono)
         await asyncio.to_thread(_share_quester_quests, {m.name for m in members})
         await asyncio.to_thread(_quester_memos_write, self._quester_clock,
                                 self._quester_broken, now)
@@ -23260,12 +23263,15 @@ class Bridge(discord.Client):
         self._begin_quester_move(m, plan.move, step, cap, mono)
         return any(classhunt.is_hunt_row(r.command) for r in step.rows)
 
-    def _start_quester_boats(self, boats, crossings, slots, cap: float,
-                             mono: float) -> None:
+    async def _start_quester_boats(self, boats, crossings, slots, cap: float,
+                                   mono: float) -> None:
         """Start the crossings the realm has a slot for, in the order every
-        planner gives them out (guildjobs.cross_turns), and name the rest once."""
+        planner gives them out (guildjobs.cross_turns), and name the rest once.
+        The retry gate is asked first: a quester it held took a slot, wrote no
+        row, and left the crossing empty until the next pass (#4400)."""
         asks = [(m.name, questers.boat_first(m, move), (m, move, step))
-                for m, move, step in boats]
+                for m, move, step in boats
+                if not await self._retry_held("questers", step)]
         for name, _first, (m, move, step) in guildjobs.cross_turns(asks, crossings):
             if slots.take(name):
                 self._begin_quester_move(m, move, step, cap, mono)
@@ -23294,7 +23300,6 @@ class Bridge(discord.Client):
 
     def _start_quester_step(self, step, cap: float) -> None:
         """Run a quester's step as a guild job step, held like the others."""
-        _crossing_starts(step)
         task = asyncio.create_task(self._run_job_step(step, cap))
         self._mail_walk_tasks.add(task)
         task.add_done_callback(self._mail_walk_task_done)
@@ -23991,6 +23996,9 @@ class Bridge(discord.Client):
             await self._train_crossing_reads(stranded, walkers)
             if needs_crossing else (None, (), {}, frozenset())
         )
+        if needs_crossing:
+            await self._boats_first(
+                float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
         slots = await _cross_slots_now() if needs_crossing else None
         walks, notes = classtrain.plan(
             trainees, walkers,
@@ -24078,12 +24086,24 @@ class Bridge(discord.Client):
 
     async def _start_train_walk(self, walk, now: float) -> int:
         """Write one class trainer walk or crossing row; 1 when written."""
+        if walk.name in self._job_steps:
+            return 0  # given a boat from the waiting list since the plan
         self._train_walks[walk.name] = now
+        rides = classquest.is_cross_row(walk.command)
+        if rides and not await self._claim_boat(walk.name):
+            self._train_walks.pop(walk.name, None)
+            log.info("guild training: %s", classquest.cross_wait_line(walk.name))
+            return 0
         # The cast consumes no target_arg. Keep the queued level beside its
         # result so a level change can release the refusal after a restart.
         metadata = {"target_arg": str(walk.level)} if isinstance(walk, classtrain.Walk) else {}
-        row_id = await asyncio.to_thread(
-            _insert_crafter_row, walk.name, walk.command, walk.kind, walk.source, **metadata)
+        try:
+            row_id = await asyncio.to_thread(
+                _insert_crafter_row, walk.name, walk.command, walk.kind, walk.source,
+                **metadata)
+        finally:
+            if rides:
+                await self._boat_row_written(walk.name)
         if not row_id:
             self._train_walks.pop(walk.name, None)
             return 0
@@ -24787,6 +24807,7 @@ class Bridge(discord.Client):
         await asyncio.to_thread(_write_death_avoids, members, facts)
         plan = await self._plan_guild_jobs(
             members, facts, busy, cap, spawn_walks, cohort)
+        self._boats_waiting().replace(_cohort_key(cohort), plan.boat_queue, time.time())
         self._log_guild_job_plan(members, plan)
         await _keep_still_reasons(self, members, plan)
         _log_capped("guild jobs", plan.notes)
@@ -24800,6 +24821,10 @@ class Bridge(discord.Client):
         # A member that waits for a free crossing is named when its wait starts.
         _log_changed("guild jobs", plan.boat_waits,
                      ("boat", _cohort_key(cohort)), capped=False)
+        waiting = boatqueue.wait_line(
+            self._boats_waiting().waiting(time.time()), time.time())
+        if waiting:
+            log.info("boats: %s", waiting)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -24927,6 +24952,7 @@ class Bridge(discord.Client):
             log.exception("guild jobs: the loot policy could not be read for the "
                           "sale plan; the sales are planned without it this pass")
             sale_ok = {}
+        await self._boats_first(cap)
         cross_slots = (await _cross_slots_now()).free
         # THE PLAN RUNS ON THE EVENT LOOP (#833): it mutates the hunt clock and
         # the owing clock other tasks read, so it is not sent to a thread.
@@ -25344,6 +25370,12 @@ class Bridge(discord.Client):
         for step in plan.steps:
             if step.holder in self._guild_run_names:
                 continue
+            if step.holder in self._job_steps:
+                # Given a boat from the waiting list since the pass read who is
+                # busy (_boats_first).
+                log.info("guild jobs: %s began another step since the plan; its "
+                         "%s step waits", step.holder, step.action)
+                continue
             if step.holder in errand:
                 log.info("guild jobs: %s began a town errand since the plan; its "
                          "%s step waits", step.holder, step.action)
@@ -25361,7 +25393,7 @@ class Bridge(discord.Client):
                 continue
             self._job_steps[step.holder] = now
             _shadow_class_step(step)
-            rides = _crossing_starts(step)
+            rides = _is_crossing(step)
             task = asyncio.create_task(
                 self._run_boat_step(step, standby, cap) if rides and standby
                 else self._run_job_step(step, cap))
@@ -25389,14 +25421,90 @@ class Bridge(discord.Client):
             if step.holder in self._boats_used():
                 return
             slots = await _cross_slots_now()
-            # Nothing awaits between the count and the step's start.
+            # Nothing awaits between the choice and the marker below; the step
+            # counts again before it takes the slot (_claim_boat).
             step = self._next_standby(standby) if slots.free else None
             if step is None:
                 return
-            _crossing_starts(step)
             log.info("guild jobs: %s is asked next: the crossing before it was "
                      "turned down", step.holder)
             self._job_steps[step.holder] = time.monotonic()
+
+    def _boats_waiting(self) -> boatqueue.BoatQueue:
+        """The finished class quests that wait for a crossing (boatqueue.py)."""
+        queue = getattr(self, "_boat_queue", None)
+        if queue is None:
+            queue = self._boat_queue = boatqueue.BoatQueue()
+        return queue
+
+    def _boat_lock(self) -> asyncio.Lock:
+        """Held from the count of the open crossings to the mark that takes one,
+        and while a mark is cleared; never over a walk, an answer or a plan."""
+        lock = getattr(self, "_boat_claim_lock", None)
+        if lock is None:
+            lock = self._boat_claim_lock = asyncio.Lock()
+        return lock
+
+    async def _claim_boat(self, name) -> bool:
+        """Take one of the realm's crossings for `name`, or False when none is
+        free now. Every crossing passes here just before its row is written, so
+        two passes that both counted a free crossing do not both use it (#4400)."""
+        async with self._boat_lock():
+            if name in _CROSSINGS_STARTING:
+                return True
+            if (await _cross_slots_now()).free == 0:
+                return False
+            _CROSSINGS_STARTING.add(name)
+        now = time.time()
+        waited = self._boats_waiting().give(name)
+        if waited is not None:
+            log.info("boats: %s", boatqueue.given_line(
+                waited, len(self._boats_waiting().waiting(now)), now))
+        return True
+
+    async def _boat_row_written(self, name) -> None:
+        """The crossing's row is in the realm, so the count finds it there. The
+        lock keeps the mark until a count under way has ended: that count may
+        have read the realm before the row was in it."""
+        async with self._boat_lock():
+            _CROSSINGS_STARTING.discard(name)
+
+    async def _boats_first(self, cap: float) -> None:
+        """Offer the realm's free crossings to the finished class quests that wait
+        for one, before the calling pass gives any to its own members. A failure
+        here is logged and the pass goes on."""
+        try:
+            await self._give_waiting_boats(cap)
+        except Exception:
+            log.exception("boats: the waiting list was not served this pass")
+
+    async def _give_waiting_boats(self, cap: float) -> None:
+        waiting = self._boats_waiting().waiting(time.time())
+        if not waiting or not (await _cross_slots_now()).free:
+            return
+        facts = await asyncio.to_thread(_boat_facts, [w.name for w in waiting])
+        ready = []
+        for w in waiting:
+            if (boatqueue.ready(w, facts.get(w.name))
+                    and not await self._retry_held("boats", w.step)):
+                ready.append(w.step)
+        while (step := self._next_standby(ready)) is not None:
+            # The marker first: another pass must not start the member while the
+            # crossing is claimed. The step's own finally clears it.
+            self._job_steps[step.holder] = time.monotonic()
+            claimed = False
+            try:
+                claimed = await self._claim_boat(step.holder)
+            finally:
+                if not claimed:
+                    self._job_steps.pop(step.holder, None)
+            if not claimed:
+                # Still next, should a crossing given above be turned down.
+                ready.insert(0, step)
+                return
+            task = asyncio.create_task(self._run_boat_step(step, ready, cap))
+            self._mail_walk_tasks.add(task)
+            task.add_done_callback(self._mail_walk_task_done)
 
     def _boats_used(self) -> set:
         """The members whose last crossing row holds its slot, or found the
@@ -25409,7 +25517,8 @@ class Bridge(discord.Client):
     def _next_standby(self, standby):
         """The first standby crossing whose member no other pass has taken
         since the plan, removed from `standby`; None when none is left."""
-        busy = self._claims.guild_busy(self) | _errand_names()
+        busy = (self._claims.guild_busy(self) | _errand_names()
+                | set(getattr(self, "_guild_run_names", ())))
         while standby:
             step = standby.pop(0)
             if step.holder not in busy:
@@ -25593,6 +25702,9 @@ class Bridge(discord.Client):
         try:
             if not walk_id and await self._retry_held("guild jobs", step):
                 return
+            if _is_crossing(step) and not await self._claim_boat(step.holder):
+                log.info("guild jobs: %s", classquest.cross_wait_line(step.holder))
+                return
             if not walk_id and guildjobs.is_profession_errand(step):
                 # A raid seat's walk to learn a profession is judged against
                 # the death discs like any other walk (#2457): advisory, and
@@ -25654,6 +25766,7 @@ class Bridge(discord.Client):
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
             _CROSSINGS_STARTING.discard(step.holder)
+            self._boats_waiting().back(step.holder)
             self._job_steps.pop(step.holder, None)
 
     async def _resume_job_walks_once(self) -> None:
@@ -25807,12 +25920,14 @@ class Bridge(discord.Client):
         finished quest is followed ashore (_walk_on_ashore)."""
         rest = jobwalks.rows_after(step, row)
         row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
-        _CROSSINGS_STARTING.discard(step.holder)
+        await self._boat_row_written(step.holder)
         if not row_id:
             return
         answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
         if not classquest.cross_slot_empty(answer.get("status"), answer.get("detail")):
             self._boats_used().add(step.holder)
+            if not classquest.is_cross_cap_refusal(answer.get("detail")):
+                self._boats_waiting().drop(step.holder)
         log.info("guild jobs: %s (crossing row %d for %s): %s", step.said, row_id,
                  step.holder, str(answer.get("detail") or answer.get("status")
                                   or "under way"))
@@ -44725,21 +44840,36 @@ def _hunts_open(cur):
 
 
 # The members whose crossing step has started and whose row is not in the realm
-# yet (_crossing_starts, _class_cross_row): the count below adds them, so two
+# yet (Bridge._claim_boat, _class_cross_row): the count below adds them, so two
 # planners a moment apart do not both spend one slot.
 _CROSSINGS_STARTING: set = set()
 # Whether the unread count was logged since it was last read.
 _CROSSINGS_UNREAD: dict = {"said": False}
 
 
-def _crossing_starts(step) -> bool:
-    """Whether `step` rides a boat or zeppelin; if so its member is counted as
-    crossing until its row is written or its step ends."""
-    if not any(classquest.is_cross_row(r.command)
-               for r in getattr(step, "rows", ()) or ()):
-        return False
-    _CROSSINGS_STARTING.add(step.holder)
-    return True
+def _is_crossing(step) -> bool:
+    """Whether `step` rides a boat or zeppelin."""
+    return any(classquest.is_cross_row(r.command)
+               for r in getattr(step, "rows", ()) or ())
+
+
+def _boat_facts(names) -> dict:
+    """name -> what boatqueue.ready asks of a waiting member, read just now."""
+    marks = ", ".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.name, c.online, c.health, c.map AS map_id, q.quest "  # noqa: S608
+            "FROM characters c LEFT JOIN character_queststatus q "
+            "ON q.guid = c.guid AND q.status = %s "
+            "WHERE c.name IN (" + marks + ")",
+            (boatqueue.COMPLETE, *names))
+        rows = cur.fetchall()
+    facts: dict = {}
+    for r in rows:
+        fact = facts.setdefault(r["name"], {**r, "complete": set()})
+        if r["quest"] is not None:
+            fact["complete"].add(int(r["quest"]))
+    return facts
 
 
 def _crossings_open():
