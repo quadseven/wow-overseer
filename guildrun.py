@@ -412,7 +412,7 @@ class Member:
     # the bank does not count), empty when none or unread.
     keys: frozenset = frozenset()
     # Its Lockpicking skill (633), 0 when it has none or it was not read. A
-    # locked gate opens for a rogue at the lock's skill (standin.LOCKS).
+    # locked gate opens for a rogue at the lock's skill (LOCKS).
     lockpicking: int = 0
 
     @property
@@ -1161,6 +1161,55 @@ def key_words(members, door) -> str:
     """ "'Name' carries the Scarlet Key" for a keyed door, "" for any other."""
     holder = key_holder(members, door)
     return "'%s' carries %s" % (holder.name, door.key_name) if holder else ""
+
+
+# A LOCK INSIDE A DUNGEON (#2056, #4101). It bars no run, as a keyed wing's
+# door does: a party without an opener clears up to the gate. A family seats a
+# stand-in for it (standin.py), and a guild party with a member after the Core
+# Fragment, which lies behind it, seats an opener (guildsocial.py).
+ROGUE = 4
+
+
+@dataclass(frozen=True)
+class Lock:
+    """A gate inside a dungeon that opens for a party member carrying `item`
+    or a rogue at Lockpicking `skill`."""
+
+    item: int
+    skill: int
+    gate: str
+    key_name: str
+
+
+# By the dungeon's map id (Door.map_id). Blackrock Depths: the Shadowforge Gate
+# (gameobject 170559) and the other Shadowforge gates take the Shadowforge Key
+# (11000) or Lockpicking 250.
+LOCKS = {
+    230: Lock(11000, 250, "the Shadowforge Gate", "the Shadowforge Key"),
+}
+
+
+def lock_of(door) -> Lock | None:
+    """The lock inside `door`'s dungeon the party must open, or None."""
+    if door is None:
+        return None
+    return LOCKS.get(int(getattr(door, "map_id", 0) or 0))
+
+
+def opens_lock(member: Member, lock: Lock) -> bool:
+    """Whether `member` gets `lock` open: it carries the key, or it is a rogue
+    at the lock's Lockpicking."""
+    if lock.item in (member.keys or ()):
+        return True
+    return int(member.class_id) == ROGUE and int(member.lockpicking) >= lock.skill
+
+
+def lock_words(member: Member, lock: Lock) -> str:
+    """How `member` opens `lock`: "Whakk picks the Shadowforge Gate
+    (Lockpicking 250)"."""
+    if lock.item in (member.keys or ()):
+        return "%s carries %s" % (member.name, lock.key_name)
+    return "%s picks %s (Lockpicking %d)" % (member.name, lock.gate, member.lockpicking)
 
 
 # A SEAT IS LEVEL-MATCHED, OR IT COSTS THE GROUP ITS EXPERIENCE. The core gives

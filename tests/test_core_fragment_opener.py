@@ -22,10 +22,8 @@ from _stub_modules import PYMYSQL, fresh_import
 from test_guildsocial import (
     ATTUNEMENT_ROW,
     DOORS,
-    ENTRANCES,
     HOLY,
     MAGE,
-    NOW,
     PRIEST,
     PROTECTION,
     ROGUE,
@@ -130,7 +128,8 @@ class TheYesesOfOnePass(unittest.TestCase):
 
     def test_another_dungeon_is_drawn_as_before(self):
         out = self.replies(
-            cave(whakk()), the_ask=ask(7, "Clobba", "tank,dps,dps,dps", target="scholomance")
+            cave(whakk()),
+            the_ask=ask(7, "Clobba", "tank,dps,dps,dps", target="scholomance"),
         )
         self.assertNotIn("Whakk", names_in(out))
 
@@ -230,7 +229,10 @@ class ThePartyThatForms(unittest.TestCase):
             out = gs.seat(
                 clobbas_ask(),
                 recorded_yeses(yes(5, 7, "Whakk", "dps")),
-                {m.name: m.member for m in cave(mate("Whakk", 59, ROGUE, lockpicking=250))},
+                {
+                    m.name: m.member
+                    for m in cave(mate("Whakk", 59, ROGUE, lockpicking=250))
+                },
                 DOOR,
                 "Alliance",
                 holders=frozenset({"Clobba"}),
