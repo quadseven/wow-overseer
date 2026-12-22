@@ -164,6 +164,7 @@ class TheBridge(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_retry_rows", rows),
             mock.patch.object(bridge, "_retry_rows_of", rows),
+            mock.patch.object(bridge, "_crossings_held", dict),
         ):
             walk = guildjobs.landing_step(self.full(), self.full().rows[1:])
             with process.patched():

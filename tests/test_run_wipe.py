@@ -974,6 +974,7 @@ class RunWipeEscapeJustEnded(unittest.TestCase):
         with (
             mock.patch.object(bridge, "_fetch_quester_death_facts", fake_death_facts),
             mock.patch.object(bridge, "_crossings_open", return_value=0),
+            mock.patch.object(bridge, "_crossings_held", dict),
             mock.patch.object(bridge.asyncio, "to_thread", fake_to_thread),
             mock.patch.object(bridge.time, "monotonic", return_value=1234.0),
         ):

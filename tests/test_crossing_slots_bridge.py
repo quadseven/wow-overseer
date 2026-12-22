@@ -43,6 +43,7 @@ class TheCountComesFromTheRealm(unittest.TestCase):
         for patched in (
             mock.patch.object(bridge, "_CROSSINGS_STARTING", set()),
             mock.patch.dict(bridge._CROSSINGS_UNREAD, {"said": False}),
+            mock.patch.object(bridge, "_crossings_held", dict),
         ):
             patched.start()
             self.addCleanup(patched.stop)

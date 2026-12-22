@@ -1039,6 +1039,7 @@ def plan(
 def _with_boats(walks, walkers, cross_recent, slots) -> list:
     """`walks` with only the crossings the realm has a slot for; all of them
     when its free crossings are not counted."""
+    walks = [w for w in walks if not _held_boat(w, slots)]
     if slots.free is None:
         return walks
     asks = [
@@ -1053,6 +1054,15 @@ def _with_boats(walks, walkers, cross_recent, slots) -> list:
         else:
             slots.wait(name)
     return [w for w in walks if not isinstance(w, Cross)] + boats
+
+
+def _held_boat(walk, slots) -> bool:
+    """Whether `walk` is a crossing that ran out of time and waits
+    (crosshold.py); its line is recorded with the pass's other waits."""
+    line = isinstance(walk, Cross) and slots.held_line(walk.name, walk.command)
+    if line:
+        slots.waits[walk.name] = line
+    return bool(line)
 
 
 def _boat_only(walker) -> bool:

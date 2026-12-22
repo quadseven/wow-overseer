@@ -141,6 +141,7 @@ def _run_quester_once_with_delay(
             _quester_catalogue=lambda: run.cat,
             _fetch_quester_facts=run._facts,
             _crossings_open=lambda: None,
+            _crossings_held=dict,
             _fetch_quester_death_facts=run._death_facts,
             _roster_aims=run._roster_aims,
             _record_quest_broken=lambda b: run.recorded.append(b) or True,

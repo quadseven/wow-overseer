@@ -192,6 +192,7 @@ class LiveCaller(unittest.IsolatedAsyncioTestCase):
             _guild_campaign_door=lambda *args: "",
             _fetch_mount_facts=lambda *args: {},
             _crossings_open=lambda: None,
+            _crossings_held=dict,
             _job_mail_commands=lambda *args: {},
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,
