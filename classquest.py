@@ -2955,7 +2955,8 @@ def no_party_why(move: Move) -> str:
 
 def handins(book: Book, member) -> list:
     """The hand-in Move of every class quest of the member's class that its log
-    holds complete, the lowest quest id first (wow-overseer#4400).
+    holds complete, those with an ender on the member's map first, then the
+    lowest quest id (wow-overseer#4400).
 
     `moves` walks only the chain of a reward spell the member lacks. A complete
     quest that grants no spell (Cenarion Aid, Magecraft), or whose spell the
@@ -2974,7 +2975,7 @@ def handins(book: Book, member) -> list:
             continue
         option = (TURN_IN, quest, _nearest(member, quest.enders), qid)
         out.append(_move_of(member, option, (quest.klass, ())))
-    return out
+    return sorted(out, key=lambda m: m.kind != TURN_IN)
 
 
 def next_move(book: Book, member, avoid=None, held_off=frozenset()):
@@ -2982,8 +2983,9 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
 
     The first move that is not blocked wins; every blocked one is named, so a
     member that does nothing says why. A complete quest is handed in before
-    anything else is worked (`handins`). A later reward's CROSS does not pass
-    over an earlier reward held here (_held_here, NO BOAT BACK)."""
+    anything else is worked (`handins`), across the water too: that crossing
+    ends with the hand-in. A later reward's CROSS does not pass over an earlier
+    reward held here (_held_here, NO BOAT BACK)."""
     blocked = []
     held = None
     ready = handins(book, member)

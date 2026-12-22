@@ -29,6 +29,7 @@ COMPLETE, INCOMPLETE = 1, 3
 CLOTH = 5
 CENARION_AID, MAGECRAFT, SACRIFICE, CALL_OF_AIR = 8254, 8250, 7637, 1531
 CALL_OF_WATER = 96
+OSSUARY = 7669
 NORTHREND_QUEST = 13000
 
 # id: (title, sort, min level, class mask, race mask, reward spell, required item)
@@ -38,6 +39,7 @@ QUESTS = {
     SACRIFICE: ("Emphasis on Sacrifice", -141, 60, 2, 1029, 0, 0),
     CALL_OF_AIR: ("Call of Air", -82, 30, 64, 690, 8385, 0),
     CALL_OF_WATER: ("Call of Water", -82, 20, 64, 690, 5396, 0),
+    OSSUARY: ("Again Into the Great Ossuary", -82, 58, 64, 0, 0, 0),
     NORTHREND_QUEST: ("A Later Errand", -262, 71, 16, 0, 0, 0),
 }
 # quest: (creature entry, spawn guid, map, x, y, name), who starts and ends it
@@ -47,6 +49,7 @@ GIVERS = {
     SACRIFICE: (11406, 1777, EASTERN, -4612.27, -909.098, "High Priest Rohan"),
     CALL_OF_AIR: (5905, 21167, KALIMDOR, -5217.65, -2788.99, "Prate Cloudseer"),
     CALL_OF_WATER: (5901, 99002, KALIMDOR, -5100.0, -2700.0, "Islen Waterseer"),
+    OSSUARY: (928, 5000, EASTERN, -8577.0, 881.698, "Lord Grayson Shadowbreaker"),
     NORTHREND_QUEST: (99001, 99001, KALIMDOR, 3900.0, -5400.0, "A Late Giver"),
 }
 BESIDE_OGTINC = (KALIMDOR, 3890.0, -5427.0)
@@ -264,6 +267,18 @@ class LateHandIns(unittest.TestCase):
             (SHAMAN, 2, (KALIMDOR, -5200.0, -2780.0)), {CALL_OF_AIR: COMPLETE}
         )
         self.assertEqual(self.commands(plan), ["turnin quest:1531"])
+
+    def test_a_hand_in_on_its_own_map_goes_before_a_crossing_for_another(self):
+        # By quest id alone the seat beside the second quest's ender crossed the
+        # water for the first and left the second undone.
+        held = {CALL_OF_AIR: COMPLETE, OSSUARY: COMPLETE}
+        for place, quest in (
+            ((EASTERN, -8570.0, 880.0), OSSUARY),
+            ((KALIMDOR, -5200.0, -2780.0), CALL_OF_AIR),
+        ):
+            with self.subTest(quest=quest):
+                plan, _book, _m = self.plan((SHAMAN, 2, place), held)
+                self.assertEqual(self.commands(plan), ["turnin quest:%d" % quest])
 
     def test_a_hand_in_out_of_reach_is_named_once(self):
         _plan, book, member = self.plan(
