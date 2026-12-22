@@ -10241,8 +10241,11 @@ def free_slots_of(backpack_used, bag_sizes, bag_used) -> int:
 def class_room_needed(m, move, book) -> int:
     """The free bag slots a class move needs before it is worth starting: 0 when
     none. A hunt or a use with item objectives asks for the items still missing,
-    at most ROOM_CAP; a kill hunt and a hand-in ask for one, for a drop and a
-    reward; a take asks for the items the quest hands over."""
+    at most ROOM_CAP; a kill hunt asks for one, for a drop; a take asks for the
+    items the quest hands over. A hand-in asks for the items the quest gives,
+    and one more when it lets the member choose one: the core refuses a hand-in
+    whose items do not fit, and asks no room for a quest that gives none
+    (#4400). Room on a stack already in the bags is not counted."""
     quest = book.quest(move.quest) if book is not None else None
     if quest is None or move.kind not in (
         classquest.HUNT,
@@ -10254,7 +10257,7 @@ def class_room_needed(m, move, book) -> int:
     if move.kind == classquest.TAKE:
         return min(ROOM_CAP, len(quest.provided))
     if move.kind == classquest.TURN_IN:
-        return 1
+        return len(quest.reward_items) + int(quest.reward_choice)
     missing = sum(max(0, int(n) - m.count(i)) for i, n in quest.items)
     return min(ROOM_CAP, max(1, missing))
 

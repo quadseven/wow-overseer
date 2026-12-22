@@ -35,7 +35,8 @@ CREATE TABLE character_queststatus_rewarded (guid, quest);
 CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
   seconds_inside, created_at, guild, proposer, dungeon_by, outcome, deaths, ended_at);
 ATTACH ':memory:' AS acore_world;
-CREATE TABLE acore_world.quest_template (ID, MinLevel);
+CREATE TABLE acore_world.quest_template (ID, MinLevel,
+  RewardItem1 DEFAULT 0, RewardChoiceItemID1 DEFAULT 0);
 CREATE TABLE acore_world.quest_template_addon (ID, AllowableClasses);
 CREATE TABLE acore_world.trainer (Id, Type, Requirement);
 CREATE TABLE acore_world.trainer_spell (TrainerId, SpellId, ReqLevel, ReqAbility1);
@@ -43,7 +44,8 @@ CREATE TABLE acore_world.creature_default_trainer (CreatureId, TrainerId);
 CREATE TABLE acore_world.creature (id, map);
 CREATE TABLE acore_world.creature_template (entry, faction);
 CREATE TABLE acore_world.factiontemplate_dbc (ID, EnemyGroup);
-INSERT INTO acore_world.quest_template VALUES (8254, 50), (1525, 10), (7848, 55);
+INSERT INTO acore_world.quest_template (ID, MinLevel)
+  VALUES (8254, 50), (1525, 10), (7848, 55);
 INSERT INTO acore_world.quest_template_addon VALUES (8254, 16), (1525, 64), (7848, 0);
 """
 
@@ -97,6 +99,20 @@ class World:
                 LIVE_AT + hour * HOUR,
                 action if action == "hearth" else "",
             ),
+        )
+
+    def quest(self, quest, level, classes, **rewards):
+        """A quest of the world, with its reward columns."""
+        row = dict(ID=quest, MinLevel=level, **rewards)
+        # Column names are this file's callers' own; values are bound.
+        self.db.execute(
+            "INSERT INTO acore_world.quest_template (%s) VALUES (%s)"  # noqa: S608
+            % (", ".join(row), ", ".join("?" * len(row))),
+            tuple(row.values()),
+        )
+        self.db.execute(
+            "INSERT INTO acore_world.quest_template_addon VALUES (?, ?)",
+            (quest, classes),
         )
 
     def death(self, member, hour):

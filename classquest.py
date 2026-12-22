@@ -793,6 +793,11 @@ _PROVIDED = "q.StartItem AS provided0, " + "".join(
 # starts a later quest of the chain is found here (wow-overseer#2297).
 _REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 
+# The items a quest lets the member choose one of when it is rewarded.
+_REWARD_CHOICES = "".join(
+    "q.RewardChoiceItemID%d AS choice%d, " % (i, i) for i in range(1, 7)
+)
+
 # The columns and the class filter of every class quest read.
 # Built from this module's own integer constants only (S608 does not apply).
 _CLASS_QUESTS = (
@@ -807,6 +812,7 @@ _CLASS_QUESTS = (
     + _ITEMS
     + _PROVIDED
     + _REWARD_ITEMS
+    + _REWARD_CHOICES
     + "0 AS pad FROM acore_world.quest_template q "
     "LEFT JOIN acore_world.quest_template_addon a ON a.ID = q.ID "
     "WHERE (a.AllowableClasses IN ("
@@ -1133,6 +1139,8 @@ class Quest:
     needs: tuple = ()
     # The items RewardItem1-4 hand over (the book's own reading of the reward).
     reward_items: tuple = ()
+    # Whether the reward is also one item of a choice (RewardChoiceItemID1-6).
+    reward_choice: bool = False
     # (item, quest id) for each item that starts this quest and is the reward of
     # a quest of the book: 1646 is started by item 6916, the reward of 1645.
     item_from: tuple = ()
@@ -1644,6 +1652,7 @@ def _quest(
         reward_items=tuple(
             i for i in (_int(r.get("ritem%d" % n)) for n in range(1, 5)) if i > 0
         ),
+        reward_choice=any(_int(r.get("choice%d" % n)) > 0 for n in range(1, 7)),
         item_slots=tuple(_int(r.get("item%d" % n)) for n in range(1, 7)),
     )
 
