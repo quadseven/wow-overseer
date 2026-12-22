@@ -145,6 +145,22 @@ class HeldByTheRetryGate(unittest.TestCase):
         result = planned([m], cap_rows(), leveling=world())
         self.assertEqual(result.steps, ())
 
+    def test_after_four_refusals_the_crossing_is_asked_and_no_bag_trip(self):
+        # The gate gives up at the fifth refusal in a row. After four it waits
+        # 40 minutes, and the newest here is 55 minutes old.
+        result = planned([held()], cap_rows(ages=REFUSED_AGES[:4]))
+        self.assertEqual(actions(result), [classquest.ACTION])
+        self.assertEqual(result.class_instead, ())
+
+    def test_five_refusals_of_another_kind_give_it_the_bag_trip_too(self):
+        rows = [
+            {**row, "result": '{"reason":"the character is in combat","retry":true}'}
+            for row in cap_rows()
+        ]
+        result = planned([held()], rows)
+        self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
+        self.assertIn("the character is in combat", result.class_holds[NAME])
+
     def test_a_member_in_a_fight_is_asked_nothing(self):
         result = planned([held(in_combat=True)], cap_rows())
         self.assertEqual(result.steps, ())
