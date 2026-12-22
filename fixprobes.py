@@ -69,8 +69,8 @@ def _members(action: str, also: str = "") -> str:
     )
 
 
-# A member that died in the two hours before is on the death loop's path, whose
-# hearth is asked wherever it is bound (guildjobs.death_loop_hearth).
+# A member that died in the two hours before is on the death loop's path
+# (guildjobs.death_loop_hearth), whose hearth is #4461's to prove.
 _NO_DEATH = (
     "AND NOT EXISTS (SELECT 1 FROM overseer_death d "
     "WHERE d.character_name = o.target_name COLLATE utf8mb4_unicode_ci "
@@ -108,6 +108,12 @@ _FRAGMENT_RUNS = (
 _CROSSINGS = (
     "FROM overseer_command o WHERE (o.command LIKE 'cross-to-map %' "
     "OR o.command LIKE 'ride-to-stop %') AND " + _IN_WINDOW + " "
+)
+
+# Every hearth asked in the window, whichever pass wrote it.
+_HEARTHS = (
+    "SELECT o.id, o.target_name AS member, o.created_at AS at "
+    "FROM overseer_command o WHERE o.kind = 'hearth' AND " + _IN_WINDOW
 )
 
 PROBES = (
@@ -244,6 +250,21 @@ PROBES = (
         hours=24,
         before_chances=91,
         before=250,
+    ),
+    Probe(
+        pr=4461,
+        ticket=4431,
+        what="hearths of any pass refused because the member stands at its bind",
+        covers="every writer of a hearth row (bridge._hearth_goes_nowhere) and every "
+        "rung that plans one (guildjobs.stone_step); #4439's own rows count here "
+        "too. One day of the week before the fix had none, so it reads two days",
+        chances=_HEARTHS,
+        effects=_HEARTHS
+        + " AND o.result LIKE '%home is where the character already stands%'",
+        expect=at_most(0),
+        hours=48,
+        before_chances=2320,
+        before=33,
     ),
 )
 

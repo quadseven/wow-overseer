@@ -28,7 +28,7 @@ REFUSED = '{"outcome":"refused"}'
 
 SCHEMA = """
 CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, command,
-  source, status, result, created_at);
+  source, status, result, created_at, kind);
 CREATE TABLE overseer_death (character_name, created_at);
 CREATE TABLE overseer_raid_seat (name);
 CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map);
@@ -67,17 +67,19 @@ class World:
         self.db.create_function("CONCAT", -1, lambda *a: "".join(map(str, a)))
         self.db.executescript(SCHEMA)
 
-    def row(self, action, member, hour, command="", result=""):
-        """One guild job row, `hour` hours after the fix went live."""
+    def row(self, action, member, hour, command="", result="", source=""):
+        """One guild job row, `hour` hours after the fix went live. `source` is
+        another pass's name, for a row that is no guild job's."""
         self.db.execute(
             "INSERT INTO overseer_command (target_name, command, source, status, "
-            "result, created_at) VALUES (?, ?, ?, 'delivered', ?, ?)",
+            "result, created_at, kind) VALUES (?, ?, ?, 'delivered', ?, ?, ?)",
             (
                 member,
                 command,
-                "guildjobs:%s:%s" % (action, member),
+                source or "guildjobs:%s:%s" % (action, member),
                 result,
                 LIVE_AT + hour * HOUR,
+                action if action == "hearth" else "",
             ),
         )
 
@@ -187,6 +189,28 @@ class StoodStillHearth(unittest.TestCase):
         # Three hours after its death a hearth is the stood-still one again.
         world.row("hearth", "Cedar", 8, result=STANDS_THERE)
         self.assertEqual(world.counts(), (21, 1))
+
+
+class EveryHearth(unittest.TestCase):
+    """#4461: no pass asks a hearth of a member standing at its bind."""
+
+    def world(self):
+        world = World(self, PROBES[4461])
+        for n in range(220):
+            world.row("hearth", "Amber", 1 + n / 10, result="{}")
+        return world
+
+    def test_before_the_fix_it_reads_no_effect_whoever_asked(self):
+        world = self.world()
+        world.death("Birch", 4)
+        world.row("hearth", "Birch", 5, result=STANDS_THERE)
+        world.row("hearth", "Cedar", 6, result=STANDS_THERE, source="strand-hearth")
+        self.assertEqual(world.counts(), (222, 2))
+        self.assertEqual(world.verdict(), NO_EFFECT)
+        self.assertEqual(set(world.shown()), {"Birch", "Cedar"})
+
+    def test_after_the_fix_it_reads_live(self):
+        self.assertEqual(self.world().verdict(), LIVE)
 
 
 class SeatDestroy(unittest.TestCase):
