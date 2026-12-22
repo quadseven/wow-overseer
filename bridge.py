@@ -245,6 +245,7 @@ import places
 import standstill
 import strategybook
 import strategyhold
+import strategymend
 import strayfollow
 import memberloop
 import tabard
@@ -1704,6 +1705,54 @@ def _fetch_gather_seats(names: list, instance_maps) -> list:
         )
         for r in rows
     ]
+
+
+# The bots in the world whose saved list lacks `new rpg` or `mount` or has a `stay`
+# (strategymend). The list table holds a few rows for each of some two dozen.
+_BROKEN_LISTS_SQL = (
+    "SELECT s.name, s.map_id, s.in_combat, s.health, s.group_leader, p.value AS saved "
+    "FROM acore_playerbots.playerbots_db_store p "
+    "JOIN overseer_snapshot s ON s.guid = p.guid "
+    "WHERE p.`key` = 'nc' AND (CONCAT(',', p.value, ',') NOT LIKE '%,+new rpg,%' "
+    "  OR CONCAT(',', p.value, ',') NOT LIKE '%,+mount,%' "
+    "  OR CONCAT(',', p.value, ',') LIKE '%,+stay,%') "
+    "AND s.is_bot = 1 AND s.updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _fetch_broken_lists(instance_maps) -> list:
+    """The bots in the world whose saved strategies a hold broke."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_BROKEN_LISTS_SQL)
+        rows = cur.fetchall()
+    return [
+        strategymend.Member(
+            name=str(r["name"]),
+            saved=str(r["saved"] or ""),
+            alive=int(r["health"] or 0) > 0,
+            in_combat=bool(r["in_combat"]),
+            grouped=bool(r["group_leader"]),
+            in_instance=int(r["map_id"] or 0) in instance_maps,
+        )
+        for r in rows
+    ]
+
+
+def _mend_strategies(told: dict, now: float) -> list:
+    """Tell each member whose saved strategies a hold broke to take the right ones;
+    the names told. `told` keeps when, for those whose command was written: a member
+    under a hold is not told (_insert_command) and comes up again on the next pass."""
+    members = _fetch_broken_lists({int(k) for k in guildjobs.entrances()})
+    if not members:
+        return []
+    book = strategybook.book(_memo_read(strategybook.MEMO_KIND))
+    names = []
+    for name, command in strategymend.plan(
+            members, _roster_names(), book, told, now):
+        if _insert_command(core.InsertCommand(name, command, strategymend.SOURCE)):
+            told[name] = now
+            names.append(name)
+    return names
 
 
 def _bot_held_names(names: list) -> list:
@@ -11244,6 +11293,7 @@ PASSES = (
     _Pass("_stray_follow_loop"),
     _Pass("_member_ride_loop"),
     _Pass("_guild_gather_loop"),
+    _Pass("_strategy_mend_loop"),
 )
 
 
@@ -34198,6 +34248,25 @@ class Bridge(discord.Client):
                     await self._guild_gather_once(seen)
             except Exception:
                 log.exception("guild gather: pass failed; retrying next cycle")
+            await asyncio.sleep(cycle)
+
+    async def _strategy_mend_loop(self) -> None:
+        """Members whose saved strategies a hold broke are given the right ones
+        (strategymend.py)."""
+        await self.wait_until_ready()
+        cycle = float(os.environ.get("STRATEGY_MEND_SECONDS", "300"))
+        await asyncio.sleep(min(cycle, 120.0))
+        told: dict = {}
+        while not self.is_closed():
+            try:
+                names = await asyncio.to_thread(
+                    _mend_strategies, told, time.monotonic())
+                if names:
+                    log.info("strategy mend: %d member(s) told to take back what a hold "
+                             "left out of their saved strategies: %s",
+                             len(names), ", ".join(names))
+            except Exception:
+                log.exception("strategy mend: pass failed; retrying next cycle")
             await asyncio.sleep(cycle)
 
     async def _guild_gather_once(self, seen: dict) -> None:

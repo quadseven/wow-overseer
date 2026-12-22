@@ -35,6 +35,9 @@ CREATE TABLE character_queststatus (guid, quest, status);
 CREATE TABLE character_queststatus_rewarded (guid, quest);
 CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
   seconds_inside, created_at, guild, proposer, dungeon_by, outcome, deaths, ended_at);
+CREATE TABLE overseer_roster (name);
+ATTACH ':memory:' AS acore_playerbots;
+CREATE TABLE acore_playerbots.playerbots_db_store (guid, key, value);
 ATTACH ':memory:' AS acore_world;
 CREATE TABLE acore_world.quest_template (ID, MinLevel,
   RewardItem1 DEFAULT 0, RewardChoiceItemID1 DEFAULT 0);
