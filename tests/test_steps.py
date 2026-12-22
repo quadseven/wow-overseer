@@ -12,25 +12,27 @@ import orders  # noqa: E402
 import steps  # noqa: E402
 
 
+def _kinds_named(node):
+    """The expressions that name a move kind in one node of classquest.py."""
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Move":
+        return [k.value for k in node.keywords if k.arg == "kind"] or node.args[:1]
+    if isinstance(node, ast.Tuple) and len(node.elts) > 1:
+        return node.elts[:1] if getattr(node.elts[1], "id", "") == "quest" else []
+    if isinstance(node, ast.Compare):
+        left = getattr(node.left, "id", getattr(node.left, "attr", ""))
+        sides = node.comparators if left == "kind" else []
+        return [one for side in sides for one in getattr(side, "elts", [side])]
+    return []
+
+
 def kinds_made():
     """Every move kind classquest.py can make, read from its source, so that a new
     one is in this set the day it is written: the constants a Move is built with,
     those a move option starts with (`(TURN_IN, quest, ...)`), and those a kind is
     compared with."""
-    names = set()
-    for node in ast.walk(ast.parse(pathlib.Path(classquest.__file__).read_text())):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Move":
-            named = [k.value for k in node.keywords if k.arg == "kind"]
-            names.update(named or node.args[:1])
-        elif isinstance(node, ast.Tuple) and len(node.elts) > 1:
-            if getattr(node.elts[1], "id", "") == "quest":
-                names.add(node.elts[0])
-        elif isinstance(node, ast.Compare):
-            left = getattr(node.left, "id", getattr(node.left, "attr", ""))
-            if left == "kind":
-                for side in node.comparators:
-                    names.update(getattr(side, "elts", [side]))
-    constants = {n.id for n in names if isinstance(n, ast.Name) and n.id.isupper()}
+    tree = ast.parse(pathlib.Path(classquest.__file__).read_text())
+    named = [name for node in ast.walk(tree) for name in _kinds_named(node)]
+    constants = {n.id for n in named if isinstance(n, ast.Name) and n.id.isupper()}
     return {getattr(classquest, name) for name in constants}
 
 
