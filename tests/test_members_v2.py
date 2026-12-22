@@ -1372,6 +1372,29 @@ class StandstillInRosterAndStuck(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertIn("no job offered", found["blocker"])
 
+    def test_standstill_blocker_carries_why_the_pass_started_nothing(self):
+        # The guild jobs pass keeps its reason beside the anchor (#4431).
+        anchor = {
+            "map_id": 530,
+            "zone_id": 3430,
+            "since": NOW - standstill.STILL_MINUTES * 60,
+            "seen": NOW,
+            "why": "class quest: waits: 6 guild job steps per guild per pass",
+        }
+        member = {
+            "online": True,
+            "life": "alive",
+            "zone": "Eversong Woods",
+            "doing": "Idle",
+            "waiting": "",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertEqual(
+            found["blocker"],
+            "Stood still in Eversong Woods for 1 hour: no job offered (class quest: "
+            "waits: 6 guild job steps per guild per pass).",
+        )
+
     def test_standstill_blocker_names_fighting_in_place(self):
         since = NOW - standstill.STILL_MINUTES * 60
         anchor = {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW}
