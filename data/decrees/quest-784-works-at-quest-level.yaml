@@ -12,10 +12,8 @@
 # stalling step: the sailors (objective 1), the marines (objective 2), then
 # Benedict (objective 3). Each also counts a rewarded row, because a hand-in
 # removes the quest's status row and its counters with it. The window goes
-# from 45 minutes to one hour: the work is 19 kills whose spawns answer in
-# 200 to 300 seconds plus two 350 to 730-yard crossings each way, and the
-# failed arms carried no intermediate counts, so nothing showed the shorter
-# window sufficient.
+# from 45 minutes to one hour as headroom: the failed arms carried no
+# intermediate counts, so nothing showed 45 minutes to be too short or enough.
 decree: v1
 id: quest-784-works-at-quest-level
 proves:
