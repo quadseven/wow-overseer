@@ -177,6 +177,7 @@ import jev_family_intent
 import jev_movement
 import jev_outcomes
 import jobs
+import jobwalks
 import keep
 import kin
 import learnaim
@@ -22809,6 +22810,7 @@ class Bridge(discord.Client):
     async def _quester_loop(self) -> None:
         """The questers' play (questers.py, #924), every QUESTER_CYCLE_SECONDS."""
         await self.wait_until_ready()
+        await self._resume_job_walks_once()
         cycle = float(os.environ.get("QUESTER_CYCLE_SECONDS", "120"))
         while not self.is_closed():
             if os.environ.get("QUESTERS", "on") == "on":
@@ -25556,7 +25558,7 @@ class Bridge(discord.Client):
                 rest, (float(member.x), float(member.y)), member.level, band),
         )
 
-    async def _run_job_step(self, step, cap: float) -> None:
+    async def _run_job_step(self, step, cap: float, walk_id: int = 0) -> None:
         """Write one job step's rows in order, each after the last has answered.
 
         The corps runner's shape (`_run_corps_step`), with this pass's own log
@@ -25565,11 +25567,14 @@ class Bridge(discord.Client):
         a sale walk `malformed walk-to-vendor command`, and that walk is not
         asked again for guildroute.WALK_UNSUPPORTED_SECONDS. A step whose last
         asks were refused waits out the shared retry gate (retrygate.py).
+
+        `walk_id` is the step's walk row when an earlier process wrote it
+        (_resume_job_walk): it is followed, not asked for again.
         """
         try:
-            if await self._retry_held("guild jobs", step):
+            if not walk_id and await self._retry_held("guild jobs", step):
                 return
-            if guildjobs.is_profession_errand(step):
+            if not walk_id and guildjobs.is_profession_errand(step):
                 # A raid seat's walk to learn a profession is judged against
                 # the death discs like any other walk (#2457): advisory, and
                 # refused only when the nearest profession trainer lies over
@@ -25581,14 +25586,19 @@ class Bridge(discord.Client):
                              step.holder, refusal)
                     return
             if step.walk is not None:
-                walk_id = await asyncio.to_thread(_insert_corps_row, step.holder, step.walk)
+                walk_id = walk_id or await asyncio.to_thread(
+                    _insert_job_walk, step, step.walk, step.rows, cap)
                 if not walk_id:
                     return
                 log.info("guild jobs: %s (walk row %d)", step.said, walk_id)
                 answer, walk_id = await self._follow_guild_walk(
                     "guild jobs", step.holder, walk_id, cap,
-                    lambda: _insert_corps_row(step.holder, step.walk),
+                    lambda: _insert_job_walk(step, step.walk, step.rows, cap),
                     step.goal or guildroute.walk_goal(step.walk.command))
+                # Before the first row, never after it: a stop between the two
+                # loses the rows, and never writes them twice (#4458).
+                if step.rows:
+                    await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
                 if not self._job_walk_arrived(step, walk_id, answer):
                     return
             else:
@@ -25625,6 +25635,62 @@ class Bridge(discord.Client):
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
             _CROSSINGS_STARTING.discard(step.holder)
+            self._job_steps.pop(step.holder, None)
+
+    async def _resume_job_walks_once(self) -> None:
+        """Carry on the walks a restart cut (#4458), once per process.
+
+        The two loops that start job steps wait on it before their first pass,
+        so neither plans a new step for a member whose walk is carried on."""
+        task = getattr(self, "_job_walks_resuming", None)
+        if task is None:
+            task = self._job_walks_resuming = asyncio.ensure_future(
+                self._resume_job_walks())
+        try:
+            await task
+        except Exception:
+            # Both loops wait here, so an error must not keep them from starting.
+            log.exception("guild jobs: the walks from before the restart could not "
+                          "be carried on; the passes go on without them")
+
+    async def _resume_job_walks(self) -> None:
+        """Start a task for each walk the last process was following."""
+        memos = await asyncio.to_thread(_memo_read, jobwalks.KIND)
+        for name, (memo, _since) in sorted(memos.items()):
+            walk = jobwalks.held(name, memo)
+            if walk is None:
+                log.warning("guild jobs: %s's walk from before the restart is let go: "
+                            "its memo cannot be read", name)
+                await asyncio.to_thread(_memo_delete, jobwalks.KIND, name)
+                continue
+            self._job_steps[name] = time.monotonic()
+            task = asyncio.create_task(self._resume_job_walk(walk))
+            self._mail_walk_tasks.add(task)
+            task.add_done_callback(self._mail_walk_task_done)
+
+    async def _resume_job_walk(self, walk) -> None:
+        """Carry one walk on to its rows, or let it go and say why
+        (jobwalks.judge)."""
+        step = walk.step
+        try:
+            for _ in range(jobwalks.STAND_READS):
+                verdict, why = jobwalks.judge(walk, *await asyncio.to_thread(
+                    _job_walk_facts, step.holder, walk.walk_id))
+                if verdict != jobwalks.WAIT:
+                    break
+                await asyncio.sleep(MAIL_WALK_POLL_SECONDS)
+            if verdict != jobwalks.CARRY:
+                log.info("guild jobs: %s's %s walk (row %d) from before the restart is "
+                         "let go: %s", step.holder, step.action, walk.walk_id, why)
+                await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
+                return
+            log.info("guild jobs: %s's %s walk (row %d) from before the restart is "
+                     "carried on: %s", step.holder, step.action, walk.walk_id, why)
+            await self._run_job_step(step, walk.cap, walk.walk_id)
+        except pymysql.err.MySQLError:
+            log.exception("guild jobs: %s's walk from before the restart could not be "
+                          "read; it is let go", step.holder)
+        finally:
             self._job_steps.pop(step.holder, None)
 
     def _job_walk_arrived(self, step, walk_id: int, answer) -> bool:
@@ -26352,11 +26418,14 @@ class Bridge(discord.Client):
         loop_hearth_walk = guildjobs.is_loop_hearth_walk(step, row)
         attempts = (guildjobs.LOOP_HEARTH_WALK_RETRIES + 1
                     if loop_hearth_walk else 2)
+        rest = jobwalks.rows_after(step, row) if walk else ()
         for attempt in range(1, attempts + 1):
-            row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+            row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
             if not row_id:
                 return False
             answer = await self._await_corps_answer(row_id, seconds)
+            if rest:
+                await asyncio.to_thread(_memo_delete, jobwalks.KIND, step.holder)
             status = str((answer or {}).get("status") or "")
             detail = str((answer or {}).get("detail") or "")
             if status in ("applied", "delivered"):
@@ -26407,6 +26476,7 @@ class Bridge(discord.Client):
         vendor, bank or guild-bank passes.
         """
         await self.wait_until_ready()
+        await self._resume_job_walks_once()
         cycle = float(os.environ.get("GUILD_JOBS_CYCLE_SECONDS",
                                      str(nowstatus.GUILD_JOBS_DEFAULT_CYCLE_SECONDS)))
         await asyncio.sleep(min(cycle, 420.0))
@@ -44103,6 +44173,38 @@ def _insert_corps_row(holder: str, row) -> int:
                 return 0
             raise
         return cur.lastrowid or 0
+
+
+def _insert_job_walk(step, row, rest, cap: float) -> int:
+    """_insert_corps_row for a row of a guild job step. When `rest`, the rows
+    after it, waits on it as a walk, they are kept in the memo store for as long
+    as a step may run, so a restart carries the walk on (jobwalks.py, #4458).
+
+    A step whose use summons the giver of the row after it (questers.summons_npc)
+    is not kept: the memo cannot hold what says so."""
+    row_id = _insert_corps_row(step.holder, row)
+    if row_id and rest and not questers.summons_npc(step):
+        now = time.time()
+        _memo_upsert(jobwalks.KIND, step.holder,
+                     jobwalks.value(step, row, rest, row_id, cap),
+                     now, now + guildroute.GUILD_STEP_SECONDS)
+    return row_id
+
+
+def _job_walk_facts(name: str, walk_id: int) -> tuple:
+    """What jobwalks.judge reads of a walk found at a start: its row, the
+    member's first guild job row after it, and where the member stands."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT status, detail, result, UNIX_TIMESTAMP(updated_at) AS ended "
+                    "FROM overseer_command WHERE id = %s", (walk_id,))
+        row = cur.fetchone()
+        cur.execute("SELECT id, source FROM overseer_command WHERE id > %s "
+                    "AND target_name = %s AND source LIKE 'guildjobs:%%' "
+                    "ORDER BY id LIMIT 1", (walk_id, name))
+        later = cur.fetchone()
+        cur.execute("SELECT map_id, pos_x, pos_y, health, UNIX_TIMESTAMP(updated_at) AS at "
+                    "FROM overseer_snapshot WHERE name = %s", (name,))
+        return row, later, cur.fetchone()
 
 
 # THE GUILD JOBS' READS (#194). Every member of every family guild with where

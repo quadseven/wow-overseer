@@ -11,6 +11,7 @@ once more and is asked once more. The evidence is in #3150.
 import asyncio
 import json
 import unittest
+from unittest import mock
 
 import classquest
 import guildjobs
@@ -168,7 +169,12 @@ class TheStepWritesTheQuestRowOnlyInReach(unittest.TestCase):
         bridge._insert_corps_row = insert
         asyncio.to_thread = inline_thread
         try:
-            asyncio.run(loop._run_job_step(step, 5000.0))
+            # The memo a restart reads (#4458) is not this test's.
+            with (
+                mock.patch.object(bridge, "_memo_upsert"),
+                mock.patch.object(bridge, "_memo_delete"),
+            ):
+                asyncio.run(loop._run_job_step(step, 5000.0))
         finally:
             bridge._insert_corps_row = saved
             asyncio.to_thread = saved_to_thread
