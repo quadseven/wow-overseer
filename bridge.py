@@ -44019,8 +44019,11 @@ def _class_book_reads(cur) -> tuple:
     quests = _job_read(cur, "class quests", classquest.QUESTS_SQL)
     if not quests:
         return None
+    # The quests past the classic cap a member may hold complete (#4400): their
+    # givers are read with the rest, but none of their loot, spawns or uses.
+    late = _job_read(cur, "late class quests", classquest.LATE_QUESTS_SQL)
     givers = _job_read(cur, "class quest givers", classquest.GIVERS_SQL.format(
-        quests=ids(r["id"] for r in quests)))
+        quests=ids(r["id"] for r in [*quests, *late])))
     givers.extend(_job_read(
         cur,
         "class quest gameobject givers",
@@ -44061,6 +44064,7 @@ def _class_book_reads(cur) -> tuple:
         held_rows,
         conditions,
         isle_orbs,
+        late,
     )
 
 
@@ -44121,32 +44125,38 @@ def _class_book():
         reads = _class_book_reads(cur)
     if reads is None:
         return None
-    *world, summon_rows, held_rows, condition_rows, isle_orb_rows = reads
+    *world, summon_rows, held_rows, condition_rows, isle_orb_rows, late_rows = reads
     _CLASS_BOOK = classquest.build(
         *world,
         summon_rows=summon_rows,
         held_rows=held_rows,
         condition_rows=condition_rows,
         isle_orb_rows=isle_orb_rows,
+        late_rows=late_rows,
     )
     _CLASS_BOOK_NO_CONDITIONS = not condition_rows
     if _CLASS_BOOK_NO_CONDITIONS:
         log.error("class quests: the quest conditions read returned no rows; the book "
                   "reads NextQuestID alone, so chains opened by a condition are planned "
                   "to steps the world refuses, for the life of this process")
-    log.info("class quests: read %d quest(s) in %d reward group(s) from the world database",
-             len(_CLASS_BOOK.quests), len(_CLASS_BOOK.groups))
+    log.info("class quests: read %d quest(s) in %d reward group(s) from the world database, "
+             "and %d more past level %d for the hand-in alone",
+             len(_CLASS_BOOK.quests), len(_CLASS_BOOK.groups), len(_CLASS_BOOK.late),
+             classquest.MAX_QUEST_LEVEL)
     return _CLASS_BOOK
 
 
 def _class_member_reads(cur, book, everyone: str) -> tuple:
-    """(class quest log rows, rewarded rows) of these guids; none without a book."""
+    """(class quest log rows, rewarded rows) of these guids; none without a book.
+    A quest past the classic cap has a log row only while it is complete (#4400)."""
     if not book:
         return [], []
     ids = ",".join(str(q) for q in book.quest_ids())
+    held = _job_read(cur, "class quest log", classquest.LOG_SQL.format(
+        guids=everyone, quests=ids))
     return (
-        _job_read(cur, "class quest log", classquest.LOG_SQL.format(
-            guids=everyone, quests=ids)),
+        [r for r in held if int(r["quest"]) in book.quests
+         or int(r["status"]) == classquest.STATUS_COMPLETE],
         _job_read(cur, "class quests rewarded", classquest.REWARDED_SQL.format(
             guids=everyone, quests=ids)),
     )

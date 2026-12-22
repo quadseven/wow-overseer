@@ -37,7 +37,9 @@ walked only for a reward the member lacks. A quest the log holds complete that
 grants no spell, or whose spell the member already has (the second Call of Air
 variant, Cenarion Aid, Magecraft), is on no such chain; `handins` gives each one
 its own turn-in move, ahead of the chain's moves, so a level-60 raid seat does
-not carry it, unrewarded, for ever.
+not carry it, unrewarded, for ever. A quest that opens past the classic cap
+(MAX_QUEST_LEVEL) up to MAX_HANDIN_LEVEL is in the book for that hand-in alone
+(Book.late): it is never taken, hunted, or owed, and its spell is no reward group.
 
 WHAT IT REFUSES, WITH A NAMED BLOCKER (a member never waits in silence):
   group    a quest that suggests a group or whose objective is an elite: left
@@ -181,6 +183,12 @@ WARRIOR = 1
 # The classic range: a class quest is built for a member that can take it by
 # this level. Beyond it (Outland and Northrend class quests) is another job.
 MAX_QUEST_LEVEL = 45
+
+# A quest that opens past that cap is still handed in when the log holds it
+# complete (#4400): Cenarion Aid and Magecraft open at 50, Emphasis on Sacrifice
+# at 60. LATE_QUESTS_SQL reads those up to the realm's level cap, for the hand-in
+# and nothing else (Book.late).
+MAX_HANDIN_LEVEL = 60
 
 # THE DEATH KNIGHT STARTS AT 55 (2026-10-08). Its starting chain (QuestSortID
 # -372, 71 quests, all level 55) is the class's only class quest range this
@@ -732,9 +740,9 @@ _PROVIDED = "q.StartItem AS provided0, " + "".join(
 # starts a later quest of the chain is found here (wow-overseer#2297).
 _REWARD_ITEMS = "".join("q.RewardItem%d AS ritem%d, " % (i, i) for i in range(1, 5))
 
-# Every class quest of the classic range, one row each.
+# The columns and the class filter of every class quest read.
 # Built from this module's own integer constants only (S608 does not apply).
-QUESTS_SQL = (
+_CLASS_QUESTS = (
     "SELECT q.ID AS id, q.LogTitle AS title, q.QuestSortID AS sort, "  # noqa: S608
     "q.MinLevel AS min_level, q.AllowableRaces AS races, "
     "COALESCE(a.AllowableClasses, 0) AS classes, "
@@ -753,14 +761,28 @@ QUESTS_SQL = (
     + ") OR q.QuestSortID IN ("
     + _SORTS
     + ")) "
-    "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
+    "AND q.LogTitle NOT LIKE '<%%' "
+    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%' "
+)
+
+# Every class quest of the classic range, one row each.
+QUESTS_SQL = (
+    _CLASS_QUESTS
+    + "AND q.MinLevel <= CASE WHEN COALESCE(a.AllowableClasses, 0) = "
     + str(1 << (DEATH_KNIGHT - 1))
     + " OR q.QuestSortID = -372 THEN "
     + str(MAX_DEATH_KNIGHT_QUEST_LEVEL)
     + " ELSE "
     + str(MAX_QUEST_LEVEL)
-    + " END AND q.LogTitle NOT LIKE '<%%' "
-    "AND q.LogTitle NOT LIKE 'NOT A QUEST%%'"
+    + " END"
+)
+
+# Every class quest past the classic range that a member at the level cap may
+# hold complete (Book.late). A death knight quest QUESTS_SQL read already is
+# left to it by `build`.
+LATE_QUESTS_SQL = _CLASS_QUESTS + "AND q.MinLevel BETWEEN %d AND %d" % (
+    MAX_QUEST_LEVEL + 1,
+    MAX_HANDIN_LEVEL,
 )
 
 # The creatures that start and end each quest, with every spawn of them, and
@@ -1092,9 +1114,27 @@ class Book:
     trained: frozenset = frozenset()
     # Spawns of the Undercity orb used to reach class quests on map 530.
     isle_orbs: tuple = ()
+    # Quests past the classic cap, for the hand-in of a complete one alone
+    # (`handins`): no move takes, hunts or owes one.
+    late: dict = field(default_factory=dict)
 
     def quest_ids(self) -> list:
-        return sorted(self.quests)
+        return sorted({*self.quests, *self.late})
+
+    def quest(self, quest_id):
+        """The Quest of a move, one past the classic cap too, or None."""
+        qid = int(quest_id)
+        return self.quests.get(qid) or self.late.get(qid)
+
+    def delivers(self, member) -> frozenset:
+        """The items the member's complete quests past the classic cap ask for
+        at the hand-in."""
+        return frozenset(
+            i
+            for q in self.late.values()
+            if _status(member, q.id) == STATUS_COMPLETE
+            for i, _n in q.items
+        )
 
     def spell_ids(self) -> list:
         return sorted({s for q in self.quests.values() for s in q.spells})
@@ -1110,7 +1150,7 @@ class Book:
             i: replace(q, uses=(), provided=()) if q.uses else q
             for i, q in self.quests.items()
         }
-        return Book(quests, self.groups, self.trained, self.isle_orbs)
+        return replace(self, quests=quests)
 
     def watch_items(self) -> list:
         """The item entries to read from a member's bags: every use item, the
@@ -1591,6 +1631,7 @@ def build(
     held_rows=(),
     condition_rows=(),
     isle_orb_rows=(),
+    late_rows=(),
 ) -> Book:
     """The Book from the world's rows.
 
@@ -1605,7 +1646,8 @@ def build(
     hand over. `condition_rows` are CONDITIONS_SQL's: what each quest needs
     rewarded before it is offered (Quest.needs).
     isle_orb_rows are spawns of the Undercity Orb that brings Blood Elves to
-    map 530.
+    map 530. `late_rows` are LATE_QUESTS_SQL's, whose enders are in `giver_rows`:
+    they make Book.late.
     """
     starts, ends = _givers(giver_rows)
     others = _other_starts(start_rows)
@@ -1650,7 +1692,19 @@ def build(
         {k: sorted(v) for k, v in groups.items()},
         trained,
         isle_orbs,
+        _late(late_rows, quests, ends),
     )
+
+
+def _late(rows, quests, ends) -> dict:
+    """quest id -> Quest of each LATE_QUESTS_SQL row the book does not hold: its
+    enders and what it asks for, with no starter and no objective spawn."""
+    aims = ({}, {}, {}, {}, {}, {})
+    return {
+        _int(r.get("id")): _quest(r, klass_of(r), {}, ends, {}, {}, aims)
+        for r in rows or ()
+        if klass_of(r) and _int(r.get("id")) not in quests
+    }
 
 
 def _with_openers(quests, quest_rows) -> dict:
@@ -2901,7 +2955,8 @@ def no_party_why(move: Move) -> str:
 
 def handins(book: Book, member) -> list:
     """The hand-in Move of every class quest of the member's class that its log
-    holds complete, the lowest quest id first (wow-overseer#4400).
+    holds complete, those with an ender on the member's map first, then the
+    lowest quest id (wow-overseer#4400).
 
     `moves` walks only the chain of a reward spell the member lacks. A complete
     quest that grants no spell (Cenarion Aid, Magecraft), or whose spell the
@@ -2912,15 +2967,15 @@ def handins(book: Book, member) -> list:
     the nearest ender and turns it in, as it does a chain's last quest. An ender
     on another map is a CROSS or a named blocker, as for a chain."""
     out = []
-    for qid in sorted(book.quests):
-        quest = book.quests[qid]
+    for qid in book.quest_ids():
+        quest = book.quest(qid)
         if quest.klass != int(member.class_id) or qid in member.quests_done:
             continue
         if _status(member, qid) != STATUS_COMPLETE:
             continue
         option = (TURN_IN, quest, _nearest(member, quest.enders), qid)
         out.append(_move_of(member, option, (quest.klass, ())))
-    return out
+    return sorted(out, key=lambda m: m.kind != TURN_IN)
 
 
 def next_move(book: Book, member, avoid=None, held_off=frozenset()):
@@ -2928,15 +2983,17 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
 
     The first move that is not blocked wins; every blocked one is named, so a
     member that does nothing says why. A complete quest is handed in before
-    anything else is worked (`handins`). A later reward's CROSS does not pass
-    over an earlier reward held here (_held_here, NO BOAT BACK)."""
+    anything else is worked (`handins`), across the water too: that crossing
+    ends with the hand-in. A later reward's CROSS does not pass over an earlier
+    reward held here (_held_here, NO BOAT BACK)."""
     blocked = []
     held = None
+    ready = handins(book, member)
+    # A chain's own hand-in is named once, as the hand-in: left in the chain's
+    # place it waits behind the take of every earlier reward (#4400).
+    complete = {m.quest for m in ready}
     chain = moves(book, member, avoid, held_off)
-    # A chain's own hand-in is the chain's move, named once.
-    on_chain = {m.quest for m in chain}
-    own = [m for m in handins(book, member) if m.quest not in on_chain]
-    for move in own + chain:
+    for move in ready + [m for m in chain if m.quest not in complete]:
         if move.kind == BLOCKED:
             move = _isle_orb_route(book, member, move)
         if move.kind == BLOCKED:
