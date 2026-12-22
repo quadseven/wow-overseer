@@ -3749,8 +3749,9 @@ def _restore_vendor_counts() -> None:
         if name in _VENDOR_SELLABLE:
             continue
         if type(count) is not int or count < 0:
-            log.error("bridge memo: invalid %s memo for %s: %r",
+            log.error("bridge memo: invalid %s memo for %s: %r; the row is deleted",
                       VENDOR_COUNT_MEMO, name, count)
+            _memo_delete(VENDOR_COUNT_MEMO, name)
             continue
         _VENDOR_SELLABLE[name] = restored[name] = count
         _VENDOR_COUNT_STORED[name] = (count, since)

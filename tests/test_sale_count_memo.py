@@ -145,7 +145,7 @@ class ASaleCountOutlivesARestart(unittest.TestCase):
         self.bridge._restore_vendor_counts()
         self.assertEqual({"Morwick": 7}, self.bridge._VENDOR_SELLABLE)
 
-    def test_a_row_that_is_no_count_is_said_and_left_out(self):
+    def test_a_row_that_is_no_count_is_said_and_deleted(self):
         for value in ("true", '"2"', "-1", "null", "1.5"):
             with self.subTest(value=value):
                 self.store.db.execute(
@@ -155,6 +155,7 @@ class ASaleCountOutlivesARestart(unittest.TestCase):
                 )
                 with self.assertLogs(self.bridge.log, "ERROR"):
                     self.assertEqual({}, self.restart())
+                self.assertEqual({}, self.bridge._memo_read("vendor_sellable"))
 
 
 if __name__ == "__main__":
