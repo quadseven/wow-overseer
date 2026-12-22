@@ -28,6 +28,12 @@ NO_WAY = (
 # The module's sentence in both answers, from its walk_refusals.json fixture: no
 # first step at all, and no further step on the way.
 BAD_GROUND = "the ground toward the trainer does not hold"
+# The four sentences the module gives a knight's gryphon step, as #4498 lists them,
+# each with the module's word on whether it may be asked again.
+NO_WAY_UP = "no way on foot leads from here to the gryphon up to Acherus"
+TOO_LONG = "the way on foot to the gryphon up to Acherus is too long to judge from here"
+NO_GRYPHON = "no gryphon up to Acherus stands on this map"
+NOT_TAKEN = "the gryphon up to Acherus would not take this character"
 MINUTES_A_DAY = 24 * 60
 
 
@@ -46,6 +52,12 @@ def row(name="Bony", age=60, at=GROUND, map_id=START_MAP, reason=NO_WAY, **colum
         "result": json.dumps(result),
         **columns,
     }
+
+
+def no_gryphon(reason, age=60, retryable=True, **place):
+    walk = row(age=age, reason=reason, **place)
+    result = dict(json.loads(walk["result"]), retryable=retryable)
+    return dict(walk, result=json.dumps(result))
 
 
 def rode(name="Bony", age=30):
@@ -104,6 +116,15 @@ class WhoStandsWhereItWasRefused(unittest.TestCase):
         self.assertEqual(self.here(row(age=60), there), {"Bony": START_MAP})
         self.assertEqual(classtrain.stranded([row(age=60), there]), {"Bony": 0})
 
+    def test_a_knight_with_no_way_to_the_gryphon_is_held_on_the_spot(self):
+        x, y, z = GROUND
+        for reason in (NO_WAY_UP, TOO_LONG):
+            with self.subTest(reason=reason):
+                walk = no_gryphon(reason)
+                self.assertEqual(self.here(walk), {"Bony": START_MAP})
+                self.assertEqual(self.here(walk, at=(x + 51, y, z)), {})
+                self.assertEqual(classtrain.stranded([walk]), {})
+
     def test_a_refusal_that_passes_holds_no_spot(self):
         self.assertEqual(self.here(row(reason="character is in combat")), {})
 
@@ -116,10 +137,16 @@ class WhoStandsWhereItWasRefused(unittest.TestCase):
 
 
 class WhyAKnightWaits(unittest.TestCase):
-    def notes(self, at, map_id=START_MAP):
+    def notes(self, at, map_id=START_MAP, walk=None):
+        rows = [walk or row(at=at, map_id=map_id)]
         return classtrain.held_knight_notes(
-            {"Bony": walker(at=at, map_id=map_id)}, {"Bony": map_id}
+            rows, {"Bony": walker(at=at, map_id=map_id)}, levels={"Bony": 60}
         )
+
+    def test_a_module_that_names_the_gryphon_is_quoted(self):
+        for reason in (NO_WAY_UP, TOO_LONG):
+            (line,) = self.notes(GROUND, walk=no_gryphon(reason))
+            self.assertTrue(line.endswith(": " + reason), line)
 
     def test_the_line_names_the_gryphon_and_no_trainer(self):
         (line,) = self.notes(GROUND)
@@ -228,6 +255,24 @@ class ThePass(unittest.TestCase):
         asked, said = self.run_pass(trainee(), [row()], walker(), passes=2)
         self.assertEqual(asked, 0)
         self.assertEqual(len(said), 1, said)
+
+    def test_a_knight_without_a_way_to_the_gryphon_is_asked_from_elsewhere(self):
+        x, y, z = GROUND
+        for reason in (NO_WAY_UP, TOO_LONG):
+            with self.subTest(reason=reason):
+                rows = [no_gryphon(reason)]
+                asked, said = self.run_pass(trainee(), rows, walker(), passes=2)
+                self.assertEqual((asked, len(said)), (0, 1), said)
+                moved = walker(at=(x + 60, y, z))
+                self.assertEqual(self.run_pass(trainee(), rows, moved)[0], 1)
+
+    def test_a_refusal_for_good_holds_the_knight_on_the_whole_map(self):
+        x, y, z = GROUND
+        for reason in (NO_GRYPHON, NOT_TAKEN):
+            with self.subTest(reason=reason):
+                rows = [no_gryphon(reason, retryable=False)]
+                moved = walker(at=(x + 900, y, z))
+                self.assertEqual(self.run_pass(trainee(), rows, moved)[0], 0)
 
     def test_a_knight_that_moved_waits_the_knights_pause_first(self):
         """Its spot is new at every pass while it fights its way about."""

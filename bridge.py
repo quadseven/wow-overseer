@@ -24263,7 +24263,7 @@ class Bridge(discord.Client):
         _log_changed("guild training", classtrain.out_of_reach_notes(trainees),
                      ("out of reach", _cohort_key(cohort)), capped=False)
         _log_changed("guild training",
-                     classtrain.held_knight_notes(walkers, refused_here)
+                     classtrain.held_knight_notes(recent, walkers, levels=levels)
                      + classtrain.bad_ground_notes(bad_ground),
                      ("held", _cohort_key(cohort)), capped=False)
         _log_changed("guild training", slots.waits.values() if slots else (),
