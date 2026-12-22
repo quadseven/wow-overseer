@@ -15,6 +15,7 @@ from unittest import mock
 
 import guildbank
 import itemplan
+import itemplan_reads
 import itemplan_route as route
 import lootpolicy
 from _stub_modules import PYMYSQL, fresh_import
@@ -254,6 +255,21 @@ class TheBridge(unittest.TestCase):
         self.assertTrue(self.saving(items=98))
         self.assertFalse(self.saving(purchased=2))
         self.assertFalse(self.saving(purchased=0))
+
+    def test_a_full_tab_still_counts_as_bought(self):
+        # The plan's read names every bought tab, a full one with 0 free slots,
+        # so its length is the number of tabs bought and never points back at a
+        # tab the guild has.
+        guild = {
+            "purchased_tabs": 2,
+            "tab_items": {0: 98, 1: 40},
+            "deposit_rank_ids": (1,),
+            "member_ranks": {"Zug": 1},
+        }
+        free = itemplan_reads._guild_free(["Zug"], "Fam", lambda names: guild)
+        self.assertEqual(free, {("Fam", 0): 0, ("Fam", 1): 58})
+        # Tabs 0 and 1 are bought; what is left is the raid tab.
+        self.assertIsNone(guildbank.next_gear_tab(len(free)))
 
     def test_an_unread_guild_bank_counts_nothing(self):
         self.note(vault={})

@@ -47898,6 +47898,7 @@ def _note_tab_want(names, plan_, pairs, judge, routed, guild_free) -> None:
     Nothing is counted when the guild bank was not read or no tab for gear is
     left to buy, nor within TAB_WANT_SPACING_SECONDS of the last plan."""
     now = time.monotonic()
+    # Every bought tab is a key, a full one with 0 free slots (bank._guild_tabs).
     tab = guildbank.next_gear_tab(len(guild_free or {}))
     if not guild_free or tab is None or not any(
             _TAB_WANT.due(name, tab, now) for name in names):
