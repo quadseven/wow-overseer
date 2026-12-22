@@ -37,9 +37,15 @@ WHOSE BAGS ARE A SOURCE, AND WHOSE ARE NOT.
     list rather than silently skipped.
   * A holder's never-dispose mark (`bag_pressure.owner_keeps`) keeps a
     piece out of the pool, exactly as it keeps it out of the equip pass.
-  * Nothing crosses a guild line. Bags route inside one guild; the guild
-    bank (holder `guild bank`, the label the bridge's own bank reads use)
-    routes inside its own.
+  * Bags route as far as `guildreach.reaches` says, the rule the loot policy
+    asks too (#2215): inside one guild, unless its switch opens the other
+    family guilds on the holder's side. Then the holder's own guild is served
+    first. The guild bank (holder `guild bank`, the label the bridge's own
+    bank reads use) always routes inside its own.
+  * A profession tool or a fishing pole is a tool and not gear, though its
+    template is a weapon, and stays (`held_as_tool`).
+  * A piece that came to its holder by a hand-over (`handed`) is not sent on,
+    so no piece goes round in a circle.
 
 ONE PIECE, ONE PROMISE. Members are considered in name order and a routed
 guid leaves the pool, so the same physical piece is never promised to two
@@ -67,6 +73,8 @@ from dataclasses import dataclass
 import bag_pressure
 import disposition
 import equipscore
+import guildreach
+import itemplan
 
 # The holder label the bridge's guild-bank reads already use
 # (_CRAFTER_GUILD_BANK_SQL: 'guild bank' AS holder).
@@ -123,14 +131,26 @@ def _guild_of(row: dict) -> str:
     return str(row.get("guild") or "")
 
 
-def _same_guild(row: dict, guilds: dict, guild: str) -> bool:
-    """Is this pool row in `guild`: a bank row by the guild it names, a
-    member's row by its holder's guild (the member row outranks the gear
-    row's own guild column, which the same read fills from the same join)."""
+def _in_reach(row: dict, members: dict, taker, across: bool) -> bool:
+    """Does this pool row reach `taker` (a guildreach.Member): a bank row only
+    inside the guild it names, a member's row by its holder's facts (the
+    member row outranks the gear row's own guild column, which the same read
+    fills from the same join)."""
     holder = str(row.get("holder") or "")
     if holder == BANK_HOLDER:
-        return _guild_of(row) == guild
-    return guilds.get(holder, _guild_of(row)) == guild
+        return _guild_of(row) == taker.guild
+    known = members.get(holder) or guildreach.Member(guild=_guild_of(row))
+    return guildreach.reaches(known, taker, across)
+
+
+def held_as_tool(row: dict) -> bool:
+    """Is this weapon a profession tool or a fishing pole (item plan R5)?"""
+    if disposition.tool_trades(_int(row.get("entry")), 0):
+        return True
+    return (
+        _int(row.get("item_class")) == equipscore.ITEM_CLASS_WEAPON
+        and _int(row.get("item_subclass")) == itemplan.FISHING_POLE_SUBCLASS
+    )
 
 
 # --- the gain a route names ----------------------------------------------------
@@ -259,23 +279,23 @@ def _displaced(pick, candidate, wearer, worn, book) -> tuple:
 
 
 def _wearers(rows, tanks):
-    guilds: dict = {}
+    members: dict = {}
     wearers: dict = {}
     unjudged: list = []
     for row in rows:
         name = str(row.get("name") or "")
         if not name:
             continue
-        guilds[name] = _guild_of(row)
+        members[name] = guildreach.member(row)
         wearer = equipscore.wearer_from_row(row, tanks)
         if wearer is not None and wearer.spec:
             wearers[name] = wearer
         else:
             unjudged.append(name)
-    return guilds, wearers, unjudged
+    return members, wearers, unjudged
 
 
-def _gear_by_holder(gear_rows, bank_rows, keep_names, guilds, unjudged):
+def _gear_by_holder(gear_rows, bank_rows, keep_names, members, unjudged):
     worn: dict = {}
     carried: dict = {}
     for row in gear_rows + bank_rows:
@@ -285,7 +305,7 @@ def _gear_by_holder(gear_rows, bank_rows, keep_names, guilds, unjudged):
         elif not bag_pressure.owner_keeps(str(row.get("name") or ""), keep_names):
             carried.setdefault(holder, []).append(row)
     for holder in carried:
-        if holder != BANK_HOLDER and holder not in guilds and holder not in unjudged:
+        if holder != BANK_HOLDER and holder not in members and holder not in unjudged:
             unjudged.append(holder)
     return worn, carried, unjudged
 
@@ -300,7 +320,7 @@ def _spoken_items(wearers, worn, carried, book):
     return spoken
 
 
-def _routing_pool(carried, wearers, spoken):
+def _routing_pool(carried, wearers, spoken, handed=frozenset()):
     pool: list = []
     for holder, rows in carried.items():
         if holder != BANK_HOLDER and holder not in wearers:
@@ -310,18 +330,23 @@ def _routing_pool(carried, wearers, spoken):
                 continue
             if _int(row.get("item_guid")) in spoken.get(holder, set()):
                 continue
+            if held_as_tool(row) or _int(row.get("item_guid")) in handed:
+                continue
             pool.append(row)
     return pool
 
 
-def _available_for(wearer_name, guild, guilds, pool, routed, barred=frozenset()):
+def _available_for(
+    wearer_name, members, pool, routed, barred=frozenset(), across=False
+):
+    taker = members.get(wearer_name) or guildreach.Member()
     return [
         row
         for row in pool
         if str(row.get("holder") or "") != wearer_name
         and _int(row.get("item_guid")) not in routed
         and (wearer_name, _int(row.get("item_guid"))) not in barred
-        and _same_guild(row, guilds, guild)
+        and _in_reach(row, members, taker, across)
     ]
 
 
@@ -370,13 +395,21 @@ def _bar_notes(bars) -> tuple:
     )
 
 
-def _routes_for(wearers, guilds, worn, carried, pool, book, barred=frozenset()):
+def _routes_for(
+    wearers, members, worn, carried, pool, book, barred=frozenset(), across=False
+):
+    """The routes inside each guild and then, with `across`, the routes to a
+    sister guild from what the holders' own guilds left. A slot promised to a
+    member once is not promised again."""
     routes: list = []
     routed: set = set()
-    for name in sorted(wearers):
+    promised: set = set()
+    turns = [(name, False) for name in sorted(wearers)]
+    if across:
+        turns += [(name, True) for name in sorted(wearers)]
+    for name, far in turns:
         wearer = wearers[name]
-        guild = guilds.get(name, "")
-        available = _available_for(name, guild, guilds, pool, routed, barred)
+        available = _available_for(name, members, pool, routed, barred, far)
         if not available:
             continue
         by_guid = {_int(r.get("item_guid")): r for r in available}
@@ -388,10 +421,11 @@ def _routes_for(wearers, guilds, worn, carried, pool, book, barred=frozenset()):
         )
         for pick in picks:
             row = by_guid.get(_int(pick.guid))
-            if row is None:
+            if row is None or (far and (name, pick.slot) in promised):
                 continue
             routes.append(_route_pick(pick, row, wearer, worn.get(name, ()), book))
             routed.add(_int(pick.guid))
+            promised.add((name, pick.slot))
     return routes
 
 
@@ -423,6 +457,8 @@ def plan(
     tanks=(),
     book=None,
     barred=(),
+    handed=frozenset(),
+    across=None,
 ):
     """Every cross-member upgrade in the guilds the rows describe.
 
@@ -437,19 +473,23 @@ def plan(
     `barred` is (wearer, item guid) pairs a piece is not planned for (#2245:
     the wearer had no bag room for it past the bound, gearroomwait.py). The
     piece goes to the next member it is an upgrade for, and a note says why.
+
+    `handed` is the guids that came to their holder by a hand-over: they stay.
+    `across` overrides `guildreach.ACROSS_GUILDS`, the reach over guild lines.
     """
-    members = list(wearer_rows or ())
+    across = guildreach.ACROSS_GUILDS if across is None else bool(across)
+    rows = list(wearer_rows or ())
     gear = list(gear_rows or ())
     bank = list(bank_rows or ())
-    guilds, wearers, unjudged = _wearers(members, tanks)
-    worn, carried, unjudged = _gear_by_holder(gear, bank, keep_names, guilds, unjudged)
+    members, wearers, unjudged = _wearers(rows, tanks)
+    worn, carried, unjudged = _gear_by_holder(gear, bank, keep_names, members, unjudged)
     spoken = _spoken_items(wearers, worn, carried, book)
-    pool = _routing_pool(carried, wearers, spoken)
+    pool = _routing_pool(carried, wearers, spoken, frozenset(handed or ()))
     bars = _bars(barred, wearers, pool)
-    routes = _routes_for(wearers, guilds, worn, carried, pool, book, bars)
+    routes = _routes_for(wearers, members, worn, carried, pool, book, bars, across)
     return Report(
         routes=tuple(routes),
-        members=len(guilds),
+        members=len(members),
         judged=len(wearers),
         unjudged=tuple(sorted(unjudged)),
         candidates=len(pool),

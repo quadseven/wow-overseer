@@ -107,6 +107,7 @@ import guildpost
 import guildroute
 import gearfetch
 import gearrouting
+import guildreach
 import gearroomwait
 import gearroutingexec
 import gearroutingread
@@ -17888,7 +17889,9 @@ class Bridge(discord.Client):
         self._gear_room_waits = waits
         report = gearrouting.plan(wearers, gear_rows, bank_rows=bank_rows,
                                   keep_names=gearroutingread.KEEPS,
-                                  barred=gearroomwait.barred(waits))
+                                  barred=gearroomwait.barred(waits),
+                                  handed=await asyncio.to_thread(
+                                      _handed_over_guids, GEAR_HANDED_HOURS))
         # A PIECE IN THE GUILD BANK IS TAKEN OUT BY A MEMBER (#2504): the guild
         # bank pass, which owns the walk to the vault and its town slot lease,
         # reads these on its next turn.
@@ -42353,7 +42356,8 @@ def _guild_wearers() -> tuple:
 
 def _rare_wanted_by(holder: str, row: dict):
     """The guild members whose equip judge would put this rare on over what
-    they wear now (#2389), or None when that cannot be read, which keeps it."""
+    they wear now (#2389), or None when that cannot be read, which keeps it.
+    A member of the other side is not named: no letter reaches it (#2215)."""
     try:
         guid = int(row.get("item_guid") or 0)
         piece = [r for r in _fetch_scored_gear([holder])
@@ -42363,7 +42367,9 @@ def _rare_wanted_by(holder: str, row: dict):
         wearers, worn = _guild_wearers()
         if not wearers:
             return None
-        return equipscore.wanted_by(piece[0], wearers, worn, _jev_item_book())
+        return guildreach.mailable(
+            equipscore.wanted_by(piece[0], wearers, worn, _jev_item_book()),
+            holder, wearers)
     except Exception:
         log.exception("rare keep: cannot judge %s for the guilds, so it is kept",
                       row.get("name") or row.get("item_guid"))
@@ -43751,6 +43757,10 @@ GUILD_ROUTE_MAILBOX_CHECKS = int(os.environ.get("GUILD_ROUTE_MAILBOX_CHECKS", "2
 # The most hand-over rows the gear routing pass writes in one cycle (#2136);
 # 0 writes none, and every route is still decided and logged.
 GEAR_ROUTING_PER_PASS = int(os.environ.get("GEAR_ROUTING_PER_PASS", "10"))
+# How long a piece that came by a hand-over stays with its receiver before the
+# routing may move it again (#2215): a week, because a letter can wait days for
+# its receiver to reach a mailbox.
+GEAR_HANDED_HOURS = int(os.environ.get("GEAR_HANDED_HOURS", "168"))
 # How old the routing pass's vault routes may be when the guild bank pass
 # reads them (#2504): a few routing cycles, so a piece already gone is not asked for.
 GEAR_BANK_ROUTES_SECONDS = 1800.0
@@ -46635,6 +46645,28 @@ def _recent_route_keys(minutes: int) -> set:
                 return set()
             raise
         return {(row["target_name"], row["command"]) for row in cur.fetchall()}
+
+
+def _handed_over_guids(hours: int) -> frozenset:
+    """Item guids a give, a trade or a letter moved inside `hours`, whoever
+    asked for it. Only delivered rows count: a failed one moved nothing, and
+    `_recent_route_keys` covers one still waiting. A letter being collected
+    (`take-item`) is not a hand-over."""
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT command FROM overseer_command "
+                "WHERE kind IN ('give', 'trade', 'mail') AND status = 'delivered' "
+                "AND updated_at > NOW() - INTERVAL %s HOUR",
+                (int(hours),),
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return frozenset()
+            raise
+        found = (re.match(r"(?:guid|send item):(\d+)", str(row["command"]))
+                 for row in cur.fetchall())
+        return frozenset(int(m.group(1)) for m in found if m)
 
 
 def _insert_route(route) -> int:
