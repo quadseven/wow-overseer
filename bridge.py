@@ -44868,8 +44868,11 @@ def _boat_facts(names) -> dict:
     marks = ", ".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT c.name, c.online, c.health, c.map AS map_id, q.quest "  # noqa: S608
-            "FROM characters c LEFT JOIN character_queststatus q "
+            # Where it stands now, not where it was last saved.
+            "SELECT c.name, (presence.name IS NOT NULL) AS online, "  # noqa: S608
+            "presence.health, presence.map_id, q.quest FROM characters c "
+            + v2_presence.snapshot_join("c", "presence")
+            + " LEFT JOIN character_queststatus q "
             "ON q.guid = c.guid AND q.status = %s "
             "WHERE c.name IN (" + marks + ")",
             (boatqueue.COMPLETE, *names))
