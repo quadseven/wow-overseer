@@ -1,9 +1,8 @@
 """The live probe of #4487, on rows from before its fix and after it."""
 
-import json
 import unittest
 
-from _probe_world import HOUR, LIVE_AT, World
+from _probe_world import World
 from fixprobes.pr4487 import PROBE
 from fixproof import LIVE, NO_EFFECT, WAITING
 
@@ -23,25 +22,8 @@ class AskedAgainOnTheSpot(unittest.TestCase):
     def setUp(self):
         self.world = World(self, PROBE)
 
-    def walk(self, name, hour, x=0, map_id=609, reason=NO_WAY, level=60, **columns):
-        """A class walk `hour` hours after the fix, refused `x` yards along."""
-        result = {"reason": reason, "map": map_id, "from": {"x": x, "y": 0, "z": 100}}
-        row = {
-            "target_name": name,
-            "source": "guildtrain:" + name,
-            "kind": "cast",
-            "status": "error",
-            "target_arg": str(level),
-            "result": json.dumps(result),
-            "created_at": LIVE_AT + hour * HOUR,
-            "updated_at": LIVE_AT + hour * HOUR,
-            **columns,
-        }
-        self.world.db.execute(
-            "INSERT INTO overseer_command (%s) VALUES (%s)"  # noqa: S608 - this file's names
-            % (", ".join(row), ", ".join("?" * len(row))),
-            tuple(row.values()),
-        )
+    def walk(self, name, hour, reason=NO_WAY, **told):
+        self.world.trainer_walk(name, hour, reason, **told)
 
     def test_before_the_fix_the_same_spot_is_refused_again(self):
         for hour in range(8):
