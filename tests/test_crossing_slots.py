@@ -258,6 +258,22 @@ class TheStandby(unittest.TestCase):
         self.assertEqual(result.boat_standby, ())
 
 
+class OneAskAMember(unittest.TestCase):
+    def test_a_member_read_twice_asks_once(self):
+        """With no guild allowance on a crossing, a member in the lineup and
+        among the class candidates too still asks once in a pass."""
+        result = plan([crosser("Aa")], 2, class_candidates=[crosser("Aa")])
+        self.assertEqual(boats(result), ["Aa"])
+        self.assertEqual(result.boat_standby, ())
+
+    def test_the_standby_is_a_small_bound(self):
+        result = recorded_pass(1, class_candidates=[crosser("C" + i) for i in "123"])
+        self.assertEqual(len(boats(result)), 1)
+        self.assertLessEqual(len(result.boat_standby), guildjobs.CROSS_STANDBY)
+        asked = boats(result) + [s.holder for s in result.boat_standby]
+        self.assertEqual(len(asked), len(set(asked)))
+
+
 class TheWalkToTheGiverKeepsItsAllowance(unittest.TestCase):
     def test_a_seat_on_his_continent_still_walks_with_no_slot_free(self):
         seat = who(

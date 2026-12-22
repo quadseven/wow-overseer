@@ -23203,6 +23203,7 @@ class Bridge(discord.Client):
 
     def _start_quester_step(self, step, cap: float) -> None:
         """Run a quester's step as a guild job step, held like the others."""
+        _crossing_starts(step)
         task = asyncio.create_task(self._run_job_step(step, cap))
         self._mail_walk_tasks.add(task)
         task.add_done_callback(self._mail_walk_task_done)
@@ -25221,7 +25222,7 @@ class Bridge(discord.Client):
         # An errand can begin after the idle-member snapshot (the plan's awaits):
         # read it again at the insert, with no await between it and the start.
         errand = _errand_names()
-        standby = list(plan.boat_standby)
+        standby = list(getattr(plan, "boat_standby", ()))
         for step in plan.steps:
             if step.holder in self._guild_run_names:
                 continue
@@ -25242,10 +25243,9 @@ class Bridge(discord.Client):
                 continue
             self._job_steps[step.holder] = now
             _shadow_class_step(step)
-            rides = bool(standby) and any(
-                classquest.is_cross_row(r.command) for r in step.rows)
+            rides = _crossing_starts(step)
             task = asyncio.create_task(
-                self._run_boat_step(step, standby, cap) if rides
+                self._run_boat_step(step, standby, cap) if rides and standby
                 else self._run_job_step(step, cap))
             self._mail_walk_tasks.add(task)
             task.add_done_callback(self._mail_walk_task_done)
@@ -25262,16 +25262,20 @@ class Bridge(discord.Client):
         which the plan's facts, minutes old, do not say. The pass used to ask
         several members for each slot, so another one took it. With one ask a
         slot it would stay empty until the next pass, some minutes on. `standby`
-        is shared by the pass's crossings, so nobody is asked twice, and the
-        realm is counted again before each ask."""
+        (at most guildjobs.CROSS_STANDBY) is shared by the pass's crossings, so
+        nobody is asked twice, and the realm is counted again before each ask:
+        with no slot free, or the count unread, nobody more is asked."""
         while True:
             self._boats_used().discard(step.holder)
             await self._run_job_step(step, cap)
             if step.holder in self._boats_used():
                 return
-            step = self._next_standby(standby)
-            if step is None or (await _cross_slots_now()).free == 0:
+            slots = await _cross_slots_now()
+            # Nothing awaits between the count and the step's start.
+            step = self._next_standby(standby) if slots.free else None
+            if step is None:
                 return
+            _crossing_starts(step)
             log.info("guild jobs: %s is asked next: the crossing before it was "
                      "turned down", step.holder)
             self._job_steps[step.holder] = time.monotonic()
@@ -25523,6 +25527,7 @@ class Bridge(discord.Client):
         except pymysql.err.MySQLError:
             log.exception("guild jobs: step for %s failed", step.holder)
         finally:
+            _CROSSINGS_STARTING.discard(step.holder)
             self._job_steps.pop(step.holder, None)
 
     def _job_walk_arrived(self, step, walk_id: int, answer) -> bool:
@@ -25615,6 +25620,7 @@ class Bridge(discord.Client):
         result (arrived, or a refusal with its reason) is read from the log by
         the next pass (guildjobs.class_walls, crossing_cooling)."""
         row_id = await asyncio.to_thread(_insert_corps_row, step.holder, row)
+        _CROSSINGS_STARTING.discard(step.holder)
         if not row_id:
             return
         answer = await self._await_corps_answer(row_id, CORPS_ROW_FOLLOW_SECONDS) or {}
@@ -44376,12 +44382,45 @@ def _hunts_open(cur):
     return int(rows[0]["open_hunts"]) if rows else None
 
 
+# The members whose crossing step has started and whose row is not in the realm
+# yet (_crossing_starts, _class_cross_row): the count below adds them, so two
+# planners a moment apart do not both spend one slot.
+_CROSSINGS_STARTING: set = set()
+# Whether the unread count was logged since it was last read.
+_CROSSINGS_UNREAD: dict = {"said": False}
+
+
+def _crossing_starts(step) -> bool:
+    """Whether `step` rides a boat or zeppelin; if so its member is counted as
+    crossing until its row is written or its step ends."""
+    if not any(classquest.is_cross_row(r.command)
+               for r in getattr(step, "rows", ()) or ()):
+        return False
+    _CROSSINGS_STARTING.add(step.holder)
+    return True
+
+
 def _crossings_open():
-    """The crossing rows still open, None when the read found no row."""
-    with _connect() as conn, conn.cursor() as cur:
-        rows = _job_read(cur, "open crossings", _JOB_CROSSINGS_OPEN_SQL,
-                         (int(classquest.CROSS_OPEN_SECONDS),))
-    return int(rows[0]["open_crossings"]) if rows else None
+    """The crossing rows still open, None when the count could not be read.
+
+    An unread count holds no crossing back, so the asks past the realm's ceiling
+    return with it: said once at WARNING when it starts, not every pass."""
+    failed = None
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            rows = _job_read(cur, "open crossings", _JOB_CROSSINGS_OPEN_SQL,
+                             (int(classquest.CROSS_OPEN_SECONDS),))
+    except pymysql.err.MySQLError as exc:
+        rows, failed = [], exc
+    if rows:
+        _CROSSINGS_UNREAD["said"] = False
+        return int(rows[0]["open_crossings"])
+    if not _CROSSINGS_UNREAD["said"]:
+        _CROSSINGS_UNREAD["said"] = True
+        log.warning("crossings: the count of open crossings is unread; no crossing "
+                    "is held back until it reads, and the realm refuses those past "
+                    "its ceiling", exc_info=failed)
+    return None
 
 
 async def _cross_slots_now():
@@ -44389,8 +44428,10 @@ async def _cross_slots_now():
     planner that crosses reads it just before it plans, not with its other
     facts: a guild job pass reads for minutes, and another planner's crossing
     can take the slot meanwhile."""
-    return classquest.CrossSlots(classquest.cross_slots_free(
-        await asyncio.to_thread(_crossings_open), CROSSINGS_AT_ONCE))
+    rows = await asyncio.to_thread(_crossings_open)
+    if rows is not None:
+        rows += len(_CROSSINGS_STARTING)
+    return classquest.CrossSlots(classquest.cross_slots_free(rows, CROSSINGS_AT_ONCE))
 
 
 def _read_job_spawns_once(cur) -> None:

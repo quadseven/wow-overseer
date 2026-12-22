@@ -119,6 +119,8 @@ class Pass:
         self.judged_written = None
         self.hunts_open = 0
         self.crossings = ()
+        # The crossing rows open on the realm; None is a count not read.
+        self.open_crossings = None
         self.tried = ()
         self.started, self.recorded, self.shared, self.asked = [], [], [], []
         self.self = types.SimpleNamespace(
@@ -131,6 +133,8 @@ class Pass:
         for method in (
             "_quester_ledger",
             "_quester_start",
+            "_start_quester_boats",
+            "_begin_quester_move",
             "_quester_death_loop_step",
             "_quester_may_sell",
             "_retry_held",
@@ -192,6 +196,7 @@ class Pass:
                 _quester_judged_write=self._write_judged,
                 _quester_catalogue=lambda: self.cat,
                 _fetch_quester_facts=self._facts,
+                _crossings_open=lambda: self.open_crossings,
                 _fetch_quester_death_facts=self._death_facts,
                 _roster_aims=self._roster_aims,
                 _record_quest_broken=lambda b: self.recorded.append(b) or True,
@@ -349,6 +354,9 @@ class TheQuesterPass(unittest.TestCase):
             _job_steps={},
             _quester_last={},
             _start_quester_step=lambda step, cap: started.append(step),
+        )
+        bridge_state._begin_quester_move = types.MethodType(
+            bridge.Bridge._begin_quester_move, bridge_state
         )
 
         first = questers.plan(cat, member, clock, 0.0)

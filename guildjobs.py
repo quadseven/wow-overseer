@@ -2220,7 +2220,8 @@ ATTUNE_CROSS_ACTION = ATTUNE_ACTION + "-cross"
 # guild job steps per guild per pass"). Still a bound: a far walk also needs
 # one of the realm's far walk slots. The crossing to his continent stays on
 # STEPS_PER_GUILD: the realm takes 2 crossings at once (Overseer.Cross.AtOnce),
-# and from 2026-12-15 to 2026-12-21 that limit refused 42 of 65 of them.
+# and from 2026-12-15 to 2026-12-21 that limit refused 42 of 65 of them. With
+# the free crossings counted it takes one of those instead (_Boats, #4454).
 ATTUNE_STEPS_PER_GUILD = 4
 
 
@@ -6727,7 +6728,8 @@ def _release_slots(name, far, hunts) -> None:
 # job steps per guild per pass": 128 level walks in a day, no crossing. The
 # module paces crossings itself (Overseer.Cross.AtOnce, asked again on its
 # retry flag) and the bridge holds each member on the shared crossing clock
-# (crossing_cooling), so a level crossing has an allowance of its own.
+# (crossing_cooling), so a level crossing has an allowance of its own. It is read
+# only while the realm's free crossings are not counted (_Boats, #4454).
 CROSS_STEPS_PER_GUILD = 2
 
 # A DEATH LOOP'S ESCAPE HAS AN ALLOWANCE OF ITS OWN (#2152). A hearth counted
@@ -6770,6 +6772,9 @@ def _level_crossing(step) -> bool:
 # quests whose crossings keep failing would hold every slot, and the isle and
 # everybody else would never sail.
 CROSS_TURN_MINUTES = 3 * 60
+# The most members a pass keeps standing by for a slot whose member was turned
+# down (_grant_crossings): a small bound on the asks one pass can add.
+CROSS_STANDBY = 3
 
 
 @dataclass
@@ -6871,7 +6876,7 @@ def _grant_crossings(inputs, state) -> None:
             _commit_roster_step(member, step, inputs, state, no_boat=why)
         else:
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
-        if member.name not in state.busy:
+        if member.name not in state.busy and len(boats.standby) < CROSS_STANDBY:
             boats.standby.append(step)
 
 
@@ -6883,7 +6888,8 @@ def _allowance(step, counters, per_guild, looping=None):
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
     ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing). A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
-    loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's."""
+    loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
+    given one of the realm's counted slots is started against none (_Boats)."""
     if (
         looping
         and step.holder in looping
