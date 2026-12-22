@@ -221,8 +221,8 @@ class TheRetryGate(unittest.TestCase):
                 "source": guildjobs.source_for(classquest.CROSS_ACTION, "Aa"),
                 "status": "error",
                 "age": 20 + 20 * i,
-                "result": '{"outcome":"refused","reason":"%s","retry":true,"map":1}'
-                % AT_ONCE,
+                "result": '{"outcome":"refused","reason":"the member is not standing '
+                'at the berth","retry":true,"map":1}',
             }
             for i in range(5)
         ]

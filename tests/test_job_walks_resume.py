@@ -15,6 +15,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
+import classquest
 import classuse
 import guildcorps
 import guildjobs
@@ -61,6 +62,10 @@ def result(outcome="arrived", place="spawn", **more):
             **more,
         }
     )
+
+
+async def a_free_boat():
+    return classquest.CrossSlots(1)
 
 
 class Realm:
@@ -191,6 +196,7 @@ class Process:
             mock.patch.object(bridge, "_connect", realm.connect),
             mock.patch.object(bridge.asyncio, "sleep", soon),
             mock.patch.object(bridge.time, "time", lambda: realm.now),
+            mock.patch.object(bridge, "_cross_slots_now", a_free_boat),
         ):
             yield
 
@@ -300,6 +306,7 @@ class AWalkUnderWay(Case):
                             side_effect=functools.partial(order.append, name)
                         ),
                     )
+                owner._boats_first = mock.AsyncMock()
                 owner._for_other_families = mock.AsyncMock()
                 owner._sleep_until_next_pass = mock.AsyncMock()
                 with (

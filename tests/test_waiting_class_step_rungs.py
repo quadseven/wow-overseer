@@ -28,19 +28,20 @@ from test_classquest import book, class_plan, class_steps, who
 from test_classquest_crossing import eastern
 from test_guildsocial_bridge import bridge
 
-AT_ONCE_RESULT = (
-    '{"outcome":"refused","reason":"the realm already has as many crossings as '
-    'it allows (Overseer.Cross.AtOnce)","retry":true,"map":1,"steps":0}'
+# A refusal the gate counts. The recorded ones were the full realm's; since #4400
+# those start no hold (guildjobs.retry_passing).
+REFUSED_RESULT = (
+    '{"outcome":"refused","reason":"the member is not standing at the berth",'
+    '"retry":true,"map":1,"steps":0}'
 )
-# The member's newest refusals at the realm's crossing cap, in minutes before
-# the recorded pass.
+# The member's newest refusals, in minutes before the recorded pass.
 REFUSED_AGES = (55, 370, 574, 798, 850)
 STOOD = 64  # minutes on one spot, as the pass counted them
 NAME = "Waitwell"
 ALLOWED = guildjobs.CLASSQUEST_STEPS_PER_GUILD
 
 
-def cap_rows(name=NAME, ages=REFUSED_AGES):
+def refused_rows(name=NAME, ages=REFUSED_AGES):
     return [
         {
             "id": 9000 - i,
@@ -49,7 +50,7 @@ def cap_rows(name=NAME, ages=REFUSED_AGES):
             "source": guildjobs.source_for(classquest.CROSS_ACTION, name),
             "status": "error",
             "age": age,
-            "result": AT_ONCE_RESULT,
+            "result": REFUSED_RESULT,
         }
         for i, age in enumerate(ages)
     ]
@@ -101,27 +102,27 @@ def actions(result, name=NAME):
 
 class HeldByTheRetryGate(unittest.TestCase):
     def test_the_recorded_refusals_hold_the_crossing(self):
-        self.assertEqual(retrygate.hold(cap_rows()).kind, retrygate.GAVE_UP)
+        self.assertEqual(retrygate.hold(refused_rows()).kind, retrygate.GAVE_UP)
 
     def test_the_member_takes_its_bag_trip_in_the_same_pass(self):
-        result = planned([held()], cap_rows())
+        result = planned([held()], refused_rows())
         self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
 
     def test_the_class_hold_still_names_the_gate(self):
-        result = planned([held()], cap_rows())
+        result = planned([held()], refused_rows())
         self.assertIn(
             "gives up on guildjobs:classquest-cross", result.class_holds[NAME]
         )
 
     def test_the_log_line_names_the_class_step_it_replaces(self):
-        (line,) = planned([held()], cap_rows()).class_instead
+        (line,) = planned([held()], refused_rows()).class_instead
         self.assertIn("Waitwell takes its next job (seat-bank)", line)
         self.assertIn("crosses to Kalimdor", line)
 
     def test_with_room_in_its_bags_it_hearths_off_its_spot(self):
         m = held(free_slots=30, plan_bank=(), home_map=0, home_x=-9000.0, home_y=0.0)
-        self.assertEqual(actions(planned([m], cap_rows())), ["hearth"])
-        fresh = planned([m], cap_rows(), still=standstill.STILL_MINUTES - 1)
+        self.assertEqual(actions(planned([m], refused_rows())), ["hearth"])
+        fresh = planned([m], refused_rows(), still=standstill.STILL_MINUTES - 1)
         self.assertEqual(actions(fresh), [])
 
     def test_no_crossing_is_started_in_its_place(self):
@@ -142,27 +143,27 @@ class HeldByTheRetryGate(unittest.TestCase):
         settled = planned([m], leveling=world(), classes=None)
         self.assertEqual(actions(settled), ["level"])
         self.assertTrue(classquest.is_cross_row(settled.steps[0].rows[0].command))
-        result = planned([m], cap_rows(), leveling=world())
+        result = planned([m], refused_rows(), leveling=world())
         self.assertEqual(result.steps, ())
 
     def test_after_four_refusals_the_crossing_is_asked_and_no_bag_trip(self):
         # The gate gives up at the fifth refusal in a row. After four it waits
         # 40 minutes, and the newest here is 55 minutes old.
-        result = planned([held()], cap_rows(ages=REFUSED_AGES[:4]))
+        result = planned([held()], refused_rows(ages=REFUSED_AGES[:4]))
         self.assertEqual(actions(result), [classquest.ACTION])
         self.assertEqual(result.class_instead, ())
 
     def test_five_refusals_of_another_kind_give_it_the_bag_trip_too(self):
         rows = [
             {**row, "result": '{"reason":"the character is in combat","retry":true}'}
-            for row in cap_rows()
+            for row in refused_rows()
         ]
         result = planned([held()], rows)
         self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
         self.assertIn("the character is in combat", result.class_holds[NAME])
 
     def test_a_member_in_a_fight_is_asked_nothing(self):
-        result = planned([held(in_combat=True)], cap_rows())
+        result = planned([held(in_combat=True)], refused_rows())
         self.assertEqual(result.steps, ())
 
 
@@ -188,13 +189,13 @@ class PassedOverByTheAllowance(unittest.TestCase):
         # Members that have not stood an hour have only the shared steps.
         fresh = standstill.STILL_MINUTES - 1
         names = self.names(guildjobs.STEPS_PER_GUILD + 2)
-        rows = [r for n in names for r in cap_rows(n)]
+        rows = [r for n in names for r in refused_rows(n)]
         result = planned([held(n) for n in names], rows, still=fresh)
         self.assertEqual(len(result.steps), guildjobs.STEPS_PER_GUILD)
         self.assertEqual(
             len({s.holder for s in result.steps}), guildjobs.STEPS_PER_GUILD
         )
-        spent = planned([held()], cap_rows(), still=fresh, per_guild=0)
+        spent = planned([held()], refused_rows(), still=fresh, per_guild=0)
         self.assertEqual(spent.steps, ())
 
 
@@ -208,13 +209,13 @@ class StandingStillWithTheSharedStepsUsed(unittest.TestCase):
         return ["Stand%s" % chr(ord("a") + i) for i in range(count)]
 
     def test_a_member_that_stood_an_hour_takes_its_bag_trip(self):
-        result = planned([held()], cap_rows(), per_guild=0)
+        result = planned([held()], refused_rows(), per_guild=0)
         self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
         self.assertIn("(seat-bank)", result.class_instead[0])
 
     def test_a_pass_starts_four_a_guild_beside_the_shared_ones(self):
         names = self.seats(guildjobs.STEPS_PER_GUILD + self.COUNT + 1)
-        rows = [r for n in names for r in cap_rows(n)]
+        rows = [r for n in names for r in refused_rows(n)]
         result = planned([held(n) for n in names], rows)
         self.assertEqual(self.COUNT, 4)
         self.assertEqual(len(result.steps), len(names) - 1)
@@ -225,13 +226,13 @@ class StandingStillWithTheSharedStepsUsed(unittest.TestCase):
         rows = []
         for i, n in enumerate(names):
             # The first name has the newest row, so it is the one left over.
-            rows += cap_rows(n, (20 + 5 * i, *REFUSED_AGES[1:]))
+            rows += refused_rows(n, (20 + 5 * i, *REFUSED_AGES[1:]))
         result = planned([held(n) for n in names], rows, per_guild=0)
         self.assertEqual({s.holder for s in result.steps}, set(names[1:]))
 
     def test_a_far_walk_takes_one_of_the_realms_far_walk_slots(self):
         names = self.seats(3)
-        rows = [r for n in names for r in cap_rows(n)]
+        rows = [r for n in names for r in refused_rows(n)]
         members = [held(n) for n in names]
         result = planned(members, rows, per_guild=0, far_slots=2)
         self.assertEqual(len(result.steps), 2)

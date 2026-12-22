@@ -105,7 +105,8 @@ def given_line(waiting, left, now) -> str:
     """Who got a crossing from the list, and how long it waited."""
     return (
         "%s gets a boat for finished quest %d after %d minute(s) on the waiting "
-        "list; %d more wait" % (waiting.name, waiting.quest, _minutes(waiting, now), left)
+        "list; %d more wait"
+        % (waiting.name, waiting.quest, _minutes(waiting, now), left)
     )
 
 

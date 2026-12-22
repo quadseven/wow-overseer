@@ -55,7 +55,9 @@ class TheList(unittest.TestCase):
         q = self.queue(Cave=["Aa", "Bb"], Oaks=["Cc"])
         q.replace("Cave", [waiting("Bb")], NOW + 600)
         self.assertEqual(self.names(q, NOW + 600), ["Bb", "Cc"])
-        self.assertIn("Bb (10 min)", boatqueue.wait_line(q.waiting(NOW + 600), NOW + 600))
+        self.assertIn(
+            "Bb (10 min)", boatqueue.wait_line(q.waiting(NOW + 600), NOW + 600)
+        )
 
     def test_a_member_no_pass_names_for_an_hour_is_let_go(self):
         q = self.queue(Cave=["Aa"])
@@ -177,7 +179,9 @@ class Realm:
         self.runner._boats_waiting().replace("Cave", [waiting(n) for n in names], now)
 
     def left(self):
-        return [w.name for w in self.runner._boats_waiting().waiting(bridge.time.time())]
+        return [
+            w.name for w in self.runner._boats_waiting().waiting(bridge.time.time())
+        ]
 
     async def serve(self):
         await self.runner._boats_first(300.0)
@@ -216,7 +220,10 @@ class TheBridgeServesIt(unittest.TestCase):
 
     def test_the_next_is_asked_when_the_first_is_turned_down(self):
         realm = Realm(self, open_rows=1)
-        realm.answers["Aa"] = {"status": "error", "detail": "the character is in combat"}
+        realm.answers["Aa"] = {
+            "status": "error",
+            "detail": "the character is in combat",
+        }
         realm.wait("Aa", "Bb")
         asyncio.run(realm.serve())
         self.assertEqual(realm.rows, ["Aa", "Bb"])
@@ -341,7 +348,9 @@ class TheQuestersGate(unittest.TestCase):
             ],
         )
         done = frozenset({1, 2, 3, 6, 20, 30})
-        run = Pass([quester(n, level=5, quests_done=done) for n in ("Aa", "Bb")], cat=cat)
+        run = Pass(
+            [quester(n, level=5, quests_done=done) for n in ("Aa", "Bb")], cat=cat
+        )
         run.open_crossings = 1
         asked = []
 
