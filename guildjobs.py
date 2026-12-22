@@ -8251,8 +8251,8 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
 
 def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
     """A capped member's side's fitting hubs, home's map and ground first then
-    any other fitting hub, outside the loop's zone, not roamer-blocked and not
-    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    any other fitting hub, outside the loop's zone and the avoided zones, not
+    roamer-blocked and not one whose way has killed it (deadly_hub_note), taxi node first; or None.
     Both paths build the same walk row: this returns a Choice the existing tail
     below turns into a `walk-to-spawn` row."""
     team = guildlevel.side_of(m.race)
@@ -8272,6 +8272,14 @@ def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, r
         nodes,
         easier=True,
     )
+    avoided = _level_avoid(loop, avoided_zones)
+    roamers = _roamers(world, m)
+    fitting = [
+        f
+        for f in fitting
+        if f.hub.zone_id not in avoided
+        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
+    ]
     home = [
         f
         for f in fitting
