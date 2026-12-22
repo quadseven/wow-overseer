@@ -369,6 +369,7 @@ class TheFamilyPass(unittest.TestCase):
         self.assertEqual([r.name for r in errors], ["wow-overseer", "guildjobs"])
         for record in errors:
             self.assertIn(BAD, record.getMessage())
+            self.assertIn("KeyError", record.getMessage())
             self.assertIs(record.exc_info[0], KeyError)
 
 
