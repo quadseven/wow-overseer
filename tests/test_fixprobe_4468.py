@@ -32,7 +32,7 @@ class TrainerCrossing(unittest.TestCase):
         for entry, (trainer, map_id, enemy) in enumerate(self.STANDS):
             for insert, row in (
                 ("creature_default_trainer VALUES (?, ?)", (entry, trainer)),
-                ("creature VALUES (?, ?)", (entry, map_id)),
+                ("creature (id, map) VALUES (?, ?)", (entry, map_id)),
                 ("creature_template VALUES (?, ?)", (entry, entry)),
                 ("factiontemplate_dbc VALUES (?, ?)", (entry, enemy)),
             ):

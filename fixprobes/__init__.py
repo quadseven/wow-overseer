@@ -40,6 +40,8 @@ TO ADD ONE, in the pull request that carries the fix, write fixprobes/pr1234.py:
    names in their own collation, so a join on a name names one with COLLATE.
    Name the indexed side's: overseer_command's is utf8mb4_0900_ai_ci, and a
    compare in another one leaves its index and times out.
+   A plain join on characters.name names none: its utf8mb4_bin wins by itself,
+   and tests/test_collation_split.py refuses a COLLATE there.
 7. Put the fix's rows, before it and after it, in tests/test_fixprobe_1234.py.
 8. SQL that only this probe uses stays in its file; _sql.py holds what several do.
 9. Nothing names the new file, so the reviewer flags every new probe file as dead
