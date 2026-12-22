@@ -11403,6 +11403,13 @@ class Bridge(discord.Client):
         # movement choice's own clock (jev_movement.ASK_SECONDS and
         # ACT_COOLDOWN_SECONDS). In memory; a restart may ask once early.
         self._movement_seen: dict = {}
+        # leader -> jev_movement.Stand, the spot it keeps failing to leave
+        # (#4106). In the memo store: with deploys closer together than the
+        # hour it is judged on, a clock in memory would never run out.
+        self._leader_stands: dict = _ClockMemo(
+            "leader_stand", "stuck leader", jev_movement.stand_memo,
+            jev_movement.stand_from_memo, lambda stand: stand.since,
+            jev_movement.ROOTED_RECAST_SECONDS)
         # leader -> {"signature": the table last asked about, "asked": when},
         # monotonic, for the family intent choice (jev_family_intent). In
         # memory; a restart asks once early.
@@ -11525,7 +11532,7 @@ class Bridge(discord.Client):
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
                      "_material_requests", "_tool_requests", "_bag_room_since",
-                     "_attune_hold_since", "_class_roads"):
+                     "_attune_hold_since", "_leader_stands", "_class_roads"):
             # A _ClockMemo; anything else (a test's plain dict) has nothing
             # to restore.
             restore = getattr(self.__dict__.get(name), "restore", None)
@@ -31783,7 +31790,7 @@ class Bridge(discord.Client):
         # the Zug leader stood 63 yards under the Tirisfal ground; the family's
         # whole movement pass was skipped for it. When only a member is mid-run
         # and the leader is not, the one thing the pass may still do is hearth
-        # a leader that stands under its family's ground.
+        # a leader that cannot walk out of where it stands (leader_lost).
         leader_only = False
         if await self._mid_run(names):
             if not leader or await self._mid_run([leader]):
@@ -31792,7 +31799,20 @@ class Bridge(discord.Client):
         facts = await self._movement_facts(key, names, leader)
         if facts is None:
             return
-        if leader_only and not jev_movement.beneath(facts):
+        # A LEADER THE RUN OR RAID HOLDS IS NOT STUCK (#4106): it stands at a door
+        # on purpose, so no reading counts while a raid job or a staging phase
+        # has it. Dungeon jobs never reach here (_movement_due).
+        stands = self.__dict__.setdefault("_leader_stands", {})
+        if not jobs.is_raid_job(job) and not await asyncio.to_thread(
+                _staging_phase, leader):
+            facts = jev_movement.with_stand(stands, facts, now)
+            if jev_movement.cast_failed(stands, facts, now):
+                log.warning("movement: %s was asked to hearth off the spot it "
+                            "could not leave and still stands there; see its "
+                            "last kind='hearth' row. It is not asked again on "
+                            "that spot for %d hours", leader,
+                            jev_movement.ROOTED_RECAST_SECONDS // 3600)
+        if leader_only and not jev_movement.leader_lost(facts):
             return
         judgment = await jev_movement.ask(self._jev, facts, rule)
         if judgment is None:
@@ -31805,6 +31825,8 @@ class Bridge(discord.Client):
             await self._carry_out_movement(key, facts, judgment,
                                            self._travel_slot_of(key))
             self._movement_seen[key]["acted"] = now
+            if judgment.carried_out == jev_movement.HEARTH_LEADER:
+                jev_movement.note_cast(stands, facts, now)
 
     async def _movement_facts(self, key: str, names: list, leader: str):
         """jev_movement.Facts for one family, or None without a picture."""
@@ -31872,9 +31894,9 @@ class Bridge(discord.Client):
                      judgment.confidence or 0.0)
         elif chosen == jev_movement.HEARTH_LEADER:
             await asyncio.to_thread(_insert_hearth, facts.where.leader)
-            log.info("movement: %s hearths home - it stands under the ground "
-                     "its family stands on and cannot walk up (%s)",
-                     facts.where.leader, actor)
+            log.info("movement: %s hearths home - %s; %s (%s)",
+                     facts.where.leader, jev_movement.leader_lost(facts),
+                     jev_movement.stone_distances(facts), actor)
         elif chosen == jev_movement.DROP_ERRAND and facts.errand and slot is not None:
             leader = facts.where.leader
             released = await asyncio.to_thread(_release_trade_errand, leader,
@@ -32079,8 +32101,10 @@ class Bridge(discord.Client):
             try:
                 rows = await asyncio.to_thread(_fetch_situation_sample)
                 names = [str(r["name"]) for r in rows]
-                self._situation_trail.record_bodies(
-                    situation.bodies_from_rows(names, rows), time.monotonic())
+                bodies = situation.bodies_from_rows(names, rows)
+                self._situation_trail.record_bodies(bodies, time.monotonic())
+                jev_movement.drop_left(
+                    self.__dict__.setdefault("_leader_stands", {}), bodies)
             except Exception:
                 log.exception("situation: sampling failed; progress reads "
                               "unknown until it recovers")

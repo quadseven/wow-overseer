@@ -567,6 +567,7 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
                 "jev_movement": jm,
                 "campaignqueue": __import__("campaignqueue"),
                 "jobs": __import__("jobs"),
+                "_staging_phase": lambda leader: "",
             },
         )
         me = types.SimpleNamespace(
