@@ -27,6 +27,13 @@ or not; guildrun.shape_records, the runs the finder turned away counted). When
 it could ask for more than one door, Jev chooses which (choose_door) at
 guildrun's floor; below it the best need's door stands.
 
+A DOOR THE GUILD KEEPS LOSING RESTS (#4457). After costly losses in a row a door
+is left out of what the guild's members may ask for, for a bounded time
+(guildrun.GuildDoor, the numbers and their reason). It only leaves the list: need
+still orders the doors that are left, and the door's own need is asked for again
+when the rest ends. A resting door is still asked for when nobody free near the
+asker's level needs another. The post says which record it passed over.
+
 The families' campaigns post too: when a family's queue starts a dungeon, its
 head says so in guild chat once. The campaign itself runs exactly as before
 (the family is its own group), so that ask is recorded as ran at once, with
@@ -1182,6 +1189,9 @@ class Post:
     options: tuple = ()
     band: str = ""
     shape: str = ""
+    # The resting doors this ask passed over and the records behind them, for
+    # the log (_rested_words); "" when none. Not written.
+    rested: str = ""
 
 
 @dataclass(frozen=True)
@@ -1211,6 +1221,9 @@ class Formation:
     # Who opens the gate before the Core Fragment, or that nobody does; ""
     # when nobody in the party is after the fragment (_opener_words).
     opener: str = ""
+    # The guild's own record at the door when the group formed, kept on the
+    # run's row (#4457).
+    prior: guildrun.Rate = guildrun.NO_RATE
 
     @property
     def key(self) -> str:
@@ -1454,6 +1467,11 @@ class _Board:
     # (ASKS_READ_MINUTES back, guildsaid.lately): an answer is worded to
     # differ from them (#1636).
     said: dict = field(default_factory=dict)
+    # guildrun.guild_doors: (guild, keyword) -> GuildDoor (#4457).
+    door_runs: dict = field(default_factory=dict)
+    # guild -> the levels of its free members who need a door that is not
+    # resting, kept for the pass (_levels_with_another_door).
+    other_doors: dict = field(default_factory=dict)
 
     @property
     def free(self) -> dict:
@@ -1578,6 +1596,7 @@ def _form(board: _Board, still: list, can_form: bool) -> tuple:
             said=formed_line(ask.asker, speaker, door),
             pugs=pugs,
             opener=_opener_words(board, ask.guild, comp.members, door, holders),
+            prior=_record(board, ask.guild, door.keyword).rate,
         )
     return form, filled
 
@@ -1798,6 +1817,54 @@ def _free_guildmates(board: _Board, guild: str) -> list:
     return [m for m in board.free.values() if m.guild == guild]
 
 
+def _levels_with_another_door(board: _Board, guild: str) -> list:
+    """The levels of the guild's free members who may ask for a door that is
+    not resting. An ask already out for that door, or a recent one that came
+    to nothing, does not count against it: those pass within hours, and a
+    lapsed ask must not send the guild back to the door it keeps losing."""
+    if guild not in board.other_doors:
+        faction = board.factions.get(guild, "")
+        guildmates = _free_guildmates(board, guild)
+        board.other_doors[guild] = [
+            int(member.level)
+            for member in guildmates
+            if member.name not in board.lent
+            and seatable(member)
+            and any(
+                not _record(board, guild, need.keyword).rests(board.now)
+                and need.keyword in board.doors
+                and _may_ask_for(member, board.doors[need.keyword], faction, guildmates)
+                for need in board.needs.get(member.name, [])
+            )
+        ]
+    return board.other_doors[guild]
+
+
+def _record(board: _Board, guild: str, keyword: str) -> guildrun.GuildDoor:
+    return board.door_runs.get((guild, keyword), guildrun.NO_GUILD_DOOR)
+
+
+def _rests(board: _Board, guild: str, mate: Mate, keyword: str) -> bool:
+    """Whether the door is resting for the guild (#4457), and somebody free
+    within BAND_SPREAD of this asker, itself included, needs another one. With
+    no other door for a party of its level, the guild still goes."""
+    return _record(board, guild, keyword).rests(board.now) and any(
+        abs(level - int(mate.member.level)) <= guildrun.BAND_SPREAD
+        for level in _levels_with_another_door(board, guild)
+    )
+
+
+def _rested_words(board: _Board, name: str, mate: Mate, guild: str) -> str:
+    """The resting doors this asker needs and is not offered, each with the
+    runs that rest it (GuildDoor.words); "" when none."""
+    keywords = dict.fromkeys(n.keyword for n in board.needs.get(name, []))
+    return "; ".join(
+        _record(board, guild, k).words(guild, board.doors[k].place)
+        for k in keywords
+        if k in board.doors and _rests(board, guild, mate, k)
+    )
+
+
 def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     """(rank, name, mate, options, band, shape) for this member's ask, or None.
 
@@ -1812,6 +1879,7 @@ def _asker_choice(board: _Board, name: str, mate: Mate, guild: str, asked: set):
     stopped Cave asking for anything at levels 15 to 19. Cleared ranks last
     because guilds clear dungeons in level order: Jev, offered Ragefire beside
     Wailing Caverns, kept sending Bonkers back to the Ragefire it had cleared.
+    A door resting for the guild (_rests, #4457) is in no tier.
 
     A RAID RECIPE NOBODY IN THE GUILD KNOWS GOES FIRST (#893). From
     guildrun.RAID_RECIPE_LEVEL up, a door in the tier that drops one and fits
@@ -1854,13 +1922,15 @@ def _fragment_first(board: _Board, name: str, mate: Mate, guild: str, asked, opt
     Blackrock Depths ahead of the tiers and the level order: a door the guild
     already cleared, or one above a lower door still uncleared, is still the
     only one that drops the fragment. Every bar on an ask still holds: the
-    guild's own ask out for the door, the member's recent ask for it, and the
-    door fitting its level (_may_ask_for)."""
+    guild's own ask out for the door, the member's recent ask for it, the door's
+    rest (_rests) and the door fitting its level (_may_ask_for)."""
     need = next((n for n in board.needs.get(name, []) if n.attunement), None)
     if need is None or (guild, need.keyword) in asked:
         return options
     door = board.doors.get(need.keyword)
     if door is None or (name, door.keyword) in board.recent_doors:
+        return options
+    if _rests(board, guild, mate, door.keyword):
         return options
     faction = board.factions.get(guild, "")
     if not _may_ask_for(mate.member, door, faction, _free_guildmates(board, guild)):
@@ -1889,6 +1959,8 @@ def _tiered_options(
         if (name, door.keyword) in board.recent_doors:
             continue
         if not _may_ask_for(mate.member, door, faction, guildmates):
+            continue
+        if _rests(board, guild, mate, door.keyword):
             continue
         record = board.records.get(
             (door.keyword, band, shape), guildrun.NO_SHAPE_RECORD
@@ -2234,7 +2306,10 @@ def _new_asks(board: _Board, asks: list, still: list, spoken: set, room: int) ->
         for _rank, name, mate, options, band, shape in _best_askers(
             board, guild, barred, asked
         )[:NEW_ASKS_PER_PASS]:
-            post = _post(guild, name, mate, options, band, shape)
+            post = replace(
+                _post(guild, name, mate, options, band, shape),
+                rested=_rested_words(board, name, mate, guild),
+            )
             # A member who has asked for this door before says it
             # differently this time (#1636): the intent is the same, the
             # sentence is not the one they used last time.
@@ -2295,6 +2370,7 @@ def plan_pass(
     cleared=None,
     lent=(),
     recipes=None,
+    door_runs=None,
 ) -> Pass:
     """One pass of the social layer.
 
@@ -2315,6 +2391,8 @@ def plan_pass(
               seats only and never ask
     recipes   guild -> guildrun.unknown_recipes: from guildrun.RAID_RECIPE_LEVEL
               up, an asker asks first for a door dropping one (#893)
+    door_runs guildrun.guild_doors: no member asks for a door resting for its
+              guild while a party of its level has another (#4457)
 
     In order: asks that end now close, a full ask forms, the asks still short
     draw yeses, and members with a need ask.
@@ -2339,6 +2417,7 @@ def plan_pass(
     board.recent_doors = _recent_doors(asks, now)
     board.said = guildsaid.lately(answers, now)
     board.gone = set(withdraw)
+    board.door_runs = dict(door_runs or {})
     form, filled = _form(board, still, can_form)
     complete = set(filled) | ({form.ask.id} if form else set())
     spoken = _spoken(board, still)
