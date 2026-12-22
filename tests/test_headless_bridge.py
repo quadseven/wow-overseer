@@ -197,6 +197,9 @@ def _start_harness():
         _guild_run_formed_at = None
         _guild_run_recovered = types.SimpleNamespace(set=lambda: None)
 
+        def _recorded(self, loops):
+            return loops  # the wrapper is test_passrecord's
+
         def __getattr__(self, name):
             return fake_pass(name)
 

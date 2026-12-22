@@ -2372,6 +2372,14 @@ CRAFT_WINDOW_IDLE = "idle"
 CRAFT_WINDOW_REASON_OPENED = "the cool-down passed and the crafter is free of runs"
 CRAFT_WINDOW_REASON_LENGTH = "the window reached its maximum length"
 CRAFT_WINDOW_REASON_GONE = "the crafter is no longer on the roster"
+# Box 4 of #2369: the crafter's Mining and Blacksmithing points (the
+# `character_skills` ids) are read when a window opens and when it closes, so
+# the log row of a window says what it gained. A window with no gain is a
+# named failure; a window with a missing read on either side is `unread`.
+CRAFT_WINDOW_POINT_SKILLS = {"mining": 186, "blacksmithing": 164}
+CRAFT_WINDOW_VERDICT_GAIN = "gain"
+CRAFT_WINDOW_VERDICT_NO_GAIN = "no gain"
+CRAFT_WINDOW_VERDICT_UNREAD = "unread"
 
 
 def craft_window_enabled(environ=None) -> bool:
@@ -2397,6 +2405,9 @@ class CraftWindow:
     ends: float | None = None
     last_end: float | None = None
     log: tuple = ()
+    # The crafter's points read when the standing window opened (None: not
+    # read, or no window stands).
+    points_start: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2409,6 +2420,9 @@ class CraftWindowFacts:
     in_run: bool = False
     armed: bool = False
     town_active: bool = False
+    # The crafter's points now, {"mining": n, "blacksmithing": n}; None when
+    # the read failed or the crafter has no row for a skill.
+    points: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2443,6 +2457,46 @@ def _craft_window_row(state: CraftWindow, start: float, end: float, reason: str)
         "end": end,
         "reason": reason,
     }
+
+
+def craft_window_points(value) -> dict | None:
+    """`value` as a complete points read, or None: every scheduled skill must
+    stand as a plain number, so a partial or junk read never counts."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for name in CRAFT_WINDOW_POINT_SKILLS:
+        got = value.get(name)
+        if isinstance(got, bool) or not isinstance(got, (int, float)):
+            return None
+        out[name] = int(got)
+    return out
+
+
+def _craft_window_closed_row(state: CraftWindow, row: dict, after) -> dict:
+    """The close row with the points proof: before, after, gain, verdict.
+
+    The verdict compares the two reads only. Either read missing is
+    `unread` (gain None), never a gain nobody saw; a gain of zero or less is
+    `no gain`, the failure box 4 names, and the row already carries the
+    window's start and end as its time range.
+    """
+    before = craft_window_points(state.points_start)
+    after = craft_window_points(after)
+    gain = None
+    verdict = CRAFT_WINDOW_VERDICT_UNREAD
+    if before is not None and after is not None:
+        gain = sum(after.values()) - sum(before.values())
+        verdict = (
+            CRAFT_WINDOW_VERDICT_GAIN if gain > 0 else CRAFT_WINDOW_VERDICT_NO_GAIN
+        )
+    return dict(
+        row,
+        points_before=before,
+        points_after=after,
+        gain=gain,
+        verdict=verdict,
+    )
 
 
 def _craft_window_logged(state: CraftWindow, row: dict) -> tuple:
@@ -2481,7 +2535,11 @@ def plan_craft_window(
             end, reason = float(state.ends), CRAFT_WINDOW_REASON_LENGTH
         else:
             end, reason = now, CRAFT_WINDOW_REASON_GONE
-        row = _craft_window_row(state, float(state.started), end, reason)
+        row = _craft_window_closed_row(
+            state,
+            _craft_window_row(state, float(state.started), end, reason),
+            facts.points,
+        )
         closed = CraftWindow(
             state.family,
             state.crafter,
@@ -2510,6 +2568,7 @@ def plan_craft_window(
         ends=ends,
         last_end=state.last_end,
         log=_craft_window_logged(state, row),
+        points_start=craft_window_points(facts.points),
     )
     return CraftWindowPlan(opened, row)
 
@@ -2537,6 +2596,7 @@ def craft_window_encode(state: CraftWindow) -> dict:
         "ends": state.ends,
         "last_end": state.last_end,
         "log": list(state.log),
+        "points_start": state.points_start,
     }
 
 
@@ -2565,6 +2625,9 @@ def craft_window_decode(family: str, value) -> CraftWindow:
         ends=num("ends"),
         last_end=num("last_end"),
         log=log,
+        points_start=craft_window_points(
+            value.get("points_start") if isinstance(value, dict) else None
+        ),
     )
 
 
@@ -2594,6 +2657,7 @@ def craft_window_page(rows, now: float) -> list:
                 "since": state.started if open_now else state.last_end,
                 "ends": state.ends if open_now else None,
                 "last_end": state.last_end,
+                "points_start": state.points_start if open_now else None,
                 "log": list(state.log),
             }
         )

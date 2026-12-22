@@ -348,6 +348,41 @@ class FamilyCarryContract(unittest.TestCase):
         self.assertEqual("blackrock-depths", moved[0][0].keyword)
         self.assertIs(pending["Grug"][0], row)
 
+    def test_a_failed_release_does_not_stop_the_pass(self):
+        # One family's database error leaves its job for the next cycle, and
+        # the families after it are still looked at.
+        looked = []
+
+        def finish(names):
+            looked.append(names[0])
+            if names[0] == "Grug":
+                raise RuntimeError("no database")
+
+        logged = []
+        ns = _load(
+            ["_idle_quest_pass"],
+            {
+                "asyncio": asyncio,
+                "campaignqueue": campaignqueue,
+                "familycarry": familycarry,
+                "jobs": jobs,
+                "_finish_family_carry": finish,
+                "log": types.SimpleNamespace(
+                    exception=lambda text, *args: logged.append(text % args)
+                ),
+            },
+        )
+        fams = {
+            key: {"names": [key], "leader": {"name": key, "job": familycarry.JOB}}
+            for key in ("Grug", "Jug")
+        }
+        self.assertFalse(
+            asyncio.run(ns["_idle_quest_pass"](types.SimpleNamespace(), {}, fams))
+        )
+        self.assertEqual(["Grug", "Jug"], looked)
+        self.assertEqual(1, len(logged))
+        self.assertIn("could not end the guild carry", logged[0])
+
 
 if __name__ == "__main__":
     unittest.main()

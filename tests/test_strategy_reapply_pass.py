@@ -43,6 +43,7 @@ class _World:
         self.in_world = []
         self.events = []
         self.refuse = set()
+        self.held = set()
         self.memo = {strategybook.MEMO_KIND: {}, strategybook.START_MEMO_KIND: {}}
         for name, command in ORDERS.items():
             for subject, sign in strategybook.rows(name, command):
@@ -57,6 +58,8 @@ class _World:
             # Raise whatever bridge catches at call time: another module in a
             # shared run can swap pymysql.err for a stub with no OperationalError.
             raise bridge.pymysql.err.MySQLError(1205, "lock wait timeout")
+        if cmd.target_name in self.held:
+            return 0  # what _insert_command answers for a member under a hold
         self.events.append(("row", cmd.target_name, cmd.command, cmd.source))
         return 1
 
@@ -112,6 +115,20 @@ class ReapplyPass(unittest.TestCase):
         self.world.events.clear()
         bridge._reapply_strategies(_fresh_bridge())
         self.assertEqual([], _rows(self.world))
+
+    def test_a_held_member_stays_owed_until_the_hold_is_over(self):
+        """Its replay was not written, so it is not paid (#4490)."""
+        self.world.in_world = ["Ana", "Bo"]
+        self.world.held = {"Bo"}
+        reapplier = _fresh_bridge()
+        self.assertEqual(1, bridge._reapply_strategies(reapplier))
+        self.assertEqual({"Bo"}, reapplier.owed())
+        self.assertEqual(1000, self.world.saved_start())
+
+        self.world.held = set()
+        self.assertEqual(1, bridge._reapply_strategies(reapplier))
+        self.assertIn(("Bo", "co -flee"), _rows(self.world))
+        self.assertEqual(2000, self.world.saved_start())
 
     def test_a_refused_row_is_sent_again_on_a_later_pass(self):
         self.world.in_world = ["Ana", "Bo"]

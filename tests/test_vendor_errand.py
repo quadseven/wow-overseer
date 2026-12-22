@@ -406,11 +406,13 @@ class ThePassAimsOnceAndReleasesLast(unittest.TestCase):
         self.assertIn('_release_trade_errand, leader, "vendor"', self._settle())
 
     def test_where_the_leader_stands_is_read_from_the_live_snapshot(self):
-        """`_fetch_town` reads overseer_snapshot within TOWN_COUNTER_YARDS, not
-        the save timer, which on this realm is minutes behind."""
+        """Use the live town and sell-reach reads before judging the approach."""
         settle = self._settle()
         self.assertIn("_fetch_town, leader", settle)
-        self.assertIn("bool(leader_town.vendor)", settle)
+        self.assertLess(
+            settle.index("_leader_at_sell_counter"),
+            settle.index("vendor_stall.decide("),
+        )
 
     def test_the_pressure_gate_still_decides_whether_a_new_trip_is_made(self):
         """Settling the old errand moved above it; deciding on a new one did

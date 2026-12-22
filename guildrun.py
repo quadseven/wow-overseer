@@ -412,7 +412,7 @@ class Member:
     # the bank does not count), empty when none or unread.
     keys: frozenset = frozenset()
     # Its Lockpicking skill (633), 0 when it has none or it was not read. A
-    # locked gate opens for a rogue at the lock's skill (standin.LOCKS).
+    # locked gate opens for a rogue at the lock's skill (LOCKS).
     lockpicking: int = 0
 
     @property
@@ -1161,6 +1161,55 @@ def key_words(members, door) -> str:
     """ "'Name' carries the Scarlet Key" for a keyed door, "" for any other."""
     holder = key_holder(members, door)
     return "'%s' carries %s" % (holder.name, door.key_name) if holder else ""
+
+
+# A LOCK INSIDE A DUNGEON (#2056, #4101). It bars no run, as a keyed wing's
+# door does: a party without an opener clears up to the gate. A family seats a
+# stand-in for it (standin.py), and a guild party with a member after the Core
+# Fragment, which lies behind it, seats an opener (guildsocial.py).
+ROGUE = 4
+
+
+@dataclass(frozen=True)
+class Lock:
+    """A gate inside a dungeon that opens for a party member carrying `item`
+    or a rogue at Lockpicking `skill`."""
+
+    item: int
+    skill: int
+    gate: str
+    key_name: str
+
+
+# By the dungeon's map id (Door.map_id). Blackrock Depths: the Shadowforge Gate
+# (gameobject 170559) and the other Shadowforge gates take the Shadowforge Key
+# (11000) or Lockpicking 250.
+LOCKS = {
+    230: Lock(11000, 250, "the Shadowforge Gate", "the Shadowforge Key"),
+}
+
+
+def lock_of(door) -> Lock | None:
+    """The lock inside `door`'s dungeon the party must open, or None."""
+    if door is None:
+        return None
+    return LOCKS.get(int(getattr(door, "map_id", 0) or 0))
+
+
+def opens_lock(member: Member, lock: Lock) -> bool:
+    """Whether `member` gets `lock` open: it carries the key, or it is a rogue
+    at the lock's Lockpicking."""
+    if lock.item in (member.keys or ()):
+        return True
+    return int(member.class_id) == ROGUE and int(member.lockpicking) >= lock.skill
+
+
+def lock_words(member: Member, lock: Lock) -> str:
+    """How `member` opens `lock`: "Whakk picks the Shadowforge Gate
+    (Lockpicking 250)"."""
+    if lock.item in (member.keys or ()):
+        return "%s carries %s" % (member.name, lock.key_name)
+    return "%s picks %s (Lockpicking %d)" % (member.name, lock.gate, member.lockpicking)
 
 
 # A SEAT IS LEVEL-MATCHED, OR IT COSTS THE GROUP ITS EXPERIENCE. The core gives
@@ -1970,6 +2019,131 @@ def shape_records(
         if entered:
             got_in.add(key)
     return out
+
+
+# A DOOR THE GUILD KEEPS LOSING RESTS (#4457). ShapeRecord.failing needs
+# FAILING_RUNS runs with no clear at all, and a door the guild has once cleared
+# is not read for it (guildsocial._tiered_options), so a guild that cleared one
+# run in five of a hard dungeon went straight back to it after every loss. Here
+# a guild's last REST_LOSSES counted runs at a door, both costly losses, rest
+# that door for that guild until REST_HOURS after the later one ended.
+#
+# A costly loss got inside, did not clear and cost COSTLY_DEATHS, a death for
+# each seat. A cheaper loss is skipped: a run that stalls at a gate with nobody
+# hurt says little, and counting those rested doors the guilds mostly clear. A
+# clear ends the streak, and a run that never went in is not read at all.
+#
+# IT IS BOUNDED. The streak stands when the rest ends, so the door gets one try
+# and a costly loss there rests it again; #604 is why it never closes for days.
+# The numbers come from replaying two weeks of runs, in the ticket's pull
+# request: a longer rest lost more clears than the deaths it saved were worth.
+REST_LOSSES = 2
+COSTLY_DEATHS = 5
+REST_HOURS = 12
+
+
+@dataclass(frozen=True)
+class GuildDoor:
+    """One guild's runs that went in at one door, within RECORD_DAYS."""
+
+    rate: Rate = NO_RATE
+    # Costly losses since the guild's last clear there, and when the newest
+    # of them ended.
+    losses: int = 0
+    lost_at: datetime.datetime | None = None
+    # (run id, deaths) of the last REST_LOSSES of them, oldest first.
+    lost: tuple = ()
+
+    @property
+    def rest_ends(self) -> datetime.datetime | None:
+        """When the door's rest ends, or None when it has earned none."""
+        if self.losses < REST_LOSSES or self.lost_at is None:
+            return None
+        return self.lost_at + datetime.timedelta(hours=REST_HOURS)
+
+    def rests(self, now) -> bool:
+        ends = self.rest_ends
+        return ends is not None and now is not None and now < ends
+
+    def words(self, guild: str, place: str) -> str:
+        """Who rests what until when, and the runs that decided it."""
+        return "%s rests for %s until %s UTC: runs %s were lost at %s deaths; %s" % (
+            place,
+            guild,
+            self.rest_ends.strftime("%Y-%m-%d %H:%M"),
+            " and ".join(str(run) for run, _deaths in self.lost),
+            " and ".join(str(deaths) for _run, deaths in self.lost),
+            self.rate.words(),
+        )
+
+
+NO_GUILD_DOOR = GuildDoor()
+
+
+def guild_doors(rows: list, now, changed=None, days: int = RECORD_DAYS) -> dict:
+    """(guild, keyword) -> GuildDoor over the runs that went in and ended
+    within `days` of `now`. Rows are overseer_guild_run rows in any order.
+
+    `changed` is when the running dungeon module last changed (module_change),
+    or None: runs that ended before it were lost to the old one, so the record
+    starts again there and every door gets a fresh try."""
+    oldest = now - datetime.timedelta(days=days)
+    if changed is not None:
+        oldest = max(oldest, changed)
+    went = [
+        r
+        for r in rows
+        if str(r.get("outcome") or "") in WENT_IN
+        and r.get("ended_at") is not None
+        and r["ended_at"] >= oldest
+    ]
+    out: dict = {}
+    # Oldest first, by the end: a clear empties the streak behind it.
+    for row in sorted(went, key=lambda r: r["ended_at"]):
+        key = (str(row.get("guild") or ""), str(row.get("keyword") or ""))
+        out[key] = _with_run(out.get(key, NO_GUILD_DOOR), row)
+    return out
+
+
+def _with_run(door: GuildDoor, row: dict) -> GuildDoor:
+    """`door` with one later run that went in."""
+    deaths = int(row.get("deaths") or 0)
+    cleared = str(row.get("outcome") or "") == CLEARED
+    rate = Rate(
+        door.rate.runs + 1, door.rate.cleared + int(cleared), door.rate.deaths + deaths
+    )
+    if cleared:
+        return GuildDoor(rate)
+    if deaths < COSTLY_DEATHS:
+        return replace(door, rate=rate)
+    lost = (*door.lost, (int(row.get("id") or 0), deaths))[-REST_LOSSES:]
+    return GuildDoor(rate, door.losses + 1, row["ended_at"], lost)
+
+
+# The module that walks a party through a dungeon, as the worldserver's build
+# report names it (overseer_build.name).
+DUNGEON_MODULE = "mod-dungeon-clear"
+# Where the bridge keeps the last commit it saw of it (module_change), for its
+# own passes and for the site's list of resting doors.
+MODULE_SEEN_KIND = "module_commit"
+MODULE_SEEN_SQL = (
+    "SELECT value FROM overseer_bridge_memo WHERE kind = %s AND subject = %s"
+)
+
+
+def module_change(seen: dict | None, commit: str, reported_at) -> tuple:
+    """(when the running dungeon module last changed or None, what to keep or
+    None when nothing is new).
+
+    `seen` is what was kept last time, {"commit", "at"}; `commit` and
+    `reported_at` are the worldserver's report, which it writes again at every
+    start, so only another commit is a change. The first commit seen is none:
+    nobody knows when it began to run."""
+    if commit and (seen is None or seen["commit"] != commit):
+        at = reported_at if seen is not None else None
+        return at, {"commit": commit, "at": at.isoformat() if at else ""}
+    at = (seen or {}).get("at")
+    return (datetime.datetime.fromisoformat(at) if at else None), None
 
 
 def cleared_doors(rows: list) -> set:
@@ -2922,7 +3096,7 @@ def _prior_cleared(view: dict) -> int:
 
 def _run_lines(view: dict) -> list:
     if view["dungeon"]["by"] == ASKED:
-        return _asked_lines(view) + _outcome_lines(view)
+        return _asked_lines(view) + _prior_lines(view) + _outcome_lines(view)
     lines = [
         _choice_line(
             "dungeon",
@@ -2938,12 +3112,17 @@ def _run_lines(view: dict) -> list:
         )
         + "; %s" % composition_words(view["composition"]),
     ]
-    if view["prior_runs"]:
-        lines.append(
-            "record before this run: %d cleared of %s"
-            % (_prior_cleared(view), _n(view["prior_runs"], "run"))
-        )
-    return lines + _outcome_lines(view)
+    return lines + _prior_lines(view) + _outcome_lines(view)
+
+
+def _prior_lines(view: dict) -> list:
+    """The door's record the run was chosen on, when the row holds one."""
+    if not view["prior_runs"]:
+        return []
+    return [
+        "record before this run: %d cleared of %s"
+        % (_prior_cleared(view), _n(view["prior_runs"], "run"))
+    ]
 
 
 def _outcome_lines(view: dict) -> list:
@@ -3238,6 +3417,59 @@ def door_record(rows) -> dict:
         hit = str(row.get("outcome") or "") == CLEARED
         out[keyword] = (cleared + (count if hit else 0), went + count)
     return out
+
+
+# What guild_doors reads, with the database's own clock on each row. {holes}
+# takes WENT_IN.
+GUILD_DOORS_SQL = (
+    "SELECT id, guild, keyword, outcome, deaths, ended_at, NOW() AS now "
+    "FROM overseer_guild_run "
+    "WHERE ended_at >= NOW() - INTERVAL %s DAY AND outcome IN ({holes})"
+)
+
+
+def resting_doors(reader) -> list:
+    """The doors resting now (GuildDoor.rests), the rest that ends last first,
+    judged as the bridge's asks judge them. A resting door is still asked for
+    when nobody free near the asker's level needs another
+    (guildsocial._rests), so one here can still see a run."""
+    rows = _rows(
+        reader,
+        GUILD_DOORS_SQL.format(holes=_holes(len(WENT_IN))),  # noqa: S608 - placeholders only
+        (RECORD_DAYS, *WENT_IN),
+        "overseer_guild_run",
+    )
+    if not rows:
+        return []
+    now = rows[0]["now"]
+    kept = _rows(
+        reader,
+        MODULE_SEEN_SQL,
+        (MODULE_SEEN_KIND, DUNGEON_MODULE),
+        "overseer_bridge_memo",
+    )
+    seen = json.loads(kept[0]["value"]) if kept else None
+    changed, _keep = module_change(seen, "", None)
+    resting = [
+        (guild, keyword, door)
+        for (guild, keyword), door in guild_doors(rows, now, changed).items()
+        if door.rests(now)
+    ]
+    resting.sort(key=lambda r: (-r[2].rest_ends.timestamp(), r[0], r[1]))
+    return [
+        {
+            "guild": guild,
+            "keyword": keyword,
+            "place": _place(keyword),
+            "until": door.rest_ends.isoformat(sep=" ", timespec="seconds"),
+            "lost_runs": [run for run, _deaths in door.lost],
+            "runs": door.rate.runs,
+            "cleared": door.rate.cleared,
+            "deaths": door.rate.deaths,
+            "line": door.words(guild, _place(keyword)),
+        }
+        for guild, keyword, door in resting
+    ]
 
 
 def ended_since(reader, guilds: list, days: int, n: int) -> list:

@@ -224,8 +224,8 @@ class TheVaultLookDepositsOnlyForWhoeverIsAtAVault(unittest.TestCase):
                         types.SimpleNamespace(name=m["name"], copper=1000)
                         for m in members
                     ],
-                    tabs_full=lambda tab_items, purchased: False,
                 ),
+                "_saving_for_tab": lambda setup, purchased: False,
                 "_fetch_positions": lambda names: {
                     n: {"map_id": 1, "at": n == "Zug"} for n in names
                 },
@@ -266,6 +266,7 @@ class TheMasterBanksAtAVaultItPasses(unittest.TestCase):
                     "purchased_tabs": 1,
                     "master": "Zug",
                 },
+                "_saving_for_tab": lambda setup, purchased: False,
                 "natural": __import__("natural"),
                 "_natural_contributors": lambda candidates, family: frozenset(
                     candidates

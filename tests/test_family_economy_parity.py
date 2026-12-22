@@ -525,6 +525,10 @@ class TheMasterBuysTheTabWithTheGold(unittest.TestCase):
             {
                 "log": log,
                 "guildbank": guildbank,
+                # No item plan has asked for a tab: full tabs alone save.
+                "_saving_for_tab": lambda setup, purchased: guildbank.tabs_full(
+                    (setup or {}).get("tab_items"), purchased
+                ),
                 "GIVE_RETRY_MINUTES": 10,
                 "TOWN_COUNTER_YARDS": 10,
                 "_fetch_guild_bank_setup": lambda n: {

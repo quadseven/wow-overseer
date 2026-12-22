@@ -481,6 +481,7 @@ def _drive(world, clock, log):
                     "_bag_hold_stuck",
                     "_quest_while_stuck",
                     "_bag_errand_needed",
+                    "_campaign_bags",
                     "_drive_dungeon",
                 ),
                 type_ignores=[],

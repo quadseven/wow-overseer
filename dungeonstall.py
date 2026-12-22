@@ -210,33 +210,37 @@ class Stall:
         return "run %d stalled %s" % (self.run_id, where)
 
 
+def _last_stop(row: dict, events: list) -> Stall | None:
+    """Read the last boss mask and refusal from this run alone."""
+    rid = int(row.get("id") or 0)
+    mask, reason = 0, None
+    for event in events or ():
+        if int(event.get("run_id") or 0) != rid:
+            continue
+        if event.get("kind") == "boss":
+            credited = mask_of(event.get("detail"))
+            if credited is not None:
+                mask = credited
+        elif event.get("kind") == STALLED:
+            reason = str(event.get("detail") or "")
+    outcome = row.get("outcome")
+    if outcome == dungeonpace.COMPLETE or (outcome != STALLED and reason is None):
+        return None
+    return Stall(rid, mask, reason or "")
+
+
 def stall_of(row: dict, events: list) -> Stall | None:
     """Where `row`'s run stalled, from its own timeline rows; None if it did not."""
-    rid = int(row.get("id") or 0)
-    mine = [e for e in events or () if int(e.get("run_id") or 0) == rid]
-    reasons = [str(e.get("detail") or "") for e in mine if e.get("kind") == STALLED]
-    outcome = str(row.get("outcome") or "")
-    if outcome == dungeonpace.COMPLETE or not (outcome == STALLED or reasons):
+    stop = _last_stop(row, events)
+    if stop is None:
         return None
-    masks = [mask_of(e.get("detail")) for e in mine if e.get("kind") == "boss"]
-    masks = [m for m in masks if m is not None]
-    # THE MODULE FINISHING ITS CLEAR IS NOT A STALL. On map 229 (Lower and
-    # Upper Spire) the row is closed 'stalled' with "All bosses cleared!" once
-    # every reachable boss is down, and two of those barred the one door that
-    # drops the fire protection recipe.
-    if masks and masks[-1] and reasons and campaignplan.CLEARED_REASON in reasons[-1]:
+    # A known encounter mask outranks the module's shorter boss list.
+    required = reachable_mask(row.get("map_id"))
+    if required is not None and _NOTHING_LEFT in stop.reason:
+        return None if stop.mask & required == required else stop
+    if stop.mask and campaignplan.CLEARED_REASON in stop.reason:
         return None
-    # A RUN THAT CREDITED EVERY REACHABLE ENCOUNTER IS FINISHED TOO (#2740).
-    # Its last stalled row is the module refusing the skip because nothing
-    # left could be reached, and the only bits missing are the optional
-    # ones the party could not start. Without this the run read as a stall,
-    # and two of them barred a door the family had in fact cleared as far
-    # as it could reach.
-    if masks and reasons and _NOTHING_LEFT in reasons[-1]:
-        reachable = reachable_mask(row.get("map_id"))
-        if reachable is not None and masks[-1] == reachable:
-            return None
-    return Stall(rid, masks[-1] if masks else 0, reasons[-1] if reasons else "")
+    return stop
 
 
 def _fought_by_door(runs: list) -> dict:
@@ -530,10 +534,32 @@ def member_dead(keyword: str, member: str, seconds) -> Stuck | None:
     )
 
 
-def stuck_doors(runs: list, events: list) -> dict:
-    """Run keyword -> Stuck, for every door the family should not run again."""
+def _optional_stop(door: str, row: dict, events: list) -> Stuck | None:
+    """Leave the current job without granting a clear or counting a stall."""
+    map_id = int(row.get("map_id") or 0)
+    if map_id not in OPTIONAL_BITS or row.get("outcome") != STALLED:
+        return None
+    stop = _last_stop(row, events)
+    if (
+        not stop
+        or _NOTHING_LEFT not in stop.reason
+        or stop.mask != reachable_mask(map_id)
+    ):
+        return None
+    bit = OPTIONAL_BITS[map_id].bit_length() - 1
+    reason = f"skip refused after all reachable bosses, optional bit {bit} unreachable"
+    end = Stall(stop.run_id, stop.mask, reason)
+    return Stuck(door, end, end)
+
+
+def stuck_doors(runs: list, events: list, head: dict | None = None) -> dict:
+    """Doors to leave. Only the queue acts on a single optional refusal."""
     out = {}
+    current = campaignplan.wing_of((head or {}).get("keyword"))
     for door, rows in _fought_by_door(runs).items():
+        if door == current and (stop := _optional_stop(door, rows[-1], events)):
+            out[door] = stop
+            continue
         if len(rows) < 2:
             continue
         earlier, later = (stall_of(r, events) for r in rows[-2:])

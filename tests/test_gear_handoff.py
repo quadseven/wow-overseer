@@ -327,7 +327,8 @@ class TheSaleIsOnlyOfferedWhereItCanWork(unittest.TestCase):
         """A merchant with no npc_vendor rows still buys, so gating on stock
         would refuse exactly the vendors that would have taken the greens."""
         body = self._queue()
-        self.assertIn("bool(holder_town[holder].vendor)", body)
+        self.assertIn("_leader_at_sell_counter", body)
+        self.assertIn("counter_read, holder, town", body)
         # Comments may argue about `stocks`; no branch may read it.
         code = [line for line in body.splitlines() if not line.strip().startswith("#")]
         self.assertNotIn("town.stocks", " ".join(code))

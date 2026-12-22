@@ -269,7 +269,7 @@ class TheBridgeCanActuallyDriveADungeonGoal(unittest.TestCase):
 MODULE = modsource.MODULE
 
 
-def _load_drive_dungeon(inserted: list, updated: list, warnings: list):
+def _load_drive_dungeon(inserted: list, updated: list, warnings: list, cleared=None):
     """bridge._drive_dungeon, executed for real against fakes.
 
     bridge.py itself cannot be imported here (discord/pymysql), so the one
@@ -284,7 +284,12 @@ def _load_drive_dungeon(inserted: list, updated: list, warnings: list):
 
     source = "\n\n".join(
         ast.get_source_segment(_bridge_source(), _function(name))
-        for name in ("_withheld", "_insert_family_jobs", "_drive_dungeon")
+        for name in (
+            "_withheld",
+            "_insert_family_jobs",
+            "_campaign_bags",
+            "_drive_dungeon",
+        )
     )
 
     class Cursor:
@@ -318,6 +323,11 @@ def _load_drive_dungeon(inserted: list, updated: list, warnings: list):
         "_insert_job": lambda name, mode, by: inserted.append((name, mode)),
         "_hand_to_town": lambda keyword, mode, names: 0,
         "_town_first": lambda mode, names, free_slots: "",
+        # The followers' town aims go back before any job is written (#4500):
+        # each call notes who it was for and how many jobs stood by then.
+        "_clear_aims_for_run": lambda names: (
+            None if cleared is None else cleared.append((list(names), len(inserted)))
+        ),
         "_connect": lambda: contextlib.nullcontext(Conn()),
         "pymysql": types.SimpleNamespace(
             err=types.SimpleNamespace(MySQLError=Exception)
@@ -361,6 +371,16 @@ class AnUnknownKeywordNeverReachesTheRoster(unittest.TestCase):
         )
         self.assertEqual(3, len(updated))
         self.assertEqual([], warnings)
+
+    def test_the_followers_aims_are_handed_back_before_the_first_job(self):
+        cleared = []
+        _load_drive_dungeon([], [], [], cleared)("scarlet-cathedral", 25)
+        self.assertEqual([(["Grug", "Ugga", "Og"], 0)], cleared)
+
+    def test_a_refused_keyword_leaves_the_aims_alone(self):
+        cleared = []
+        _load_drive_dungeon([], [], [], cleared)("maraudon", 25)
+        self.assertEqual([], cleared)
 
     def test_the_bare_dungeon_job_is_still_accepted(self):
         result, inserted, _, _ = self._drive("")

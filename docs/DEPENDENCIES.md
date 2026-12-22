@@ -186,6 +186,11 @@ Core commits ahead of the pin, and upstream `mod-playerbots/mod-playerbots`
   random bot. Roster characters use named accounts, so they are not. Check that
   gate first when an upstream feature "does not run" for roster characters.
 
+## Molten Core live verification
+
+Use the [clean-pull death check](MOLTEN_CORE_LIVE_PROOF.md) for the remaining
+live criterion in [#2594](https://github.com/quadseven/wow-overseer/issues/2594).
+
 ## Auction house
 
 The auction house is a real economy: only listings that real bot characters post

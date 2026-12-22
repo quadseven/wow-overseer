@@ -623,6 +623,21 @@ class TheWayOutComesFirstAndNoPassIsLost(unittest.TestCase):
         )
         self.assertEqual([s.action for s in plan.steps], ["hearth"])
 
+    def test_a_member_at_the_bag_floor_below_the_long_wait_makes_room(self):
+        """A member at the bag floor keeps no stood-still hearth while its room
+        step can still act (#4314): the sale is the bounded escape, and a hold
+        in its place would shadow the room step and park the upgrade. Only the
+        long wait hearths it (the test above)."""
+        m = bonk(quests_done=frozenset({1505}), carried=(grey(1),))
+        plan = class_plan(
+            [m],
+            classes=None,
+            equip_room={"Bonk": (1, ROOM_WORDS, 0)},
+            still={"Bonk": standstill.STILL_MINUTES + 10},
+        )
+        self.assertEqual(room_steps(plan), [plan.steps[0]])
+        self.assertNotEqual([s.action for s in plan.steps], ["hearth"])
+
     def test_a_cooling_room_step_leaves_the_pass_to_the_class_quest(self):
         """The red test: on the first fix a cooling room step returned no step
         at all, so the member idled 20 minutes after each sale."""
@@ -656,7 +671,9 @@ class TheWayOutComesFirstAndNoPassIsLost(unittest.TestCase):
     def test_a_guild_out_of_room_steps_gives_the_rest_their_class_quest(self):
         """The red test: the seventh member's room step was refused by the
         allowance and it took no step at all. With the class quest first,
-        every member with one takes it and no room step is spent."""
+        every member with one takes it and no room step is spent on them. The
+        one past the class quest allowance takes the room step below its held
+        class step (#4431)."""
         names = ["Bonk%s" % c for c in "ABCDEFG"]
         members = [
             who(n, free_slots=0, quests_done=frozenset({1505}), carried=(grey(i + 1),))
@@ -664,9 +681,10 @@ class TheWayOutComesFirstAndNoPassIsLost(unittest.TestCase):
         ]
         room = {n: (1, ROOM_WORDS, 0) for n in names}
         plan = class_plan(members, equip_room=room)
-        self.assertEqual(room_steps(plan), [])
-        self.assertTrue(plan.steps)
-        self.assertEqual({s.action for s in plan.steps}, {"classquest"})
+        took = {s.holder for s in plan.steps if s.action == "classquest"}
+        self.assertEqual(len(took), guildjobs.CLASSQUEST_STEPS_PER_GUILD)
+        self.assertEqual({s.holder for s in room_steps(plan)}, set(names) - took)
+        self.assertEqual(len(plan.steps), len(names))
         # With no class quest, the allowance caps the room steps.
         plan = class_plan(members, classes=None, equip_room=room)
         self.assertEqual(len(room_steps(plan)), guildjobs.ROOM_STEPS_PER_GUILD)

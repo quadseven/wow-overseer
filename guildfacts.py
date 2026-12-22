@@ -47,7 +47,7 @@ MEMBERS_SQL = (
     "AND ((ci.bag = 0 AND ci.slot NOT BETWEEN 39 AND 73) OR ci.bag IN ("
     "SELECT b.item FROM character_inventory b WHERE b.guid = s.guid AND b.bag = 0 "
     "AND b.slot BETWEEN 19 AND 22))) AS door_keys, "
-    # Its Lockpicking, for a locked gate's seat (standin.LOCKS, #2056).
+    # Its Lockpicking, for a locked gate's seat (guildrun.LOCKS, #2056).
     "(SELECT MAX(lp.value) FROM character_skills lp WHERE lp.guid = s.guid "
     "AND lp.skill = " + str(int(standin.LOCKPICKING)) + ") AS lockpicking, "
     # IN THE WORLD IS A FRESH SNAPSHOT, NOT characters.online. The flag reads

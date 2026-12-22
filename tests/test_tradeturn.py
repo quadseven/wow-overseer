@@ -326,3 +326,14 @@ class TheOwnershipCeilingGivesAQueueThatNeverFinishesATurn(unittest.TestCase):
         self.assertEqual(
             tradeturn.SKIP, decide(last=RUN_END, turn=taken, trades=MAXED).action
         )
+
+    def test_a_queue_yield_is_stale_by_the_live_turns_age_or_the_ceiling(self):
+        c = self.CEIL
+        live = tradeturn.Turn(RUN_END, NOW)
+        self.assertFalse(tradeturn.yield_stale(RUN_END, live, NOW + c - 1))
+        self.assertTrue(tradeturn.yield_stale(RUN_END, live, NOW + c))
+        done = tradeturn.Turn(RUN_END, NOW, True, finished_at=NOW + 600)
+        self.assertFalse(tradeturn.yield_stale(RUN_END, done, NOW + 600 + c - 1))
+        self.assertTrue(tradeturn.yield_stale(RUN_END, done, NOW + 600 + c))
+        # No turn and no run to count from: nothing is stale.
+        self.assertFalse(tradeturn.yield_stale(None, None, NOW + 10 * c))
