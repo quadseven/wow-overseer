@@ -261,6 +261,11 @@ KEPT_CONSUMABLE = "food, drink or a potion its own AI uses"
 # Item class 0 in item_template: food, drink, potions, scrolls, bandages.
 CONSUMABLE_CLASS = 0
 RECIPE_CLASS = 9
+# What this module's sale never takes as a reagent: item class 5 (the Ankh), and
+# class 15 subclass 1, where the symbols, candles, runes and powders of the class
+# spells are (#2622). Which of them a holder needs is the item plan's to say.
+REAGENT_SQL = "(it.class = 5 OR (it.class = 15 AND it.subclass = 1))"
+
 _SALE_FLAGS = ("quest_item", "reagent", "profession_needed")
 
 

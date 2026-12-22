@@ -3541,6 +3541,17 @@ _BAG_HOLD_SAID: dict[tuple, float] = {}
 # own trip decision used, so the dungeon quest hold waits on a vendor trip
 # only when that trip would make room.
 _VENDOR_SELLABLE: dict[str, int] = {}
+# The counts above in the memo store, so a restart does not leave every member
+# unread until its family's next vendor pass ends (#4485): that pass waits for
+# the families before it, and a stuck hold keeps a member nobody has counted.
+# A count goes back for an hour after it was stored, longer than such a wait
+# and short enough that old bags do not decide a run; an unchanged one is
+# stored again only after ten minutes.
+VENDOR_COUNT_MEMO = "vendor_sellable"
+VENDOR_COUNT_MEMO_SECONDS = 3600.0
+VENDOR_COUNT_RENEW_SECONDS = 600.0
+# name -> (count, wall time) as last sent to the store or read from it.
+_VENDOR_COUNT_STORED: dict[str, tuple] = {}
 
 
 def _prune_bag_hold_stuck(families: dict) -> None:
@@ -3710,9 +3721,44 @@ def _mail_gear_reachable(names, mail_gear: dict, free_slots: dict) -> dict:
 def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
     pass counted them for its trip decision: none for a member it leaves
-    behind, whatever that member carries."""
-    for name in names:
-        _VENDOR_SELLABLE[str(name)] = int((sellable or {}).get(name, 0))
+    behind, whatever that member carries. Each count goes to the memo store
+    with its time. The vendor pass calls this on the event loop, the one thread
+    that touches both dicts; only the row is written on the memo writer's."""
+    wall = time.time()
+    for name in map(str, names):
+        count = int((sellable or {}).get(name, 0))
+        _VENDOR_SELLABLE[name] = count
+        stored, at = _VENDOR_COUNT_STORED.get(name, (None, 0.0))
+        if stored == count and wall - at < VENDOR_COUNT_RENEW_SECONDS:
+            continue
+        _VENDOR_COUNT_STORED[name] = (count, wall)
+        _MEMO_WRITER.submit(_memo_job, _memo_upsert, VENDOR_COUNT_MEMO, name,
+                            count, wall, wall + VENDOR_COUNT_MEMO_SECONDS)
+
+
+def _restore_vendor_counts() -> None:
+    """The sale counts the store still holds: _memo_read leaves out a row past
+    its `expires`, so none older than VENDOR_COUNT_MEMO_SECONDS, and answers {}
+    for a store it cannot read. Blocking.
+
+    on_ready runs this again on a reconnect. A member this process has counted
+    keeps that count: every row in the store was written from such a count, so
+    the store never holds a newer one.
+    """
+    restored = {}
+    for name, (count, since) in _memo_read(VENDOR_COUNT_MEMO).items():
+        if name in _VENDOR_SELLABLE:
+            continue
+        if type(count) is not int or count < 0:
+            log.error("bridge memo: the %s memo for %s is no count (%s); the row "
+                      "is deleted", VENDOR_COUNT_MEMO, name, type(count).__name__)
+            _memo_delete(VENDOR_COUNT_MEMO, name)
+            continue
+        _VENDOR_SELLABLE[name] = restored[name] = count
+        _VENDOR_COUNT_STORED[name] = (count, since)
+    if restored:
+        log.info("bridge memo: restored what a vendor would buy from %d "
+                 "member(s): %s", len(restored), restored)
 
 
 def _vendor_sale_counts(names) -> dict[str, int | None]:
@@ -11930,6 +11976,7 @@ class Bridge(discord.Client):
         if owing is not None:
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
+        await asyncio.to_thread(_restore_vendor_counts)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
                      "_bank_family_movement", "_family_lead_since",
@@ -27647,6 +27694,16 @@ class Bridge(discord.Client):
             # A RUN SEEN AFTER THE LAST ERRAND ENDED (#2116): see note_run.
             state = townerrand.note_run(state)
             _TOWN_ERRANDS[key] = state
+        else:
+            # A RAID ON ITS WAY TO ITS DOOR IS A RUN UNDER WAY (#3734): no
+            # errand starts and one under way ends, or its hearthstone takes
+            # the raid head home in the middle of the walk. No bag changed, so
+            # note_run is not told. Looked up: the adapter tests load this
+            # method in isolation.
+            staging = globals().get("_staging_phase")
+            in_run = (staging is not None
+                      and await asyncio.to_thread(staging, leader)
+                      in townslot.RAID_DOOR_PHASES)
         slot = self._cohort_town_slot(_cohort_key(cohort))
         label = _family_label(cohort)
         critical = False
@@ -28163,9 +28220,11 @@ class Bridge(discord.Client):
                     "y": spot.get("y")}))
 
             # A FAMILY WHOSE ROOM IS IN THE BANK AIMS AT A BANKER, NOT A VENDOR
-            # (#1261): no stack a vendor would buy is left (the policy-filtered
-            # count), the item plan routes stacks to the bank, and a vendor
-            # aim drained nothing. Same death and town slot guards as the
+            # (#1261): a vendor would buy nothing the family carries, or
+            # nothing that would lift a member at the floor past it (the
+            # policy-filtered counts and the free slots), the item plan
+            # routes stacks to the bank, and a vendor aim drained nothing.
+            # Same death and town slot guards as the
             # vendor choice; a refused banker falls back to the guild vault,
             # then to the vendor below. Looked up: the adapter tests load this
             # method in isolation.
@@ -28178,9 +28237,10 @@ class Bridge(discord.Client):
                 # stacks kept the family on a vendor aim that sold nothing.
                 here = townerrand.with_leader(
                     names, positions, leader, everyone=bool(hearth_reaches))
-                sellable, bank_routed = await asyncio.to_thread(
+                sellable, bank_routed, free_slots = await asyncio.to_thread(
                     bank_reads, list(names), here)
-                if townerrand.bank_first(why, sellable, bank_routed):
+                if townerrand.bank_first(why, sellable, bank_routed,
+                                         free_slots):
                     side_mask = (
                         situation.ALLIANCE_MASK if teams.get(leader) == "alliance"
                         else situation.HORDE_MASK
@@ -28207,9 +28267,10 @@ class Bridge(discord.Client):
                         why, sellable, bank_routed, hub, banker_stops, vault,
                         standing, released, now, deaths=deaths,
                         hearth_reaches=hearth_reaches, walled=walled,
-                        hub_has_banker=hub_has_banker)
-                    log.info("town errand: %s%s has no stack a vendor would buy "
-                             "and %d routed to the bank; %s (%s)", why, label,
+                        hub_has_banker=hub_has_banker, free_slots=free_slots)
+                    log.info("town errand: %s%s a vendor cannot free the bag "
+                             "floor and %d stack(s) are routed to the bank; "
+                             "%s (%s)", why, label,
                              bank_routed,
                              "aims at %s" % spot.get("place", "the bank")
                              if route else "the vendor aim stands", route_line)
@@ -32384,6 +32445,13 @@ class Bridge(discord.Client):
                         "campaign can stage (released=%s)", leader, column,
                         released)
             return
+        # THE RAID'S OWN WALK TO ITS DOOR IS NOT AN ORPHAN (#3734). Taken back
+        # after its lease, it cost the head part of his time to reach the door
+        # (dev realm, 2026-12-22 19:32:13). Looked up, as above.
+        door_walk = globals().get("_raid_door_walk")
+        if column and door_walk and await asyncio.to_thread(
+                door_walk, leader, column):
+            return
         # Reconcile an empty column too: the same aim can start a new stand
         # after the world clears it, even if our previous release was refused.
         holder = slot.campaign_release(leader=leader, column=column,
@@ -36535,7 +36603,8 @@ _VENDOR_ITEMS_SQL = (
     "it.class AS item_class, it.BagFamily AS bag_family, "
     # A quest item is one an open quest still needs (#144), not every
     # class-12 stack: see bag_pressure.QUEST_NEEDED_SQL.
-    + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, (it.class = 5) AS reagent "
+    + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, "
+    + bag_pressure.REAGENT_SQL + " AS reagent "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -40626,7 +40695,7 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
-        roster=_fetch_guild_roster)
+        roster=_fetch_guild_roster, spell_reagents=_fetch_spell_reagents)
     # The plan asks the guild loot policy, so it and the writers cannot differ.
     # THE SLOTS A CRAFTER'S OWN FETCH NEEDS (#2502): the plan clears them first.
     extras = dataclasses.replace(
@@ -43361,6 +43430,16 @@ def _staging_phase(leader: str) -> str:
         row = cur.fetchone()
     phase = str((row or {}).get("phase") or "")
     return phase if phase in townslot.STAGING_PHASES else ""
+
+
+def _raid_door_walk(leader: str, aim: str) -> bool:
+    """Whether `aim` is the walk of `leader`'s raid to its door (#3734): the
+    aim ends at a raid door, and the raid is in one of the door phases. The
+    phase is read only for an aim that ends there."""
+    doors = guildjobs.entrances()
+    return (any(townslot.aim_near(aim, doors.get(str(map_id)), raidrun.AT_DOOR_YARDS)
+                for map_id in raidrun.MAPS.values())
+            and _staging_phase(leader) in townslot.RAID_DOOR_PHASES)
 
 
 def _fetch_live_maps(names: list) -> dict[str, int] | None:
@@ -49484,15 +49563,19 @@ def _fetch_errand_banker_stops(leader: str, standing) -> list:
 
 def _bank_first_reads(names: list, here=None) -> tuple:
     """({member: stacks a vendor would buy or None}, stacks the item plan routes
-    to the bank), for the errand's choice of counter. Blocking.
+    to the bank, {member: free slots}), for the errand's choice of counter.
+    Blocking.
 
     The sale counts are the vendor pass's own, after the loot policy's filter,
     and a member it has not read stays None. The route count is the bank
-    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves."""
+    pass's: the plan's GUILD_BANK and BANK_PERSONAL moves. The free slots are
+    read for the same members, so the choice can tell a vendor that would
+    free the bag floor from one that cannot (#3805)."""
     here = list(names) if here is None else list(here)
     sellable = {name: _VENDOR_SELLABLE.get(name) for name in here}
     moves = _itemplan_bank_routes(list(names)).moves
-    return sellable, sum(1 for m in moves if m.character in here)
+    free = _fetch_free_slots(here)
+    return sellable, sum(1 for m in moves if m.character in here), free
 
 
 def _auction_first_reads(names: list, here=None) -> tuple:

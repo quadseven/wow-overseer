@@ -182,6 +182,7 @@ class Extras:
     # None is unread, which vendors nothing.
     failed_listings: Mapping[tuple, int] | None = None
     known_spells: Mapping[str, frozenset] | None = None
+    class_reagents: Mapping[str, Mapping[int, int]] | None = None
     worn_bags: Mapping[str, tuple] | None = None
     fishers: frozenset | None = None
     # (holder, item guid) -> the guild loot policy's route, or None; see
@@ -348,6 +349,7 @@ def _context(extras: Extras, verdicts) -> itemplan.Context:
         fire_gear=extras.fire_gear,
         failed_listings=extras.failed_listings or {},
         known_spells=extras.known_spells,
+        class_reagents=extras.class_reagents,
         banker_free=extras.banker_free or {},
         loot_route=extras.loot_route,
         worn_bags=extras.worn_bags,
