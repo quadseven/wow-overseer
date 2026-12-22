@@ -35949,14 +35949,23 @@ def _give_attempts(hours: int) -> list:
     pending give is one nobody has answered yet, which is not the same thing
     as a refusal, and materials.stuck depends on being able to tell them
     apart (mod-overseer#169).
+
+    THE STATUS LIST AND THE `updated_at` BOUND CHANGE NO ANSWER (#4473). They
+    are what lets idx_kind_status_updated (kind, status, updated_at) find the
+    window: on `created_at` alone every give ever written is looked up. A row
+    is never updated before it is created, so the bound drops none, and the
+    list names every value of the column.
     """
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
                 "SELECT target_name, target_arg, status, detail "
                 "FROM overseer_command "
-                "WHERE kind = 'give' AND created_at > NOW() - INTERVAL %s HOUR",
-                (int(hours),),
+                "WHERE kind = 'give' AND status IN ('pending', 'claimed', "
+                "'delivered', 'error', 'verifying', 'applied', 'unchanged') "
+                "AND updated_at > NOW() - INTERVAL %s HOUR "
+                "AND created_at > NOW() - INTERVAL %s HOUR",
+                (int(hours), int(hours)),
             )
             rows = cur.fetchall()
         except pymysql.err.MySQLError as exc:
@@ -48882,12 +48891,20 @@ def _fetch_mail_split(names: list) -> tuple:
             mailrun.unloaded_held(rows, unloaded))
 
 
+# READ FROM THE OLDEST LOGOUT AMONG THE HOLDERS (#4473). A refusal from before
+# its holder's last logout is dropped by mailrun.unloaded_letters, so one from
+# before all of their logouts changes nothing. A row is never updated before it
+# is created, so the bound can sit on `updated_at`, where
+# idx_kind_status_updated (kind, status, updated_at) finds the rows; on
+# `created_at` alone every mail command of every holder is looked up.
 _UNLOADED_MAIL_SQL = (
     "SELECT o.target_name AS holder, o.command AS command, "
     "UNIX_TIMESTAMP(o.created_at) AS refused, c.logout_time AS logout_time "
     "FROM overseer_command o JOIN characters c ON c.name = o.target_name "
     "WHERE o.kind = 'mail' AND o.status = 'error' AND o.target_name IN (%s) "
-    "AND o.created_at > NOW() - INTERVAL 30 DAY AND o.result LIKE %%s"
+    "AND o.created_at > NOW() - INTERVAL 30 DAY AND o.result LIKE %%s "
+    "AND o.updated_at >= (SELECT FROM_UNIXTIME(MIN(m.logout_time)) "
+    "FROM characters m WHERE m.name IN (%s))"
 )
 
 
@@ -48900,8 +48917,8 @@ def _unloaded_mail(cur, names: list, marks: str) -> frozenset:
     they were before this read existed.
     """
     try:
-        cur.execute(_UNLOADED_MAIL_SQL % marks,  # noqa: S608 - placeholders from a COUNT, values still bound
-                    [*names, "%" + mailrun.NOT_LOADED + "%"])
+        cur.execute(_UNLOADED_MAIL_SQL % (marks, marks),  # noqa: S608 - placeholders from a COUNT, values still bound
+                    [*names, "%" + mailrun.NOT_LOADED + "%", *names])
         return mailrun.unloaded_letters(dict(row) for row in cur.fetchall())
     except pymysql.err.MySQLError as exc:
         log.warning("mail: the refused takes could not be read (%s); no "
