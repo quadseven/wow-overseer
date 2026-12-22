@@ -136,6 +136,7 @@ import guildroute
 import guildrun
 import guildtrades
 import guineapig
+import hearthcast
 import hunterpet
 import keep
 import levelroute
@@ -7950,7 +7951,8 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
 
     Only a member online, alive and out of combat, in the open world, that is
     in the loop's zone, with no hearth inside the hearth cooldown, and whose
-    hearthstone is not bound inside that same zone (`home_in_loop_zone`).
+    hearthstone is not bound inside that same zone (`home_in_loop_zone`) or
+    where it stands (stone_step).
 
     With `world` (guildlevel.World) the step carries a second row, the walk on
     from the home to a hub of another zone (death_loop_onward, #2014)."""
@@ -7972,13 +7974,13 @@ def death_loop_hearth(m, loop, recent, world=None, cap=None, *, avoided_zones=()
         LOOP_HEARTH_ERRAND,
         loop.reason(),
     )
-    rows = (guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),)
+    walks = ()
     onward = death_loop_onward(m, loop, world, recent, cap, avoided_zones=avoided_zones)
     if onward is not None:
         walk, place = onward
-        rows += (walk,)
+        walks = (walk,)
         said = "%s, then walks on to the flight master at %s" % (said, place)
-    return guildcorps.Step(m.name, "hearth", 0, said, rows=rows)
+    return stone_step(m, said, walks)
 
 
 # THE HEARTH LETS GO ON ARRIVAL, SO THE WALK ON IS PART OF IT (#2014). The
@@ -8268,8 +8270,8 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
     combat, offline, dead, out of the open world), then the holds that
     keep a roster or campaign member on the family route, then the
     hearth's own blocks (its cooldown, a hearthstone bound in the loop's
-    zone), then the level walk's cooldown, and last the hub choice
-    itself: no reachable hub (#2152)."""
+    zone or where the member stands), then the level walk's cooldown, and
+    last the hub choice itself: no reachable hub (#2152)."""
     if not m.online:
         return "not online"
     if not m.alive:
@@ -8294,6 +8296,8 @@ def _death_loop_reason(m, loop, leveling, recent, campaign="", level_note=""):
         return "hearthstone bound in the loop zone" + (
             ", in combat" if m.in_combat else ""
         )
+    if hearth_lands_where_it_stands(m):
+        return "hearthstone bound where it stands"
     if _cooling(m, guildlevel.ACTION, recent):
         return "level walk cooling"
     if m.in_combat:
@@ -10738,13 +10742,7 @@ def island_hearth_step(m, recent):
         "%s hearths home to map %d: the module sails no boat off the island for it"
         % (m.name, int(m.home_map))
     )
-    return guildcorps.Step(
-        m.name,
-        "hearth",
-        0,
-        said,
-        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
-    )
+    return stone_step(m, said)
 
 
 def island_boat_step(
@@ -11603,13 +11601,10 @@ def hearth_step(m):
     valley is 80), on the Darnassus terraces, on a Durotar ledge for hours,
     or on the Exodar's island where no far walk goes. Their inn is in a town
     with vendors and walkable streets, so the next gear walk starts there.
+    None when it is bound where it stands (stone_step).
     """
-    return guildcorps.Step(
-        m.name,
-        "hearth",
-        0,
-        "%s hearths home: its last walk to a vendor could not start" % m.name,
-        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
+    return stone_step(
+        m, "%s hearths home: its last walk to a vendor could not start" % m.name
     )
 
 
@@ -11729,21 +11724,37 @@ def _stood_still_due(m, still_for, recent, leveling, classes):
 # here, so this compares the map plane, which is never longer: a member
 # standing within 40 yards across the plane but far above or below its bind is
 # asked no hearth the module would cast, which is the rarer and cheaper miss.
-HEARTH_HOME_YARDS = 40.0  # mod-overseer's HEARTH_ARRIVED_YARDS
+HEARTH_HOME_YARDS = hearthcast.HEARTH_ARRIVED_YARDS
 
 
 def hearth_lands_where_it_stands(m) -> bool:
     """Whether the member stands within HEARTH_HOME_YARDS of its bind on the
     bind's map. An unread position or home is False: the module does not refuse
     on an unread reading either."""
-    home_map = getattr(m, "home_map", None)
-    home_x = getattr(m, "home_x", None)
-    home_y = getattr(m, "home_y", None)
-    if None in (m.map_id, m.x, m.y, home_map, home_x, home_y):
-        return False
-    if int(m.map_id) != int(home_map):
-        return False
-    return _yards(m.x, m.y, home_x, home_y) <= HEARTH_HOME_YARDS
+    return hearthcast.lands_where_it_stands(
+        (m.map_id, m.x, m.y, None),
+        (
+            getattr(m, "home_map", None),
+            getattr(m, "home_x", None),
+            getattr(m, "home_y", None),
+            None,
+        ),
+    )
+
+
+# EVERY RUNG THAT USES THE STONE BUILDS ITS STEP HERE (#4431). The test above
+# stood on the stood-still hearth alone, so the death loop's hearth, the hearth
+# after a failed vendor walk and the island's hearth still wrote the cast the
+# module refuses, and each took the member's pass from the rung below it. With
+# None each falls through to the answer it gives when its hearth is cooling.
+def stone_step(m, said, onward=()):
+    """The step in which a member uses its own hearthstone, then makes the
+    `onward` walk rows, or None when it is bound where it stands
+    (hearth_lands_where_it_stands)."""
+    if hearth_lands_where_it_stands(m):
+        return None
+    row = guildcorps.Row("hearth", "use", "", source_for("hearth", m.name))
+    return guildcorps.Step(m.name, "hearth", 0, said, rows=(row, *onward))
 
 
 # The longest reason the stuck list shows for one member.
@@ -11813,17 +11824,14 @@ def stood_still_step(m, still_for, recent, leveling=None, classes=None):
     docstring has the why).
     """
     due = _stood_still_due(m, still_for, recent, leveling, classes)
-    if due is None or hearth_lands_where_it_stands(m):
+    if due is None:
         return None
     minutes, cause = due
-    return guildcorps.Step(
-        m.name,
-        "hearth",
-        0,
+    return stone_step(
+        m,
         "%s hearths home: it has stood within %d yards of one spot for %d minutes "
         "at level %d with nothing asked of it (%s)"
         % (m.name, int(standstill.STILL_YARDS), minutes, int(m.level), cause),
-        rows=(guildcorps.Row("hearth", "use", "", source_for("hearth", m.name)),),
     )
 
 
@@ -11872,7 +11880,8 @@ def _gear_first(m, offer, recent, cap, kept=None):
     if _cooling(m, "gear", recent):
         if last_gear_failed(m.name, recent) and not _cooling(m, "hearth", recent):
             step = hearth_step(m)
-            return step, step.said, ""
+            if step is not None:
+                return step, step.said, ""
         return (
             None,
             "",

@@ -8888,8 +8888,42 @@ def _strand_fetch_first(watch, leader: str) -> str:
     return strandhearth.fetch_first(watch, leader, time.monotonic())
 
 
+_HEARTH_ENDS_SQL = (
+    "SELECT s.map_id, s.pos_x, s.pos_y, s.pos_z, h.mapId AS home_map, "
+    "h.posX AS home_x, h.posY AS home_y, h.posZ AS home_z "
+    "FROM overseer_snapshot s JOIN character_homebind h ON h.guid = s.guid "
+    "WHERE s.name = %s AND s.updated_at > NOW() - INTERVAL 60 SECOND"
+)
+
+
+def _hearth_goes_nowhere(name: str, source: str) -> bool:
+    """Whether `name`'s hearthstone lands where it stands, so its hearth row is
+    not written (hearthcast.lands_where_it_stands, #4431): asked by every
+    writer of a kind='hearth' `use` row, whichever pass it serves. Logs the
+    row it holds. Advisory: a member not read, or a failed read, holds nothing,
+    and the module still refuses the cast itself."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_HEARTH_ENDS_SQL, (name,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError:
+        log.exception("hearth: where %s stands and is bound could not be read; "
+                      "its row is written", name)
+        return False
+    if not row or not hearthcast.lands_where_it_stands(
+            (row["map_id"], row["pos_x"], row["pos_y"], row["pos_z"]),
+            (row["home_map"], row["home_x"], row["home_y"], row["home_z"])):
+        return False
+    log.info("hearth: no row for %s (%s): its hearthstone is bound where it stands",
+             name, source)
+    return True
+
+
 def _insert_hearth(name: str, source: str = jev_movement.SOURCE) -> int:
-    """One kind='hearth' row: the character uses its hearthstone."""
+    """One kind='hearth' row: the character uses its hearthstone. 0, and no
+    row, when it is bound where it stands (_hearth_goes_nowhere)."""
+    if _hearth_goes_nowhere(name, source):
+        return 0
     return orders.send(
         orders.MySqlStore(_connect),
         orders.Order(target=name, command="use", kind="hearth", source=source),
@@ -17921,6 +17955,8 @@ class Bridge(discord.Client):
                 _insert_hearth, holder, guildroute.GROUND_HEARTH_SOURCE)
         except pymysql.err.MySQLError:
             log.exception("guild walk: the hearth row for %s failed", holder)
+            return
+        if not row_id:
             return
         log.info("guild walk: %s cannot take a first step toward anything, so it "
                  "uses its hearthstone (hearth row %d)", holder, row_id)
@@ -37767,16 +37803,16 @@ def _hearth_stranded_guild_members() -> int:
         cur.execute(_GUILD_CLASS_WALKS % ("%s", "%s", ",".join(["%s"] * len(due))),
                     (*(p + "%" for p in guildrun.CLASS_WALK_SOURCE_PREFIXES), *due))
         recent |= guildrun.class_walk_busy(list(cur.fetchall()))
-    sent = 0
+    sent = []
     for name in due:
         if name in recent:
             continue
-        _insert_hearth(name, guildrun.SOURCE)
-        sent += 1
+        if _insert_hearth(name, guildrun.SOURCE):
+            sent.append(name)
     if sent:
         log.info("guild runs: %d member(s) stranded on the other faction's ground or "
-                 "left inside a dungeon hearth home (%s)", sent, ", ".join(n for n in due if n not in recent))
-    return sent
+                 "left inside a dungeon hearth home (%s)", len(sent), ", ".join(sent))
+    return len(sent)
 
 
 def _guild_run_last_formed_at() -> float | None:
@@ -41109,6 +41145,8 @@ def _insert_crafter_row(holder: str, command: str, kind: str, source: str,
         return 0
     if kind in _EPIC_GATED_KINDS and _epic_blocks(holder, command, kind):
         return 0
+    if (kind, command) == ("hearth", "use") and _hearth_goes_nowhere(holder, source):
+        return 0
     with _connect() as conn, conn.cursor() as cur:
         if _held_as_follower(cur, holder, command):
             return 0
@@ -43980,6 +44018,9 @@ def _insert_corps_row(holder: str, row) -> int:
         log.info("not writing %r for %s: the item is reserved to be kept (overseer_keep)", row.command, holder)
         return 0
     if row.kind in _EPIC_GATED_KINDS and _epic_blocks(holder, row.command, row.kind):
+        return 0
+    if (row.kind, row.command) == ("hearth", "use") and _hearth_goes_nowhere(
+            holder, row.source):
         return 0
     with _connect() as conn, conn.cursor() as cur:
         if _held_as_follower(cur, holder, row.command, row.source):
