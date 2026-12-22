@@ -154,6 +154,18 @@ class OnePass(Realm):
         self.assertEqual(entry["commit"], "bbb")
         self.assertEqual(entry["last_live"], START + 6 * HOUR)
 
+    def test_a_fix_that_recovers_and_breaks_again_warns_a_second_time(self):
+        self.add("effect", (7, "Birch", START + HOUR))
+        said = [self.prove(probe(1), 6)]
+        # Eight hours in, the six hour window has left the first fault behind.
+        said.append(self.prove(probe(1), 8))
+        self.add("effect", (8, "Cedar", START + 9 * HOUR))
+        said.append(self.prove(probe(1), 10))
+        self.assertEqual(
+            [(entry["verdict"], warn) for entry, warn in said],
+            [("NO EFFECT", True), ("LIVE", False), ("NO EFFECT", True)],
+        )
+
     def test_a_failed_read_between_two_no_effects_does_not_warn_again(self):
         one = probe(1)
         self.add("effect", (7, "Birch", START + 60))
