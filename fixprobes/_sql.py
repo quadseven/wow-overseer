@@ -7,6 +7,22 @@ when every probe that uses it should read differently.
 IN_WINDOW = (
     "o.created_at >= FROM_UNIXTIME({since}) AND o.created_at < FROM_UNIXTIME({until})"
 )
+# The walks to a creature's spawn in the window, whoever asked for them, with the
+# member (c), the spawn (cr) and its faction template (f) joined on. A probe adds
+# the source it reads.
+CREATURE_WALKS = (
+    "SELECT o.id, o.target_name AS member, o.created_at AS at "
+    "FROM overseer_command o "
+    "JOIN characters c ON c.name = o.target_name "
+    "JOIN acore_world.creature cr ON cr.guid = CAST(SUBSTRING_INDEX("
+    "o.command, 'walk-to-spawn creature:', -1) AS UNSIGNED) "
+    "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "JOIN acore_world.factiontemplate_dbc f ON f.ID = ct.faction WHERE " + IN_WINDOW
+)
+# Those of CREATURE_WALKS whose creature attacks the member's side.
+TO_THE_OTHER_SIDE = (
+    " AND (f.EnemyGroup & CASE WHEN c.race IN (1, 3, 4, 7, 11) THEN 2 ELSE 4 END) <> 0"
+)
 COMMANDS = "FROM overseer_command o WHERE o.source LIKE 'guildjobs:"
 
 

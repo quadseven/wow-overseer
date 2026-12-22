@@ -47,6 +47,8 @@ CREATE TABLE acore_world.trainer_spell (TrainerId, SpellId, ReqLevel, ReqAbility
 CREATE TABLE acore_world.creature_default_trainer (CreatureId, TrainerId);
 CREATE TABLE acore_world.creature (id, map, guid);
 CREATE TABLE acore_world.creature_template (entry, faction);
+CREATE TABLE acore_world.creature_queststarter (id, quest);
+CREATE TABLE acore_world.creature_questender (id, quest);
 CREATE TABLE acore_world.factiontemplate_dbc (ID, EnemyGroup);
 INSERT INTO acore_world.quest_template (ID, MinLevel)
   VALUES (8254, 50), (1525, 10), (7848, 55);
