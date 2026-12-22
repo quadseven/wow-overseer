@@ -544,6 +544,7 @@ def _bridge_self(world, clock, log, floor_release=None):
     ):
         fn = ns[name]
         setattr(me, name, lambda *a, _fn=fn, **k: _fn(me, *a, **k))
+    me.ns = ns
     return me
 
 
@@ -701,6 +702,24 @@ class TheLiveSequence(unittest.TestCase):
                 self.world.column["Zug"] = self.world.alone_aims["Zug"] = aim
                 _queue_pass(self.me, self.world)
                 self.assertEqual("", self.world.column["Zug"], (now, aim))
+
+    def test_an_aim_written_during_the_hand_back_goes_at_the_next_pass(self):
+        # The mail pass writes again between the release and its answer.
+        again = "at:1:5.0,6.0,7.0"
+        self.world.column["Zug"] = self.world.alone_aims["Zug"] = MAILBOX
+        release = self.world.release
+
+        def release_then_written(name, aim):
+            done = release(name, aim)
+            self.world.column[name] = self.world.alone_aims[name] = again
+            return done
+
+        self.me.ns["_release_trade_errand"] = release_then_written
+        _queue_pass(self.me, self.world)
+        self.assertEqual(again, self.world.column["Zug"])
+        self.me.ns["_release_trade_errand"] = release
+        _queue_pass(self.me, self.world)
+        self.assertEqual("", self.world.column["Zug"])
 
     def test_the_coordinators_walk_after_it_is_left_alone(self):
         staging = "at:209:1190.3,840.6,8.9"

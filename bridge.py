@@ -32308,12 +32308,10 @@ class Bridge(discord.Client):
         # NOT WAIT OUT AN ORPHAN'S CLOCK (#4500): the run defers staging for as
         # long as it stands. Matched on the exact aim, so the coordinator's own
         # `at:` walk is left alone. Looked up: isolated tests load this alone.
-        alone = globals().get("_ALONE_AIMS", {})
-        if column and alone.get(leader) == column:
+        # Nothing is forgotten here: a pass may be writing the next aim now.
+        if column and globals().get("_ALONE_AIMS", {}).get(leader) == column:
             released = await asyncio.to_thread(
                 _release_trade_errand, leader, column)
-            if released:
-                alone.pop(leader, None)
             log.warning("town slot: handed %s's own town walk %r back so the "
                         "campaign can stage (released=%s)", leader, column,
                         released)
