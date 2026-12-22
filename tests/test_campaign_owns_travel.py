@@ -1330,5 +1330,73 @@ class ARaidAtItsDoorKeepsItsHead(unittest.TestCase):
         self.assertEqual("", self.world.column["Zug"], self.log.lines)
 
 
+class TheRaidersBehindTheHeadKeepTheirDoorAim(unittest.TestCase):
+    """The economy pass took the raid's door aim off the head's own family
+    (#3734), read on the dev realm on 2026-12-22 at 20:41:57, 21:12:18,
+    21:27:27 and 21:34:32: "released stale ground aim
+    at:0:-7524.7,-1228.4,287.2 from non-leader Bork"."""
+
+    DOOR = ARaidAtItsDoorKeepsItsHead.DOOR
+    MAIL = ARaidAtItsDoorKeepsItsHead.MAIL
+
+    def sweep(self, phase, **aims):
+        """The aims left after one sweep of Grug's family, and the phase reads."""
+        world, reads = dict(Grug=self.DOOR, **aims), []
+
+        def release(name, aim):
+            if world.get(name) != aim:
+                return False
+            world[name] = ""
+            return True
+
+        def staging_phase(leader):
+            reads.append(leader)
+            return phase if leader == "Grug" else ""
+
+        async def no_deadly_aims(names):
+            return 0
+
+        ns = _load(
+            ["_release_stranded_ground_errands", "_raid_door_walk"],
+            {
+                "asyncio": types.SimpleNamespace(to_thread=_thread),
+                "log": _Log(),
+                "travel": travel,
+                "townslot": townslot,
+                "guildjobs": guildjobs,
+                "raidrun": raidrun,
+                "_standing_travel_aims": lambda: dict(world),
+                "_is_economy_aim": economy,
+                "_release_trade_errand": release,
+                "_staging_phase": staging_phase,
+            },
+        )
+        me = types.SimpleNamespace(
+            _claims=claims.Claims(lease=townslot.LEASE_SECONDS, releasable=economy),
+            _release_deadly_standing_aims=no_deadly_aims,
+        )
+        asyncio.run(ns["_release_stranded_ground_errands"](me, list(world), "Grug"))
+        return world, reads
+
+    def test_the_door_aims_stay_while_the_raid_is_at_its_door(self):
+        for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):
+            with self.subTest(phase=phase):
+                left, reads = self.sweep(phase, Bork=self.DOOR, Og=self.DOOR)
+                self.assertEqual([self.DOOR] * 2, [left["Bork"], left["Og"]])
+                self.assertEqual(["Grug"], reads)
+
+    def test_a_town_aim_on_a_raider_is_still_released(self):
+        left, _reads = self.sweep("ASSEMBLE", Bork=self.DOOR, Ugga=self.MAIL)
+        self.assertEqual([self.DOOR, ""], [left["Bork"], left["Ugga"]])
+
+    def test_a_door_aim_with_no_raid_is_released(self):
+        left, _reads = self.sweep("", Bork=self.DOOR)
+        self.assertEqual("", left["Bork"])
+
+    def test_no_phase_is_read_for_an_ordinary_town_aim(self):
+        _left, reads = self.sweep("ASSEMBLE", Ugga=self.MAIL)
+        self.assertEqual([], reads)
+
+
 if __name__ == "__main__":
     unittest.main()

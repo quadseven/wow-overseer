@@ -18822,9 +18822,15 @@ class Bridge(discord.Client):
                 aims, leader, ground=travel.is_ground_aim,
                 releasable=_is_economy_aim,
             )
+        # A RAID AT ITS DOOR WALKS ITS RAIDERS THERE TOO (#3734): no run is
+        # active before it enters, so their door aims looked stale here.
+        door_walks = {aim for aim in {aims.get(name, "") for name in stranded}
+                      if await asyncio.to_thread(_raid_door_walk, leader, aim)}
         released = 0
         for name in stranded:
             aim = aims.get(name, "")
+            if aim in door_walks:
+                continue
             if await asyncio.to_thread(_release_trade_errand, name, aim):
                 released += 1
                 log.warning(
