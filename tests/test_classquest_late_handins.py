@@ -226,7 +226,15 @@ class LateHandIns(unittest.TestCase):
         plan, _book, _m = self.plan(
             (PRIEST, 8, (EASTERN, -8168.0, -1268.0)), {CENARION_AID: COMPLETE}
         )
-        self.assertEqual(self.commands(plan), ["cross-to-map map:1"])
+        # The crossing, and what it goes on to when it lands (#4400).
+        self.assertEqual(
+            self.commands(plan),
+            [
+                "cross-to-map map:1",
+                "walk-to-spawn creature:36094 max:20000",
+                "turnin quest:8254",
+            ],
+        )
 
     def test_a_rewarded_one_is_not_handed_in_again(self):
         plan, _book, _m = self.plan(

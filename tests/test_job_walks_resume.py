@@ -66,6 +66,9 @@ def result(outcome="arrived", place="spawn", **more):
 class Realm:
     """The command log, the memo table and the snapshot. They outlive a bridge."""
 
+    # The commands that stay under way until end_walk.
+    SLOW = ("walk-to-",)
+
     def __init__(self, case):
         self.now = 1_000_000.0
         self.memos = {}
@@ -91,7 +94,7 @@ class Realm:
 
     # what the bridge calls
     def insert(self, holder, asked):
-        walk = asked.command.startswith("walk-to-")
+        walk = asked.command.startswith(self.SLOW)
         done = (WALKING, "", None) if walk else tuple(self.answers.values())
         return self.db.execute(
             "INSERT INTO overseer_command (target_name, kind, command, source, status,"
