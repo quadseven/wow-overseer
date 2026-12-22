@@ -45007,6 +45007,12 @@ def _family_danger(members, book, recent) -> dict:
             log.exception("guild jobs: the giver's ground of %s could not be read",
                           m.name)
             continue
+        except Exception as error:
+            # An error in the code is still that one member's (#4469): its
+            # ground stays unread, which holds its walk, and the pass goes on.
+            log.exception("guild jobs: an unexpected %s in choosing the walk of %s; "
+                          "it is held this pass", type(error).__name__, m.name)
+            continue
         if top is not None:
             out[m.name] = top
     return out
