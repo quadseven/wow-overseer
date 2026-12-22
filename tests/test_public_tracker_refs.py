@@ -38,10 +38,9 @@ SCRUBBED = (
     "tests/test_craft_supply.py",
     "tests/test_craftpleas.py",
     "tests/test_guildcraft.py",
-    # Chunk 3: the bridge and the map server, the two largest files. Same
-    # token rule. The rewrite touched spans only and kept every line.
+    # Chunk 3, first half: the bridge, the largest file. Same token rule. The
+    # rewrite touched spans only and kept every line.
     "bridge.py",
-    "map_server.py",
     # Chunk 4: the migration dry-run doc and the four small modules it
     # travels with. Same token rule, so a work item scrubbed in an earlier
     # chunk reads as the same token here.
