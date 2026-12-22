@@ -372,6 +372,12 @@ body is read.
 - Answers: whether operator actions are on for this deployment.
 - Example: `overseer get /api/v2/operator`
 
+## `GET /api/v2/passes`
+
+- Query: none
+- Answers: each bridge pass's last finish, failures in a row and last error, by family.
+- Example: `overseer get /api/v2/passes`
+
 ## `GET /api/v2/pre-wedge`
 
 - Query: none

@@ -197,6 +197,7 @@ import overhear
 import operatorhold
 import fixpass
 import fixprobes
+import passrecord
 import passwatch
 import persona
 import preraid
@@ -11663,8 +11664,21 @@ class Bridge(discord.Client):
         self._guild_run_recovered.set()
 
     def _pass_coroutines(self, *, headless: bool) -> list:
-        """The coroutine methods PASSES starts in this mode, in its order."""
-        return [getattr(self, p.name) for p in PASSES if p.headless or not headless]
+        """The coroutine methods PASSES starts in this mode, in its order, each
+        with its runs recorded (passrecord.py, #4472)."""
+        return self._recorded([
+            getattr(self, p.name) for p in PASSES if p.headless or not headless])
+
+    def _recorded(self, loops: list) -> list:
+        """Every loop wrapped in the one place that sees how its runs end. The
+        rows go through the memo writer's thread, so no pass waits for them."""
+        record = passrecord.Record(
+            log, lambda *job: _MEMO_WRITER.submit(_memo_job, *job), _connect,
+            lambda: _cohort_of(bonds.head_of_family()),
+            rests=(Bridge._sleep_until_next_pass, Bridge._wait_out_craft_cycle))
+        self.is_closed = record.counted(self.is_closed)
+        logging.getLogger().addHandler(passrecord.TAP)
+        return [record.watched(loop) for loop in loops]
 
     async def on_message(self, message: discord.Message) -> None:
         # Bot-authored messages are refused unread, this bridge's own
@@ -19946,7 +19960,7 @@ class Bridge(discord.Client):
         await self.wait_until_ready()
         asking: set = set()
         missing_said = False
-        while True:
+        while not self.is_closed():
             await asyncio.sleep(LOOT_COUNCIL_POLL_SECONDS)
             try:
                 rows = await asyncio.to_thread(_fetch_open_councils)
@@ -20330,11 +20344,12 @@ class Bridge(discord.Client):
                           "retrying next cycle", what)
             return
         for cohort in cohorts:
-            try:
-                await step(cohort)
-            except Exception:
-                log.exception("%s: pass failed for family %s; retrying next "
-                              "cycle", what, cohort.key)
+            with passrecord.family(what, cohort.key):
+                try:
+                    await step(cohort)
+                except Exception:
+                    log.exception("%s: pass failed for family %s; retrying next "
+                                  "cycle", what, cohort.key)
 
     async def _itemplan_give(self, names: list, family: str, rows: list,
                              free_slots: dict, gear_rows=(), worn_rows=()) -> None:
@@ -20730,11 +20745,12 @@ class Bridge(discord.Client):
                     ("bag purchase",
                      lambda c=cohort: self._bag_purchase_and_trip(list(c.names), c)),
             ):
-                try:
-                    await step()
-                except Exception:
-                    log.exception("economy: %s pass failed for family %s; "
-                                  "retrying next cycle", what, cohort.key)
+                with passrecord.family(what, cohort.key):
+                    try:
+                        await step()
+                    except Exception:
+                        log.exception("economy: %s pass failed for family %s; "
+                                      "retrying next cycle", what, cohort.key)
 
     async def _strand_hearth_loop(self) -> None:
         """Run the strand hearth on its own clock, and say what it did each cycle.
@@ -20961,11 +20977,12 @@ class Bridge(discord.Client):
         """
         own = sorted((await asyncio.to_thread(_protected_guids)).values())
         for cohort in await asyncio.to_thread(_other_cohorts, own):
-            try:
-                await self._family_trades_once(cohort)
-            except Exception:
-                log.exception("trades: pass failed for family %s; retrying "
-                              "next cycle", cohort.key)
+            with passrecord.family("trades", cohort.key):
+                try:
+                    await self._family_trades_once(cohort)
+                except Exception:
+                    log.exception("trades: pass failed for family %s; retrying "
+                                  "next cycle", cohort.key)
 
     async def _family_trades_once(self, cohort) -> None:
         """One other family: settle, choose empty slots, declare, then walk.
@@ -33442,7 +33459,7 @@ class Bridge(discord.Client):
                 await self._farm_once(solo)
             except Exception:
                 log.exception("farm: %s's own pass failed; retrying next "
-                              "cycle", name)
+                              "cycle", name, extra={"member": name})
         return True
 
     async def _farm_job_now(self, cohort):

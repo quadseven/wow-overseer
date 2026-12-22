@@ -5729,7 +5729,7 @@ def _own_error_only(name, inputs, state):
         state.left_out.add(name)
         if all(step.holder != name for step in state.steps):
             state.lines[name] = said
-        log.exception("guild jobs: %s", said)
+        log.exception("guild jobs: %s", said, extra={"member": name})
 
 
 def _plan_counters():
