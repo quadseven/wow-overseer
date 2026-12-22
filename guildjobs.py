@@ -5615,6 +5615,7 @@ def _plan(
     state.assigned = _lay_assigned_trades(members, crafters, state.trades)
     _plan_members(inputs, state)
     _grant_crossings(inputs, state)
+    _start_standing_steps(inputs, state)
     return _finish_plan(inputs, state)
 
 
@@ -5681,6 +5682,7 @@ class _PlannerState:
     class_holds: dict = field(default_factory=dict)
     refused: dict = field(default_factory=dict)
     class_instead: list = field(default_factory=list)
+    standing: list = field(default_factory=list)  # (member, step, held class step)
 
 
 def _plan_counters():
@@ -5704,6 +5706,7 @@ def _plan_counters():
             "pet",
             "escape",
             "attune",
+            "standing",
         )
     }
 
@@ -6138,10 +6141,7 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
         return step
     step = below_class_instead(member, refused, inputs, state)
     if step is not None:
-        state.class_instead.append(
-            "%s takes its next job (%s) while its class quest step waits: %s"
-            % (member.name, step.action, refused.said)
-        )
+        state.class_instead.append(_instead_line(member, step, refused))
     return step
 
 
@@ -7074,10 +7074,11 @@ def below_class_instead(m, refused, inputs, state):
     member is offline, dead, fighting or already walking, when no rung below
     has a step, or when that step must wait too.
 
-    It is started against its own rung's allowance, so a pass starts no more of
-    any kind than before. A crossing is never started here: the realm's
-    crossing limit refuses many of them, and the class step may be held for
-    that very refusal."""
+    It is started against its own rung's allowance. With that used up, the step
+    of a member that has stood still for standstill.STILL_MINUTES is kept for
+    _start_standing_steps, and any other member waits. A crossing is never
+    started here: the realm's crossing limit refuses many of them, and the
+    class step may be held for that very refusal."""
     if refused.action != classquest.ACTION:
         return None
     if m.name in state.busy or not (m.online and m.alive) or m.in_combat:
@@ -7087,14 +7088,71 @@ def below_class_instead(m, refused, inputs, state):
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
         )
-        if not (
-            _rides_across(step)
-            or _step_refusal(m, state.busy, started, allowance, step)
-            or job_walk_held(m, step, inputs.recent)
-        ):
-            return step
+        if not (_rides_across(step) or job_walk_held(m, step, inputs.recent)):
+            if not _step_refusal(m, state.busy, started, allowance, step):
+                return step
+            if (
+                int(_member_value(inputs.still, m.name, 0)) >= standstill.STILL_MINUTES
+                and step.action != classquest.ACTION
+            ):
+                state.standing.append((m, step, refused))
     _release_slots(m.name, state.far, inputs.hunts)
     return None
+
+
+def _instead_line(m, step, refused) -> str:
+    """The log line for a member given `step` in place of its held class step."""
+    return "%s takes its next job (%s) while its class quest step waits: %s" % (
+        m.name,
+        step.action,
+        refused.said,
+    )
+
+
+# A MEMBER THAT STANDS STILL HAS A SMALL ALLOWANCE OF ITS OWN (#4431). The rung
+# below a held class step is mostly a bag trip, counted against STEPS_PER_GUILD,
+# the 4 steps a guild's sales, bank trips, post, fields and doors share. In the
+# replayed pass those 4 were used before three of its four held members were
+# asked, so each stood on. A member that has stood standstill.STILL_MINUTES
+# starts that step here once every other member has been planned. Still a bound:
+# this many per guild and pass, never a crossing, and a far walk takes one of
+# the realm's far walk slots left.
+STANDING_STEPS_PER_GUILD = 4
+
+
+def _start_standing_steps(inputs, state) -> None:
+    """Start the steps below_class_instead kept for members standing still
+    whose rung's allowance was used up, up to STANDING_STEPS_PER_GUILD.
+
+    The member whose newest guild job row is oldest goes first, one with none
+    before any, so a member just given a step goes behind the others. Runs
+    after _grant_crossings, whose refusals reach here too, and a member given a
+    step stands by for a crossing no more: it starts one step a pass."""
+    newest: dict = {}
+    for r in inputs.recent or ():
+        age = int(r.age_minutes)
+        newest[r.name] = min(age, newest.get(r.name, age))
+    started = state.counters["standing"]
+    for member, step, refused in sorted(
+        state.standing, key=lambda kept: -newest.get(kept[0].name, math.inf)
+    ):
+        if _step_refusal(member, state.busy, started, STANDING_STEPS_PER_GUILD, step):
+            continue
+        if (
+            state.far is not None
+            and any(map(_far_walk_command, _step_walks(step)))
+            and not state.far.take(member.name)
+        ):
+            continue
+        started[member.guild] = started.get(member.guild, 0) + 1
+        state.busy.add(member.name)
+        state.steps.append(step)
+        state.lines[member.name] = step.said
+        state.class_instead.append(_instead_line(member, step, refused))
+        state.boats.standby = [
+            s for s in state.boats.standby if s.holder != member.name
+        ]
+        _count_focus(state.tally, member, step, inputs.fields)
 
 
 def isle_crossing_instead(m, busy, started, allowance, counters, level):

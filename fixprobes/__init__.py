@@ -42,10 +42,11 @@ TO ADD ONE, in the pull request that carries the fix, write fixprobes/pr1234.py:
    compare in another one leaves its index and times out.
 7. Put the fix's rows, before it and after it, in tests/test_fixprobe_1234.py.
 8. SQL that only this probe uses stays in its file; _sql.py holds what several do.
-9. Nothing names the new file, so a reviewer can take it for dead code. Say this in
-   the pull request's body: "The bridge runs `fixprobes/pr1234.py`:
-   `fixprobes/__init__.py` collects every probe file by listing the package, at
-   the start of the bridge and of the site."
+9. Nothing names the new file, so the reviewer flags every new probe file as dead
+   code, whatever the pull request's body says (#4465). Answer the thread with
+   this: "The bridge runs `fixprobes/pr1234.py`: `fixprobes/__init__.py` collects
+   every probe file by listing the package, at the start of the bridge and of the
+   site."
 
 fixproof.py holds the verdicts and the rules. Every fix here is one of this
 repository's: a fix in the module is not proven by a bridge start.

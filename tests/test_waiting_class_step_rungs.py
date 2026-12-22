@@ -169,14 +169,72 @@ class PassedOverByTheAllowance(unittest.TestCase):
         self.assertEqual(len({s.holder for s in result.steps}), ALLOWED + 1)
 
     def test_the_steps_every_job_shares_stay_the_same_number(self):
+        # Members that have not stood an hour have only the shared steps.
+        fresh = standstill.STILL_MINUTES - 1
         names = self.names(guildjobs.STEPS_PER_GUILD + 2)
         rows = [r for n in names for r in cap_rows(n)]
-        result = planned([held(n) for n in names], rows)
+        result = planned([held(n) for n in names], rows, still=fresh)
         self.assertEqual(len(result.steps), guildjobs.STEPS_PER_GUILD)
         self.assertEqual(
             len({s.holder for s in result.steps}), guildjobs.STEPS_PER_GUILD
         )
-        self.assertEqual(planned([held()], cap_rows(), per_guild=0).steps, ())
+        spent = planned([held()], cap_rows(), still=fresh, per_guild=0)
+        self.assertEqual(spent.steps, ())
+
+
+class StandingStillWithTheSharedStepsUsed(unittest.TestCase):
+    """The recorded pass had used the four steps every job shares before three
+    of its four held members were asked. `per_guild=0` is that pass."""
+
+    COUNT = guildjobs.STANDING_STEPS_PER_GUILD
+
+    def seats(self, count):
+        return ["Stand%s" % chr(ord("a") + i) for i in range(count)]
+
+    def test_a_member_that_stood_an_hour_takes_its_bag_trip(self):
+        result = planned([held()], cap_rows(), per_guild=0)
+        self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
+        self.assertIn("(seat-bank)", result.class_instead[0])
+
+    def test_a_pass_starts_four_a_guild_beside_the_shared_ones(self):
+        names = self.seats(guildjobs.STEPS_PER_GUILD + self.COUNT + 1)
+        rows = [r for n in names for r in cap_rows(n)]
+        result = planned([held(n) for n in names], rows)
+        self.assertEqual(self.COUNT, 4)
+        self.assertEqual(len(result.steps), len(names) - 1)
+        self.assertEqual(len({s.holder for s in result.steps}), len(names) - 1)
+
+    def test_the_member_given_a_job_longest_ago_goes_first(self):
+        names = self.seats(self.COUNT + 1)
+        rows = []
+        for i, n in enumerate(names):
+            # The first name has the newest row, so it is the one left over.
+            rows += cap_rows(n, (20 + 5 * i, *REFUSED_AGES[1:]))
+        result = planned([held(n) for n in names], rows, per_guild=0)
+        self.assertEqual({s.holder for s in result.steps}, set(names[1:]))
+
+    def test_a_far_walk_takes_one_of_the_realms_far_walk_slots(self):
+        names = self.seats(3)
+        rows = [r for n in names for r in cap_rows(n)]
+        members = [held(n) for n in names]
+        result = planned(members, rows, per_guild=0, far_slots=2)
+        self.assertEqual(len(result.steps), 2)
+
+    def test_a_member_the_realm_had_no_boat_for_takes_it_and_stands_by_no_more(self):
+        names = self.seats(3)
+        # One boat is free: two members miss it, and both have a bag trip.
+        result = planned([held(n) for n in names], per_guild=0, cross_slots=1)
+        by_name = {s.holder: s.action for s in result.steps}
+        self.assertEqual(
+            sorted(by_name.values()), ["classquest"] + 2 * [guildjobs.SEAT_BANK_ACTION]
+        )
+        self.assertEqual(len(result.steps), 3)
+        self.assertEqual(result.boat_standby, ())
+
+    def test_a_step_no_class_quest_holds_has_no_part_in_it(self):
+        settled = held()
+        result = planned([settled], per_guild=0, classes=None)
+        self.assertEqual(result.steps, ())
 
 
 class WhyItStands(unittest.TestCase):

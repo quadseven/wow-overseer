@@ -4,6 +4,7 @@ Each probe's own SQL runs over it, on rows from before its fix and rows from aft
 it. The members are invented.
 """
 
+import math
 import re
 import sqlite3
 
@@ -28,6 +29,7 @@ CREATE TABLE overseer_death (character_name, created_at);
 CREATE TABLE overseer_raid_seat (name);
 CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map, class, race);
 CREATE TABLE character_spell (guid, spell);
+CREATE TABLE guild_member (guildid, guid);
 CREATE TABLE character_queststatus (guid, quest, status);
 CREATE TABLE character_queststatus_rewarded (guid, quest);
 CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
@@ -67,19 +69,30 @@ class World:
         self.db = sqlite3.connect(":memory:")
         case.addCleanup(self.db.close)
         self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
+        self.db.create_function("FLOOR", 1, math.floor)
         self.db.create_function("CONCAT", -1, lambda *a: "".join(map(str, a)))
         self.db.executescript(SCHEMA)
 
-    def row(self, action, member, hour, command="", result="", source=""):
+    def row(
+        self,
+        action,
+        member,
+        hour,
+        command="",
+        result="",
+        source="",
+        status="delivered",
+    ):
         """One guild job row, `hour` hours after the fix went live. `source` is
         another pass's name, for a row that is no guild job's."""
         self.db.execute(
             "INSERT INTO overseer_command (target_name, command, source, status, "
-            "result, created_at, kind) VALUES (?, ?, ?, 'delivered', ?, ?, ?)",
+            "result, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 member,
                 command,
                 source or "guildjobs:%s:%s" % (action, member),
+                status,
                 result,
                 LIVE_AT + hour * HOUR,
                 action if action == "hearth" else "",
