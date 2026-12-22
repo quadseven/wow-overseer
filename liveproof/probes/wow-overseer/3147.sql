@@ -2,7 +2,7 @@
 -- repo: quadseven/wow-overseer
 -- 3147 Quest 368 is broken: A New Plague.
 -- Proven: a completed row for quest 368 exists (a quester can finish it).
--- Disproven: no completed row exists.
+-- No evidence: no completed row exists. That alone does not show the quest is broken.
 SELECT '3147' AS ticket,
        CASE
          WHEN t.completed > 0 THEN 'proven'
