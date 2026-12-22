@@ -224,11 +224,11 @@ def count_sql(probe: Probe, since: float, until: float) -> tuple[str, str]:
 
 def shown_sql(probe: Probe, since: float, until: float) -> str:
     """The newest rows behind a NO EFFECT: the faults that are still there, or
-    the chances nothing came of."""
+    the chances nothing came of. `at` is in Unix seconds."""
     select = probe.effects if probe.expect.kind == AT_MOST else probe.chances
     return (
-        "SELECT id, member, at FROM (%s) AS found ORDER BY at DESC, id DESC LIMIT %d"  # noqa: S608 - as count_sql
-        % (_over(select, since, until), SHOWN)
+        "SELECT id, member, UNIX_TIMESTAMP(at) AS at FROM (%s) AS found "  # noqa: S608 - as count_sql
+        "ORDER BY at DESC, id DESC LIMIT %d" % (_over(select, since, until), SHOWN)
     )
 
 
