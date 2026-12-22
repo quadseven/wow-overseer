@@ -835,6 +835,11 @@ class TheAdapter(unittest.TestCase):
         a book row read by the bridge's own reader. The row is the module's:
         `table` holds its open requests as `kind|owner|target` lines."""
         released = []
+
+        async def _town_errand_release(*a):
+            pass
+
+        self.fam._town_errand_release = _town_errand_release
         self.ns["jev_family_intent"] = jev_family_intent
         self.ns["_fetch_family_intents"] = lambda: {
             "Grug": {
@@ -2379,6 +2384,16 @@ class AnAimStillStandingOverAnEndedWalkIsTheErrandsToHandBack(unittest.TestCase)
         self.assertTrue(te.walk_ended(self.AIM, self.AIM, "none", True))
         self.assertTrue(te.walk_ended(self.AIM, self.AIM, "regroup", True))
         self.assertTrue(te.walk_ended(self.AIM, self.AIM, "quest", True))
+
+    def test_a_walk_still_on_the_books_table_has_not_ended(self):
+        # The module writes "none" between two intents with the request still
+        # open, and another aim on the table is not this errand's walk.
+        ask = jev_family_intent.Ask("errand", "travel column", self.AIM)
+        other = jev_family_intent.Ask("errand", "travel column", "at:0:200,200,10")
+        for kind in ("none", "regroup", "fetch", "quest"):
+            with self.subTest(kind=kind):
+                self.assertFalse(te.walk_ended(self.AIM, self.AIM, kind, True, (ask,)))
+                self.assertTrue(te.walk_ended(self.AIM, self.AIM, kind, True, (other,)))
 
     def test_a_row_counts_from_ten_seconds_after_the_aim(self):
         # The module's travel drive polls every 5 seconds; two polls are 10.
