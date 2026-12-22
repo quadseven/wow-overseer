@@ -24,8 +24,18 @@ leave in a member's purse (guildwork.dues_for's `reserve`) and what the guild
 fund tops a short member up to (guildfund.py).
 
 THE RULE IS THE PROFILE'S. Which spells count is `spell_state`, the same rule
-the Standing card shows (apiv2/training.py reads it from here), so the page
-and the pass cannot disagree about what a member is waiting on.
+the Standing card shows (apiv2/training.py reads it from here). The card lists
+every spell a class trainer in the world would teach; the pass leaves out those
+no trainer the member can reach teaches (`reachable`).
+
+A TRAINER IT CAN REACH (#4463). In the week to 2026-12-22 seven level 60 mages
+took 190 of the 410 crossings that landed, back and forth between the two
+classic continents, for spells taught on map 530 alone: the teleport to
+Shattrath, and the portals to the Exodar and Silvermoon City. Each continent has
+a mage trainer, and none there teaches those. A spell counts as waiting only while a trainer
+of the member's side teaches it on the classic continents, on the land the
+member stands on or on the one its hearthstone is bound on, and a crossing goes
+only to a map where one teaches a spell the member can buy on arrival.
 
 PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
 """
@@ -33,7 +43,8 @@ PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 
 import classcasts
 import classic
@@ -42,6 +53,7 @@ import dungeonplan
 import guildjobs
 import guildlevel
 import guildroute
+import places
 import racespells
 import situation
 import taughtspells
@@ -123,6 +135,11 @@ class Due:
     copper: int = 0  # every spell trainable now, together
     count: int = 0
     cheapest: int = 0  # the cheapest one, 0 when there is none
+    # (spell, cost) of each one whose required spells are all known already, so
+    # a trainer that teaches it and nothing else would sell it.
+    ready: tuple = field(default=(), compare=False)
+    # The spells that would wait too, had a trainer in reach taught them.
+    out_of_reach: tuple = field(default=(), compare=False)
 
     def affords(self, money) -> bool:
         """Whether the purse covers at least one waiting spell."""
@@ -137,6 +154,7 @@ def due(
     race_id=None,
     own_class=None,
     skills=None,
+    reachable=None,
 ) -> Due:
     """The class spells one trainer visit can teach, and what they cost.
 
@@ -160,6 +178,10 @@ def due(
     With `class_id`, only the spells a member of that class casts or holds
     passively (classcasts.py): what the member's purchase order saves for
     first (purse.py, #771).
+
+    With `reachable` (the function of that name), only the spells in it; the
+    others are named in `out_of_reach`. None judges nothing: a world that could
+    not be read keeps nobody from its trainer.
     """
     known = taughtspells.with_held_rows(known, own_class)
     known.update(
@@ -183,24 +205,118 @@ def due(
         )
         and not taughtspells.refused(row["spell"], known, own_class)
     ]
-    costs = []
+    every = _chain(pending, known)
+    costs = (
+        every
+        if reachable is None
+        else _chain([r for r in pending if _int(r["spell"]) in reachable], known)
+    )
+    out_of_reach = tuple(sorted(set(every) - set(costs)))
+    if not costs:
+        return Due(out_of_reach=out_of_reach)
+    ready = tuple(
+        sorted(
+            (_int(row["spell"]), costs[_int(row["spell"])])
+            for row in pending
+            if _int(row["spell"]) in costs and all(n in known for n in _needs(row))
+        )
+    )
+    return Due(
+        sum(costs.values()), len(costs), min(costs.values()), ready, out_of_reach
+    )
+
+
+def _chain(pending, known) -> dict:
+    """spell -> cost of every `pending` row a visit teaches in dependency order."""
+    costs = {}
     taught = set(known)
-    counted = set()
     progressed = True
     while progressed:
         progressed = False
         for row in pending:
             spell = _int(row["spell"])
-            if spell in counted:
+            if spell in costs:
                 continue
             if all(n in taught for n in _needs(row)):
-                counted.add(spell)
                 taught.add(spell)
-                costs.append(_int(row.get("cost")))
+                costs[spell] = _int(row.get("cost"))
                 progressed = True
-    if not costs:
-        return Due()
-    return Due(sum(costs), len(costs), min(costs))
+    return costs
+
+
+def payable(due_now, money) -> frozenset | None:
+    """The waiting spells the purse covers and nothing else holds back, None
+    when the `Due` does not name its spells."""
+    if not due_now.ready:
+        return None
+    return frozenset(spell for spell, cost in due_now.ready if cost <= _int(money))
+
+
+# Map 530 is two lands: Outland, and the isles and woods the Draenei and the
+# Blood Elves start in, which boats and orbs join to the classic continents.
+STARTING_LANDS = "the starting lands"
+
+
+def ground(map_id, zone_id):
+    """The land a place is on: its map, or STARTING_LANDS, None when unread."""
+    if classic.is_starting_land(map_id, zone_id):
+        return STARTING_LANDS
+    return None if map_id is None else _int(map_id, -1)
+
+
+def grounds(row) -> frozenset:
+    """The lands a member can be trained on: the classic continents, the one it
+    stands on (`map`, `zone`) and the one its hearthstone is bound on
+    (`bind_map`, `bind_zone`)."""
+    stands = ground(row.get("map"), row.get("zone"))
+    bound = ground(row.get("bind_map"), row.get("bind_zone"))
+    return frozenset({*classic.CLASSIC_CONTINENTS, stands, bound} - {None})
+
+
+def with_spells(spawns, teaches) -> list:
+    """The class trainer spawn rows, each with the `ground` it stands on and the
+    `spells` it teaches, out of (trainer, spell) rows. With `teaches` None (that
+    read failed) the rows come back without `spells`, and nothing is judged by
+    them. A spawn row carries no zone id, so its position names the zone."""
+    if teaches is None:
+        return [dict(row) for row in spawns or ()]
+    lists: dict = {}
+    for row in teaches:
+        lists.setdefault(_int(row["trainer"]), set()).add(_int(row["spell"]))
+    out = []
+    for row in spawns or ():
+        map_id = _int(row["map"], -1)
+        zone = (
+            places.zone_id_at(map_id, row["x"], row["y"])
+            if map_id == classic.OUTLAND_MAP
+            else 0
+        )
+        spells = frozenset(lists.get(_int(row["trainer"]), ()))
+        out.append(dict(row, ground=ground(map_id, zone), spells=spells))
+    return out
+
+
+def reachable(class_id, race_id, trainer_spawns, at) -> frozenset | None:
+    """The spells a trainer of the member's class and side teaches on the lands
+    `at` (see `grounds`), None when who teaches what is unread."""
+    rows = list(trainer_spawns or ())
+    if not rows or any("spells" not in row for row in rows):
+        return None
+    spells: set = set()
+    for row in _friendly(class_id, race_id, rows):
+        if row["ground"] in at:
+            spells |= row["spells"]
+    return frozenset(spells)
+
+
+def out_of_reach_notes(trainees) -> list:
+    """One sentence per member with a spell no trainer it can reach teaches."""
+    return [
+        "%s is taken to no trainer for class spell(s) %s: none it can reach "
+        "teaches them" % (t.name, ", ".join(map(str, t.due.out_of_reach)))
+        for t in trainees or ()
+        if t.due.out_of_reach
+    ]
 
 
 @dataclass(frozen=True)
@@ -414,7 +530,9 @@ def recent_walkers(
     """Members cooling down or held by their latest non-retryable refusal.
 
     No-trainer refusals go through stranded() so the planner can offer a
-    crossing. A member in knights has a shorter time-based cooldown. A passing
+    crossing. A member in knights has a shorter time-based cooldown, and it holds
+    after such a refusal too: no crossing leaves the start map, and a knight that
+    fights its way about is on a new spot at every pass (`refused_here`). A passing
     refusal (`_passing_refusal`) holds the member only TRANSIENT_RETRY_MINUTES.
     """
     out = set()
@@ -426,14 +544,11 @@ def recent_walkers(
             continue
         who = str(row.get("target_name") or source.split(":", 1)[1])
         result = _result_of(row)
-        window = min(minutes, KNIGHT_COOLDOWN_MINUTES) if who in knights else minutes
-        if _passing_refusal(row):
-            window = min(window, TRANSIENT_RETRY_MINUTES)
         age = _int(row.get("age"), 10**9)
         order = (age, -_int(row.get("id")))
         if who not in newest or order < newest[who][0]:
             newest[who] = (order, row, result)
-        if age <= window and not _is_no_trainer_refusal(result):
+        if age <= _pause_minutes(row, result, minutes, who in knights):
             out.add(who)
     if walkers is not None:
         levels = levels or {}
@@ -441,6 +556,15 @@ def recent_walkers(
             if _holds_walk(result, row, levels.get(who), walkers.get(who)):
                 out.add(who)
     return out
+
+
+def _pause_minutes(row, result, minutes, knight) -> int:
+    """How long after this row its member is not walked again, -1 for not at all
+    (recent_walkers says why)."""
+    if _is_no_trainer_refusal(result) and not knight:
+        return -1
+    pause = min(minutes, KNIGHT_COOLDOWN_MINUTES) if knight else minutes
+    return min(pause, TRANSIENT_RETRY_MINUTES) if _passing_refusal(row) else pause
 
 
 def _same_level(row, level) -> bool:
@@ -475,12 +599,37 @@ NO_REACHABLE_TRAINER_REASON = (
     "is reachable by a safe crossing"
 )
 NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
+# What the module says of a death knight's way up to Acherus, since it judges that
+# way by legs (#4498); before, it gave NO_REACHABLE_TRAINER_REASON. It marks both
+# retryable, because another spot may have a way, so they hold the spot alone. Its two
+# other sentences (no gryphon on the map, a gryphon that would not take the knight)
+# are not retryable and hold the whole map like any such refusal (_holds_walk).
+GRYPHON_REASONS = (
+    "no way on foot leads from here to the gryphon up to Acherus",
+    "the way on foot to the gryphon up to Acherus is too long to judge from here",
+)
 # The module marks this refusal retryable, but repeating the same class walk
 # cannot cross the island's shore. The bridge must ask for a boat or hearth.
 WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
-# How far back the log is read for such a refusal: a member left on a map with
-# no trainer is not asked again for as long as it stays.
+# The module gives a walk no ground to set out on, or runs out of it on the way.
+# It marks this retryable, because another start may have ground.
+BAD_GROUND_REASON = "the ground toward the trainer does not hold"
+# How far back the talent reset pass (healerrespec) reads the log for such a
+# refusal: a member left on a map with no trainer is not asked again for as long
+# as it stays. The class walks need no bound: each member's newest row decides.
 STRANDED_READ_DAYS = 30
+# A walk refused for having no trainer it can reach is not asked again from the
+# same spot (#4483). Two death knights on the start map were asked 71 times in a
+# day from where they stood, and got the same answer each time. The answer is
+# about the ground the walk starts from, so it holds within this many yards of
+# that spot, for the day the bridge reads the log back. So does the answer that
+# the ground does not hold (#4486): one member got it 36 times in five days
+# without having moved.
+SPOT_YARDS = 50.0
+SPOT_MINUTES = 24 * 60
+# Acherus floats over the start map's ground: its decks lie above this height
+# and the ground, gryphons included, under it.
+ACHERUS_DECK_Z = 300.0
 
 
 def _result_of(row) -> dict:
@@ -497,7 +646,8 @@ def _result_of(row) -> dict:
 def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
     """name -> the map each member's newest class trainer walk was refused on,
     for those whose newest walk was refused for no trainer of their class on
-    that map. A later walk or a different level frees the member. `rows` carry
+    that map. A later walk or a different level frees the member, so a read that
+    leaves a later walk out strands a member that is free. `rows` carry
     target_name, source, age (minutes) and result. `source_prefix` names the
     pass whose rows are read (the healer respec pass writes its own)."""
     newest: dict = {}
@@ -522,32 +672,153 @@ def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
     return out
 
 
-def trainer_maps(class_id: int, race_id: int, trainer_spawns) -> frozenset[int]:
-    """Map IDs holding at least one class trainer for (class_id, race_id)."""
+def refused_here(rows, walkers, *, levels=None) -> dict:
+    """name -> map for each member that stands where a class walk of its own was
+    refused for having no trainer, or no gryphon, it can reach, inside SPOT_MINUTES.
+
+    `stranded` knows the newest walk alone, by its map: a member that crossed,
+    was refused over there and came back is asked again from the first spot. This
+    one reads every refusal of the day. A walk that went well, a move of
+    SPOT_YARDS or a new level frees the member."""
+    spots = _refused_spots(rows, walkers, levels, _has_no_way)
+    return {name: _int(result.get("map")) for name, result in spots.items()}
+
+
+def _is_gryphon_refusal(result: dict) -> bool:
+    return str(result.get("reason") or "").startswith(GRYPHON_REASONS)
+
+
+def _has_no_way(result: dict) -> bool:
+    return _is_no_trainer_refusal(result) or _is_gryphon_refusal(result)
+
+
+def bad_ground_here(rows, walkers, *, levels=None) -> dict:
+    """name -> the trainer it was sent to, for each member that stands where a
+    class walk of its own began that found no ground, inside SPOT_MINUTES. The
+    trainer is "its trainer" when the answer does not name it. The same things
+    free the member as in `refused_here`."""
+    spots = _refused_spots(rows, walkers, levels, _is_bad_ground)
+    return {name: _trainer_name(result) for name, result in spots.items()}
+
+
+def _trainer_name(result: dict) -> str:
+    trainer = result.get("trainer")
+    named = trainer.get("name") if isinstance(trainer, dict) else ""
+    return str(named or "its trainer")
+
+
+def _is_bad_ground(result: dict) -> bool:
+    return result.get("reason") == BAD_GROUND_REASON
+
+
+def _refused_spots(rows, walkers, levels, holds) -> dict:
+    """name -> the module's answer to the newest walk of the member's day that
+    `holds` and that began where the member stands, unless a walk went well
+    since."""
+    levels = levels or {}
+    out, freed = {}, set()
+    for row in sorted(rows or (), key=_newest_first):
+        source = str(row.get("source") or "")
+        if not source.startswith(SOURCE + ":"):
+            continue
+        name = str(row.get("target_name") or source.split(":", 1)[1])
+        if name in freed or name in out:
+            continue
+        if str(row.get("status")) == "applied":
+            freed.add(name)
+            continue
+        result = _result_of(row)
+        if (
+            holds(result)
+            and _int(row.get("age"), 10**9) <= SPOT_MINUTES
+            and _same_level(row, levels.get(name))
+            and _same_spot(result, (walkers or {}).get(name))
+        ):
+            out[name] = result
+    return out
+
+
+def _newest_first(row) -> tuple:
+    return (_int(row.get("age"), 10**9), -_int(row.get("id")))
+
+
+def _same_spot(result, walker) -> bool:
+    """Whether the walker stands within SPOT_YARDS of where the walk began."""
+    start = result.get("from")
+    if not isinstance(start, dict) or getattr(walker, "at", None) is None:
+        return False
+    refused_at = guildroute.point_of(start.get("x"), start.get("y"), start.get("z"))
+    return (
+        refused_at is not None
+        and _int(result.get("map"), -1) == walker.map_id
+        and math.dist(refused_at, walker.at) <= SPOT_YARDS
+    )
+
+
+def held_knight_notes(rows, walkers, *, levels=None) -> list:
+    """One sentence for each death knight that refused_here holds on the start map,
+    for the log.
+
+    A module that judges the way to the gryphon by legs says itself what is wrong with
+    it (GRYPHON_REASONS). An older one names trainers: it wants one navmesh path that
+    ends at the gryphon, and the core cuts a path at a few hundred yards."""
+    notes = []
+    spots = _refused_spots(rows, walkers, levels, _has_no_way)
+    for name, result in sorted(spots.items()):
+        walker = walkers[name]
+        if walker.map_id != classquest.DEATH_KNIGHT_START_MAP:
+            continue
+        why = "too far for one path to the gryphon"
+        if _is_gryphon_refusal(result):
+            why = str(result["reason"])
+        elif walker.at[2] > ACHERUS_DECK_Z:
+            why = "no path from the deck to the gryphon"
+        notes.append("%s waits where its class walk was refused: %s" % (name, why))
+    return notes
+
+
+def bad_ground_notes(bad_ground) -> list:
+    """One sentence for each member bad_ground_here holds, for the log."""
+    return [
+        "%s waits where its class walk began: the ground toward %s does not hold"
+        % (name, trainer)
+        for name, trainer in sorted(bad_ground.items())
+    ]
+
+
+def _friendly(class_id, race_id, trainer_spawns):
+    """The spawn rows of the class's trainers that do not attack the race."""
     cid = _int(class_id)
-    side = situation.side_mask([_int(race_id)]) if race_id else 0
     if cid <= 0:
-        return frozenset()
-    maps = set()
-    for row in trainer_spawns or ():
-        if _int(row.get("class_id")) != cid:
-            continue
-        map_id = row.get("map")
-        if map_id is None:
-            continue
-        if side and situation.hostile(row.get("enemy_group"), side) is True:
-            continue
-        maps.add(_int(map_id))
-    return frozenset(maps)
+        return
+    for row in situation.friendly_rows(trainer_spawns, _int(race_id)):
+        if _int(row.get("class_id")) == cid:
+            yield row
+
+
+def trainer_maps(
+    class_id: int, race_id: int, trainer_spawns, spells=None
+) -> frozenset[int]:
+    """Map IDs holding at least one class trainer for (class_id, race_id). With
+    `spells`, one that teaches at least one of them; a row that does not say
+    what it teaches counts."""
+    return frozenset(
+        _int(row["map"])
+        for row in _friendly(class_id, race_id, trainer_spawns)
+        if row.get("map") is not None
+        and (spells is None or "spells" not in row or row["spells"] & spells)
+    )
 
 
 def _portal_exit(team: str, valid_maps, wall_set) -> tuple[int, str] | None:
-    """One-hop Outland exit when its destination holds a trainer and is unwalled."""
+    """The boat off map 530, unless it is walled or no classic continent holds a
+    trainer: the other continent is one more crossing from where it lands."""
     boat_map = guildlevel.BOAT_EXITS.get(team)
     if boat_map is None:
         return None
     dest = int(boat_map)
-    if dest in valid_maps and dest not in wall_set:
+    open_maps = set(valid_maps) - set(wall_set)
+    if dest not in wall_set and open_maps & set(classic.CLASSIC_CONTINENTS):
         return dest, guildlevel.EXITS[team]
     return None
 
@@ -665,8 +936,11 @@ def _plan_stranded_crossing(
     cross_limit: int,
     binds=None,
     hearthed=frozenset(),
+    counted=False,
 ) -> tuple[Cross | Hearth | None, str]:
-    """Plan one crossing step for a stranded trainee, or explain why it waits."""
+    """Plan one crossing step for a stranded trainee, or explain why it waits.
+    With the realm's free crossings `counted`, plan gives them out and the
+    guild's own allowance (`cross_limit`) is not read."""
     here = _int(getattr(walker, "map_id", -1), -1)
     if trainer_spawns is None:
         return (
@@ -684,7 +958,12 @@ def _plan_stranded_crossing(
             "%s waits on a map change: unknown side for class trainer crossing"
             % trainee.name,
         )
-    valid_maps = trainer_maps(trainee.class_id, trainee.race_id, trainer_spawns)
+    valid_maps = trainer_maps(
+        trainee.class_id,
+        trainee.race_id,
+        trainer_spawns,
+        payable(trainee.due, trainee.money),
+    )
     walls = guildjobs.class_walls(trainee.name, cross_recent)
     trip = crossing_for(
         team, here, _int(getattr(walker, "zone_id", 0)), valid_maps, walls
@@ -707,7 +986,7 @@ def _plan_stranded_crossing(
             "%s waits to cross for its class trainer: crossing cooldown is active"
             % trainee.name,
         )
-    if started_cross.get(trainee.guild, 0) >= cross_limit:
+    if not counted and started_cross.get(trainee.guild, 0) >= cross_limit:
         return (
             None,
             "%s waits to cross for its class trainer: guild crossing allowance (%d) is full"
@@ -750,12 +1029,13 @@ def is_stranded_knight(trainee: Trainee, walker) -> bool:
 def _plan_walk_step(
     trainee: Trainee,
     walker,
-    started: dict[str, int],
-    per_guild: int,
-    cap: float,
+    state: dict,
     gryphon: bool = False,
 ) -> tuple[Walk | None, str]:
     """Plan one trainer walk for a ready trainee, or explain why it waits."""
+    if trainee.name in state["bad_ground"]:
+        return None, ""  # bad_ground_notes says why
+    started, per_guild = state["started"], state["per_guild"]
     why = walk_refusal(walker, trainee.name, gryphon)
     if why:
         return None, "%s waits: %s" % (trainee.name, why)
@@ -773,7 +1053,7 @@ def _plan_walk_step(
             trainee.due.count,
             trainee.due.copper,
             trainee.money,
-            cap,
+            state["cap"],
             gryphon=gryphon,
         ),
         "",
@@ -789,16 +1069,11 @@ def _step_for_trainee(
         # The module's class walk is the only caller of its gryphon click for
         # a knight whose class step and crossing are walled; it does not wait
         # on a purchase, so the knight needs neither a due spell nor gold.
+        if t.name in state["refused_here"]:
+            return None, ""  # held_knight_notes says why
         if t.name in state["busy"]:
             return None, "%s is already on a guild walk" % t.name
-        return _plan_walk_step(
-            t,
-            state["walkers"][t.name],
-            state["started"],
-            state["per_guild"],
-            state["cap"],
-            gryphon=True,
-        )
+        return _plan_walk_step(t, state["walkers"][t.name], state, gryphon=True)
     if not t.due.count:
         return None, ""
     if not t.due.affords(t.money):
@@ -823,10 +1098,9 @@ def _step_for_trainee(
             state["cross_limit"],
             state["binds"],
             state["hearthed"],
+            counted=state["counted"],
         )
-    return _plan_walk_step(
-        t, walker, state["started"], state["per_guild"], state["cap"]
-    )
+    return _plan_walk_step(t, walker, state)
 
 
 def plan(
@@ -843,6 +1117,9 @@ def plan(
     guild_of=None,
     binds=None,
     hearthed=frozenset(),
+    cross_slots=None,
+    refused_here=(),
+    bad_ground=(),
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -856,7 +1133,20 @@ def plan(
     member on the island, or one no boat takes, whose hearthstone is bound on
     a trainer map (`binds`, name -> map) hearths there instead, unless it is
     in `hearthed` (a hearth used inside the hour).
+
+    `cross_slots` (classquest.CrossSlots) is the crossings the realm has room
+    for, shared with every other planner (#4454): the crossings go to them in
+    guildjobs.cross_turns' order, and a member left without one is recorded in
+    `cross_slots.waits` and written no row.
+
+    A death knight on the start map takes no boat, so its strand alone holds
+    nothing: it waits while it is in `refused_here` (the function of that name),
+    and held_knight_notes names it.
+
+    A member in `bad_ground` (see bad_ground_here) is not walked, and
+    bad_ground_notes names it. A stranded one still crosses.
     """
+    slots = cross_slots or classquest.CrossSlots()
     known_guilds = dict(guild_of or {})
     for t in trainees or ():
         known_guilds.setdefault(t.name, t.guild)
@@ -877,6 +1167,9 @@ def plan(
         "per_guild": per_guild,
         "cross_limit": cross_limit,
         "cap": cap,
+        "counted": slots.free is not None,
+        "refused_here": frozenset(refused_here),
+        "bad_ground": frozenset(bad_ground),
         **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []
@@ -890,7 +1183,43 @@ def plan(
             walks.append(step)
         elif note:
             notes.append(note)
-    return walks, notes
+    return _with_boats(walks, state["walkers"], cross_recent, slots), notes
+
+
+def _with_boats(walks, walkers, cross_recent, slots) -> list:
+    """`walks` with only the crossings the realm has a slot for; all of them
+    when its free crossings are not counted."""
+    walks = [w for w in walks if not _held_boat(w, slots)]
+    if slots.free is None:
+        return walks
+    asks = [
+        (w.name, _boat_only(walkers.get(w.name)), w)
+        for w in walks
+        if isinstance(w, Cross)
+    ]
+    boats = []
+    for name, _first, crossing in guildjobs.cross_turns(asks, cross_recent):
+        if slots.take(name):
+            boats.append(crossing)
+        else:
+            slots.wait(name)
+    return [w for w in walks if not isinstance(w, Cross)] + boats
+
+
+def _held_boat(walk, slots) -> bool:
+    """Whether `walk` is a crossing that ran out of time and waits
+    (crosshold.py); its line is recorded with the pass's other waits."""
+    line = isinstance(walk, Cross) and slots.held_line(walk.name, walk.command)
+    if line:
+        slots.waits[walk.name] = line
+    return bool(line)
+
+
+def _boat_only(walker) -> bool:
+    """Whether the walker stands where only a boat leads out
+    (guildjobs.off_mainland; the walker carries its zone, not its place)."""
+    here = getattr(walker, "map_id", None)
+    return guildjobs.off_mainland(here, None, None) or on_island(walker)
 
 
 def _affordable(trainee) -> int:

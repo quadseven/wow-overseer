@@ -213,7 +213,10 @@ class NeverOverSomethingMoreImportant(unittest.TestCase):
             standing={n: standing(n, job=dungeon) for n in FAMILY},
         )
         self.assertEqual(got.target, "")
-        self.assertIn("mod-overseer#583", got.why_not)
+        # The recorded private work item's provenance token; the why_not
+        # string that carries it was scrubbed (#4055 chunk 4), and the
+        # token is stable.
+        self.assertIn("tracker-3be3976f", got.why_not)
 
     def test_once_the_bind_has_landed_here_the_trip_goes(self):
         dungeon = jobs.dungeon_job("wailing")

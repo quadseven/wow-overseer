@@ -14,7 +14,7 @@
 //   Inventory  bags or bank, 44px cells (/api/client/bags, /api/client/bank)
 //   Activity   every command and the realm's answer (/api/v2/activity)
 
-import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField } from "../ui.js";
+import { html, raw, pageHead, readState, notMeasured, ready, pendingRead, state, classVar, iconUrl, sparkline, gold, plural, status, filterField, announceStatus } from "../ui.js";
 import {
   liveQuery, setQuery, stateLabel, seg, paperdoll, bindTrees, cell, emptyCell,
   upgradesHead, upgradesControls, upgradesBody, upgradesFoot, bindUpgrades, coins,
@@ -351,7 +351,7 @@ export function inventoryTab(ctx, m, tab) {
   // the cells and the money. The hint follows the pointer, not the width:
   // a touch screen is not told to hover, whatever size it is.
   const hint = coarsePointer() ? "tap an item" : "hover or tap an item";
-  return html`${s}<div class="inv-head"><span class="mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</span><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div>${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
+  return html`${s}<div class="inv-head"><h2 class="inv-title mb-b">${bank ? "Bank" : "Bags"}: ${f.used ?? "?"} of ${f.total ?? "?"} slots used</h2><span class="muted mb-s">${hint}${!bank && f.money ? " | " + coins(f.money.gold * 10000 + f.money.silver * 100 + f.money.copper) : ""}</span></div><div class="row inv-filter-row">${filterField({ id: "inv-bag-filter", label: "Filter items", value: lq.bagq || "", placeholder: "Filter items by name", icon: "ph ph-magnifying-glass", cls: "ro-filter inv-filter", attrs: { "data-bag-filter": true, "data-focus": "bag-filter" } })}<span class="dim mb-s inv-count" data-bag-count></span></div>${f.note ? html`<span class="dim mb-s">${f.note}</span>` : ""}${invBags(f)}`;
 }
 
 // The bag name filter (#3372): what does not match dims in place, and the
@@ -361,18 +361,33 @@ export function inventoryTab(ctx, m, tab) {
 function bindBagFilter(root) {
   const input = root.querySelector("[data-bag-filter]");
   if (!input) return;
-  const apply = () => {
-    const needle = input.value.trim().toLowerCase();
+  const countEl = root.querySelector("[data-bag-count]");
+  const apply = (announce) => {
+    const rawVal = input.value.trim();
+    const needle = rawVal.toLowerCase();
+    let total = 0;
+    let matched = 0;
     root.querySelectorAll(".inv-grid .icell").forEach((c) => {
       const name = (c.getAttribute("data-name") || "").toLowerCase();
+      if (name) total += 1;
+      const hit = !needle || name.includes(needle);
+      if (name && hit) matched += 1;
       c.classList.toggle("inv-dim", !!needle && !name.includes(needle));
     });
+    if (countEl) countEl.textContent = needle ? matched + " of " + total + " items match" : "";
+    if (announce) {
+      announceStatus(
+        needle
+          ? (matched ? "Showing " + plural(matched, "matching item") + " of " + total : 'No items match "' + rawVal + '"')
+          : "Showing all " + plural(total, "item"),
+      );
+    }
   };
   input.addEventListener("input", () => {
     setQuery({ bagq: input.value || "" });
-    apply();
+    apply(true);
   });
-  apply();
+  apply(false);
 }
 
 // ---- Activity ---------------------------------------------------------------------------------

@@ -78,6 +78,19 @@ GIVERS_SQL = (
     "position_z AS pos_z FROM acore_world.creature WHERE id IN ({entries}) "
     "ORDER BY guid"
 )
+# A banked libram does not travel with the family. A nonzero bag reference
+# counts only when it points to one of the character's equipped bags.
+CARRIED_LIBRAMS_SQL = (
+    "SELECT c.name AS name, ii.itemEntry AS entry, SUM(ii.count) AS cnt "
+    "FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "WHERE c.name IN ({holes}) AND ii.itemEntry IN ({librams}) "
+    "AND ((ci.bag = 0 AND ci.slot < 39) OR ci.bag IN ("
+    "SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22)) "
+    "GROUP BY c.name, ii.itemEntry"
+)
 RECENT_SQL = (
     "SELECT target_name, command FROM overseer_command WHERE kind = 'quest' "
     "AND source = %s AND created_at > NOW() - INTERVAL %s SECOND"

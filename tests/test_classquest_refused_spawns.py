@@ -113,13 +113,14 @@ class TheRefusedSpawn(unittest.TestCase):
                 self.assertEqual(hunt_target(self.plan(recent)), 4788)
 
     def test_a_refusal_is_remembered_for_a_while_and_then_forgotten(self):
+        # Retryable, so the shared retry gate has let the walk go by then and
+        # only the plan's own memory of the spawn is read (#4431).
         for age, want in (
             (classquest.SPAWN_REFUSED_MINUTES - 1, 12197),
             (classquest.SPAWN_REFUSED_MINUTES, 4788),
         ):
-            self.assertEqual(
-                hunt_target(self.plan([walked("Aa", 4788, DROP, age)])), want, age
-            )
+            row = walked("Aa", 4788, DROP, age, retryable=True)
+            self.assertEqual(hunt_target(self.plan([row])), want, age)
 
     def test_it_is_remembered_per_member(self):
         members = [who("Aa", **HUNTER), who("Bb", **HUNTER)]

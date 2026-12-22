@@ -70,6 +70,41 @@ def moves(result):
     return [(m.verb, m.guid) for m in result.moves]
 
 
+class ADarkmoonCardStaysBanked(unittest.TestCase):
+    """#4485: the item plan banked the cards (itemplan rule R3) and the bank pass
+    took them out again as quest items, trip after trip, until the bags were
+    full of them."""
+
+    CARD = dict(item_class=12, quality=3, sell_price=12500)
+
+    def card(self, guid, slot, name="Four of Beasts"):
+        return banked_row(guid, slot, name=name, **self.CARD)
+
+    def test_no_card_and_no_deck_is_taken_out(self):
+        rows = [
+            self.card(21, 40),
+            self.card(22, 41, name="Ace of Portals"),
+            self.card(23, 42, name="Darkmoon Card: Blue Dragon"),
+        ]
+        self.assertEqual([], moves(plan(rows, {})))
+
+    def test_the_item_plan_puts_the_same_card_down(self):
+        from test_itemplan import decide, member, stack
+
+        # An Ace is kept for its deck whatever else the family holds.
+        card = stack(name="Ace of Beasts", item_class=12, quality=3, sell=12500)
+        by_key, _ = decide([card], [member(bank_slots=28)])
+        self.assertEqual(itemplan.BANK_PERSONAL, by_key[card.key].route)
+
+    def test_a_card_the_plan_lists_still_comes_out(self):
+        result = plan([self.card(21, 40)], {21: "the item plan lists it"})
+        self.assertEqual([(bank.WITHDRAW, 21)], moves(result))
+
+    def test_another_quest_item_still_comes_back(self):
+        result = plan([self.card(21, 40, name="Gold Pickup Schedule")], {})
+        self.assertEqual([(bank.WITHDRAW, 21)], moves(result))
+
+
 class ABankedStackThePlanSellsComesOut(unittest.TestCase):
     def test_it_is_planned_as_a_withdrawal_when_the_holder_has_room_above_the_floor(
         self,

@@ -12,7 +12,7 @@
 // button on a live group (_spectate.js), which posts a run id to /api/spectate.
 
 import {
-  html, raw, pageHead, sectionHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready, readState,
+  html, raw, pageHead, sectionHead, cardHead, tabs, kpi, sparkline, histogram, bindHistogram, notMeasured, ready, readState,
   state, pendingRead, item, member, memberHref, plural, duration, classVar, gold,
 } from "../ui.js";
 import { peek } from "../api.js";
@@ -277,7 +277,7 @@ ${tile("Gaining XP", g.gaining.length, "in the last 24h, of " + plural(g.count, 
 
 function xpCard(ctx) {
   const s = peek(P.series(ctx));
-  const head = html`<span class="g-card-title">XP per hour, whole guild, last 24h</span>`;
+  const head = cardHead("XP per hour, whole guild, last 24h", 2, "g-card-title");
   if (!s.data) return html`<div class="card g-card">${head}${s.error ? notMeasured("the series read did not answer") : html`<div class="skeleton g-skel"></div>`}</div>`;
   const pts = s.data.xp_per_hour || [];
   const vals = pts.map((p) => p[1]);
@@ -295,11 +295,11 @@ ${known.length >= 2 ? html`<div class="g-spark">${sparkline(vals, { w: 300, h: 8
 
 function spreadCard(ctx) {
   const spread = model(ctx).levelSpread();
-  if (!spread) return html`<div class="card g-card"><span class="g-card-title">Level spread</span>${notMeasured()}</div>`;
+  if (!spread) return html`<div class="card g-card">${cardHead("Level spread", 2, "g-card-title")}${notMeasured()}</div>`;
   const { lo, hi, median: med } = spread;
   const bins = spread.bins.map((b) => ({ label: b.from + "-" + b.to, n: b.n, median: b.median, href: "#/members?guild=" + key(ctx) + "&lvl=" + b.from + "-" + b.to }));
   return html`<div class="card g-card">
-<div class="g-card-head"><span class="g-card-title">Level spread</span><span class="muted">median ${med} | ${lo} to ${hi}</span></div>
+<div class="g-card-head">${cardHead("Level spread", 2, "g-card-title")}<span class="muted">median ${med} | ${lo} to ${hi}</span></div>
 ${histogram(bins, { label: "Members by level, two levels a bar", unit: "member" })}
 </div>`;
 }
@@ -316,7 +316,7 @@ ${blocked ? html`<span class="muted">${q.note}${q.at ? " | " + since(q.at) : ""}
   };
   const first = rows.slice(0, CQ_SHOWN), rest = rows.slice(CQ_SHOWN);
   return html`<div class="card g-list g-cq-card">
-<div class="g-list-head"><span class="g-card-title">Class quests</span><span class="muted">${n(cq.done)} done | ${cq.blocked} blocked | ${cq.open} in progress</span></div>
+<div class="g-list-head">${cardHead("Class quests", 2, "g-card-title")}<span class="muted">${n(cq.done)} done | ${cq.blocked} blocked | ${cq.open} in progress</span></div>
 <div class="g-cq-chips"><button type="button" class="chip" data-cq="blocked" aria-pressed="${view.cqBlocked ? "true" : "false"}">Blocked only (${cq.blocked})</button><button type="button" class="chip" data-cq="all" aria-pressed="${view.cqBlocked ? "false" : "true"}">All</button></div>
 ${rows.length ? first.map(row) : html`<div class="g-row muted">${view.cqBlocked ? "No class quest is blocked." : "No class quest is in anybody's log."}</div>`}
 ${rest.length ? html`<details class="fold g-more"><summary>${plural(rest.length, "more class quest")}</summary>${rest.map(row)}</details>` : ""}
@@ -332,7 +332,7 @@ function lastWord(d) {
 function dungeonCard(ctx, g) {
   const clears = g.dungeons.reduce((a, d) => a + d.cleared, 0);
   return html`<div class="card g-list">
-<div class="g-list-head"><span class="g-card-title">Dungeons, level order</span><span class="muted">${plural(clears, "clear")}, all time</span></div>
+<div class="g-list-head">${cardHead("Dungeons, level order", 2, "g-card-title")}<span class="muted">${plural(clears, "clear")}, all time</span></div>
 ${g.dungeons.map((d) => {
     const last = lastWord(d);
     return html`<div class="g-row g-dun"><span>${d.place}</span><span class="muted g-lv">${levelsOf(d)}</span><span class="num"${d.cleared ? "" : raw(' data-gt="dim"')}>${d.cleared}x</span><span class="g-last" data-gt="${last.tone}">${last.text}</span></div>`;
@@ -347,7 +347,7 @@ function deathsCard(ctx, g) {
   const ghosts = d.ghosts.map((x) => html`<div class="g-row g-death"><i class="ph-fill ph-ghost" aria-hidden="true"></i><span class="g-grow">${member({ name: x.name, cls: model(ctx).classOf(x.name) })} is a ghost${x.killer ? ": killed by " + x.killer : ""}${x.where ? " in " + x.where : ""}</span><span class="muted">${x.at ? since(x.at) : "now"}</span></div>`);
   const killers = d.killers.map((k) => html`<div class="g-row g-death"><i class="ph ph-skull" aria-hidden="true"></i><span class="g-grow">${k.killer || "The world"} killed ${plural(k.members, "member")}, ${plural(k.n, "time")} in 24h</span></div>`);
   return html`<div class="card g-list">
-<div class="g-list-head"><span class="g-card-title">Deaths and ghosts</span><span class="muted">${n(d.total)} deaths in 24h | ${d.ghosts.length} ${d.ghosts.length === 1 ? "ghost" : "ghosts"} now</span></div>
+<div class="g-list-head">${cardHead("Deaths and ghosts", 2, "g-card-title")}<span class="muted">${n(d.total)} deaths in 24h | ${d.ghosts.length} ${d.ghosts.length === 1 ? "ghost" : "ghosts"} now</span></div>
 ${ghosts}${killers}
 ${!ghosts.length && !killers.length ? html`<div class="g-row muted">Nobody died in the last 24 hours.</div>` : ""}
 </div>`;
@@ -362,7 +362,7 @@ const ROLE_COUNT_WORD = { tank: "tanks", healer: "healers", dps: "damage" };
 const GAP_WORD = [["tanks", "tank"], ["healers", "healer"], ["damage", "damage"]];
 
 function readiness(ctx, g) {
-  const head = html`<div class="g-card-head"><span class="g-card-title">Raid readiness</span><a class="g-ready-link" href="${"#/raid/mc/" + key(ctx)}">Full raid page</a></div>`;
+  const head = html`<div class="g-card-head">${cardHead("Raid readiness", 2, "g-card-title")}<a class="g-ready-link" href="${"#/raid/mc/" + key(ctx)}">Full raid page</a></div>`;
   const t = peek(P.teams(ctx));
   if (!t.data) return html`<div class="card g-card g-ready">${head}${pendingRead(t, 1) || notMeasured("raid readiness is not measured")}</div>`;
   const groups = t.data.seats || [];
@@ -402,7 +402,7 @@ ${weakest ? html`<div class="g-ready-row"><span>Weakest group</span><span${weake
 // The vault, summed on the guild's own page: its gold, its fullest tab and
 // its size, with the way into the bank carrying this guild in the URL.
 function bankCard(ctx, g) {
-  const head = html`<div class="g-list-head"><span class="g-card-title">Guild bank, ${g.guild} vault</span></div>`;
+  const head = html`<div class="g-list-head">${cardHead(html`Guild bank, ${g.guild} vault`, 2, "g-card-title")}</div>`;
   const link = html`<a href="${"#/economy/bank?guild=" + key(ctx)}">Open the guild bank</a>`;
   const b = peek(P.bank(ctx));
   if (!b.data) return html`<div class="card g-list g-bank">${head}${pendingRead(b, 1) || notMeasured("the guild bank is not measured")}</div>`;
@@ -419,7 +419,7 @@ function bankCard(ctx, g) {
 
 function stuckCard(ctx, g) {
   const stRead = peek(P.stuck());
-  const head = (aside) => html`<div class="g-list-head"><span class="g-card-title">Stuck and blockers</span>${aside ? html`<span class="muted">${aside}</span>` : ""}</div>`;
+  const head = (aside) => html`<div class="g-list-head">${cardHead("Stuck and blockers", 2, "g-card-title")}${aside ? html`<span class="muted">${aside}</span>` : ""}</div>`;
   if (!ready(stRead) || !Array.isArray(stRead.data.members)) {
     const wait = pendingRead(stRead, 1);
     return html`<div class="card g-list g-stuck-card">${head("")}${wait || html`<div class="g-row muted">Stuck members ${notMeasured()}.</div>`}</div>`;
@@ -541,7 +541,7 @@ function seatsSection(ctx) {
   const mineSeats = (r.data.guilds || []).find((x) => x.guild === gname(ctx));
   if (!mineSeats || !mineSeats.doors.length) return state("empty", "No seat count for " + gname(ctx) + " yet.");
   return html`<div class="card g-list">
-<div class="g-list-head"><span class="g-card-title">Ready to carry, by dungeon</span><span class="muted">tank | healer</span></div>
+<div class="g-list-head">${cardHead("Ready to carry, by dungeon", 3, "g-card-title")}<span class="muted">tank | healer</span></div>
 ${mineSeats.doors.map((d) => html`<div class="g-row g-dun"><span>${d.place}</span><span class="muted g-lv">${d.floor}-${d.ceiling}, carry at ${d.carry_floor}</span><span class="num"${d.tanks ? "" : raw(' data-gt="bad"')}>${plural(d.tanks, "tank")}</span><span class="num"${d.healers ? "" : raw(' data-gt="bad"')}>${plural(d.healers, "healer")}</span></div>`)}
 </div>`;
 }

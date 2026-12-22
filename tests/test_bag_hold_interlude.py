@@ -69,15 +69,18 @@ class TheHoldKeepsItsClockThroughAnInterlude(unittest.TestCase):
     def test_the_gap_is_longer_than_the_rule_allows(self):
         self.assertGreater(INTERLUDE_MINUTES * 60.0, bag_pressure.BAG_HOLD_GAP_SECONDS)
 
-    def test_an_unread_interlude_restarts_the_hold(self):
-        # The measured cause, without the queue's reading: the gap starts a
-        # new hold, and the family is still in town past the window.
+    def test_an_unread_interlude_no_longer_restarts_the_hold(self):
+        # Flipped for #3615: this pinned the measured cause as the rule.
+        # A gap in the readings is not evidence the hold ended while the
+        # same member is still at the floor, so even an unread interlude
+        # keeps the clock and the family quests at the window. The queue's
+        # reading below still matters: it sees a slot the interlude sold.
         self._gate(20)
         self._interlude(INTERLUDE_MINUTES, read=False)
         written, withheld = self._gate(WINDOW_MINUTES + 2 - 20 - INTERLUDE_MINUTES)
         self.assertEqual((0, 0), written)
-        self.assertIn("near full", withheld[0])
-        self.assertEqual({jobs.TOWN_RUN}, set(self.world.jobs.values()))
+        self.assertIn("at the bag floor and no town pass has made room", withheld[0])
+        self.assertEqual({jobs.DEFAULT}, set(self.world.jobs.values()))
 
     def test_a_read_interlude_times_out_into_questing_with_a_reason(self):
         self._gate(20)

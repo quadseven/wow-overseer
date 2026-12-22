@@ -270,13 +270,13 @@ class TheBridgeAsksTheGate(unittest.TestCase):
         return BRIDGE[start : min(ends)]
 
     def test_each_runner_asks_before_its_first_write(self):
-        for runner, prefix in (
-            ("_run_job_step", "guild jobs"),
-            ("_run_corps_step", "guild corps"),
+        for runner, prefix, write in (
+            ("_run_job_step", "guild jobs", "_insert_job_walk"),
+            ("_run_corps_step", "guild corps", "_insert_corps_row"),
         ):
             body = self.body(runner)
             asked = body.index('await self._retry_held("%s", step)' % prefix)
-            self.assertLess(asked, body.index("_insert_corps_row"), runner)
+            self.assertLess(asked, body.index(write), runner)
 
     def test_the_helper_reads_the_step_s_own_rows_and_logs_once_per_state(self):
         helper = self.body("_retry_held")

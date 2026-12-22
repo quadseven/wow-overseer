@@ -9,7 +9,7 @@
   },
   "boot": {
     "limits": {
-      "boot_sent_bytes": 86000,
+      "boot_sent_bytes": 88000,
       "boot_modules": 24,
       "import_depth": 4,
       "third_party_hosts": 0,
@@ -90,6 +90,11 @@
         "name": "boot_sent_bytes",
         "limit": 86000,
         "reason": "Added shared copyButton primitive, scrollable 24px histogram targets, single-pointer Refresh controls, and disableable slash shortcut toggle across app/ui.js, app/shell.js, app/search.js, app/store.js, app/main.js, and app/app.css for WCAG 2.2 SC 2.1.1, 2.1.4, 2.5.7, and 2.5.8 (measured 85,130 bytes sent by scripts/app_budget.py measure() on this head, 870 bytes under the limit)."
+      },
+      {
+        "name": "boot_sent_bytes",
+        "limit": 88000,
+        "reason": "Added shared responsiveTable, cardHead, contextLink, sectionHead level/id options, and persistent shell live-status announcer across app/ui.js, app/app.css, app/shell.js, app/main.js, and app/update.js for WCAG 2.2 SC 1.3.1, 2.4.4, and 4.1.3 (measured 86,836 bytes sent by scripts/app_budget.py measure() on this head, 1,164 bytes under the limit)."
       }
     ]
   }

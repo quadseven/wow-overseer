@@ -11,6 +11,8 @@
 .fam-needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; align-items: start; }
 .fam-rows { display: flex; flex-direction: column; }
 .fam-card { gap: 8px; }
+.fam-phase { margin-top: 12px; overflow-wrap: anywhere; }
+.fam-phase-row { display: flex; flex-direction: column; gap: 4px; }
 .travel-danger { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .travel-danger h2, .travel-danger p { margin: 0; }
 .travel-danger p { max-width: 75ch; }

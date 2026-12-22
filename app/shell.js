@@ -228,6 +228,7 @@ export function mount(root) {
   <main class="main" id="main" tabindex="-1"></main>
   <nav data-slot="thumb" aria-label="Switch guild" hidden></nav>
   <span class="sr-only" role="status" data-slot="age-state"></span>
+  <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-slot="live-status"></div>
   <span class="sr-only" role="status" aria-live="polite" data-slot="clipboard-status"></span>
   <nav class="tabbar" aria-label="Sections" data-slot="tabbar"></nav>
 </div>`.s;

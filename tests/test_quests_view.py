@@ -740,6 +740,48 @@ console.log(JSON.stringify({markup, entries, modified, broken, taken, same, back
         self.assertNotIn("<img", got)
         self.assertNotIn('"><b>', got)
 
+    def test_catalogue_body_and_redraw_escape_html_in_quest_data_and_filters(self):
+        hostile_title = '<script>alert("title")</script>'
+        hostile_zone = "<img src=x onerror=alert(1)>"
+        hostile_faction = 'horde"><b>'
+        hostile_status = "<svg onload=alert(1)>"
+        odd = catalogue_quest(1, hostile_title, hostile_faction, DUROTAR, 1)
+        odd = qc.Quest(**dict(odd.__dict__, zone_name=hostile_zone))
+        hostile = quests_payload((odd,), {})
+        hostile["quests"][0]["status"] = hostile_status
+        reads = dict(READS, **{"/api/v2/quests": hostile})
+        got = run(
+            "views/quests.js",
+            "const data = %s;\n"
+            "const direct = M.catalogueBody(data, {q: '<script>alert(\"title\")</script>', zone: '<img src=x onerror=alert(1)>', faction: 'horde\"><b>'}).s;\n"
+            "const els = {};\n"
+            "function el() {\n"
+            "  const ls = {};\n"
+            "  return {value: '', focus() {}, addEventListener(k, f) { (ls[k] = ls[k] || []).push(f); },\n"
+            "    fire(k, e) { (ls[k] || []).forEach((f) => f(e || {})); }};\n"
+            "}\n"
+            "for (const id of ['qs-q', 'qs-faction', 'qs-zone', 'qs-status', 'qs-sort', 'qs-lo', 'qs-hi']) els['#' + id] = el();\n"
+            "els['[data-region=catalogue]'] = Object.assign(el(), {innerHTML: ''});\n"
+            "const main = {querySelector: (s) => els[s] || null};\n"
+            "V.after(main, ctx({}, {}, %s));\n"
+            "els['#qs-q'].value = '<script>alert(\"title\")</script>';\n"
+            "els['#qs-q'].fire('input');\n"
+            "const redrawn = els['[data-region=catalogue]'].innerHTML;\n"
+            "console.log(JSON.stringify({direct, redrawn}));"
+            % (json.dumps(hostile), json.dumps(reads)),
+        )
+        for rendered in (got["direct"], got["redrawn"]):
+            self.assertIn(
+                "&lt;script&gt;alert(&quot;title&quot;)&lt;/script&gt;", rendered
+            )
+            self.assertIn("&lt;img src=x onerror=alert(1)&gt;", rendered)
+            self.assertIn("horde&quot;&gt;&lt;b&gt;", rendered)
+            self.assertIn("&lt;svg onload=alert(1)&gt;", rendered)
+            self.assertNotIn("<script>", rendered)
+            self.assertNotIn("<img", rendered)
+            self.assertNotIn('"><b>', rendered)
+            self.assertNotIn("<svg", rendered)
+
     def test_a_row_opens_that_quests_attempts_and_keeps_the_filters(self):
         _, html = self.page({"zone": "Teldrassil"}, "#/quests?zone=Teldrassil")
         self.assertIn('href="#/quests/457?zone=Teldrassil"', html)

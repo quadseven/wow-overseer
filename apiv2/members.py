@@ -822,6 +822,16 @@ def member_stall_entry(member: dict, now_at: int | None) -> dict | None:
     }
 
 
+def _standstill_cause(member: dict) -> str:
+    """Why a stood-still member is not moving, read from its roster fields:
+    fighting in place, bag floor, class-quest hold, or no job offered.
+
+    Delegates to standstill.classify, the same classifier the guild jobs
+    pass uses to decide a hearth, so the API and the pass can never disagree.
+    """
+    return standstill.classify(member, None)
+
+
 def standstill_entry(
     member: dict, anchor: dict | None, now_at: int | None
 ) -> dict | None:
@@ -840,9 +850,14 @@ def standstill_entry(
         return None
     place = member.get("zone") or zone_of(anchor, None)
     where = f" in {place}" if place else ""
+    cause = _standstill_cause(member)
+    # What the last guild jobs pass said of it, when it started nothing (#4431).
+    why = str(anchor.get("why") or "")
+    if why:
+        cause = f"{cause} ({why})"
     return {
         "step": f"Standing still{where}",
-        "blocker": f"Stood still{where} for {agenda.span(dwell)}.",
+        "blocker": f"Stood still{where} for {agenda.span(dwell)}: {cause}.",
         "since": since,
         "kind": "standstill",
     }

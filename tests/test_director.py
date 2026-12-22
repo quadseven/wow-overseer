@@ -696,5 +696,66 @@ class WatchLinePin(unittest.TestCase):
             self.fail("pinned module lacks the watch verbs required by attach mode")
 
 
+class EncoderRecoveryPolicy(unittest.TestCase):
+    """Pure recovery policy for POST/GET /api/spectate."""
+
+    def test_no_stream_row_queues_a_restart_with_full_estimate(self):
+        v = d.recovery_verdict(None, now=1000.0)
+        self.assertTrue(v.queue)
+        self.assertEqual(v.retry_in, d.RECOVERY_COOLDOWN_SECONDS)
+        self.assertEqual(v.estimate_seconds, d.RECOVERY_ESTIMATE_SECONDS)
+
+    def test_fresh_requested_or_starting_row_coalesces_inside_cooldown(self):
+        for state in ("requested", "starting"):
+            row = {"character": W, "state": state, "requested_seconds": 988.0}
+            v = d.recovery_verdict(row, now=1000.0)
+            self.assertFalse(v.queue, state)
+            self.assertEqual(v.waited_seconds, 12)
+            self.assertEqual(v.retry_in, d.RECOVERY_COOLDOWN_SECONDS - 12)
+            self.assertEqual(v.estimate_seconds, d.RECOVERY_ESTIMATE_SECONDS - 12)
+
+    def test_expired_cooldown_or_terminal_or_live_row_queues_again(self):
+        for row in (
+            {"character": W, "state": "requested", "requested_seconds": 970.0},
+            {"character": W, "state": "starting", "requested_seconds": 960.0},
+            {"character": W, "state": "live", "requested_seconds": 995.0},
+            {"character": W, "state": "ended", "requested_seconds": 995.0},
+            {"character": W, "state": "stopping", "requested_seconds": 995.0},
+            {"character": W, "state": "requested", "requested_seconds": None},
+        ):
+            v = d.recovery_verdict(row, now=1000.0)
+            self.assertTrue(v.queue, repr(row))
+            self.assertEqual(v.estimate_seconds, d.RECOVERY_ESTIMATE_SECONDS)
+
+    def test_clock_skew_ahead_clamps_wait_to_zero_and_coalesces(self):
+        row = {"character": W, "state": "requested", "requested_seconds": 1005.0}
+        v = d.recovery_verdict(row, now=1000.0)
+        self.assertFalse(v.queue)
+        self.assertEqual(v.waited_seconds, 0)
+        self.assertEqual(v.retry_in, d.RECOVERY_COOLDOWN_SECONDS)
+
+    def test_recovery_summary_projects_watcher_stream_state(self):
+        self.assertIsNone(d.recovery_summary(None, now=1000.0))
+        self.assertIsNone(d.recovery_summary({"state": ""}, now=1000.0))
+        starting = d.recovery_summary(
+            {"character": W, "state": "starting", "requested_seconds": 990.0},
+            now=1000.0,
+        )
+        self.assertEqual(
+            starting,
+            {
+                "state": "starting",
+                "waited_seconds": 10,
+                "estimate_seconds": d.RECOVERY_ESTIMATE_SECONDS - 10,
+            },
+        )
+        live = d.recovery_summary(
+            {"character": W, "state": "live", "requested_seconds": 950.0}, now=1000.0
+        )
+        self.assertEqual(
+            live, {"state": "live", "waited_seconds": 50, "estimate_seconds": 0}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

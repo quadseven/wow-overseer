@@ -22,7 +22,7 @@ import { makeHold, makeGate, endOnce } from "./redraw.js";
 import { NARROW, onCross } from "./breakpoint.js";
 import { learn as learnRealm } from "./families.js";
 import { savedTheme, saveTheme, lastPage, saveLastPage, stampVisit, previousVisit, savedSlashShortcut, saveSlashShortcut } from "./store.js";
-import { html, ago, plural } from "./ui.js";
+import { html, ago, plural, clearStatusAnnouncement } from "./ui.js";
 import { stripPlaces, placeStrips } from "./tabstrip.js";
 import badgeProviders from "./badges.js";
 import { afterFirstDraw, waitForRouteRealm } from "./startup.js";
@@ -252,6 +252,7 @@ window.addEventListener("scrollend", () => hold.scrollEnd(), { passive: true });
 window.addEventListener("overseer:redraw", () => draw(true));
 
 async function route() {
+  clearStatusAnnouncement();
   let hash = location.hash;
   if (!hash || hash === "#" || hash === "#/") {
     const to = lastPage() || "#/now";
@@ -355,14 +356,8 @@ window.setInterval(() => {
 }, shell.AGE_TICK_MS);
 
 // ---- realm tag and operator flag (read once) ------------------------------------
-const realmReady = api.load("/api/realm");
-realmReady.then((e) => {
-  if (e.data && e.data.realm) { shell.setRealmTag(e.data.realm); drawShell(); }
-});
-api.load("/api/v2/operator").then((e) => {
-  shell.setOperator(!!(e.data && e.data.enabled));
-  drawShell();
-});
+const realmReady = api.loadBoot("/api/realm");
+api.loadBoot("/api/v2/operator");
 
 // ---- realm state banner (realmstate.js): whatever is on screen -------------------
 // Read on its own pace, not with the view's reads: a realm that is down is
@@ -426,7 +421,11 @@ api.onChange((path) => {
   if (path === "/api/realm") {
     const d = api.peek(path).data;
     shell.setDeploy(d && d.deploy);
-    if (learnRealm(d) || (d && d.deploy)) drawShell();
+    if (d && d.realm) shell.setRealmTag(d.realm);
+    if (learnRealm(d) || (d && (d.deploy || d.realm))) drawShell();
+  } else if (path === "/api/v2/operator") {
+    const d = api.peek(path).data;
+    if (d !== undefined) { shell.setOperator(!!d.enabled); drawShell(); }
   }
 });
 function hasRealmLists() {
