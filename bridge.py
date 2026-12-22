@@ -35311,34 +35311,32 @@ def _recent_share_keys(minutes: int) -> set:
         }
 
 
-# The answered share rows _answered_share_rows reads (its docstring says why
-# each part is there). `{names}` is the holders' placeholder list, filled at
-# run time; the parameters are the cap hours, the holders, the memory days,
-# the holders again, and the depth.
+# The two statements of _answered_share_rows (its docstring says why each part
+# is there). The first finds the (holder, taker, command) triples refused
+# inside the cap, by the time range of idx_kind_status_updated: `{names}` is
+# the holders' placeholder list and the parameters are the cap hours and the
+# holders. The second reads the history of those triples: `{triples}` is one
+# `(%s,%s,%s)` for each, and the parameters are the memory days, the triples
+# and the depth.
 #
-# THE RECENT TRIPLES ARE A DISTINCT DERIVED TABLE, JOINED, AND READ FIRST.
-# Written as a row-value `(target_name, target_arg, command) IN (subquery)`
-# (#1666), MySQL 8.4 turned the subquery into a semijoin driven from every
-# recent answered row - duplicates included - and for each one walked the
-# holder's whole share history through idx_kind_target_id (kind, target_name),
-# reading every full row to test target_arg and command. Live on 2026-12-01
-# that was 505 recent rows times 3,000 to 5,400 share rows per holder: the
-# read passed its ten second timeout every time and took the quester pass
-# and the family sharing pass down with it (timed by hand under a 15 s
-# statement limit, it never finished). Read through the time range and hash-joined
-# to the deduplicated recent set, the same rows come back in under a second.
-# JOIN_ORDER pins that order: with the derived table first, the optimizer
-# falls back to one holder-history walk per recent triple. An optimizer hint
-# that cannot be honoured is a warning, never an error.
-#
-# Only the asking holders' rows are read: _share_family_quests checks the
-# held set against grants whose holder is one of `names`, so another
-# family's triples could never change its answer.
+# TWO STATEMENTS, SO THAT THE TRIPLES ARE VALUES AND NO JOIN ORDER IS FORCED.
+# As one statement (#1666, #2342) the triples were a derived table, and either
+# order of that join walks too much: the log first is every share row of every
+# holder asked about, the triples first is one walk of a holder for each of its
+# triples. MySQL turns a list of row values into index ranges, one for each
+# distinct prefix the index can use. With idx_kind_target_id that is one walk
+# for each refused holder; with idx_kind_target_arg_command (kind, target_name,
+# target_arg, command) it can be the rows of the triples alone.
+_REFUSED_SHARE_SQL = (
+    "SELECT DISTINCT target_name, target_arg, command FROM overseer_command "
+    "WHERE kind = 'share' AND status = 'error' "
+    "  AND updated_at > NOW() - INTERVAL %s HOUR "
+    "  AND target_name IN ({names})"
+)
 _ANSWERED_SHARE_SQL = (
     "SELECT target_name, target_arg, command, status, result, age_s "
     "FROM ("
-    "  SELECT /*+ JOIN_ORDER(o, r) */ "
-    "    o.target_name, o.target_arg, o.command, o.status, o.result, "
+    "  SELECT o.target_name, o.target_arg, o.command, o.status, o.result, "
     "    TIMESTAMPDIFF(SECOND, o.updated_at, NOW()) AS age_s, "
     "    ROW_NUMBER() OVER ("
     "      PARTITION BY o.target_name, o.target_arg, o.command, o.status, "
@@ -35346,17 +35344,9 @@ _ANSWERED_SHARE_SQL = (
     "             THEN JSON_UNQUOTE(JSON_EXTRACT(o.result, '$.reason')) END "
     "      ORDER BY o.updated_at DESC) AS rn "
     "  FROM overseer_command o "
-    "  JOIN ("
-    "    SELECT DISTINCT target_name, target_arg, command FROM overseer_command "
-    "    WHERE kind = 'share' AND status IN ('delivered', 'error') "
-    "      AND updated_at > NOW() - INTERVAL %s HOUR "
-    "      AND target_name IN ({names})"
-    "  ) AS r "
-    "    ON o.target_name = r.target_name AND o.target_arg = r.target_arg "
-    "    AND o.command = r.command "
     "  WHERE o.kind = 'share' AND o.status IN ('delivered', 'error') "
     "    AND o.updated_at > NOW() - INTERVAL %s DAY "
-    "    AND o.target_name IN ({names})"
+    "    AND (o.target_name, o.target_arg, o.command) IN ({triples})"
     ") AS answered "
     "WHERE rn <= %s"
 )
@@ -35380,15 +35370,17 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int, holders) -> l
     hand this loop two hundred thousand rows every five minutes and the
     read timeout would stop EVERY share, not just the backed-off ones.
     `recent_hours` is the backoff cap: backed_off() only holds a triple
-    whose youngest counted answer is younger than the cap (the quiet time
-    never exceeds it), so a triple with no answer inside `recent_hours` can
-    never be held and its history is not read at all. Triples that do have
-    one keep their full `days` of history, so the streak length (which sets
-    the quiet time) is unchanged. One statement, so one snapshot: a row
-    landing later is simply seen by the next pass.
+    whose youngest counted REFUSAL is younger than the cap (the quiet time
+    never exceeds it, and a delivery never counts), so a triple with no
+    'error' row inside `recent_hours` can never be held and its history is
+    not read at all. Triples that do have one keep their full `days` of
+    history, deliveries too, so the streak length (which sets the quiet
+    time) is unchanged. A triple first refused between the two statements is
+    seen by the next pass.
 
     `holders` are the names whose shares the caller is about to judge; only
-    their triples are read, and no holder means no read.
+    their triples are read, and no holder means no read. Both statements run
+    under the one name, so a timeout of either is said as this read's.
 
     The partition key extracts result.reason with JSON_VALID guarding
     JSON_EXTRACT (a row the worldserver never answered has NULL there,
@@ -35397,21 +35389,29 @@ def _answered_share_rows(days: int, depth: int, recent_hours: int, holders) -> l
     updated_at, not created_at: a row can wait pending or claimed before
     the worldserver reaches it, and the backoff clock must start at the
     refusal, not at the ask - measured from created_at, a queue delay would
-    eat the quiet time. The terminal write stamps updated_at. The index
-    this reads through is 2026_09_02_00_overseer_share_backoff.sql; the
-    shape of the statement is _ANSWERED_SHARE_SQL's comment."""
+    eat the quiet time. The terminal write stamps updated_at. The index the
+    refusals are found by is 2026_09_02_00_overseer_share_backoff.sql; the
+    shape of the statements is _REFUSED_SHARE_SQL's comment."""
     names = sorted({str(h) for h in holders})
     if not names:
         return []
     marks = ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:
-        # The three key columns are always set for share rows (_insert_share
-        # writes holder, taker and command), so the join cannot drop a row
-        # over a NULL.
         readtimeout.timed_execute(
             cur, "answered share rows",
-            _ANSWERED_SHARE_SQL.format(names=marks),
-            (int(recent_hours), *names, int(days), *names, int(depth)),
+            _REFUSED_SHARE_SQL.format(names=marks),
+            (int(recent_hours), *names),
+        )
+        refused = [
+            (row["target_name"], row["target_arg"], row["command"])
+            for row in cur.fetchall()
+        ]
+        if not refused:
+            return []
+        readtimeout.timed_execute(
+            cur, "answered share rows",
+            _ANSWERED_SHARE_SQL.format(triples=",".join(["(%s,%s,%s)"] * len(refused))),
+            (int(days), *(part for triple in refused for part in triple), int(depth)),
         )
         return [
             (
