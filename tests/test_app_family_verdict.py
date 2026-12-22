@@ -639,5 +639,99 @@ class FamilyDangerRouteChips(unittest.TestCase):
         self.assertNotIn(">Gr</a>", text)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is needed for the actual view")
+class FamilyCraftPhase(unittest.TestCase):
+    def render_phase(self, rows):
+        payload = family()
+        if rows is not None:
+            payload["craft_phase"] = rows
+        return render(reads(**{"/api/family": payload}))
+
+    def test_an_open_craft_window_shows_the_phase_crafter_end_and_reason(self):
+        text = self.render_phase(
+            [
+                {
+                    "family": "Grug",
+                    "crafter": "Mira",
+                    "phase": "craft",
+                    "since": 100000,
+                    "ends": 103600,
+                    "last_end": None,
+                    "log": [
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 90000,
+                            "end": 93600,
+                            "reason": "an earlier window ended",
+                        },
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 100000,
+                            "end": 103600,
+                            "reason": "the cool-down passed and the crafter is free of runs",
+                        },
+                    ],
+                }
+            ]
+        )
+        self.assertIn("fam-phase", text)
+        self.assertIn("Craft phase", text)
+        self.assertIn("Mira is held for crafting until", text)
+        self.assertIn(
+            "Reason: the cool-down passed and the crafter is free of runs", text
+        )
+        self.assertNotIn("an earlier window ended", text)
+
+    def test_an_idle_phase_shows_no_window_end(self):
+        text = self.render_phase(
+            [
+                {
+                    "family": "Grug",
+                    "crafter": "Mira",
+                    "phase": "idle",
+                    "since": 103600,
+                    "ends": None,
+                    "last_end": 103600,
+                    "log": [
+                        {
+                            "family": "Grug",
+                            "phase": "craft",
+                            "start": 100000,
+                            "end": 103600,
+                            "reason": "the window reached its maximum length",
+                        }
+                    ],
+                }
+            ]
+        )
+        self.assertIn("Idle phase", text)
+        self.assertIn("Mira is not in a craft window.", text)
+        self.assertIn("Reason: the window reached its maximum length", text)
+        self.assertNotIn("held for crafting until", text)
+
+    def test_absent_or_empty_craft_phase_renders_nothing(self):
+        for rows in (None, []):
+            with self.subTest(rows=rows):
+                self.assertNotIn("fam-phase", self.render_phase(rows))
+
+    def test_phase_text_from_the_read_is_escaped(self):
+        text = self.render_phase(
+            [
+                {
+                    "crafter": "<img src=x onerror=alert(1)>",
+                    "phase": "craft",
+                    "ends": None,
+                    "log": [{"reason": "<script>alert(1)</script>"}],
+                }
+            ]
+        )
+        self.assertIn("&lt;img", text)
+        self.assertIn("&lt;script&gt;", text)
+        self.assertNotIn("<img src=x", text)
+        self.assertNotIn("<script>alert(1)</script>", text)
+
+
 if __name__ == "__main__":
     unittest.main()

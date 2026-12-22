@@ -204,6 +204,12 @@ def why_not(
         return hearthcast.BOUND_ELSEWHERE
     if member.alive is False:
         return hearthcast.DEAD
+    at = member.at or {}
+    if hearthcast.lands_where_it_stands(
+        (at.get("map_id"), at.get("pos_x"), at.get("pos_y"), at.get("pos_z")),
+        (bind.map, bind.x, bind.y, getattr(bind, "z", None)),
+    ):
+        return hearthcast.AT_ITS_BIND
     reason = (
         hearthcast._stone_reason(member)
         or hearthcast._cooldown_reason(member)

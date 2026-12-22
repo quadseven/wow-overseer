@@ -873,6 +873,7 @@ def life_strategies(
     gathering: bool = False,
     in_town: bool = False,
     campaign: bool = False,
+    dungeon_run: bool = False,
     avoided_zones: frozenset = frozenset(),
     zone_id: int = 0,
 ) -> list:
@@ -948,8 +949,21 @@ def life_strategies(
     `leads`, `aimed` and `travelling` by construction, which is why it is a
     fifth flag and not a fifth branch: the leader on a gathering trip needs to
     be able to loot a node exactly as much as the follower beside it does.
+
+    `dungeon_run` MEANS THE FAMILY'S JOB IS A DUNGEON, OR THIS CHARACTER STANDS
+    ON A DUNGEON MAP (#4500), and it takes `new rpg` off a follower whatever
+    aim it carries. An aim left over from a town errand is no reason to travel
+    in there: a follower that kept one was granted the strategy inside, walked
+    off alone and died, and the run ended one member short. The walk to the
+    door needs nothing from here. mod-overseer lends the strategy to a member
+    it escorts, and lends it again on its next poll when somebody took it off.
+    The leader's branches are unchanged.
     """
-    if in_town and not travelling:
+    if dungeon_run and not leads:
+        base = _with_gathering(
+            _life_strategies(leads=False, aimed=False, travelling=False), gathering
+        )
+    elif in_town and not travelling:
         base = _in_town_strategies(leads)
     elif campaign and leads and not travelling:
         base = _with_gathering(_campaign_leader_strategies(), gathering)

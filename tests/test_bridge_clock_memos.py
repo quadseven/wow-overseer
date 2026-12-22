@@ -20,6 +20,7 @@ import bank
 import craft_rhythm
 import guildroute
 import guildrun
+import jev_movement
 import tradechoice
 import vendor_stall
 
@@ -104,6 +105,7 @@ def _memo_module(clock, store):
         "vendor_stall": vendor_stall,
         "tradechoice": tradechoice,
         "craft_rhythm": craft_rhythm,
+        "jev_movement": jev_movement,
     }
     nodes = _bridge_nodes(
         "_memo_job",
@@ -398,6 +400,7 @@ class Wiring(unittest.TestCase):
             "_tool_requests",
             "_bag_room_since",
             "_attune_hold_since",
+            "_leader_stands",
         ):
             self.assertIn(f'"{attribute}"', text)
 
@@ -413,6 +416,7 @@ class Wiring(unittest.TestCase):
                 "tool_request",
                 "bag_room",
                 "attune_hold",
+                "leader_stand",
             },
             set(kinds),
         )

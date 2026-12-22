@@ -88,8 +88,23 @@ class TheNeed(unittest.TestCase):
         m = dict(carried=(guildjobs.Carried(guid=1, entry=SCALE, count=4),))
         self.assertEqual(self.need(classquest.HUNT, **m), 1)
 
-    def test_a_hand_in_asks_for_one(self):
-        self.assertEqual(self.need(classquest.TURN_IN), 1)
+    def test_a_hand_in_asks_for_what_the_quest_gives(self):
+        # It asked for one slot whatever the quest gave, so a full member never
+        # handed in a quest that gives no item (#4400).
+        for fixed, choice, need in (
+            ((), False, 0),
+            ((5178,), False, 1),
+            ((), True, 1),
+            ((5178, 18746), True, 3),
+            ((1, 2, 3, 4), True, 5),
+        ):
+            with self.subTest(fixed=fixed, choice=choice):
+                b = book()
+                b.quests[1498] = classquest.replace(
+                    b.quests[1498], reward_items=fixed, reward_choice=choice
+                )
+                move = classquest.Move(kind=classquest.TURN_IN, quest=1498)
+                self.assertEqual(guildjobs.class_room_needed(who(), move, b), need)
 
     def test_a_take_with_nothing_handed_over_asks_for_none(self):
         self.assertEqual(self.need(classquest.TAKE), 0)

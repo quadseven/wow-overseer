@@ -215,6 +215,7 @@ def _bridge_stub(facts):
         _guild_still={},
         _class_owed_by={},
         _log_purses=mock.Mock(),
+        _boats_first=mock.AsyncMock(),
         _class_book_for_plan=lambda f: f.get("class_book"),
     )
     for name in (
@@ -260,6 +261,8 @@ class BridgeFamilyMountWiring(unittest.IsolatedAsyncioTestCase):
             _family_class_state=lambda _facts: ([fam], {}),
             _family_danger=lambda *args: {},
             _fetch_mount_facts=fake_mounts,
+            _crossings_open=lambda: None,
+            _crossings_held=dict,
             _job_mail_commands=lambda *args: {},
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,
@@ -297,6 +300,8 @@ class BridgeFamilyMountWiring(unittest.IsolatedAsyncioTestCase):
             _fetch_queue_roster=lambda: [{"name": fam.name, "family": fam.name}],
             _family_danger=lambda *args: {},
             _fetch_mount_facts=lambda *args: {fam.name: FACTS},
+            _crossings_open=lambda: None,
+            _crossings_held=dict,
             _job_mail_commands=lambda *args: {},
             _job_leveling=lambda *args: None,
             _keep_class_plan=lambda *args: None,

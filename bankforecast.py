@@ -1014,11 +1014,16 @@ POSTED_SQL = (
     "WHERE gm.guildid = %%s AND ii.itemEntry IN (%s) GROUP BY ii.itemEntry"
 )
 
+# THE `updated_at` BOUND CHANGES NO ANSWER (#4473). It lets
+# idx_kind_status_updated (kind, status, updated_at) find the window: on
+# `created_at` alone every applied cast ever written is looked up. A row is
+# never updated before it is created, so the bound drops none.
 CASTS_SQL = (
     "SELECT oc.target_name AS name, oc.command AS spell, COUNT(*) AS n "
     "FROM overseer_command oc JOIN characters c ON c.name = oc.target_name "
     "JOIN guild_member gm ON gm.guid = c.guid "
     "WHERE gm.guildid = %s AND oc.kind = 'cast' AND oc.status = 'applied' "
+    "AND oc.updated_at > NOW() - INTERVAL %s DAY "
     "AND oc.created_at > NOW() - INTERVAL %s DAY "
     "GROUP BY oc.target_name, oc.command"
 )
@@ -1161,7 +1166,7 @@ def read(cur, names) -> Facts:
     entries = sorted(set(items) | LADDER_ENTRIES | extra)
     items.update(_read_templates(cur, [e for e in entries if e not in items]))
     held, carried = _read_held(cur, guild_id, entries)
-    cur.execute(CASTS_SQL, (guild_id, PACE_DAYS))
+    cur.execute(CASTS_SQL, (guild_id, PACE_DAYS, PACE_DAYS))
     casts = tuple(
         (str(r["name"]), _int(r["spell"]), _int(r["n"])) for r in cur.fetchall()
     )

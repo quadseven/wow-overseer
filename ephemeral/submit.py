@@ -21,10 +21,18 @@ import time
 from urllib.parse import quote
 
 from . import anchors as anchors_mod
-from . import confmerge, controlauto, dbschema, imagecommit, lint, podpaths, runids
-from .ghx import GhError
+from . import (
+    batchstore,
+    confmerge,
+    controlauto,
+    dbschema,
+    imagecommit,
+    lint,
+    podpaths,
+)
 from .dispatch import finished as job_finished
 from .dispatch import read_node_memory
+from .ghx import GhError
 from .kube import KubeError
 from .miniyaml import YamlError, loads
 
@@ -85,17 +93,17 @@ def parse_duration(text):
 
 
 def read_template(kube):
-    cm = kube.get("configmaps", runids.TEMPLATE_CM, missing_ok=True)
+    cm = kube.get("configmaps", batchstore.TEMPLATE_CM, missing_ok=True)
     if cm is None:
-        raise SubmitError(f"ConfigMap {runids.TEMPLATE_CM} is not in the namespace")
+        raise SubmitError(f"ConfigMap {batchstore.TEMPLATE_CM} is not in the namespace")
     data = cm.get("data") or {}
     for key in ("job.yaml", "classes.json", "tokens.txt"):
         if key not in data:
-            raise SubmitError(f"{runids.TEMPLATE_CM} has no {key}")
+            raise SubmitError(f"{batchstore.TEMPLATE_CM} has no {key}")
     try:
         classes = json.loads(data["classes.json"])
     except ValueError as exc:
-        raise SubmitError(f"{runids.TEMPLATE_CM} classes.json is not JSON") from exc
+        raise SubmitError(f"{batchstore.TEMPLATE_CM} classes.json is not JSON") from exc
     listed = set()
     for line in data["tokens.txt"].splitlines():
         if line.strip() and not line.lstrip().startswith("#") and ":" in line:
@@ -635,7 +643,7 @@ def submit(
     nodecfg = cfg.nodes[node]
     runs, pending = [], []
     for (arm, n), realm in zip(plan, free, strict=False):
-        rid = runids.run_id(batch, arm, n)
+        rid = batchstore.run_id(batch, arm, n)
         img = _images_for(arm, live_images, args, live_bridge)
         values = {
             "RUN_ID": rid, "DECREE_ID": decree_id, "ARM": arm, "CLASS": klass,
@@ -690,6 +698,18 @@ def submit(
 
 
 HEADLESS_KEY = "Overseer.HeadlessRoster"
+
+
+def record_path(cfg, decree_id, batch):
+    """Backward-compatible wrapper: delegate to batchstore.record_path."""
+    return batchstore.record_path(cfg.results_dir, decree_id, batch)
+
+
+def save_record(cfg, record):
+    """Backward-compatible wrapper: delegate to batchstore.save_batch."""
+    return batchstore.save_batch(
+        cfg.results_dir, record["decree_id"], record["batch"], record
+    )
 
 
 def named_cast(decree):
@@ -829,9 +849,9 @@ def _worlds_per_node(cfg, kube):
 
 def _used_realms(kube):
     used = set()
-    for cm in kube.list("configmaps", selector=runids.JOB_LABEL_REALM):
+    for cm in kube.list("configmaps", selector=batchstore.JOB_LABEL_REALM):
         try:
-            used.add(int(cm["metadata"]["labels"][runids.JOB_LABEL_REALM]))
+            used.add(int(cm["metadata"]["labels"][batchstore.JOB_LABEL_REALM]))
         except (KeyError, ValueError):
             continue
     return used
@@ -839,7 +859,7 @@ def _used_realms(kube):
 
 def _check_job(job, rid, claim, namespace):
     meta, spec = job.get("metadata", {}), job.get("spec", {})
-    if job.get("kind") != "Job" or meta.get("name") != runids.job_name(rid):
+    if job.get("kind") != "Job" or meta.get("name") != batchstore.job_name(rid):
         raise SubmitError("the rendered template is not the expected Job")
     if meta.get("namespace") != namespace:
         raise SubmitError("the rendered Job is not in the ephemeral namespace")
@@ -867,11 +887,11 @@ def _create_run(kube, job, rid, arm, realm, batch, decree_id, raw, files, sha):
     cm = {
         "apiVersion": "v1", "kind": "ConfigMap",
         "metadata": {
-            "name": runids.run_cm_name(rid), "namespace": made["metadata"]["namespace"],
+            "name": batchstore.run_cm_name(rid), "namespace": made["metadata"]["namespace"],
             "labels": {
-                "eph/run": rid, runids.JOB_LABEL_BATCH: batch,
-                runids.JOB_LABEL_ARM: arm, runids.JOB_LABEL_DECREE: decree_id,
-                runids.JOB_LABEL_REALM: str(realm),
+                "eph/run": rid, batchstore.JOB_LABEL_BATCH: batch,
+                batchstore.JOB_LABEL_ARM: arm, batchstore.JOB_LABEL_DECREE: decree_id,
+                batchstore.JOB_LABEL_REALM: str(realm),
             },
             "annotations": {"eph/decree-sha256": sha},
             "ownerReferences": [{
@@ -884,16 +904,5 @@ def _create_run(kube, job, rid, arm, realm, batch, decree_id, raw, files, sha):
     try:
         kube.create(cm)
     except KubeError:
-        kube.delete("jobs", runids.job_name(rid))
+        kube.delete("jobs", batchstore.job_name(rid))
         raise
-
-
-def record_path(cfg, decree_id, batch):
-    return pathlib.Path(cfg.results_dir) / decree_id / f"batch-{batch}.json"
-
-
-def save_record(cfg, record):
-    p = record_path(cfg, record["decree_id"], record["batch"])
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
-    return p

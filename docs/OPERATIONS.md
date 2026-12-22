@@ -73,6 +73,8 @@ first-kill queue row a typed order writes. It never rewrites the lineup.
 
 The log has one `moltencore:` line per family per change: ordered, short (by
 how many seats, tanks or healers), or waiting behind a named queue row.
+With the variable off, the line says so and adds what would hold the order
+next if it were on; nothing is written.
 
 The order is written only when the formed seats are ready: the quorum counts
 a seat only at level 60. Attunement is not counted: on this realm

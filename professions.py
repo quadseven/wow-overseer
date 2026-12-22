@@ -4,7 +4,7 @@ Pure module, same seam as council.py, bonds.py and goals.py: state in, a
 decision and some sentences out. bridge.py reads the rows, speaks the lines and
 records the outcome. Nothing here talks to MySQL, to Discord or to an LLM.
 
-WHY THIS EXISTS (infra#2757). All five characters gather herbs and nothing any
+WHY THIS EXISTS (tracker-5145ad67). All five characters gather herbs and nothing any
 of them owns consumes one. Measured live 2026-08-23 against `character_skills`:
 
     herbalism (182)   Grug 34/75  Ugga 17  Bork 15  Og 8  Grog 4
@@ -42,7 +42,7 @@ assignment only ever becomes settled when the world is observed to already
 agree (see `settled`). What the errand still needs that this repo cannot do yet
 is written down in BLOCKERS rather than routed around - and so is what it no
 longer needs, because the aiming wall this module was first written against has
-since come down (infra#2840).
+since come down (tracker-c247aba0).
 """
 
 from __future__ import annotations
@@ -318,7 +318,7 @@ UNASSIGNED = ("inscription", "jewelcrafting")
 # The order the family opens its trades in, one at a time.
 #
 # WHY ONE AT A TIME: every learn is a journey to a trainer AND a transaction at
-# the end of it. The journey exists now (infra#2840); the transaction does not
+# the end of it. The journey exists now (tracker-c247aba0); the transaction does not
 # (BLOCKERS). Eight queued would be eight things half-done instead of one.
 #
 # WHY THIS ORDER:
@@ -348,7 +348,7 @@ OPEN_ORDER = (
 # What the errand still needs - and, first, what it no longer needs, because
 # both walls this module was written against have now come down.
 #
-# THE AIM CAME DOWN IN infra#2840. When professions.py was written a bot could
+# THE AIM CAME DOWN IN tracker-c247aba0. When professions.py was written a bot could
 # not be pointed at a CHOSEN NPC: ChangeToWanderNpc took no argument
 # (NewRpgInfo.h:104) while ChangeToDoQuest took a target (:106), so a bot sent
 # wandering picked its own trainer. Patch 0005 made it aimable, the
@@ -356,7 +356,7 @@ OPEN_ORDER = (
 # travel.ROLES carries "profession trainer". Proven end to end on dev: a bot
 # walked 1,914 yards cross-zone into Ironforge and handed in a quest.
 #
-# THE TRANSACTION CAME DOWN IN infra#2757, WHICH IS THIS. mod-overseer's
+# THE TRANSACTION CAME DOWN IN tracker-5145ad67, WHICH IS THIS. mod-overseer's
 # TrainOnArrival buys the named trade from the trainer the character was sent
 # to, through the core's own Trainer::TeachSpell so the money is taken and the
 # free-slot rule enforced; UnlearnProfession runs the one line the client's
@@ -373,7 +373,7 @@ BLOCKERS = (
     "mod-overseer, which compiles only on a push to main and reaches the world "
     "only through a worldserver pin bump - about forty-five minutes. The four "
     "roster columns travel separately, in the DB-IMPORT image, applied by the "
-    "db-upgrade initContainer (infra#2846). Until BOTH have shipped, this "
+    "db-upgrade initContainer (tracker-fe6d9b7e). Until BOTH have shipped, this "
     "module's plan is still written and unread, and every column it fills is "
     "silently dropped by a SELECT that fails with error 1054.",
     "SAME MAP ONLY, AND IT HAS STOPPED BEING FREE. ResolveTravelTarget will "
@@ -812,7 +812,7 @@ def wanted_ids(name: str) -> str:
     Sorted, so the column does not churn between two identical answers.
 
     PRIMARIES ONLY, AND NEVER A SECONDARY. This was proposed as the fix for
-    infra#3701 and it is the wrong fix - not merely ineffective but actively
+    tracker-3d237c2a and it is the wrong fix - not merely ineffective but actively
     destructive, measured against the deployed image (AC_OVERSEER_SHA
     9dbbd1a, mod_overseer.cpp line numbers below). The column is not only the
     training permission; it is also the INPUT TO THE PRIMARY PROFESSION DRIVE,
@@ -838,7 +838,7 @@ def wanted_ids(name: str) -> str:
         `learn_skill` at a value nothing can ever clear - see
         `secondary_rank_refusal` below for why the world never clears it - and
         a non-zero `learn_skill` makes `TravelAimBook::Claim` refuse EVERY
-        travel aim for that character (infra#3686). That is a permanent,
+        travel aim for that character (tracker-b2912d58). That is a permanent,
         self-inflicted travel outage on one of five characters.
 
     tests/test_professions.py pins this both ways: no secondary id may appear
@@ -899,7 +899,7 @@ def to_errand(trade_plan: TradePlan, skills: Mapping[str, Mapping[str, int]]):
 
 
 # SECONDARY SKILL RANK-UPS: WHY THERE IS NO ERRAND HERE, AND WHY THE ONE THAT
-# USED TO BE HERE WAS REMOVED RATHER THAN WIRED UP (infra#3701, infra#3731).
+# USED TO BE HERE WAS REMOVED RATHER THAN WIRED UP (tracker-3d237c2a, tracker-a5cf68aa).
 #
 # There was a `secondary_rank_errand` here, and a `SECONDARY_RANK_CEILING`
 # table with First Aid at 75 in it. It built the LEARN half of the Errand
@@ -907,7 +907,7 @@ def to_errand(trade_plan: TradePlan, skills: Mapping[str, Mapping[str, int]]):
 # send a character who had run out of Apprentice bandages to buy Journeyman.
 # It never had a live caller, and its own comment said so.
 #
-# IT COULD NEVER HAVE WORKED. infra#3701 diagnosed one refusal, the roster
+# IT COULD NEVER HAVE WORKED. tracker-3d237c2a diagnosed one refusal, the roster
 # permission column, and proposed widening it. That diagnosis is right about
 # the refusal and wrong about it being the blocker: there are THREE, the
 # permission is the only one Python can reach, and the other two are
@@ -932,7 +932,7 @@ def to_errand(trade_plan: TradePlan, skills: Mapping[str, Mapping[str, int]]):
 #      This holds for rank-ups as much as for first learns: Journeyman First
 #      Aid does carry SPELL_EFFECT_SKILL and `GetSpellLearnSkill` does find its
 #      node, and then the category test at :10314 discards it anyway.
-#   3. THE PERMISSION COLUMN, which is infra#3701's own finding and the only
+#   3. THE PERMISSION COLUMN, which is tracker-3d237c2a's own finding and the only
 #      one of the three a change in this file could clear. `wanted_ids` above
 #      says why clearing it is worse than leaving it: the same column drives
 #      the primary slot arithmetic, and a secondary in it stops the primary
@@ -947,7 +947,7 @@ def to_errand(trade_plan: TradePlan, skills: Mapping[str, Mapping[str, int]]):
 # reconcile that exists to lift exactly this fence would have declined to lift
 # this one. Wiring the function would have fenced a character out of all travel
 # - dungeons, vendors, trainers, everything - with no route back but a manual
-# UPDATE. That is infra#3686 again, self-inflicted and undiagnosable.
+# UPDATE. That is tracker-b2912d58 again, self-inflicted and undiagnosable.
 #
 # So the mechanism is gone and the measurement it was built on is kept. The
 # ceiling is real: `character_skills.value` cannot exceed `.max` in the running
@@ -991,7 +991,7 @@ SECONDARY_RANK_REFUSAL = (
     "Fishing are SkillLine category 9, not 11. So the trainer resolve finds no "
     "spawn (mod_overseer.cpp:10058) and TrainerSpellForSkill finds no spell "
     "(:10369), and a learn_skill nothing can clear fences that character out "
-    "of ALL travel (infra#3686). Widening the professions column clears the "
+    "of ALL travel (tracker-b2912d58). Widening the professions column clears the "
     "third refusal only, and stops the primary trade drive for the whole "
     "family as it does it - see wanted_ids. The fix is in the module, not in "
     "this repo."
@@ -1023,7 +1023,7 @@ SECONDARY_RANK_REFUSAL = (
 # spell the caster does not have, and DriveCraft drops an unknown spell as a
 # planner bug. The headroom is zero, not 74 and not 50.
 #
-# HALF OF THAT READING WAS WRONG, AND infra#3614 CORRECTED IT. The paragraph
+# HALF OF THAT READING WAS WRONG, AND tracker-383add19 CORRECTED IT. The paragraph
 # above used to argue that the absence survives the `character_spell` caveat
 # "because 37836 IS present: the table demonstrably persists these characters'
 # learned secondary spells". That inference does not hold, and the control that
@@ -1040,7 +1040,7 @@ SECONDARY_RANK_REFUSAL = (
 #
 # Og cast 2963 and Ugga cast 2330 seven times on 2026-09-13, both logged by
 # mod-overseer, both with zero rows in `character_spell` - the observation
-# craft.py's own infra#3695 comment records with timestamps. So "auto-learn has
+# craft.py's own tracker-aea157ec comment records with timestamps. So "auto-learn has
 # never fired on this realm" is false: AcquireMethod 1 spells fire and are
 # simply never written (`Player::_SaveSpells` skips an UNCHANGED spell). Their
 # absence from `character_spell` is the save gap, for everyone, always.
@@ -1065,7 +1065,7 @@ SECONDARY_RANK_REFUSAL = (
 # (craft.RECIPES also stated that 3276 is "taught alongside Linen Bandage at
 # Apprentice". It is not, for anybody in this family: the auto-learn row for
 # 3276 is ClassMask 32, which is Death Knight only. The all-class row is a
-# trainer purchase at ReqSkillRank 40 for 100 copper. infra#3614 removed the
+# trainer purchase at ReqSkillRank 40 for 100 copper. tracker-383add19 removed the
 # entry, widened Linen Bandage to its real grey of 60, and removed Cooking's
 # only bracket - see below for what that leaves reachable.)
 #
@@ -1074,7 +1074,7 @@ SECONDARY_RANK_REFUSAL = (
 # against acore_world.item_template and stocked by Alliance-usable vendors on
 # the family's own map), and mod-overseer has no fishing drive of any kind -
 # `grep -i fishing` over the deployed source finds comments and one upstream
-# playerbots strategy name, and nothing that casts. infra#3733.
+# playerbots strategy name, and nothing that casts. tracker-75275dd9.
 #
 # SPICE BREAD WAS NAMED HERE AS "THE ONE LEVER THAT ALREADY EXISTS", AND IT IS
 # NOT ONE. The family does own 37836 and craft.RECIPES did not carry it, both
@@ -1112,7 +1112,7 @@ SECONDARY_BLOCKED = {
         "58 points SECONDARY_HEADROOM now offers; above it every bandage is a "
         "trainer purchase for every class but Death Knight, starting with "
         "Heavy Linen Bandage (3276) at ReqSkillRank 40 for 100 copper, and no "
-        "First Aid trainer is reachable (infra#3614, mod-overseer#454)"
+        "First Aid trainer is reachable (tracker-383add19, tracker-2fbe72dc)"
     ),
     "cooking": (
         "the roster craft errand cannot queue Basic Campfire before a recipe; "
@@ -1121,7 +1121,7 @@ SECONDARY_BLOCKED = {
     "fishing": (
         "nobody owns a Fishing Pole (item 6256, 23 copper) and mod-overseer has "
         "no fishing drive at all, so a pole would be an inert purchase "
-        "(infra#3733)"
+        "(tracker-75275dd9)"
     ),
 }
 
@@ -1167,13 +1167,13 @@ def traveller(errand) -> str:
     """Who must become the family's one traveller for this errand, or ''.
 
     THE CONCLUSION HERE IS STILL RIGHT AND THE REASON IT USED TO GIVE WAS
-    NOT (infra#3731). The paragraph below said `new rpg` is carried by "the
+    NOT (tracker-a5cf68aa). The paragraph below said `new rpg` is carried by "the
     LEADER ALONE, deliberately", so `travel_npc` was unusable for exactly the
     characters that need it, and that giving a follower the strategy would be
     "the scatter, re-run". Every clause of that was false by the time it was
     written, and it was cited three times as a reason not to try things:
 
-      * infra#2812 IS THE ISSUE IT CITES, and that issue's fix was to GRANT
+      * tracker-1ab73de6 IS THE ISSUE IT CITES, and that issue's fix was to GRANT
         `new rpg` to an aimed follower. Its own table reads "AIMED follower:
         `-new rpg, +follow` -> `new rpg, +follow`", and its own words are "An
         *unaimed* follower carrying `new rpg` free-roams its own quest log;

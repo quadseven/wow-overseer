@@ -5,7 +5,7 @@
 
 import { html, raw, plural, notMeasured, pageHead, readState, state, skeletons, memberHref, classVar, ago, duration } from "../ui.js";
 import * as D from "./now/data.js";
-import { since } from "../models/time.js";
+import { clock, since } from "../models/time.js";
 import { roster as rosterModel, stuckFor } from "../models/roster.js";
 
 // The buffs the classic page counts as the family's own (the rest are listed
@@ -71,6 +71,34 @@ function verdict(read) {
   const word = a.activity === "dungeon" ? "In a dungeon"
     : a.activity === "split" ? "Split, moving" : "Moving";
   return html`<section class="fam-verdict" aria-label="Family verdict"><span class="fv-word">${word}</span><p>${last}</p></section>`;
+}
+
+// ---- craft phase --------------------------------------------------------------
+// The family read's craft_phase list, when the server sends one: the
+// current phase, who it holds (and until when, while a window is open),
+// and the latest log row's reason. Absent or empty renders nothing, so
+// a family with no window state keeps the page it had. Every value
+// goes through `html`, which escapes it.
+function craftPhaseRow(row) {
+  if (!row || typeof row !== "object" || (row.phase !== "craft" && row.phase !== "idle")) return "";
+  const word = row.phase === "craft" ? "Craft" : "Idle";
+  const crafter = typeof row.crafter === "string" ? row.crafter : "";
+  const ends = row.phase === "craft" ? clock(row.ends) : "";
+  const held = !crafter ? ""
+    : row.phase === "craft" ? crafter + " is held for crafting" + (ends ? " until " + ends : "") + "."
+    : crafter + " is not in a craft window.";
+  const log = Array.isArray(row.log) ? row.log : [];
+  const latest = log.length ? log[log.length - 1] : null;
+  const reason = latest && typeof latest.reason === "string" ? latest.reason : "";
+  return html`<div class="fam-phase-row"><span class="b">${word} phase</span>${held ? html`<span>${held}</span>` : ""}${reason ? html`<span class="muted">Reason: ${reason}.</span>` : ""}</div>`;
+}
+
+function craftPhase(ctx, p) {
+  const read = ctx.get(p.family);
+  if (!D.ok(read) || !Array.isArray(read.data.craft_phase)) return "";
+  const rows = read.data.craft_phase.map(craftPhaseRow).filter(Boolean);
+  if (!rows.length) return "";
+  return html`<section class="card fam-card fam-phase" aria-label="Family phase">${rows}</section>`;
 }
 
 // ---- members -----------------------------------------------------------------
@@ -323,6 +351,7 @@ export default {
     });
     return html`${head}
 ${verdict(agenda)}
+${craftPhase(ctx, p)}
 ${watchNotice()}${memberStrip(ctx, p)}
 ${needsBlocks(ctx, p)}
 ${questBoard(ctx, p)}

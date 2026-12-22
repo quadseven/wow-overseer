@@ -116,6 +116,7 @@ def _drive(world, clock, log, since):
                 "_keep_in_town",
                 "_town_first",
                 "_insert_family_jobs",
+                "_campaign_bags",
                 "_drive_dungeon",
             )
         ],

@@ -808,7 +808,6 @@ class TheReasonIsWrittenWhereAJoinAuthorWillReadIt(unittest.TestCase):
     person who tidies the query up."""
 
     def test_the_block_above_the_join_names_the_error_and_both_collations(self):
-        """{"body": "Verifies the code block preceding the join author function contains the error code, both specified collations, and the provenance token.", "returns": "None" }"""
         src = BRIDGE.read_text(encoding="utf-8")
         head = src[: src.index("def _errand_traveller() -> str:")]
         block = head[head.rindex("# THE overseer_") :]

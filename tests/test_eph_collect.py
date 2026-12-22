@@ -137,6 +137,13 @@ class Base(unittest.TestCase):
 
 
 class ProvenTest(Base):
+    def test_numeric_proof_keeps_its_checkbox(self):
+        self.rec["box"] = self.rec["proves"][0]["criterion"]
+        self.rec["proves"] = 12
+        collector = collect.Collector(self.cfg, self.k, self.gh)
+        (target,) = collector._proves_entries(self.rec)
+        self.assertEqual(target["criterion"], self.rec["box"])
+
     def test_proven_comments_ticks_unlabels_and_closes_in_order(self):
         self.results(["FAIL"] * 3, ["PASS"] * 3)
         self.assertEqual(self.collect(), {"abc123": "proven"})
