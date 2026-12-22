@@ -54,6 +54,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import bag_pressure
 import craft_rhythm
 import farmjob
 import jobs
@@ -459,15 +460,28 @@ def _live_fruitless(state: State, facts: Facts) -> tuple:
 
 
 def _fruitless_after(state: State, facts: Facts) -> tuple:
-    """`state.fruitless` plus the members the town phase that ends now did not
-    lift: still below the bar and no roomier than when it began."""
+    """(name, since when) for each member a town visit could not help, as the
+    town phase ends now.
+
+    NOT HELPED is still below the bar and either no roomier than when the phase
+    began or still at the bag floor: a slot or two won on a visit of an hour
+    sent the family straight back for the next one (#4485). A mark that still
+    runs keeps its own time. One that has run out starts again, because this
+    visit was the retry it allowed, and it failed too.
+    """
     low = _low_slots(facts)
-    new = {
-        name
+    marks = {
+        name: facts.now
         for name, before in state.entered
-        if name in low and low[name] <= int(before)
+        if name in low
+        and (low[name] <= int(before) or low[name] <= bag_pressure.TOWN_RUN_FREE_SLOTS)
     }
-    return tuple(sorted(set(state.fruitless) | new))
+    marks.update(
+        (name, at)
+        for name, at in state.fruitless_stamps
+        if facts.now - at < FRUITLESS_SECONDS
+    )
+    return tuple(sorted(marks.items()))
 
 
 def _due(facts: Facts) -> list:
@@ -520,12 +534,8 @@ def _move(state: State, facts: Facts, to: str, why: str, ask_town: str = "") -> 
     job = phase_job(to, facts)
     fruitless, stamps = state.fruitless, state.fruitless_stamps
     if state.phase == TOWN:
-        after = _fruitless_after(state, facts)
-        if after != fruitless:
-            # Members already waiting keep their own stamp; new ones start now.
-            kept = dict(stamps)
-            fruitless = after
-            stamps = tuple((n, kept.get(n, facts.now)) for n in after)
+        stamps = _fruitless_after(state, facts)
+        fruitless = tuple(name for name, _since in stamps)
     new = State(
         phase=to,
         since=facts.now,

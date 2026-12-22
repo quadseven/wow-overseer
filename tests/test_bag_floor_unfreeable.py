@@ -131,6 +131,7 @@ class _Family:
                         "_floor_release",
                         "_vendor_cannot_relieve",
                         "_town_first",
+                        "_campaign_bags",
                         "_drive_dungeon",
                     ),
                     type_ignores=[],

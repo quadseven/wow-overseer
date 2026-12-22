@@ -414,6 +414,20 @@ def hostile(enemy_group, side: int) -> bool | None:
     return bool(group & PLAYER_MASK) or bool(side and group & side)
 
 
+def deals_with(enemy_group, race) -> bool:
+    """Whether a creature whose FactionTemplate carries `enemy_group` may be
+    chosen as the banker, vendor or trainer a character of `race` walks to
+    (#4506). A neutral town's creature attacks neither side and is everybody's;
+    one whose template is unread is kept for the module to judge."""
+    return hostile(enemy_group, side_mask([race])) is not True
+
+
+def friendly_rows(rows, race) -> list:
+    """The spawn rows (each with its `enemy_group`) a character of `race` may
+    be sent to (deals_with)."""
+    return [r for r in rows or () if deals_with(r.get("enemy_group"), race)]
+
+
 def _rank(row) -> int:
     return int(row.get("rank") or 0)
 

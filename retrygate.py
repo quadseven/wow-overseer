@@ -20,7 +20,18 @@ of the same `source` and answers:
   the classic gate's Outland refusal): stop for PERMANENT_MINUTES.
 
 A row that was applied or delivered ends the run. A pending row is not a
-failure. The bridge logs one line when a member's hold starts or changes kind,
+failure.
+
+THE TARGET IS PART OF THE JOB WHEN THE REFUSAL NAMES IT (#4431). A class
+quest's walks share one source per member, so the gate read a hunt the
+planner had moved to another pack as the same job as the pack the module had
+just refused, and held it for that pack's whole wait. The caller now passes
+the step's first command and the refusals that are about the target
+(guildjobs.retry_targeted: the spawn refusals the planner itself moves on). A
+refusal of that kind at another command is left out of the run; a refusal
+about the member (a fight, the crossing cap) still holds every target. Each
+target keeps its own run, so a planner that flips between packs asks neither
+faster than one pack alone. The bridge logs one line when a member's hold starts or changes kind,
 not once a cycle. Pure: the bridge reads the rows.
 """
 
@@ -63,6 +74,7 @@ class Tried:
     reason: str = ""
     retryable: object = None
     retry: object = None
+    command: str = ""
 
 
 # The module writes `reason` and its flags at the head of a result, so a read
@@ -107,6 +119,7 @@ def tried(row) -> Tried:
         reason=str(result.get("reason") or ""),
         retryable=result.get("retryable"),
         retry=result.get("retry"),
+        command=str(row.get("command") or ""),
     )
 
 
@@ -148,7 +161,7 @@ class Hold:
         )
 
 
-def hold(rows, passing=frozenset()) -> Hold | None:
+def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | None:
     """The hold on a step whose newest rows (any order) are `rows`, or None
     when it may be asked now.
 
@@ -156,14 +169,35 @@ def hold(rows, passing=frozenset()) -> Hold | None:
     the next moment changes for that step, guildjobs.retry_passing) is left
     out: it neither counts toward the run nor ends it, so a step its caller
     already asks again on a short clock is not given up by this gate (#2138:
-    the death loop's hearth, refused in a fight, was held for three hours)."""
+    the death loop's hearth, refused in a fight, was held for three hours).
+
+    With a `command` (the step's first row's), a refusal whose reason is in
+    `targeted` and whose row asked another command is left out the same way:
+    it was about that other target, so it says nothing of this one (#4431).
+    A success at another command then ends only the refusals about the
+    member; this command's own targeted refusals before it still count.
+    Without a command, or with nothing targeted, the gate keys on the source
+    alone and any success ends the run."""
     history = sorted((tried(r) for r in rows or ()), key=lambda t: t.age_minutes)
+    keyed = bool(command and targeted)
     run = []
+    ended_elsewhere = False
     for t in history:
+        own = not t.command or t.command == command
         if t.failed and t.reason in passing:
             continue
+        if t.failed and keyed and not own and t.reason in targeted:
+            continue
         if not t.failed:
+            if keyed and not own:
+                # A success at another target ends the member's refusals, not
+                # this target's own (a delivered walk to the next pack says
+                # nothing of the pack refused before it).
+                ended_elsewhere = True
+                continue
             break
+        if ended_elsewhere and not (own and t.reason in targeted):
+            continue
         run.append(t)
     if not run:
         return None
@@ -178,6 +212,34 @@ def hold(rows, passing=frozenset()) -> Hold | None:
     if left <= 0:
         return None
     return Hold(kind, newest.reason, min(len(run), GIVE_UP_AFTER), left)
+
+
+def merged(*reads) -> list:
+    """The rows of several reads of one source, each row once (by `id`): the
+    source's newest rows and the step's own command's newest rows, so a
+    planner moving between targets does not push a target's own run out of
+    the source's ROWS_READ."""
+    out, seen = [], set()
+    for read in reads:
+        for row in read or ():
+            key = row.get("id")
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append(row)
+    return out
+
+
+def first_command(step) -> str:
+    """The command of the first row a step writes (the row first_source
+    names): its walk's, else its first row's; "" for a step that writes
+    nothing."""
+    walk = getattr(step, "walk", None)
+    if walk is not None:
+        return str(getattr(walk, "command", "") or "")
+    rows = getattr(step, "rows", ()) or ()
+    return str(getattr(rows[0], "command", "") or "") if rows else ""
 
 
 def first_source(step) -> str:

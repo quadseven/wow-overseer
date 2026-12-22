@@ -13,7 +13,7 @@ hours and wrote nothing. Four of six slots went to steps that never ran, for
 hours, while the members behind them stood still.
 
 The rows below are Ezzo's own crossing rows (overseer_command ids 2223829 to
-2225595, result text verbatim), aged as the 06:01 pass read them, and Jawless's
+2225595, with a refusal the gate still counts), aged as the 06:01 pass read them, and Jawless's
 class walk refusal (id 2224207), whose result runs past the 400 characters the
 pass reads.
 """
@@ -26,9 +26,11 @@ import retrygate
 from test_classquest import book, class_plan, class_steps, who
 from test_classquest_crossing import eastern
 
-AT_ONCE_RESULT = (
-    '{"outcome":"refused","reason":"the realm already has as many crossings as '
-    'it allows (Overseer.Cross.AtOnce)","retry":true,"map":530,"steps":0}'
+# A refusal the gate counts. The recorded ones were the full realm's; since #4400
+# those start no hold (guildjobs.retry_passing).
+REFUSED_RESULT = (
+    '{"outcome":"refused","reason":"the member is not standing at the berth",'
+    '"retry":true,"map":530,"steps":0}'
 )
 # Ezzo's five refusals, newest first, in minutes before the 06:01 pass.
 EZZO_AGES = (127, 177, 199, 237, 254)
@@ -51,8 +53,8 @@ JAWLESS_RESULT = (
 READ_CHARS = 400
 
 
-def cap_rows(name, first_id):
-    """`name`'s five crossing-cap refusals as the bridge's recent read returns
+def refused_rows(name, first_id):
+    """`name`'s five refused crossings as the bridge's recent read returns
     them: one row per refusal, newest first."""
     return [
         {
@@ -62,7 +64,7 @@ def cap_rows(name, first_id):
             "source": guildjobs.source_for(classquest.CROSS_ACTION, name),
             "status": "error",
             "age": age,
-            "result": AT_ONCE_RESULT,
+            "result": REFUSED_RESULT,
         }
         for i, age in enumerate(EZZO_AGES)
     ]
@@ -76,7 +78,7 @@ def cave_pass():
     ]
     rows = []
     for i, name in enumerate(HELD):
-        rows += cap_rows(name, 2225595 + 10 * i)
+        rows += refused_rows(name, 2225595 + 10 * i)
     recent = guildjobs.recent_from_rows(rows)
     return class_plan(
         [], b=book(), class_candidates=held + starved, recent=recent
@@ -84,7 +86,7 @@ def cave_pass():
 
 
 class TheRecordedCavePass(unittest.TestCase):
-    def test_the_bridge_gate_holds_every_cap_refused_crossing(self):
+    def test_the_bridge_gate_holds_every_refused_crossing(self):
         _result, rows = cave_pass()
         for name in HELD:
             mine = [r for r in rows if r["target_name"] == name]
@@ -112,7 +114,7 @@ class TheRecordedCavePass(unittest.TestCase):
 
     def test_a_crossing_the_gate_has_let_go_is_planned_again(self):
         held = [eastern("Ezzo", guild="Cave", level=50)]
-        rows = cap_rows("Ezzo", 2225595)
+        rows = refused_rows("Ezzo", 2225595)
         aged = [dict(r, age=r["age"] + retrygate.GIVE_UP_MINUTES) for r in rows]
         result = class_plan(
             [], b=book(), class_candidates=held, recent=guildjobs.recent_from_rows(aged)

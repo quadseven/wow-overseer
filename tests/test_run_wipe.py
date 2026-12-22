@@ -958,7 +958,7 @@ class RunWipeEscapeJustEnded(unittest.TestCase):
         def fake_death_facts(_members):
             return {}
 
-        def fake_death_loop_step(_self, m, _death_facts, _cap, _mono):
+        def fake_death_loop_step(_self, m, _death_facts, _cap, _mono, _slots):
             escaped.append(m.name)
 
         async def fake_to_thread(fn, *a, **kw):
@@ -973,6 +973,8 @@ class RunWipeEscapeJustEnded(unittest.TestCase):
 
         with (
             mock.patch.object(bridge, "_fetch_quester_death_facts", fake_death_facts),
+            mock.patch.object(bridge, "_crossings_open", return_value=0),
+            mock.patch.object(bridge, "_crossings_held", dict),
             mock.patch.object(bridge.asyncio, "to_thread", fake_to_thread),
             mock.patch.object(bridge.time, "monotonic", return_value=1234.0),
         ):
