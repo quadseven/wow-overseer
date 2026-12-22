@@ -451,6 +451,11 @@ def cross_slots_free(open_rows, at_once=CROSSINGS_AT_ONCE):
     return max(0, int(at_once) - int(open_rows))
 
 
+def cross_wait_line(name) -> str:
+    """The line of a member whose crossing waits for a free slot."""
+    return "%s waits for a boat: every crossing the realm allows is taken" % name
+
+
 def cross_slot_empty(status, detail) -> bool:
     """Whether a crossing row's answer leaves the slot it was given free: the
     module turned the member down (a fight, a flight) and not because the realm
@@ -737,9 +742,7 @@ class CrossSlots(FarSlots):
 
     def wait(self, name) -> str:
         """Record and return the line of a member held for want of a slot."""
-        self.waits[name] = (
-            "%s waits for a boat: every crossing the realm allows is taken" % name
-        )
+        self.waits[name] = cross_wait_line(name)
         return self.waits[name]
 
     def rations(self, step) -> bool:

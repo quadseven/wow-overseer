@@ -665,8 +665,11 @@ def _plan_stranded_crossing(
     cross_limit: int,
     binds=None,
     hearthed=frozenset(),
+    counted=False,
 ) -> tuple[Cross | Hearth | None, str]:
-    """Plan one crossing step for a stranded trainee, or explain why it waits."""
+    """Plan one crossing step for a stranded trainee, or explain why it waits.
+    With the realm's free crossings `counted`, plan gives them out and the
+    guild's own allowance (`cross_limit`) is not read."""
     here = _int(getattr(walker, "map_id", -1), -1)
     if trainer_spawns is None:
         return (
@@ -707,7 +710,7 @@ def _plan_stranded_crossing(
             "%s waits to cross for its class trainer: crossing cooldown is active"
             % trainee.name,
         )
-    if started_cross.get(trainee.guild, 0) >= cross_limit:
+    if not counted and started_cross.get(trainee.guild, 0) >= cross_limit:
         return (
             None,
             "%s waits to cross for its class trainer: guild crossing allowance (%d) is full"
@@ -823,6 +826,7 @@ def _step_for_trainee(
             state["cross_limit"],
             state["binds"],
             state["hearthed"],
+            counted=state["counted"],
         )
     return _plan_walk_step(
         t, walker, state["started"], state["per_guild"], state["cap"]
@@ -843,6 +847,7 @@ def plan(
     guild_of=None,
     binds=None,
     hearthed=frozenset(),
+    cross_slots=None,
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -856,7 +861,13 @@ def plan(
     member on the island, or one no boat takes, whose hearthstone is bound on
     a trainer map (`binds`, name -> map) hearths there instead, unless it is
     in `hearthed` (a hearth used inside the hour).
+
+    `cross_slots` (classquest.CrossSlots) is the crossings the realm has room
+    for, shared with every other planner (#4454): the crossings go to them in
+    guildjobs.cross_turns' order, and a member left without one is recorded in
+    `cross_slots.waits` and written no row.
     """
+    slots = cross_slots if cross_slots is not None else classquest.CrossSlots()
     known_guilds = dict(guild_of or {})
     for t in trainees or ():
         known_guilds.setdefault(t.name, t.guild)
@@ -877,6 +888,7 @@ def plan(
         "per_guild": per_guild,
         "cross_limit": cross_limit,
         "cap": cap,
+        "counted": slots.free is not None,
         **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []
@@ -890,7 +902,32 @@ def plan(
             walks.append(step)
         elif note:
             notes.append(note)
+    if state["counted"]:
+        walks = _with_boats(walks, state["walkers"], cross_recent, slots)
     return walks, notes
+
+
+def _with_boats(walks, walkers, cross_recent, slots) -> list:
+    """`walks` with only the crossings the realm has a slot for."""
+    asks = [
+        (w.name, _boat_only(walkers.get(w.name)), w)
+        for w in walks
+        if isinstance(w, Cross)
+    ]
+    boats = []
+    for name, _first, crossing in guildjobs.cross_turns(asks, cross_recent):
+        if slots.take(name):
+            boats.append(crossing)
+        else:
+            slots.wait(name)
+    return [w for w in walks if not isinstance(w, Cross)] + boats
+
+
+def _boat_only(walker) -> bool:
+    """Whether the walker stands where only a boat leads out
+    (guildjobs.off_mainland; the walker carries its zone, not its place)."""
+    here = getattr(walker, "map_id", None)
+    return guildjobs.off_mainland(here, None, None) or on_island(walker)
 
 
 def _affordable(trainee) -> int:
