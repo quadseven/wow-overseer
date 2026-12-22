@@ -5370,6 +5370,9 @@ def _drive_dungeon(keyword: str, wanted: int, names=None,
         return _withheld(withheld, waits)
 
     settle(None)
+    # NO FOLLOWER GOES IN ON AN ERRAND OF ITS OWN (#4500). Looked up like the
+    # gates above.
+    globals().get("_clear_aims_for_run", lambda names: None)(names)
     jobs_written = _insert_family_jobs(names, mode, source)
 
     campaign_written = 0
@@ -27902,6 +27905,10 @@ class Bridge(discord.Client):
         else:
             log.info("town errand: yielded%s to critical weapon training; "
                      "travel aim changed, so it was left untouched", label)
+        # Looked up: the adapter tests load this method in isolation.
+        await asyncio.to_thread(
+            globals().get("_hand_back_member_aims", lambda *a: []),
+            names, (leader,))
         restored = await asyncio.to_thread(_town_errand_release_jobs, names)
         log.info("town errand: yielded%s; %s", label, restored)
         key = tuple(sorted(names))
@@ -28590,6 +28597,7 @@ class Bridge(discord.Client):
         column = await asyncio.to_thread(_current_travel_npc, leader)
         if column and _is_economy_aim(column):
             await asyncio.to_thread(_release_trade_errand, leader, column)
+        await asyncio.to_thread(_hand_back_member_aims, names, (leader,))
         restored = await asyncio.to_thread(_town_errand_release_jobs, names)
         log.info("town errand: released%s; %s", label, restored)
 
@@ -49503,6 +49511,49 @@ def _say_errand_waits_for_run(names, state, why: str, left: float,
              "to %d more minutes", why, label, int(left // 60) + 1)
 
 
+def _hand_back_member_aims(names, leaders, for_run: bool = False) -> list:
+    """Clear the town aims standing on a family's followers (#4500).
+
+    A town errand gives its followers aims of their own: a cut-off member's
+    vendor walk, and the `banker` and mailbox walks of the passes that run while
+    the family is in town. The errand handed back the leader's aim alone, so
+    three followers went into a dungeon still carrying theirs. Only an aim the
+    economy can have written is cleared (`_is_economy_aim`), by an exact
+    compare-and-swap, so an aim written after the read stands, and a pass that
+    still wants its walk writes it again into the empty column. `for_run` also
+    puts a trainer walk back, as the campaign does for its leader: the learn
+    stays pending. The leader's aim is the town slot's. Returns the names.
+    """
+    cleared = []
+    for name in sorted(set(names) - set(leaders)):
+        aim = _current_travel_npc(name)
+        if not aim:
+            continue
+        if for_run and aim == learnaim.TRAINER_ROLE:
+            done = _release_learn_aim(name)
+        elif _is_economy_aim(aim):
+            done = _release_trade_errand(name, aim)
+        else:
+            log.info("%s: follower %s keeps its aim %r, which is no town errand",
+                     "run start" if for_run else "town errand", name, aim)
+            continue
+        if done:
+            cleared.append(name)
+            log.info("%s: follower %s's own aim %r is handed back",
+                     "run start" if for_run else "town errand", name, aim)
+    return cleared
+
+
+def _clear_aims_for_run(names) -> None:
+    """Hand the followers' aims back before the family is sent in (#4500).
+
+    Not while a member is on a dungeon job already: then the run is under way
+    and an aim on a follower may be the module's own escort to the door."""
+    if any(jobs.is_dungeon_job(job) for job in _jobs_of(names).values()):
+        return
+    _hand_back_member_aims(names, _roster_leads(), for_run=True)
+
+
 def _town_errand_release_jobs(names: list) -> str:
     """After the errand: a waiting campaign re-asserts its own job on the next
     queue pass; with none, the errand's `town run` goes back to the default."""
@@ -49530,6 +49581,7 @@ def _town_errand_release_orphans(names: list) -> list:
                 if job == jobs.TOWN_RUN and _last_job_source(n) == TOWN_ERRAND_SOURCE]
     if not orphaned or _campaign_waiting(names):
         return []
+    _hand_back_member_aims(names, _roster_leads())
     for name in orphaned:
         _insert_job(name, jobs.DEFAULT, TOWN_ERRAND_SOURCE)
     log.info("town errand: no errand owns the town run of %s (a bridge restart "
