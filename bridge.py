@@ -3722,7 +3722,8 @@ def _note_vendor_sellable(names, sellable: dict) -> None:
     """Record the stacks a vendor would buy from each member, as the vendor
     pass counted them for its trip decision: none for a member it leaves
     behind, whatever that member carries. Each count goes to the memo store
-    with its time, on the memo writer's thread."""
+    with its time. The vendor pass calls this on the event loop, the one thread
+    that touches both dicts; only the row is written on the memo writer's."""
     wall = time.time()
     for name in map(str, names):
         count = int((sellable or {}).get(name, 0))
@@ -3736,8 +3737,13 @@ def _note_vendor_sellable(names, sellable: dict) -> None:
 
 
 def _restore_vendor_counts() -> None:
-    """The sale counts the store still holds. A member this process has
-    counted keeps that count: on_ready runs again on a reconnect. Blocking."""
+    """The sale counts the store still holds: _memo_read leaves out a row past
+    its `expires`, so none older than VENDOR_COUNT_MEMO_SECONDS. Blocking.
+
+    on_ready runs this again on a reconnect. A member this process has counted
+    keeps that count: every row in the store was written from such a count, so
+    the store never holds a newer one.
+    """
     restored = {}
     for name, (count, since) in _memo_read(VENDOR_COUNT_MEMO).items():
         if name in _VENDOR_SELLABLE:

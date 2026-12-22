@@ -110,6 +110,8 @@ class ASaleCountOutlivesARestart(unittest.TestCase):
         )
 
     def test_a_count_older_than_an_hour_does_not_come_back(self):
+        """The hour is the change's own bound; the store's read enforces it by
+        the row's `expires`, which is why the bridge's own SQL runs here."""
         self.count(Morwick=0)
         self.assertEqual({}, self.restart(after=61 * MINUTE))
 
