@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import campaignqueue
 import craft_rhythm
 import individual
 import jobs
@@ -629,6 +630,11 @@ class ProfLoopBridgeWiring(unittest.TestCase):
             "_prof_loop_say",
             "_prof_loop_write",
         }
+        guard = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_raid_order_stands"
+        ]
         bridge_cls = next(
             node
             for node in tree.body
@@ -642,13 +648,14 @@ class ProfLoopBridgeWiring(unittest.TestCase):
         ]
         mod = ast.Module(
             body=[
+                *guard,
                 ast.ClassDef(
                     name="Bridge",
                     bases=[],
                     keywords=[],
                     body=methods,
                     decorator_list=[],
-                )
+                ),
             ],
             type_ignores=[],
         )
@@ -667,6 +674,7 @@ class ProfLoopBridgeWiring(unittest.TestCase):
         plan = reagentplan.Plan("Og", 12053, True, 0, (short,))
         ns = {
             "asyncio": asyncio,
+            "campaignqueue": campaignqueue,
             "dataclasses": dataclasses,
             "jobs": jobs,
             "individual": individual,
@@ -777,6 +785,55 @@ class ProfLoopBridgeWiring(unittest.TestCase):
     def test_a_family_not_individual_stays_family_wide_under_the_loop(self):
         got = self._gather_writes("")
         self.assertEqual(got, {"Grug": "farm:mining", "Og": "farm:mining"})
+
+    def _writes_over(self, job, rows):
+        """The loop's writes for a family on `job` whose queue holds `rows`,
+        in a moment when the queue does not claim the job."""
+        writes = []
+        bridge_obj, ns = self._make_bridge(set(), writes)
+        ns["_jobs_of"] = lambda names: {n: job for n in names}
+
+        def fetch():
+            if isinstance(rows, Exception):
+                raise rows
+            return rows
+
+        ns["_fetch_queue_rows"] = fetch
+        asyncio.run(bridge_obj._prof_loop_for("grug", ["Grug", "Og"]))
+        return writes
+
+    @staticmethod
+    def _order(status, keyword="ubrs"):
+        return dict(id=343, family="grug", position=1, keyword=keyword, status=status)
+
+    def test_a_standing_raid_order_keeps_its_job(self):
+        # #3743, 2026-12-21: order 343 was active from 23:12:11 to 01:21:45 and
+        # the loop wrote quest over raid:ubrs at 00:25:28 and 00:37:55.
+        for keyword in ("ubrs", "moltencore"):
+            with self.subTest(keyword=keyword):
+                rows = [self._order("active", keyword)]
+                self.assertEqual([], self._writes_over("raid:" + keyword, rows))
+
+    def test_an_unread_queue_ends_no_raid_order(self):
+        with self.assertLogs("test_profloop_bridge", "ERROR"):
+            got = self._writes_over("raid:ubrs", RuntimeError("no database"))
+        self.assertEqual([], got)
+
+    def test_a_raid_job_without_a_standing_order_is_replaced(self):
+        # 2026-12-22: order 346 was done at 20:59:24 and its job stayed until
+        # the loop wrote over it at 22:12:49.
+        for rows in (
+            [],
+            [self._order("queued")],
+            [self._order("active", "moltencore")],
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(2, len(self._writes_over("raid:ubrs", rows)))
+
+    def test_no_queue_read_without_a_raid_job(self):
+        self.assertEqual(
+            2, len(self._writes_over("quest", AssertionError("queue was read")))
+        )
 
     def test_a_queued_run_keeps_the_family_off_far_farm_jobs(self):
         import os
