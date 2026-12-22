@@ -167,9 +167,10 @@ PROBES = (
         what="seats that took or handed in the attunement quest at its giver",
         covers="the walk a seat starts when its own step is refused "
         "(guildjobs.attune_instead), by its outcome; the rows do not say which rung "
-        "sent the seat, so #4442's walks count here too. The outcome also needs the "
-        "module's fix for a seat that loses the quest after taking it: until that is "
-        "on the realm, a low count here is not the walk's fault alone",
+        "sent the seat, so #4442's walks count here too. Two other faults lower the "
+        "count, and neither is the walk's: a bridge restart drops the ask at the end "
+        "of a walk, so a seat arrives and is asked nothing (#4458), and a seat can "
+        "lose the quest after taking it until the module's fix is on the realm",
         chances=_members("attune-walk"),
         effects=_members(
             "attune",
