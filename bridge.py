@@ -22832,9 +22832,9 @@ class Bridge(discord.Client):
         cycle = float(os.environ.get("QUESTER_CYCLE_SECONDS", "120"))
         while not self.is_closed():
             if os.environ.get("QUESTERS", "on") == "on":
-                await self._boats_first(
-                    float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
                 try:
+                    await self._boats_first(
+                        float(os.environ.get("GUILD_JOB_CAP_SECONDS", "300")))
                     await self._quester_once()
                 except Exception:
                     readtimeout.log_pass_failure(
