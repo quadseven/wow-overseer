@@ -2983,10 +2983,12 @@ def _floor_sale_candidate(row, holder, tier):
         count=count,
         item=ItemForSale(quality=quality, sell_price=price),
     )
+    # Of identical copies the highest guid goes first: the loot policy keeps the
+    # lowest for the members the piece upgrades (#4485).
     if tier is None:
-        key = (quality, price * count, guid)
+        key = (quality, price * count, -guid)
     else:
-        key = (tier, quality, int(row.get("item_level", 0) or 0), price * count, guid)
+        key = (tier, quality, int(row.get("item_level", 0) or 0), price * count, -guid)
     return key, candidate
 
 

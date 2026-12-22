@@ -4364,6 +4364,40 @@ def _floor_relief_context(holder, guid):
         return _FLOOR_RELIEF_SALES.get((holder, int(guid)))
 
 
+def _drop_floor_relief(names):
+    """Forget the relief these members were granted (#4485).
+
+    Called before a pass asks the policy which gear it already sells: a grant
+    left from the pass before reads as a sale the policy accepts, so the piece
+    counted as queued, was not picked again, lost its grant and was refused at
+    the write."""
+    with _FLOOR_RELIEF_LOCK:
+        for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
+            del _FLOOR_RELIEF_SALES[key]
+
+
+def _floor_relief_common_gear(names, at_floor, rows, equip_rows, worn, bank_keeps):
+    """(gear rows, fits, queued sales) of the common gear at the floor (#4485).
+
+    `_SURPLUS_GEAR_SQL` starts at uncommon, so the relief never saw a common
+    piece: a member with no free slot and a dozen common shields the policy
+    keeps for a guildmate had nothing to release. Only pieces the ordinary sale
+    pass offers a vendor are read, so tools, quest items and the owner's marks
+    are out already, and those the policy lets go count as queued."""
+    offered = {
+        int(c.item_guid): c
+        for c in bag_pressure.vendor_candidates(rows, keep_names=OWNER_KEEPS)
+        if c.holder in at_floor and int(c.item_guid) not in (bank_keeps or {})
+    }
+    common = [r for r in equip_rows if int(r["item_guid"]) in offered
+              and int(r["quality"]) == lootpolicy.COMMON]
+    if not common:
+        return [], {}, ()
+    sales = tuple(offered[int(r["item_guid"])] for r in common)
+    return (common, bag_pressure.family_fits(common, worn, names),
+            _accepted_floor_sales(sales, _policy_refused_pairs(sales)))
+
+
 def _fetch_floor_sale_scope(names, guids):
     """Authoritative carried (holder, guid) pairs for this vendor pass."""
     if not names or not guids:
@@ -4413,6 +4447,7 @@ def _floor_relief_recipe_inputs(names):
 def _bag_floor_relief_sales(
     names: list, free_slots: dict, gear_rows: list,
     fits: dict, sellable_counts: dict, bank_keeps=None, queued=(),
+    rows=(), equip_rows=(), worn=(),
 ) -> tuple:
     """Extra vendor sales for family members at or below the bag floor (#3731).
 
@@ -4429,6 +4464,9 @@ def _bag_floor_relief_sales(
     pieces, so no declined gear was ever picked and the trip sold nothing. The
     same stacks are not picked twice either: a queued piece is never a relief
     pick. `sellable_counts` is kept for the call's shape and is not read here.
+
+    `rows`, `equip_rows` and `worn` are the pass's own reads; from them
+    `_floor_relief_common_gear` adds the common gear `gear_rows` leaves out.
     """
     at_floor = _at_floor(names, free_slots)
     if not at_floor:
@@ -4436,6 +4474,12 @@ def _bag_floor_relief_sales(
             for key in [k for k in _FLOOR_RELIEF_SALES if k[0] in names]:
                 del _FLOOR_RELIEF_SALES[key]
         return ()
+    if equip_rows:
+        common, common_fits, common_queued = _floor_relief_common_gear(
+            names, at_floor, rows, equip_rows, worn, bank_keeps)
+        gear_rows = [*gear_rows, *common]
+        fits = {**fits, **common_fits}
+        queued = (*(queued or ()), *common_queued)
     holder_upgrades, declined_guids = _floor_relief_gear_inputs(names, gear_rows, fits)
     recipe_rows, known_spells, family_skills = _floor_relief_recipe_inputs(names)
     queued_counts: dict = {}
@@ -18967,6 +19011,8 @@ class Bridge(discord.Client):
         )
         bank_keeps = await asyncio.to_thread(_bank_policy, names, True)
         gear_sales = _without_bank_keeps(gear_sales, bank_keeps, "economy")
+        globals().get("_drop_floor_relief", lambda names: None)(names)
+        globals().get("_forget_carried_copies", lambda names: None)(names)
         refused_gear = await asyncio.to_thread(refuse, gear_sales)
         _count_sales(sellable_counts, gear_sales, refused_gear)
         floor_relief = globals().get("_bag_floor_relief_sales", lambda *a, **k: ())
@@ -18975,11 +19021,14 @@ class Bridge(discord.Client):
         floor_sales = await asyncio.to_thread(
             floor_relief, names, free_slots, gear_rows, fits, sellable_counts,
             bank_keeps, queued=_accepted_floor_sales(gear_sales, refused_gear),
+            rows=rows, equip_rows=equip_rows, worn=worn,
         )
         floor_sales = _without_bank_keeps(floor_sales, bank_keeps, "economy")
         floor_sales = _accepted_floor_sales(
             floor_sales, await asyncio.to_thread(refuse, floor_sales))
-        _count_sales(sellable_counts, floor_sales)
+        # A common piece is in the ordinary count already (#4485).
+        _count_sales(sellable_counts, floor_sales, globals().get(
+            "_ordinary_sale_pairs", lambda rows: frozenset())(rows))
         # THE ITEM PLAN RUNS BESIDE THE PASSES, LOGS, AND CHANGES NOTHING (#1972).
         # Off unless ITEMPLAN_SHADOW is on; a failure inside it is logged there.
         # Looked up: the economy tests load this pass in isolation.
@@ -40273,6 +40322,13 @@ def _count_sales(counts: dict, sales, refused=frozenset()) -> None:
         counts[sale.holder] = counts.get(sale.holder, 0) + 1
 
 
+def _ordinary_sale_pairs(rows) -> frozenset:
+    """The (holder, item guid) of each stack `_sellable_per_holder` counted
+    from these carried rows, so a floor sale of one is not counted twice."""
+    return frozenset((c.holder, c.item_guid) for c in
+                     bag_pressure.vendor_candidates(rows, keep_names=OWNER_KEEPS))
+
+
 def _accepted_floor_sales(sales, refused) -> tuple:
     """Keep only floor sales that the writer's policy would permit."""
     return tuple(sale for sale in sales
@@ -41888,6 +41944,76 @@ def _failed_listing_count(row: dict):
         return None
 
 
+# One holder's carried weapons and armour: the bags alone, as _SCORED_GEAR_SQL
+# reads them, with what says two instances are the same piece and which of them
+# can still be handed on.
+_CARRIED_COPIES_SQL = (
+    "SELECT ii.guid AS item_guid, ii.itemEntry AS entry, "
+    "ii.flags AS instance_flags, it.bonding AS bonding, "
+    "ii.randomPropertyId AS random_property_id, ii.enchantments AS enchantments "
+    "FROM characters c "
+    "JOIN character_inventory ci ON ci.guid = c.guid "
+    "JOIN item_instance ii ON ii.guid = ci.item "
+    "JOIN acore_world.item_template it ON it.entry = ii.itemEntry "
+    "WHERE c.name = %s AND it.class IN (2, 4) "
+    "AND ((ci.bag = 0 AND ci.slot BETWEEN 23 AND 38) "
+    "OR ci.bag IN (SELECT bag.item FROM character_inventory bag "
+    "WHERE bag.guid = ci.guid AND bag.bag = 0 AND bag.slot BETWEEN 19 AND 22))"
+)
+# How long one holder's read is reused: the policy is asked for every stack, up
+# to three times a pass, and the economy pass starts by forgetting it.
+_CARRIED_COPIES_SECONDS = 120.0
+_CARRIED_COPIES_READ: dict = {}
+
+
+def _forget_carried_copies(names) -> None:
+    """Read these holders' bags again the next time the policy asks (#4485)."""
+    for name in names:
+        _CARRIED_COPIES_READ.pop(name, None)
+
+
+def _carried_gear_of(holder: str) -> list:
+    """The holder's carried gear for the copy count, read at most once every
+    _CARRIED_COPIES_SECONDS. A failed read raises and is not kept."""
+    now = time.monotonic()
+    read = _CARRIED_COPIES_READ.get(holder)
+    if read is None or now - read[0] >= _CARRIED_COPIES_SECONDS:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_CARRIED_COPIES_SQL, (holder,))
+            read = (now, [dict(r) for r in cur.fetchall()])
+        _forget_carried_copies([
+            name for name, (at, _rows) in list(_CARRIED_COPIES_READ.items())
+            if now - at >= _CARRIED_COPIES_SECONDS])
+        _CARRIED_COPIES_READ[holder] = read
+    return read[1]
+
+
+def _carried_copies(holder: str, row: dict):
+    """The copies of this piece in the holder's own bags, itself included, or
+    None when they cannot be read, which keeps every copy (#4485).
+
+    A copy is the same entry with the same random suffix and enchants, so the
+    upgrade judge would answer the same for each. The read may be two minutes
+    old: the policy never sells the copies it keeps, the lowest guids, so a
+    copy sold since is one it already let go, and one looted since is not in
+    the read and is kept. The relief at the bag floor may release a kept copy,
+    and picks it after the further ones."""
+    try:
+        guid = int(row["item_guid"])
+        carried = _carried_gear_of(holder)
+        kinds = {
+            int(r["item_guid"]): (
+                int(r["entry"]), r["random_property_id"], r["enchantments"])
+            for r in carried}
+    except (KeyError, TypeError, ValueError, pymysql.err.MySQLError, OSError):
+        log.exception("loot policy: cannot count %s's copies of %s, so each is kept",
+                      holder, row.get("name") or row.get("item_guid"))
+        return None
+    if guid not in kinds:
+        return None
+    return [r for r in carried if kinds[int(r["item_guid"])] == kinds[guid]]
+
+
 def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
     """The guild loot policy's verdict for one carried item: the single call
     both the writers (`_loot_policy_blocks`) and the item plan make."""
@@ -41911,6 +42037,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         auction_value=lambda item: _expected_auction_copper(holder, item),
         enchanters=guild_enchanters,
         failed_listings=lambda item: _failed_listing_count(item),
+        copies=lambda item: _carried_copies(holder, item),
     )
 
 
