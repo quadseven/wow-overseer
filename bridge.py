@@ -8910,16 +8910,20 @@ def _fetch_family_intents() -> dict:
 
 
 def _walk_intent_signal(leader: str) -> tuple:
-    """(current_kind, intent_fresh) for the town errand's walk-ended question
-    (#3616): the kind of walk the module's intent book says it is driving,
-    and whether the row is fresh enough to say it (jev_family_intent's
-    FRESH_SECONDS). A realm without the table, or a book gone quiet, reads
-    ("none", False): a book that says nothing proves nothing, and the errand
-    keeps the empty-column rule it has always had."""
+    """(current_kind, intent_fresh, table, age) for the town errand's
+    walk-ended question (#3616): the kind of walk the module's intent book
+    says it is driving, whether the row is fresh enough to say it
+    (jev_family_intent's FRESH_SECONDS), the requests still on its table
+    (#4312) and the row's age in seconds. A realm without the table, or a
+    book gone quiet, reads "none" and not fresh: a book that says nothing
+    proves nothing, and the errand keeps the empty-column rule it has always
+    had."""
     row = _fetch_family_intents().get(leader, {})
     age = row.get("module_age")
     fresh = age is not None and age <= jev_family_intent.FRESH_SECONDS
-    return str(row.get("current_kind") or "none"), fresh
+    return (str(row.get("current_kind") or "none"), fresh,
+            jev_family_intent.parse_table(row.get("on_the_table")),
+            float(age or 0.0))
 
 
 def _family_upkeep(names: list) -> dict:
@@ -27767,15 +27771,15 @@ class Bridge(discord.Client):
                 if standing and signal is not None:
                     intent = await asyncio.to_thread(signal, leader)
                 if (intent is not None and clear is not None
-                        and now - state.go_aimed_at >= TOWN_ERRAND_SETTLE_SECONDS
                         and townerrand.walk_ended(
-                            standing, _hub_aim(hub), *intent)):
+                            standing, _hub_aim(hub), *intent,
+                            aimed_for=now - state.go_aimed_at)):
                     await asyncio.to_thread(clear, leader, standing)
                     aim_lost = not await asyncio.to_thread(column, leader)
                 else:
                     aim_lost = not standing
             if await self._town_errand_aim(leader, _hub_aim(hub), cohort):
-                state = townerrand.aimed(state, now)
+                state = townerrand.aimed(state, now, again=aim_lost)
         if _TOWN_ERRANDS.get(key) is not stored:
             # RELEASED WHILE THIS PASS RAN (#3731). Written back, the released
             # errand kept the family's one travel column with nobody at the
@@ -27809,7 +27813,7 @@ class Bridge(discord.Client):
             intent = (await asyncio.to_thread(signal, leader)
                       if signal is not None else ("none", False))
             line = "%s; %s, so the family goes back to its campaign" % (
-                line, townerrand.unlanded_cause(leader, *intent))
+                line, townerrand.unlanded_cause(leader, *intent[:2]))
         if line:
             away = sorted(n for n in names if not townerrand.in_range(
                 hub, positions.get(n), townerrand.GATHER_YARDS))
