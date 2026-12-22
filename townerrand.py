@@ -45,6 +45,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import situation
+
 IDLE = "idle"
 GO = "go"
 GATHER = "gather"
@@ -736,14 +738,9 @@ def vendor_stops(rows, side: int = 0, kind: str = "vendor") -> list:
     same read serves bankers: pass kind="banker" for the label."""
     out = []
     for row in rows or ():
-        group = row.get("enemy_group")
-        if group is not None:
-            try:
-                if int(group) & 1 or (side and int(group) & side):
-                    continue
-            except (TypeError, ValueError):
-                continue
         try:
+            if situation.hostile(row.get("enemy_group"), side) is True:
+                continue
             spot = {
                 "map_id": int(row["map_id"]),
                 "x": float(row["x"]),

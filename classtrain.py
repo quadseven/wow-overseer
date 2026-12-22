@@ -789,15 +789,11 @@ def bad_ground_notes(bad_ground) -> list:
 def _friendly(class_id, race_id, trainer_spawns):
     """The spawn rows of the class's trainers that do not attack the race."""
     cid = _int(class_id)
-    side = situation.side_mask([_int(race_id)]) if race_id else 0
     if cid <= 0:
         return
-    for row in trainer_spawns or ():
-        if _int(row.get("class_id")) != cid:
-            continue
-        if side and situation.hostile(row.get("enemy_group"), side) is True:
-            continue
-        yield row
+    for row in situation.friendly_rows(trainer_spawns, _int(race_id)):
+        if _int(row.get("class_id")) == cid:
+            yield row
 
 
 def trainer_maps(

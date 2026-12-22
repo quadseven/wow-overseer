@@ -315,13 +315,10 @@ def wanted(
 
 
 def _friendly_rows(member, rows, wanted_entries):
-    side = situation.side_mask([member.race])
     return [
         r
-        for r in rows or ()
-        if _int(r.get("entry")) in wanted_entries
-        and _int(r.get("price")) > 0
-        and situation.hostile(r.get("enemy_group"), side) is not True
+        for r in situation.friendly_rows(rows, member.race)
+        if _int(r.get("entry")) in wanted_entries and _int(r.get("price")) > 0
     ]
 
 
