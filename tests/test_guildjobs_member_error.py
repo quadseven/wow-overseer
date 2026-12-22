@@ -229,6 +229,67 @@ class OneMemberRaises(unittest.TestCase):
                 self.assertEqual([s.holder for s in result.steps], ["Bb", "Dd"])
 
 
+def changeable(part, path, found):
+    """path -> every object in a pass's books that a member's planning could
+    change in place. What is neither a container, an object with fields of its
+    own nor frozen fails, so a new kind of book cannot be missed."""
+    if isinstance(part, (dict, list, set)):
+        found[path] = part
+        held = part.items() if isinstance(part, dict) else enumerate(part)
+    elif isinstance(part, (str, int, float, tuple, frozenset, type(None))):
+        return found
+    elif dataclasses.is_dataclass(part) and part.__dataclass_params__.frozen:
+        return found
+    else:
+        found[path] = part
+        held = vars(part).items()
+    for key, value in held:
+        changeable(value, "%s.%s" % (path, key), found)
+    return found
+
+
+class TheCopiedBooks(unittest.TestCase):
+    def test_a_copy_shares_nothing_a_members_planning_can_change(self):
+        """The books of a pass that filled them: slots taken, a crossing
+        queued, a hunt on the clock, steps started and one kept for later."""
+        hunts = classquest.Hunts()
+        hunts.slots = classhunt.Slots(1)
+        members = [
+            who("Hunter", **HUNTING, **BESIDE),
+            far_member("Walker", 20),
+            crosser("Sailor", quest_log={1498: classquest.STATUS_COMPLETE}),
+            held("Stander"),
+        ]
+        seen = []
+        real = guildjobs._finish_plan
+
+        def finish(inputs, state):
+            seen.append(state)
+            return real(inputs, state)
+
+        with mock.patch.object(guildjobs, "_finish_plan", finish):
+            planned(
+                members,
+                cap_rows("Stander"),
+                hunts=hunts,
+                now=NOW,
+                per_guild=0,
+                far_slots=2,
+                cross_slots=1,
+            )
+        (state,) = seen
+        self.assertEqual(hunts.slots.holders, {"Hunter"})
+        self.assertIsNotNone(hunts.get("Hunter"))
+        self.assertIn("Walker", state.far.holders)
+        self.assertEqual(state.boats.slots.holders, {"Sailor"})
+        self.assertTrue(state.boats.asks and state.standing)
+        for name, book_of in (("state", state), ("hunts", hunts)):
+            old = changeable(book_of, name, {})
+            new = changeable(guildjobs._copied(book_of), name, {})
+            self.assertEqual(old.keys(), new.keys())
+            self.assertEqual([p for p in old if old[p] is new[p]], [])
+
+
 class TheFamilyPass(unittest.TestCase):
     """The pass the ticket's error ended, from the bridge's read to its log."""
 
