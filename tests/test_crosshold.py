@@ -91,11 +91,20 @@ class TheHold(unittest.TestCase):
         other = ended("Amber", 60, detail="the character died on the way")
         self.assertEqual(held([ended("Amber", 30), other], 70), {})
 
+    def test_only_a_landing_starts_the_count_again(self):
+        """The recorded rides had refusals for a full realm between them. Those rows
+        are not even read; one that is read counts for nothing either."""
+        between = ended("Amber", 60, status="unchanged", detail="another ending")
+        rows = [ended("Amber", 30), between, ended("Amber", 90)]
+        self.assertIn(("Amber", RIDE), held(rows, 100))
+
     def test_the_line_says_why_and_until_when(self):
         rows = [ended("Amber", 30), ended("Amber", 90)]
         line = held(rows, 91)["Amber", RIDE]
         self.assertEqual(line, held(rows, 200)["Amber", RIDE])
-        self.assertIn("ran out of time 2 times in a row; it waits 3 hours", line)
+        self.assertIn(
+            "ran out of time 2 times with no landing between; it waits 3 hours", line
+        )
         self.assertIn("until 01 04:30 UTC", line)
 
 

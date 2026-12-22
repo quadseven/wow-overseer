@@ -16,7 +16,10 @@ import time
 
 # The module's words for a crossing it ended at its time limit.
 TIMED_OUT = "the crossing took longer than it is allowed"
-# This many in a row are held; each one after doubles the wait, up to the ceiling.
+# This many with no landing between them are held; each one after doubles the wait,
+# up to the ceiling. A crossing turned down in between (the realm was full, the
+# member in a fight) or cut short by a death does not start the count again: it says
+# nothing for the ride, and in the recorded day such rows lie between most timeouts.
 HELD_AFTER = 2
 FIRST_HOURS = 3
 MOST_HOURS = 24
@@ -26,7 +29,8 @@ READ_DAYS = 5
 
 
 def hours(tries) -> int:
-    """How long a crossing waits after `tries` timeouts in a row; 0 for none."""
+    """How long a crossing waits after `tries` timeouts with no landing
+    between them; 0 for none."""
     if int(tries) < HELD_AFTER:
         return 0
     return min(MOST_HOURS, FIRST_HOURS * 2 ** (int(tries) - HELD_AFTER))
@@ -56,7 +60,7 @@ def _line(name, command, count, ended) -> str:
     """One sentence whatever the minute, so it is logged once per hold."""
     until = time.gmtime(ended + hours(count) * 3600)
     return (
-        "%s's crossing (%s) ran out of time %d times in a row; it waits %d hours, "
-        "until %s UTC"
+        "%s's crossing (%s) ran out of time %d times with no landing between; it "
+        "waits %d hours, until %s UTC"
         % (name, command, count, hours(count), time.strftime("%d %H:%M", until))
     )
