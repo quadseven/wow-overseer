@@ -158,6 +158,54 @@ class TheQuesterPass(unittest.TestCase):
         self.assertEqual(len(self.boats(self.run_pass(1))), 1)
 
 
+class AnEscapeByBoat(unittest.TestCase):
+    """A death loop's way out for a quester or a member of a wiped run."""
+
+    def escape(self, step, slots):
+        started = []
+        this = types.SimpleNamespace(
+            _job_steps={},
+            _quester_last={},
+            _start_quester_step=lambda planned, _cap: started.append(planned),
+        )
+        member = quester("Mirra", zone_id=405)
+        facts = {
+            "loops": {"Mirra": types.SimpleNamespace(zone=405)},
+            "recent": (),
+            "leveling": None,
+        }
+        found = (step, step.said, "", "")
+        with mock.patch.object(guildjobs, "death_loop_first", return_value=found):
+            skipped = bridge.Bridge._quester_death_loop_step(
+                this, member, facts, 300.0, 1.0, slots
+            )
+        self.assertTrue(skipped)
+        self.assertEqual(set(this._job_steps), {s.holder for s in started})
+        return started
+
+    def test_it_waits_for_a_free_crossing_and_is_named(self):
+        slots = classquest.CrossSlots(0)
+        self.assertEqual(self.escape(boat("Mirra"), slots), [])
+        self.assertIn("Mirra", slots.waits)
+
+    def test_it_takes_the_free_crossing(self):
+        slots = classquest.CrossSlots(1)
+        self.assertEqual(len(self.escape(boat("Mirra"), slots)), 1)
+        self.assertEqual(slots.free, 0)
+
+    def test_an_escape_on_foot_is_unchanged_with_no_slot_free(self):
+        hearth = guildcorps.Step(
+            "Mirra",
+            "hearth",
+            0,
+            "Mirra hearths home",
+            rows=(guildcorps.Row("hearth", "use", "", "guildjobs:hearth:Mirra"),),
+        )
+        slots = classquest.CrossSlots(0)
+        self.assertEqual(self.escape(hearth, slots), [hearth])
+        self.assertEqual(slots.waits, {})
+
+
 def boat(name):
     source = guildjobs.source_for(classquest.CROSS_ACTION, name)
     row = guildcorps.Row("job", classquest.cross_command(1), "", source)

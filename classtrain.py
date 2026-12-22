@@ -867,7 +867,7 @@ def plan(
     guildjobs.cross_turns' order, and a member left without one is recorded in
     `cross_slots.waits` and written no row.
     """
-    slots = cross_slots if cross_slots is not None else classquest.CrossSlots()
+    slots = cross_slots or classquest.CrossSlots()
     known_guilds = dict(guild_of or {})
     for t in trainees or ():
         known_guilds.setdefault(t.name, t.guild)
@@ -902,13 +902,14 @@ def plan(
             walks.append(step)
         elif note:
             notes.append(note)
-    if state["counted"]:
-        walks = _with_boats(walks, state["walkers"], cross_recent, slots)
-    return walks, notes
+    return _with_boats(walks, state["walkers"], cross_recent, slots), notes
 
 
 def _with_boats(walks, walkers, cross_recent, slots) -> list:
-    """`walks` with only the crossings the realm has a slot for."""
+    """`walks` with only the crossings the realm has a slot for; all of them
+    when its free crossings are not counted."""
+    if slots.free is None:
+        return walks
     asks = [
         (w.name, _boat_only(walkers.get(w.name)), w)
         for w in walks

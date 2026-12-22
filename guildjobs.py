@@ -6079,50 +6079,10 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
         if step.action == classquest.ACTION:
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
         _release_slots(member.name, state.far, inputs.hunts)
-        crossing = isle_crossing_instead(
-            member,
-            state.busy,
-            started,
-            allowance,
-            state.counters,
-            (
-                inputs.leveling,
-                inputs.recent,
-                inputs.cap,
-                _offer_for(inputs.loops, member.name),
-                inputs.campaign,
-            ),
-        )
-        if crossing is not None and state.boats.slots.rations(crossing):
-            if state.boats.ask(member, crossing, state.busy, roster=True):
-                state.lines[member.name] = crossing.said
-                return
-            crossing = None
-        if crossing is not None:
-            step = crossing
-            state.notes.append(
-                "%s takes its boat off the isle instead of waiting" % member.name
-            )
-        else:
-            spent = bool(no_boat) or started.get(member.guild, 0) >= int(allowance)
-            refused = step
-            step = profession_instead(member, refused, inputs, state)
-            if step is not None:
-                state.notes.append(
-                    "%s walks to learn an assigned trade instead of waiting"
-                    % member.name
-                )
-            elif spent and (step := attune_instead(member, inputs, state)) is not None:
-                state.notes.append(
-                    "%s walks to Lothos Riftwaker instead of waiting" % member.name
-                )
-            elif (step := below_class_instead(member, refused, inputs, state)) is None:
-                return
-            else:
-                state.class_instead.append(
-                    "%s takes its next job (%s) while its class quest step waits: %s"
-                    % (member.name, step.action, refused.said)
-                )
+        spent = bool(no_boat) or started.get(member.guild, 0) >= int(allowance)
+        step = _step_instead(member, step, started, allowance, spent, inputs, state)
+        if step is None:
+            return
         state.lines[member.name] = step.said
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
@@ -6131,6 +6091,57 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
     state.busy.add(member.name)
     state.steps.append(step)
     _count_focus(state.tally, member, step, inputs.fields)
+
+
+def _step_instead(member, refused, started, allowance, spent, inputs, state):
+    """The step a member starts in place of one the commit refused, its note
+    recorded, or None: its boat off the isle, an assigned trade, the walk to
+    Lothos (when the refusal was a limit used up, `spent`), then the rung below
+    a class quest. A boat that queues for one of the realm's crossings is None
+    here too: _grant_crossings records it."""
+    crossing = isle_crossing_instead(
+        member,
+        state.busy,
+        started,
+        allowance,
+        state.counters,
+        (
+            inputs.leveling,
+            inputs.recent,
+            inputs.cap,
+            _offer_for(inputs.loops, member.name),
+            inputs.campaign,
+        ),
+    )
+    if crossing is not None and state.boats.slots.rations(crossing):
+        if state.boats.ask(member, crossing, state.busy, roster=True):
+            state.lines[member.name] = crossing.said
+            return None
+        crossing = None
+    if crossing is not None:
+        state.notes.append(
+            "%s takes its boat off the isle instead of waiting" % member.name
+        )
+        return crossing
+    step = profession_instead(member, refused, inputs, state)
+    if step is not None:
+        state.notes.append(
+            "%s walks to learn an assigned trade instead of waiting" % member.name
+        )
+        return step
+    step = attune_instead(member, inputs, state) if spent else None
+    if step is not None:
+        state.notes.append(
+            "%s walks to Lothos Riftwaker instead of waiting" % member.name
+        )
+        return step
+    step = below_class_instead(member, refused, inputs, state)
+    if step is not None:
+        state.class_instead.append(
+            "%s takes its next job (%s) while its class quest step waits: %s"
+            % (member.name, step.action, refused.said)
+        )
+    return step
 
 
 def _finish_plan(inputs, state):
@@ -6315,7 +6326,8 @@ def _plan_family_class_member(
     mounts=None,
     loop=None,
     avoid_zones=(),
-    boats=None,
+    *,
+    boats,
 ) -> None:
     """Plan an idle family member's class step in the shared fair order.
 
@@ -6376,10 +6388,10 @@ def _plan_family_class_member(
         _release_slots(m.name, far, None)
         return
     unsafe = familyclass.danger_hold(m, step.move, (danger or {}).get(m.name))
-    if boats is not None and boats.slots.rations(step):
+    if boats.slots.rations(step):
         why = _queue_class_boat(m, step, recent, boats, busy, unsafe)
         if why:
-            class_holds[m.name] = _class_hold_reason(m.name, why)
+            class_holds[m.name] = why
         return
     started, allowance = _allowance(step, counters, per_guild)
     why = (
@@ -6488,7 +6500,8 @@ def _plan_class_only_member(
     pet=None,
     loop=None,
     avoid_zones=(),
-    boats=None,
+    *,
+    boats,
 ):
     """Offer an unassigned seat its class step, then a hunter's first pet (a
     class tool, #3499), returning a hold reason. Nothing else is offered here.
@@ -6533,9 +6546,8 @@ def _plan_class_only_member(
             lines[member.name] = said
     if step is None:
         return ""
-    if boats is not None and boats.slots.rations(step):
-        why = _queue_class_boat(member, step, recent, boats, busy)
-        return _class_hold_reason(member.name, why) if why else ""
+    if boats.slots.rations(step):
+        return _queue_class_boat(member, step, recent, boats, busy)
     started, allowance = _allowance(step, counters, per_guild)
     why = _step_refusal(member, busy, started, allowance, step) or job_walk_held(
         member, step, recent
@@ -6805,11 +6817,11 @@ def _boat_refusal(m, step, recent, busy) -> str:
 
 
 def _queue_class_boat(m, step, recent, boats, busy, unsafe="") -> str:
-    """Queue a class-only or family member's crossing; why it waits, or ""."""
+    """Queue a class-only or family member's crossing; its hold reason, or ""."""
     why = _boat_refusal(m, step, recent, busy) or unsafe
-    if why or boats.ask(m, step, busy):
-        return why
-    return boats.slots.waits[m.name]
+    if not why and not boats.ask(m, step, busy):
+        why = boats.slots.waits[m.name]
+    return _class_hold_reason(m.name, why) if why else ""
 
 
 def _cross_first(m, step) -> bool:
