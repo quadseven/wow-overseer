@@ -26,8 +26,8 @@ import mailrun
 import professions
 import situation
 import townerrand as te
-import towntrip
 import townslot
+import towntrip
 
 BRIDGE = (pathlib.Path(__file__).resolve().parents[1] / "bridge.py").read_text(
     encoding="utf-8"
@@ -669,6 +669,63 @@ class TheAdapter(unittest.TestCase):
         self.assertEqual(["town run"], self.jobs)
         self.assertIn("town errand", self.fam.slot.reserved)
         self.assertEqual(("town errand", "Grug", "at:0:100,100,10"), self.fam.aims[-1])
+
+    def at_the_raid_door(self, phase):
+        """Grug's family far from its bind, its raid run in `phase`
+        as bridge._staging_phase reads it ("" when it is in none)."""
+        self.home = dict(HOME)
+        self.binds = _bound_at_home("Grug", "Bork")
+        self.positions = {
+            "Grug": _at(-7556.7, -1237.0),
+            "Bork": _at(-7560.0, -1237.0),
+        }
+        self.ns["townslot"] = townslot
+        self.ns["_staging_phase"] = lambda leader: phase
+
+    def test_no_errand_takes_the_family_home_from_a_raid_door(self):
+        # Read live, Upper Spire orders 329 and 343 (#3734): the errand
+        # hearthed the raid head's family home at 2026-12-13 06:23:38 and
+        # 2026-12-21 01:11:53, in the middle of ASSEMBLE, and the head then
+        # missed the staging deadline.
+        for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):
+            with self.subTest(phase=phase):
+                self.at_the_raid_door(phase)
+                state = self.tick()
+                self.assertFalse(state.active)
+                self.assertEqual([], self.hearths)
+                self.assertEqual([], self.jobs)
+                self.assertEqual([], self.fam.aims)
+
+    def test_the_same_family_goes_home_when_no_raid_is_at_the_door(self):
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.assertEqual(["Bork", "Grug"], sorted(self.hearths))
+
+    def test_a_dungeon_run_that_is_staging_is_judged_as_before(self):
+        self.at_the_raid_door("GATHERING")
+        self.assertTrue(self.tick().active)
+
+    def test_an_errand_under_way_ends_when_the_raid_walks_to_the_door(self):
+        released = []
+
+        async def release(*a):
+            released.append(a)
+
+        self.fam._town_errand_release = release
+        self.at_the_raid_door("")
+        self.assertTrue(self.tick().active)
+        self.ns["_staging_phase"] = lambda leader: "ASSEMBLE"
+        state = self.tick()
+        self.assertFalse(state.active)
+        self.assertEqual(1, len(released))
+
+    def test_a_raid_at_the_door_is_no_run_that_changed_the_bags(self):
+        # note_run lets the next bag-room errand skip its cooldown, because a
+        # run changed the bags. A walk to a door changes none.
+        self.at_the_raid_door("ASSEMBLE")
+        key = ("Bork", "Grug")
+        self.ns["_TOWN_ERRANDS"][key] = te.State(ended=self.now)
+        self.assertFalse(self.tick().ran_since)
 
     def test_an_aim_standing_over_an_ended_walk_is_handed_back_and_counted(self):
         # #3616: the module ended the walk but left the errand's own aim in

@@ -26775,6 +26775,16 @@ class Bridge(discord.Client):
             # A RUN SEEN AFTER THE LAST ERRAND ENDED (#2116): see note_run.
             state = townerrand.note_run(state)
             _TOWN_ERRANDS[key] = state
+        else:
+            # A RAID ON ITS WAY TO ITS DOOR IS A RUN UNDER WAY (#3734): no
+            # errand starts and one under way ends, or its hearthstone takes
+            # the raid head home in the middle of the walk. No bag changed, so
+            # note_run is not told. Looked up: the adapter tests load this
+            # method in isolation.
+            staging = globals().get("_staging_phase")
+            in_run = (staging is not None
+                      and await asyncio.to_thread(staging, leader)
+                      in townslot.RAID_DOOR_PHASES)
         slot = self._cohort_town_slot(_cohort_key(cohort))
         label = _family_label(cohort)
         critical = False

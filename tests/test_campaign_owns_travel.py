@@ -792,6 +792,16 @@ class TheStagingPhaseRead(unittest.TestCase):
         for phase in ("IDLE", "CLEARING", "RECOVERING"):
             self.assertEqual("", self.phase(_Cursor([dict(phase=phase)])))
 
+    def test_a_raid_at_the_door_is_staging(self):
+        # mod-overseer's RaidRunOwnsTheParty: ASSEMBLE and ENTER own the party.
+        # RESTAGE is the rest between two walks to the same door.
+        for phase in ("ASSEMBLE", "RESTAGE", "ENTER"):
+            self.assertEqual(phase, self.phase(_Cursor([dict(phase=phase)])))
+
+    def test_a_raid_still_forming_or_already_inside_is_not_staging(self):
+        for phase in ("FORM", "HOLD", "CLEAR"):
+            self.assertEqual("", self.phase(_Cursor([dict(phase=phase)])))
+
     def test_no_recent_row_is_not_staging(self):
         self.assertEqual("", self.phase(_Cursor([])))
 
@@ -1106,12 +1116,13 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
     AT_THE_FLOOR = {"Oz": 4, "Uzza": 2, "Zork": 7, "Zrog": 0, "Zug": 0}
     RELEASED = ("Uzza", "Zrog", "Zug")
 
-    def owns(self, floor_release):
+    def owns(self, floor_release, phase=""):
         world = FakeWorld(
             column="at:209:1190.3,840.6,8.9",
             free=self.AT_THE_FLOOR,
             job="raid:ubrs",
         )
+        world.phase = TheStagingPhaseRead().phase(_Cursor([dict(phase=phase)]))
         world.pending = lambda: {
             "Zug": [dict(keyword="ubrs", runs_wanted=1, status="active", id=1)]
         }
@@ -1127,6 +1138,13 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
 
     def test_a_family_nobody_released_is_still_withheld(self):
         self.assertEqual("", self.owns(lambda names, free: free))
+
+    def test_full_bags_do_not_take_the_head_off_a_raid_at_the_door(self):
+        # Read live 2026-12-21, Upper Spire order 343: in ASSEMBLE the raid head
+        # carried town aims in Stormwind, and he missed the staging deadline
+        # three times (#3734).
+        owns = self.owns(lambda names, free: free, phase="ASSEMBLE")
+        self.assertIn("raid:ubrs, staging in ASSEMBLE", owns)
 
 
 if __name__ == "__main__":

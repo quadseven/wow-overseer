@@ -1529,7 +1529,17 @@ def _reconcile(
 # The coordinator phases mod-overseer's staging clock runs over (RESETTING,
 # GATHERING and BARRIER), as its run timeline names them: the stretch in which
 # the module walks the leader to the door on an aim of its own.
-STAGING_PHASES = frozenset({"RESET", "GATHERING", "BARRIER"})
+#
+# RAID_DOOR_PHASES are the raid run's own (#3734): ASSEMBLE and ENTER, in which
+# mod-overseer's RaidRunOwnsTheParty says no town trip may open or go on, and
+# RESTAGE, the rest between two walks to the same door, where a family sent home
+# starts the next walk from town. Read live on Upper Spire order 343
+# (2026-12-21), the raid head was hearthed home in ASSEMBLE, died on the way
+# with his bind in Stormwind as his aim, and missed the staging deadline three
+# times. The reader's window (bridge.STAGING_PHASE_FRESH_SECONDS) bounds a phase
+# that never changes.
+RAID_DOOR_PHASES = frozenset({"ASSEMBLE", "RESTAGE", "ENTER"})
+STAGING_PHASES = frozenset({"RESET", "GATHERING", "BARRIER"}) | RAID_DOOR_PHASES
 
 
 def campaign_owns_traveller(
