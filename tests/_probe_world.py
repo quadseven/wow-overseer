@@ -1,0 +1,137 @@
+"""A small realm in SQLite for the fix probes' tests (#4453).
+
+Each probe's own SQL runs over it, on rows from before its fix and rows from after
+it. The members are invented.
+"""
+
+import re
+import sqlite3
+
+import fixproof
+from fixproof import Reading, judge
+
+HOUR = 3600
+LIVE_AT = 10_000_000
+COMPLETE, INCOMPLETE = 1, 3
+
+STANDS_THERE = '{"reason":"home is where the character already stands"}'
+NEVER = '{"outcome":"refused","reason":"item is a quest item","retry":"never"}'
+LATER = '{"outcome":"refused","reason":"character is offline","retry":true}'
+TAKEN = '{"outcome":"taken"}'
+HANDED_IN = '{"outcome":"handed in"}'
+REFUSED = '{"outcome":"refused"}'
+
+SCHEMA = """
+CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, command,
+  source, status, result, created_at, kind);
+CREATE TABLE overseer_death (character_name, created_at);
+CREATE TABLE overseer_raid_seat (name);
+CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map);
+CREATE TABLE character_queststatus (guid, quest, status);
+CREATE TABLE character_queststatus_rewarded (guid, quest);
+CREATE TABLE overseer_guild_run (id INTEGER PRIMARY KEY, keyword, members,
+  seconds_inside, created_at, guild, proposer, dungeon_by, outcome, deaths, ended_at);
+ATTACH ':memory:' AS acore_world;
+CREATE TABLE acore_world.quest_template (ID, MinLevel);
+CREATE TABLE acore_world.quest_template_addon (ID, AllowableClasses);
+INSERT INTO acore_world.quest_template VALUES (8254, 50), (1525, 10), (7848, 55);
+INSERT INTO acore_world.quest_template_addon VALUES (8254, 16), (1525, 64), (7848, 0);
+"""
+
+
+def as_sqlite(sql):
+    """The probe's MySQL in SQLite's words. Times here are Unix seconds."""
+    sql = re.sub(r"FROM_UNIXTIME\((\d+)\)", r"\1", sql)
+    sql = re.sub(r"INTERVAL (\d+) HOUR", lambda m: str(int(m[1]) * HOUR), sql)
+    sql = re.sub(
+        r"CAST\(SUBSTRING_INDEX\((\S+), '([^']+)', -1\) AS UNSIGNED\)",
+        r"CAST(REPLACE(\1, '\2', '') AS INTEGER)",
+        sql,
+    )
+    return re.sub(r" COLLATE utf8mb4_\w+", "", sql).replace("NOW()", "0")
+
+
+class World:
+    """The few tables the probes read, filled for one probe."""
+
+    def __init__(self, case, probe):
+        self.probe = probe
+        self.db = sqlite3.connect(":memory:")
+        case.addCleanup(self.db.close)
+        self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
+        self.db.create_function("CONCAT", -1, lambda *a: "".join(map(str, a)))
+        self.db.executescript(SCHEMA)
+
+    def row(self, action, member, hour, command="", result="", source=""):
+        """One guild job row, `hour` hours after the fix went live. `source` is
+        another pass's name, for a row that is no guild job's."""
+        self.db.execute(
+            "INSERT INTO overseer_command (target_name, command, source, status, "
+            "result, created_at, kind) VALUES (?, ?, ?, 'delivered', ?, ?, ?)",
+            (
+                member,
+                command,
+                source or "guildjobs:%s:%s" % (action, member),
+                result,
+                LIVE_AT + hour * HOUR,
+                action if action == "hearth" else "",
+            ),
+        )
+
+    def death(self, member, hour):
+        self.db.execute(
+            "INSERT INTO overseer_death VALUES (?, ?)", (member, LIVE_AT + hour * HOUR)
+        )
+
+    def seat(self, guid, name, quests=None, level=60, continent=0, done=()):
+        self.db.execute("INSERT INTO overseer_raid_seat VALUES (?)", (name,))
+        self.db.execute(
+            "INSERT INTO characters VALUES (?, ?, ?, ?)", (guid, name, level, continent)
+        )
+        for quest, status in (quests or {}).items():
+            self.db.execute(
+                "INSERT INTO character_queststatus VALUES (?, ?, ?)",
+                (guid, quest, status),
+            )
+        for quest in done:
+            self.db.execute(
+                "INSERT INTO character_queststatus_rewarded VALUES (?, ?)",
+                (guid, quest),
+            )
+
+    def run(self, hour, members, keyword="blackrock-depths", inside=900):
+        self.db.execute(
+            "INSERT INTO overseer_guild_run (keyword, members, seconds_inside, "
+            "created_at) VALUES (?, ?, ?, ?)",
+            (keyword, members, inside, LIVE_AT + hour * HOUR),
+        )
+
+    def asked(self, hour, outcome, deaths, keyword="scholomance", guild="Oaks"):
+        """A run a member's ask chose, formed `hour` hours after the fix went
+        live and over an hour later."""
+        formed = LIVE_AT + hour * HOUR
+        self.db.execute(
+            "INSERT INTO overseer_guild_run (keyword, guild, proposer, dungeon_by, "
+            "outcome, deaths, created_at, ended_at) "
+            "VALUES (?, ?, 'Birch', 'ask', ?, ?, ?, ?)",
+            (keyword, guild, outcome, deaths, formed, formed + HOUR),
+        )
+
+    def counts(self):
+        """(chances, effects) at the end of the probe's first full window."""
+        now = LIVE_AT + self.probe.hours * HOUR
+        ends = fixproof.window(self.probe, LIVE_AT, now)
+        return tuple(
+            self.db.execute(as_sqlite(sql)).fetchone()[0]
+            for sql in fixproof.count_sql(self.probe, *ends)
+        )
+
+    def verdict(self):
+        now = LIVE_AT + self.probe.hours * HOUR
+        return judge(self.probe, Reading(LIVE_AT, now, *self.counts())).word
+
+    def shown(self):
+        now = LIVE_AT + self.probe.hours * HOUR
+        ends = fixproof.window(self.probe, LIVE_AT, now)
+        sql = as_sqlite(fixproof.shown_sql(self.probe, *ends))
+        return [member for _id, member, _at in self.db.execute(sql)]

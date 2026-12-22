@@ -24,7 +24,8 @@ import sys
 import tempfile
 import unittest
 
-THIRD_PARTY = {"discord", "pymysql", "apiv2"}
+# apiv2 and fixprobes are packages, copied whole; test_image_closure.py checks them.
+THIRD_PARTY = {"discord", "pymysql", "apiv2", "fixprobes"}
 
 
 def dockerfile_modules() -> set[str]:

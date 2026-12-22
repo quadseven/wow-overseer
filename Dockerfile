@@ -55,7 +55,7 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
      lootcouncil.py statweights.py \
      bank.py bankpolicy.py guildledger.py setswap.py bankforecast.py housedemand.py \
      mailrun.py mountbuy.py holdings.py hunterpet.py \
-     realm.py realmread.py basepath.py appbuild.py deployinfo.py fixproof.py fixprobes.py fixpass.py realmmaint.py watchwall.py nowstatus.py realmnav.py classic.py \
+     realm.py realmread.py basepath.py appbuild.py deployinfo.py fixproof.py fixpass.py realmmaint.py watchwall.py nowstatus.py realmnav.py classic.py \
      needs.py partystatus.py partyvoice.py lootcard.py lootstory.py epicjourney.py towntrip.py \
      townerrand.py deathcells.py profloop.py holdclock.py production.py townslot.py claims.py tradechoice.py \
      hearthcast.py hearthcast_data.py strandhearth.py \
@@ -80,6 +80,10 @@ COPY core.py bridge.py voice.py transform.py world_data.py \
 COPY app /app/app
 COPY apiv2 /app/apiv2
 COPY apiv3 /app/apiv3
+
+# The fix probes, a file per fix (fixprobes/__init__.py). The bridge and the site
+# list this directory at their start, and one without it does not start.
+COPY fixprobes /app/fixprobes
 
 # The scheduled metric collector is another runtime entry point.
 # AI-REVIEW 2026-11-01 [codex/in-process/release-sequence] METRIC-IMAGE-891

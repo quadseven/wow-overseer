@@ -47,13 +47,15 @@ The CronJob that runs the probes on a schedule is a follow-up.
 
 ## Fix probes: did a merged fix change the realm? (#4453)
 
-The probes above settle one ticket's box. A fix probe asks a different question: this fix is in the running image, so did the realm change? The probes are `PROBES` in `fixprobes.py`, one per fix, and the file's header is the guide to adding one. `fixproof.py` decides the verdict from counts.
+The probes above settle one ticket's box. A fix probe asks a different question: this fix is in the running image, so did the realm change? `fixproof.py` decides the verdict from counts.
+
+A new probe is a new file, `fixprobes/pr<number>.py`, named for the pull request that carries the fix, and its test is `tests/test_fixprobe_<number>.py`. No list names the files: the bridge, the site and the tests read the package, so two pull requests do not touch the same line. The docstring of `fixprobes/__init__.py` is the guide to writing one. A file with no probe, with two, or with another pull request's number is refused when the package is read, so it fails the suite.
 
 | | Question | Where it runs | What it cannot say |
 |---|---|---|---|
 | A decree (`data/decrees/`, [EPHEMERAL.md](EPHEMERAL.md)) | Does the change cause the effect, against a control? | An ephemeral world with a cast and state it arranges | Whether the case comes up on the live realm, or the fix reaches it there |
 | A ticket probe (`liveproof/probes/`) | Is this ticket's Live box true now? | The live realm, when someone runs it | Which deploy made it true |
-| A fix probe (`fixprobes.py`) | Since this fix went live, did its effect appear? | The live realm | What else changed in the same window: it has no control but the same count from before the fix |
+| A fix probe (`fixprobes/`) | Since this fix went live, did its effect appear? | The live realm | What else changed in the same window: it has no control but the same count from before the fix |
 
 A probe names the path its fix covers, counts the chances the fix had and the effects it shows, and carries both counts from the same length of time before the fix. The verdicts:
 
