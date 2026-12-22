@@ -930,6 +930,22 @@ class TheAdapter(unittest.TestCase):
         self.assertTrue(any("waits for the run" in line for line in said), said)
         self.assertTrue(any(te.BAG_PRESSURE_WHY in line for line in said), said)
 
+    def test_an_order_into_the_dungeon_starts_the_wait_again(self):
+        # #4500: the last errand is out of its window, but the queue sent the
+        # family in twelve minutes ago and the run has not opened yet.
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - 12 * 60
+        said = []
+        state = self.ended_errand_start(ended_ago=long_ago, said=said)
+        self.assertFalse(state.active)
+        self.assertEqual([], self.jobs)
+        self.assertTrue(any("18" in line or "19" in line for line in said), said)
+
+    def test_an_order_older_than_the_window_holds_no_errand(self):
+        long_ago = te.RUN_WAIT_SECONDS + 1
+        self.ns["_run_ordered_at"] = lambda leader, now: now - long_ago
+        self.assertTrue(self.ended_errand_start(ended_ago=long_ago).active)
+
     def test_a_member_below_the_comfortable_floor_does_not(self):
         state = self.ended_errand_start(ended_ago=120, free=self.free_with(first=2))
         self.assertFalse(state.active)
@@ -2355,6 +2371,28 @@ class TheRunWait(unittest.TestCase):
             0.0, te.run_wait_until(self.ended(), 200.0, run_queued=True, no_room=True)
         )
         self.assertEqual(0.0, te.run_wait_until(te.State(), 200.0, run_queued=True))
+
+    def test_the_order_into_the_dungeon_starts_the_window_again(self):
+        now = 100.0 + te.RUN_WAIT_SECONDS + 60.0
+        for no_room in (False, True):
+            until = te.run_wait_until(
+                self.ended(),
+                now,
+                run_queued=True,
+                no_room=no_room,
+                ordered=now - 720.0,
+            )
+            self.assertEqual(now - 720.0 + 1800.0, until)
+
+    def test_an_order_without_a_queued_run_or_out_of_its_window_is_no_wait(self):
+        now = 100.0 + 2 * te.RUN_WAIT_SECONDS
+        for queued, ordered in ((False, now - 60.0), (True, now - 1800.0)):
+            self.assertEqual(
+                0.0,
+                te.run_wait_until(
+                    self.ended(), now, run_queued=queued, ordered=ordered
+                ),
+            )
 
     def test_the_window_is_thirty_minutes_and_env_tunable(self):
         self.assertEqual(1800.0, te.RUN_WAIT_SECONDS)

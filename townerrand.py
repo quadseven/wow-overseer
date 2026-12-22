@@ -286,7 +286,12 @@ def note_run(state: State) -> State:
 
 
 def run_wait_until(
-    state: State, now: float, *, run_queued: bool, no_room: bool = False
+    state: State,
+    now: float,
+    *,
+    run_queued: bool,
+    no_room: bool = False,
+    ordered: float = 0.0,
 ) -> float:
     """When the door may claim this family again, or 0.0 when it may now.
 
@@ -302,7 +307,17 @@ def run_wait_until(
     takes the traveller from the campaign and every other pass once more:
     wow-dev 2026-12-11, Tug's family, two members at 0 free slots, cycled a
     bag-room errand it could not land for 8.5 hours.
+
+    THE WAIT STARTS AGAIN WHEN THE QUEUE SENDS THE FAMILY IN (#4500). `ordered`
+    is when it wrote the dungeon job whose run has not opened yet, 0.0 for none.
+    Counted from the last errand alone, the wait could end minutes after that
+    order, and the errand took the dungeon job off again. The queue asked every
+    member's room before it wrote the job, so `no_room` does not cut this short.
     """
+    if run_queued and not state.active and ordered:
+        until = ordered + RUN_WAIT_SECONDS
+        if now < until:
+            return until
     if no_room and not state.unlanded:
         return 0.0
     if not run_queued or state.active or not state.ended:
