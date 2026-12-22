@@ -61,7 +61,9 @@ COLUMNS = {
     + " "
     + " ".join("RequiredItemId%d RequiredItemCount%d" % (i, i) for i in range(1, 7))
     + " "
-    + " ".join("ItemDrop%d RewardItem%d" % (i, i) for i in range(1, 5)),
+    + " ".join("ItemDrop%d RewardItem%d" % (i, i) for i in range(1, 5))
+    + " "
+    + " ".join("RewardChoiceItemID%d" % i for i in range(1, 7)),
     "quest_template_addon": "ID AllowableClasses PrevQuestID NextQuestID ExclusiveGroup",
     "creature": "guid id map position_x position_y position_z spawntimesecs",
     "creature_template": "entry name faction rank minlevel maxlevel",
@@ -86,8 +88,9 @@ def insert(db, table, **row):
     )
 
 
-def realm(quests=None):
-    """The world's tables the class quest book reads, as SQLite."""
+def realm(quests=None, rewards=None):
+    """The world's tables the class quest book reads, as SQLite. `rewards` is
+    quest id -> its reward columns."""
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.execute("ATTACH ':memory:' AS acore_world")
@@ -110,6 +113,7 @@ def realm(quests=None):
             RewardSpell=spell,
             RequiredItemId1=item,
             RequiredItemCount1=1 if item else 0,
+            **(rewards or {}).get(qid, {}),
         )
         insert(db, "acore_world.quest_template_addon", ID=qid, AllowableClasses=classes)
         entry, guid, map_id, x, y, name = GIVERS[qid]
@@ -164,10 +168,10 @@ class LateHandIns(unittest.TestCase):
         discord.Client = object
         cls.bridge = fresh_import("bridge", discord=discord, pymysql=PYMYSQL)
 
-    def plan(self, seat, log, quests=None, done=(), **over):
+    def plan(self, seat, log, quests=None, done=(), rewards=None, **over):
         """(plan, book, member) of one level 60 seat, from the realm's rows."""
         class_id, race, (map_id, x, y) = seat
-        db = realm(quests)
+        db = realm(quests, rewards)
         self.addCleanup(db.close)
         for quest, status in log.items():
             insert(db, "character_queststatus", guid=7, quest=quest, status=status)
@@ -305,8 +309,8 @@ class LateHandIns(unittest.TestCase):
         )
 
     def test_a_full_seat_makes_room_and_keeps_what_the_hand_in_asks_for(self):
-        # The core refuses a reward it cannot store, so a full seat sells first,
-        # and never the item the hand-in delivers.
+        # The core refuses a reward it cannot store, so a full seat sells first
+        # for a quest that gives an item, and never the item the hand-in delivers.
         wanted, spare = 12843, 2589
         quests = dict(QUESTS)
         quests[CENARION_AID] = QUESTS[CENARION_AID][:-1] + (wanted,)
@@ -325,6 +329,7 @@ class LateHandIns(unittest.TestCase):
             (PRIEST, 8, BESIDE_OGTINC),
             {CENARION_AID: COMPLETE},
             quests=quests,
+            rewards={CENARION_AID: {"RewardItem1": 5178}},
             carried={7: stacks},
             free_slots={"Seatone": 0},
         )
@@ -333,6 +338,32 @@ class LateHandIns(unittest.TestCase):
             [c.guid for c in guildjobs._room_rows(member, stacks, None, book)], [52]
         )
         self.assertNotIn("51", " ".join(self.commands(plan)))
+
+    def full_seat(self, free=0, rewards=None):
+        """The commands of a seat beside its ender with nothing it may sell."""
+        plan, _book, _m = self.plan(
+            (PRIEST, 8, BESIDE_OGTINC),
+            {CENARION_AID: COMPLETE},
+            rewards={CENARION_AID: rewards or {}},
+            free_slots={"Seatone": free},
+        )
+        return self.commands(plan), plan.notes
+
+    def test_a_full_seat_hands_in_a_quest_that_gives_no_item(self):
+        # Recorded: a seat with no free slot landed for a quest like this one,
+        # was held for bag room it did not need, and went home with it.
+        commands, notes = self.full_seat()
+        self.assertEqual(commands, ["turnin quest:8254"])
+        self.assertFalse([n for n in notes if "has no room" in n])
+
+    def test_a_full_seat_is_held_for_an_item_the_quest_gives(self):
+        for rewards in ({"RewardItem1": 5178}, {"RewardChoiceItemID6": 5178}):
+            with self.subTest(rewards=rewards):
+                commands, notes = self.full_seat(rewards=rewards)
+                self.assertEqual(commands, [])
+                self.assertTrue([n for n in notes if "has no room" in n])
+                commands, _notes = self.full_seat(free=1, rewards=rewards)
+                self.assertEqual(commands, ["turnin quest:8254"])
 
 
 if __name__ == "__main__":
