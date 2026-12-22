@@ -12,6 +12,9 @@ THE POLICY, in priority order (the first rule that claims an item decides):
 
   1. An upgrade for anyone in the guild: equip it, or pass it to the
      guildmate it upgrades.                                        UPGRADE
+     One carried copy per member it upgrades (#4485): a holder's further
+     copies of the same piece fall to the rules below, as if they upgraded
+     nobody (`_is_further_copy`).
   2. Somebody could use it, or nobody could: the guild bank or the auction
      house, a listing the bot posts itself.                    BANK_OR_AUCTION
      A piece nobody can use that is soulbound cannot go to either, so it is
@@ -22,6 +25,12 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      (`decide`'s `auction_value` and `enchanters` judges). A worthwhile piece
      keeps BANK_OR_AUCTION, and so does a piece no enchanter can break down:
      it is never vendored.
+     One exit from the shelf: a common or uncommon recipe the item plan
+     has listed `FAILED_LISTINGS_BEFORE_VENDOR` times, each returned
+     unsold, goes to the vendor (the plan's R9 fallback). The policy asks
+     the `failed_listings` judge for the count and shelves the recipe
+     when the judge is absent or cannot answer, and a bound recipe never
+     lists, so it never falls back.
   3. Vendor only gray (quality 0) and junk.                           VENDOR
 
 `decide` is the whole policy: pure, rows in, a `Verdict` out. No MySQL, no
@@ -45,7 +54,7 @@ by itself: a listing is only ever one the bot posts from its own bags.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import bag_pressure
 
@@ -59,6 +68,7 @@ ROUTES = (VENDOR, UPGRADE, BANK_OR_AUCTION, DISENCHANT, HOLD)
 # item_template.Quality.
 POOR = 0
 COMMON = 1
+UNCOMMON = 2
 # item_template.class values the guild's trades and bags use: consumable,
 # container, gem, reagent, trade goods, recipe, quiver.
 _GUILD_USED_CLASSES = frozenset({0, 1, 3, 5, 7, 9, 11})
@@ -75,10 +85,18 @@ _SOULBOUND = 0x1  # item_instance.flags bit 1
 # clear over the vendor for the item plan to list at all, so a piece the plan
 # would not bother to list is not worth shelving either.
 TRASH_CEILING = 10_000
+# The item plan's recipe exit (itemplan rule R9, #3731): a recipe its holder
+# listed this many times, each listing returned unsold, falls back to the
+# vendor. Mirrors itemplan.FAILED_LISTINGS_BEFORE_VENDOR; the two constants
+# are one rule stated in two modules and must move together.
+FAILED_LISTINGS_BEFORE_VENDOR = 2
 # Bounded time a carried guildmate-upgrade piece waits for gear routing before
 # a member at or below the bag floor may vendor it (#3731). At 0 free slots the
 # guildmate UPGRADE keep yields immediately so hand-offs cannot deadlock.
 GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
+# item_template.InventoryType values one member can wear two of: finger,
+# trinket and one-hand weapon. A copy count allows each member two of these.
+_WORN_IN_PAIRS = frozenset({11, 12, 13})
 # Epic quality and above: floor relief never vendors epics.
 EPIC = 4
 
@@ -163,7 +181,13 @@ def _can_disenchant(row: dict) -> bool:
 
 
 def decide(
-    row: dict, guild_classes, upgrade=None, auction_value=None, enchanters=None
+    row: dict,
+    guild_classes,
+    upgrade=None,
+    auction_value=None,
+    enchanters=None,
+    failed_listings=None,
+    copies=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -178,6 +202,15 @@ def decide(
     enchanters, None or empty when there are none. Both are asked only for an
     unbound, disenchantable piece, and without them it is shelved, never broken
     down: a missing judge never turns a piece into trash.
+    `failed_listings(row)` is how many auction listings of this instance were
+    applied and came back unsold, None when that could not be read; it is
+    asked only for an unbound common or uncommon recipe with a vendor price,
+    and without it the recipe is shelved: a missing judge never vendors a
+    recipe either.
+    `copies(row)` is every copy of this piece in the holder's own bags, this
+    one included, each with `item_guid`, `instance_flags` and `bonding`, or
+    None when they could not be read; it is asked only for a piece that
+    upgrades somebody, and without it every copy counts as an upgrade.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -215,16 +248,22 @@ def decide(
         # a soulbound piece has no known holder class). Unknown is not "nobody".
         return Verdict(HOLD, "the guild's classes could not be read")
     if equipment and _wearable(row, guild_classes):
-        return _wearable_verdict(row, quality, upgrade, auction_value, enchanters)
+        return _wearable_verdict(
+            row, quality, upgrade, auction_value, enchanters, copies
+        )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
+    if _int(row.get("item_class")) == _RECIPE_CLASS:
+        fallback = _recipe_vendor_fallback(row, failed_listings)
+        if fallback is not None:
+            return fallback
     if _int(row.get("item_class")) in _GUILD_USED_CLASSES:
         return _shelve(row, "the guild's trades use it", usable=True)
     return _shelve(row, "no guild member can use it", False, auction_value, enchanters)
 
 
 def _wearable_verdict(
-    row: dict, quality: int, upgrade, auction_value=None, enchanters=None
+    row: dict, quality: int, upgrade, auction_value=None, enchanters=None, copies=None
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
@@ -235,8 +274,49 @@ def _wearable_verdict(
         # only upgrade the member who holds it, who equips it themselves.
         holder = row.get("holder")
         wanted = tuple(name for name in wanted if holder and name == holder)
+    if wanted and _is_further_copy(row, wanted, copies):
+        rest = _unwanted_verdict(row, quality, auction_value, enchanters)
+        return replace(rest, why="a further copy of a piece already kept; " + rest.why)
     if wanted:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
+    return _unwanted_verdict(row, quality, auction_value, enchanters)
+
+
+def _is_further_copy(row: dict, wanted, copies) -> bool:
+    """Do the holder's other copies already serve every member `row` upgrades?
+
+    One copy is kept per member in `wanted`, two of a piece worn in pairs. A
+    soulbound copy can serve only its holder, so it is kept for the holder
+    first, and every other member is served by a copy that can still be handed
+    on. Within each kind the lowest guid is kept, so every caller names the
+    same copies. A list that could not be read, that leaves this copy out, or
+    that holds a copy with an unread fact makes nothing a further copy.
+    """
+    found = copies(row) if copies is not None else None
+    guid = _int(row.get("item_guid"))
+    bound, free = [], []
+    for copy in found or ():
+        copy_guid = _int(copy.get("item_guid"))
+        if copy_guid is None or None in (
+            _int(copy.get("instance_flags")),
+            _int(copy.get("bonding")),
+        ):
+            return False
+        (bound if is_bound(copy) else free).append(copy_guid)
+    if guid is None or guid not in bound + free:
+        return False
+    each = 2 if _int(row.get("inventory_type")) in _WORN_IN_PAIRS else 1
+    own = each if row.get("holder") in wanted else 0
+    others = each * sum(1 for name in wanted if name != row.get("holder"))
+    if guid in bound:
+        return guid in sorted(bound)[own:]
+    return guid in sorted(free)[others + max(0, own - len(bound)) :]
+
+
+def _unwanted_verdict(
+    row: dict, quality: int, auction_value=None, enchanters=None
+) -> Verdict:
+    """A piece some guild class could wear that upgrades nobody now."""
     if quality == COMMON:
         return Verdict(VENDOR, "a common piece nobody would wear over their own")
     if is_bound(row) and not _holder_grows_into(row):
@@ -309,6 +389,35 @@ def _truly_trash(row: dict, auction_value, enchanters):
     # is not caught here.
     skills = enchanters() if enchanters is not None else None
     return _breakable_by(row, skills)
+
+
+def _recipe_vendor_fallback(row: dict, failed_listings):
+    """The item plan's R9 exit, honored at the write gate (#3731).
+
+    The plan routes a recipe nobody in the guild can reach to the auction
+    house and, after FAILED_LISTINGS_BEFORE_VENDOR listings came back
+    unsold, to SELL_VENDOR. This policy shelved every recipe as
+    BANK_OR_AUCTION, so that route could never be written and the recipe
+    filled the bags for ever. A bound recipe never lists, so it never
+    falls back; R9 lists only common or uncommon recipes, so a rare or
+    better one banks here (a raid recipe is never sold); a recipe with no
+    vendor price gains nothing at the counter; an unread count shelves
+    the recipe (fail closed).
+    """
+    if failed_listings is None or is_bound(row):
+        return None
+    if (_int(row.get("quality")) or 0) > UNCOMMON:
+        return None
+    if (_int(row.get("sell_price")) or 0) <= 0:
+        return None
+    failed = _int(failed_listings(row))
+    if failed is None or failed < FAILED_LISTINGS_BEFORE_VENDOR:
+        return None
+    return Verdict(
+        VENDOR,
+        "unsold after %d auction listings: the item plan's vendor fallback (R9)"
+        % failed,
+    )
 
 
 def _shelve(

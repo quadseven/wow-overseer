@@ -1358,6 +1358,85 @@ class StandstillInRosterAndStuck(unittest.TestCase):
         self.assertEqual([m["name"] for m in view["members"]], ["StillOne"])
         self.assertEqual(view["members"][0]["kind"], "standstill")
 
+    def test_standstill_blocker_names_no_job_offered(self):
+        since = NOW - standstill.STILL_MINUTES * 60
+        anchor = {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW}
+        member = {
+            "name": "StillOne",
+            "doing": "Idle",
+            "waiting": "no errand and no hold found",
+            "online": True,
+            "life": "alive",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertIsNotNone(found)
+        self.assertIn("no job offered", found["blocker"])
+
+    def test_standstill_blocker_carries_why_the_pass_started_nothing(self):
+        # The guild jobs pass keeps its reason beside the anchor (#4431).
+        anchor = {
+            "map_id": 530,
+            "zone_id": 3430,
+            "since": NOW - standstill.STILL_MINUTES * 60,
+            "seen": NOW,
+            "why": "class quest: waits: 6 guild job steps per guild per pass",
+        }
+        member = {
+            "online": True,
+            "life": "alive",
+            "zone": "Eversong Woods",
+            "doing": "Idle",
+            "waiting": "",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertEqual(
+            found["blocker"],
+            "Stood still in Eversong Woods for 1 hour: no job offered (class quest: "
+            "waits: 6 guild job steps per guild per pass).",
+        )
+
+    def test_standstill_blocker_names_fighting_in_place(self):
+        since = NOW - standstill.STILL_MINUTES * 60
+        anchor = {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW}
+        member = {
+            "name": "StillOne",
+            "doing": "Fighting",
+            "waiting": "the fight to end",
+            "online": True,
+            "life": "alive",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertIsNotNone(found)
+        self.assertIn("fighting in place", found["blocker"])
+
+    def test_standstill_blocker_names_class_quest_hold(self):
+        since = NOW - standstill.STILL_MINUTES * 60
+        anchor = {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW}
+        member = {
+            "name": "StillOne",
+            "doing": "Last class quest hold: waiting for the ask",
+            "waiting": "",
+            "online": True,
+            "life": "alive",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertIsNotNone(found)
+        self.assertIn("class-quest hold", found["blocker"])
+
+    def test_standstill_blocker_names_bag_floor(self):
+        since = NOW - standstill.STILL_MINUTES * 60
+        anchor = {"map_id": 530, "zone_id": 3430, "since": since, "seen": NOW}
+        member = {
+            "name": "StillOne",
+            "doing": "Idle",
+            "waiting": "bag room could not be freed",
+            "online": True,
+            "life": "alive",
+        }
+        found = members.standstill_entry(member, anchor, NOW)
+        self.assertIsNotNone(found)
+        self.assertIn("bag floor", found["blocker"])
+
     def test_standstill_anchors_handles_none_reader_and_persisted_memo_rows(self):
         self.assertEqual(
             members._standstill_anchors(types.SimpleNamespace(read=None)), {}

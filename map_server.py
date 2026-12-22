@@ -8047,7 +8047,9 @@ class Handler(BaseHTTPRequestHandler):
 
         The groups in flight, the last thirty that ended with their outcomes,
         and each (dungeon, band, composition) record the coordinator learns
-        from. No parameters: it is one realm's guild runs. A world without the
+        from; `resting`, the doors a guild is not asking for now because it
+        keeps losing there, with the runs that decided it and when the rest
+        ends. No parameters: it is one realm's guild runs. A world without the
         table (the bridge creates it) answers empty rather than 503; any other
         failed read is _answer's 503.
         """
@@ -8055,6 +8057,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = guildrun.page(guildrun.recent(rd, n=GUILD_RUNS_LIMIT))
         # Why each run that came back went the way it did.
         guildrun.with_stories(rd, payload["recent"])
+        payload["resting"] = guildrun.resting_doors(rd)
         return 200, payload
 
     @_get_route("guild seats query failed", default=str)

@@ -248,7 +248,7 @@ class ReservedWordTest(unittest.TestCase):
 
         here = pathlib.Path(__file__).resolve().parent.parent
         offenders = []
-        for path in sorted(here.glob("*.py")):
+        for path in sorted([*here.glob("*.py"), *here.glob("fixprobes/*.py")]):
             for sql in self._sql_strings(path):
                 for word in self.RESERVED:
                     # Bare use: the word with no backtick immediately before it.

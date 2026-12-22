@@ -1080,43 +1080,16 @@ def _stranded_seat(facts: Facts, current: Seat | None, name: str) -> Step:
 # A lockpicker row ends between runs once the family opens the lock itself,
 # the door changes, or its guest is lost with no other lockpicker free.
 LOCKPICKING = 633
-ROGUE = 4
 # The reason of every lockpicker row starts with this.
 LOCK_MARK = "lockpick: "
 
 
-@dataclass(frozen=True)
-class Lock:
-    """A gate inside a dungeon that opens for a party member carrying `item`
-    or a rogue at Lockpicking `skill`."""
-
-    item: int
-    skill: int
-    gate: str
-    key_name: str
-
-
-# By the dungeon's map id (guildrun.Door.map_id). Blackrock Depths: the
-# Shadowforge Gate (gameobject 170559) and the other Shadowforge gates take
-# the Shadowforge Key (11000) or Lockpicking 250.
-LOCKS = {
-    230: Lock(11000, 250, "the Shadowforge Gate", "the Shadowforge Key"),
-}
-
-
-def lock_of(door) -> Lock | None:
-    """The lock inside `door`'s dungeon the party must open, or None."""
-    if door is None:
-        return None
-    return LOCKS.get(int(getattr(door, "map_id", 0) or 0))
-
-
-def opens(member: guildrun.Member, lock: Lock) -> bool:
-    """Whether `member` gets `lock` open: it carries the key, or it is a rogue
-    at the lock's Lockpicking."""
-    if lock.item in (member.keys or ()):
-        return True
-    return int(member.class_id) == ROGUE and int(member.lockpicking) >= lock.skill
+# The locks and who opens them are guildrun's: a guild party reads them too
+# (guildsocial, #4101).
+Lock = guildrun.Lock
+LOCKS = guildrun.LOCKS
+lock_of = guildrun.lock_of
+opens = guildrun.opens_lock
 
 
 def is_lock(seat: Seat | None) -> bool:
@@ -1158,12 +1131,6 @@ def _pickers(facts: Facts, seat: str, out_level: int, levels, lock: Lock) -> lis
     return [m for m in found if opens(m, lock)]
 
 
-def _lock_words(guest: guildrun.Member, lock: Lock) -> str:
-    if lock.item in (guest.keys or ()):
-        return "%s carries %s" % (guest.name, lock.key_name)
-    return "%s picks %s (Lockpicking %d)" % (guest.name, lock.gate, guest.lockpicking)
-
-
 def _lock_swap(
     facts: Facts, current: Seat, seat: str, lost: bool = False
 ) -> Step | None:
@@ -1202,7 +1169,7 @@ def _lock_swap(
     reason = "%s%s sits out; %s, so %s takes the %s seat at %s from %s" % (
         mark,
         current.out_name,
-        _lock_words(picker, lock),
+        guildrun.lock_words(picker, lock),
         picker.name,
         current.seat or seat,
         facts.door.keyword,
@@ -1311,7 +1278,7 @@ def _lock_seat_new(facts: Facts, lock: Lock, unmet: str) -> Step:
     reason = "%s%s; %s, so %s sits out and %s takes the dps seat at %s" % (
         LOCK_MARK,
         unmet,
-        _lock_words(picker, lock),
+        guildrun.lock_words(picker, lock),
         out.name,
         picker.name,
         facts.door.keyword,

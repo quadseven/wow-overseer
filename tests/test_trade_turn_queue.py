@@ -764,5 +764,59 @@ class TheCampaignPassHidesTheFamilyFromTravelDuringATurn(unittest.TestCase):
         self.assertEqual([[]], seen)
 
 
+class AFinishedTurnDoesNotKeepAStaleYield(unittest.TestCase):
+    """A yielded family whose last turn is finished still gets its next turn
+    at the ceiling (#2413).
+
+    Live 2026-12-19: Grug and Zug both stored `yielded: true` with a queued run
+    that had not opened for days, and their last turn rows were finished. The
+    handoff of #3867 cleared a yield only for a LIVE turn, so a finished turn
+    plus a stored yield took no new turn: the smiths never got a craft window.
+    """
+
+    def finished(self):
+        w = TurnWorld()
+        w.run_pass()
+        w.last_end = RUN_END
+        w.run_pass()  # the turn starts
+        w.clock.now += SECONDS + 1
+        w.run_pass()  # and is spent
+        self.assertTrue(w.turns["Zug"].over)
+        self.finished_at = w.turns["Zug"].finished_at
+        # The profession loop yielded again for the queued run that never
+        # opens, and the queue's job stands on the family.
+        w.yielded.add("Zug")
+        w.held.clear()
+        for row in w.family("Zug"):
+            row["job"] = "dungeon:ragefire"
+        return w
+
+    def test_a_finished_turn_past_the_ceiling_takes_a_new_turn(self):
+        w = self.finished()
+        w.clock.now = self.finished_at + tradeturn.OWNED_CEILING_SECONDS + 1
+        lines = w.run_pass()
+        self.assertEqual(jobs.DEFAULT, w.zug()["job"])
+        self.assertIn("Zug", w.held)
+        self.assertNotIn("Zug", w.yielded)
+        self.assertTrue(any("queue -> trade" in line for line in lines), lines)
+
+    def test_a_run_inside_keeps_the_queue_job(self):
+        w = self.finished()
+        w.mid_run = True
+        w.clock.now = self.finished_at + tradeturn.OWNED_CEILING_SECONDS + 1
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        self.assertNotIn("Zug", w.held)
+        self.assertIn("Zug", w.yielded)
+
+    def test_a_finished_turn_inside_its_cooldown_keeps_the_yield(self):
+        w = self.finished()
+        w.clock.now = self.finished_at + tradeturn.OWNED_CEILING_SECONDS - 1
+        w.run_pass()
+        self.assertEqual("dungeon:ragefire", w.zug()["job"])
+        self.assertNotIn("Zug", w.held)
+        self.assertIn("Zug", w.yielded)
+
+
 if __name__ == "__main__":
     unittest.main()

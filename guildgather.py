@@ -6,11 +6,17 @@ ten roster family characters and to nobody else: on the dev realm 9,820 of
 9,871 such command rows were written for five names. A raid seat outside the
 two families that holds Herbalism or Mining therefore has no one telling its AI
 to pick a node up as it quests or travels. `gather` puts a node in the loot
-stack and `loot` walks to it (goals.GATHER_STRATEGIES), so both are needed, and
-both are rebuilt from defaults on every login, so the grant is re-asserted.
+stack and `loot` walks to it (goals.GATHER_STRATEGIES), so both are needed.
+
+WHO LACKS THEM (#4490). Both are among the bot module's default strategies, and a
+login gives the defaults to a seat with no saved list. A seat with a saved list gets
+that list at login instead, so only a seat whose saved list lacks one of them is
+sent a command. Told every half hour whatever it had, the seats were sent 10,012
+commands in a week and not one changed anything; each saved the seat's whole list,
+also while a hold had `new rpg` off, and the seat lost it for good.
 
 WHAT IT DECIDES. Of the 70 approved raid seats that are not family members, who
-is sent the pair now: a bot-driven seat under level 60 that holds a gathering
+is sent what it lacks now: a bot-driven seat under level 60 that holds a gathering
 trade it can still raise, standing in the open world, out of combat, alive and
 in no group. A grouped seat keeps its formation (a pull to a node would scatter
 a party), an instance is a run, and a level 60 seat is left to its own jobs.
@@ -19,8 +25,8 @@ seat already does, so it costs no levelling time. It never stands a strategy
 down; a seat that qualifies again is simply told again.
 
 NORTH STAR. Nothing here grants, teaches, gives or teleports. The only rows are
-`nc +gather` and `nc +loot`, the strategies a player turns on. Skinning has no
-node, so it does not qualify a seat.
+an `nc` command with `gather` and `loot`, the strategies a player turns on.
+Skinning has no node, so it does not qualify a seat.
 
 PURE: rows in, rows out. The bridge reads the seats, writes the rows and keeps
 the clock. ON unless `GUILD_GATHER` is `off`.
@@ -43,8 +49,8 @@ NODE_SKILLS = (HERBALISM, MINING)
 LEVEL_CAP = 60
 # The top rank of a trade: nothing left to gain from a node.
 SKILL_CAP = 300
-# A grant lasts until a login, which is not seen here, so it is told again on
-# this cadence; the game ignores a strategy already present.
+# A command saves the seat's list, so a seat told once lacks nothing on the next
+# pass. One whose command came to nothing is told again on this cadence.
 REASSERT_SECONDS = 30 * 60
 PER_PASS = 40
 
@@ -86,6 +92,8 @@ class Seat:
     in_combat: bool
     race: int = 0
     zone_id: int = 0
+    # Its saved non-combat strategies ("+chat,+gather,..."), None when it has none.
+    saved: str | None = None
 
 
 def enabled(env=None) -> bool:
@@ -140,8 +148,20 @@ def refusal(seat: Seat) -> str:
     return ""
 
 
+def lacking(seat: Seat) -> str:
+    """The one command that gives the seat what its saved list lacks of
+    goals.GATHER_STRATEGIES, "" when it lacks nothing. One command, because the
+    module works off one `nc` command a poll and saves the list on each."""
+    if seat.saved is None:
+        return ""
+    saved = {item.strip() for item in seat.saved.split(",")}
+    items = [command.split(" ", 1)[1] for command in goals.GATHER_STRATEGIES]
+    missing = [item for item in items if item not in saved]
+    return "nc " + ",".join(missing) if missing else ""
+
+
 def plan(seats, seen: dict, now: float) -> list:
-    """(name, command, source) rows for the seats owed the pair, and `seen`
+    """(name, command, source) rows for the seats that lack a strategy, and `seen`
     updated in place with the time each was told. A seat told within
     REASSERT_SECONDS is skipped; a pass tells at most PER_PASS seats."""
     rows = []
@@ -149,12 +169,13 @@ def plan(seats, seen: dict, now: float) -> list:
     for seat in sorted(seats, key=lambda s: s.name):
         if told >= PER_PASS:
             break
-        if refusal(seat):
+        command = lacking(seat)
+        if not command or refusal(seat):
             continue
         last = seen.get(seat.name)
         if last is not None and now - last < REASSERT_SECONDS:
             continue
         seen[seat.name] = now
         told += 1
-        rows.extend((seat.name, cmd, SOURCE) for cmd in goals.GATHER_STRATEGIES)
+        rows.append((seat.name, command, SOURCE))
     return rows
