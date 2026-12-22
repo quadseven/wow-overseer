@@ -544,14 +544,11 @@ def recent_walkers(
             continue
         who = str(row.get("target_name") or source.split(":", 1)[1])
         result = _result_of(row)
-        window = min(minutes, KNIGHT_COOLDOWN_MINUTES) if who in knights else minutes
-        if _passing_refusal(row):
-            window = min(window, TRANSIENT_RETRY_MINUTES)
         age = _int(row.get("age"), 10**9)
         order = (age, -_int(row.get("id")))
         if who not in newest or order < newest[who][0]:
             newest[who] = (order, row, result)
-        if age <= window and (who in knights or not _is_no_trainer_refusal(result)):
+        if age <= _pause_minutes(row, result, minutes, who in knights):
             out.add(who)
     if walkers is not None:
         levels = levels or {}
@@ -559,6 +556,15 @@ def recent_walkers(
             if _holds_walk(result, row, levels.get(who), walkers.get(who)):
                 out.add(who)
     return out
+
+
+def _pause_minutes(row, result, minutes, knight) -> int:
+    """How long after this row its member is not walked again, -1 for not at all
+    (recent_walkers says why)."""
+    if _is_no_trainer_refusal(result) and not knight:
+        return -1
+    pause = min(minutes, KNIGHT_COOLDOWN_MINUTES) if knight else minutes
+    return min(pause, TRANSIENT_RETRY_MINUTES) if _passing_refusal(row) else pause
 
 
 def _same_level(row, level) -> bool:
