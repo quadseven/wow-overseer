@@ -178,7 +178,9 @@ class EveryPassAsksIt(unittest.TestCase):
 
 class TheBridge(unittest.TestCase):
     def setUp(self):
-        fresh = mock.patch.dict(bridge._CROSSINGS_HELD, {"at": None, "holds": {}})
+        fresh = mock.patch.dict(
+            bridge._CROSSINGS_HELD, {"asked": None, "read": None, "rows": {}}
+        )
         fresh.start()
         self.addCleanup(fresh.stop)
 
@@ -210,17 +212,40 @@ class TheBridge(unittest.TestCase):
     def test_what_was_held_stays_held_while_the_rows_cannot_be_read(self):
         rows = mock.Mock(return_value=[ended("Amber", 30), ended("Amber", 90)])
         self.gate(rows, self.step("Amber"))
-        bridge._CROSSINGS_HELD["at"] -= bridge.CROSSINGS_HELD_SECONDS
+        self.later(bridge.CROSSINGS_HELD_SECONDS)
         down = mock.Mock(side_effect=bridge.pymysql.err.OperationalError("gone"))
         self.assertTrue(self.gate(down, self.step("Amber")))
         self.assertEqual(down.call_count, 1)
 
-    def test_every_source_that_crosses_is_read(self):
-        rows = mock.Mock(return_value=[])
+    def later(self, seconds):
+        for key in ("asked", "read"):
+            bridge._CROSSINGS_HELD[key] -= seconds
+
+    def test_the_whole_read_is_made_once_and_then_only_what_just_ended(self):
+        reads = []
+
+        def rows(_cur, what, sql, params):
+            self.assertEqual(sql.replace("%%", "").count("%s"), len(params))
+            reads.append((what, params))
+            first = len(reads) == 1
+            return [ended("Amber", 30)] if first else [ended("Amber", 90)]
+
+        self.assertFalse(self.gate(rows, self.step("Amber")))
+        self.later(bridge.CROSSINGS_HELD_SECONDS)
+        # The one read before still counts beside the one that just ended.
+        self.assertTrue(self.gate(rows, self.step("Amber")))
+        self.later(classquest.CROSS_OPEN_SECONDS)
+        # Too long since the last read to know what ended in between.
         self.gate(rows, self.step("Amber"))
-        _cur, _what, sql, params = rows.call_args.args
-        self.assertEqual(sql.count("%s"), len(params))
-        self.assertEqual(set(params[:-1]), set(guildjobs.CROSS_ACTIONS))
+        whole, just, again = reads
+        self.assertEqual(
+            [what for what, _params in reads],
+            ["ended crossings", "just ended crossings", "ended crossings"],
+        )
+        self.assertEqual(set(whole[1][:-1]), set(guildjobs.CROSS_ACTIONS))
+        self.assertEqual(whole, again)
+        # A crossing begun just before the last read has ended by this one.
+        self.assertGreaterEqual(just[1][0], 2 * classquest.CROSS_OPEN_SECONDS)
 
 
 if __name__ == "__main__":

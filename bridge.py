@@ -44927,42 +44927,70 @@ def _crossings_open():
     return None
 
 
-# THE CROSSINGS THAT RAN OUT OF TIME (crosshold.py). Keyed on each member's own
-# sources, for the (source, created_at) index: by status it read 160,000 rows and
-# took 17 s on the dev realm, and this way 2 s for five days of every member.
+# THE CROSSINGS THAT RAN OUT OF TIME (crosshold.py). Read in full once, when the
+# bridge starts: about 0.2 s on the dev realm. Only a guild's or a family's member
+# crosses by these passes, so only their names are read, each by its own sources.
+# The collation is the source column's, or the join cannot use its index.
 _CROSSINGS_ENDED_SQL = (
     "SELECT o.id, o.target_name, o.command, o.status, o.detail, "
     "UNIX_TIMESTAMP(o.updated_at) AS ended FROM ("
+    "SELECT c.name FROM guild_member gm JOIN characters c ON c.guid = gm.guid "
+    "UNION SELECT r.name FROM overseer_roster r) m JOIN ("
     # One for each of guildjobs.CROSS_ACTIONS.
     "SELECT %s AS action UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s "
-    "UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s"
-    ") a JOIN overseer_snapshot s "
-    "JOIN overseer_command o FORCE INDEX (idx_source_created) "
-    "ON o.source = CONCAT('guildjobs:', a.action, ':', s.name) "
+    "UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s) a "
+    "STRAIGHT_JOIN overseer_command o FORCE INDEX (idx_source_created) "
+    "ON o.source = CONCAT('guildjobs:', a.action, ':', m.name) "
+    "COLLATE utf8mb4_0900_ai_ci "
     "AND o.created_at > NOW() - INTERVAL %s DAY "
     "WHERE o.status IN ('applied', 'unchanged')"
 )
+# After that, the crossings that may have ended since: the module ends one within
+# CROSS_OPEN_SECONDS, so it began in the last hour or so. Some 5 ms.
+_CROSSINGS_JUST_ENDED_SQL = (
+    "SELECT id, target_name, command, status, detail, "
+    "UNIX_TIMESTAMP(updated_at) AS ended FROM overseer_command "
+    "WHERE created_at > NOW() - INTERVAL %s SECOND "
+    "AND source LIKE 'guildjobs:%%-cross:%%' AND status IN ('applied', 'unchanged')"
+)
 # A held crossing is held for hours, so its rows are read this often at most.
 CROSSINGS_HELD_SECONDS = 120.0
-_CROSSINGS_HELD = {"at": None, "holds": {}}
+_CROSSINGS_HELD: dict = {"asked": None, "read": None, "rows": {}}
 
 
 def _crossings_held() -> dict:
-    """(name, command) -> why that crossing waits (crosshold.holds). The last
-    answer stands while the rows cannot be read."""
+    """(name, command) -> why that crossing waits (crosshold.holds). The rows read
+    before stand while they cannot be read again."""
     now = time.monotonic()
-    at = _CROSSINGS_HELD["at"]
-    if at is None or now - at >= CROSSINGS_HELD_SECONDS:
-        _CROSSINGS_HELD["at"] = now
+    asked = _CROSSINGS_HELD["asked"]
+    if asked is None or now - asked >= CROSSINGS_HELD_SECONDS:
+        _CROSSINGS_HELD["asked"] = now
         try:
-            with _connect() as conn, conn.cursor() as cur:
-                rows = _job_read(cur, "ended crossings", _CROSSINGS_ENDED_SQL,
-                                 (*sorted(guildjobs.CROSS_ACTIONS), crosshold.READ_DAYS))
-            _CROSSINGS_HELD["holds"] = crosshold.holds(rows, time.time())
+            _read_ended_crossings(now)
         except pymysql.err.MySQLError:
             log.warning("crossings: the ended crossings are unread; those held "
                         "before stay held", exc_info=True)
-    return _CROSSINGS_HELD["holds"]
+    return crosshold.holds(_CROSSINGS_HELD["rows"].values(), time.time())
+
+
+def _read_ended_crossings(now: float) -> None:
+    """Add the crossings that ended since the last read, or read them all when
+    there was none within CROSS_OPEN_SECONDS."""
+    open_for = int(classquest.CROSS_OPEN_SECONDS)
+    read = _CROSSINGS_HELD["read"]
+    just = read is not None and now - read < open_for
+    with _connect() as conn, conn.cursor() as cur:
+        if just:
+            rows = _job_read(cur, "just ended crossings", _CROSSINGS_JUST_ENDED_SQL,
+                             (2 * open_for,))
+        else:
+            rows = _job_read(cur, "ended crossings", _CROSSINGS_ENDED_SQL,
+                             (*sorted(guildjobs.CROSS_ACTIONS), crosshold.READ_DAYS))
+    oldest = time.time() - crosshold.READ_DAYS * 86400
+    known = {**(_CROSSINGS_HELD["rows"] if just else {}), **{r["id"]: r for r in rows}}
+    _CROSSINGS_HELD["rows"] = {
+        i: r for i, r in known.items() if float(r["ended"]) >= oldest}
+    _CROSSINGS_HELD["read"] = now
 
 
 async def _cross_slots_now():
