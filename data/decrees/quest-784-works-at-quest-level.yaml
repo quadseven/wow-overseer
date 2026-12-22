@@ -1,0 +1,94 @@
+# Quest 784 "Vanquish the Betrayers": Grakk, held at the quest's level (7) with
+# the quest in its log, starts beside Gar'Thok and works it to a hand-in.
+# Written for #3676: the quest's take band (minimum level 3, and the quester's
+# own over- and under-level gates) sits under every live quester, so only a
+# proving world can show the live box.
+#
+# This repins quest-784-at-quest-level, which was disproven on both arms with
+# one ledger check at 45 minutes, so a failed arm could not say which of the
+# quest's three kill objectives never moved. A fresh id is required: the
+# disproven result holds the shipped id, and the due selector will not re-run
+# it as-is. Three end checks now come before the ledger check and name the
+# stalling step: the sailors (objective 1), the marines (objective 2), then
+# Benedict (objective 3). Each also counts a rewarded row, because a hand-in
+# removes the quest's status row and its counters with it. The window goes
+# from 45 minutes to one hour as headroom: the failed arms carried no
+# intermediate counts, so nothing showed 45 minutes to be too short or enough.
+decree: v1
+id: quest-784-works-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3676, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "1bcd39c927e1882975726c6c88ad952cf1ad8db8"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Grakk
+    set: {alive: true, level: 7, quests: {784: incomplete}, at: {creature: "Gar'Thok"}, free_backpack_slots: 2}
+    ceiling: "level 7 to 7, quest 784 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Grakk, quest: 784}
+  - at: 0s
+    roster: {who: Grakk, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-784-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Grakk AND quest = 784 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grakk' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: objective-3128-moved
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 784)
+           + (SELECT COUNT(*) FROM character_queststatus
+              WHERE guid = @Grakk AND quest = 784 AND mobcount1 >= 1)
+    expect: {scalar: ">= 1"}
+  - name: objective-3129-moved
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 784)
+           + (SELECT COUNT(*) FROM character_queststatus
+              WHERE guid = @Grakk AND quest = 784 AND mobcount2 >= 1)
+    expect: {scalar: ">= 1"}
+  - name: objective-3192-moved
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 784)
+           + (SELECT COUNT(*) FROM character_queststatus
+              WHERE guid = @Grakk AND quest = 784 AND mobcount3 >= 1)
+    expect: {scalar: ">= 1"}
+  - name: quest-784-was-handed-in
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Grakk AND quest = 784
+    expect: {scalar: ">= 1"}
+  - name: quest-784-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 784 AND guid = @Grakk AND state = 'completed'
+    expect: {scalar: ">= 1"}

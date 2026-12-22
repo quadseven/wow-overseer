@@ -21,6 +21,7 @@ def seat(name="Durg", level=40, herb=0, mining=0, **kw):
         grouped=False,
         in_instance=False,
         in_combat=False,
+        saved="+chat,+quest",
     )
     base.update(kw)
     return gg.Seat(name=name, level=level, skills={182: herb, 186: mining}, **base)
@@ -96,11 +97,27 @@ class OtherSidesGround(unittest.TestCase):
 
 
 class Rows(unittest.TestCase):
-    def test_the_pair_goes_in_the_order_the_family_gets_it(self):
+    def test_the_pair_goes_as_one_command_in_the_order_the_family_gets_it(self):
         rows = gg.plan([seat(herb=3)], {}, now=1000.0)
-        self.assertEqual(
-            [("Durg", c, gg.SOURCE) for c in goals.GATHER_STRATEGIES], rows
-        )
+        self.assertEqual([("Durg", "nc +gather,+loot", gg.SOURCE)], rows)
+        self.assertEqual(goals.GATHER_STRATEGIES, ("nc +gather", "nc +loot"))
+
+    def test_a_seat_whose_saved_list_has_both_is_sent_nothing(self):
+        """10,012 commands in a week changed nothing and saved the list (#4490)."""
+        seen = {}
+        both = seat(herb=3, saved="+chat,+gather,+grind,+loot,+quest")
+        self.assertEqual([], gg.plan([both], seen, now=0.0))
+        self.assertEqual({}, seen)
+
+    def test_a_seat_with_no_saved_list_has_both_by_default(self):
+        self.assertEqual([], gg.plan([seat(herb=3, saved=None)], {}, now=0.0))
+
+    def test_only_what_the_saved_list_lacks_is_sent(self):
+        rows = gg.plan([seat(herb=3, saved="+chat,+gather")], {}, now=0.0)
+        self.assertEqual([("Durg", "nc +loot", gg.SOURCE)], rows)
+
+    def test_a_strategy_whose_name_holds_the_word_is_not_the_strategy(self):
+        self.assertEqual("nc +gather,+loot", gg.lacking(seat(saved="+loot all")))
 
     def test_a_seat_granted_recently_is_not_told_again(self):
         again = gg.plan([seat(herb=3)], {"Durg": 1000.0}, now=1000.0 + 60)
@@ -110,19 +127,19 @@ class Rows(unittest.TestCase):
         later = gg.plan(
             [seat(herb=3)], {"Durg": 1000.0}, now=1000.0 + gg.REASSERT_SECONDS + 1
         )
-        self.assertEqual(2, len(later))
+        self.assertEqual(1, len(later))
 
     def test_a_pass_is_capped(self):
         seats = [seat(name="S%d" % i, herb=3) for i in range(gg.PER_PASS + 5)]
         names = {r[0] for r in gg.plan(seats, {}, now=0.0)}
         self.assertEqual(gg.PER_PASS, len(names))
 
-    def test_three_passes_inside_the_window_write_the_pair_once(self):
+    def test_three_passes_inside_the_window_write_one_command_each(self):
         seen, written = {}, 0
         seats = [seat(name="S%d" % i, herb=3) for i in range(30)]
         for k in range(3):
             written += len(gg.plan(seats, seen, now=600.0 * k))
-        self.assertEqual(30 * len(goals.GATHER_STRATEGIES), written)
+        self.assertEqual(30, written)
 
     def test_the_grant_is_recorded_for_the_next_pass(self):
         seen = {}

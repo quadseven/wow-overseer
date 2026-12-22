@@ -30,6 +30,7 @@ Pinned here against fakes:
 import ast
 import asyncio
 import dataclasses
+import functools
 import pathlib
 import types
 import unittest
@@ -57,9 +58,9 @@ NAMES = ["Oz", "Uzza", "Zork", "Zrog", "Zug"]
 
 
 def economy(aim):
-    return aim in ("vendor", "repair", "auctioneer") or (
-        aim.startswith("at:") or aim.isdigit()
-    )
+    # bridge.ECONOMY_ERRANDS, a point, or a creature entry.
+    keywords = ("vendor", "banker", "repair", "guild banker", "auctioneer")
+    return aim in keywords or aim.startswith("at:") or aim.isdigit()
 
 
 def retaskable(aim):
@@ -68,8 +69,15 @@ def retaskable(aim):
     return ("", aim)
 
 
+@functools.lru_cache(maxsize=1)
+def _bridge_nodes():
+    """bridge.py's nodes, parsed once: a parse for each loaded function cost
+    this module minutes."""
+    return tuple(ast.walk(ast.parse(BRIDGE)))
+
+
 def _function(name):
-    for node in ast.walk(ast.parse(BRIDGE)):
+    for node in _bridge_nodes():
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name == name
@@ -395,6 +403,8 @@ class FakeWorld:
         # `bridge._TOWN_FIRST_SINCE`: when the queue first held this family.
         self.town_first_since = {}
         self.writes = []
+        # `bridge._ALONE_AIMS`: what an individual town pass last wrote.
+        self.alone_aims = {}
 
     def pending(self):
         return {
@@ -453,9 +463,11 @@ class FakeWorld:
         return True
 
 
-def _bridge_self(world, clock, log, floor_release=None):
+def _bridge_self(world, clock, log, floor_release=None, bags=None):
     ns = _load(
         [
+            "_campaign_bags",
+            "_bag_hold_last_stuck",
             "_campaign_owns_travel",
             "_staging_campaign",
             "_held_in_town",
@@ -467,6 +479,7 @@ def _bridge_self(world, clock, log, floor_release=None):
             "bag_pressure": bag_pressure,
             "_town_first_hold": world.town_first_hold,
             "_TOWN_FIRST_SINCE": world.town_first_since,
+            "_ALONE_AIMS": world.alone_aims,
             "_queue_stall_floor": lambda names: 0.0,
             "asyncio": types.SimpleNamespace(to_thread=_thread),
             "time": clock,
@@ -509,7 +522,9 @@ def _bridge_self(world, clock, log, floor_release=None):
             "_release_learn_aim": world.release_learn,
             "_fetch_free_slots": lambda names: dict(world.free),
             "_staging_phase": world.staging_phase,
+            "_BAG_HOLD": {},
             **({"_floor_release": floor_release} if floor_release else {}),
+            **(bags or {}),
         },
     )
     claim_store = claims.Claims(
@@ -541,6 +556,7 @@ def _bridge_self(world, clock, log, floor_release=None):
     ):
         fn = ns[name]
         setattr(me, name, lambda *a, _fn=fn, **k: _fn(me, *a, **k))
+    me.ns = ns
     return me
 
 
@@ -688,6 +704,42 @@ class TheLiveSequence(unittest.TestCase):
         _queue_pass(self.me, self.world)
         asyncio.run(self.me._campaign_owns_travel({}, self.world.fams()))
         self.assertEqual("", self.me._cohort_town_slot("Zug").campaign)
+
+    def test_an_individual_walk_goes_at_the_next_pass_however_often(self):
+        # #4500: the mail pass aimed the leader past the slot, in the second the
+        # queue sent the family in, and the run waited six minutes for it.
+        for now in (0.0, 80.0):
+            for aim in (MAILBOX, "banker"):
+                self.clock.now = now
+                self.world.column["Zug"] = self.world.alone_aims["Zug"] = aim
+                _queue_pass(self.me, self.world)
+                self.assertEqual("", self.world.column["Zug"], (now, aim))
+
+    def test_an_aim_written_during_the_hand_back_goes_at_the_next_pass(self):
+        # The mail pass writes again between the release and its answer.
+        again = "at:1:5.0,6.0,7.0"
+        self.world.column["Zug"] = self.world.alone_aims["Zug"] = MAILBOX
+        release = self.world.release
+
+        def release_then_written(name, aim):
+            done = release(name, aim)
+            self.world.column[name] = self.world.alone_aims[name] = again
+            return done
+
+        self.me.ns["_release_trade_errand"] = release_then_written
+        _queue_pass(self.me, self.world)
+        self.assertEqual(again, self.world.column["Zug"])
+        self.me.ns["_release_trade_errand"] = release
+        _queue_pass(self.me, self.world)
+        self.assertEqual("", self.world.column["Zug"])
+
+    def test_the_coordinators_walk_after_it_is_left_alone(self):
+        staging = "at:209:1190.3,840.6,8.9"
+        self.world.alone_aims["Zug"] = MAILBOX
+        self.world.column["Zug"] = staging
+        _queue_pass(self.me, self.world)
+        self.assertEqual(staging, self.world.column["Zug"])
+        self.assertEqual([], self.world.releases)
 
     def test_after_a_restart_the_orphan_goes_once_its_lease_is_up(self):
         self.world.column["Zug"] = MAILBOX
@@ -1145,6 +1197,64 @@ class AFamilyTheBagFloorReleasedIsNotWithheld(unittest.TestCase):
         # three times (#3734).
         owns = self.owns(lambda names, free: free, phase="ASSEMBLE")
         self.assertIn("raid:ubrs, staging in ASSEMBLE", owns)
+
+
+class AFamilySentInWithoutAMemberKeepsItsLeader(unittest.TestCase):
+    """#4500: the gate that sends the family in leaves out a member of a stuck
+    hold no vendor can relieve, even when the bank plan could take something
+    from it. The claim on the leader has to read the same bags the same way,
+    or the leader goes on town errands and no run is staged."""
+
+    # Zork alone is at the floor, which is 3 free slots or fewer.
+    FREE = {"Oz": 12, "Uzza": 9, "Zork": 0, "Zrog": 8, "Zug": 10}
+
+    def owns(self, *, sellable, released):
+        world = FakeWorld(column="", free=self.FREE)
+        moves = [types.SimpleNamespace(character="Zork", verb="deposit")]
+        bags = _load(
+            ["_at_floor", "_floor_release", "_vendor_cannot_relieve"],
+            {
+                "bag_pressure": bag_pressure,
+                "bank": types.SimpleNamespace(DEPOSIT="deposit"),
+                "time": Clock(),
+                "log": _Log(),
+                "_VENDOR_SELLABLE": sellable,
+                "_VISITS_UNCHANGED": {},
+                "_plan_bank": lambda names: types.SimpleNamespace(
+                    moves=moves, guild=[]
+                ),
+            },
+        )
+        hold = bag_pressure.BagHoldProgress(
+            best=(("Zork", 0),), since=0.0, seen=0.0, released=released
+        )
+        me = _bridge_self(
+            world,
+            Clock(),
+            _Log(),
+            bags={
+                "_BAG_HOLD": {tuple(NAMES): hold},
+                "_floor_release": bags["_floor_release"],
+                "_vendor_cannot_relieve": bags["_vendor_cannot_relieve"],
+            },
+        )
+        _queue_pass(me, world)
+        return me._cohort_town_slot("Zug").campaign
+
+    def test_a_stuck_hold_with_nothing_to_sell_leaves_the_leader_to_the_run(self):
+        self.assertIn(
+            "dungeon:ragefire", self.owns(sellable={"Zork": 0}, released=True)
+        )
+
+    def test_a_hold_still_making_room_keeps_the_bank_visit(self):
+        """Not stuck yet: the bank can still take a stack, so town goes first."""
+        self.assertEqual("", self.owns(sellable={"Zork": 0}, released=False))
+
+    def test_a_member_with_a_stack_to_sell_keeps_the_town_errands(self):
+        self.assertEqual("", self.owns(sellable={"Zork": 2}, released=True))
+
+    def test_a_member_nobody_counted_keeps_the_town_errands(self):
+        self.assertEqual("", self.owns(sellable={}, released=True))
 
 
 if __name__ == "__main__":

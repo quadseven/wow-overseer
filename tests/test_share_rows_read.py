@@ -7,10 +7,11 @@ that walked each holder's whole share history once per recent answered row.
 Each timeout failed the whole quester pass, although every quester's move
 had already been started before sharing ran.
 
-These drive the bridge with the database stubbed: the statement the read
+These drive the bridge with the database stubbed: the statements the read
 sends and the parameters it binds, which holders are asked about, and what a
 failed share does to the quester pass. The SQL itself parses in
-test_sql_parse; the read's plan and timing are the live measurement in the PR.
+test_sql_parse and runs over SQLite in test_command_log_reads; the read's plan
+and timing are the live measurement in the PR.
 """
 
 import logging
@@ -66,27 +67,53 @@ def _timeout():
     return exc
 
 
-class TheReadIsAJoinNotASemijoin(unittest.TestCase):
+class TheReadNamesTheRefusedTriples(unittest.TestCase):
+    ROW = {
+        "target_name": "Velo",
+        "target_arg": "Bromli",
+        "command": "share quest:1",
+        "status": "error",
+        "result": '{"reason":"x"}',
+        "age_s": 60,
+    }
+
     def read(self, holders, rows=()):
         cur = _Cursor(rows)
         with mock.patch.object(bridge, "_connect", lambda: _Conn(cur)):
             out = bridge._answered_share_rows(90, 8, 168, holders)
         return cur, out
 
-    def test_the_recent_triples_are_a_distinct_table_joined_and_read_after(self):
-        cur, _ = self.read(["Velo", "Bromli"])
-        ((sql, _params),) = cur.calls
-        self.assertNotIn("(target_name, target_arg, command) IN (", sql)
-        self.assertIn("SELECT DISTINCT target_name, target_arg, command", sql)
-        self.assertIn("/*+ JOIN_ORDER(o, r) */", sql)
-        self.assertIn(") AS r ", sql)
+    def test_the_refused_triples_are_values_and_no_join_order_is_forced(self):
+        """A subquery in the IN is the semijoin of #2342, and a pinned order
+        would keep the index on the triple from being used (#4473)."""
+        other = {**self.ROW, "command": "share quest:2"}
+        cur, _ = self.read(["Velo"], [self.ROW, other])
+        _, (sql, params) = cur.calls
+        self.assertIn(
+            "(o.target_name, o.target_arg, o.command) IN ((%s,%s,%s),(%s,%s,%s))", sql
+        )
+        self.assertNotIn("JOIN", sql)
+        self.assertEqual(
+            params,
+            (
+                90,
+                "Velo",
+                "Bromli",
+                "share quest:1",
+                "Velo",
+                "Bromli",
+                "share quest:2",
+                8,
+            ),
+        )
+        self.assertEqual(sql.count("%s"), len(params))
 
-    def test_only_the_asking_holders_are_read_in_both_halves(self):
+    def test_only_the_asking_holders_are_read(self):
         cur, _ = self.read(["Velo", "Bromli", "Velo"])
         ((sql, params),) = cur.calls
-        self.assertEqual(params, (168, "Bromli", "Velo", 90, "Bromli", "Velo", 8))
+        self.assertEqual(params, (168, "Bromli", "Velo"))
         self.assertEqual(sql.count("%s"), len(params))
-        self.assertEqual(sql.count("target_name IN (%s,%s)"), 2)
+        self.assertIn("target_name IN (%s,%s)", sql)
 
     def test_no_holder_reads_nothing(self):
         def connect():
@@ -96,15 +123,7 @@ class TheReadIsAJoinNotASemijoin(unittest.TestCase):
             self.assertEqual(bridge._answered_share_rows(90, 8, 168, []), [])
 
     def test_the_rows_come_back_as_backed_off_reads_them(self):
-        row = {
-            "target_name": "Velo",
-            "target_arg": "Bromli",
-            "command": "share quest:1",
-            "status": "error",
-            "result": '{"reason":"x"}',
-            "age_s": 60,
-        }
-        _, out = self.read(["Velo"], [row])
+        _, out = self.read(["Velo"], [self.ROW])
         self.assertEqual(
             out, [("Velo", "Bromli", "share quest:1", "error", '{"reason":"x"}', 60)]
         )

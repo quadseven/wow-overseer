@@ -832,6 +832,13 @@ class AFailedCrossingPassesTheZoneOver(unittest.TestCase):
             (LOCH_MODAN, [60]),
         )
 
+    def test_with_no_crossing_free_on_the_realm_it_goes_on_foot(self):
+        """The realm's crossings are all under way (#4454): no row was refused,
+        so no clock holds the crossing, and the quester still has work."""
+        p = questers.plan(self.cat, self.member, questers.Clock(), 0.0, no_boat=True)
+        self.assertEqual((p.move.kind, p.move.quest), (classquest.TAKE, 60))
+        self.assertIsNone(p.boat)
+
     def test_once_the_crossing_clock_lapses_the_zone_is_chosen_again(self):
         young = self.plan(crossing_row(BERTH, True, age=2))
         self.assertEqual((young.move.kind, young.move.quest), (classquest.TAKE, 60))

@@ -109,6 +109,7 @@ CORE = (
     "_bag_hold_stuck",
     "_quest_while_stuck",
     "_bag_errand_needed",
+    "_campaign_bags",
     "_drive_dungeon",
     "_town_errand_active",
 )

@@ -68,6 +68,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import bag_pressure
 import bankpolicy
 import craft
 import disposition
@@ -1237,7 +1238,8 @@ def _wanted_back(holding, member, family, totals, storage):
     """Why a banked stack belongs in the bags again, or ''.
 
     A stack the keeper rule stores is never wanted back, so the two halves
-    cannot undo each other. A recipe its holder can now learn is.
+    cannot undo each other, and neither is a Darkmoon card, which the item plan
+    stores. A recipe its holder can now learn is.
     """
     verdict = _verdict(holding, family, member.level, totals)
     if storage is None:
@@ -1263,6 +1265,12 @@ def _wanted_back(holding, member, family, totals, storage):
             holding.item.name,
             storage.routed[holding.guid],
         )
+    if bag_pressure.is_darkmoon(holding.item.name):
+        # THE ITEM PLAN BANKS A DARKMOON CARD FOR ITS DECK (#4485), and to
+        # disposition it is a quest item, which belongs in the bags. Each trip
+        # took the cards back out and the next one put them down again. One the
+        # plan sells, lists or gives away is in `plan_leaves`, above.
+        return ""
     return verdict.why if verdict.route in WITHDRAW_ROUTES else ""
 
 

@@ -851,6 +851,10 @@ def standstill_entry(
     place = member.get("zone") or zone_of(anchor, None)
     where = f" in {place}" if place else ""
     cause = _standstill_cause(member)
+    # What the last guild jobs pass said of it, when it started nothing (#4431).
+    why = str(anchor.get("why") or "")
+    if why:
+        cause = f"{cause} ({why})"
     return {
         "step": f"Standing still{where}",
         "blocker": f"Stood still{where} for {agenda.span(dwell)}: {cause}.",
