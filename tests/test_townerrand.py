@@ -664,6 +664,37 @@ class TheAdapter(unittest.TestCase):
         asyncio.run(self.ns["_town_errand_once"](self.fam))
         return self.ns["_TOWN_ERRANDS"][("Bork", "Grug")]
 
+    def start_for_room(self, gap, waits, needed=True):
+        self.ns["_campaign_waiting"] = lambda names: True
+        self.ns["_bag_errand_needed"] = lambda *a: needed
+        self.ns["_released_floor_members"] = lambda names, store: frozenset()
+        self.ns["_mail_gear_holders"] = lambda names: {}
+        self.ns["_fetch_free_slots"] = lambda names: {"Bork": 0, "Grug": 9}
+        self.ns["_errand_sale_waits"] = lambda names, now: waits
+        self.set_off = []
+        self.ns["_note_errand_set_off"] = lambda *a: self.set_off.append(a)
+        ended = te.State(ended=self.now - gap)
+        return asyncio.run(
+            self.ns["_town_errand_start"](
+                self.fam, ended, ["Bork", "Grug"], "Grug", False, self.now, ""
+            )
+        )
+
+    def test_a_waiting_sale_starts_after_half_an_hour(self):
+        # #4485: a family held for bag room, its hold not yet released, waited
+        # out two hours with a dozen stacks a vendor would buy.
+        self.assertTrue(self.start_for_room(1800.0, waits=True).active)
+        self.assertEqual(
+            self.set_off, [(["Bork", "Grug"], te.BAG_PRESSURE_WHY, self.now)]
+        )
+
+    def test_nothing_to_sell_waits_the_two_hours(self):
+        self.assertFalse(self.start_for_room(7199.0, waits=False).active)
+        self.assertTrue(self.start_for_room(7200.0, waits=False).active)
+
+    def test_a_family_that_needs_no_room_is_not_sent(self):
+        self.assertFalse(self.start_for_room(1800.0, waits=True, needed=False).active)
+
     def test_the_family_is_sent_to_the_capital_and_held_in_town(self):
         state = self.tick()
         self.assertEqual(te.GO, state.phase)
@@ -1980,6 +2011,25 @@ class TheFloorSaleCooldown(unittest.TestCase):
 
     def test_it_is_still_a_cooldown(self):
         self.assertEqual("", self._start(60.0, True))
+
+
+class WhatATripWouldSell(unittest.TestCase):
+    """townerrand.sale_waits: no second trip for stacks the last one kept."""
+
+    def test_nothing_to_sell_is_no_trip(self):
+        self.assertFalse(te.sale_waits(0, None, False))
+        self.assertFalse(te.sale_waits(0, 13, True))
+
+    def test_a_stack_and_no_known_trip_is_one(self):
+        self.assertTrue(te.sale_waits(1, None, False))
+
+    def test_a_trip_that_sold_nothing_needs_a_larger_count(self):
+        self.assertFalse(te.sale_waits(13, 13, False))
+        self.assertFalse(te.sale_waits(12, 13, False))
+        self.assertTrue(te.sale_waits(14, 13, False))
+
+    def test_a_trip_that_sold_something_may_go_again_for_the_rest(self):
+        self.assertTrue(te.sale_waits(5, 13, True))
 
 
 class ARunMakesTheBagsNewForTheCooldown(unittest.TestCase):

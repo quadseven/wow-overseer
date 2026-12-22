@@ -117,7 +117,8 @@ TOTAL_SECONDS = 3600.0
 COOLDOWN_SECONDS = 7200.0
 # A released bag hold with stacks a vendor will now buy tries again sooner: the
 # two-hour cooldown is as long as the hold's own bound, so one failed walk would
-# leave the sale that ends the hold unreachable (#1678).
+# leave the sale that ends the hold unreachable (#1678). So does a family still
+# held for bag room when `sale_waits` says a trip would sell something (#4485).
 FLOOR_SALE_COOLDOWN_SECONDS = 1800.0
 # How long a campaign may have waited for its run before no errand holds it any
 # longer. The same 45 minutes as bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS,
@@ -312,6 +313,20 @@ def run_wait_until(
     return until if now < until else 0.0
 
 
+def sale_waits(count: int, set_off, sold: bool) -> bool:
+    """Would a trip for bag room now sell something the last one did not (#4485)?
+
+    `count` is the stacks the family's vendor pass would sell now, `set_off`
+    the same count when the family's last bag-room errand started (None when
+    none is known), and `sold` whether a vendor bought anything from the family
+    since. A trip that sold nothing is not repeated for the same stacks: the
+    count must have grown, or the long cooldown stands.
+    """
+    if count <= 0:
+        return False
+    return set_off is None or sold or count > set_off
+
+
 def should_start(
     state: State,
     *,
@@ -352,8 +367,8 @@ def should_start(
     this errand must not take its job off `dungeon` after that release and hold
     it for up to another hour.
 
-    `floor_sale` means a released hold has stacks to sell, and shortens the
-    cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
+    `floor_sale` means a released hold has stacks to sell, or `sale_waits`,
+    and shortens the cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
     """
     if state.active or in_run:
         return ""
