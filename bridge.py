@@ -32394,6 +32394,13 @@ class Bridge(discord.Client):
                         "campaign can stage (released=%s)", leader, column,
                         released)
             return
+        # THE RAID'S OWN WALK TO ITS DOOR IS NOT AN ORPHAN (#3734). Taken back
+        # after its lease, it cost the head part of his time to reach the door
+        # (dev realm, 2026-12-22 19:32:13). Looked up, as above.
+        door_walk = globals().get("_raid_door_walk")
+        if column and door_walk and await asyncio.to_thread(
+                door_walk, leader, column):
+            return
         # Reconcile an empty column too: the same aim can start a new stand
         # after the world clears it, even if our previous release was refused.
         holder = slot.campaign_release(leader=leader, column=column,
@@ -43371,6 +43378,16 @@ def _staging_phase(leader: str) -> str:
         row = cur.fetchone()
     phase = str((row or {}).get("phase") or "")
     return phase if phase in townslot.STAGING_PHASES else ""
+
+
+def _raid_door_walk(leader: str, aim: str) -> bool:
+    """Whether `aim` is the walk of `leader`'s raid to its door (#3734): the
+    aim ends at a raid door, and the raid is in one of the door phases. The
+    phase is read only for an aim that ends there."""
+    doors = guildjobs.entrances()
+    return (any(townslot.aim_near(aim, doors.get(str(map_id)), raidrun.AT_DOOR_YARDS)
+                for map_id in raidrun.MAPS.values())
+            and _staging_phase(leader) in townslot.RAID_DOOR_PHASES)
 
 
 def _fetch_live_maps(names: list) -> dict[str, int] | None:

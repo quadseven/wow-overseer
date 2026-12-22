@@ -681,6 +681,17 @@ def _ground_point(aim: str):
         return None
 
 
+def aim_near(aim, spot, yards: float) -> bool:
+    """Whether a ground aim ends within `yards` of `spot` ({map, x, y}).
+
+    False for an aim it cannot read and for no spot."""
+    point = _ground_point(aim)
+    if point is None or not spot or point[0] != int(spot["map"]):
+        return False
+    gap = (float(spot["x"]) - point[1]) ** 2 + (float(spot["y"]) - point[2]) ** 2
+    return gap**0.5 <= yards
+
+
 def stranded_aims_far_from_doors(
     aims,
     leader: str,
