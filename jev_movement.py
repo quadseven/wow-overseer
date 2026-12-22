@@ -286,10 +286,10 @@ def with_stand(stands: dict, f: Facts, now: float) -> Facts:
     return replace(f, rooted_seconds=now - stand.since, rooted_readings=stand.readings)
 
 
-def note_cast(stands: dict, f: Facts, now: float) -> None:
-    """The leader's stone was asked for because it is `rooted`."""
+def note_cast(stands: dict, f: Facts, judgment: Judgment, now: float) -> None:
+    """Mark the spot when `judgment` had a `rooted` leader use its stone."""
     stand = stands.get(f.where.leader)
-    if stand is not None and rooted(f):
+    if judgment.carried_out == HEARTH_LEADER and stand is not None and rooted(f):
         stands[f.where.leader] = stand._replace(cast=now)
 
 

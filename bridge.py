@@ -8802,6 +8802,25 @@ def _insert_rebind(name: str) -> int:
     )
 
 
+async def _leader_stand_facts(stands: dict, facts, job: str, now: float):
+    """`facts` with how long the leader has failed to leave one spot (#4106).
+
+    A LEADER THE RUN OR RAID HOLDS IS NOT STUCK: it stands at a door on
+    purpose, so no reading counts while a raid job or a staging phase has it.
+    Dungeon jobs never reach here (_movement_due). Says once when a stone asked
+    for on this spot did not move the leader."""
+    leader = facts.where.leader
+    if jobs.is_raid_job(job) or await asyncio.to_thread(_staging_phase, leader):
+        return facts
+    facts = jev_movement.with_stand(stands, facts, now)
+    if jev_movement.cast_failed(stands, facts, now):
+        log.warning("movement: %s was asked to hearth off the spot it could not "
+                    "leave and still stands there; see its last kind='hearth' "
+                    "row. It is not asked again on that spot for %d hours",
+                    leader, jev_movement.ROOTED_RECAST_SECONDS // 3600)
+    return facts
+
+
 def _strand_fetch_first(watch, leader: str) -> str:
     """The member `leader` goes back for before a new town errand, or "".
     `watch` is the strand-hearth pass's own (strandhearth.fetch_first)."""
@@ -31799,19 +31818,8 @@ class Bridge(discord.Client):
         facts = await self._movement_facts(key, names, leader)
         if facts is None:
             return
-        # A LEADER THE RUN OR RAID HOLDS IS NOT STUCK (#4106): it stands at a door
-        # on purpose, so no reading counts while a raid job or a staging phase
-        # has it. Dungeon jobs never reach here (_movement_due).
         stands = self.__dict__.setdefault("_leader_stands", {})
-        if not jobs.is_raid_job(job) and not await asyncio.to_thread(
-                _staging_phase, leader):
-            facts = jev_movement.with_stand(stands, facts, now)
-            if jev_movement.cast_failed(stands, facts, now):
-                log.warning("movement: %s was asked to hearth off the spot it "
-                            "could not leave and still stands there; see its "
-                            "last kind='hearth' row. It is not asked again on "
-                            "that spot for %d hours", leader,
-                            jev_movement.ROOTED_RECAST_SECONDS // 3600)
+        facts = await _leader_stand_facts(stands, facts, job, now)
         if leader_only and not jev_movement.leader_lost(facts):
             return
         judgment = await jev_movement.ask(self._jev, facts, rule)
@@ -31825,8 +31833,7 @@ class Bridge(discord.Client):
             await self._carry_out_movement(key, facts, judgment,
                                            self._travel_slot_of(key))
             self._movement_seen[key]["acted"] = now
-            if judgment.carried_out == jev_movement.HEARTH_LEADER:
-                jev_movement.note_cast(stands, facts, now)
+            jev_movement.note_cast(stands, facts, judgment, now)
 
     async def _movement_facts(self, key: str, names: list, leader: str):
         """jev_movement.Facts for one family, or None without a picture."""

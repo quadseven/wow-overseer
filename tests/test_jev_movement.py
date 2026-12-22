@@ -560,7 +560,7 @@ class AMemberOnAGuildRunDoesNotSuspendTheLeadersRescue(unittest.TestCase):
             written.append(judgment.carried_out)
 
         ns = _load(
-            ["_movement_for"],
+            ["_movement_for", "_leader_stand_facts"],
             {
                 "asyncio": asyncio,
                 "time": __import__("time"),

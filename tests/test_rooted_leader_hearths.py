@@ -92,6 +92,7 @@ class Realm:
         self.bridge._leader_stands.restore()
         self.ns = _load(
             [
+                "_leader_stand_facts",
                 "_situation_loop",
                 "_movement_once",
                 "_movement_due",
