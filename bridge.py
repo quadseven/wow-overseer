@@ -39865,7 +39865,7 @@ def _fetch_family_levels(names: list) -> dict:
 # gathering survey already calls `_fetch_positions([leader])` for the map it
 # stands on, so the zone arrives in a query that was already being run.
 _FAMILY_POSITION_SQL = (
-    "SELECT name, map_id, instance_id, zone_id, pos_x, pos_y, pos_z FROM overseer_snapshot "
+    "SELECT name, race, map_id, instance_id, zone_id, pos_x, pos_y, pos_z FROM overseer_snapshot "
     "WHERE name IN (%s) AND updated_at > NOW() - INTERVAL 60 SECOND"
 )
 
@@ -40217,9 +40217,10 @@ def _route_sales_for_trip(names, leader, rows, free_slots, sellable_counts,
 _SEAT_MEMO = seatbags.Memo()
 _BANKER_SPAWNS_SQL = (
     "SELECT cr.guid AS spawn, cr.map AS map_id, cr.position_x AS x, "
-    "cr.position_y AS y, ct.name AS name "
+    "cr.position_y AS y, ct.name AS name, ft.EnemyGroup AS enemy_group "
     "FROM acore_world.creature cr "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
     "WHERE cr.map IN ({maps}) AND (ct.npcflag & %s) <> 0 AND "
     + towntrip.REAL_SPAWN_SQL
 )
@@ -40473,8 +40474,9 @@ def _read_seat_bags(names):
 
 
 def _fetch_banker_spots(map_ids) -> tuple:
-    """guildjobs.Spot for every banker spawned on these maps, none on a read
-    that failed (a deposit then has no banker and is not written)."""
+    """guildjobs.Spot for every banker spawned on these maps, of both sides
+    (seatbags.nearest_banker leaves the other side's out), none on a read that
+    failed (a deposit then has no banker and is not written)."""
     maps = [int(m) for m in map_ids]
     if not maps:
         return ()
@@ -40489,7 +40491,8 @@ def _fetch_banker_spots(map_ids) -> tuple:
     return tuple(
         guildjobs.Spot(
             kind="creature", spawn=int(r["spawn"]), map_id=int(r["map_id"]),
-            x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""))
+            x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
+            enemy_group=r["enemy_group"])
         for r in found)
 
 
@@ -47147,18 +47150,19 @@ _BAG_VENDOR_SQL = (
     "cr.map AS map_id, "
     "MIN(SQRT(POW(cr.position_x - %s, 2) + POW(cr.position_y - %s, 2))) AS yards, "
     "it.entry AS item, it.name AS item_name, it.ContainerSlots AS slots, "
-    "it.BuyPrice AS price "
+    "it.BuyPrice AS price, ft.EnemyGroup AS enemy_group "
     "FROM acore_world.npc_vendor nv "
     "JOIN acore_world.creature cr ON cr.id = nv.entry "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
     "JOIN acore_world.item_template it ON it.entry = nv.item "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
     "WHERE cr.map = %s AND (ct.npcflag & %s) <> 0 AND "
     + towntrip.REAL_SPAWN_SQL + " "
     "AND it.class = 1 AND it.subclass = 0 "
     "AND it.ContainerSlots > 0 AND it.BuyPrice > 0 "
     "AND ABS(cr.position_x - %s) <= %s AND ABS(cr.position_y - %s) <= %s "
     "GROUP BY cr.id, ct.name, ct.faction, cr.map, it.entry, it.name, "
-    "it.ContainerSlots, it.BuyPrice "
+    "it.ContainerSlots, it.BuyPrice, ft.EnemyGroup "
     "HAVING yards <= %s ORDER BY yards, entry, price"
 )
 
@@ -47590,9 +47594,10 @@ def _fetch_pvp_facts(names: list, busy=(), recent=()) -> dict:
 
 
 def _fetch_bag_vendors(here, max_yards=bag_pressure.BAG_VENDOR_MAX_YARDS) -> list:
-    """Rows for bag_pressure.bag_vendors_from_rows, measured from `here`.
+    """Rows for bag_pressure.bag_vendors_from_rows, measured from `here`, of
+    the vendors its side may use (situation.friendly_rows).
 
-    `here` is the leader's bag_pressure.Standing. Degrades to no rows on
+    `here` is the leader's bag_pressure.Standing or a guild member. Degrades to no rows on
     1054/1146, which walks nobody anywhere.
     """
     cap = float(max_yards)
@@ -47610,7 +47615,8 @@ def _fetch_bag_vendors(here, max_yards=bag_pressure.BAG_VENDOR_MAX_YARDS) -> lis
                             "stock a bag, so nobody is walked to one")
                 return []
             raise
-        return [dict(row) for row in cur.fetchall()]
+        return situation.friendly_rows(
+            [dict(row) for row in cur.fetchall()], here.race)
 
 
 # Where each member stands, whether it is fighting, and where it is bound
@@ -47620,7 +47626,7 @@ _BAG_TRIP_JOBS_SQL = (
     "SELECT name, job FROM overseer_roster WHERE name IN (%s)"
 )
 _BAG_TRIP_PLACES_SQL = (
-    "SELECT c.name AS name, h.mapId AS home_map, h.posX AS home_x, "
+    "SELECT c.name AS name, c.race AS race, h.mapId AS home_map, h.posX AS home_x, "
     "h.posY AS home_y, s.map_id AS map_id, s.pos_x AS pos_x, "
     "s.pos_y AS pos_y, s.in_combat AS in_combat "
     "FROM characters c "
@@ -52643,14 +52649,16 @@ def _fetch_item_counts(pairs: list) -> dict:
 _REAGENT_VENDOR_SQL = (
     "SELECT cr.id AS entry, ct.name AS name, ct.faction AS faction, "
     "cr.map AS map_id, "
-    "MIN(SQRT(POW(cr.position_x - %s, 2) + POW(cr.position_y - %s, 2))) AS yards "
+    "MIN(SQRT(POW(cr.position_x - %s, 2) + POW(cr.position_y - %s, 2))) AS yards, "
+    "ft.EnemyGroup AS enemy_group "
     "FROM acore_world.npc_vendor nv "
     "JOIN acore_world.creature cr ON cr.id = nv.entry "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
+    "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
     "WHERE nv.item = %s AND cr.map = %s AND (ct.npcflag & %s) <> 0 AND "
     + towntrip.REAL_SPAWN_SQL + " "
-    "GROUP BY cr.id, ct.name, ct.faction, cr.map "
-    "ORDER BY yards LIMIT %s"
+    "GROUP BY cr.id, ct.name, ct.faction, cr.map, ft.EnemyGroup "
+    "ORDER BY yards"
 )
 
 # How many stocking vendors to read back per reagent: the one that gets
@@ -52666,7 +52674,9 @@ def _fetch_reagent_vendors(spot: dict, entries: list) -> dict:
 
     `spot` is one `overseer_snapshot` row - the LEADER's, because the leader
     is the character that actually walks and the rest arrive by following, so
-    the map and the distance that matter are the leader's own.
+    the map, the distance and the side that matter are the leader's own: a
+    vendor of the other side is left out (situation.friendly_rows) before the
+    nearest REAGENT_VENDOR_ROWS are kept.
 
     ONE QUERY PER DISTINCT ITEM ENTRY, the same batching discipline
     `_fetch_item_counts` already holds to and for the same reason: the whole
@@ -52694,7 +52704,7 @@ def _fetch_reagent_vendors(spot: dict, entries: list) -> dict:
                 cur.execute(
                     _REAGENT_VENDOR_SQL,
                     (at_x, at_y, int(entry), map_id,
-                     towntrip.NPC_FLAG_VENDOR, REAGENT_VENDOR_ROWS),
+                     towntrip.NPC_FLAG_VENDOR),
                 )
             except pymysql.err.MySQLError as exc:
                 if exc.args and exc.args[0] in (1054, 1146):
@@ -52712,7 +52722,8 @@ def _fetch_reagent_vendors(spot: dict, entries: list) -> dict:
                     map_id=int(row["map_id"] or 0),
                     yards=float(row["yards"] or 0.0),
                 )
-                for row in cur.fetchall()
+                for row in situation.friendly_rows(
+                    cur.fetchall(), spot.get("race"))[:REAGENT_VENDOR_ROWS]
             ]
     return found
 

@@ -203,14 +203,13 @@ leader walks, the family follows, and each shopper's own buy fires where they
 are standing. Nothing here borrows leadership, and `_head_now` /
 `_errand_traveller` are untouched.
 
-WHAT THIS STILL CANNOT SEE, SAID PLAINLY. `creature_template.faction` is in
-the world database but the REACTION that decides whether a given character
-may deal with that faction is in `FactionTemplate.dbc`, which is not - so
-this module deliberately does not pre-filter on faction and cannot.
-`ResolveTravelTarget` is the authority, and it refuses and logs its own
-refusal by name (tracker-155bd7a5). What this module owes in
-exchange is that the chosen entry, its faction and the alternatives it beat
-are all NAMED in `report`, so a silent refusal on the C++ side is something a
+WHAT THIS STILL CANNOT SEE, SAID PLAINLY. The bridge's read leaves out a
+vendor whose faction template attacks the leader's side (#4506), so none of
+the other side's reaches this module. The rest of the REACTION, reputation
+above all, is the module's: `ResolveTravelTarget` is the authority, and it
+refuses and logs its own refusal by name (tracker-155bd7a5). What this module
+owes in exchange is that the chosen entry, its faction and the alternatives it
+beat are all NAMED in `report`, so a silent refusal on the C++ side is something a
 person can look up in one query rather than a journey that simply never
 happens.
 """

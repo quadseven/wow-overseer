@@ -1971,6 +1971,7 @@ class Standing:
     home_map: int | None = None
     home_x: float = 0.0
     home_y: float = 0.0
+    race: int = 0
 
 
 def _number(value, cast, default=None):
@@ -1997,6 +1998,7 @@ def standing_from_rows(rows) -> dict:
             home_map=_number(row.get("home_map"), int),
             home_x=_number(row.get("home_x"), float, 0.0),
             home_y=_number(row.get("home_y"), float, 0.0),
+            race=_number(row.get("race"), int, 0),
         )
     return out
 

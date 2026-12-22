@@ -821,6 +821,9 @@ class Spot:
     # The walk ends this near the spawn (`near:`), 0 for the module's place
     # radius: scripted ground (classquest.SCRIPTED_NEAR).
     near: int = 0
+    # The creature's FactionTemplate EnemyGroup (situation.deals_with), None
+    # when the reader did not read it.
+    enemy_group: int | None = None
 
     @property
     def command(self) -> str:
@@ -3134,12 +3137,7 @@ def friendly_vendor_rows(member, vendor_rows) -> list:
     (`enemy_group` None; the dbc table is partial) is kept for the module to
     judge.
     """
-    side = situation.side_mask([member.race])
-    return [
-        r
-        for r in vendor_rows or ()
-        if situation.hostile(r.get("enemy_group"), side) is not True
-    ]
+    return situation.friendly_rows(vendor_rows, member.race)
 
 
 def vendor_judge(member, protected=frozenset()) -> vendorsale.Judge:
