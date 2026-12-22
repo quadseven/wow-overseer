@@ -36603,7 +36603,8 @@ _VENDOR_ITEMS_SQL = (
     "it.class AS item_class, it.BagFamily AS bag_family, "
     # A quest item is one an open quest still needs (#144), not every
     # class-12 stack: see bag_pressure.QUEST_NEEDED_SQL.
-    + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, (it.class = 5) AS reagent "
+    + bag_pressure.QUEST_NEEDED_SQL + " AS quest_item, "
+    + bag_pressure.REAGENT_SQL + " AS reagent "
     "FROM character_inventory ci "
     "JOIN characters c ON c.guid = ci.guid "
     "JOIN item_instance ii ON ii.guid = ci.item "
@@ -40694,7 +40695,7 @@ def _itemplan_reads(names, family, rows, gear_rows, worn_rows):
     extras = itemplan_reads.read(
         names, family, rows, gear_rows, worn_rows, connect=_connect,
         bank_rows=_fetch_bank_items, guild_setup=_fetch_guild_bank_setup,
-        roster=_fetch_guild_roster)
+        roster=_fetch_guild_roster, spell_reagents=_fetch_spell_reagents)
     # The plan asks the guild loot policy, so it and the writers cannot differ.
     # THE SLOTS A CRAFTER'S OWN FETCH NEEDS (#2502): the plan clears them first.
     extras = dataclasses.replace(
