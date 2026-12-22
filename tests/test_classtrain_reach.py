@@ -259,6 +259,7 @@ class TheMemberIsNamedOnce(unittest.TestCase):
     def test_two_passes_log_it_once_and_write_no_row(self):
         bot = bridge.Bridge.__new__(bridge.Bridge)
         bot._train_walks = {}
+        bot._job_steps = {}
         bot._mail_walk_unsupported_until = 0.0
         wrote = mock.Mock(return_value=1)
         with (

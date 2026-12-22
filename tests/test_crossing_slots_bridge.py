@@ -263,10 +263,14 @@ class TheNextMemberIsAsked(unittest.TestCase):
         self.assertEqual(self.asked({"Wukk": ("error", AT_ONCE)}, ["Sogg"]), ["Wukk"])
 
     def test_nobody_is_asked_when_the_slot_was_taken_meanwhile_or_is_unread(self):
-        for free in (0, None):
+        # The first count is the one Wukk's own slot is taken on (#4400).
+        for free in ([1, 0], [1, None]):
             self.assertEqual(
                 self.asked({"Wukk": self.FLIGHT}, ["Sogg"], free), ["Wukk"]
             )
+
+    def test_a_slot_gone_before_the_first_ask_writes_no_row(self):
+        self.assertEqual(self.asked({"Wukk": self.FLIGHT}, ["Sogg"], 0), [])
 
     def test_a_member_another_pass_took_is_passed_over(self):
         answers = {"Wukk": self.FLIGHT, "Yugg": ("verifying", "")}

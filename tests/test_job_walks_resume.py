@@ -8,13 +8,16 @@ and the take after it. The members are invented.
 
 import asyncio
 import contextlib
+import faulthandler
 import functools
 import json
 import re
 import sqlite3
+import threading
 import unittest
 from unittest import mock
 
+import classquest
 import classuse
 import guildcorps
 import guildjobs
@@ -28,6 +31,7 @@ CAP = 20000.0
 GIVER = {"spawn": 3328, "name": "Lothos Riftwaker", "x": -7508.63, "y": -1039.84}
 WALKING, ARRIVED, ENDED = "verifying", "applied", "error"
 _REAL_SLEEP = asyncio.sleep
+LIMIT_SECONDS = 300
 
 
 def row(kind, command, action):
@@ -63,6 +67,48 @@ def result(outcome="arrived", place="spawn", **more):
     )
 
 
+class Rows(list):
+    """What one statement read, and the id it wrote."""
+
+    lastrowid = 0
+
+    def fetchone(self):
+        return self.pop(0) if self else None
+
+
+class Shared:
+    """One database for the bridge's worker threads and the test's own. Each
+    statement runs to its end under one lock: two threads inside one connection
+    can stop each other for good, for SQLite calls back into Python."""
+
+    def __init__(self):
+        self._db = sqlite3.connect(":memory:", check_same_thread=False)
+        self._db.isolation_level = None
+        self._db.row_factory = sqlite3.Row
+        self._db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
+        self._lock = threading.Lock()
+
+    def execute(self, sql, args=()):
+        with self._lock:
+            cursor = self._db.execute(sql, args)
+            rows = Rows(cursor.fetchall())
+            rows.lastrowid = cursor.lastrowid
+            cursor.close()
+        return rows
+
+    def script(self, sql):
+        with self._lock:
+            self._db.executescript(sql)
+
+    def close(self):
+        with self._lock:
+            self._db.close()
+
+
+async def a_free_boat():
+    return classquest.CrossSlots(1)
+
+
 class Realm:
     """The command log, the memo table and the snapshot. They outlive a bridge."""
 
@@ -72,13 +118,9 @@ class Realm:
     def __init__(self, case):
         self.now = 1_000_000.0
         self.memos = {}
-        self.db = sqlite3.connect(
-            ":memory:", check_same_thread=False, isolation_level=None
-        )
+        self.db = Shared()
         case.addCleanup(self.db.close)
-        self.db.row_factory = sqlite3.Row
-        self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
-        self.db.executescript(
+        self.db.script(
             "CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, kind,"
             " command, source, status, detail, result, updated_at);"
             "CREATE TABLE overseer_snapshot (name, map_id, pos_x, pos_y, health,"
@@ -191,6 +233,7 @@ class Process:
             mock.patch.object(bridge, "_connect", realm.connect),
             mock.patch.object(bridge.asyncio, "sleep", soon),
             mock.patch.object(bridge.time, "time", lambda: realm.now),
+            mock.patch.object(bridge, "_cross_slots_now", a_free_boat),
         ):
             yield
 
@@ -235,6 +278,15 @@ class Process:
         with self.patched():
             asyncio.run(asyncio.wait_for(life(), 20))
         return self
+
+
+def setUpModule():
+    """A thread that hangs cannot be cancelled: end the run with every stack."""
+    faulthandler.dump_traceback_later(LIMIT_SECONDS, exit=True)
+
+
+def tearDownModule():
+    faulthandler.cancel_dump_traceback_later()
 
 
 class Case(unittest.TestCase):
@@ -300,6 +352,7 @@ class AWalkUnderWay(Case):
                             side_effect=functools.partial(order.append, name)
                         ),
                     )
+                owner._boats_first = mock.AsyncMock()
                 owner._for_other_families = mock.AsyncMock()
                 owner._sleep_until_next_pass = mock.AsyncMock()
                 with (

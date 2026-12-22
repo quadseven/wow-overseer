@@ -28,7 +28,7 @@ from test_guildjobs_death_loop import loop_of
 from test_guildlevel_cross_allowance import islander
 from test_guildlevel_outleveled import plan as level_plan
 from test_guildsocial_bridge import bridge
-from test_waiting_class_step_rungs import REFUSED_AGES, cap_rows, held, planned
+from test_waiting_class_step_rungs import REFUSED_AGES, refused_rows, held, planned
 
 # Planned before every other member here: it has the highest level.
 BAD = "Aa"
@@ -147,8 +147,8 @@ class OneMemberRaises(unittest.TestCase):
         count = guildjobs.STANDING_STEPS_PER_GUILD
         rest = ["Stand%d" % i for i in range(count)]
         # BAD's newest row is the oldest, so its turn is the first.
-        rows = [r for n in rest for r in cap_rows(n, (20, *REFUSED_AGES[1:]))]
-        rows += cap_rows(BAD)
+        rows = [r for n in rest for r in refused_rows(n, (20, *REFUSED_AGES[1:]))]
+        rows += refused_rows(BAD)
 
         def plan(names):
             members = [held(n) for n in names]
@@ -270,7 +270,7 @@ class TheCopiedBooks(unittest.TestCase):
         with mock.patch.object(guildjobs, "_finish_plan", finish):
             planned(
                 members,
-                cap_rows("Stander"),
+                refused_rows("Stander"),
                 hunts=hunts,
                 now=NOW,
                 per_guild=0,

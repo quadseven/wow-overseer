@@ -215,6 +215,7 @@ def _bridge_stub(facts):
         _guild_still={},
         _class_owed_by={},
         _log_purses=mock.Mock(),
+        _boats_first=mock.AsyncMock(),
         _class_book_for_plan=lambda f: f.get("class_book"),
     )
     for name in (
