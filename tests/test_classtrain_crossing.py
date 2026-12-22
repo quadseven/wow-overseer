@@ -626,6 +626,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             mock.patch.object(bridge, "_guild_train_rows", return_value=train_rows),
             mock.patch.object(bridge, "_class_trainer_spawns", return_value=_spawns()),
             mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
+            mock.patch.object(bridge, "_crossings_open", return_value=0),
             mock.patch.object(
                 bridge, "_train_hearth_reads", return_value=({}, frozenset())
             ),
@@ -680,6 +681,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
             mock.patch.object(bridge, "_guild_train_rows", return_value=train_rows),
             mock.patch.object(bridge, "_class_trainer_spawns", return_value=_spawns()),
             mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
+            mock.patch.object(bridge, "_crossings_open", return_value=0),
             mock.patch.object(bridge, "_train_hearth_reads", side_effect=fake_binds),
             mock.patch.object(bridge, "_route_walkers", return_value=walkers),
             mock.patch.object(bridge, "_insert_crafter_row", side_effect=fake_insert),
@@ -744,6 +746,7 @@ class BridgeTrainerCrossingWiring(unittest.TestCase):
                         bridge, "_class_trainer_spawns", return_value=None
                     ),
                     mock.patch.object(bridge, "_guild_cross_rows", return_value=[]),
+                    mock.patch.object(bridge, "_crossings_open", return_value=0),
                     mock.patch.object(
                         bridge,
                         "_route_walkers",
