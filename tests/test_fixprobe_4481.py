@@ -1,10 +1,10 @@
-"""The live probe of #4480, on rows from before its fix and after it."""
+"""The live probe of #4481, on rows from before its fix and after it."""
 
 import unittest
 
 import crosshold
 from _probe_world import World
-from fixprobes.pr4480 import PROBE
+from fixprobes.pr4481 import PROBE
 from fixproof import LIVE, NO_EFFECT
 
 RIDE = "ride-to-stop map:1 x:6341.4 y:557.7"
@@ -12,7 +12,7 @@ LATE = '{"outcome":"timeout","reason":"%s","retry":true}' % crosshold.TIMED_OUT
 
 
 class TheWaitAfterTwoTimeouts(unittest.TestCase):
-    """#4480: a crossing that ran out of time twice in a row waits."""
+    """#4481: a crossing that ran out of time twice in a row waits."""
 
     def setUp(self):
         self.world = World(self, PROBE)

@@ -1,4 +1,4 @@
-"""#4480: a crossing that ran out of time twice in a row waits."""
+"""#4481: a crossing that ran out of time twice in a row waits."""
 
 from fixproof import Probe, at_most
 from fixprobes._sql import IN_WINDOW
@@ -28,7 +28,7 @@ _INSIDE_THE_WAIT = (
 )
 
 PROBE = Probe(
-    pr=4480,
+    pr=4481,
     ticket=4400,
     what="crossings that ran out of time inside the wait two timeouts in a row start",
     covers="every planner that crosses (crosshold.holds, asked by "
