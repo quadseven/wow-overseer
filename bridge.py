@@ -3649,6 +3649,55 @@ def _vendor_sale_counts(names) -> dict[str, int | None]:
     return {name: _VENDOR_SELLABLE.get(name) for name in names}
 
 
+# Family -> (clock, stacks the writer would sell) when its last bag-room errand
+# started. Process memory: after a restart no trip is known.
+_ERRAND_SET_OFF: dict = {}
+
+_SOLD_SINCE_SQL = (
+    "SELECT COUNT(*) AS n FROM overseer_command WHERE target_name IN (%s) "
+    "AND created_at > NOW() - INTERVAL %%s SECOND "
+    "AND kind = 'sell' AND status = 'delivered'"
+)
+
+
+def _errand_sale_count(names) -> int:
+    """Stacks the last vendor pass would sell for this family; a member it has
+    not read counts as none."""
+    return sum(int(n or 0) for n in _vendor_sale_counts(names).values())
+
+
+def _note_errand_set_off(names, why: str, now: float) -> None:
+    """Remember what a bag-room errand could sell when it started (#4485)."""
+    if townerrand.room_errand(why):
+        _ERRAND_SET_OFF[tuple(sorted(names))] = (now, _errand_sale_count(names))
+
+
+def _sold_since(names, seconds: float) -> bool:
+    """Did a vendor buy anything from these members in the last `seconds`?
+    A failed read answers no, which keeps the long cooldown. Blocking."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_SOLD_SINCE_SQL % ",".join(["%s"] * len(names)),
+                        (*names, max(1, int(seconds))))
+            return int((cur.fetchone() or {}).get("n") or 0) > 0
+    except (pymysql.err.MySQLError, OSError):
+        log.exception("town errand: cannot read what %s sold, so its next trip "
+                      "keeps the long cooldown", ", ".join(names))
+        return False
+
+
+def _errand_sale_waits(names, now: float) -> bool:
+    """townerrand.sale_waits from the bridge's own reads (#4485). Blocking.
+
+    The sales are read only when they decide: a trip is known and the count
+    has not grown since it set off."""
+    count = _errand_sale_count(names)
+    began, set_off = _ERRAND_SET_OFF.get(tuple(sorted(names)), (now, None))
+    sold = (set_off is not None and 0 < count <= set_off
+            and _sold_since(names, now - began))
+    return townerrand.sale_waits(count, set_off, sold)
+
+
 def _bag_hold_reads(names: list, leader: str) -> tuple:
     """The members present, their free slots and the leader's travel column,
     read together in one worker thread for the dungeon-quest bag hold (#1243).
@@ -27804,10 +27853,14 @@ class Bridge(discord.Client):
             _bag_errand_needed, names, free_slots, campaign_waiting,
             self._claims)
         # Looked up: the adapter tests load this method in isolation.
+        # Nor does a hold have to be released first when the writer would sell
+        # a stack now (#4485).
         released = globals().get("_released_floor_members")
+        sale_waits = globals().get("_errand_sale_waits", lambda *a: False)
         floor_sale = bool(
             bag_pressure_needed and released
-            and released(names, self._claims)
+            and (released(names, self._claims)
+                 or await asyncio.to_thread(sale_waits, names, now))
         )
         # THE PROFESSION LOOP'S TOWN PHASE (#2419). Looked up: the adapter
         # tests load this method in isolation.
@@ -28076,6 +28129,8 @@ class Bridge(discord.Client):
                  "; %s hearth(s) there first" % ", ".join(far) if far else "")
         _TOWN_ERRAND_FUNDED.pop(tuple(sorted(names)), None)
         _TOWN_ERRAND_BOUGHT.pop(tuple(sorted(names)), None)
+        # Looked up: the adapter tests load this method in isolation.
+        globals().get("_note_errand_set_off", lambda *a: None)(names, why, now)
         began = townerrand.start(now, hub, why, hearthed=bool(far))
         return dataclasses.replace(began, route=route) if route else began
 
