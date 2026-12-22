@@ -24,7 +24,7 @@ REFUSED = '{"outcome":"refused"}'
 
 SCHEMA = """
 CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, command,
-  source, status, result, created_at, kind, updated_at);
+  source, status, result, created_at, kind, updated_at, target_arg);
 CREATE TABLE overseer_death (character_name, created_at);
 CREATE TABLE overseer_raid_seat (name);
 CREATE TABLE characters (guid INTEGER PRIMARY KEY, name, level, map, class, race);

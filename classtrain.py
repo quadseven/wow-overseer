@@ -43,6 +43,7 @@ PURE MODULE: rows in, a plan and sentences out. No MySQL and no clock.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 
 import classcasts
@@ -593,9 +594,20 @@ NO_TRAINER_REASONS = (NO_TRAINER_REASON, NO_REACHABLE_TRAINER_REASON)
 # The module marks this refusal retryable, but repeating the same class walk
 # cannot cross the island's shore. The bridge must ask for a boat or hearth.
 WATER_TRAINER_REASON = "the destination is across the water from Teldrassil"
-# How far back the log is read for such a refusal: a member left on a map with
-# no trainer is not asked again for as long as it stays.
+# How far back the talent reset pass (healerrespec) reads the log for such a
+# refusal: a member left on a map with no trainer is not asked again for as long
+# as it stays. The class walks need no bound: each member's newest row decides.
 STRANDED_READ_DAYS = 30
+# A walk refused for having no trainer it can reach is not asked again from the
+# same spot (#4483). Two death knights on the start map were asked 71 times in a
+# day from where they stood, and got the same answer each time. The answer is
+# about the ground the walk starts from, so it holds within this many yards of
+# that spot, for the day the bridge reads the log back.
+SPOT_YARDS = 50.0
+SPOT_MINUTES = 24 * 60
+# Acherus floats over the start map's ground: its decks lie above this height
+# and the ground, gryphons included, under it.
+ACHERUS_DECK_Z = 300.0
 
 
 def _result_of(row) -> dict:
@@ -612,7 +624,8 @@ def _result_of(row) -> dict:
 def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
     """name -> the map each member's newest class trainer walk was refused on,
     for those whose newest walk was refused for no trainer of their class on
-    that map. A later walk or a different level frees the member. `rows` carry
+    that map. A later walk or a different level frees the member, so a read that
+    leaves a later walk out strands a member that is free. `rows` carry
     target_name, source, age (minutes) and result. `source_prefix` names the
     pass whose rows are read (the healer respec pass writes its own)."""
     newest: dict = {}
@@ -635,6 +648,72 @@ def stranded(rows, source_prefix: str = SOURCE, *, levels=None) -> dict:
         ):
             out[name] = _int(result.get("map"))
     return out
+
+
+def refused_here(rows, walkers, *, levels=None) -> dict:
+    """name -> map for each member that stands where a class walk of its own was
+    refused for having no trainer it can reach, inside SPOT_MINUTES.
+
+    `stranded` knows the newest walk alone, by its map: a member that crossed,
+    was refused over there and came back is asked again from the first spot. This
+    one reads every refusal of the day. A walk that went well, a move of
+    SPOT_YARDS or a new level frees the member."""
+    levels = levels or {}
+    out, freed = {}, set()
+    for row in sorted(rows or (), key=_newest_first):
+        source = str(row.get("source") or "")
+        if not source.startswith(SOURCE + ":"):
+            continue
+        name = str(row.get("target_name") or source.split(":", 1)[1])
+        if name in freed or name in out:
+            continue
+        if str(row.get("status")) == "applied":
+            freed.add(name)
+            continue
+        result = _result_of(row)
+        if (
+            _is_no_trainer_refusal(result)
+            and _int(row.get("age"), 10**9) <= SPOT_MINUTES
+            and _same_level(row, levels.get(name))
+            and _same_spot(result, (walkers or {}).get(name))
+        ):
+            out[name] = _int(result.get("map"))
+    return out
+
+
+def _newest_first(row) -> tuple:
+    return (_int(row.get("age"), 10**9), -_int(row.get("id")))
+
+
+def _same_spot(result, walker) -> bool:
+    """Whether the walker stands within SPOT_YARDS of where the walk began."""
+    start = result.get("from")
+    if not isinstance(start, dict) or getattr(walker, "at", None) is None:
+        return False
+    refused_at = guildroute.point_of(start.get("x"), start.get("y"), start.get("z"))
+    return (
+        refused_at is not None
+        and _int(result.get("map"), -1) == walker.map_id
+        and math.dist(refused_at, walker.at) <= SPOT_YARDS
+    )
+
+
+def held_knight_notes(walkers, refused_here) -> list:
+    """One sentence for each death knight that waits on the start map, for the log.
+
+    The module's refusal names trainers. What stops such a knight is the way to
+    the gryphon: the module wants one navmesh path that ends at it, and the core
+    cuts a path at a few hundred yards."""
+    notes = []
+    for name in sorted(refused_here):
+        walker = walkers[name]
+        if walker.map_id != classquest.DEATH_KNIGHT_START_MAP:
+            continue
+        why = "too far for one path to the gryphon"
+        if walker.at[2] > ACHERUS_DECK_Z:
+            why = "no path from the deck to the gryphon"
+        notes.append("%s waits where its class walk was refused: %s" % (name, why))
+    return notes
 
 
 def _friendly(class_id, race_id, trainer_spawns):
@@ -923,6 +1002,8 @@ def _step_for_trainee(
         # The module's class walk is the only caller of its gryphon click for
         # a knight whose class step and crossing are walled; it does not wait
         # on a purchase, so the knight needs neither a due spell nor gold.
+        if t.name in state["refused_here"]:
+            return None, ""  # held_knight_notes says why
         if t.name in state["busy"]:
             return None, "%s is already on a guild walk" % t.name
         return _plan_walk_step(
@@ -979,6 +1060,7 @@ def plan(
     binds=None,
     hearthed=frozenset(),
     cross_slots=None,
+    refused_here=(),
 ) -> tuple:
     """(walks, notes): which members walk or cross to their class trainer.
 
@@ -997,6 +1079,10 @@ def plan(
     for, shared with every other planner (#4454): the crossings go to them in
     guildjobs.cross_turns' order, and a member left without one is recorded in
     `cross_slots.waits` and written no row.
+
+    A death knight on the start map takes no boat, so its strand alone holds
+    nothing: it waits while it is in `refused_here` (the function of that name),
+    and held_knight_notes names it.
     """
     slots = cross_slots or classquest.CrossSlots()
     known_guilds = dict(guild_of or {})
@@ -1020,6 +1106,7 @@ def plan(
         "cross_limit": cross_limit,
         "cap": cap,
         "counted": slots.free is not None,
+        "refused_here": frozenset(refused_here),
         **_hearth_state(binds, hearthed),
     }
     walks, notes = [], []

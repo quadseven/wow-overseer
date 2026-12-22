@@ -8441,8 +8441,9 @@ def home_in_loop_zone(m, loop) -> bool:
 def _on_start_map_knight(m) -> bool:
     """A death knight standing on the start map (Acherus and the ground below
     it), where the hearth and the level walk do not run: its way out is the
-    class walk (classtrain, the module's gryphon click), which is asked every
-    classtrain.KNIGHT_COOLDOWN_MINUTES while it stays."""
+    class walk (classtrain, the module's gryphon click), which is asked again
+    classtrain.KNIGHT_COOLDOWN_MINUTES after a ride, and after a refusal once it
+    stands somewhere else or a day has passed."""
     return (
         int(m.class_id) == classquest.DEATH_KNIGHT
         and m.map_id == classquest.DEATH_KNIGHT_START_MAP

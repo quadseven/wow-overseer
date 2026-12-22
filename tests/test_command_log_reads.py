@@ -15,7 +15,7 @@ expected answers come from the rules the reads state: a day of gives whatever
 their status, a pending one too, the letters refused since their holder's last
 logout (#2402), the shares questshare.backed_off() holds when it is given
 every answer of the memory window, what the class trainer planner makes of the
-rows of the one statement that read replaced, and the forecast's seven days of
+whole log (#4483), and the forecast's seven days of
 applied casts by the guild's members. Times are Unix seconds.
 """
 
@@ -101,14 +101,6 @@ class LogCase(unittest.TestCase):
         self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
         self.db.create_function("FROM_UNIXTIME", 1, lambda at: at)
         self.db.create_function("JSON_UNQUOTE", 1, lambda value: value)
-        self.db.create_function(
-            "REGEXP",
-            2,
-            lambda pattern, text: (
-                text is not None
-                and re.search(pattern.replace("[[:space:]]", r"\s"), text) is not None
-            ),
-        )
         self.db.executescript(
             "CREATE TABLE overseer_command (id INTEGER PRIMARY KEY, target_name, "
             "target_arg DEFAULT '', command DEFAULT '', kind, source, status, "
@@ -344,32 +336,20 @@ class TheAnsweredShareRead(LogCase):
         self.assertGreater(held_some, 50)
 
 
-# The one statement _guild_train_rows ran before #4473: the oracle of the rows
-# its planner has to be given, whichever way they are found.
-TRAIN_ROWS_BEFORE = (
-    "SELECT id, target_name, source, status, detail, result, target_arg, "
-    "TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age FROM overseer_command "
-    "WHERE source LIKE %s AND (created_at > NOW() - INTERVAL 1 DAY "
-    "OR (status = 'error' AND ((created_at > NOW() - INTERVAL %s DAY "
-    "AND (result LIKE %s OR result LIKE %s)) "
-    "OR (result REGEXP %s "
-    "AND id IN (SELECT MAX(id) FROM overseer_command "
-    "WHERE source LIKE %s GROUP BY source)))))"
-)
-
-
 class TheClassTrainerRead(LogCase):
     HERE = 1  # the map every refusal and every member below is on
     NO_TRAINER = classtrain.NO_TRAINER_REASON
     NO_WAY = classtrain.NO_REACHABLE_TRAINER_REASON
     NOTHING_TO_TEACH = "no trainer here has a class spell to teach it now"
 
-    def walk(self, name, age, reason=None, retryable=False, level=20, source=None):
-        """One class walk asked `age` seconds ago; reason None is one that ran."""
+    def walk(self, name, age, reason=None, retryable=False, level=20, source=None, x=0):
+        """One class walk asked `age` seconds ago, `x` yards from where every member
+        stands now; reason None is one that ran."""
         result = {"outcome": "walked"}
         if reason:
             result = {"outcome": "refused", "reason": reason, "map": self.HERE}
             result["retryable"] = retryable
+            result["from"] = {"x": x, "y": 0, "z": 0}
         self.add(
             "cast",
             name,
@@ -384,17 +364,11 @@ class TheClassTrainerRead(LogCase):
         with mock.patch.object(bridge, "_connect", lambda: Connection(self.cursor)):
             return bridge._guild_train_rows(names)
 
-    def before(self):
+    def every_walk(self):
+        """What the planner is defined on: every class walk ever written."""
         self.cursor.execute(
-            TRAIN_ROWS_BEFORE,
-            (
-                "guildtrain:%",
-                30,
-                "%" + self.NO_TRAINER + "%",
-                "%" + self.NO_WAY + "%",
-                '"retryable"[[:space:]]*:[[:space:]]*false',
-                "guildtrain:%",
-            ),
+            "SELECT id, target_name, source, status, detail, result, target_arg, "
+            "(NOW() - created_at) / 60 AS age FROM overseer_command"
         )
         return [dict(row) for row in self.cursor.fetchall()]
 
@@ -403,7 +377,7 @@ class TheClassTrainerRead(LogCase):
 
     def judged(self, rows, names, levels):
         """What the training pass makes of the rows for the members it may move."""
-        walkers = {n: mock.Mock(map_id=self.HERE) for n in names}
+        walkers = {n: mock.Mock(map_id=self.HERE, at=(0.0, 0.0, 0.0)) for n in names}
         held = classtrain.recent_walkers(rows, levels=levels, walkers=walkers)
         knights = classtrain.recent_walkers(
             rows, knights=names, levels=levels, walkers=walkers
@@ -417,6 +391,7 @@ class TheClassTrainerRead(LogCase):
             held & set(names),
             knights & set(names),
             {n: stranded[n] for n in names if n in stranded},
+            classtrain.refused_here(rows, walkers, levels=levels),
         )
 
     def test_an_empty_log_is_read_once(self):
@@ -430,26 +405,24 @@ class TheClassTrainerRead(LogCase):
         self.walk("Zork", HOUR, source="guildtrain-hearth:Zork")
         self.assertEqual(self.ages("Uzza"), [("Mokk", 0), ("Uzza", 0)])
 
-    def test_an_older_refusal_is_read_for_the_names_alone(self):
+    def test_an_older_walk_is_read_for_the_names_alone(self):
         for name in ("Uzza", "Mokk"):
             self.walk(name, 3 * DAY, self.NO_TRAINER)
         self.assertEqual(self.ages("Uzza"), [("Uzza", 3)])
         self.assertEqual(self.ages(), [])
 
-    def test_a_last_walk_refused_for_good_is_read_at_any_age(self):
-        """And one refused for having no trainer, up to the 30 days."""
+    def test_the_last_walk_is_read_at_any_age_and_alone(self):
+        self.walk("Uzza", 95 * DAY, self.NO_TRAINER)
         self.walk("Uzza", 90 * DAY, self.NOTHING_TO_TEACH)
-        self.walk("Mokk", 90 * DAY, "try again later", retryable=True)
-        self.walk("Zork", 29 * DAY, self.NO_WAY, retryable=True)
-        self.walk("Velo", 31 * DAY, self.NO_WAY, retryable=True)
-        self.assertEqual(
-            self.ages("Uzza", "Mokk", "Zork", "Velo"), [("Uzza", 90), ("Zork", 29)]
-        )
+        self.assertEqual(self.ages("Uzza"), [("Uzza", 90)])
 
-    def test_a_no_trainer_refusal_behind_an_older_walk_is_still_read(self):
+    def test_a_later_walk_that_went_well_frees_the_member(self):
+        """The refusal behind it was read without it, and stranded the member."""
         self.walk("Uzza", 5 * DAY, self.NO_TRAINER)
         self.walk("Uzza", 3 * DAY)
-        self.assertEqual(self.ages("Uzza"), [("Uzza", 5)])
+        rows = self.read("Uzza")
+        self.assertEqual([row["status"] for row in rows], ["applied"])
+        self.assertEqual(classtrain.stranded(rows), {})
 
     def test_a_member_walked_today_needs_no_older_row(self):
         self.walk("Uzza", 5 * DAY, self.NO_TRAINER)
@@ -461,12 +434,11 @@ class TheClassTrainerRead(LogCase):
         self.walk("Uzza", 5 * DAY, self.NO_TRAINER)
         self.walk("Uzza", 3 * DAY)
         self.read("Uzza")
-        _, day, last, older = self.cursor.plans
-        for plan in (day, older):
-            self.assertIn("idx_source_created (source=? AND created_at>?)", plan)
+        _, day, last = self.cursor.plans
+        self.assertIn("idx_source_created (source=? AND created_at>?)", day)
         self.assertIn("PRIMARY KEY (rowid=?)", last)
 
-    def test_the_planner_judges_as_it_did_on_the_one_statement(self):
+    def test_the_planner_judges_as_it_does_on_the_whole_log(self):
         """Random logs of three members, two of whom the pass may move."""
         rng = random.Random(4473)
         reasons = (
@@ -478,12 +450,12 @@ class TheClassTrainerRead(LogCase):
             classtrain.WATER_TRAINER_REASON,
         )
         names, levels = ("Uzza", "Mokk"), {"Uzza": 20, "Mokk": 21, "Zork": 20}
-        held = stranded = 0
+        held = stranded = here = 0
         for _ in range(400):
             self.db.execute("DELETE FROM overseer_command")
             # The log is written in the order of time, so its ids are too.
             ages = [
-                int(rng.choice((4, 30, 1000)) * HOUR * rng.random())
+                int(rng.choice((4, 30, 1000)) * rng.random()) * HOUR + HOUR // 2
                 for _ in range(rng.randrange(1, 9))
             ]
             for age in sorted(ages, reverse=True):
@@ -493,13 +465,16 @@ class TheClassTrainerRead(LogCase):
                     rng.choice(reasons),
                     retryable=rng.random() < 0.3,
                     level=rng.choice((20, 21)),
+                    x=rng.choice((0, 40, 60)),
                 )
-            expected = self.judged(self.before(), names, levels)
+            expected = self.judged(self.every_walk(), names, levels)
             self.assertEqual(self.judged(self.read(*names), names, levels), expected)
             held += bool(expected[2])
             stranded += bool(expected[4])
+            here += bool(expected[5])
         self.assertGreater(held, 50)
         self.assertGreater(stranded, 50)
+        self.assertGreater(here, 50)
 
 
 class TheForecastsCastRead(LogCase):
