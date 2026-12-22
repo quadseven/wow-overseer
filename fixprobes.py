@@ -1,7 +1,7 @@
 """The probes: one per merged fix, each proving its fix on the live realm (#4453).
 
-A probe merges with its fix, so an image that holds the probe holds the fix. The
-image copies this file once a bridge pass reads it, the next part of #4453.
+A probe merges with its fix and ships in the image, so a bridge that runs the
+probe runs the fix. fixpass.py reads them; `GET /api/v2/live-proof` lists them.
 
 TO ADD ONE, in the pull request that carries the fix:
 
@@ -167,7 +167,9 @@ PROBES = (
         what="seats that took or handed in the attunement quest at its giver",
         covers="the walk a seat starts when its own step is refused "
         "(guildjobs.attune_instead), by its outcome; the rows do not say which rung "
-        "sent the seat, so #4442's walks count here too",
+        "sent the seat, so #4442's walks count here too. The outcome also needs the "
+        "module's fix for a seat that loses the quest after taking it: until that is "
+        "on the realm, a low count here is not the walk's fault alone",
         chances=_members("attune-walk"),
         effects=_members(
             "attune",

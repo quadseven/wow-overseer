@@ -193,6 +193,7 @@ class Reads(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
+        self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
         for table in ("chance", "effect"):
             self.db.execute("CREATE TABLE %s (id, who, t)" % table)
 

@@ -360,6 +360,12 @@ body is read.
 - Answers: every epic item copy's journey: drop, roll, council, hand-overs, equips, ending.
 - Example: `overseer get /api/v2/journeys guild=cave`
 
+## `GET /api/v2/live-proof`
+
+- Query: none
+- Answers: each merged fix's verdict on the live realm, and when it went live.
+- Example: `overseer get /api/v2/live-proof`
+
 ## `GET /api/v2/operator`
 
 - Query: none

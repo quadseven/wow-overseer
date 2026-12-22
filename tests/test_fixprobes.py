@@ -63,6 +63,7 @@ class World:
         self.probe = probe
         self.db = sqlite3.connect(":memory:")
         case.addCleanup(self.db.close)
+        self.db.create_function("UNIX_TIMESTAMP", 1, lambda at: at)
         self.db.create_function("CONCAT", -1, lambda *a: "".join(map(str, a)))
         self.db.executescript(SCHEMA)
 

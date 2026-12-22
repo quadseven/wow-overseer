@@ -194,6 +194,8 @@ import mountbuy
 import tidy
 import overhear
 import operatorhold
+import fixpass
+import fixprobes
 import passwatch
 import persona
 import preraid
@@ -3751,6 +3753,39 @@ def _deploy_beat() -> None:
     """Renew this process's start time for the site's marker (deployinfo.py)."""
     _memo_upsert(deployinfo.MEMO_KIND, deployinfo.MEMO_SUBJECT, {},
                  deployinfo.PROCESS_STARTED, time.time() + deployinfo.KEEP_SECONDS)
+
+
+def _fix_records() -> dict:
+    """When each probed fix went live, and its last verdict (fixpass.start)."""
+    with _connect() as conn, conn.cursor() as cur:
+        return fixpass.start(cur, fixprobes.PROBES, deployinfo.PROCESS_STARTED, time.time())
+
+
+def _read_fix_probe(probe, live_since: float) -> fixpass.Found:
+    """One probe read on its own read-only, time-limited connection. Any failure
+    is an UNREAD verdict that carries the error, so no other probe waits on it."""
+    now = time.time()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            for guard in fixpass.GUARDS:
+                cur.execute(guard)
+            return fixpass.read(cur, probe, live_since, now)
+    except Exception as exc:
+        log.exception("fix probes: the probe of #%d could not be read", probe.pr)
+        return fixpass.unread(live_since, now, exc)
+
+
+def _prove_fix(probe, record) -> str:
+    """Read one probe, store its verdict, and say a new NO EFFECT; the verdict."""
+    found = _read_fix_probe(probe, record.live_since)
+    now = time.time()
+    entry, warn = fixpass.entry(probe, record, found, now, deployinfo.info(None)["commit"])
+    with _connect() as conn, conn.cursor() as cur:
+        fixpass.save(cur, probe, entry, now)
+    # After the store holds it, so a failed write says it next pass, not twice.
+    if warn:
+        log.warning("%s", fixpass.warning(entry))
+    return entry["verdict"]
 
 
 def _memo_read(kind: str) -> dict:
@@ -10975,6 +11010,7 @@ class _Pass:
 # its _pending map is filled by on_message, which never fires.
 PASSES = (
     _Pass("_deploy_beat_loop"),
+    _Pass("_fix_proof_loop"),
     _Pass("_poll_outcomes"),
     _Pass("_protect_characters"),
     _Pass("_narrate_events"),
@@ -23608,6 +23644,31 @@ class Bridge(discord.Client):
             except Exception:
                 log.exception("deploy beat failed; retrying next cycle")
             await asyncio.sleep(deployinfo.BEAT_SECONDS)
+
+    async def _fix_proof_loop(self) -> None:
+        """Whether each merged fix changed the realm (fixpass.py, #4453)."""
+        await self.wait_until_ready()
+        await asyncio.sleep(fixpass.FIRST_SECONDS)
+        while not self.is_closed():
+            try:
+                await self._fix_proof_once()
+            except Exception:
+                log.exception("fix probes: pass failed; retrying next cycle")
+            await asyncio.sleep(fixpass.CYCLE_SECONDS)
+
+    async def _fix_proof_once(self) -> None:
+        """Each probe in a thread of its own, one after another, so the slowest
+        holds one worker thread for its own reads and nothing else."""
+        records = await asyncio.to_thread(_fix_records)
+        said = []
+        for probe in fixprobes.PROBES:
+            try:
+                word = await asyncio.to_thread(_prove_fix, probe, records[probe.pr])
+            except Exception:
+                log.exception("fix probes: the verdict on #%d was not stored", probe.pr)
+                word = "not stored"
+            said.append("#%d %s" % (probe.pr, word))
+        log.info("fix probes: %s", ", ".join(said) or "none")
 
     async def _guild_post_loop(self) -> None:
         """The guild's own post (#625), on its own clock."""

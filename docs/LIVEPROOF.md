@@ -69,4 +69,6 @@ A probe names the path its fix covers, counts the chances the fix had and the ef
 
 `tests/test_fixprobes.py` refuses a probe that would read UNPROVEN, one whose earlier window held no chance, and one that names no path.
 
-Nothing runs these probes yet. The bridge pass that reads them after each start, keeps when each fix went live, and serves the verdicts is the next part of #4453.
+The bridge reads every probe two minutes after it starts and then every 30 minutes (`fixpass.py`), each on its own read-only connection with an 8 second limit per read. A fix went live when a bridge first started with its probe. That time is kept in `overseer_bridge_memo` and does not move on a restart or a later deploy; a build without the probe clears it. A verdict that turns to NO EFFECT is one WARNING line with the ticket and the newest rows, and is said again only once the fix has been LIVE in between.
+
+`GET /api/v2/live-proof` lists every fix with its verdict, its numbers and when it went live. A verdict no pass has renewed for 75 minutes reads UNREAD there, so a stopped bridge leaves no LIVE standing.
