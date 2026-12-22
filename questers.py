@@ -4171,7 +4171,8 @@ def _quester_boat(member, move, crossings, clock, now, no_boat=False, waits=None
         held = classquest.cross_wait_line(member.name)
     if not held:
         return island
-    clock.pause(member.name, move.quest, now)
+    if clock is not None:
+        clock.pause(member.name, move.quest, now)
     return None, said, held
 
 

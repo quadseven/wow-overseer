@@ -976,11 +976,10 @@ def _hold_fillers(by_name: dict, aims: dict, moves: dict, recent, maps) -> None:
         level = int(s.level)
         if level < FILLER_HOLD_MIN_LEVEL:
             bg = _battleground_at(maps.get(name))
-            waiting = queued is not None and queued[1] < WAITING_MINUTES
-            if bg is None and not waiting:
-                continue
-            if bg is None:
+            if bg is None and queued is not None and queued[1] < WAITING_MINUTES:
                 bg = BATTLEGROUNDS[queued[0]]
+            if bg is None:
+                continue
         elif level < FILLER_MIN_LEVEL:
             continue
         elif queued is not None:
