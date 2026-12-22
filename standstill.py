@@ -194,8 +194,12 @@ def memo_entries(
     mono_now: float,
     wall_now: float,
     zones: dict | None = None,
+    reasons: dict | None = None,
 ) -> dict:
-    """Convert active anchors on a monotonic clock into wall-clock memo payloads."""
+    """Convert active anchors on a monotonic clock into wall-clock memo payloads.
+
+    `reasons` name -> why the last guild jobs pass started nothing for the
+    member (guildjobs.still_reasons), kept as `why` for the stuck list."""
     mono_now = float(mono_now)
     wall_now = float(wall_now)
     zones = zones or {}
@@ -214,6 +218,9 @@ def memo_entries(
         zone_id = zones.get(str(name))
         if zone_id is not None:
             entry["zone_id"] = int(zone_id)
+        why = str((reasons or {}).get(str(name)) or "")
+        if why:
+            entry["why"] = why
         out[str(name)] = entry
     return out
 
