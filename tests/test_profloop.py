@@ -952,6 +952,33 @@ class AFruitlessTownVisitIsNotRepeated(unittest.TestCase):
         self.assertFalse(step.moved)
         self.assertEqual(step.state.phase, profloop.GATHER)
 
+    def test_a_slot_or_two_won_at_the_bag_floor_is_no_help(self):
+        # #4485: 2 free slots became 3, and two minutes later the family set
+        # off for town again on that member's account.
+        state = self.run_town_and_back(self.slots(Og=3))
+        self.assertEqual(state.fruitless, ("Og",))
+        step = profloop.decide(
+            state, facts(state.since + 120, free_slots=self.slots(Og=3))
+        )
+        self.assertFalse(step.moved)
+
+    def test_a_failed_retry_starts_the_two_hours_again(self):
+        # The mark ran out while an errand of its own had the family in town,
+        # and that visit was the retry.
+        first = self.run_town_and_back(self.slots(Og=2))
+        out = first.since + profloop.FRUITLESS_SECONDS + 60
+        low = dict(free_slots=self.slots(Og=2))
+        state = profloop.decide(first, facts(out, errand_active=True, **low)).state
+        self.assertEqual(state.phase, profloop.TOWN)
+        ended = out + 1800
+        state = profloop.decide(
+            state, facts(ended + 600, errand_ended=ended, **low)
+        ).state
+        self.assertEqual(state.phase, profloop.GATHER)
+        self.assertFalse(profloop.decide(state, facts(ended + 720, **low)).moved)
+        later = ended + 600 + profloop.FRUITLESS_SECONDS + 1
+        self.assertTrue(profloop.decide(state, facts(later, **low)).moved)
+
     def test_a_member_the_visit_lifted_still_counts_next_time(self):
         state = self.run_town_and_back(self.slots(Og=5))
         self.assertEqual(state.fruitless, ())

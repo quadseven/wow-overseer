@@ -45,6 +45,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
+import situation
+
 IDLE = "idle"
 GO = "go"
 GATHER = "gather"
@@ -117,13 +119,18 @@ TOTAL_SECONDS = 3600.0
 COOLDOWN_SECONDS = 7200.0
 # A released bag hold with stacks a vendor will now buy tries again sooner: the
 # two-hour cooldown is as long as the hold's own bound, so one failed walk would
-# leave the sale that ends the hold unreachable (#1678).
+# leave the sale that ends the hold unreachable (#1678). So does a family still
+# held for bag room when `sale_waits` says a trip would sell something (#4485).
 FLOOR_SALE_COOLDOWN_SECONDS = 1800.0
 # How long a campaign may have waited for its run before no errand holds it any
 # longer. The same 45 minutes as bag_pressure.CAMPAIGN_RESUME_CEILING_SECONDS,
 # which the gear gate and the town-first gate already use; kept as its own
 # constant so this pure module imports nothing, and pinned equal by a test.
 HOLD_CEILING_SECONDS = 45 * 60.0
+# The bag floor a vendor trip has to lift a member past to free the family:
+# the same 3 free slots as bag_pressure.TOWN_RUN_FREE_SLOTS, kept as its own
+# constant so this pure module imports nothing, and pinned equal by a test.
+FLOOR_FREE_SLOTS = 3
 BAG_PRESSURE_WHY = "campaign held at the dungeon door for bag room"
 
 
@@ -285,7 +292,12 @@ def note_run(state: State) -> State:
 
 
 def run_wait_until(
-    state: State, now: float, *, run_queued: bool, no_room: bool = False
+    state: State,
+    now: float,
+    *,
+    run_queued: bool,
+    no_room: bool = False,
+    ordered: float = 0.0,
 ) -> float:
     """When the door may claim this family again, or 0.0 when it may now.
 
@@ -301,7 +313,17 @@ def run_wait_until(
     takes the traveller from the campaign and every other pass once more:
     wow-dev 2026-12-11, Tug's family, two members at 0 free slots, cycled a
     bag-room errand it could not land for 8.5 hours.
+
+    THE WAIT STARTS AGAIN WHEN THE QUEUE SENDS THE FAMILY IN (#4500). `ordered`
+    is when it wrote the dungeon job whose run has not opened yet, 0.0 for none.
+    Counted from the last errand alone, the wait could end minutes after that
+    order, and the errand took the dungeon job off again. The queue asked every
+    member's room before it wrote the job, so `no_room` does not cut this short.
     """
+    if run_queued and not state.active and ordered:
+        until = ordered + RUN_WAIT_SECONDS
+        if now < until:
+            return until
     if no_room and not state.unlanded:
         return 0.0
     if not run_queued or state.active or not state.ended:
@@ -310,6 +332,20 @@ def run_wait_until(
         return 0.0
     until = state.ended + RUN_WAIT_SECONDS
     return until if now < until else 0.0
+
+
+def sale_waits(count: int, set_off, sold: bool) -> bool:
+    """Would a trip for bag room now sell something the last one did not (#4485)?
+
+    `count` is the stacks the family's vendor pass would sell now, `set_off`
+    the same count when the family's last bag-room errand started (None when
+    none is known), and `sold` whether a vendor bought anything from the family
+    since. A trip that sold nothing is not repeated for the same stacks: the
+    count must have grown, or the long cooldown stands.
+    """
+    if count <= 0:
+        return False
+    return set_off is None or sold or count > set_off
 
 
 def should_start(
@@ -352,8 +388,8 @@ def should_start(
     this errand must not take its job off `dungeon` after that release and hold
     it for up to another hour.
 
-    `floor_sale` means a released hold has stacks to sell, and shortens the
-    cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
+    `floor_sale` means a released hold has stacks to sell, or `sale_waits`,
+    and shortens the cooldown to FLOOR_SALE_COOLDOWN_SECONDS.
     """
     if state.active or in_run:
         return ""
@@ -706,14 +742,9 @@ def vendor_stops(rows, side: int = 0, kind: str = "vendor") -> list:
     same read serves bankers: pass kind="banker" for the label."""
     out = []
     for row in rows or ():
-        group = row.get("enemy_group")
-        if group is not None:
-            try:
-                if int(group) & 1 or (side and int(group) & side):
-                    continue
-            except (TypeError, ValueError):
-                continue
         try:
+            if situation.hostile(row.get("enemy_group"), side) is True:
+                continue
             spot = {
                 "map_id": int(row["map_id"]),
                 "x": float(row["x"]),
@@ -809,20 +840,61 @@ def with_leader(names, positions: dict, leader: str, everyone: bool = False) -> 
     )
 
 
-def bank_first(why: str, sellable, bank_routed: int) -> bool:
+def bank_first(why: str, sellable, bank_routed: int, free_slots=None) -> bool:
     """Whether a bag-room errand should make its room at the bank, not a vendor.
 
     True for the bag-room errand when every member's sellable count is read and
     their sum is zero (a vendor would buy nothing) while the item plan routes
     at least one stack to the bank. An unread member keeps the vendor, as an
     unread count always has. `sellable` is {member: count or None}.
+
+    With `free_slots` read too ({member: free slots}), the bank also goes
+    first when a vendor cannot free the floor: no member at or under
+    FLOOR_FREE_SLOTS would be lifted past it by selling everything a vendor
+    would take (free + sellable stays at or under the floor). One sellable
+    stack anywhere used to veto the bank for ever, even the leader's own
+    stacks when he had room to spare, while the plan routed the family's
+    room to the bank: the errands walked to a vendor, sold a few of his
+    stacks, and the bank step ran at a hub with no banker (#3805). On this
+    judgement a member carrying a stack a vendor would buy, with no
+    free-slot reading, keeps the vendor, as an unread count always has; a
+    member with nothing to sell cannot be lifted whatever his free count,
+    so his reading is not needed. A member a vendor CAN lift past the
+    floor keeps the vendor: his sale is the room the errand goes for. The
+    lift test is bag_pressure's own (family_sale_slots): only a reading
+    inside 0..FLOOR_FREE_SLOTS can be lifted past it.
     """
     if not room_errand(why) or int(bank_routed or 0) <= 0:
         return False
     counts = list((sellable or {}).values())
     if not counts or any(c is None for c in counts):
         return False
-    return sum(int(c) for c in counts) == 0
+    if sum(int(c) for c in counts) == 0:
+        return True
+    if free_slots is None:
+        return False
+    return _vendor_cannot_free_the_floor(sellable, free_slots)
+
+
+def _vendor_cannot_free_the_floor(sellable, free_slots) -> bool:
+    """Whether no member's vendor sale lifts them past the bag floor.
+
+    A member carrying nothing a vendor would buy cannot be lifted, so his
+    free-slot reading is not needed. A member carrying a stack with no
+    free-slot reading keeps the vendor. The lift test is
+    bag_pressure.family_sale_slots' own: only a reading inside
+    0..FLOOR_FREE_SLOTS can be lifted past the floor, so a reading outside
+    that range is not a member the vendor frees.
+    """
+    for name, count in (sellable or {}).items():
+        if int(count) == 0:
+            continue
+        free = free_slots.get(name)
+        if not isinstance(free, int):
+            return False
+        if 0 <= free <= FLOOR_FREE_SLOTS and free + int(count) > FLOOR_FREE_SLOTS:
+            return False
+    return True
 
 
 def auction_first(why: str, sellable, auction_routed: int) -> bool:
@@ -927,6 +999,7 @@ def bank_route(
     hearth_reaches: bool = False,
     walled=None,
     hub_has_banker: bool = True,
+    free_slots=None,
 ) -> tuple:
     """(route, spot, line): where a bag-room errand aims to make room at the bank.
 
@@ -943,7 +1016,7 @@ def bank_route(
     banker, then the vault, is the aim. Measured 2026-11-17: a family hearthed to
     such a camp and spent 48 minutes at counters that took nothing.
     """
-    if not bank_first(why, sellable, bank_routed):
+    if not bank_first(why, sellable, bank_routed, free_slots):
         return "", {}, ""
     if not leader_at:
         return "", {}, "the leader's position is unread, so the vendor stands"
@@ -1163,7 +1236,7 @@ def advance(
     if not state.active:
         return state, ""
     if in_run:
-        return end(state, now, "a dungeon run started")
+        return end(state, now, "a dungeon or raid run started")
     if bag_room_made and state.why == BAG_PRESSURE_WHY:
         return end(
             state, now, "bag room is made, so the campaign takes the family back"

@@ -30,6 +30,10 @@ WHAT JEV IS OFFERED. Only what can be carried out now (`options`):
                     combat, not in flight, and not hearthed in the last hour.
                     A player bound at the inn the family waits at does not
                     walk 5,000 yards back to it.
+  hearth_leader     the leader uses the hearthstone. Offered when it stands
+                    under the ground its members stand on (`beneath`), or
+                    when it has failed to leave one spot for an hour
+                    (`rooted`, #4106).
   drop_errand       the leader's walk is given up: the travel column is
                     released (compare-and-swap on the aim) and the pass that
                     wrote it is not given that aim again for townslot's
@@ -59,7 +63,9 @@ caller hands in.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 
 import jev
 import jev_items
@@ -101,6 +107,26 @@ HEARTH_COOLDOWN_SECONDS = 3600
 # again for this long, so a choice has time to play out.
 ASK_SECONDS = 300.0
 ACT_COOLDOWN_SECONDS = 1200.0
+
+# A LEADER THAT CANNOT LEAVE ONE SPOT (#4106). It stood off the walkable ground:
+# each walk ended where it began, lost_errand_action dropped the errand, the
+# next pass wrote another, and nothing counted them, so a family whose far
+# member only the leader could fetch stood for as long as the leader did.
+# Both bounds must be met before the stone is used:
+#   an hour since the first reading that found it stuck on this spot, and
+#   four such readings, each at least fifteen minutes after the last, so one old
+#   failed walk and a long rest do not add up to an hour of failed walks. The
+#   last three span at least thirty minutes, longer than the 1200s the module
+#   holds a leader for a member that is walking back.
+ROOTED_SECONDS = 3600.0
+ROOTED_READINGS = 4
+ROOTED_APART_SECONDS = 900.0
+# With no such reading for this long, the next one starts the count again.
+ROOTED_FORGET_SECONDS = 7200.0
+# One cast per spot. If the leader is read on the same spot afterwards, the
+# bridge says so once and asks nothing more there for this long; then the count
+# starts again from nothing.
+ROOTED_RECAST_SECONDS = 6 * 3600.0
 
 NOT_MOVING = frozenset({situation.STILL, situation.STUCK})
 # A hearthstone cannot be used on a flight or mid-teleport.
@@ -144,6 +170,146 @@ class Facts:
     errand: str = ""
     claimant: str = ""
     bind_zones: dict = field(default_factory=dict)
+    # How long the leader has failed to leave the spot it stands on, and how
+    # many separate readings found it stuck there (with_stand).
+    rooted_seconds: float = 0.0
+    rooted_readings: int = 0
+
+
+class Stand(NamedTuple):
+    """The spot a leader was first found stuck on, when that was, when it was
+    last counted there, and how many times (monotonic seconds). `cast` is when
+    its stone was asked for there, and `told` whether the bridge has said that
+    the cast did not move it."""
+
+    map: int
+    x: float
+    y: float
+    since: float
+    last: float
+    readings: int
+    cast: float | None = None
+    told: bool = False
+
+
+def stand_memo(stand: Stand, offset: float) -> list:
+    """The memo store's value for a Stand; `offset` is wall minus monotonic."""
+    return list(
+        stand._replace(
+            since=stand.since + offset,
+            last=stand.last + offset,
+            cast=None if stand.cast is None else stand.cast + offset,
+        )
+    )
+
+
+def stand_from_memo(value, offset: float) -> Stand:
+    """stand_memo undone. Raises TypeError or ValueError on another shape."""
+    at_map, x, y, since, last, readings, cast, told = value
+    return Stand(
+        int(at_map),
+        float(x),
+        float(y),
+        float(since) - offset,
+        float(last) - offset,
+        int(readings),
+        None if cast is None else float(cast) - offset,
+        bool(told),
+    )
+
+
+def _walk_failing(f: Facts) -> bool:
+    """The leader is stuck short of a goal on its own map, alive and in no fight.
+
+    A goal on another map is left out: a leader waiting for a boat stands still
+    on purpose."""
+    lead, goal = f.where.lead_body, f.where.goal
+    return (
+        f.where.progress.get(f.where.leader) == situation.STUCK
+        and not lead.dead
+        and not lead.in_combat
+        and goal is not None
+        and goal.at is not None
+        and goal.at.map == lead.at.map
+    )
+
+
+def _left_spot(stand: Stand, at: situation.Point) -> bool:
+    return (
+        stand.map != at.map
+        or math.hypot(stand.x - at.x, stand.y - at.y) >= situation.STILL_YARDS
+    )
+
+
+def drop_left(stands: dict, bodies) -> None:
+    """Forget the Stand of every leader sampled away from its spot, so one that
+    goes out and comes back between two passes has left it."""
+    for body in bodies:
+        stand = stands.get(body.name)
+        if stand is not None and body.at is not None and _left_spot(stand, body.at):
+            stands.pop(body.name, None)
+
+
+def _stale(stand: Stand, now: float) -> bool:
+    """The count is over: long unread, or its one cast is long past."""
+    if stand.cast is not None:
+        return now - stand.cast >= ROOTED_RECAST_SECONDS
+    return now - stand.last > ROOTED_FORGET_SECONDS
+
+
+def with_stand(stands: dict, f: Facts, now: float) -> Facts:
+    """`f` with how long its leader has failed to leave one spot (#4106).
+
+    `stands` maps a leader to its Stand and is updated here. A leader read
+    situation.STILL_YARDS away from the spot, or on another map, is dropped
+    from it. A leader with no reading keeps its Stand and is judged on nothing,
+    and so is one whose stone was already asked for on this spot.
+    """
+    leader, lead = f.where.leader, f.where.lead_body
+    if lead is None or lead.at is None:
+        return f
+    stand = stands.get(leader)
+    if stand is not None and (_left_spot(stand, lead.at) or _stale(stand, now)):
+        stands.pop(leader, None)
+        stand = None
+    if stand is not None and stand.cast is not None:
+        return f
+    if _walk_failing(f):
+        if stand is None:
+            stand = Stand(lead.at.map, lead.at.x, lead.at.y, now, now, 1)
+            stands[leader] = stand
+        elif now - stand.last >= ROOTED_APART_SECONDS:
+            stand = stand._replace(last=now, readings=stand.readings + 1)
+            stands[leader] = stand
+    if stand is None:
+        return f
+    return replace(f, rooted_seconds=now - stand.since, rooted_readings=stand.readings)
+
+
+def note_cast(stands: dict, f: Facts, judgment: Judgment, now: float) -> None:
+    """Mark the spot when `judgment` had a `rooted` leader use its stone."""
+    stand = stands.get(f.where.leader)
+    if judgment.carried_out == HEARTH_LEADER and stand is not None and rooted(f):
+        stands[f.where.leader] = stand._replace(cast=now)
+
+
+def cast_failed(stands: dict, f: Facts, now: float) -> bool:
+    """True once per cast: the leader still stands on the spot its stone was
+    asked for on, ASK_SECONDS later. Call it after with_stand, which drops a
+    Stand its leader has left."""
+    leader, lead = f.where.leader, f.where.lead_body
+    stand = stands.get(leader)
+    if (
+        stand is None
+        or stand.cast is None
+        or stand.told
+        or lead is None
+        or lead.at is None
+        or now - stand.cast < ASK_SECONDS
+    ):
+        return False
+    stands[leader] = stand._replace(told=True)
+    return True
 
 
 def _body(f: Facts, name: str):
@@ -258,6 +424,53 @@ def beneath(f: Facts) -> str:
     return f.where.leader
 
 
+def rooted(f: Facts) -> str:
+    """The leader's name when it has failed to leave one spot for ROOTED_SECONDS
+    over ROOTED_READINGS readings, and its stone would take it off, or "".
+
+    The stone must land on the leader's own map, so its members are not left on
+    another one, and more than INN_YARDS from where it stands.
+    """
+    if f.rooted_seconds < ROOTED_SECONDS or f.rooted_readings < ROOTED_READINGS:
+        return ""
+    leader = f.where.leader
+    if not _ready(f, leader):
+        return ""
+    away = situation.yards(f.where.lead_body.at, f.binds[leader])
+    return leader if away is not None and away > INN_YARDS else ""
+
+
+def leader_lost(f: Facts) -> str:
+    """Why only its hearthstone gets the leader out of where it stands, or ""."""
+    if beneath(f):
+        return "it stands under the ground its family stands on and cannot walk up"
+    if rooted(f):
+        return (
+            "it has not left one spot for %d minutes, and was found stuck there "
+            "%d times" % (f.rooted_seconds // 60, f.rooted_readings)
+        )
+    return ""
+
+
+def stone_distances(f: Facts) -> str:
+    """How far the leader's stone lands from it, and each member's distance
+    from the leader now and from where the stone lands, for the log.
+
+    A stone may land farther from the members than the leader stands. That is
+    worth it only for a leader that cannot walk at all, so the line shows it."""
+    lead, bind = f.where.lead_body, f.binds.get(f.where.leader)
+    members = "; ".join(
+        "%s %s now, %s after"
+        % (b.name, _yards_word(lead.at, b.at), _yards_word(bind, b.at))
+        for b in f.where.bodies
+        if b.name != f.where.leader
+    )
+    return "its stone lands %s yards away; members, in yards from it: %s" % (
+        _yards_word(lead.at, bind),
+        members or "none",
+    )
+
+
 def one_inn(f: Facts) -> bool:
     """Every member ready to hearth, and all bound at one inn."""
     names = [b.name for b in f.where.bodies]
@@ -287,6 +500,8 @@ def trouble(f: Facts) -> str:
         why.append("%d deaths in the last 30 minutes" % deaths)
     if beneath(f):
         why.append("the leader stands below the ground the members beside it stand on")
+    elif rooted(f):
+        why.append("the leader is stuck: %s" % leader_lost(f))
     return "; ".join(why)
 
 
@@ -336,6 +551,12 @@ def options(f: Facts) -> dict:
             "stands on and cannot walk up, so the leader uses the "
             "hearthstone and the family walks to it."
         )
+    elif rooted(f):
+        out[HEARTH_LEADER] = (
+            "The leader has failed to walk off the spot it stands on for %d "
+            "minutes, so the leader uses the hearthstone and the family "
+            "gathers again from there." % (f.rooted_seconds // 60)
+        )
     if one_inn(f):
         out[HEARTH_FAMILY] = (
             "Everybody uses the hearthstone and the family meets again at "
@@ -358,12 +579,15 @@ def heuristic(f: Facts) -> tuple:
 
 
 def safety_action(f: Facts) -> tuple | None:
-    """The action no answer may overrule: repeat deaths, a bad floor, or a lost walk."""
+    """The action no answer may overrule: a leader only its stone can move,
+    repeat deaths, or a lost walk."""
     if beneath(f):
         return HEARTH_LEADER, (
             "the leader stands under the ground the family stands on; it "
             "cannot walk up, so it uses the hearthstone"
         )
+    if rooted(f):
+        return HEARTH_LEADER, "%s; it uses the hearthstone" % leader_lost(f)
     repeated_deaths = repeated_death_action(f)
     if repeated_deaths is not None:
         return repeated_deaths

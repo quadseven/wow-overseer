@@ -6,12 +6,18 @@ What these pin:
   2. SHORT NAMES THE ROLE. One tank short says tanks, with the count.
   3. WAITS NAME WHAT IS AHEAD. A running campaign, an open Molten Core order
      or an order that ended inside its time box all wait.
-  4. THE BRIDGE SEAM. With the flag off nothing is read or written; with it on
+  4. THE BRIDGE SEAM. With the flag off nothing is written; with it on
      the pass writes one first-kill queue row and no seat or job.
+  5. OFF SAYS SO (#3734). With the flag off the queue's own pass logs, once
+     per change per family, that the switch is why no order is written and what
+     mcorder.decide would answer with it on; it reads and never writes.
 """
 
 import ast
+import asyncio
 import contextlib
+import functools
+import textwrap
 import time
 import types
 import unittest
@@ -25,6 +31,7 @@ import attunestep
 import campaignplan
 import campaignqueue
 import mcorder
+import nowstatus
 import raidrun
 import spirerun
 
@@ -341,7 +348,7 @@ class TheHoldInTheBridge(unittest.TestCase):
 def load_pass(enabled, rows_of_roster, ready_of=ALL):
     source = "\n\n".join(
         ast.get_source_segment(BRIDGE, _function(name))
-        for name in ("_mc_say", "_mc_family")
+        for name in ("_mc_say", "_mc_decide", "_mc_family")
     )
     sql = []
 
@@ -368,6 +375,10 @@ def load_pass(enabled, rows_of_roster, ready_of=ALL):
         enabled=lambda: enabled,
         waiting=mcorder.waiting,
         decide=mcorder.decide,
+        off_line=mcorder.off_line,
+        Decision=mcorder.Decision,
+        SHORT=mcorder.SHORT,
+        WAIT=mcorder.WAIT,
         LAST_SQL=mcorder.LAST_SQL,
         ORDER_SQL=mcorder.ORDER_SQL,
         KEYWORD=mcorder.KEYWORD,
@@ -390,10 +401,10 @@ def load_pass(enabled, rows_of_roster, ready_of=ALL):
 
 
 class TheBridgeSeam(unittest.TestCase):
-    def test_flag_off_writes_and_reads_nothing(self):
+    def test_flag_off_writes_nothing_even_when_the_raid_is_ready(self):
         run, sql = load_pass(False, roster())
         self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
-        self.assertEqual([], sql)
+        self.assertEqual([mcorder.LAST_SQL], [text for text, _ in sql])
 
     def test_flag_on_writes_one_first_kill_row_and_no_seat_or_job(self):
         run, sql = load_pass(True, roster())
@@ -415,6 +426,170 @@ class TheBridgeSeam(unittest.TestCase):
         run, sql = load_pass(True, roster(), ready(at_cap=[]))
         self.assertFalse(run("Grug", {"names": ["Grug"]}, []))
         self.assertEqual([], [t for t, _ in sql if t.startswith("INSERT")])
+
+
+# The two guilds' pending queue as the dev realm held it on 2026-12-21 at
+# 22:27 UTC (#3734), with the self-order off since 2026-12-06.
+RECORDED = {
+    "Grug": [row(344, "blackrock-depths", "active", 0, "overseer:planner")],
+    "Zug": [
+        row(333, "dire-maul-west-north", "active", 0, "overseer:planner"),
+        row(342, "ubrs", "queued", 1, spirerun.SOURCE),
+    ],
+}
+FAMS = {"Grug": {"names": ["Grug"]}, "Zug": {"names": ["Zug"]}}
+
+
+OFF = "the self-order is off (RAID_MC_SELF_ORDER), so no order is written; if on: "
+
+
+@functools.cache
+def _bridge_source(*names):
+    """The named bridge functions' source, dedented; bridge.py parsed once."""
+    found = {
+        node.name: ast.get_source_segment(BRIDGE, node, padded=True)
+        for node in ast.walk(ast.parse(BRIDGE))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in names
+    }
+    return "\n\n".join(textwrap.dedent(text) for text in found.values())
+
+
+def load_queue_pass(enabled, last=None, seats=None, levels=ALL, parked=None):
+    """bridge._mc_pass, the queue's entry point for the self-order, over the
+    real _mc_family, _mc_say and mcorder.decide. `last` is the LAST_SQL row."""
+    said, sql = [], []
+
+    class Cursor:
+        rowcount = 1
+
+        def execute(self, text, args=()):
+            sql.append(text)
+
+        def fetchone(self):
+            return last
+
+    class Conn:
+        def cursor(self):
+            return contextlib.nullcontext(Cursor())
+
+    class Log:
+        def info(self, text, *args):
+            said.append(text % args)
+
+        warning = exception = info
+
+    switched = types.SimpleNamespace(**vars(mcorder))
+    switched.enabled = lambda: enabled
+    namespace = {
+        "asyncio": asyncio,
+        "pymysql": types.SimpleNamespace(
+            err=types.SimpleNamespace(MySQLError=RuntimeError)
+        ),
+        "mcorder": switched,
+        "spirerun": spirerun,
+        "raidrun": AT_QUORUM,
+        "campaignqueue": campaignqueue,
+        "time": time,
+        "log": Log(),
+        "_MC_SAID": {},
+        "_MC_PARKED": dict(parked or {}),
+        "_connect": lambda: contextlib.nullcontext(Conn()),
+        "_mc_roster": lambda family, names: (seats or roster(), _lineup(), levels),
+    }
+    source = _bridge_source("_mc_say", "_mc_decide", "_mc_family", "_mc_pass")
+    exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+
+    def run(pending, fams=FAMS):
+        return asyncio.run(namespace["_mc_pass"](None, pending, fams))
+
+    return run, said, sql
+
+
+GRUG = {"Grug": FAMS["Grug"]}
+
+
+class TheSwitchIsOff(unittest.TestCase):
+    def test_the_recorded_queues_name_the_switch_and_the_campaign_ahead(self):
+        run, said, _ = load_queue_pass(False)
+        self.assertFalse(run(RECORDED))
+        self.assertEqual(
+            [
+                "moltencore: Grug's family: "
+                + OFF
+                + "waits behind blackrock-depths (active)",
+                "moltencore: Zug's family: "
+                + OFF
+                + "waits behind dire-maul-west-north (active), ubrs (queued)",
+            ],
+            said,
+        )
+
+    def test_an_empty_queue_names_the_quorum_gap(self):
+        run, said, _ = load_queue_pass(False, levels=ready(at_cap=[]))
+        self.assertFalse(run({}, GRUG))
+        self.assertEqual(1, len(said))
+        self.assertIn(OFF + "Molten Core waits: 0 of 40 at level 60; short by", said[0])
+
+    def test_a_ready_raid_is_never_ordered_while_it_is_off(self):
+        # The same ready raid is ordered with the switch on, so it is the
+        # switch alone that holds it here.
+        run, said, sql = load_queue_pass(False)
+        self.assertFalse(run({}, GRUG))
+        self.assertEqual(
+            ["moltencore: Grug's family: " + OFF + "the raid is ordered now"], said
+        )
+        self.assertTrue(sql)
+        self.assertTrue(all(text.startswith("SELECT") for text in sql), sql)
+        on, _, sql_on = load_queue_pass(True)
+        self.assertTrue(on({}, GRUG))
+        self.assertIn(mcorder.ORDER_SQL, sql_on)
+
+    def test_the_reason_is_said_once_per_change(self):
+        run, said, _ = load_queue_pass(False)
+        run(RECORDED)
+        run(RECORDED)
+        self.assertEqual(2, len(said))
+        run({"Zug": RECORDED["Zug"]})
+        self.assertEqual(3, len(said))
+        self.assertIn("Grug's family", said[2])
+
+    def test_a_parked_order_keeps_the_holds_own_line(self):
+        run, said, sql = load_queue_pass(False, parked={264: "Grug"})
+        run({}, GRUG)
+        self.assertEqual([], said)
+        self.assertEqual([], sql)
+
+    def test_the_family_tile_does_not_show_it_as_a_raid_being_prepared(self):
+        run, said, _ = load_queue_pass(False, levels=ready(at_cap=[]))
+        run({}, GRUG)
+        self.assertEqual([], nowstatus.classify(said[0]))
+
+
+class AReplacedOrder(unittest.TestCase):
+    """Rows 263 and 264 were cancelled on 2026-12-06 by a person's new queue
+    (`replaced` read 1), which is a replace and not a stop (spirerun.Last)."""
+
+    def order_ended(self, replaced):
+        two_days_ago = time.time() - 2 * 86400
+        return {
+            "id": 264,
+            "status": "cancelled",
+            "finished_at": two_days_ago,
+            "cleared": 0,
+            "replaced": replaced,
+        }
+
+    def test_a_replaced_order_waits_a_day_and_not_a_week(self):
+        run, _, sql = load_queue_pass(True, last=self.order_ended(1))
+        self.assertTrue(run({}, GRUG))
+        self.assertIn(mcorder.ORDER_SQL, sql)
+
+    def test_a_persons_stop_still_holds_for_a_week(self):
+        run, said, sql = load_queue_pass(True, last=self.order_ended(0))
+        self.assertFalse(run({}, GRUG))
+        self.assertNotIn(mcorder.ORDER_SQL, sql)
+        self.assertIn("cancelled by a person", said[0])
 
 
 if __name__ == "__main__":

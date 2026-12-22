@@ -20,7 +20,7 @@ import json
 import pathlib
 import time
 
-from . import decide
+from . import batchstore, decide
 from .ghx import require_identity
 from .kube import KubeError
 
@@ -112,15 +112,11 @@ class Collector:
         got = {}
         for cm in self.kube.list("configmaps", selector="eph/verdict"):
             name = cm["metadata"]["name"]
-            if not name.startswith("eph-result-"):
+            if not name.startswith(batchstore.RESULT_PREFIX):
                 continue
-            rid = name[len("eph-result-") :]
+            rid = name[len(batchstore.RESULT_PREFIX) :]
             data = cm.get("data") or {}
-            try:
-                result = json.loads(data.get("result.json", ""))
-            except ValueError:
-                result = {"verdict": "INVALID", "reasons": ["result.json is not JSON"]}
-            result.setdefault("verdict", data.get("verdict", "INVALID"))
+            result = batchstore.decode_result(data)
             decree = cm["metadata"]["labels"].get("eph/decree", "") or "unknown"
             p = pathlib.Path(self.cfg.results_dir) / decree / f"{rid}.json"
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -138,13 +134,11 @@ class Collector:
         """Delete copied posted results, or aged results from decided batches or orphans."""
         known_runs = set()
         decisions = {}
-        for path in self.records():
-            rec = json.loads(path.read_text(encoding="utf-8"))
+        for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):
             known_runs.update((rec["decree_id"], run["run_id"]) for run in rec["runs"])
-            done = path.with_name(f"decision-{rec['batch']}.json")
-            if not done.exists():
+            decision = batchstore.load_decision(self.cfg.results_dir, did, batch)
+            if decision is None:
                 continue
-            decision = json.loads(done.read_text(encoding="utf-8"))
             if (
                 decision.get("outcome") not in decide.OUTCOMES
                 or decision["outcome"] == "pending"
@@ -155,7 +149,7 @@ class Collector:
         limit = self.cfg.result_keep_days * 86400
         for cm in self.kube.list("configmaps", selector="eph/verdict"):
             name = cm["metadata"]["name"]
-            rid = name[len("eph-result-") :]
+            rid = name[len(batchstore.RESULT_PREFIX) :]
             decree = cm["metadata"]["labels"].get("eph/decree", "") or "unknown"
             decision = decisions.get((decree, rid))
             if decision is None and (decree, rid) in known_runs:
@@ -169,15 +163,11 @@ class Collector:
                     continue
                 if age <= limit:
                     continue
-            if name.startswith("eph-result-") and copy.exists():
+            if name.startswith(batchstore.RESULT_PREFIX) and copy.exists():
                 self.kube.delete("configmaps", name)
                 self.out(f"pruned {name}")
 
     # -- step 2 and 3
-    def records(self):
-        base = pathlib.Path(self.cfg.results_dir)
-        return sorted(base.glob("*/batch-*.json")) if base.is_dir() else []
-
     def run(self, post=True):
         try:
             self.fetch()
@@ -186,19 +176,14 @@ class Collector:
         if post:
             require_identity(self.env)
         outcomes = {}
-        for path in self.records():
-            rec = json.loads(path.read_text(encoding="utf-8"))
-            done = path.with_name(f"decision-{rec['batch']}.json")
-            if done.exists():
-                if post:
-                    decision = json.loads(done.read_text(encoding="utf-8"))
-                    if "posted" not in decision:
-                        decision["posted"] = self._was_posted(rec)
-                        done.write_text(
-                            json.dumps(decision, indent=2), encoding="utf-8"
-                        )
+        for did, batch, rec in batchstore.iter_batches(self.cfg.results_dir):
+            decision = batchstore.load_decision(self.cfg.results_dir, did, batch)
+            if decision is not None:
+                if post and "posted" not in decision:
+                    decision["posted"] = self._was_posted(rec)
+                    batchstore.save_decision(self.cfg.results_dir, did, batch, decision)
                 continue
-            res = self._results(rec)
+            res = batchstore.load_results(self.cfg.results_dir, rec)
             d = decide.decide(rec, res)
             outcomes[rec["batch"]] = d["outcome"]
             self.out(
@@ -213,17 +198,15 @@ class Collector:
             if d["outcome"] == "pending" or not post:
                 continue
             notes = self._act(rec, d, res)
-            done.write_text(
-                json.dumps(
-                    {
-                        "outcome": d["outcome"],
-                        "notes": notes,
-                        "posted": (rec["decree_id"], rec["batch"])
-                        in self.posted_batches,
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
+            batchstore.save_decision(
+                self.cfg.results_dir,
+                did,
+                batch,
+                {
+                    "outcome": d["outcome"],
+                    "notes": notes,
+                    "posted": (rec["decree_id"], rec["batch"]) in self.posted_batches,
+                },
             )
         if post:
             try:
@@ -232,17 +215,8 @@ class Collector:
                 self.out(f"prune skipped: {exc}")
         return outcomes
 
-    def _results(self, rec):
-        base = pathlib.Path(self.cfg.results_dir) / rec["decree_id"]
-        out = {}
-        for r in rec["runs"]:
-            p = base / f"{r['run_id']}.json"
-            if p.exists():
-                out[r["run_id"]] = json.loads(p.read_text(encoding="utf-8"))["result"]
-        return out
-
     def _act(self, rec, d, res):
-        status, pr, commit = decree_status(self.gh, self.cfg, rec)
+        status, _pr, commit = decree_status(self.gh, self.cfg, rec)
         notes = []
         outcome = d["outcome"]
         for entry in self._proves_entries(rec):
@@ -269,18 +243,9 @@ class Collector:
 
     def _proves_entries(self, rec):
         """Return normalized issue targets from current and legacy records."""
-        proves = rec.get("proves")
-        if isinstance(proves, int) and not isinstance(proves, bool):
-            return [
-                {
-                    "repo": self.cfg.decree_repo,
-                    "issue": proves,
-                    "criterion": rec.get("box", ""),
-                }
-            ]
-        if isinstance(proves, list):
-            return [entry for entry in proves if isinstance(entry, dict)]
-        return []
+        return batchstore.normalize_proves(
+            rec.get("proves"), self.cfg.decree_repo, rec.get("box", "")
+        )
 
     def _issue(self, rec, d, entry, body, status, outcome):
         repo, n = entry["repo"], entry["issue"]
@@ -320,12 +285,12 @@ class Collector:
         ):
             return False, "an epic is never closed"
         original = issue.get("body") or ""
-        body, refusal = decide.tick_criterion(original, entry.get("criterion", ""))
+        body, refusal = batchstore.tick_criterion(original, entry.get("criterion", ""))
         if refusal:
             return False, refusal
         if body != original:
             self.gh.edit_body(repo, n, body)
-        if decide.unticked(body):
+        if batchstore.unticked(body):
             return False, "unticked boxes remain that this run does not prove"
         self.gh.remove_label(repo, n, LABEL_WAITING)
         self.gh.close_completed(repo, n)

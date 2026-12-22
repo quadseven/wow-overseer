@@ -12,6 +12,9 @@ THE POLICY, in priority order (the first rule that claims an item decides):
 
   1. An upgrade for anyone in the guild: equip it, or pass it to the
      guildmate it upgrades.                                        UPGRADE
+     One carried copy per member it upgrades (#4485): a holder's further
+     copies of the same piece fall to the rules below, as if they upgraded
+     nobody (`_is_further_copy`).
   2. Somebody could use it, or nobody could: the guild bank or the auction
      house, a listing the bot posts itself.                    BANK_OR_AUCTION
      A piece nobody can use that is soulbound cannot go to either, so it is
@@ -51,7 +54,7 @@ by itself: a listing is only ever one the bot posts from its own bags.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import bag_pressure
 
@@ -91,6 +94,9 @@ FAILED_LISTINGS_BEFORE_VENDOR = 2
 # a member at or below the bag floor may vendor it (#3731). At 0 free slots the
 # guildmate UPGRADE keep yields immediately so hand-offs cannot deadlock.
 GUILDMATE_UPGRADE_WAIT_SECONDS = 1800.0
+# item_template.InventoryType values one member can wear two of: finger,
+# trinket and one-hand weapon. A copy count allows each member two of these.
+_WORN_IN_PAIRS = frozenset({11, 12, 13})
 # Epic quality and above: floor relief never vendors epics.
 EPIC = 4
 
@@ -181,6 +187,7 @@ def decide(
     auction_value=None,
     enchanters=None,
     failed_listings=None,
+    copies=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -200,6 +207,10 @@ def decide(
     asked only for an unbound common or uncommon recipe with a vendor price,
     and without it the recipe is shelved: a missing judge never vendors a
     recipe either.
+    `copies(row)` is every copy of this piece in the holder's own bags, this
+    one included, each with `item_guid`, `instance_flags` and `bonding`, or
+    None when they could not be read; it is asked only for a piece that
+    upgrades somebody, and without it every copy counts as an upgrade.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -237,7 +248,9 @@ def decide(
         # a soulbound piece has no known holder class). Unknown is not "nobody".
         return Verdict(HOLD, "the guild's classes could not be read")
     if equipment and _wearable(row, guild_classes):
-        return _wearable_verdict(row, quality, upgrade, auction_value, enchanters)
+        return _wearable_verdict(
+            row, quality, upgrade, auction_value, enchanters, copies
+        )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
     if _int(row.get("item_class")) == _RECIPE_CLASS:
@@ -250,7 +263,7 @@ def decide(
 
 
 def _wearable_verdict(
-    row: dict, quality: int, upgrade, auction_value=None, enchanters=None
+    row: dict, quality: int, upgrade, auction_value=None, enchanters=None, copies=None
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
@@ -261,8 +274,49 @@ def _wearable_verdict(
         # only upgrade the member who holds it, who equips it themselves.
         holder = row.get("holder")
         wanted = tuple(name for name in wanted if holder and name == holder)
+    if wanted and _is_further_copy(row, wanted, copies):
+        rest = _unwanted_verdict(row, quality, auction_value, enchanters)
+        return replace(rest, why="a further copy of a piece already kept; " + rest.why)
     if wanted:
         return Verdict(UPGRADE, "an upgrade for %s" % ", ".join(wanted), tuple(wanted))
+    return _unwanted_verdict(row, quality, auction_value, enchanters)
+
+
+def _is_further_copy(row: dict, wanted, copies) -> bool:
+    """Do the holder's other copies already serve every member `row` upgrades?
+
+    One copy is kept per member in `wanted`, two of a piece worn in pairs. A
+    soulbound copy can serve only its holder, so it is kept for the holder
+    first, and every other member is served by a copy that can still be handed
+    on. Within each kind the lowest guid is kept, so every caller names the
+    same copies. A list that could not be read, that leaves this copy out, or
+    that holds a copy with an unread fact makes nothing a further copy.
+    """
+    found = copies(row) if copies is not None else None
+    guid = _int(row.get("item_guid"))
+    bound, free = [], []
+    for copy in found or ():
+        copy_guid = _int(copy.get("item_guid"))
+        if copy_guid is None or None in (
+            _int(copy.get("instance_flags")),
+            _int(copy.get("bonding")),
+        ):
+            return False
+        (bound if is_bound(copy) else free).append(copy_guid)
+    if guid is None or guid not in bound + free:
+        return False
+    each = 2 if _int(row.get("inventory_type")) in _WORN_IN_PAIRS else 1
+    own = each if row.get("holder") in wanted else 0
+    others = each * sum(1 for name in wanted if name != row.get("holder"))
+    if guid in bound:
+        return guid in sorted(bound)[own:]
+    return guid in sorted(free)[others + max(0, own - len(bound)) :]
+
+
+def _unwanted_verdict(
+    row: dict, quality: int, auction_value=None, enchanters=None
+) -> Verdict:
+    """A piece some guild class could wear that upgrades nobody now."""
     if quality == COMMON:
         return Verdict(VENDOR, "a common piece nobody would wear over their own")
     if is_bound(row) and not _holder_grows_into(row):

@@ -304,6 +304,7 @@ class ABoundPieceNobodyCanUseIsDisenchanted(unittest.TestCase):
             ),
             mock.patch.object(b, "_guild_classes", return_value=EVERY_CLASS),
             mock.patch.object(b, "_rare_wanted_by", return_value=("Zrog",)),
+            mock.patch.object(b, "_carried_copies", return_value=None),
         ):
             self.assertEqual(b._carry_out_itemplan_disenchant((seam.job,)), 0)
 

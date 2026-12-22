@@ -64,6 +64,7 @@ class TheLootCouncilSurvivesABadRow(unittest.TestCase):
     def _client(self, answered):
         client = object.__new__(bridge.Bridge)
         client.wait_until_ready = _ready
+        client.is_closed = lambda: False
         client._jev_tasks = {}
 
         async def answer(council_row, asking):

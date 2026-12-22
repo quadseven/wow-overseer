@@ -135,7 +135,11 @@ class EnsureStoresResilience(unittest.TestCase):
                 mock.patch.object(
                     bridge, "_guild_run_last_formed_at", return_value=None
                 ),
-                mock.patch.object(bridge, "_restore_bag_holds"),
+                mock.patch.multiple(
+                    bridge,
+                    _restore_bag_holds=mock.DEFAULT,
+                    _restore_vendor_counts=mock.DEFAULT,
+                ),
                 mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             ):
                 b = bridge.Bridge.__new__(bridge.Bridge)
@@ -239,7 +243,11 @@ class EnsureStoresResilience(unittest.TestCase):
                 make_ensure("_ensure_run_report_store"),
             ),
             mock.patch.object(bridge, "_guild_run_last_formed_at", return_value=None),
-            mock.patch.object(bridge, "_restore_bag_holds"),
+            mock.patch.multiple(
+                bridge,
+                _restore_bag_holds=mock.DEFAULT,
+                _restore_vendor_counts=mock.DEFAULT,
+            ),
             mock.patch.object(bridge.Bridge, "__init__", lambda self: None),
             mock.patch.object(bridge.log, "exception", lambda *a, **k: None),
         ):

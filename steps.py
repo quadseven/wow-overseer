@@ -12,13 +12,13 @@ import orders
 
 def _checked(move: classquest.Move) -> tuple[str, int]:
     """The member a move names and its quest id; a move missing either, or a
-    hunt with no spot, raises rather than send an order to no one."""
+    hunt or an orb with no spot, raises rather than send an order to no one."""
     if not move.said:
         raise ValueError("class quest %s move names no member" % move.kind)
     if move.quest is None:
         raise ValueError("class quest %s move has no quest" % move.kind)
-    if move.kind == classquest.HUNT and move.spot is None:
-        raise ValueError("class quest hunt move has no spot")
+    if move.kind in (classquest.HUNT, classquest.ISLE_ORB) and move.spot is None:
+        raise ValueError("class quest %s move has no spot" % move.kind)
     return move.said.split(" ", 1)[0], int(move.quest)
 
 
@@ -45,6 +45,11 @@ def _order(move: classquest.Move) -> orders.Order | None:
     if move.kind == classquest.CROSS:
         command = classquest.cross_command(move.to_map)
         return orders.Order(target, command, source, "job")
+    if move.kind == classquest.ISLE_ORB:
+        # The orb is a way across, so its row is a crossing's (guildjobs).
+        command = "%s %d" % (classquest.USE_OBJECT, int(move.spot.entry))
+        source = guildjobs.source_for(classquest.CROSS_ACTION, target)
+        return orders.Order(target, command, source, "quest")
     if move.kind == classquest.ABANDON:
         return orders.Order(target, "abandon quest:%d" % quest, source, "quest")
     raise ValueError("unknown class quest move kind: %s" % move.kind)

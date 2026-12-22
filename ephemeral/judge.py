@@ -30,8 +30,9 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from typing import ClassVar
 
-from . import acts, dbschema, gamedata, guard, lint
+from . import acts, batchstore, dbschema, gamedata, guard, lint
 from . import anchors as anchors_mod
 from .miniyaml import YamlError, loads
 from .seedrun import LIVE_SCHEMA_SQL, inputs_from_env
@@ -58,7 +59,7 @@ MAX_MATCHED_LINES = 20
 MAX_CELL_CHARS = 300
 # Log lines kept on a cast-online precondition that never held, per run.
 MISSING_LOG_LINES = 12
-RESULT_CAP_BYTES = 256 * 1024
+RESULT_CAP_BYTES = batchstore.RESULT_CAP_BYTES
 # MySQL: 3024 max_execution_time, 1317 interrupted, 2013 lost connection (client read timeout)
 TIMEOUT_CODES = (3024, 1317, 2013)
 # The result write retries for this long (seconds), backing off 2, 4, 8 ... up to the cap.
@@ -224,9 +225,9 @@ def _sample(rows):
 # -- the judge -------------------------------------------------------------------
 
 
-_TIME_BOUND = re.compile(r"^(?:(\w+)\.)?time\s*>=?\s*@t0$", re.I)
-_MAP_BOUND = re.compile(r"^(?:(\w+)\.)?map\s*=\s*(\d+)$", re.I)
-_WHERE_END = re.compile(r"\b(?:group\s+by|order\s+by|having|limit)\b", re.I)
+_TIME_BOUND = re.compile(r"^(?:(\w+)\.)?time\s*>=?\s*@t0$", re.IGNORECASE)
+_MAP_BOUND = re.compile(r"^(?:(\w+)\.)?map\s*=\s*(\d+)$", re.IGNORECASE)
+_WHERE_END = re.compile(r"\b(?:group\s+by|order\s+by|having|limit)\b", re.IGNORECASE)
 
 
 def _run_bound_problems(bare, maps, alias=None, sole=True):
@@ -238,20 +239,22 @@ def _run_bound_problems(bare, maps, alias=None, sole=True):
     Anything else could let a row from an earlier run satisfy the check.
     """
     flat = re.sub(r"\s+", " ", bare)
-    if len(re.findall(r"\bselect\b", flat, re.I)) != 1 or re.search(
-        r"\b(?:union|intersect|except)\b", flat, re.I
+    if len(re.findall(r"\bselect\b", flat, re.IGNORECASE)) != 1 or re.search(
+        r"\b(?:union|intersect|except)\b", flat, re.IGNORECASE
     ):
         return ["is not a single plain SELECT, so its bounds may be skipped"]
-    parts = re.split(r"\bwhere\b", flat, flags=re.I)
+    parts = re.split(r"\bwhere\b", flat, flags=re.IGNORECASE)
     if len(parts) != 2:
         return ["has no single WHERE clause bounding it to this run"]
     where = _WHERE_END.split(parts[1], maxsplit=1)[0].strip()
-    if re.search(r"[()]|\|\||&&|\b(?:or|not|xor|between)\b", where, re.I):
+    if re.search(r"[()]|\|\||&&|\b(?:or|not|xor|between)\b", where, re.IGNORECASE):
         return [
-            "has a WHERE clause that is not a flat AND chain "
-            "(no parentheses, OR, NOT, XOR or BETWEEN), so the bounds may not apply"
+            (
+                "has a WHERE clause that is not a flat AND chain "
+                "(no parentheses, OR, NOT, XOR or BETWEEN), so the bounds may not apply"
+            )
         ]
-    conjuncts = [c.strip() for c in re.split(r"\band\b", where, flags=re.I)]
+    conjuncts = [c.strip() for c in re.split(r"\band\b", where, flags=re.IGNORECASE)]
     problems = []
 
     def on_the_credit_table(qualifier):
@@ -626,8 +629,10 @@ class Judge:
         if problems:
             return ["no encounter credit evidence: " + "; ".join(problems)]
         return [
-            "no encounter credit evidence: a bound encounter observation or a "
-            "run-scoped log_encounter precondition must hold"
+            (
+                "no encounter credit evidence: a bound encounter observation or a "
+                "run-scoped log_encounter precondition must hold"
+            )
         ]
 
     def _credit_shape_problems(self, obs, maps, rendered):
@@ -637,8 +642,8 @@ class Judge:
         # What the query returns when no credit was earned: an aggregate with no
         # GROUP BY still returns ONE row (holding 0), a row list returns none.
         aggregate = re.search(
-            r"\b(?:count|sum|min|max|avg)\s*\(", bare, re.I
-        ) and not re.search(r"\bgroup\s+by\b", bare, re.I)
+            r"\b(?:count|sum|min|max|avg)\s*\(", bare, re.IGNORECASE
+        ) and not re.search(r"\bgroup\s+by\b", bare, re.IGNORECASE)
         zero = [(0,)] if aggregate else []
         try:
             if expectation_holds(obs["expect"], zero)[0]:
@@ -882,7 +887,12 @@ class Judge:
             rec["status"], rec["detail"] = "error", repr(exc)[:MAX_CELL_CHARS]
         return rec
 
-    _SEVERITY = {"held": 0, "violated": 1, "timeout": 2, "error": 2}
+    _SEVERITY: ClassVar[dict[str, int]] = {
+        "held": 0,
+        "violated": 1,
+        "timeout": 2,
+        "error": 2,
+    }
 
     def _observe(self, name, started):
         """Look, and fold the look into the observation's running record.
@@ -906,39 +916,7 @@ class Judge:
 # -- the result ------------------------------------------------------------------
 
 
-def encode_result(result):
-    """JSON text within the ConfigMap cap; trims evidence, never the verdict."""
-    doc = json.loads(json.dumps(result, default=str))
-    body = json.dumps(doc, sort_keys=True, separators=(",", ":"))
-    if len(body.encode("utf-8")) <= RESULT_CAP_BYTES:
-        return body
-
-    def shrink_reasons():
-        doc["reasons"] = [r[:200] for r in doc.get("reasons", [])[:20]]
-
-    def drop_evidence():
-        for a in doc.get("assertions", []):
-            a.pop("sample", None)
-            a.pop("matched", None)
-            a.pop("sql", None)
-
-    def names_only():
-        doc["assertions"] = [
-            {k: a[k] for k in ("name", "role", "status") if k in a}
-            for a in doc.get("assertions", [])
-        ]
-        doc["acts"] = []
-
-    doc["truncated"] = True
-    for a in doc.get("assertions", []):
-        a["sample"] = [[str(c)[:100] for c in row] for row in a.get("sample", [])[:3]]
-        a["matched"] = [m[:100] for m in a.get("matched", [])[:5]]
-    for stage in (lambda: None, shrink_reasons, drop_evidence, names_only):
-        stage()
-        body = json.dumps(doc, sort_keys=True, separators=(",", ":"))
-        if len(body.encode("utf-8")) <= RESULT_CAP_BYTES:
-            return body
-    return json.dumps({"verdict": doc.get("verdict"), "truncated": True})
+encode_result = batchstore.result_json
 
 
 def _label(value):
@@ -952,7 +930,7 @@ def result_configmap(result, namespace):
         "apiVersion": "v1",
         "kind": "ConfigMap",
         "metadata": {
-            "name": f"eph-result-{run_id}",
+            "name": batchstore.result_name(run_id),
             "namespace": namespace,
             "labels": {
                 "eph/decree": _label(result.get("decree", "")),
@@ -960,10 +938,7 @@ def result_configmap(result, namespace):
                 "eph/verdict": result.get("verdict", ""),
             },
         },
-        "data": {
-            "verdict": result.get("verdict", ""),
-            "result.json": encode_result(result),
-        },
+        "data": batchstore.encode_result(result),
     }
 
 

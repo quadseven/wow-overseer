@@ -18,7 +18,8 @@ id 24 (map 409) asks only min_level 50, and dungeon_access_requirements has no
 row for it, so Molten Core needs neither Attunement to the Core nor a key.
 
 OFF BY DEFAULT. The operator turns it on with RAID_MC_SELF_ORDER=1 in the
-bridge's environment (see docs/OPERATIONS.md).
+bridge's environment (see docs/OPERATIONS.md). Off, the bridge still reads the
+decision and logs it with the switch as the reason (off_line), never an order.
 
 PURE MODULE, same seam as spirerun.py: rows in, decisions out, nothing that
 talks to MySQL. bridge.py runs the statements named here.
@@ -251,6 +252,16 @@ def enabled(environ=None) -> bool:
     """Whether the operator turned the self-order on. Off when unset."""
     env = os.environ if environ is None else environ
     return str(env.get(ENV, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def off_line(decision: Decision) -> str:
+    """Why no order is written while the self-order is off, and what `decision`
+    says would come next with it on."""
+    then = "the raid is ordered now" if decision.action == ORDER else decision.line
+    return "the self-order is off (%s), so no order is written; if on: %s" % (
+        ENV,
+        then,
+    )
 
 
 def waiting(rows: list, last: spirerun.Last | None, now: float) -> str:
