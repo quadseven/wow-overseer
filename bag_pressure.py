@@ -249,6 +249,8 @@ def vendor_candidates(rows: Iterable[dict], keep_names=()) -> tuple[SellCandidat
 KEPT_TABARD = "the guild tabard"
 KEPT_BY_OWNER = "kept by the owner"
 KEPT_UNREAD = "sale facts unread"
+# A stack a vendor may be offered and the row writer would refuse (#4485).
+KEPT_BY_POLICY = "kept by the guild's loot, bank or keep rules"
 KEPT_QUEST = "a quest item"
 KEPT_REAGENT = "a reagent"
 KEPT_PROFESSION = "profession stock"
@@ -391,7 +393,7 @@ def floor_reason(name: str, sellable: int, rows: Iterable[dict], keep_names=()) 
     for row in rows or ():
         if str(row.get("holder", "")) != str(name):
             continue
-        why = vendor_refusal(row, keep_names) or KEPT_UNREAD
+        why = vendor_refusal(row, keep_names) or KEPT_BY_POLICY
         kept[why] = kept.get(why, 0) + 1
         if len(examples) < FLOOR_REASON_EXAMPLES:
             examples.append("%s (%s)" % (row.get("name") or "an unnamed item", why))
@@ -830,7 +832,7 @@ def floor_kept_count(name: str, rows: Iterable[dict], keep_names=()) -> int:
         1
         for row in rows or ()
         if str(row.get("holder", "")) == str(name)
-        and (vendor_refusal(row, keep_names) or KEPT_UNREAD)
+        and (vendor_refusal(row, keep_names) or KEPT_BY_POLICY)
     )
 
 

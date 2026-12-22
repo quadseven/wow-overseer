@@ -117,6 +117,7 @@ def _policy_ns(facts, verdicts, fail=False):
         ["_sale_guid", "_policy_refused_pairs"],
         {
             "log": log,
+            "_KEEP": types.SimpleNamespace(blocks=lambda holder, command: False),
             "lootpolicy": lootpolicy,
             "_fetch_epic_facts": fetch,
             "_guild_classes": lambda: frozenset({1}),
