@@ -375,6 +375,23 @@ def released_objects(objectives) -> frozenset:
     return frozenset(g for c in objectives for g in RELEASED_KILLS.get(c, ()))
 
 
+# A GAMEOBJECT THAT HANDS AN ITEM OVER (2026-12-23, #4539). Quest 4296 Tablet
+# of the Seven (Burning Steppes, level 50, MinLevel 50) asks for one Tablet
+# Transcript (11470) and no world row names a source for it: no creature drops
+# it, no chest holds it, the take hands nothing over, and questers cannot buy
+# items from vendors. The Tablet of the Seven stone (gameobject 169294) gives
+# the transcript when it is used, no loot roll, so no gameobject_loot_template
+# row holds it either and questworld's chest read never names it. Each names
+# the required item and the gameobjects whose use hands it over.
+GIVING_OBJECTS = {11470: (169294,)}
+
+
+def giving_objects(items) -> frozenset:
+    """The gameobject entries whose use hands over one of the required items
+    `items` (GIVING_OBJECTS), for the object spawn read."""
+    return frozenset(g for i in items for g in GIVING_OBJECTS.get(i, ()))
+
+
 def scripted_entries() -> frozenset:
     """The creature entries whose spawns mark scripted ground, for the spawn
     read (SPAWNS_SQL)."""
@@ -1079,7 +1096,9 @@ class Use:
     `verb` is USE_HERE (item `item` used where the member stands, beside a
     gameobject of `targets`), USE_ITEM (item `item` used on a creature of `targets`) or
     USE_OBJECT (a gameobject of `targets` clicked: a chest that holds `count`
-    of `item`, or an objective gameobject when `item` is 0). `spots` are the
+    of `item`, a stone that hands `count` of it over with no loot roll
+    (GIVING_OBJECTS), or an objective gameobject when `item` is 0). `spots`
+    are the
     spawns of the targets. `provided` is True for an item the quest hands over
     when it is taken (its StartItem, nothing else). `fetch` is the USE_OBJECT
     that gets `item` first, from the chests that hold it, for an item the take
@@ -1527,7 +1546,8 @@ def _scripted_focus(item, creature_spawns) -> tuple:
 def _uses(r, items, provided, droppers, aims) -> tuple:
     """The Uses of one quest: items used beside a forge or on creatures (each
     fetched first from a chest when the take does not hand it over), chests
-    that hold a required item no creature drops, and gameobject objectives.
+    that hold a required item no creature drops, stones that hand a required
+    item over with no loot row (GIVING_OBJECTS), and gameobject objectives.
 
     `aims` is (item -> creature entries, item -> chest entries, spawns by
     creature entry, spawns by gameobject entry, item -> spell-focus
@@ -1553,6 +1573,14 @@ def _uses(r, items, provided, droppers, aims) -> tuple:
         if found:
             spots = tuple(s for g in found for s in object_spawns.get(g, ()))
             out.append(Use(USE_OBJECT, item, count, found, spots))
+            continue
+        # An item no chest holds that a gameobject hands over when it is used
+        # (GIVING_OBJECTS): no loot row names the source, so the pair is
+        # written in the book and the use takes it at the stone.
+        given = GIVING_OBJECTS.get(item, ())
+        if given:
+            spots = tuple(s for g in given for s in object_spawns.get(g, ()))
+            out.append(Use(USE_OBJECT, item, count, given, spots))
             continue
         # A dropper no spawn row holds that a gameobject summons: the item is
         # counted carried once the summoned creature is looted.
