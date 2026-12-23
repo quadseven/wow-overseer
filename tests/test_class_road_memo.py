@@ -126,6 +126,31 @@ class ARefusedRoadSurvivesARestart(unittest.TestCase):
         _process(store).refuse_road(_run())
         self.assertEqual(_process(store).road_refused([_help(quest=1)]), set())
 
+    def test_a_map_excursion_preserves_the_asker_road(self):
+        store = Store()
+        board = _process(store)
+        board.refuse_road(_run())
+        # #2071 follow-up: a map-only visit lifts the hold temporarily.
+        self.assertEqual(board.road_refused([_help(map_id=0)]), set())
+        self.assertEqual(board.road_refused([_help()]), {"Bigzug"})
+        self.assertEqual(_process(store).road_refused([_help()]), {"Bigzug"})
+
+    def test_a_map_excursion_preserves_the_helper_road(self):
+        store = Store()
+        board = _process(store)
+        run = _run()
+        run.route_context = {"Chill": (19, 1)}
+        board.refuse_road(run, ("Chill",))
+        # #2071 follow-up: helpers also retain the refusal on return.
+        self.assertEqual(board.road_refused_helpers([_mate(map_id=0)]), {})
+        self.assertEqual(
+            board.road_refused_helpers([_mate()]), {1476: frozenset({"Chill"})}
+        )
+        self.assertEqual(
+            _process(store).road_refused_helpers([_mate()]),
+            {1476: frozenset({"Chill"})},
+        )
+
     def test_the_same_road_refused_again_writes_nothing_new(self):
         store = Store()
         board = _process(store)
