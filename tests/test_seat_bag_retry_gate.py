@@ -14,6 +14,8 @@ import unittest
 from dataclasses import replace
 from unittest import mock
 
+import classquest
+import guildcorps
 import guildjobs
 import retrygate
 from test_guild_seat_bags import SEAT, carried, seat
@@ -33,13 +35,16 @@ def refused(action, command, ages, reason, lasting=False):
     """A seat's refused rows, as both the plan and the bridge read them."""
     return [
         {
-            "id": 9000 - age,
+            "id": 90000 - 10 * age,
             "target_name": SEAT,
             "source": guildjobs.source_for(action, SEAT),
             "command": command,
             "status": "error",
             "age": age,
-            "result": json.dumps({"reason": reason, "retryable": not lasting}),
+            "result": json.dumps(
+                {"reason": reason, "retryable": not lasting, "ground": "x" * 500},
+                separators=(",", ":"),
+            ),
         }
         for age in ages
     ]
@@ -58,8 +63,15 @@ def sells(**over):
     return seat(plan_sales=(carried(1, sell_price=40),), **over)
 
 
+def recent(rows):
+    """The rows as the plan reads them: the head of each result only."""
+    return guildjobs.recent_from_rows(
+        [{**r, "result": r["result"][:400]} for r in rows]
+    )
+
+
 def planned(member, rows, **kw):
-    return plan([member], recent=guildjobs.recent_from_rows(rows), **kw)
+    return plan([member], recent=recent(rows), **kw)
 
 
 def action_of(result, name=SEAT):
@@ -76,12 +88,13 @@ def bridge_holds(step, rows):
             if (r["target_name"], r["source"]) == (holder, source)
             and command in (None, r["command"])
         ]
-        return sorted(found, key=lambda r: r["age"])[: retrygate.ROWS_READ]
+        return sorted(found, key=lambda r: -r["id"])[: retrygate.ROWS_READ]
 
     runner = bridge.Bridge.__new__(bridge.Bridge)
     with (
         mock.patch.object(bridge, "_retry_rows", read),
         mock.patch.object(bridge, "_retry_rows_of", read),
+        mock.patch.object(bridge, "_crossings_held", dict),
     ):
         return asyncio.run(runner._retry_held("guild jobs", step))
 
@@ -109,6 +122,15 @@ class ARefusedBanker(unittest.TestCase):
                     action_of(planned(banks(), rows)) == guildjobs.SEAT_BANK_ACTION,
                     not waits,
                 )
+
+    def test_the_same_banker_with_another_distance_cap_waits_too(self):
+        step = only_step(plan([banks()]), SEAT)
+        near = step.walk.command.split(" max:")[0]
+        rows = refused(BANK_WALK, near + " max:123", [180], OTHER_SIDE, lasting=True)
+        self.assertNotEqual(rows[0]["command"], step.walk.command)
+        self.assertTrue(bridge_holds(step, rows))
+        asked = action_of(planned(banks(), rows))
+        self.assertNotEqual(asked, guildjobs.SEAT_BANK_ACTION)
 
     def test_a_refusal_about_the_seat_holds_every_banker(self):
         rows = refused(BANK_WALK, walk_to(NEAR), range(35, 185, 30), FLYING)
@@ -169,12 +191,30 @@ class AHeldRung(unittest.TestCase):
                 asked = action_of(planned(other, rows))
                 self.assertEqual(asked != guildjobs.SEAT_DESTROY_ACTION, waits)
 
+    def test_the_hold_is_said_once_with_seat_and_reason(self):
+        runner = bridge.Bridge.__new__(bridge.Bridge)
+        for minutes in (0, 5):
+            rows = [{**r, "age": r["age"] + minutes} for r in NO_SALE]
+            result = planned(sells(), rows)
+            ((holder, source, hold),) = result.bag_holds
+            self.assertEqual(holder, SEAT)
+            self.assertNotEqual(action_of(result), guildjobs.SEAT_SELL_ACTION)
+            with self.assertLogs(bridge.log, level="DEBUG") as said:
+                bridge._say_retry_hold(runner, "guild jobs", holder, source, hold)
+            (record,) = said.records
+            self.assertEqual(record.levelname, "DEBUG" if minutes else "INFO")
+            self.assertIn(
+                "%s gives up on guildjobs:seat-sell-walk" % SEAT, said.output[0]
+            )
+            self.assertIn(NO_VENDOR, said.output[0])
+        self.assertEqual(plan([sells()]).bag_holds, ())
+
     def test_it_takes_none_of_the_guilds_bag_steps(self):
         # The held seat is planned first; the guild has one bag step.
         other = replace(sells(), name="Zzog", level=59)
         with mock.patch.object(guildjobs, "SEAT_BAG_STEPS_PER_GUILD", 1):
             free = plan([sells(), other])
-            held = plan([sells(), other], recent=guildjobs.recent_from_rows(NO_SALE))
+            held = plan([sells(), other], recent=recent(NO_SALE))
         self.assertEqual(action_of(free), guildjobs.SEAT_SELL_ACTION)
         self.assertNotEqual(action_of(free, "Zzog"), guildjobs.SEAT_SELL_ACTION)
         self.assertNotEqual(action_of(held), guildjobs.SEAT_SELL_ACTION)
@@ -205,11 +245,44 @@ class ThePlanAndTheBridge(unittest.TestCase):
             step = only_step(plan([banks(banker)]), SEAT)
             for rows in histories:
                 with self.subTest(banker=banker.name, rows=len(rows)):
-                    recent = guildjobs.recent_from_rows(rows)
-                    held = guildjobs.bridge_holds(banks(banker), step, recent)
+                    hold = guildjobs.bridge_hold(banks(banker), step, recent(rows))
+                    held = hold is not None
                     self.assertEqual(held, bridge_holds(step, rows))
                     seen.add(held)
         self.assertEqual(seen, {True, False})
+
+    def test_the_later_of_two_rows_of_one_minute_decides(self):
+        step = only_step(plan([banks()]), SEAT)
+        (error,) = refused(BANK_WALK, step.walk.command, [40], OTHER_SIDE, lasting=True)
+        landed = {**error, "status": "applied", "result": "{}"}
+        for later, held in ((error, True), (landed, False)):
+            earlier = landed if later is error else error
+            rows = [{**earlier, "id": 1}, {**later, "id": 2}]
+            with self.subTest(later=later["status"]):
+                hold = guildjobs.bridge_hold(banks(), step, recent(rows))
+                self.assertEqual(hold is not None, held)
+                self.assertEqual(bridge_holds(step, rows), held)
+
+    def test_a_crossing_counts_the_refusals_the_bridge_counts(self):
+        """A class quest's crossing has no refusals about its target. The plan
+        also counted older refusals of the same crossing, past the six rows
+        the bridge reads, and held it for hours when the bridge let it go."""
+        ride, other = "cross-to-map map:1", "cross-to-map map:0"
+        (full,) = guildjobs.FULL_REALM
+        action = classquest.CROSS_ACTION
+        rows = (
+            refused(action, ride, [21], NO_VENDOR)
+            + refused(action, other, range(30, 55, 5), full)
+            + refused(action, ride, range(60, 100, 10), NO_VENDOR)
+        )
+        row = guildcorps.Row("quest", ride, "", guildjobs.source_for(action, SEAT))
+        step = guildcorps.Step(SEAT, classquest.ACTION, 1, "crosses", rows=(row,))
+        self.assertFalse(bridge_holds(step, rows))
+        self.assertEqual(guildjobs.retry_held(seat(), step, recent(rows)), "")
+        # The bridge's own six rows still hold it.
+        five = refused(action, ride, range(21, 71, 10), NO_VENDOR)
+        self.assertTrue(bridge_holds(step, five))
+        self.assertIn("gives up", guildjobs.retry_held(seat(), step, recent(five)))
 
 
 if __name__ == "__main__":
