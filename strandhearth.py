@@ -14,6 +14,7 @@ own item; nothing here grants or moves anything.
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import hearthcast
 
@@ -235,6 +236,33 @@ def why_not(
 INSIDE_SECONDS = 600.0
 
 
+def left_after_run(leader, states, maps: dict, dungeon_maps, done_map):
+    """The ordinary map most of the family stands on while its leader is still
+    inside a run that is over, or None when that is not so (#4500).
+
+    A leader inside means a run is on, so observe_inside() strands nobody then.
+    Read live on 2026-12-23: every boss was dead, three of five came out, and
+    the leader and one more stood inside for more than half an hour, because no
+    rule looked at them. `done_map` is the map of the family's own active run
+    once all its encounters are credited (the bridge's _finished_run_map), else
+    None: a party that walks out in the middle of a run never comes here. More
+    than half of the family must stand on the one map, and a member that was
+    not read counts as not there.
+    """
+    if done_map is None or maps.get(leader) != done_map or done_map not in dungeon_maps:
+        return None
+    family = {leader, *states}
+    out = Counter(
+        maps[n]
+        for n in family
+        if maps.get(n) is not None and maps[n] not in dungeon_maps
+    )
+    if not out:
+        return None
+    ((home, count),) = out.most_common(1)
+    return home if 2 * count > len(family) else None
+
+
 def observe_inside(
     watch: dict,
     leader: str,
@@ -244,26 +272,30 @@ def observe_inside(
     dungeon_maps,
     now: float,
     lent=(),
+    run_over: bool = False,
 ) -> list:
     """The members that have stood inside a dungeon, apart from their leader,
     for INSIDE_SECONDS.
 
     `maps` is name -> the map each was last read on; a name not in it is not a
     reading. A leader that is itself on a dungeon map means a run is on, or
-    about to be, and nobody is stranded. `lent` names members out in a guild
-    run, which are inside a dungeon on purpose. `watch` maps
-    ("inside", leader, name) -> since.
+    about to be, and nobody is stranded, unless `run_over` (left_after_run()
+    found the family's place): then whoever still stands on the leader's map is.
+    `lent` names members out in a guild run, which are inside a dungeon on
+    purpose. `watch` maps ("inside", leader, name) -> since.
     """
     stranded = []
     leader_inside = leader_map is None or leader_map in dungeon_maps
+    # After a finished run only its own map counts, not another dungeon.
+    inside_maps = {leader_map} if run_over else dungeon_maps
     for name in sorted(states):
         key = ("inside", leader, name)
         mapped = maps.get(name)
         if (
-            leader_inside
+            (leader_inside and not run_over)
             or name in lent
             or mapped is None
-            or mapped not in dungeon_maps
+            or mapped not in inside_maps
         ):
             watch.pop(key, None)
             continue
@@ -281,8 +313,10 @@ def why_not_inside(member: hearthcast.Member, leader_at: dict) -> str:
     """Why this member's stone is no way out of the instance, or "".
 
     The stone must land on the leader's own map, so the member comes out where
-    the family is. There is no distance rule: the member stands on another map,
-    so there is no distance to compare, and a stone is the way out of an
+    the family is; after a finished run `leader_at` is where most of the family
+    stands (left_after_run()), because the leader is inside too. There is no
+    distance rule: the member stands on another map, so there is no distance to
+    compare, and a stone is the way out of an
     instance whatever it lands near.
     """
     bind = member.bind

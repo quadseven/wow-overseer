@@ -7,8 +7,8 @@ to the read timeout. Both go through `asyncio.to_thread`, the way the passes'
 other reads do; the AST checks below fail on a direct call.
 
 THE SHORTFALL. The raid supply pass hands every guild's lines to one call, and
-the store's one open fire potion order is held at the night's whole shortfall:
-resized while short, completed when nothing is short.
+each short fire potion's open order is held at the night's whole shortfall for
+it: resized while short, completed when nothing is short.
 """
 
 import ast
@@ -28,6 +28,7 @@ BRIDGE = pathlib.Path(__file__).resolve().parent.parent / "bridge.py"
 SOURCE = BRIDGE.read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 POTION = "Greater Fire Protection Potion"
+STAND_IN = "Fire Protection Potion"
 
 
 def _function(name):
@@ -67,6 +68,15 @@ def _dispatches(node, target):
 def _line(want, have):
     return raidsupply.Line(
         raidsupply.GREATER_FIRE_PROTECTION, POTION, want, have, raidsupply.BUY, ""
+    )
+
+
+def _stand_in_line(want, have):
+    """The night's line while the vendor recipe stands in (#892): the potion
+    the supply actually works with until a crafter knows the Greater recipe
+    (#486)."""
+    return raidsupply.Line(
+        raidsupply.FIRE_PROTECTION, STAND_IN, want, have, raidsupply.VENDOR_RECIPE, ""
     )
 
 
@@ -138,6 +148,59 @@ class ShortfallTest(unittest.TestCase):
     def test_a_night_with_no_fire_potion_line_completes_it_too(self):
         self._run([_line(96, 0)])
         self.assertEqual(self._run([]), [])
+
+    def test_the_stand_ins_shortfall_is_held_on_its_own_order(self):
+        # While no guild crafter knows the Greater recipe (#892) the night's
+        # shortfall sits on the stand-in line, so the store holds the order
+        # under the stand-in's own name (#486), not under a Greater name no
+        # line ever asks for.
+        stored = self._run([_stand_in_line(96, 0), _stand_in_line(96, 16)])
+        self.assertEqual([order.item for order in stored], [STAND_IN])
+        (held,) = stored
+        self.assertEqual(held.quantity, 176)
+        self.assertEqual(held.requested_by, raidsupply.SOURCE)
+
+    def test_two_guilds_short_of_two_potions_hold_two_orders(self):
+        # `standing_in` is per guild (#892), so one guild can be short of the
+        # Greater while another is short of the stand-in (#486): each short
+        # potion gets its own order, held at its own summed shortfall.
+        stored = self._run([_line(96, 0), _line(48, 40), _stand_in_line(48, 10)])
+        self.assertEqual(
+            sorted((order.item, order.quantity) for order in stored),
+            [
+                ("Fire Protection Potion", 38),
+                ("Greater Fire Protection Potion", 104),
+            ],
+        )
+        # Stocking the Greater completes only the Greater's order.
+        self._run([_line(96, 104), _line(48, 48), _stand_in_line(48, 10)])
+        (held,) = workorderstore.open_orders(self.cur)
+        self.assertEqual((held.item, held.quantity), (STAND_IN, 38))
+
+    def test_the_stand_ins_order_completes_when_the_night_is_stocked(self):
+        stored = self._run([_stand_in_line(96, 0)])
+        self.assertEqual([order.item for order in stored], [STAND_IN])
+        (first,) = stored
+        self.assertEqual(
+            self._run([_stand_in_line(96, 96), _stand_in_line(48, 50)]), []
+        )
+        self.assertEqual(
+            workorderstore.get(self.cur, first.order_id).status, workorders.COMPLETE
+        )
+
+    def test_the_stand_ins_completion_is_logged_under_its_own_name(self):
+        self._run([_stand_in_line(96, 0)])
+        with (
+            mock.patch.object(self.bridge, "_connect", self._connect),
+            self.assertLogs(self.bridge.log, "INFO") as completed,
+        ):
+            self.bridge._request_fire_potion_order([_stand_in_line(96, 96)])
+        completed_lines = [record.getMessage() for record in completed.records]
+        self.assertIn(
+            "workorders: completed Fire Protection Potion order "
+            "as its shortfall cleared",
+            completed_lines,
+        )
 
     def test_an_assigned_fire_potion_order_logs_both_transitions(self):
         (requested,) = self._run([_line(96, 0)])
