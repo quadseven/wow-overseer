@@ -7,6 +7,7 @@ those read on the dev realm on 2026-12-23.
 """
 
 import asyncio
+import json
 import types
 import unittest
 from unittest import mock
@@ -32,14 +33,17 @@ def seat(name="Bigmon", level=60, race=8, map_id=0, **over):
     return raid_seat("Bonkers", (name, level, race, 1, map_id), **base)
 
 
-def row(name="Bigmon", outcome="", last=True, age=1000, status="error"):
+def row(name="Bigmon", outcome="", last=True, age=1000, status="error", **said):
     """A walk row as WALKS_SQL returns it."""
     source = "flightpoint-walk" if last else "flightpoint-kargath-walk"
     return {
+        "id": 77,
         "target_name": name,
         "source": guildjobs.source_for(source, name),
         "status": status,
-        "result": '{"outcome":"%s","reason":"x"' % outcome if outcome else None,
+        "result": json.dumps({"outcome": outcome, **said}) if outcome else None,
+        "created_at": "2026-12-23 04:00:00",
+        "updated_at": "2026-12-23 04:09:00",
         "age": age,
     }
 
@@ -125,6 +129,64 @@ class OneSeatsTries(unittest.TestCase):
         self.assertEqual(names([seat()], rows), [])
 
 
+DEATH = {
+    "zone": 51,
+    "map": 0,
+    "pos_x": -6800.4,
+    "pos_y": -1200.2,
+    "killer_type": "creature",
+    "killer_name": "Dark Iron Lookout",
+}
+
+
+class WhyAWalkFailed(unittest.TestCase):
+    def line(self, death=None, **over):
+        (walk,) = fs.walks_from_rows([row(**over)])
+        self.assertTrue(walk.failed)
+        return fs.failure_line(walk, death)
+
+    def test_a_death_says_where_and_by_what(self):
+        self.assertEqual(
+            self.line(DEATH, outcome="died", reason="died on the way", yards_now=412.3),
+            "Bigmon's walk from Kargath to Thorium Point ended 412 yards short "
+            "(row 77): it died in Searing Gorge at (-6800, -1200), killed by "
+            "Dark Iron Lookout",
+        )
+
+    def test_a_death_with_itself_as_the_killer(self):
+        own = {**DEATH, "killer_type": "self", "killer_name": "Bigmon"}
+        said = self.line(own, outcome="died")
+        self.assertIn("itself named as the killer", said)
+        self.assertNotIn("killed by Bigmon", said)
+
+    def test_a_death_without_a_row_says_so(self):
+        said = self.line(outcome="died", reason="died on the way")
+        self.assertIn("no death row says where or by what", said)
+
+    def test_the_modules_own_reason_for_every_other_end(self):
+        for outcome, reason in (
+            ("lethal_road", "the road to the spawn crosses ground far above its level"),
+            ("entered_combat", "entered combat on the way to the spawn"),
+            ("timed_out", "did not reach the spawn in time"),
+        ):
+            said = self.line(outcome=outcome, reason=reason, last=False)
+            self.assertIn("Bigmon's walk to Kargath", said)
+            self.assertTrue(said.endswith(reason), said)
+
+    def test_a_row_without_a_cause_says_so(self):
+        self.assertIn("does not carry the cause", self.line())
+        self.assertIn("does not carry the cause", self.line(outcome="stalled"))
+
+    def test_a_refused_walk_never_began(self):
+        said = self.line(outcome="refused", reason="character is in combat")
+        self.assertIn("was refused before it began", said)
+        self.assertTrue(said.endswith("character is in combat"))
+
+    def test_an_arrival_or_an_open_walk_is_no_failure(self):
+        rows = [row(outcome="arrived", status="applied"), row(status="claimed", age=5)]
+        self.assertFalse(any(w.failed for w in fs.walks_from_rows(rows)))
+
+
 class TheStep(unittest.TestCase):
     def step(self, *members, **kw):
         crew = guildjobs.with_flightpoint(members, {m.name for m in members}, WALK)
@@ -190,11 +252,24 @@ class TheBridge(unittest.TestCase):
         "position_z": 244.0,
     }
 
-    def send(self, rows=(), environ=None, connect=None):
+    def setUp(self):
+        self.memos = []
+        for patch in (
+            mock.patch.object(bridge, "_FLIGHTPOINT_SAID", set()),
+            mock.patch.object(
+                bridge, "_memo_upsert", lambda kind, row, *a: self.memos.append(row)
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def send(self, rows=(), environ=None, connect=None, said=()):
         conn = FakeConn(
             [],
             {
                 "FROM overseer_command": list(rows),
+                "FROM overseer_bridge_memo": [{"subject": s} for s in said],
+                "FROM overseer_death": [DEATH],
                 "FROM acore_world.creature": [{"guid": 6865, **self.SPAWN}],
             },
         )
@@ -223,6 +298,26 @@ class TheBridge(unittest.TestCase):
         walk, line = self.send([row("S%d" % i, "died") for i in range(4)])
         self.assertIsNone(walk)
         self.assertIn("stopped for good", line)
+
+    def failures(self, **kw):
+        """The failure lines one pass logs."""
+        with self.assertLogs(bridge.log, "INFO") as logs:
+            bridge.log.info("so that there is a line")
+            self.send(**kw)
+        return [m for m in logs.output if "'s walk " in m]
+
+    def test_each_failed_walk_is_named_once(self):
+        rows = [row(outcome="died"), {**row("Bongo", "timed_out"), "id": 78}]
+        first = self.failures(rows=rows)
+        self.assertEqual(len(first), 2)
+        self.assertIn("killed by Dark Iron Lookout", first[0])
+        self.assertIn("Bongo", first[1])
+        self.assertEqual(self.memos, ["77", "78"])
+        self.assertEqual(self.failures(rows=rows), [])
+
+    def test_a_restart_does_not_name_it_again(self):
+        """Nothing is left in the process; the memo table still has the row."""
+        self.assertEqual(self.failures(rows=[row(outcome="died")], said=["77"]), [])
 
     def test_an_unreadable_count_sends_nobody(self):
         def connect():

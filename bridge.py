@@ -40554,6 +40554,7 @@ def _seat_untaken_quests(members):
 
 
 # What the seat attunement last said per guild, so a line is said on change.
+_FLIGHTPOINT_SAID: set = set()
 _SEAT_ATTUNE_SAID: dict = {}
 
 
@@ -40604,6 +40605,28 @@ def _seat_attunement_plan(members, seats):
     return guildjobs.with_attunement(members, moves, spot), tuple(lines)
 
 
+def _say_flightpoint_failures(cur, walks) -> None:
+    """Name each walk that did not arrive with its cause, once for each row:
+    the memo keeps what was said over a restart."""
+    if not any(w.failed for w in walks):
+        return
+    cur.execute(flightseat.SAID_SQL, (flightseat.SAID_KIND,))
+    said = _FLIGHTPOINT_SAID | {str(r["subject"]) for r in cur.fetchall()}
+    for w in walks:
+        row = str(w.row_id)
+        if not w.failed or row in said:
+            continue
+        death = None
+        if w.outcome == "died":
+            cur.execute(flightseat.DEATH_SQL, (w.name, w.began, w.ended))
+            death = cur.fetchone()
+        log.info("guild jobs: flight point: %s", flightseat.failure_line(w, death))
+        _FLIGHTPOINT_SAID.add(row)
+        now = time.time()
+        _memo_upsert(flightseat.SAID_KIND, row, w.outcome, now,
+                     now + flightseat.SAID_SECONDS)
+
+
 def _seat_flightpoint(members):
     """(members with the walk to Thorium Point on each raid seat that may go
     now, the log line), blocking. flightseat decides, off the job's own walks
@@ -40615,6 +40638,7 @@ def _seat_flightpoint(members):
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(flightseat.WALKS_SQL)
             walks = flightseat.walks_from_rows(cur.fetchall())
+            _say_flightpoint_failures(cur, walks)
             spots = []
             for entry, name in ((flightseat.KARGATH_MASTER, "Kargath's flight master"),
                                 (flightseat.THORIUM_MASTER, "Thorium Point's flight master")):
