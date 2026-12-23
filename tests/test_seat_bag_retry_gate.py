@@ -143,6 +143,32 @@ class AHeldRung(unittest.TestCase):
         self.assertTrue(bridge_holds(only_step(plan([both]), SEAT), rows))
         self.assertEqual(action_of(planned(both, rows)), guildjobs.SEAT_SELL_ACTION)
 
+    def test_another_stacks_destroy_waits_no_longer_than_at_the_bridge(self):
+        """One stack refused for its own sake: once past the loop's own clock
+        of 20 minutes, the plan asks for another stack in the same minute as
+        the bridge lets it go. After one refusal that is at once, after five
+        in a row it is three hours."""
+        other = seat(plan_destroy=(carried(4),))
+        step = only_step(plan([other]), SEAT)
+        self.assertEqual(step.action, guildjobs.SEAT_DESTROY_ACTION)
+        for count, newest, waits in (
+            (1, 21, False),
+            (4, 39, True),
+            (4, 40, False),
+            (5, 179, True),
+            (5, 180, False),
+        ):
+            with self.subTest(refusals=count, newest=newest):
+                rows = refused(
+                    guildjobs.SEAT_DESTROY_ACTION,
+                    "destroy guid:3 count:1",
+                    range(newest, newest + 25 * count, 25),
+                    "item is a quest item",
+                )
+                self.assertEqual(bridge_holds(step, rows), waits)
+                asked = action_of(planned(other, rows))
+                self.assertEqual(asked != guildjobs.SEAT_DESTROY_ACTION, waits)
+
     def test_it_takes_none_of_the_guilds_bag_steps(self):
         # The held seat is planned first; the guild has one bag step.
         other = replace(sells(), name="Zzog", level=59)
