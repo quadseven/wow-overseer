@@ -39,6 +39,7 @@ REFUSED_AGES = (55, 370, 574, 798, 850)
 STOOD = 64  # minutes on one spot, as the pass counted them
 NAME = "Waitwell"
 ALLOWED = guildjobs.CLASSQUEST_STEPS_PER_GUILD
+BAG_STEPS = guildjobs.SEAT_BAG_STEPS_PER_GUILD
 
 
 def refused_rows(name=NAME, ages=REFUSED_AGES):
@@ -185,25 +186,33 @@ class PassedOverByTheAllowance(unittest.TestCase):
         self.assertEqual(others, [guildjobs.SEAT_BANK_ACTION])
         self.assertEqual(len({s.holder for s in result.steps}), ALLOWED + 1)
 
-    def test_the_steps_every_job_shares_stay_the_same_number(self):
-        # Members that have not stood an hour have only the shared steps.
+    def test_the_bag_trips_stay_inside_their_allowance(self):
+        # Members that have not stood an hour have only the bag loop's steps.
         fresh = standstill.STILL_MINUTES - 1
-        names = self.names(guildjobs.STEPS_PER_GUILD + 2)
+        names = self.names(BAG_STEPS + 2)
         rows = [r for n in names for r in refused_rows(n)]
         result = planned([held(n) for n in names], rows, still=fresh)
-        self.assertEqual(len(result.steps), guildjobs.STEPS_PER_GUILD)
-        self.assertEqual(
-            len({s.holder for s in result.steps}), guildjobs.STEPS_PER_GUILD
-        )
-        spent = planned([held()], refused_rows(), still=fresh, per_guild=0)
+        self.assertEqual(len(result.steps), BAG_STEPS)
+        self.assertEqual(len({s.holder for s in result.steps}), BAG_STEPS)
+        with mock.patch.object(guildjobs, "SEAT_BAG_STEPS_PER_GUILD", 0):
+            spent = planned([held()], refused_rows(), still=fresh)
         self.assertEqual(spent.steps, ())
 
 
 class StandingStillWithTheSharedStepsUsed(unittest.TestCase):
     """The recorded pass had used the four steps every job shares before three
-    of its four held members were asked. `per_guild=0` is that pass."""
+    of its four held members were asked. The bag trips have an allowance of
+    their own since (#2611), so that pass is both at 0."""
 
     COUNT = guildjobs.STANDING_STEPS_PER_GUILD
+
+    def setUp(self):
+        self.bag_steps(0)
+
+    def bag_steps(self, count):
+        patch = mock.patch.object(guildjobs, "SEAT_BAG_STEPS_PER_GUILD", count)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def seats(self, count):
         return ["Stand%s" % chr(ord("a") + i) for i in range(count)]
@@ -213,8 +222,9 @@ class StandingStillWithTheSharedStepsUsed(unittest.TestCase):
         self.assertEqual(actions(result), [guildjobs.SEAT_BANK_ACTION])
         self.assertIn("(seat-bank)", result.class_instead[0])
 
-    def test_a_pass_starts_four_a_guild_beside_the_shared_ones(self):
-        names = self.seats(guildjobs.STEPS_PER_GUILD + self.COUNT + 1)
+    def test_a_pass_starts_four_a_guild_beside_the_bag_loops(self):
+        self.bag_steps(BAG_STEPS)
+        names = self.seats(BAG_STEPS + self.COUNT + 1)
         rows = [r for n in names for r in refused_rows(n)]
         result = planned([held(n) for n in names], rows)
         self.assertEqual(self.COUNT, 4)
