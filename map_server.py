@@ -4823,12 +4823,12 @@ _CLIP_CLEAR_PORTAL_EVENT = (
     "AND e.portal <> _utf8mb4'' COLLATE utf8mb4_unicode_ci ORDER BY e.id LIMIT 1)"
 )
 _CLIP_CLEAR_PORTALS_SQL = (
-    "SELECT r.id, COALESCE(NULLIF(r.portal_keyword COLLATE utf8mb4_unicode_ci, "
+    "SELECT r.id, COALESCE(NULLIF(r.portal_keyword COLLATE utf8mb4_unicode_ci, "  # noqa: S608 - markers contain no user input
     "_utf8mb4'' COLLATE utf8mb4_unicode_ci), " + _CLIP_CLEAR_PORTAL_EVENT
     + ") AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
 )
 _CLIP_CLEAR_PORTALS_TIMELINE_SQL = (
-    "SELECT r.id, " + _CLIP_CLEAR_PORTAL_EVENT
+    "SELECT r.id, " + _CLIP_CLEAR_PORTAL_EVENT  # noqa: S608 - markers contain no user input
     + " AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
 )
 
