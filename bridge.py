@@ -36170,13 +36170,18 @@ def _share_family_quests(names: list, zone: int = 0, label: str = "") -> questsh
     # the taker's party or refuses the pair as not-grouped and asks nothing.
     plan = questshare.plan(members, catalog, _fetch_parties(names))
 
-    seen = _recent_share_keys(SHARE_RETRY_MINUTES)
+    # Both reads of the command log are asked for a grant's own holder and for
+    # nothing else, so a pass that shares nothing makes neither (#4473): with
+    # no holder _answered_share_rows does not read. backed_off() counts per
+    # (holder, taker, command), so fewer names change no grant's answer.
+    holders = sorted({grant.holder for grant in plan.grants if grant.holder})
+    seen = _recent_share_keys(SHARE_RETRY_MINUTES) if holders else set()
     held = questshare.backed_off(
         _answered_share_rows(
             SHARE_REFUSAL_MEMORY_DAYS,
             questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),
             SHARE_BACKOFF_CAP_HOURS,
-            names,
+            holders,
         ),
         SHARE_RETRY_MINUTES,
         SHARE_BACKOFF_CAP_HOURS,
