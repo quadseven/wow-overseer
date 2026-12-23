@@ -7806,22 +7806,37 @@ def _note_heads_off_job(rows_by_family: dict, keys) -> None:
 
 
 def _off_dungeon_job_seconds(names: list):
-    """Seconds since the newest applied job order that put one of `names` on a
-    job other than a dungeon job, or None when there is none or it cannot be
-    read. Durable across a bridge restart, unlike _OFF_DUNGEON_JOB_AT (#2210).
-    Only applied orders count: an `unchanged` or failed order moved nobody."""
+    """Seconds since the family's last hold off its dungeon job ended, or None
+    when there was none or it cannot be read. Durable across a bridge restart,
+    unlike _OFF_DUNGEON_JOB_AT (#2210).
+
+    The hold starts with the newest applied job order that put one of `names`
+    on a job other than a dungeon job, and ends with the first applied dungeon
+    job order after it: the order that put the family back on the door, not
+    the order that took it off, is when it may be judged silent on the door
+    (#2210). The bound is the off order's id, not its time: ids grow, and
+    created_at holds whole seconds, so a dungeon order written just before
+    the off order in the same second must not end the hold. With no dungeon
+    order after the last off order the family is still off, and the hold
+    reads from the off order; with no off order at all no row passes the
+    bound and the reader answers None. Only applied orders count: an
+    `unchanged`, refused or undelivered order moved nobody."""
     if not names:
         return None
     holes = ",".join(["%s"] * len(names))
+    applied = "kind = 'job' AND status = 'applied' AND target_name IN (" + holes + ")"
+    off = "command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
     sql = (
-        "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS seconds "
-        "FROM overseer_command WHERE kind = 'job' AND status = 'applied' "
-        "AND target_name IN (" + holes + ") "
-        "AND command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
+        "SELECT TIMESTAMPDIFF(SECOND, COALESCE(on_at, off_at), NOW()) AS seconds "
+        "FROM (SELECT MAX(CASE WHEN " + off + " THEN created_at END) AS off_at, "
+        "MIN(CASE WHEN command = 'dungeon' OR command LIKE 'dungeon:%%' "
+        "THEN created_at END) AS on_at FROM overseer_command WHERE " + applied + " "
+        "AND id >= (SELECT MAX(id) FROM overseer_command WHERE " + applied + " "
+        "AND " + off + ")) last_hold"
     )
     try:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(sql, list(names))
+            cur.execute(sql, list(names) * 2)
             row = cur.fetchone()
     except pymysql.err.MySQLError:
         log.warning("stall: the family's last job order off the door could not "
@@ -7855,13 +7870,14 @@ def _silent_stall(head: dict, names: list):
         # The silence is the family's time ON the job: from the last pass it
         # was held off it.
         seconds = min(seconds, int(time.monotonic() - off_at))
-    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): Tug's family
-    # went back on its dungeon job at 19:39, the bridge restarted at 20:10, and
-    # the first pass after it read the head's whole age as silence and left the
-    # door 32 minutes into the family's time on it. The job orders survive a
-    # restart: the newest one that put a member on anything but a dungeon job
-    # is when the family last left the door. Looked up: the silence tests load
-    # this function in isolation.
+    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): a family
+    # back on its dungeon job for half an hour had the first pass after a
+    # restart read the head's whole age as silence and leave the door. The job
+    # orders survive a restart: the newest applied order that put a member on
+    # anything but a dungeon job starts the hold, and the first applied
+    # dungeon order after it ends it -- the order that put the family back on
+    # the door; with none, the family is still off the job. Looked up: the
+    # silence tests load this function in isolation.
     off_db = globals().get("_off_dungeon_job_seconds")
     left = off_db(names) if off_db is not None else None
     if seconds is not None and left is not None:
