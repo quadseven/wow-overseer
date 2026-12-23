@@ -3112,7 +3112,10 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     member that does nothing says why. A complete quest is handed in before
     anything else is worked (`handins`), across the water too: that crossing
     ends with the hand-in. A later reward's CROSS does not pass over an earlier
-    reward held here (_held_here, NO BOAT BACK)."""
+    reward held here (_held_here, NO BOAT BACK). A finished quest whose ender
+    can never be reached (SOURCE: every ender serves the other side, or the
+    world has none) holds the same way, so it does not send the member across
+    for a later quest (Haggo, 7623)."""
     blocked = []
     held = None
     ready = handins(book, member)
@@ -3120,12 +3123,17 @@ def next_move(book: Book, member, avoid=None, held_off=frozenset()):
     # place it waits behind the take of every earlier reward (#4400).
     complete = {m.quest for m in ready}
     chain = moves(book, member, avoid, held_off)
-    for move in ready + [m for m in chain if m.quest not in complete]:
+    queued = ready + [m for m in chain if m.quest not in complete]
+    for index, move in enumerate(queued):
+        from_handin = index < len(ready)
         if move.kind == BLOCKED:
             move = _isle_orb_route(book, member, move)
         if move.kind == BLOCKED:
             blocked.append(blocked_sentence(member, move))
-            if held is None and _held_here(book, member, move):
+            if held is None and (
+                _held_here(book, member, move)
+                or (from_handin and move.blocker == SOURCE)
+            ):
                 held = move
             continue
         if move.kind in (CROSS, ISLE_ORB) and held is not None:
