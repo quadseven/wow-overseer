@@ -36396,38 +36396,45 @@ def _log_work_orders(roster: list) -> None:
         log.info("workorders: %s", note)
 
 
-_FIRE_POTION = raidsupply.SUPPLY_BY_ENTRY[raidsupply.GREATER_FIRE_PROTECTION].name
-
-
 def _request_fire_potion_order(lines) -> None:
-    """Keep the raid's Greater Fire Protection Potion shortfall in the store.
+    """Keep the raid's fire potion shortfall in the store.
 
-    `lines` are every guild's supply lines this pass. The store holds one open
-    order per item, so the order is asked for once and then held at the sum
-    of the guilds' shortfalls, and completed when none is short (#1873).
-    Blocking: the raid supply pass runs it in a thread.
+    `lines` are every guild's supply lines this pass. The night wants one
+    fire potion, and until a guild crafter knows the Greater recipe its
+    vendor-recipe stand-in takes the want (#892), so the orders ask for
+    whichever potion the supply works with, read from one source
+    (`raidsupply.fire_potion_lines`, #486), one order per short potion. The
+    store holds one open order per item, so a potion is asked for once and
+    then held at the sum of the guilds' shortfalls, and completed when none
+    is short (#1873). Blocking: the raid supply pass runs it in a thread.
     """
-    order = raidsupply.fire_potion_order(lines)
-    short = sum(
-        line.short
-        for line in lines or ()
-        if line.entry == raidsupply.GREATER_FIRE_PROTECTION
-    )
-    completed = 0
+    orders = raidsupply.fire_potion_orders(lines)
+    shorts = {}
+    for line in raidsupply.fire_potion_lines(lines):
+        shorts[line.name] = shorts.get(line.name, 0) + line.short
+    settled = []
     try:
         with _connect() as conn, conn.cursor() as cur:
-            if order is not None:
+            for order in orders:
                 workorderstore.request(cur, order)
-            completed = workorderstore.reconcile(
-                cur, workorders.CONSUMABLE, _FIRE_POTION, short)
+            # The held order follows its own potion: the night's potion is
+            # held at its shortfall, and an open order under the other
+            # potion's name, or either name on a night with no fire potion
+            # line, only ever completes (#1873).
+            for entry in sorted(raidsupply.FIRE_POTIONS):
+                name = raidsupply.SUPPLY_BY_ENTRY[entry].name
+                moved = workorderstore.reconcile(
+                    cur, workorders.CONSUMABLE, name, shorts.get(name, 0))
+                if moved and not shorts.get(name):
+                    settled.append(name)
     except (pymysql.err.MySQLError, OSError):
         # Store errors only: a defect in building or requesting the order
         # surfaces to the raid supply pass instead of reading as an outage.
         log.exception("workorders: fire potion shortfall could not be stored")
         return
-    if not short and completed:
+    for name in settled:
         log.info(
-            "workorders: completed %s order as its shortfall cleared", _FIRE_POTION
+            "workorders: completed %s order as its shortfall cleared", name
         )
 
 
