@@ -52,9 +52,7 @@ def book(enders, starters):
 
 
 def bane(enemy_group, map_id):
-    return giver(
-        1, "Lord Banehollow", BANE, "end", map_id, 5100.0, -300.0, enemy_group
-    )
+    return giver(1, "Lord Banehollow", BANE, "end", map_id, 5100.0, -300.0, enemy_group)
 
 
 def morzul(map_id):
@@ -106,7 +104,9 @@ class TheUnreachableEnder(unittest.TestCase):
 
     def test_an_ender_he_can_deal_with_on_the_other_continent_still_crosses(self):
         move, _blocked = self.move((bane(NEUTRAL, 0),), (morzul(0),))
-        self.assertEqual((move.kind, move.to_map, move.quest), (classquest.CROSS, 0, BANE))
+        self.assertEqual(
+            (move.kind, move.to_map, move.quest), (classquest.CROSS, 0, BANE)
+        )
         move, _blocked = self.move((bane(ATTACKS_HORDE, 0),), (morzul(0),))
         self.assertEqual((move.kind, move.quest), (classquest.CROSS, BANE))
 
