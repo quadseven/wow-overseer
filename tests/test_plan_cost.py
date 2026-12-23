@@ -436,14 +436,18 @@ class OnePlanReadsEachItemOnce(unittest.TestCase):
             )
             stacks = itemplan_shadow.build_stacks(rows, gear_rows, templates, soul)
             pairs = list(zip(stacks, rows, strict=True))
-            guids = sorted({int(r["item_guid"]) for _s, r in pairs if r.get("item_guid")})
+            guids = sorted(
+                {int(r["item_guid"]) for _s, r in pairs if r.get("item_guid")}
+            )
             ns["_fetch_epic_facts"](guids)
             classes = frozenset({1})
 
             def judge(row, holder):
                 fact = self.facts.get(int(row.get("item_guid") or 0))
                 if fact is None:
-                    return lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
+                    return lootpolicy.Verdict(
+                        lootpolicy.HOLD, "its facts could not be read"
+                    )
                 return ns["_policy_verdict"](holder, fact, classes)
 
             routed = itemplan_route.routes_for(report.plan, pairs, judge)

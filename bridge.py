@@ -37263,7 +37263,9 @@ def _fetch_scored_gear(names: list, *, banked: bool = False) -> list:
         want = set(key[1])
         for (was_bank, who), rows in gear.items():
             if not was_bank and want <= set(who):
-                return [r for r in rows if str(r.get("holder") or "") in want]
+                holders = {str(r.get("holder") or "") for r in rows}
+                if want <= holders:
+                    return [r for r in rows if str(r.get("holder") or "") in want]
     template = _BANKED_SCORED_GEAR_SQL if banked else _SCORED_GEAR_SQL
     sql = template % ",".join(["%s"] * len(names))
     with _connect() as conn, conn.cursor() as cur:

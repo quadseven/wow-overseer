@@ -468,6 +468,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
                 "_fetch_family_equipped",
                 return_value=[{"name": "Og", "class_id": 5, "level": 60}],
             ),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, gift_books = b._bank_plan_leaves(["Og"])
@@ -553,6 +554,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
                 "_fetch_family_equipped",
                 return_value=[{"name": "Oz", "class_id": 8, "level": 60}],
             ),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, _gifts = b._bank_plan_leaves(["Oz"])
@@ -600,6 +602,7 @@ class TheBridgeFetchesWhenRoutesAreOn(unittest.TestCase):
             mock.patch.object(b, "_fetch_free_slots", return_value={"Ugga": 16}),
             mock.patch.object(b, "_fetch_surplus_gear", return_value=[]),
             mock.patch.object(b, "_fetch_family_equipped", return_value=[]),
+            mock.patch.object(b, "_fetch_epic_facts", return_value=[]),
             mock.patch.object(b, "_itemplan_reads", return_value=ex),
         ):
             leaves, unread, gift_books = b._bank_plan_leaves(["Ugga"])
