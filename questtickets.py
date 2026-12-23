@@ -843,6 +843,36 @@ def _free(store, quest: int, now_at) -> None:
     )
 
 
+def _cold_split(new, cold_from, freed) -> tuple:
+    """Split the waiting quests once into (the cold ones to free, the rest
+    to file), so a night's frees cannot be starved by filings and a night's
+    filings cannot be spent on frees.
+
+    A quest is cold when every one of its rows was last written before
+    `cold_from`; THE MARKER RULE IS INSIDE: a cold quest whose newest row is
+    at or after its free's since is the freed quest's fresh failure and goes
+    to the filing side. THE EQUAL SECOND FILES TOO: a verdict written in the
+    marker's own second cannot be ordered against it, and filing is the side
+    that never turns a persistent break into a silent monthly re-free. The
+    frees come back coldest first — the oldest newest verdict leads, ties by
+    quest number — so a short night's attempts are spent on the quests that
+    waited longest."""
+    if cold_from is None:
+        return [], list(new)
+    frees, rest = [], []
+    for quest, rows in new:
+        newest = _newest_updated(rows)
+        since = freed.get(quest)
+        if _is_cold(rows, cold_from) and not (
+            since is not None and newest is not None and newest >= since
+        ):
+            frees.append((newest, quest, rows))
+        else:
+            rest.append((quest, rows))
+    frees.sort(key=lambda item: (item[0], item[1]))
+    return [(quest, rows) for _newest, quest, rows in frees], rest
+
+
 def run(
     store,
     client,
@@ -890,35 +920,31 @@ def run(
     if hasattr(store, "record_pass"):
         store.record_pass(time.time() if now is None else float(now))
     known = {q.id: q for q in catalogue or ()}
-    filed = matched = 0
-    freed_count = 0
-    for quest, rows in todo.new:
-        if filed + matched >= MAX_PER_PASS:
+    # THE NIGHT'S SHAPE (#4540): the waiting quests are split once into the
+    # cold ones to free and the rest to file. THE FREES GO FIRST, so low
+    # quest numbers cannot starve them and a filing that raises cannot stop
+    # them; the filing then walks the rest with its own budget, as before.
+    cold, todo_filing = _cold_split(todo.new, cold_from, freed)
+    freed_count = freed_ok = 0
+    for quest, _rows in cold:
+        if freed_count >= MAX_FREE_PER_PASS:
             break
-        if cold_from is not None and _is_cold(rows, cold_from):
-            newest = _newest_updated(rows)
-            since = freed.get(quest)
-            # A failure at or after the marker's since is the freed quest's
-            # fresh failure and files below. THE EQUAL SECOND FILES TOO: a
-            # verdict written in the marker's own second cannot be ordered
-            # against it, and filing is the side that never turns a
-            # persistent break into a silent monthly re-free.
-            if not (since is not None and newest is not None and newest >= since):
-                # No marker, or the free never finished: free it now. A lift
-                # that cannot be read, parsed or written skips this quest
-                # with one log line — no file, no free; fresh quests file.
-                if freed_count >= MAX_FREE_PER_PASS:
-                    continue
-                try:
-                    _free(store, quest, now_at)
-                    freed_count += 1
-                except Exception:
-                    log.warning(
-                        "questtickets: quest %d could not be freed; skipped this pass",
-                        quest,
-                        exc_info=True,
-                    )
-                continue
+        # The budget counts ATTEMPTS, success or not: a lift that cannot be
+        # read, parsed or written spends its place like a success, so one
+        # bad hold costs the night five attempts at most, not one per cold
+        # quest. A failed free is one log line — no file, no free.
+        freed_count += 1
+        try:
+            _free(store, quest, now_at)
+            freed_ok += 1
+        except Exception:
+            log.warning(
+                "questtickets: quest %d could not be freed; skipped this pass",
+                quest,
+                exc_info=True,
+            )
+    filed = matched = 0
+    for quest, rows in todo_filing[:MAX_PER_PASS]:
         info = known.get(quest)
         heading = title(quest, info, rows)
         text = body(quest, info, rows, store.objectives(quest), site)
@@ -953,6 +979,7 @@ def run(
     return {
         "filed": filed,
         "matched": matched,
+        "freed": freed_ok,
         "copied": len(todo.copies),
         "stuck": list(todo.stuck),
         "unlinked": unlinked,

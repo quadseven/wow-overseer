@@ -79,9 +79,11 @@ class Store:
         return dict(self.freed)
 
     def lift(self, quest):
+        # The attempt is recorded before the raise: the night's budget counts
+        # attempts, success or not.
+        self.calls.append(("lift", quest))
         if self.lift_fails:
             raise ValueError("a quester hold does not parse")
-        self.calls.append(("lift", quest))
 
     def record_freed(self, quest, since):
         # INSERT IGNORE: the statement always runs (the call is recorded);
@@ -883,6 +885,7 @@ class TheColdQuestsAreFreed(unittest.TestCase):
         store = self.store([self.cold(1)], holds=[("Bromli", self.hold(1))])
         done = self.run_pass(store)
         self.assertEqual(done["filed"], 0)
+        self.assertEqual(done["freed"], 1)
         self.assertEqual(self.github.issues(), [])
         # The free's order: every lift, then the marker, then the rows, so a
         # break never leaves rows gone while a hold or the memory copy stands.
@@ -948,9 +951,10 @@ class TheColdQuestsAreFreed(unittest.TestCase):
     def test_the_two_budgets_are_separate(self):
         rows = [self.cold(q, 7, "Bromli") for q in range(1, 7)]
         rows += [row(q) for q in range(7, 13)]
-        store = self.store(rows, holds=[("Bromli", self.hold(q)) for q in range(1, 6)])
+        store = self.store(rows, holds=[("Bromli", self.hold(1))])
         done = self.run_pass(store)
         self.assertEqual(done["filed"], qt.MAX_PER_PASS)
+        self.assertEqual(done["freed"], qt.MAX_FREE_PER_PASS)
         self.assertEqual(len(self.github.issues()), qt.MAX_PER_PASS)
         self.assertEqual([q for op, q in store.calls if op == "lift"], [1, 2, 3, 4, 5])
         self.assertNotIn(("free", 6), store.calls)
@@ -966,7 +970,9 @@ class TheColdQuestsAreFreed(unittest.TestCase):
         with self.assertLogs("questtickets", level="INFO") as seen:
             done = self.run_pass(store)
         self.assertEqual(done["filed"], 1)
-        self.assertEqual(store.calls, [])
+        # The lift was attempted and spent the quest's place; nothing was
+        # freed after it (no marker, no rows gone) and the fresh quest filed.
+        self.assertEqual(store.calls, [("lift", 1)])
         self.assertIsNone(store.rows[0]["ticket"])
         self.assertEqual(
             len([r for r in seen.records if "quest 1" in r.getMessage()]), 1
@@ -984,6 +990,71 @@ class TheColdQuestsAreFreed(unittest.TestCase):
             self.run_pass(store)
         self.assertEqual(self.github.issues(), [])
         self.assertEqual(store.calls, [])
+
+    def test_five_fresh_quests_do_not_starve_the_frees(self):
+        # The walk's old shape spent the night on the lowest quest numbers:
+        # five fresh quests ahead of the cold ones filed, the loop broke, and
+        # no quest was ever freed. The night frees first, then files.
+        rows = [row(q) for q in range(1, 6)]
+        rows += [self.cold(q, 7, "Bromli") for q in range(11, 17)]
+        store = self.store(rows, holds=[("Bromli", self.hold(11))])
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], qt.MAX_PER_PASS)
+        self.assertEqual(done["freed"], qt.MAX_FREE_PER_PASS)
+        self.assertEqual(len(self.github.issues()), qt.MAX_PER_PASS)
+        self.assertEqual(
+            [q for op, q in store.calls if op == "lift"], [11, 12, 13, 14, 15]
+        )
+
+    def test_a_filing_that_raises_leaves_the_frees_done(self):
+        # A refused filing raises and the pass stops, but the night's frees
+        # ran first and stand: the rows are gone and the marker is written.
+        github = FakeGitHub(refuse="/issues")
+        store = Store(
+            [row(1), self.cold(2, 7, "Bromli")],
+            now=self.DAY0,
+            holds=[("Bromli", self.hold(2))],
+        )
+        with self.assertRaises(RuntimeError):
+            qt.run(store, qt.Client(github), (), "")
+        self.assertEqual(store.calls, [("lift", 2), ("record_freed", 2), ("free", 2)])
+        self.assertEqual(store.freed[2], self.DAY0)
+
+    def test_one_bad_hold_caps_the_nights_attempts(self):
+        # The night's budget counts ATTEMPTS, success or not: one unparsable
+        # hold raises in every lift, and the cap stops the attempts at five
+        # instead of reading the holds apart once per cold quest.
+        store = self.store(
+            [self.cold(q, 7, "Bromli") for q in range(1, 11)],
+            holds=[("Bromli", self.hold(1))],
+            lift_fails=True,
+        )
+        with self.assertLogs("questtickets", level="INFO") as seen:
+            done = self.run_pass(store)
+        self.assertEqual(done["filed"], 0)
+        self.assertEqual(done["freed"], 0)
+        self.assertEqual(
+            len([q for op, q in store.calls if op == "lift"]), qt.MAX_FREE_PER_PASS
+        )
+        self.assertEqual(
+            len([r for r in seen.records if "could not be freed" in r.getMessage()]),
+            qt.MAX_FREE_PER_PASS,
+        )
+
+    def test_the_coldest_go_first(self):
+        # The attempts are spent on the quests that waited longest: the
+        # oldest newest verdict leads, ties by quest number.
+        rows = [
+            self.cold(3, 7, "Bromli", age_days=40),
+            self.cold(1, 8, "Mirra", age_days=30),
+            self.cold(2, 9, "Fizzik", age_days=35),
+            self.cold(5, 10, "Pindle", age_days=30),
+            self.cold(4, 11, "Hoofa", age_days=30),
+        ]
+        store = self.store(rows, holds=[("Bromli", self.hold(1))])
+        done = self.run_pass(store)
+        self.assertEqual(done["freed"], 5)
+        self.assertEqual([q for op, q in store.calls if op == "lift"], [3, 2, 1, 4, 5])
 
     def test_freed_quests_read_what_the_store_answers(self):
         cur = mock.Mock()
