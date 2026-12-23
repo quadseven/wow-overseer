@@ -21190,6 +21190,7 @@ class Bridge(discord.Client):
         now = time.monotonic()
         wanted = {}
         inside = set()
+        homes: dict = {}
         leads = await asyncio.to_thread(_roster_leads)
         live = {}
         for leader, row in intents.items():
@@ -21215,12 +21216,24 @@ class Bridge(discord.Client):
         for leader, states in live.items():
             leader_map = maps.get(leader)
             members = {n: s for n, s in states.items() if n not in leads}
+            # THE LEADER LEFT INSIDE AFTER ITS RUN (#4500): the run is read
+            # only when the leader stands in a dungeon.
+            done_map = (await asyncio.to_thread(_finished_run_map, leader)
+                        if leader_map in dungeon_maps else None)
+            home = strandhearth.left_after_run(
+                leader, states, maps, dungeon_maps, done_map)
+            if home is not None:
+                members[leader] = None
             for name in strandhearth.observe_inside(
                     watch, leader, members, maps, leader_map, dungeon_maps, now,
-                    lent=lent):
-                if name not in wanted:
+                    lent=lent, run_over=home is not None):
+                # The walk-back rule may hold the name already, and refuses it
+                # each time: its stone does not land in the dungeon.
+                if name not in wanted or home is not None:
                     wanted[name] = (leader, None)
                     inside.add(name)
+                    if home is not None:
+                        homes[name] = {"map_id": home}
         skipped: list = []
         watching = sum(1 for k in watch if k and (k[0] == "inside" or len(k) == 2))
         if not wanted:
@@ -21247,11 +21260,15 @@ class Bridge(discord.Client):
                 skipped.append((member.name, "hearthed within the last hour"))
                 continue
             if member.name in inside:
-                why = strandhearth.why_not_inside(member, positions.get(leader))
+                place = homes.get(member.name)
+                apart = ("after its run ended" if place
+                         else "apart from %s" % leader)
+                why = strandhearth.why_not_inside(
+                    member, place or positions.get(leader))
                 if why:
-                    log.info("strand hearth: %s has stood inside a dungeon apart "
-                             "from %s for %d seconds, but its stone is no way "
-                             "out (%s)", member.name, leader,
+                    log.info("strand hearth: %s has stood inside a dungeon %s "
+                             "for %d seconds, but its stone is no way "
+                             "out (%s)", member.name, apart,
                              strandhearth.INSIDE_SECONDS, why)
                     skipped.append((member.name, why))
                     continue
@@ -21260,9 +21277,9 @@ class Bridge(discord.Client):
                 watch.pop(("inside", leader, member.name), None)
                 sent += 1
                 sent_names.append(member.name)
-                log.info("strand hearth: %s has stood inside a dungeon apart from "
-                         "%s for %d seconds; it uses its own hearthstone",
-                         member.name, leader, strandhearth.INSIDE_SECONDS)
+                log.info("strand hearth: %s has stood inside a dungeon %s "
+                         "for %d seconds; it uses its own hearthstone",
+                         member.name, apart, strandhearth.INSIDE_SECONDS)
                 continue
             # THE SPLIT, NOT THE BEST GAP (#3183): a fetch that shrinks the
             # gap restarts the not-closing clock, never this one.
@@ -38256,6 +38273,32 @@ def _present_members(names, leader: str = "") -> list:
                       "the whole family is judged")
         return list(names)
     return familyseat.present(names, out, leader)
+
+
+# The family's newest active run, and whether the module has written that all
+# encounters of its map are credited. By the members, not the leader: the row
+# names whoever led when it was opened.
+_FINISHED_RUN_SQL = (
+    "SELECT r.map_id, EXISTS (SELECT 1 FROM overseer_dungeon_run_event e "
+    "WHERE e.run_id = r.id AND e.kind = 'complete') AS done "
+    "FROM overseer_dungeon_run r WHERE r.state = 'active' "
+    "AND FIND_IN_SET(%s, r.members) > 0 ORDER BY r.id DESC LIMIT 1"
+)
+
+
+def _finished_run_map(leader: str) -> int | None:
+    """The map of `leader`'s active run once every encounter is credited, else
+    None. A read that fails is None too: nobody is sent out on a guess."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_FINISHED_RUN_SQL, (leader,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        log.warning("strand hearth: the run of %s could not be read (%s)", leader, exc)
+        return None
+    if not row or not row["done"] or row["map_id"] is None:
+        return None
+    return int(row["map_id"])
 
 
 def _guild_run_members_out() -> set:
