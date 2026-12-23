@@ -49,6 +49,9 @@ SCRUBBED = (
     "townslot.py",
     "jobs.py",
     "professions.py",
+    # Chunk 3, second half: the map server. Same token rule. The rewrite
+    # touched spans only and kept every line.
+    "map_server.py",
 )
 
 # The scanner's repo_ref_pattern with an allow-list of this repo alone: not

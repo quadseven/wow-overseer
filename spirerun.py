@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 import campaignplan
 import campaignqueue
+import jobs
 import raidroles
 import raidrun
 
@@ -409,5 +410,6 @@ def ending(rows: list, cleared: bool, age_seconds: float, restages: int = 0):
     return campaignqueue.Move(
         finish=int(head["id"]),
         quest=True,
+        released_raid_job=jobs.raid_job(KEYWORD),
         why="the Upper Spire run is over: %s" % why,
     )

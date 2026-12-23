@@ -1,0 +1,108 @@
+# Quest 368 "A New Plague": Grakk, held at the quest's level (9) with the quest
+# in its log, starts beside Apothecary Johaan and works it to a hand-in.
+# Written for #3147: every live quester is far over the quest's level, so only
+# a proving world can show the live box.
+#
+# This repins quest-368-at-quest-level, which was disproven on both arms with
+# one ledger check, so a failed arm could not say which step of the quest never
+# moved. A fresh id leaves that decree and its result as they were; the ticket's
+# Proof line has to name this one. Four end checks now come before the
+# ledger check and name the step a run stops at, each read from a row the
+# bridge or the module writes at once, never from a column the game saves every
+# few minutes: the scale hunt asked for (the bridge's hunt-spawn row for item
+# 2859, count 5), a murloc killed and a scale looted (the module's result JSON
+# on that row), and the hand-in (the rewarded row, which also stands for a
+# kill or a loot already counted when a hand-in finishes the run). The window
+# goes from 45 minutes to one hour: the quest needs about a dozen kills at 40
+# percent, the nearest in-band dropper stands 670 yards from the giver, and
+# each hunt row runs at most 480 seconds, with no intermediate count in the
+# disproven result to show 45 minutes was enough.
+decree: v1
+id: quest-368-works-at-quest-level
+proves:
+  - {repo: quadseven/wow-overseer, issue: 3147, criterion: "Live: A quester can finish this quest, or the ticket says why no one can"}
+fix: {repo: quadseven/wow-overseer, commit: "0515c5354742b7130c014cfab554156ad8efb8a5"}
+world: {class: lean, image: follow-dev, bridge: "on", random_bots: 0, config: {}}
+runs: {control: 3, treatment: 3}
+duration: 1h
+cast:
+  - who: Grakk
+    set: {alive: true, level: 9, quests: {368: incomplete}, at: {creature: "Apothecary Johaan"}, free_backpack_slots: 2}
+    ceiling: "level 9 to 9, quest 368 status, position at the quest giver, and 2 free backpack slots for quest items; no items, gold, or gear"
+act:
+  - at: 0s
+    quest_aim: {who: Grakk, quest: 368}
+  - at: 0s
+    roster: {who: Grakk, job: "quest"}
+observe:
+  - name: cast-is-online
+    role: precondition
+    when: start
+    online: cast
+  - name: quest-368-is-incomplete-at-the-start
+    role: precondition
+    when: start
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus
+      WHERE guid = @Grakk AND quest = 368 AND status = 3
+    expect: {scalar: "= 1"}
+  - name: quest-job-reaches-the-character
+    role: precondition
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM overseer_command
+      WHERE target_name = 'Grakk' AND source = 'eph-judge' AND kind = 'job'
+        AND command = 'quest' AND status = 'applied' AND created_at >= @t0
+    expect: {scalar: ">= 1"}
+  - name: scale-hunt-was-asked
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 368)
+           + (SELECT COUNT(*) FROM overseer_command
+              WHERE target_name = 'Grakk' AND source LIKE 'guildjobs:quester:%'
+                AND command LIKE 'hunt-spawn creature:% item:2859 count:5 %'
+                AND created_at >= @t0)
+    expect: {scalar: ">= 1"}
+  - name: a-murloc-was-killed-for-a-scale
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 368)
+           + (SELECT COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(
+                CASE WHEN JSON_VALID(result) THEN result ELSE '{}' END, '$.kills'))
+                AS UNSIGNED)), 0)
+              FROM overseer_command
+              WHERE target_name = 'Grakk' AND source LIKE 'guildjobs:quester:%'
+                AND command LIKE 'hunt-spawn creature:% item:2859 count:5 %'
+                AND created_at >= @t0)
+    expect: {scalar: ">= 1"}
+  - name: a-scale-was-looted
+    role: check
+    when: end
+    sql: |
+      SELECT (SELECT COUNT(*) FROM character_queststatus_rewarded
+              WHERE guid = @Grakk AND quest = 368)
+           + (SELECT COUNT(*) FROM overseer_command
+              WHERE target_name = 'Grakk' AND source LIKE 'guildjobs:quester:%'
+                AND command LIKE 'hunt-spawn creature:% item:2859 count:5 %'
+                AND JSON_CONTAINS(JSON_EXTRACT(CASE WHEN JSON_VALID(result)
+                    THEN result ELSE '{}' END, '$.loot_items'), '2859')
+                AND created_at >= @t0)
+    expect: {scalar: ">= 1"}
+  - name: quest-368-was-handed-in
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM character_queststatus_rewarded
+      WHERE guid = @Grakk AND quest = 368
+    expect: {scalar: ">= 1"}
+  - name: quest-368-was-completed-in-ledger
+    role: check
+    when: end
+    sql: |
+      SELECT COUNT(*) FROM acore_characters.overseer_quest_ledger
+      WHERE quest = 368 AND guid = @Grakk AND state = 'completed'
+    expect: {scalar: ">= 1"}
