@@ -45807,7 +45807,8 @@ _CROSSINGS_ENDED_SQL = (
     "UNION SELECT r.name FROM overseer_roster r) m JOIN ("
     # One for each of guildjobs.CROSS_ACTIONS.
     "SELECT %s AS action UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s "
-    "UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s) a "
+    "UNION ALL SELECT %s UNION ALL SELECT %s UNION ALL SELECT %s "
+    "UNION ALL SELECT %s) a "
     "STRAIGHT_JOIN overseer_command o FORCE INDEX (idx_source_created) "
     "ON o.source = CONCAT('guildjobs:', a.action, ':', m.name) "
     "COLLATE utf8mb4_0900_ai_ci "

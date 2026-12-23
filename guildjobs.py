@@ -2446,6 +2446,11 @@ def flightpoint_step(m, recent, cap, far=None):
     )
 
 
+def raid_seat_step(m, recent, cap, far=None):
+    """The flight point Thorium Point first, then the Molten Core attunement."""
+    return flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
+
+
 def attune_step(m, recent, cap, far=None):
     """The walk to Lothos and the quest row there, the crossing to his
     continent first (attune_cross_step), or None."""
@@ -7990,10 +7995,9 @@ def _member_step(
     )
     if found is not None:
         return found
-    # THE FLIGHT POINT FIRST (#765), then THE MOLTEN CORE ATTUNEMENT (#4091):
-    # after what keeps the seat playing, before its trades, PvP, post and
-    # ordinary job.
-    step = flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
+    # THE RAID SEAT'S WALKS (#765, #4091): after what keeps the seat playing,
+    # before its trades, PvP, post and ordinary job.
+    step = raid_seat_step(m, recent, cap, far)
     if step is not None:
         return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
