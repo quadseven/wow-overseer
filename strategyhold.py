@@ -10,8 +10,9 @@ longer travels, quests or flies by itself.
 
 WHAT THE BRIDGE CAN SEE OF A HOLD. The module says nowhere who it holds. Two things
 stand in for it. A command row of the member that places a hold (`HOLD_KINDS`,
-`HOLD_WORDS`) and is not finished, or finished less than LINGER_SECONDS ago: a walk
-that arrived keeps its hold for two minutes. And a death less than REVIVAL_SECONDS
+`HOLD_WORDS`) and is not finished, or finished less than LINGER_SECONDS ago plus
+any requested spawn walk stay: a walk that arrived keeps its hold for two minutes
+after its stay. And a death less than REVIVAL_SECONDS
 ago: no row places the hold after a revival, which lasts as long as Resurrection
 Sickness, and members lost their strategy inside that one.
 
@@ -35,8 +36,11 @@ SAVING_SIGNS = ("+", "-", "~", "!")
 HOLD_KINDS = frozenset({"cast", "conjure", "hearth", "quest", "summon"})
 HOLD_WORDS = ("walk-to-", "cross-to-map", "ride-to-stop", "hunt-spawn")
 UNDER_WAY = ("", "pending", "claimed", "verifying")
-# The module's longest hold past the end of its row: an arrived walk's linger.
+# The usual arrived walk's linger, also allowed after a requested stay.
 LINGER_SECONDS = 120
+# Module ParseSpawnWalkRequest (overseer_decisions.cpp:21398-21407) accepts
+# 1..SPAWN_WALK_STAY_MAX_SECONDS (overseer_decisions.h:24550) at revision 5d3fdb27.
+STAY_MAX_SECONDS = 2400
 # The longest a row may be under way and still count. The longest far walk of a day
 # took 62 minutes.
 ROW_SECONDS = 2 * 3600
@@ -67,6 +71,25 @@ def _places_a_hold(row) -> bool:
     ).startswith(HOLD_WORDS)
 
 
+def _stay_seconds(command) -> int:
+    """A spawn walk's stay, or the module maximum if the stay is unreadable."""
+    words = str(command or "").split()
+    if not words or words[0] != "walk-to-spawn":
+        return 0
+    stays = [
+        word.partition(":")[2] for word in words[1:] if word.partition(":")[0] == "stay"
+    ]
+    if not stays:
+        return 0
+    value = stays[0]
+    if len(stays) != 1 or not (
+        1 <= len(value) <= 5 and value.isascii() and value.isdigit()
+    ):
+        return STAY_MAX_SECONDS
+    seconds = int(value)
+    return seconds if 1 <= seconds <= STAY_MAX_SECONDS else STAY_MAX_SECONDS
+
+
 def why_held(rows, died_seconds_ago) -> str:
     """Why the member may be under a hold now, "" when nothing says so.
 
@@ -80,6 +103,11 @@ def why_held(rows, died_seconds_ago) -> str:
             continue
         if str(row.get("status") or "") in UNDER_WAY:
             return "%r is under way" % row["command"]
-        if int(row.get("quiet") or 0) < LINGER_SECONDS:
+        stay = _stay_seconds(row.get("command"))
+        if int(row.get("quiet") or 0) < LINGER_SECONDS + stay:
+            if stay:
+                return (
+                    "%r may still be holding the member after arrival" % row["command"]
+                )
             return "%r ended a moment ago" % row["command"]
     return ""
