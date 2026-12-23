@@ -4312,9 +4312,8 @@ class _PersistentOwing(classquest.Owing):
             _memo_delete("class_owed", name)
 
 
-# A refused class road (classparty.Board.refuse_road) holds until the member's
-# level or map changes, which can take days, so its memo is kept for a week and
-# Board.road_refused deletes it the moment the road is no longer the one refused.
+# A refused class road (classparty.Board.refuse_road) survives a map excursion.
+# Its memo is kept for a week across restarts and deleted on a level change.
 ROAD_MEMO_SECONDS = 7 * 24 * 3600
 
 
@@ -4322,8 +4321,8 @@ class _PersistentRoads(dict):
     """The class board's refused roads, kept across a bridge restart (#2071).
 
     member name -> (quest, level, map). The memo is JSON, which reads the tuple
-    back as a list; `restore` makes it a tuple again, because a list never
-    equals the tuple Board.road_refused compares it with. Written through the
+    back as a list; `restore` makes it a tuple again, preserving the board's
+    road representation. Written through the
     memo writer so the event loop never waits on the database."""
 
     kind = "class_road"
