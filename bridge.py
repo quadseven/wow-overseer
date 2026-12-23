@@ -3552,6 +3552,15 @@ VENDOR_COUNT_MEMO_SECONDS = 3600.0
 VENDOR_COUNT_RENEW_SECONDS = 600.0
 # name -> (count, wall time) as last sent to the store or read from it.
 _VENDOR_COUNT_STORED: dict[str, tuple] = {}
+# The reasons above in the memo store, so a restart shows why a member stands
+# at the floor instead of "not been read by a vendor pass" for a hold whose
+# `since` is hours old (#4485). A reason goes back for an hour, like a count;
+# an unchanged one is stored again only after ten minutes.
+FLOOR_WHY_MEMO = "bag_floor_why"
+FLOOR_WHY_MEMO_SECONDS = 3600.0
+FLOOR_WHY_RENEW_SECONDS = 600.0
+# name -> (reason, wall time) as last sent to the store or read from it.
+_FLOOR_WHY_STORED: dict[str, tuple] = {}
 
 
 def _prune_bag_hold_stuck(families: dict) -> None:
@@ -3576,16 +3585,26 @@ def _note_bag_floor(names, free_slots: dict, rows: list, sellable: dict) -> None
     for name in names:
         free = (free_slots or {}).get(name)
         if isinstance(free, int) and 0 <= free <= bag_pressure.TOWN_RUN_FREE_SLOTS:
-            _BAG_FLOOR_WHY[name] = bag_pressure.floor_reason(
+            why = bag_pressure.floor_reason(
                 name, int((sellable or {}).get(name, 0)), rows,
                 keep_names=OWNER_KEEPS)
+            _BAG_FLOOR_WHY[name] = why
             kept_by[name] = bag_pressure.floor_kept_count(
                 name, rows, keep_names=OWNER_KEEPS)
+            # Looked up: the queue tests load this function in isolation,
+            # without the memo writer.
+            note = globals().get("_note_floor_why")
+            if note is not None:
+                note(name, why)
         else:
             _BAG_FLOOR_WHY.pop(name, None)
             kept_by.pop(name, None)
             visits.pop(name, None)
             said.discard(name)
+            # Looked up: the queue tests load this function in isolation.
+            forget = globals().get("_forget_floor_why")
+            if forget is not None:
+                forget(name)
 
 
 _VISITS_SQL = ("SELECT subject_name AS name, MAX(last_seen) AS last_seen FROM "
@@ -3759,6 +3778,60 @@ def _restore_vendor_counts() -> None:
     if restored:
         log.info("bridge memo: restored what a vendor would buy from %d "
                  "member(s): %s", len(restored), restored)
+
+
+def _note_floor_why(name: str, why: str) -> None:
+    """Keep a floor reason in the memo store as the vendor pass noted it, so
+    a restart shows the true reason for a hold whose `since` is hours old
+    (#4485), not "not been read by a vendor pass". Like the sale counts: a
+    write only when the reason changed, or after FLOOR_WHY_RENEW_SECONDS of
+    an unchanged one. The vendor pass calls `_note_bag_floor` on the event
+    loop, the one thread that touches both dicts; only the row is written on
+    the memo writer's."""
+    wall = time.time()
+    stored, at = _FLOOR_WHY_STORED.get(name, (None, 0.0))
+    if stored == why and wall - at < FLOOR_WHY_RENEW_SECONDS:
+        return
+    _FLOOR_WHY_STORED[name] = (why, wall)
+    _MEMO_WRITER.submit(_memo_job, _memo_upsert, FLOOR_WHY_MEMO, name,
+                        why, wall, wall + FLOOR_WHY_MEMO_SECONDS)
+
+
+def _forget_floor_why(name: str) -> None:
+    """The member no longer stands at the floor: its reason leaves the store,
+    so a later hold is not explained by an old trip. Only a name this process
+    holds a stored reason for is deleted, and only once; a member the store
+    never gave back causes no write, and a row like that ends by its hour on
+    its own."""
+    if name not in _FLOOR_WHY_STORED:
+        return
+    _FLOOR_WHY_STORED.pop(name, None)
+    _MEMO_WRITER.submit(_memo_job, _memo_delete, FLOOR_WHY_MEMO, name)
+
+
+def _restore_floor_whys() -> None:
+    """The floor reasons the store still holds: `_memo_read` leaves out a row
+    past its `expires`, so none older than FLOOR_WHY_MEMO_SECONDS, and it
+    answers {} for a store it cannot read. Blocking.
+
+    on_ready runs this again on a reconnect. A member this process has noted
+    keeps that reason: every row in the store was written from such a note,
+    so the store never holds a newer one.
+    """
+    restored = {}
+    for name, (why, since) in _memo_read(FLOOR_WHY_MEMO).items():
+        if name in _BAG_FLOOR_WHY:
+            continue
+        if type(why) is not str or not why:
+            log.error("bridge memo: the %s memo for %s is no reason (%s); the "
+                      "row is deleted", FLOOR_WHY_MEMO, name, type(why).__name__)
+            _memo_delete(FLOOR_WHY_MEMO, name)
+            continue
+        _BAG_FLOOR_WHY[name] = restored[name] = why
+        _FLOOR_WHY_STORED[name] = (why, since)
+    if restored:
+        log.info("bridge memo: restored why %d member(s) stand at the floor: %s",
+                 len(restored), restored)
 
 
 def _vendor_sale_counts(names) -> dict[str, int | None]:
@@ -12005,6 +12078,7 @@ class Bridge(discord.Client):
         if owing is not None:
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
+        await asyncio.to_thread(_restore_floor_whys)
         await asyncio.to_thread(_restore_vendor_counts)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
