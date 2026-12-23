@@ -11,8 +11,10 @@ import logging
 import pathlib
 import types
 import unittest
+from unittest import mock
 
 import deathcells as dc
+import guildjobs
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BRIDGE = (ROOT / "bridge.py").read_text(encoding="utf-8")
@@ -413,6 +415,52 @@ class PickingAQuestPastAHeavyDisc(unittest.TestCase):
         inside = {"map_id": 0, "x": -7888.0, "y": -1259.0}
         picked, notes = dc.pick_quest([self.disc()], inside, [9128, 60], self.ENDS)
         self.assertEqual(picked, 9128)
+
+
+class ChoosingAQuestInsideADungeon(unittest.TestCase):
+    """2026-12-22 14:32:49: the head stood in Blackrock Depths (map 230), no
+    quest ends on that map, and quest 6023 was taken untested (#2584)."""
+
+    INSIDE = {"map_id": 230, "pos_x": 458.0, "pos_y": 26.0}
+    ENDS = {
+        6023: [{"map_id": 0, "x": 2562.0, "y": -1816.0}],
+        60: [{"map_id": 1, "x": 1600.0, "y": -4400.0}],
+    }
+
+    def choose(self, row, order=(6023, 60)):
+        source = BRIDGE.split("def _pass_over_deadly_quests", 1)[1]
+        source = "def _pass_over_deadly_quests" + source.split("\ndef ", 1)[0]
+        disc = dc.Disc(0, -7606.0, -1049.0, 336.0, "fall/lava", 132)
+        namespace = {
+            "deathcells": dc,
+            "guildjobs": guildjobs,
+            "log": mock.Mock(),
+            "_fetch_death_discs": lambda: [disc],
+            "_fetch_positions": lambda names: {names[0]: row},
+            "_fetch_quest_ends": lambda order: self.ENDS,
+        }
+        exec(compile(source, "bridge.py", "exec"), namespace)  # noqa: S102 - bridge.py's own source
+        candidates = tuple(types.SimpleNamespace(id=q) for q in order)
+        return namespace["_pass_over_deadly_quests"]("Grug", candidates, order[0])
+
+    def test_the_walk_is_judged_from_the_dungeons_door(self):
+        self.assertEqual(60, self.choose(self.INSIDE))
+
+    def test_with_no_other_quest_nothing_is_chosen(self):
+        self.assertEqual(0, self.choose(self.INSIDE, order=(6023,)))
+
+    def test_a_dungeon_on_the_other_continent_blocks_nothing(self):
+        # Dire Maul's door is on Kalimdor, so the disc is not on the way.
+        inside = {"map_id": 429, "pos_x": 0.0, "pos_y": 0.0}
+        self.assertEqual(6023, self.choose(inside))
+
+    def test_a_head_in_the_open_is_judged_where_it_stands(self):
+        row = {"map_id": 0, "pos_x": 2500.0, "pos_y": -1800.0}
+        self.assertEqual(6023, self.choose(row))
+
+    def test_a_map_with_no_known_door_is_left_as_it_is(self):
+        here = {"map_id": 9999, "x": 1.0, "y": 2.0}
+        self.assertEqual(here, dc.from_the_door(here, guildjobs.entrances()))
 
 
 class TheBridgeUsesIt(unittest.TestCase):
