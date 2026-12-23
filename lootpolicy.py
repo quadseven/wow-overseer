@@ -17,7 +17,8 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      nobody (`_is_further_copy`).
      In the guild means the holder's own guild (#2215): gear routing carries
      nothing across a guild line, so a piece only another guild's member
-     wants falls to rule 2 and never to the vendor.
+     wants goes to the bank or the auction house, never to the vendor or a
+     disenchant.
   2. Somebody could use it, or nobody could: the guild bank or the auction
      house, a listing the bot posts itself.                    BANK_OR_AUCTION
      A piece nobody can use that is soulbound cannot go to either, so it is
@@ -121,8 +122,9 @@ class Verdict:
     # a stack the sale pass keeps for a trade (#4167). Gray and junk never are.
     bankable: bool = False
     # It would be an UPGRADE if a hand-over from its holder reached the members
-    # in `wanted_by` it is wanted by (#2215). It takes another route, and never
-    # a new one to the vendor: `floor_relief_allows` treats it as the upgrade.
+    # in `wanted_by` (#2215). It goes to the bank or the auction house, never to
+    # a disenchant, and nothing new sells it: `floor_relief_allows` treats it as
+    # the upgrade.
     out_of_reach: bool = False
 
 
@@ -221,8 +223,8 @@ def decide(
     upgrades somebody, and without it every copy counts as an upgrade.
     `reach(names)` is the part of `names` a hand-over from the holder can reach
     (`guildreach`): a piece is kept as an upgrade only for them, and one that
-    upgrades only members out of reach is shelved, never sold for it. Without
-    it every name counts.
+    upgrades only members out of reach is shelved, never sold or disenchanted
+    for it. Without it every name counts.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -294,12 +296,12 @@ def _wearable_verdict(
         return verdict
     # KEPT ONLY FOR WHOM THE HAND-OVER REACHES (#2215). The piece was kept for
     # members no pass carries it to, so it is judged again without them. That
-    # opens the bank, the auction house or a disenchant; what the vendor rule
-    # kept from the vendor before stays kept from it.
+    # opens the bank and the auction house only: a piece that was kept until
+    # now is neither sold nor broken down for it, which nobody could undo.
     verdict = _wanted_verdict(row, quality, near, *judges)
     if verdict.route == UPGRADE:
         return verdict
-    if verdict.route == VENDOR:
+    if verdict.route in (VENDOR, DISENCHANT):
         verdict = _shelve(row, "it upgrades only members out of reach", True)
     return replace(verdict, wanted_by=tuple(wanted), out_of_reach=True)
 

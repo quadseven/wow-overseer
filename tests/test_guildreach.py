@@ -205,13 +205,14 @@ class ThePolicyAsksTheRuleTest(unittest.TestCase):
             self.assertFalse(lootpolicy.allowed(verdict, kind))
 
 
-def policy(row, wanted, reached, copies=None):
+def policy(row, wanted, reached, copies=None, **judges):
     return lootpolicy.decide(
         row,
         EVERY_CLASS,
         upgrade=lambda item: wanted,
         copies=lambda item: copies,
         reach=None if reached is None else lambda names: reached,
+        **judges,
     )
 
 
@@ -260,6 +261,28 @@ class NothingNewReachesTheVendorTest(unittest.TestCase):
                             (facts, copies_n, wanted, free, waited, after),
                         )
         self.assertGreater(checked, 0)
+
+    def test_no_freed_piece_is_newly_disenchanted(self):
+        """Worth 50 silver, under the policy's one gold, with an enchanter who
+        can break it down: rule 2 would disenchant it if nobody wanted it."""
+        judges = dict(
+            auction_value=lambda item: 5_000, enchanters=lambda: {"Dustmaker": 300}
+        )
+        for quality in (2, 3, 4):
+            facts = dict(quality=quality, disenchant_id=1, disenchant_skill=1)
+            copies = [self.row(guid, **facts) for guid in (1, 2)]
+            with self.subTest(quality=quality):
+                unwanted = policy(copies[0], (), None, copies, **judges)
+                self.assertEqual(unwanted.route, lootpolicy.DISENCHANT)
+                for row, near in itertools.product(copies, ((), ("Near",))):
+                    wanted = ("Far", *near)
+                    before = policy(row, wanted, None, copies, **judges)
+                    after = policy(row, wanted, near, copies, **judges)
+                    if lootpolicy.allowed(after, "disenchant"):
+                        self.assertTrue(lootpolicy.allowed(before, "disenchant"))
+                freed = policy(copies[0], ("Far",), (), copies, **judges)
+                self.assertEqual(freed.route, lootpolicy.BANK_OR_AUCTION)
+                self.assertTrue(freed.out_of_reach)
 
     def test_a_freed_piece_waits_at_the_floor_as_the_upgrade_did(self):
         row = self.row()
