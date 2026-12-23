@@ -11,7 +11,7 @@ longer travels, quests or flies by itself.
 WHAT THE BRIDGE CAN SEE OF A HOLD. The module says nowhere who it holds. Two things
 stand in for it. A command row of the member that places a hold (`HOLD_KINDS`,
 `HOLD_WORDS`) and is not finished, or finished less than LINGER_SECONDS ago plus
-any requested spawn walk stay: a walk that arrived keeps its hold for two minutes
+any requested stay on an arrived spawn walk: it keeps its hold for two minutes
 after its stay. And a death less than REVIVAL_SECONDS
 ago: no row places the hold after a revival, which lasts as long as Resurrection
 Sickness, and members lost their strategy inside that one.
@@ -101,9 +101,13 @@ def why_held(rows, died_seconds_ago) -> str:
     for row in rows or ():
         if not _places_a_hold(row):
             continue
-        if str(row.get("status") or "") in UNDER_WAY:
+        status = str(row.get("status") or "")
+        if status in UNDER_WAY:
             return "%r is under way" % row["command"]
-        stay = _stay_seconds(row.get("command"))
+        # A spawn walk sets applied and enters its stay only on arrival
+        # (module mod_overseer.cpp:92706-92743 at 5d3fdb27). Other endings
+        # release the hold (92785-92791); the bridge reads status only.
+        stay = _stay_seconds(row.get("command")) if status == "applied" else 0
         if int(row.get("quiet") or 0) < LINGER_SECONDS + stay:
             if stay:
                 return (

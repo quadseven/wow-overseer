@@ -141,6 +141,21 @@ class WhoIsHeld(unittest.TestCase):
             "", strategyhold.why_held([row("job", command, "applied", 120)], None)
         )
 
+    def test_a_spawn_walk_that_did_not_arrive_uses_only_the_existing_linger(self):
+        # The module records unsuccessful walks as error or unchanged. Only
+        # an applied spawn walk is known to have arrived and entered its stay.
+        for status in ("error", "unchanged", "delivered"):
+            for token in ("stay:1800", "stay:bad"):
+                command = f"walk-to-spawn creature:1 {token}"
+                with self.subTest(status=status, token=token):
+                    self.assertTrue(
+                        strategyhold.why_held([row("job", command, status, 119)], None)
+                    )
+                    self.assertEqual(
+                        "",
+                        strategyhold.why_held([row("job", command, status, 120)], None),
+                    )
+
     def test_a_death_holds_through_the_sickness_after_the_revival(self):
         # The two traced members: 8 and 9 minutes after death, held until minute 12.
         for minutes in (0, 8, 9, 12, 19):
@@ -206,6 +221,18 @@ class TheOneWriter(LogCase):
         self.assertEqual(self.sent, [])
         self.db.execute("UPDATE overseer_command SET updated_at = ?", (NOW - 720,))
         self.assertEqual(self.send(), 1)
+
+    def test_a_failed_stay_does_not_block_the_strategy_writer_after_linger(self):
+        self.add(
+            "job",
+            "Uzza",
+            "error",
+            NOW - 200,
+            NOW - 120,
+            command="walk-to-spawn creature:1 stay:1800",
+        )
+        self.assertEqual(self.send(), 1)
+        self.assertEqual(self.sent, [("Uzza", "nc +gather")])
 
     def test_a_member_that_died_minutes_ago_is_not_sent_it(self):
         self.die(9 * MINUTE)
