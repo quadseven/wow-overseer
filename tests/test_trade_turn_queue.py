@@ -186,6 +186,21 @@ class TheQueueYieldsForATurn(unittest.TestCase):
         self.assertEqual([], w.saved)
         self.assertEqual(["active", "queued"], [r["status"] for r in w.queue])
 
+    def test_live_upper_spire_order_keeps_raid_job_after_prior_run_end(self):
+        # #3743, 2026-12-20: the order started at 23:12:11 and the turn owed for
+        # the run before it wrote quest over raid:ubrs at 23:15:54.
+        w = TurnWorld()
+        w.queue = [_q(1, "ubrs", 1, "active", 0)]
+        for row in w.family("Zug"):
+            row["job"] = "raid:ubrs"
+        w.last_end = RUN_END
+
+        w.run_pass()
+
+        self.assertEqual({"raid:ubrs"}, {r["job"] for r in w.family("Zug")})
+        self.assertEqual([], w.saved)
+        self.assertEqual("active", w.queue[0]["status"])
+
     def test_finished_molten_core_order_gives_back_to_back_order_a_craft_turn(self):
         w = TurnWorld()
         w.queue = [

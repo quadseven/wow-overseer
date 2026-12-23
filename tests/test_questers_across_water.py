@@ -247,6 +247,42 @@ class TheHold(unittest.TestCase):
         self.assertEqual(p.move.kind, classquest.ABANDON)
         self.assertEqual(clock.played("Mirra", 40), questers.STALL_SECONDS + 30)
 
+    def test_play_between_two_boat_holds_counts_toward_the_quest_stall(self):
+        """The boat is held on every second pass. The time after a held pass
+        is a hold, the time after a free one is play, and the play alone
+        reaches the limit."""
+        cat, member = across_the_shore()
+        clock = questers.Clock()
+        step = 300
+        free_passes = questers.STALL_SECONDS // step
+        first_broken = None
+        for n in range(4 * free_passes):
+            p = questers.plan(
+                cat,
+                member,
+                clock,
+                float(n * step),
+                last_quest=40,
+                no_boat=n % 2 == 1,
+            )
+            self.assertEqual(p.boat is None, n % 2 == 1 or bool(p.broken), n)
+            if p.broken:
+                first_broken = n
+                break
+        self.assertEqual(first_broken, 2 * free_passes - 1)
+        self.assertEqual(clock.played("Mirra", 40), questers.STALL_SECONDS)
+
+    def test_a_hold_keeps_the_play_before_it_on_the_clock(self):
+        clock = questers.Clock()
+        for now in (0.0, 60.0, 120.0):
+            clock.observe("Mirra", 40, (1, 0), now, True)
+        clock.pause("Mirra", 40, 120.0)
+        self.assertEqual(clock.played("Mirra", 40), 120.0)
+        clock.observe("Mirra", 40, (1, 0), 500.0, True)
+        self.assertEqual(clock.played("Mirra", 40), 120.0)
+        clock.observe("Mirra", 40, (1, 0), 560.0, True)
+        self.assertEqual(clock.played("Mirra", 40), 180.0)
+
     def test_a_boat_hold_on_an_unobserved_quest_leaves_the_clock_empty(self):
         clock = questers.Clock()
         clock.pause("Mirra", 40, 60.0)
