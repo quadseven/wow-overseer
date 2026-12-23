@@ -25000,9 +25000,10 @@ class Bridge(discord.Client):
         once when the hold starts or changes kind, at DEBUG while it holds.
 
         A source with refusals about the target (guildjobs.retry_targeted, a
-        class quest's) is keyed on the step's first command as well: its own
-        newest rows are read too, and a refusal of another pack's walk does
-        not hold a hunt the planner moved (#4431)."""
+        class quest's and a seat's walk to a banker) is keyed on the step's
+        first command as well: its own newest rows are read too, and a refusal
+        of another pack's walk does not hold a hunt the planner moved
+        (#4431)."""
         source = retrygate.first_source(step)
         if not source:
             return False
@@ -25015,25 +25016,15 @@ class Bridge(discord.Client):
                          capped=False)
             if late:
                 return True
-        targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        if targeted and command:
+        if command and guildjobs.retry_targeted(source):
             own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
             rows = retrygate.merged(rows, own)
-        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source),
-                              command=command, targeted=targeted)
-        said = getattr(self, "_retry_said", None)
-        if said is None:
-            said = self._retry_said = {}
+        hold = guildjobs.retry_hold(source, command, rows)
         if hold is None:
-            said.pop((step.holder, source), None)
+            _retry_said_of(self).pop((step.holder, source), None)
             return False
-        key = hold.key(step.holder, source)
-        if said.get((step.holder, source)) != key:
-            said[(step.holder, source)] = key
-            log.info("%s: %s", prefix, hold.line(step.holder, source))
-        else:
-            log.debug("%s: %s", prefix, hold.line(step.holder, source))
+        _say_retry_hold(self, prefix, step.holder, source, hold)
         return True
 
     async def _corps_row(self, step, row, cap: float = guildroute.MAIL_RUN_YARDS) -> bool:
@@ -25250,6 +25241,10 @@ class Bridge(discord.Client):
             self._boats_waiting().waiting(time.time()), time.time())
         if waiting:
             log.info("boats: %s", waiting)
+        # A seat's bag step the retry gate holds is not started, so its hold is
+        # said here, once (#2611).
+        for holder, source, hold in plan.bag_holds:
+            _say_retry_hold(self, "guild jobs", holder, source, hold)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -45006,6 +45001,23 @@ _RETRY_COMMAND_ROWS_SQL = (
     "AND created_at > NOW() - INTERVAL 1 DAY "
     "ORDER BY id DESC LIMIT %s"
 )
+
+
+def _retry_said_of(bridge) -> dict:
+    """(holder, source) -> the key of the hold last logged for it."""
+    said = getattr(bridge, "_retry_said", None)
+    if said is None:
+        said = bridge._retry_said = {}
+    return said
+
+
+def _say_retry_hold(bridge, prefix: str, holder: str, source: str, hold) -> None:
+    """Log a retry gate hold once when it starts or changes kind, and at DEBUG
+    while it lasts."""
+    said, key = _retry_said_of(bridge), hold.key(holder, source)
+    level = logging.DEBUG if said.get((holder, source)) == key else logging.INFO
+    said[(holder, source)] = key
+    log.log(level, "%s: %s", prefix, hold.line(holder, source))
 
 
 def _retry_rows(holder: str, source: str) -> list:
