@@ -282,7 +282,7 @@ class TheBridgeAsksTheGate(unittest.TestCase):
         helper = self.body("_retry_held")
         self.assertIn("retrygate.first_source(step)", helper)
         self.assertIn("_retry_rows", helper)
-        self.assertIn("retrygate.hold(", helper)
+        self.assertIn("guildjobs.retry_hold(", helper)
         self.assertIn("hold.key(", helper)
         read = self.body("_retry_rows")
         self.assertIn("_RETRY_ROWS_SQL", read)

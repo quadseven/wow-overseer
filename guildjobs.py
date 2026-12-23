@@ -1157,17 +1157,39 @@ def retry_passing(source) -> frozenset:
     return frozenset()
 
 
+# The walk to a banker is here since #2611: the way to one banker crossed the
+# other side's ground, and the gate kept the seat from every banker for six
+# hours. Read on 2026-12-22: refused at 09:41, stopped at 10:48 on the way to
+# another banker, with 293 minutes left.
+TARGETED_ACTIONS = frozenset(
+    {classquest.ACTION, classquest.ACTION + "-walk", SEAT_BANK_ACTION + "-walk"}
+)
+
+
 def retry_targeted(source) -> frozenset:
     """The refusals that are about the step's target, not the member, for a
     step whose first row is `source`: the shared retry gate (retrygate.hold)
     keeps each of them with the command that drew it (#4431). A class quest's
     hunt and walk rows: the spawn refusals (classquest.SPAWN_REFUSALS) the
     planner itself moves to another pack on (refused_marks), so the moved
-    hunt is asked at once. Empty for every other source, which the gate keys
-    on the source alone."""
-    if action_of(source) in (classquest.ACTION, classquest.ACTION + "-walk"):
+    hunt is asked at once. A raid seat's walk to a banker: the same words, so
+    another banker is asked at once. Empty for every other source, which the
+    gate keys on the source alone."""
+    if action_of(source) in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
+
+
+def retry_hold(source, command, rows):
+    """The shared retry gate's hold on a step whose first row is `source` and
+    `command`, or None. The one rule for the bridge, which asks it before it
+    writes the step (_retry_held), and for the plan (bridge_holds)."""
+    return retrygate.hold(
+        rows,
+        passing=retry_passing(source),
+        command=command,
+        targeted=retry_targeted(source),
+    )
 
 
 def _refused_for_room(r) -> bool:
@@ -4971,19 +4993,25 @@ def seat_loop_first(m, kept, recent, cap):
     banks. The seat read nothing of this before: the guild job read held only
     stacks a vendor buys, the sale rung asked at a quarter of the bags free,
     and no pass planned a deposit for a seat at all. Never a give, never a
-    grant: the loop only moves what the seat already carries."""
+    grant: the loop only moves what the seat already carries.
+
+    A rung the bridge would hold (bridge_holds) is passed over like one that
+    is cooling (#2611). It was planned, took one of the guild's bag steps and
+    wrote nothing, and the rungs below it were never reached."""
     if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
         return None
     if not _cooling(m, SEAT_DESTROY_ACTION, recent):
         step = _seat_destroy_step(m, kept, recent)
-        if step is not None:
+        if step is not None and not bridge_holds(m, step, recent):
             return step
     if not _cooling(m, SEAT_SELL_ACTION, recent):
         step = _seat_sell_step(m, kept, cap)
-        if step is not None:
+        if step is not None and not bridge_holds(m, step, recent):
             return step
     if not _cooling(m, SEAT_BANK_ACTION, recent):
-        return _seat_bank_step(m, cap)
+        step = _seat_bank_step(m, cap)
+        if step is not None and not bridge_holds(m, step, recent):
+            return step
     return None
 
 
@@ -9285,7 +9313,8 @@ def retry_held(m, step, recent) -> str:
     merged with the command's own, as the bridge reads them. A source with
     nothing targeted (a crossing) is read only when the step asks again what
     the newest row asked, as before. Other planners' steps (their own short
-    clocks, profession_pace) are not read here."""
+    clocks, profession_pace) are not read here; a raid seat's bag loop asks
+    the gate itself, rung by rung (seat_loop_first)."""
     if getattr(step, "action", "") != classquest.ACTION:
         return ""
     return _gate_line(m, step, recent)
@@ -9294,32 +9323,44 @@ def retry_held(m, step, recent) -> str:
 def _gate_line(m, step, recent) -> str:
     """The retry gate's line for the step's first source, whoever planned it
     (retry_held), "" when the gate lets it go."""
-    source = retrygate.first_source(step)
-    action = action_of(source)
-    if not action or source != source_for(action, m.name):
+    source, command = retrygate.first_source(step), retrygate.first_command(step)
+    rows = _gate_rows(m.name, source, command, recent)
+    if not rows or (not retry_targeted(source) and rows[0]["command"] != command):
         return ""
+    hold = retry_hold(source, command, rows)
+    return hold.line(m.name, source) if hold is not None else ""
+
+
+def bridge_holds(m, step, recent) -> bool:
+    """Whether the bridge will hold this step at its start: its own rule
+    (retry_hold) on the same rows, read from this pass's recent ones."""
+    source, command = retrygate.first_source(step), retrygate.first_command(step)
+    rows = _gate_rows(m.name, source, command, recent)
+    return retry_hold(source, command, rows) is not None
+
+
+def _gate_rows(name, source, command, recent) -> list:
+    """The rows bridge._retry_held reads for a step, taken from the recent
+    ones: the source's newest retrygate.ROWS_READ and, for a source with
+    refusals about its target (retry_targeted), the command's own newest."""
+    action = action_of(source)
+    if not action or source != source_for(action, name):
+        return []
     walk = action.endswith("-walk")
     kind = action.replace("-walk", "")
     mine = sorted(
         (
             r
             for r in recent or ()
-            if r.name == m.name and r.action == kind and r.walk == walk
+            if r.name == name and r.action == kind and r.walk == walk
         ),
         key=lambda r: (int(r.age_minutes), -int(r.row_id)),
     )
-    command = retrygate.first_command(step)
-    targeted = retry_targeted(source)
-    if not mine or (not targeted and mine[0].command != command):
-        return ""
-    head = mine[: retrygate.ROWS_READ]
-    own = [r for r in mine if r.command == command][: retrygate.ROWS_READ]
-    extra = [r for r in own if not any(r is h for h in head)]
-    rows = [_gate_row(r) for r in head + extra]
-    hold = retrygate.hold(
-        rows, passing=retry_passing(source), command=command, targeted=targeted
-    )
-    return hold.line(m.name, source) if hold is not None else ""
+    rows = mine[: retrygate.ROWS_READ]
+    if command and retry_targeted(source):
+        own = [r for r in mine if r.command == command][: retrygate.ROWS_READ]
+        rows += [r for r in own if not any(r is h for h in rows)]
+    return [_gate_row(r) for r in rows]
 
 
 def _gate_row(r) -> dict:

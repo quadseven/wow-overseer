@@ -24985,9 +24985,10 @@ class Bridge(discord.Client):
         once when the hold starts or changes kind, at DEBUG while it holds.
 
         A source with refusals about the target (guildjobs.retry_targeted, a
-        class quest's) is keyed on the step's first command as well: its own
-        newest rows are read too, and a refusal of another pack's walk does
-        not hold a hunt the planner moved (#4431)."""
+        class quest's and a seat's walk to a banker) is keyed on the step's
+        first command as well: its own newest rows are read too, and a refusal
+        of another pack's walk does not hold a hunt the planner moved
+        (#4431)."""
         source = retrygate.first_source(step)
         if not source:
             return False
@@ -25000,13 +25001,11 @@ class Bridge(discord.Client):
                          capped=False)
             if late:
                 return True
-        targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        if targeted and command:
+        if command and guildjobs.retry_targeted(source):
             own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
             rows = retrygate.merged(rows, own)
-        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source),
-                              command=command, targeted=targeted)
+        hold = guildjobs.retry_hold(source, command, rows)
         said = getattr(self, "_retry_said", None)
         if said is None:
             said = self._retry_said = {}
