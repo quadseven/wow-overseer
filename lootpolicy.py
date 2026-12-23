@@ -15,6 +15,9 @@ THE POLICY, in priority order (the first rule that claims an item decides):
      One carried copy per member it upgrades (#4485): a holder's further
      copies of the same piece fall to the rules below, as if they upgraded
      nobody (`_is_further_copy`).
+     In the guild means the holder's own guild (#2215): gear routing carries
+     nothing across a guild line, so a piece only another guild's member
+     wants falls to rule 2 and never to the vendor.
   2. Somebody could use it, or nobody could: the guild bank or the auction
      house, a listing the bot posts itself.                    BANK_OR_AUCTION
      A piece nobody can use that is soulbound cannot go to either, so it is
@@ -117,6 +120,10 @@ class Verdict:
     # it may be sold, and it may also be deposited, so the item plan can bank
     # a stack the sale pass keeps for a trade (#4167). Gray and junk never are.
     bankable: bool = False
+    # It would be an UPGRADE if a hand-over from its holder reached the members
+    # in `wanted_by` it is wanted by (#2215). It takes another route, and never
+    # a new one to the vendor: `floor_relief_allows` treats it as the upgrade.
+    out_of_reach: bool = False
 
 
 def _int(value):
@@ -188,6 +195,7 @@ def decide(
     enchanters=None,
     failed_listings=None,
     copies=None,
+    reach=None,
 ) -> Verdict:
     """The policy's verdict for one carried item.
 
@@ -211,6 +219,10 @@ def decide(
     one included, each with `item_guid`, `instance_flags` and `bonding`, or
     None when they could not be read; it is asked only for a piece that
     upgrades somebody, and without it every copy counts as an upgrade.
+    `reach(names)` is the part of `names` a hand-over from the holder can reach
+    (`guildreach`): a piece is kept as an upgrade only for them, and one that
+    upgrades only members out of reach is shelved, never sold for it. Without
+    it every name counts.
     """
     if "quest_needed" in row:
         # A quest in the holder's log names the item (the item is the quest's
@@ -249,7 +261,7 @@ def decide(
         return Verdict(HOLD, "the guild's classes could not be read")
     if equipment and _wearable(row, guild_classes):
         return _wearable_verdict(
-            row, quality, upgrade, auction_value, enchanters, copies
+            row, quality, upgrade, auction_value, enchanters, copies, reach
         )
     if quality == COMMON and equipment:
         return Verdict(VENDOR, "a common piece no guild class can wear")
@@ -263,12 +275,39 @@ def decide(
 
 
 def _wearable_verdict(
-    row: dict, quality: int, upgrade, auction_value=None, enchanters=None, copies=None
+    row: dict,
+    quality: int,
+    upgrade,
+    auction_value=None,
+    enchanters=None,
+    copies=None,
+    reach=None,
 ) -> Verdict:
     """A piece some guild class could wear: an upgrade for somebody, or kept."""
     wanted = upgrade(row) if upgrade is not None else None
     if wanted is None:
         return Verdict(HOLD, "the guild's upgrade judge could not answer")
+    judges = (auction_value, enchanters, copies)
+    verdict = _wanted_verdict(row, quality, wanted, *judges)
+    near = tuple(wanted) if reach is None else tuple(reach(wanted))
+    if verdict.route != UPGRADE or near == tuple(wanted):
+        return verdict
+    # KEPT ONLY FOR WHOM THE HAND-OVER REACHES (#2215). The piece was kept for
+    # members no pass carries it to, so it is judged again without them. That
+    # opens the bank, the auction house or a disenchant; what the vendor rule
+    # kept from the vendor before stays kept from it.
+    verdict = _wanted_verdict(row, quality, near, *judges)
+    if verdict.route == UPGRADE:
+        return verdict
+    if verdict.route == VENDOR:
+        verdict = _shelve(row, "it upgrades only members out of reach", True)
+    return replace(verdict, wanted_by=tuple(wanted), out_of_reach=True)
+
+
+def _wanted_verdict(
+    row: dict, quality: int, wanted, auction_value, enchanters, copies
+) -> Verdict:
+    """The verdict for a piece `wanted` would put on over what they wear."""
     if wanted and is_bound(row):
         # A bound copy cannot be handed on (gear routing skips it): it can
         # only upgrade the member who holds it, who equips it themselves.
@@ -512,7 +551,8 @@ def floor_relief_allows(
     below `floor`, the policy yields only for:
       * carried non-epic gear that is not an upgrade for `holder` itself:
         declined / non-upgrade gear (BANK_OR_AUCTION, DISENCHANT, or bound
-        HOLD with stays=True), or a guildmate-only UPGRADE that
+        HOLD with stays=True), or a piece that upgrades only other members (an
+        UPGRADE, or one shelved because they are out of reach) and
         has waited at least `GUILDMATE_UPGRADE_WAIT_SECONDS` or sits on a
         member at 0 free slots;
       * recipes marked `recipe_useless` (already known by the holder or
@@ -528,10 +568,11 @@ def floor_relief_allows(
         return True
     if verdict.route == HOLD and not verdict.stays:
         return False
-    if verdict.route == UPGRADE and (not holder or holder in (verdict.wanted_by or ())):
+    upgrade = verdict.route == UPGRADE or verdict.out_of_reach
+    if upgrade and (not holder or holder in (verdict.wanted_by or ())):
         return False
     if _is_equipment(row):
-        if verdict.route == UPGRADE:
+        if upgrade:
             return (
                 free_slots == 0
                 or float(waited_seconds or 0.0) >= GUILDMATE_UPGRADE_WAIT_SECONDS

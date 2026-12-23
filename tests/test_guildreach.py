@@ -2,13 +2,14 @@
 
 The loot policy kept a piece "for" any member of any family guild, while the
 gear routing pass, which would carry it, works inside one guild. A piece
-wanted only on the other side, where no letter goes, was therefore kept for
-good. The expected values here come from the ticket: a member of the other side
-is never a reason to keep a piece, and an unread fact never lets one go.
+wanted only in another guild was therefore kept for good. The expected values
+here come from the ticket: a member of another guild is no reason to keep a
+piece, an unread guild never lets one go, and the vendor gets nothing new.
 """
 
 from __future__ import annotations
 
+import itertools
 import pathlib
 import sys
 import types
@@ -32,13 +33,11 @@ from test_gearrouting import (  # noqa: E402
     tank,
 )
 
-HUMAN, ORC = 1, 2
 EVERY_CLASS = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 11})
 
 
-def packer(guild="Cave", race=HUMAN, name="Packer"):
-    row = member(name, ROGUE, 43, skills=ROGUE_SKILLS, guild=guild)
-    return dict(row, race=race)
+def packer(guild="Cave"):
+    return member("Packer", ROGUE, 43, skills=ROGUE_SKILLS, guild=guild)
 
 
 def breastplate_routes(wearer, holder, **kw):
@@ -50,96 +49,42 @@ def breastplate_routes(wearer, holder, **kw):
 
 
 class TheRuleTest(unittest.TestCase):
-    def reach(self, holder, taker, across):
-        return guildreach.reaches(
-            guildreach.Member(*holder), guildreach.Member(*taker), across
-        )
-
-    def test_the_own_guild_is_always_reached(self):
-        self.assertTrue(self.reach(("Cave", "alliance"), ("Cave", "alliance"), False))
-
-    def test_a_sister_guild_is_reached_only_with_the_switch(self):
-        pair = ("Cave", "alliance"), ("Hollow", "alliance")
-        self.assertFalse(self.reach(*pair, False))
-        self.assertTrue(self.reach(*pair, True))
-
-    def test_the_other_side_is_never_reached(self):
-        self.assertFalse(self.reach(("Cave", "alliance"), ("Rumble", "horde"), True))
-
-    def test_two_unread_sides_are_not_the_same_side(self):
-        self.assertFalse(self.reach(("Cave", ""), ("Hollow", ""), True))
-
-    def test_the_switch_stands_at_the_own_guild(self):
-        self.assertFalse(guildreach.ACROSS_GUILDS)
-
-
-class NamesALetterReachesTest(unittest.TestCase):
     ROWS = (
-        {"name": "Packer", "race": HUMAN},
-        {"name": "Sister", "race": HUMAN},
-        {"name": "Foe", "race": ORC},
-        {"name": "Unread", "race": 0},
+        {"name": "Packer", "guild": 23},
+        {"name": "Near", "guild": 23},
+        {"name": "Far", "guild": 24},
+        {"name": "Unread", "guild": None},
     )
 
-    def test_the_other_side_is_dropped_and_the_rest_stay(self):
-        wanted = ("Foe", "Packer", "Sister")
+    def test_only_the_own_guild_is_reached(self):
+        self.assertTrue(guildreach.reaches("Cave", "Cave"))
+        self.assertFalse(guildreach.reaches("Cave", "Hollow"))
+
+    def test_two_unread_guilds_are_not_one_guild(self):
+        self.assertFalse(guildreach.reaches("", ""))
+
+    def test_the_policy_drops_only_known_outsiders(self):
         self.assertEqual(
-            guildreach.mailable(wanted, "Packer", self.ROWS), ("Packer", "Sister")
+            guildreach.within_reach(("Far", "Near", "Unread"), "Packer", self.ROWS),
+            ("Near", "Unread"),
         )
 
-    def test_an_unread_side_drops_nobody(self):
-        self.assertEqual(
-            guildreach.mailable(("Foe", "Unread"), "Packer", self.ROWS), ("Unread",)
-        )
-        self.assertEqual(guildreach.mailable(("Foe",), "Unread", self.ROWS), ("Foe",))
-        self.assertEqual(guildreach.mailable(("Foe",), "Absent", self.ROWS), ("Foe",))
+    def test_a_holder_with_no_guild_read_drops_nobody(self):
+        for holder in ("Unread", "Absent"):
+            self.assertEqual(
+                guildreach.within_reach(("Far",), holder, self.ROWS), ("Far",)
+            )
 
 
 class RoutingAsksTheRuleTest(unittest.TestCase):
-    def test_a_sister_guild_gets_nothing_while_the_switch_is_off(self):
+    def test_a_sister_guild_gets_nothing(self):
         holder = packer(guild="Hollow")
         self.assertEqual(breastplate_routes(tank("Grug"), holder), [])
 
-    def test_with_the_switch_on_a_sister_guild_is_served(self):
-        holder = packer(guild="Hollow")
+    def test_the_own_guild_is_served(self):
         self.assertEqual(
-            breastplate_routes(tank("Grug"), holder, across=True),
-            [("Packer", "Grug")],
+            breastplate_routes(tank("Grug"), packer()), [("Packer", "Grug")]
         )
-
-    def test_with_the_switch_on_the_other_side_still_is_not(self):
-        holder = packer(guild="Rumble", race=ORC)
-        self.assertEqual(breastplate_routes(tank("Grug"), holder, across=True), [])
-
-    def test_the_own_guild_is_served_before_a_sister_guild(self):
-        """Aaa comes first in name order and is in the sister guild; the one
-        piece still goes to the member of the holder's own guild."""
-        rows = [tank("Aaa", guild="Hollow"), tank("Zrog"), packer()]
-        gear = [
-            old_breastplate("Aaa"),
-            old_breastplate("Zrog"),
-            symbolic_breastplate("Packer"),
-        ]
-        report = gr.plan(rows, gear, across=True)
-        self.assertEqual([r.wearer for r in report.routes], ["Zrog"])
-
-    def test_a_slot_promised_in_the_own_guild_is_not_promised_again(self):
-        rows = [
-            tank("Grug"),
-            packer(),
-            packer(guild="Hollow", name="Sister"),
-        ]
-        better = dict(symbolic_breastplate("Sister"), armor=900)
-        gear = [old_breastplate("Grug"), symbolic_breastplate("Packer"), better]
-        report = gr.plan(rows, gear, across=True)
-        self.assertEqual([r.holder for r in report.routes], ["Packer"])
-
-    def test_the_guild_bank_never_serves_a_sister_guild(self):
-        bank = [symbolic_breastplate(gr.BANK_HOLDER, guild="Hollow")]
-        report = gr.plan(
-            [tank("Grug")], [old_breastplate("Grug")], bank_rows=bank, across=True
-        )
-        self.assertEqual(report.routes, ())
 
 
 class WhatStaysWithItsHolderTest(unittest.TestCase):
@@ -205,11 +150,11 @@ def import_bridge():
 
 
 class ThePolicyAsksTheRuleTest(unittest.TestCase):
-    """The bridge's own judge, over wearers of both sides."""
+    """The bridge's own judge, over wearers of two guilds."""
 
-    def verdict(self, *wearers):
+    def verdict(self, *wearers, copies=None, **over):
         bridge = import_bridge()
-        carried = symbolic_breastplate("Packer", guid=77)
+        carried = dict(symbolic_breastplate("Packer", guid=77), **over)
         rows = [packer(), *wearers]
         worn = [old_breastplate(w["name"]) for w in wearers]
         facts = dict(
@@ -222,31 +167,105 @@ class ThePolicyAsksTheRuleTest(unittest.TestCase):
             disenchant_skill=0,
             sell_price=2000,
         )
+        guilds = [
+            {"name": r["name"], "class_id": r["class_id"], "guild": r["guild"]}
+            for r in rows
+        ]
+        facts_only = [{k: v for k, v in r.items() if k != "guild"} for r in rows]
         with (
-            mock.patch.object(bridge, "_fetch_scored_gear", return_value=[carried]),
-            mock.patch.object(bridge, "_guild_wearers", return_value=(rows, worn)),
+            mock.patch.object(bridge, "_fetch_guild_members", return_value=guilds),
+            mock.patch.object(bridge, "_fetch_wearers", return_value=facts_only),
+            mock.patch.object(
+                bridge,
+                "_fetch_scored_gear",
+                side_effect=lambda names: [carried] if names == ["Packer"] else worn,
+            ),
             mock.patch.object(bridge, "_jev_item_book", return_value=None),
-            mock.patch.object(bridge, "_carried_copies", return_value=None),
+            mock.patch.object(bridge, "_carried_copies", return_value=copies),
             mock.patch.object(bridge, "_expected_auction_copper", return_value=None),
             mock.patch.object(bridge, "_family_enchanters", return_value={}),
         ):
             return bridge._policy_verdict("Packer", facts, EVERY_CLASS)
 
-    def foe(self):
-        return dict(tank("Foe", guild="Rumble"), race=ORC)
+    def test_a_piece_only_another_guild_wants_falls_to_the_next_rule(self):
+        verdict = self.verdict(tank("Far", guild="Hollow"))
+        self.assertEqual(verdict.route, lootpolicy.BANK_OR_AUCTION)
+        self.assertTrue(verdict.out_of_reach)
 
-    def test_a_piece_only_the_other_side_wants_falls_to_the_next_rule(self):
-        self.assertEqual(self.verdict(self.foe()).route, lootpolicy.BANK_OR_AUCTION)
-
-    def test_a_piece_an_own_guild_member_wants_is_kept_for_that_member(self):
-        verdict = self.verdict(self.foe(), tank("Zrog"))
+    def test_a_piece_the_own_guild_wants_is_kept_for_that_member_only(self):
+        verdict = self.verdict(tank("Far", guild="Hollow"), tank("Zrog"))
         self.assertEqual(verdict.route, lootpolicy.UPGRADE)
         self.assertEqual(verdict.wanted_by, ("Zrog",))
 
-    def test_a_sister_guild_on_the_same_side_still_keeps_it(self):
-        """Whether it may be served is the switch's question, not this one's."""
-        verdict = self.verdict(tank("Sister", guild="Hollow"))
-        self.assertEqual(verdict.route, lootpolicy.UPGRADE)
+    def test_a_common_piece_only_another_guild_wants_is_not_sold_for_it(self):
+        """Rule 3 sells a common piece nobody wants; this one was kept."""
+        verdict = self.verdict(tank("Far", guild="Hollow"), quality=1)
+        self.assertEqual(verdict.route, lootpolicy.BANK_OR_AUCTION)
+        for kind in ("sell", "destroy"):
+            self.assertFalse(lootpolicy.allowed(verdict, kind))
+
+
+def policy(row, wanted, reached, copies=None):
+    return lootpolicy.decide(
+        row,
+        EVERY_CLASS,
+        upgrade=lambda item: wanted,
+        copies=lambda item: copies,
+        reach=None if reached is None else lambda names: reached,
+    )
+
+
+class NothingNewReachesTheVendorTest(unittest.TestCase):
+    """Every sale the policy lets go now, it let go before the reach (#2215)."""
+
+    def row(self, guid=1, **over):
+        base = dict(
+            symbolic_breastplate("Packer", guid=guid),
+            holder="Packer",
+            subclass=3,
+            quest_needed=0,
+            holder_class=ROGUE,
+            holder_level=43,
+            disenchant_id=0,
+            disenchant_skill=0,
+            sell_price=2000,
+        )
+        return dict(base, **over)
+
+    def sold(self, verdict, row, free, waited):
+        return lootpolicy.allowed(verdict, "sell") or lootpolicy.floor_relief_allows(
+            verdict, row, "Packer", free_slots=free, waited_seconds=waited
+        )
+
+    def test_across_qualities_bindings_copies_names_and_bag_room(self):
+        checked = 0
+        for quality, bonding, flags, copies_n, wanted in itertools.product(
+            (0, 1, 2, 3, 4),
+            (0, 1, 2),
+            (0, 1),
+            (1, 2, 3),
+            (("Far",), ("Far", "Near"), ("Far", "Packer"), ("Far", "Near", "Packer")),
+        ):
+            facts = dict(quality=quality, bonding=bonding, instance_flags=flags)
+            copies = [self.row(guid, **facts) for guid in range(1, copies_n + 1)]
+            near = tuple(name for name in wanted if name != "Far")
+            for row in copies:
+                before = policy(row, wanted, None, copies)
+                after = policy(row, wanted, near, copies)
+                for free, waited in itertools.product((0, 1, 3, 4), (0.0, 3600.0)):
+                    if self.sold(after, row, free, waited):
+                        checked += 1
+                        self.assertTrue(
+                            self.sold(before, row, free, waited),
+                            (facts, copies_n, wanted, free, waited, after),
+                        )
+        self.assertGreater(checked, 0)
+
+    def test_a_freed_piece_waits_at_the_floor_as_the_upgrade_did(self):
+        row = self.row()
+        verdict = policy(row, ("Far",), ())
+        self.assertFalse(self.sold(verdict, row, 2, 0.0))
+        self.assertTrue(self.sold(verdict, row, 2, 1800.0))
 
 
 class HandedOverGuidsTest(unittest.TestCase):
