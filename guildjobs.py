@@ -10474,9 +10474,7 @@ def _landing_master(m, flights, landing):
         return None
     _node, x, y, _yards = landing
     side = guildlevel.side_of(getattr(m, "race", None))
-    mask = (
-        situation.HORDE_MASK if side == levelroute.HORDE else situation.ALLIANCE_MASK
-    )
+    mask = situation.HORDE_MASK if side == levelroute.HORDE else situation.ALLIANCE_MASK
     best = None
     for item in flights or ():
         master, enemy = item if isinstance(item, tuple) else (item, None)
@@ -10659,9 +10657,7 @@ def _no_walk_step(
     landing's flight master instead (_pier_before_boat), and that walk takes
     no boat place."""
     if move.kind == classquest.CROSS:
-        pier = _pier_before_boat(
-            m, move, recent, cap, hunts, now, far, book, flights
-        )
+        pier = _pier_before_boat(m, move, recent, cap, hunts, now, far, book, flights)
         if pier is not None:
             return pier
         return _cross_step(m, move, recent, book, cap)
