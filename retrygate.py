@@ -161,6 +161,15 @@ class Hold:
         )
 
 
+_CAP_WORD = re.compile(r"\s+max:\d+\b")
+
+
+def target_of(command) -> str:
+    """A command without its distance cap, which the bridge widens or narrows
+    with what the worldserver carries: the same target either way (#2611)."""
+    return _CAP_WORD.sub("", str(command or ""))
+
+
 def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | None:
     """The hold on a step whose newest rows (any order) are `rows`, or None
     when it may be asked now.
@@ -183,7 +192,7 @@ def hold(rows, passing=frozenset(), command="", targeted=frozenset()) -> Hold | 
     run = []
     ended_elsewhere = False
     for t in history:
-        own = not t.command or t.command == command
+        own = not t.command or target_of(t.command) == target_of(command)
         if t.failed and t.reason in passing:
             continue
         if t.failed and keyed and not own and t.reason in targeted:

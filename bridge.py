@@ -3553,6 +3553,15 @@ VENDOR_COUNT_MEMO_SECONDS = 3600.0
 VENDOR_COUNT_RENEW_SECONDS = 600.0
 # name -> (count, wall time) as last sent to the store or read from it.
 _VENDOR_COUNT_STORED: dict[str, tuple] = {}
+# The reasons above in the memo store, so a restart shows why a member stands
+# at the floor instead of "not been read by a vendor pass" for a hold whose
+# `since` is hours old (#4485). A reason goes back for an hour, like a count;
+# an unchanged one is stored again only after ten minutes.
+FLOOR_WHY_MEMO = "bag_floor_why"
+FLOOR_WHY_MEMO_SECONDS = 3600.0
+FLOOR_WHY_RENEW_SECONDS = 600.0
+# name -> (reason, wall time) as last sent to the store or read from it.
+_FLOOR_WHY_STORED: dict[str, tuple] = {}
 
 
 def _prune_bag_hold_stuck(families: dict) -> None:
@@ -3577,16 +3586,26 @@ def _note_bag_floor(names, free_slots: dict, rows: list, sellable: dict) -> None
     for name in names:
         free = (free_slots or {}).get(name)
         if isinstance(free, int) and 0 <= free <= bag_pressure.TOWN_RUN_FREE_SLOTS:
-            _BAG_FLOOR_WHY[name] = bag_pressure.floor_reason(
+            why = bag_pressure.floor_reason(
                 name, int((sellable or {}).get(name, 0)), rows,
                 keep_names=OWNER_KEEPS)
+            _BAG_FLOOR_WHY[name] = why
             kept_by[name] = bag_pressure.floor_kept_count(
                 name, rows, keep_names=OWNER_KEEPS)
+            # Looked up: the queue tests load this function in isolation,
+            # without the memo writer.
+            note = globals().get("_note_floor_why")
+            if note is not None:
+                note(name, why)
         else:
             _BAG_FLOOR_WHY.pop(name, None)
             kept_by.pop(name, None)
             visits.pop(name, None)
             said.discard(name)
+            # Looked up: the queue tests load this function in isolation.
+            forget = globals().get("_forget_floor_why")
+            if forget is not None:
+                forget(name)
 
 
 _VISITS_SQL = ("SELECT subject_name AS name, MAX(last_seen) AS last_seen FROM "
@@ -3760,6 +3779,60 @@ def _restore_vendor_counts() -> None:
     if restored:
         log.info("bridge memo: restored what a vendor would buy from %d "
                  "member(s): %s", len(restored), restored)
+
+
+def _note_floor_why(name: str, why: str) -> None:
+    """Keep a floor reason in the memo store as the vendor pass noted it, so
+    a restart shows the true reason for a hold whose `since` is hours old
+    (#4485), not "not been read by a vendor pass". Like the sale counts: a
+    write only when the reason changed, or after FLOOR_WHY_RENEW_SECONDS of
+    an unchanged one. The vendor pass calls `_note_bag_floor` on the event
+    loop, the one thread that touches both dicts; only the row is written on
+    the memo writer's."""
+    wall = time.time()
+    stored, at = _FLOOR_WHY_STORED.get(name, (None, 0.0))
+    if stored == why and wall - at < FLOOR_WHY_RENEW_SECONDS:
+        return
+    _FLOOR_WHY_STORED[name] = (why, wall)
+    _MEMO_WRITER.submit(_memo_job, _memo_upsert, FLOOR_WHY_MEMO, name,
+                        why, wall, wall + FLOOR_WHY_MEMO_SECONDS)
+
+
+def _forget_floor_why(name: str) -> None:
+    """The member no longer stands at the floor: its reason leaves the store,
+    so a later hold is not explained by an old trip. Only a name this process
+    holds a stored reason for is deleted, and only once; a member the store
+    never gave back causes no write, and a row like that ends by its hour on
+    its own."""
+    if name not in _FLOOR_WHY_STORED:
+        return
+    _FLOOR_WHY_STORED.pop(name, None)
+    _MEMO_WRITER.submit(_memo_job, _memo_delete, FLOOR_WHY_MEMO, name)
+
+
+def _restore_floor_whys() -> None:
+    """The floor reasons the store still holds: `_memo_read` leaves out a row
+    past its `expires`, so none older than FLOOR_WHY_MEMO_SECONDS, and it
+    answers {} for a store it cannot read. Blocking.
+
+    on_ready runs this again on a reconnect. A member this process has noted
+    keeps that reason: every row in the store was written from such a note,
+    so the store never holds a newer one.
+    """
+    restored = {}
+    for name, (why, since) in _memo_read(FLOOR_WHY_MEMO).items():
+        if name in _BAG_FLOOR_WHY:
+            continue
+        if type(why) is not str or not why:
+            log.error("bridge memo: the %s memo for %s is no reason (%s); the "
+                      "row is deleted", FLOOR_WHY_MEMO, name, type(why).__name__)
+            _memo_delete(FLOOR_WHY_MEMO, name)
+            continue
+        _BAG_FLOOR_WHY[name] = restored[name] = why
+        _FLOOR_WHY_STORED[name] = (why, since)
+    if restored:
+        log.info("bridge memo: restored why %d member(s) stand at the floor: %s",
+                 len(restored), restored)
 
 
 def _vendor_sale_counts(names) -> dict[str, int | None]:
@@ -12006,6 +12079,7 @@ class Bridge(discord.Client):
         if owing is not None:
             await asyncio.to_thread(owing.restore)
         await asyncio.to_thread(_restore_bag_holds)
+        await asyncio.to_thread(_restore_floor_whys)
         await asyncio.to_thread(_restore_vendor_counts)
         # The stall and borrow clocks a deploy must not restart (#817).
         for name in ("_vendor_movement", "_vendor_family_movement",
@@ -21206,6 +21280,7 @@ class Bridge(discord.Client):
         now = time.monotonic()
         wanted = {}
         inside = set()
+        homes: dict = {}
         leads = await asyncio.to_thread(_roster_leads)
         live = {}
         for leader, row in intents.items():
@@ -21231,12 +21306,24 @@ class Bridge(discord.Client):
         for leader, states in live.items():
             leader_map = maps.get(leader)
             members = {n: s for n, s in states.items() if n not in leads}
+            # THE LEADER LEFT INSIDE AFTER ITS RUN (#4500): the run is read
+            # only when the leader stands in a dungeon.
+            done_map = (await asyncio.to_thread(_finished_run_map, leader)
+                        if leader_map in dungeon_maps else None)
+            home = strandhearth.left_after_run(
+                leader, states, maps, dungeon_maps, done_map)
+            if home is not None:
+                members[leader] = None
             for name in strandhearth.observe_inside(
                     watch, leader, members, maps, leader_map, dungeon_maps, now,
-                    lent=lent):
-                if name not in wanted:
+                    lent=lent, run_over=home is not None):
+                # The walk-back rule may hold the name already, and refuses it
+                # each time: its stone does not land in the dungeon.
+                if name not in wanted or home is not None:
                     wanted[name] = (leader, None)
                     inside.add(name)
+                    if home is not None:
+                        homes[name] = {"map_id": home}
         skipped: list = []
         watching = sum(1 for k in watch if k and (k[0] == "inside" or len(k) == 2))
         if not wanted:
@@ -21263,11 +21350,15 @@ class Bridge(discord.Client):
                 skipped.append((member.name, "hearthed within the last hour"))
                 continue
             if member.name in inside:
-                why = strandhearth.why_not_inside(member, positions.get(leader))
+                place = homes.get(member.name)
+                apart = ("after its run ended" if place
+                         else "apart from %s" % leader)
+                why = strandhearth.why_not_inside(
+                    member, place or positions.get(leader))
                 if why:
-                    log.info("strand hearth: %s has stood inside a dungeon apart "
-                             "from %s for %d seconds, but its stone is no way "
-                             "out (%s)", member.name, leader,
+                    log.info("strand hearth: %s has stood inside a dungeon %s "
+                             "for %d seconds, but its stone is no way "
+                             "out (%s)", member.name, apart,
                              strandhearth.INSIDE_SECONDS, why)
                     skipped.append((member.name, why))
                     continue
@@ -21276,9 +21367,9 @@ class Bridge(discord.Client):
                 watch.pop(("inside", leader, member.name), None)
                 sent += 1
                 sent_names.append(member.name)
-                log.info("strand hearth: %s has stood inside a dungeon apart from "
-                         "%s for %d seconds; it uses its own hearthstone",
-                         member.name, leader, strandhearth.INSIDE_SECONDS)
+                log.info("strand hearth: %s has stood inside a dungeon %s "
+                         "for %d seconds; it uses its own hearthstone",
+                         member.name, apart, strandhearth.INSIDE_SECONDS)
                 continue
             # THE SPLIT, NOT THE BEST GAP (#3183): a fetch that shrinks the
             # gap restarts the not-closing clock, never this one.
@@ -25001,9 +25092,10 @@ class Bridge(discord.Client):
         once when the hold starts or changes kind, at DEBUG while it holds.
 
         A source with refusals about the target (guildjobs.retry_targeted, a
-        class quest's) is keyed on the step's first command as well: its own
-        newest rows are read too, and a refusal of another pack's walk does
-        not hold a hunt the planner moved (#4431)."""
+        class quest's and a seat's walk to a banker) is keyed on the step's
+        first command as well: its own newest rows are read too, and a refusal
+        of another pack's walk does not hold a hunt the planner moved
+        (#4431)."""
         source = retrygate.first_source(step)
         if not source:
             return False
@@ -25016,25 +25108,15 @@ class Bridge(discord.Client):
                          capped=False)
             if late:
                 return True
-        targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        if targeted and command:
+        if command and guildjobs.retry_targeted(source):
             own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
             rows = retrygate.merged(rows, own)
-        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source),
-                              command=command, targeted=targeted)
-        said = getattr(self, "_retry_said", None)
-        if said is None:
-            said = self._retry_said = {}
+        hold = guildjobs.retry_hold(source, command, rows)
         if hold is None:
-            said.pop((step.holder, source), None)
+            _retry_said_of(self).pop((step.holder, source), None)
             return False
-        key = hold.key(step.holder, source)
-        if said.get((step.holder, source)) != key:
-            said[(step.holder, source)] = key
-            log.info("%s: %s", prefix, hold.line(step.holder, source))
-        else:
-            log.debug("%s: %s", prefix, hold.line(step.holder, source))
+        _say_retry_hold(self, prefix, step.holder, source, hold)
         return True
 
     async def _corps_row(self, step, row, cap: float = guildroute.MAIL_RUN_YARDS) -> bool:
@@ -25255,6 +25337,10 @@ class Bridge(discord.Client):
             self._boats_waiting().waiting(time.time()), time.time())
         if waiting:
             log.info("boats: %s", waiting)
+        # A seat's bag step the retry gate holds is not started, so its hold is
+        # said here, once (#2611).
+        for holder, source, hold in plan.bag_holds:
+            _say_retry_hold(self, "guild jobs", holder, source, hold)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -36424,38 +36510,45 @@ def _log_work_orders(roster: list) -> None:
         log.info("workorders: %s", note)
 
 
-_FIRE_POTION = raidsupply.SUPPLY_BY_ENTRY[raidsupply.GREATER_FIRE_PROTECTION].name
-
-
 def _request_fire_potion_order(lines) -> None:
-    """Keep the raid's Greater Fire Protection Potion shortfall in the store.
+    """Keep the raid's fire potion shortfall in the store.
 
-    `lines` are every guild's supply lines this pass. The store holds one open
-    order per item, so the order is asked for once and then held at the sum
-    of the guilds' shortfalls, and completed when none is short (#1873).
-    Blocking: the raid supply pass runs it in a thread.
+    `lines` are every guild's supply lines this pass. The night wants one
+    fire potion, and until a guild crafter knows the Greater recipe its
+    vendor-recipe stand-in takes the want (#892), so the orders ask for
+    whichever potion the supply works with, read from one source
+    (`raidsupply.fire_potion_lines`, #486), one order per short potion. The
+    store holds one open order per item, so a potion is asked for once and
+    then held at the sum of the guilds' shortfalls, and completed when none
+    is short (#1873). Blocking: the raid supply pass runs it in a thread.
     """
-    order = raidsupply.fire_potion_order(lines)
-    short = sum(
-        line.short
-        for line in lines or ()
-        if line.entry == raidsupply.GREATER_FIRE_PROTECTION
-    )
-    completed = 0
+    orders = raidsupply.fire_potion_orders(lines)
+    shorts = {}
+    for line in raidsupply.fire_potion_lines(lines):
+        shorts[line.name] = shorts.get(line.name, 0) + line.short
+    settled = []
     try:
         with _connect() as conn, conn.cursor() as cur:
-            if order is not None:
+            for order in orders:
                 workorderstore.request(cur, order)
-            completed = workorderstore.reconcile(
-                cur, workorders.CONSUMABLE, _FIRE_POTION, short)
+            # The held order follows its own potion: the night's potion is
+            # held at its shortfall, and an open order under the other
+            # potion's name, or either name on a night with no fire potion
+            # line, only ever completes (#1873).
+            for entry in sorted(raidsupply.FIRE_POTIONS):
+                name = raidsupply.SUPPLY_BY_ENTRY[entry].name
+                moved = workorderstore.reconcile(
+                    cur, workorders.CONSUMABLE, name, shorts.get(name, 0))
+                if moved and not shorts.get(name):
+                    settled.append(name)
     except (pymysql.err.MySQLError, OSError):
         # Store errors only: a defect in building or requesting the order
         # surfaces to the raid supply pass instead of reading as an outage.
         log.exception("workorders: fire potion shortfall could not be stored")
         return
-    if not short and completed:
+    for name in settled:
         log.info(
-            "workorders: completed %s order as its shortfall cleared", _FIRE_POTION
+            "workorders: completed %s order as its shortfall cleared", name
         )
 
 
@@ -38284,6 +38377,35 @@ def _present_members(names, leader: str = "") -> list:
                       "the whole family is judged")
         return list(names)
     return familyseat.present(names, out, leader)
+
+
+# The family's newest active run, and whether the module has written that all
+# encounters of its map are credited. By the members, not the leader: the row
+# names whoever led when it was opened. The two tables differ in collation
+# (tests/test_collation_split.py) and meet only on the integer run id; the event
+# table's one string test names its own.
+_FINISHED_RUN_SQL = (
+    "SELECT r.map_id, EXISTS (SELECT 1 FROM overseer_dungeon_run_event e "
+    "WHERE e.run_id = r.id "
+    "AND e.kind = _utf8mb4'complete' COLLATE utf8mb4_unicode_ci) AS done "
+    "FROM overseer_dungeon_run r WHERE r.state = 'active' "
+    "AND FIND_IN_SET(%s, r.members) > 0 ORDER BY r.id DESC LIMIT 1"
+)
+
+
+def _finished_run_map(leader: str) -> int | None:
+    """The map of `leader`'s active run once every encounter is credited, else
+    None. A read that fails is None too: nobody is sent out on a guess."""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(_FINISHED_RUN_SQL, (leader,))
+            row = cur.fetchone()
+    except pymysql.err.MySQLError as exc:
+        log.warning("strand hearth: the run of %s could not be read (%s)", leader, exc)
+        return None
+    if not row or not row["done"] or row["map_id"] is None:
+        return None
+    return int(row["map_id"])
 
 
 def _guild_run_members_out() -> set:
@@ -45068,6 +45190,23 @@ _RETRY_COMMAND_ROWS_SQL = (
     "AND created_at > NOW() - INTERVAL 1 DAY "
     "ORDER BY id DESC LIMIT %s"
 )
+
+
+def _retry_said_of(bridge) -> dict:
+    """(holder, source) -> the key of the hold last logged for it."""
+    said = getattr(bridge, "_retry_said", None)
+    if said is None:
+        said = bridge._retry_said = {}
+    return said
+
+
+def _say_retry_hold(bridge, prefix: str, holder: str, source: str, hold) -> None:
+    """Log a retry gate hold once when it starts or changes kind, and at DEBUG
+    while it lasts."""
+    said, key = _retry_said_of(bridge), hold.key(holder, source)
+    level = logging.DEBUG if said.get((holder, source)) == key else logging.INFO
+    said[(holder, source)] = key
+    log.log(level, "%s: %s", prefix, hold.line(holder, source))
 
 
 def _retry_rows(holder: str, source: str) -> list:

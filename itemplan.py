@@ -592,6 +592,8 @@ def _recipe_inputs(spell: int) -> list:
     out = []
     for r in craft_rhythm.GATHERED.get(spell, ()):
         out.append((r.entry, r.label, r.per_cast))
+    for r in craft_rhythm.DISENCHANT_FED.get(spell, ()):
+        out.append((r.entry, r.label, r.per_cast))
     for row in craft_supply.REAGENTS.get(spell, ()):
         out.append((row[0], row[1], row[3]))
     single = craft_supply.REAGENT.get(spell)

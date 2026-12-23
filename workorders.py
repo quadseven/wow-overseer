@@ -43,8 +43,9 @@ ASKING AND KEEPING (#1487). `consumable` and `farming` build a requested
 order and refuse one with no item, no quantity or no zone. workorderstore.py
 keeps each order in a bridge-owned table with its status and assignee, so an
 assigned order is read back assigned on the next pass and `plan` leaves it
-with its taker. raidsupply.fire_potion_order is the first intake: the raid
-night's Greater Fire Protection Potion shortfall as a consumable order.
+with its taker. raidsupply.fire_potion_orders is the first intake: the raid
+night's fire potion shortfall as consumable orders, one per short potion
+(#486: the stand-in the supply works with, not only the Greater).
 
 WHAT IT DOES NOT DO. It does not check recipe knowledge or skill rank for a
 specific recipe, and it does not read cooldown times from the realm: those
@@ -63,8 +64,11 @@ KINDS = (CONSUMABLE, FARMING, COOLDOWN)
 REQUESTED, ASSIGNED, COMPLETE = "requested", "assigned", "complete"
 
 # (kind, item lowercased) -> the profession, as named in goals.SKILL_IDS.
+# The stand-in fire potion takes the night's want while no guild crafter knows
+# the Greater recipe (#892), so its order needs the same trade (#486).
 ORDER_TRADES = {
     (CONSUMABLE, "greater fire protection potion"): "alchemy",
+    (CONSUMABLE, "fire protection potion"): "alchemy",
     (FARMING, "firebloom"): "herbalism",
     (COOLDOWN, "mooncloth"): "tailoring",
     (COOLDOWN, "arcanite"): "alchemy",
