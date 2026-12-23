@@ -118,6 +118,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import attunestep
+import flightseat
 import boatqueue
 import campaignplan
 import classask
@@ -796,6 +797,8 @@ class Member:
     # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
     # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
     attune: object = None
+    # Its walk to learn Thorium Point (FlightpointWalk, #765), None for nothing.
+    flightpoint: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
@@ -2385,6 +2388,67 @@ def attune_cross_step(m, recent):
         ),
         goal=classquest.CONTINENTS[there],
     )
+
+
+# A RAID SEAT LEARNS THE FLIGHT POINT THORIUM POINT (#765): flightseat names the
+# seats that may go now, this makes the one step each takes next. It stands
+# before the walk to Lothos, which leads a seat without the flight point to the
+# south side of the mountain. One step for each guild and pass, so two passes
+# can never start more walks than flightseat has room for.
+FLIGHTPOINT_ACTION = "flightpoint"
+FLIGHTPOINT_CROSS_ACTION = FLIGHTPOINT_ACTION + "-cross"
+FLIGHTPOINT_STEPS_PER_GUILD = 1
+
+
+@dataclass(frozen=True)
+class FlightpointWalk:
+    kargath: Spot
+    thorium: Spot
+
+
+def with_flightpoint(members, names, walk) -> list:
+    """The members, each named in `names` given `walk`."""
+    return [replace(m, flightpoint=walk) if m.name in names else m for m in members]
+
+
+def flightpoint_step(m, recent, cap, far=None):
+    """The seat's next step toward Thorium Point's flight master, or None: the
+    crossing, the walk to Kargath, or from beside Kargath the last walk."""
+    w = m.flightpoint
+    if w is None or m.map_id is None:
+        return None
+    if not (m.online and m.alive and not m.in_combat and not m.follows):
+        return None
+    here, there = int(m.map_id), int(w.kargath.map_id)
+    if here != there:
+        if here not in classquest.CONTINENTS or there in class_walls(m.name, recent):
+            return None
+        if crossing_cooling(m.name, recent):
+            return None
+        goal, source = classquest.CONTINENTS[there], FLIGHTPOINT_CROSS_ACTION
+        command = classquest.cross_command(there)
+    else:
+        last = _near(m, w.kargath, flightseat.KARGATH_YARDS)
+        spot = w.thorium if last else w.kargath
+        if far is not None and _far_class_walk(m, spot, cap) and not far.take(m.name):
+            return None
+        goal, command = spot.name, spot.command + _cap_word(cap)
+        source = FLIGHTPOINT_ACTION + ("-walk" if last else "-kargath-walk")
+        if not last:
+            command += " stay:%d" % flightseat.KARGATH_STAY_SECONDS
+    return guildcorps.Step(
+        m.name,
+        FLIGHTPOINT_ACTION,
+        flightseat.NODE,
+        "%s goes to %s to learn the flight point Thorium Point" % (m.name, goal),
+        rows=(guildcorps.Row("job", command, "", source_for(source, m.name)),),
+        goal=goal,
+    )
+
+
+def raid_seat_step(m, recent, cap, far=None):
+    """The flight point Thorium Point first, then the Molten Core attunement."""
+    return flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
 
 
 def attune_step(m, recent, cap, far=None):
@@ -5826,6 +5890,7 @@ def _plan_counters():
             "pet",
             "escape",
             "attune",
+            "flightpoint",
             "standing",
             "seatbag",
         )
@@ -7084,7 +7149,8 @@ def _allowance(step, counters, per_guild, looping=None):
     TRAIN_STEPS_PER_GUILD for trainer walks, PVP_STEPS_PER_GUILD for PvP queues and honor buys,
     CROSS_STEPS_PER_GUILD for a level step's boat or zeppelin, and
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
-    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing), and
+    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing),
+    FLIGHTPOINT_STEPS_PER_GUILD for the walks to Thorium Point, and
     SEAT_BAG_STEPS_PER_GUILD for a raid seat's bag loop. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
@@ -7098,6 +7164,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["escape"], ESCAPE_STEPS_PER_GUILD
     if step.action == ATTUNE_ACTION and not _rides_across(step):
         return counters["attune"], ATTUNE_STEPS_PER_GUILD
+    if step.action == FLIGHTPOINT_ACTION and not _rides_across(step):
+        return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
     if step.action in SEAT_BAG_ACTIONS:
         return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
@@ -7927,9 +7995,9 @@ def _member_step(
     )
     if found is not None:
         return found
-    # THE MOLTEN CORE ATTUNEMENT (#4091): after what keeps the seat playing,
+    # THE RAID SEAT'S WALKS (#765, #4091): after what keeps the seat playing,
     # before its trades, PvP, post and ordinary job.
-    step = attune_step(m, recent, cap, far)
+    step = raid_seat_step(m, recent, cap, far)
     if step is not None:
         return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
@@ -10186,6 +10254,7 @@ CROSS_ACTIONS = frozenset(
         TRAIN_CROSS_ACTION,
         WEAPON_CROSS_ACTION,
         ATTUNE_CROSS_ACTION,
+        FLIGHTPOINT_CROSS_ACTION,
         pvpgear.CROSS_ACTION,
     }
 )
