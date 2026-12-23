@@ -264,8 +264,21 @@ class RaidSupplyIntakeTest(unittest.TestCase):
             "",
         )
 
+    def _stand_in_line(self, want, have):
+        """The night's line while the vendor recipe stands in (#892): the
+        potion the supply actually works with until a crafter knows the
+        Greater recipe (#486)."""
+        return raidsupply.Line(
+            raidsupply.FIRE_PROTECTION,
+            "Fire Protection Potion",
+            want,
+            have,
+            raidsupply.VENDOR_RECIPE,
+            "",
+        )
+
     def test_the_greater_fire_protection_shortfall_becomes_a_consumable_order(self):
-        order = raidsupply.fire_potion_order([self._line(96, 10)])
+        (order,) = raidsupply.fire_potion_orders([self._line(96, 10)])
         self.assertEqual(order.kind, workorders.CONSUMABLE)
         self.assertEqual(order.item, "Greater Fire Protection Potion")
         self.assertEqual(order.quantity, 86)
@@ -273,12 +286,59 @@ class RaidSupplyIntakeTest(unittest.TestCase):
         self.assertEqual(order.status, workorders.REQUESTED)
 
     def test_no_shortfall_asks_for_nothing(self):
-        self.assertIsNone(raidsupply.fire_potion_order([self._line(96, 96)]))
-        self.assertIsNone(raidsupply.fire_potion_order([]))
+        self.assertEqual(raidsupply.fire_potion_orders([self._line(96, 96)]), [])
+        self.assertEqual(raidsupply.fire_potion_orders([]), [])
+
+    def test_the_stand_in_potion_shortfall_becomes_a_consumable_order(self):
+        # The night's want sits on the stand-in while no guild crafter knows
+        # the Greater recipe (#892), so the intake asks for the potion the
+        # supply line names (#486), not for a Greater line that never comes.
+        (order,) = raidsupply.fire_potion_orders([self._stand_in_line(96, 0)])
+        self.assertEqual(order.kind, workorders.CONSUMABLE)
+        self.assertEqual(order.item, "Fire Protection Potion")
+        self.assertEqual(order.quantity, 96)
+        self.assertEqual(order.requested_by, raidsupply.SOURCE)
+        self.assertEqual(order.status, workorders.REQUESTED)
+
+    def test_the_stand_in_line_counts_what_the_guild_holds(self):
+        # The shortfall is the want net of the stock held, the same want the
+        # bridge's reconcile sums (#486).
+        (order,) = raidsupply.fire_potion_orders([self._stand_in_line(96, 21)])
+        self.assertEqual(order.quantity, 75)
+
+    def test_two_guilds_short_of_two_potions_ask_for_two_orders(self):
+        # `standing_in` is per guild, so one guild's lines can name the
+        # Greater while another guild's name the stand-in (#486): each short
+        # potion gets its own order, and a potion short twice is asked once.
+        orders = raidsupply.fire_potion_orders(
+            [self._line(96, 0), self._line(48, 40), self._stand_in_line(48, 10)]
+        )
+        self.assertEqual(
+            [(order.item, order.quantity) for order in orders],
+            [
+                ("Greater Fire Protection Potion", 96),
+                ("Fire Protection Potion", 38),
+            ],
+        )
+
+    def test_fire_potion_lines_are_whichever_potion_the_night_wants(self):
+        stocked = self._line(96, 96)
+        stand_in = self._stand_in_line(48, 10)
+        self.assertEqual(
+            raidsupply.fire_potion_lines([stocked, stand_in]), [stocked, stand_in]
+        )
+        self.assertEqual(raidsupply.fire_potion_lines([]), [])
+        self.assertEqual(raidsupply.fire_potion_lines(None), [])
+
+    def test_fire_potion_lines_skip_supplies_that_are_not_fire_potions(self):
+        other = raidsupply.Line(
+            raidsupply.MAJOR_MANA, "Major Mana Potion", 115, 0, raidsupply.BUY, ""
+        )
+        self.assertEqual(raidsupply.fire_potion_lines([other]), [])
 
     def test_the_intake_order_goes_into_the_store_once(self):
         cur = _store()
-        order = raidsupply.fire_potion_order([self._line(96, 0)])
+        (order,) = raidsupply.fire_potion_orders([self._line(96, 0)])
         first = workorderstore.request(cur, order)
         self.assertEqual(workorderstore.request(cur, order), first)
         self.assertEqual(workorderstore.get(cur, first).quantity, 96)

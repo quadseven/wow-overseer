@@ -4385,9 +4385,8 @@ class _PersistentOwing(classquest.Owing):
             _memo_delete("class_owed", name)
 
 
-# A refused class road (classparty.Board.refuse_road) holds until the member's
-# level or map changes, which can take days, so its memo is kept for a week and
-# Board.road_refused deletes it the moment the road is no longer the one refused.
+# A refused class road (classparty.Board.refuse_road) survives a map excursion.
+# Its memo is kept for a week across restarts and deleted on a level change.
 ROAD_MEMO_SECONDS = 7 * 24 * 3600
 
 
@@ -4395,8 +4394,8 @@ class _PersistentRoads(dict):
     """The class board's refused roads, kept across a bridge restart (#2071).
 
     member name -> (quest, level, map). The memo is JSON, which reads the tuple
-    back as a list; `restore` makes it a tuple again, because a list never
-    equals the tuple Board.road_refused compares it with. Written through the
+    back as a list; `restore` makes it a tuple again, preserving the board's
+    road representation. Written through the
     memo writer so the event loop never waits on the database."""
 
     kind = "class_road"
@@ -7879,22 +7878,37 @@ def _note_heads_off_job(rows_by_family: dict, keys) -> None:
 
 
 def _off_dungeon_job_seconds(names: list):
-    """Seconds since the newest applied job order that put one of `names` on a
-    job other than a dungeon job, or None when there is none or it cannot be
-    read. Durable across a bridge restart, unlike _OFF_DUNGEON_JOB_AT (#2210).
-    Only applied orders count: an `unchanged` or failed order moved nobody."""
+    """Seconds since the family's last hold off its dungeon job ended, or None
+    when there was none or it cannot be read. Durable across a bridge restart,
+    unlike _OFF_DUNGEON_JOB_AT (#2210).
+
+    The hold starts with the newest applied job order that put one of `names`
+    on a job other than a dungeon job, and ends with the first applied dungeon
+    job order after it: the order that put the family back on the door, not
+    the order that took it off, is when it may be judged silent on the door
+    (#2210). The bound is the off order's id, not its time: ids grow, and
+    created_at holds whole seconds, so a dungeon order written just before
+    the off order in the same second must not end the hold. With no dungeon
+    order after the last off order the family is still off, and the hold
+    reads from the off order; with no off order at all no row passes the
+    bound and the reader answers None. Only applied orders count: an
+    `unchanged`, refused or undelivered order moved nobody."""
     if not names:
         return None
     holes = ",".join(["%s"] * len(names))
+    applied = "kind = 'job' AND status = 'applied' AND target_name IN (" + holes + ")"
+    off = "command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
     sql = (
-        "SELECT TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()) AS seconds "
-        "FROM overseer_command WHERE kind = 'job' AND status = 'applied' "
-        "AND target_name IN (" + holes + ") "
-        "AND command <> 'dungeon' AND command NOT LIKE 'dungeon:%%'"
+        "SELECT TIMESTAMPDIFF(SECOND, COALESCE(on_at, off_at), NOW()) AS seconds "
+        "FROM (SELECT MAX(CASE WHEN " + off + " THEN created_at END) AS off_at, "
+        "MIN(CASE WHEN command = 'dungeon' OR command LIKE 'dungeon:%%' "
+        "THEN created_at END) AS on_at FROM overseer_command WHERE " + applied + " "
+        "AND id >= (SELECT MAX(id) FROM overseer_command WHERE " + applied + " "
+        "AND " + off + ")) last_hold"
     )
     try:
         with _connect() as conn, conn.cursor() as cur:
-            cur.execute(sql, list(names))
+            cur.execute(sql, list(names) * 2)
             row = cur.fetchone()
     except pymysql.err.MySQLError:
         log.warning("stall: the family's last job order off the door could not "
@@ -7928,13 +7942,14 @@ def _silent_stall(head: dict, names: list):
         # The silence is the family's time ON the job: from the last pass it
         # was held off it.
         seconds = min(seconds, int(time.monotonic() - off_at))
-    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): Tug's family
-    # went back on its dungeon job at 19:39, the bridge restarted at 20:10, and
-    # the first pass after it read the head's whole age as silence and left the
-    # door 32 minutes into the family's time on it. The job orders survive a
-    # restart: the newest one that put a member on anything but a dungeon job
-    # is when the family last left the door. Looked up: the silence tests load
-    # this function in isolation.
+    # A BRIDGE RESTART FORGETS THE PASS ABOVE (#2210, 2026-11-29): a family
+    # back on its dungeon job for half an hour had the first pass after a
+    # restart read the head's whole age as silence and leave the door. The job
+    # orders survive a restart: the newest applied order that put a member on
+    # anything but a dungeon job starts the hold, and the first applied
+    # dungeon order after it ends it -- the order that put the family back on
+    # the door; with none, the family is still off the job. Looked up: the
+    # silence tests load this function in isolation.
     off_db = globals().get("_off_dungeon_job_seconds")
     left = off_db(names) if off_db is not None else None
     if seconds is not None and left is not None:
@@ -25059,9 +25074,10 @@ class Bridge(discord.Client):
         once when the hold starts or changes kind, at DEBUG while it holds.
 
         A source with refusals about the target (guildjobs.retry_targeted, a
-        class quest's) is keyed on the step's first command as well: its own
-        newest rows are read too, and a refusal of another pack's walk does
-        not hold a hunt the planner moved (#4431)."""
+        class quest's and a seat's walk to a banker) is keyed on the step's
+        first command as well: its own newest rows are read too, and a refusal
+        of another pack's walk does not hold a hunt the planner moved
+        (#4431)."""
         source = retrygate.first_source(step)
         if not source:
             return False
@@ -25074,25 +25090,15 @@ class Bridge(discord.Client):
                          capped=False)
             if late:
                 return True
-        targeted = guildjobs.retry_targeted(source)
         rows = await asyncio.to_thread(_retry_rows, step.holder, source)
-        if targeted and command:
+        if command and guildjobs.retry_targeted(source):
             own = await asyncio.to_thread(_retry_rows_of, step.holder, source, command)
             rows = retrygate.merged(rows, own)
-        hold = retrygate.hold(rows, passing=guildjobs.retry_passing(source),
-                              command=command, targeted=targeted)
-        said = getattr(self, "_retry_said", None)
-        if said is None:
-            said = self._retry_said = {}
+        hold = guildjobs.retry_hold(source, command, rows)
         if hold is None:
-            said.pop((step.holder, source), None)
+            _retry_said_of(self).pop((step.holder, source), None)
             return False
-        key = hold.key(step.holder, source)
-        if said.get((step.holder, source)) != key:
-            said[(step.holder, source)] = key
-            log.info("%s: %s", prefix, hold.line(step.holder, source))
-        else:
-            log.debug("%s: %s", prefix, hold.line(step.holder, source))
+        _say_retry_hold(self, prefix, step.holder, source, hold)
         return True
 
     async def _corps_row(self, step, row, cap: float = guildroute.MAIL_RUN_YARDS) -> bool:
@@ -25309,6 +25315,10 @@ class Bridge(discord.Client):
             self._boats_waiting().waiting(time.time()), time.time())
         if waiting:
             log.info("boats: %s", waiting)
+        # A seat's bag step the retry gate holds is not started, so its hold is
+        # said here, once (#2611).
+        for holder, source, hold in plan.bag_holds:
+            _say_retry_hold(self, "guild jobs", holder, source, hold)
         # A class quest that yields to levelling is named every pass, uncapped.
         for line in plan.yields:
             log.info("guild jobs: %s", line)
@@ -36244,13 +36254,18 @@ def _share_family_quests(names: list, zone: int = 0, label: str = "") -> questsh
     # the taker's party or refuses the pair as not-grouped and asks nothing.
     plan = questshare.plan(members, catalog, _fetch_parties(names))
 
-    seen = _recent_share_keys(SHARE_RETRY_MINUTES)
+    # Both reads of the command log are asked for a grant's own holder and for
+    # nothing else, so a pass that shares nothing makes neither (#4473): with
+    # no holder _answered_share_rows does not read. backed_off() counts per
+    # (holder, taker, command), so fewer names change no grant's answer.
+    holders = sorted({grant.holder for grant in plan.grants if grant.holder})
+    seen = _recent_share_keys(SHARE_RETRY_MINUTES) if holders else set()
     held = questshare.backed_off(
         _answered_share_rows(
             SHARE_REFUSAL_MEMORY_DAYS,
             questshare.history_depth(SHARE_RETRY_MINUTES, SHARE_BACKOFF_CAP_HOURS),
             SHARE_BACKOFF_CAP_HOURS,
-            names,
+            holders,
         ),
         SHARE_RETRY_MINUTES,
         SHARE_BACKOFF_CAP_HOURS,
@@ -36470,38 +36485,45 @@ def _log_work_orders(roster: list) -> None:
         log.info("workorders: %s", note)
 
 
-_FIRE_POTION = raidsupply.SUPPLY_BY_ENTRY[raidsupply.GREATER_FIRE_PROTECTION].name
-
-
 def _request_fire_potion_order(lines) -> None:
-    """Keep the raid's Greater Fire Protection Potion shortfall in the store.
+    """Keep the raid's fire potion shortfall in the store.
 
-    `lines` are every guild's supply lines this pass. The store holds one open
-    order per item, so the order is asked for once and then held at the sum
-    of the guilds' shortfalls, and completed when none is short (#1873).
-    Blocking: the raid supply pass runs it in a thread.
+    `lines` are every guild's supply lines this pass. The night wants one
+    fire potion, and until a guild crafter knows the Greater recipe its
+    vendor-recipe stand-in takes the want (#892), so the orders ask for
+    whichever potion the supply works with, read from one source
+    (`raidsupply.fire_potion_lines`, #486), one order per short potion. The
+    store holds one open order per item, so a potion is asked for once and
+    then held at the sum of the guilds' shortfalls, and completed when none
+    is short (#1873). Blocking: the raid supply pass runs it in a thread.
     """
-    order = raidsupply.fire_potion_order(lines)
-    short = sum(
-        line.short
-        for line in lines or ()
-        if line.entry == raidsupply.GREATER_FIRE_PROTECTION
-    )
-    completed = 0
+    orders = raidsupply.fire_potion_orders(lines)
+    shorts = {}
+    for line in raidsupply.fire_potion_lines(lines):
+        shorts[line.name] = shorts.get(line.name, 0) + line.short
+    settled = []
     try:
         with _connect() as conn, conn.cursor() as cur:
-            if order is not None:
+            for order in orders:
                 workorderstore.request(cur, order)
-            completed = workorderstore.reconcile(
-                cur, workorders.CONSUMABLE, _FIRE_POTION, short)
+            # The held order follows its own potion: the night's potion is
+            # held at its shortfall, and an open order under the other
+            # potion's name, or either name on a night with no fire potion
+            # line, only ever completes (#1873).
+            for entry in sorted(raidsupply.FIRE_POTIONS):
+                name = raidsupply.SUPPLY_BY_ENTRY[entry].name
+                moved = workorderstore.reconcile(
+                    cur, workorders.CONSUMABLE, name, shorts.get(name, 0))
+                if moved and not shorts.get(name):
+                    settled.append(name)
     except (pymysql.err.MySQLError, OSError):
         # Store errors only: a defect in building or requesting the order
         # surfaces to the raid supply pass instead of reading as an outage.
         log.exception("workorders: fire potion shortfall could not be stored")
         return
-    if not short and completed:
+    for name in settled:
         log.info(
-            "workorders: completed %s order as its shortfall cleared", _FIRE_POTION
+            "workorders: completed %s order as its shortfall cleared", name
         )
 
 
@@ -45060,6 +45082,23 @@ _RETRY_COMMAND_ROWS_SQL = (
     "AND created_at > NOW() - INTERVAL 1 DAY "
     "ORDER BY id DESC LIMIT %s"
 )
+
+
+def _retry_said_of(bridge) -> dict:
+    """(holder, source) -> the key of the hold last logged for it."""
+    said = getattr(bridge, "_retry_said", None)
+    if said is None:
+        said = bridge._retry_said = {}
+    return said
+
+
+def _say_retry_hold(bridge, prefix: str, holder: str, source: str, hold) -> None:
+    """Log a retry gate hold once when it starts or changes kind, and at DEBUG
+    while it lasts."""
+    said, key = _retry_said_of(bridge), hold.key(holder, source)
+    level = logging.DEBUG if said.get((holder, source)) == key else logging.INFO
+    said[(holder, source)] = key
+    log.log(level, "%s: %s", prefix, hold.line(holder, source))
 
 
 def _retry_rows(holder: str, source: str) -> list:

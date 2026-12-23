@@ -1482,17 +1482,39 @@ class SupplyPlan:
     drink: tuple = ()
 
 
-def fire_potion_order(lines):
-    """The night's Greater Fire Protection Potion shortfall as a work order.
+def fire_potion_lines(lines):
+    """The night's fire potion supply lines, whichever potion stands in.
+
+    The want sits on the Greater potion while a guild crafter knows its spell
+    or carries its recipe, and on the vendor-recipe stand-in otherwise (#892,
+    `standing_in`), so either entry can carry the shortfall. The two places
+    that ask for a work order, this module's `fire_potion_orders` and the
+    bridge's `_request_fire_potion_order`, both read the potion here (#486),
+    so the two cannot ask for different ones.
+    """
+    return [line for line in lines or () if line.entry in FIRE_POTIONS]
+
+
+def fire_potion_orders(lines):
+    """The night's fire potion shortfalls as work orders, one per potion.
 
     The first intake for work orders (#1487): a consumable order for what the
-    guild is short of the potion, requested by this module, or None when the
-    night is not short. workorderstore.request keeps one open order for it.
+    guilds are short of the night's fire potion (#486: whichever potion the
+    supply works with, not only the Greater), requested by this module, or []
+    when the night is not short. `standing_in` is per guild, so one guild's
+    lines can name the Greater while another guild's name the stand-in; a
+    potion short in any guild gets its own order (the first short line's
+    count; the bridge's reconcile holds the open order at every guild's
+    shortfall summed, #1873). workorderstore.request keeps one open order
+    per item, so a potion asked twice is asked once.
     """
-    for line in lines or ():
-        if line.entry == GREATER_FIRE_PROTECTION and line.short:
-            return workorders.consumable(line.name, line.short, requested_by=SOURCE)
-    return None
+    out, seen = [], set()
+    for line in fire_potion_lines(lines):
+        if not line.short or line.name in seen:
+            continue
+        seen.add(line.name)
+        out.append(workorders.consumable(line.name, line.short, requested_by=SOURCE))
+    return out
 
 
 def with_letters(members, letter_rows) -> list:
