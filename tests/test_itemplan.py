@@ -131,6 +131,55 @@ class TradeStock(unittest.TestCase):
         self.assertEqual(d.route, SELL_VENDOR)
 
 
+class EnchantingStock(unittest.TestCase):
+    """A rung's dust and essences are stock of the enchanter, not surplus."""
+
+    ENCHANTING = 333
+
+    def dust(self, entry=10940, name="Strange Dust", count=6):
+        return stack(
+            entry=entry,
+            name=name,
+            item_class=7,
+            subclass=12,
+            sell=0,
+            count=count,
+        )
+
+    def route(self, dust, value, ceiling):
+        ctx = Context(guild_free={("Fam", itemplan.GUILD_TAB_MATERIALS): 5})
+        enchanter = member(skills=[(self.ENCHANTING, value, ceiling)])
+        return one([dust], [enchanter], dust, ctx).route
+
+    def test_the_dust_of_the_enchanters_rung_stays_with_the_enchanter(self):
+        # Spell 7418 consumes one dust per cast; six fit its 12-cast stock.
+        self.assertEqual(self.route(self.dust(), 23, 75), KEEP_CARRY)
+
+    def test_every_disenchanted_reagent_of_a_rung_is_a_need(self):
+        # DISENCHANT_FED specifies the ingredients of each craft.RECIPES rung.
+        for rung in itemplan.craft.RECIPES[self.ENCHANTING]:
+            needs = itemplan.trade_needs(
+                member(skills=[(self.ENCHANTING, rung.min_skill, 300)])
+            )
+            for reagent in itemplan.craft_rhythm.DISENCHANT_FED[rung.spell_id]:
+                with self.subTest(rung=rung.name, reagent=reagent.label):
+                    self.assertGreaterEqual(
+                        needs[reagent.entry]["now"], reagent.per_cast
+                    )
+
+    def test_dust_above_the_stock_still_goes_to_the_vault(self):
+        # The 80 units exceed the stock for spell 7418 at skill 23.
+        dust = [self.dust(count=20) for _ in range(4)]
+        ctx = Context(guild_free={("Fam", itemplan.GUILD_TAB_MATERIALS): 5})
+        by_key, _ = decide(dust, [member(skills=[(self.ENCHANTING, 23, 75)])], ctx)
+        routes = [by_key[s.key].route for s in dust]
+        self.assertIn(GUILD_BANK, routes)
+
+    def test_dust_no_rung_eats_any_more_is_surplus(self):
+        # The last Strange Dust rung (7857) ends at skill 154 in craft.RECIPES.
+        self.assertEqual(self.route(self.dust(), 160, 225), GUILD_BANK)
+
+
 class SkippedReasons(unittest.TestCase):
     def test_a_decision_records_why_its_earlier_options_failed(self):
         food = [
