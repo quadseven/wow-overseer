@@ -7159,8 +7159,7 @@ def _raid_flight_under_way(recent) -> bool:
     has given its slot back however small its age, so age alone is not the
     signal."""
     return any(
-        r.action == FLIGHTPOINT_CROSS_ACTION
-        and r.status in IN_FLIGHT_STATUSES
+        r.action == FLIGHTPOINT_CROSS_ACTION and r.status in IN_FLIGHT_STATUSES
         for r in recent or ()
     )
 
