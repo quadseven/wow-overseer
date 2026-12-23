@@ -51841,10 +51841,13 @@ def _quester_catalogue():
                                 classquest.CONDITIONS_SQL.format(quests=qids))
         # An item no creature drops may sit in a chest: read the chests that
         # hold a required item and where they stand, so the questers open them.
+        # An item no chest holds may be handed over by a gameobject whose use
+        # gives it (classquest.GIVING_OBJECTS): read those stones too.
         chests = _class_rows(cur, "quester quest chests", questworld.OBJECT_LOOT_SQL, "ids", items)
         objects = ({int(r["entry"]) for r in chests}
                    | {-int(r[f"npc{i}"]) for r in quests for i in range(1, 5)
-                      if (r.get(f"npc{i}") or 0) < 0})
+                      if (r.get(f"npc{i}") or 0) < 0}
+                   | classquest.giving_objects(items))
         object_rows = _class_rows(cur, "quester quest object spawns",
                                   classquest.OBJECT_SPAWNS_SQL, "entries", objects)
     _QUESTER_CATALOGUE = questers.catalogue(quests, givers, spawns, loot, starts, ends,
