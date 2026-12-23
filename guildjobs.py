@@ -482,6 +482,16 @@ SEAT_DESTROY_WHY = (
 # plan's own trigger (itemplan.TRIGGER_FREE), written here because this module
 # does not import the plan; tests/test_guild_seat_bags.py holds the two equal.
 SEAT_LOOP_FREE = 10
+# THE BAG LOOP HAS ITS OWN ALLOWANCE PER GUILD PER PASS (#2611), for the reason
+# gear and the rank walks have. It counted against STEPS_PER_GUILD, the 4 steps a
+# guild's post, sales, fields and doors share, and members with a class quest are
+# planned first. A refused seat writes no row, so nothing cools down and the same
+# step is refused again. Read in the bridge log of 2026-12-21 21:27 to 2026-12-22
+# 20:37: in the two guilds with raid seats the median pass held 12 and 14.5 seats on
+# a bag step and started 2 or 3. Still a bound: a step writes at most MAX_SALES or
+# SEAT_BANK_VISIT rows and one walk.
+SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
+SEAT_BAG_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
@@ -5772,6 +5782,7 @@ def _plan_counters():
             "escape",
             "attune",
             "standing",
+            "seatbag",
         )
     }
 
@@ -7026,7 +7037,8 @@ def _allowance(step, counters, per_guild, looping=None):
     TRAIN_STEPS_PER_GUILD for trainer walks, PVP_STEPS_PER_GUILD for PvP queues and honor buys,
     CROSS_STEPS_PER_GUILD for a level step's boat or zeppelin, and
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
-    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing). A hearth or
+    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing), and
+    SEAT_BAG_STEPS_PER_GUILD for a raid seat's bag loop. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
     given one of the realm's counted slots is started against none (_Boats)."""
@@ -7039,6 +7051,8 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["escape"], ESCAPE_STEPS_PER_GUILD
     if step.action == ATTUNE_ACTION and not _rides_across(step):
         return counters["attune"], ATTUNE_STEPS_PER_GUILD
+    if step.action in SEAT_BAG_ACTIONS:
+        return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
         return counters["room"], ROOM_STEPS_PER_GUILD
     if step.action == restsupply.ACTION:
@@ -7237,10 +7251,10 @@ def _instead_line(m, step, refused) -> str:
 
 
 # A MEMBER THAT STANDS STILL HAS A SMALL ALLOWANCE OF ITS OWN (#4431). The rung
-# below a held class step is mostly a bag trip, counted against STEPS_PER_GUILD,
-# the 4 steps a guild's sales, bank trips, post, fields and doors share. In the
-# replayed pass those 4 were used before three of its four held members were
-# asked, so each stood on. A member that has stood standstill.STILL_MINUTES
+# below a held class step is mostly a bag trip, counted then against
+# STEPS_PER_GUILD (now SEAT_BAG_STEPS_PER_GUILD, #2611). In the replayed pass
+# those 4 were used before three of its four held members were asked, so each
+# stood on. A member that has stood standstill.STILL_MINUTES
 # starts that step here once every other member has been planned. Still a bound:
 # this many per guild and pass, never a crossing, and a far walk takes one of
 # the realm's far walk slots left.
