@@ -5822,6 +5822,7 @@ class _PlannerState:
     class_instead: list = field(default_factory=list)
     standing: list = field(default_factory=list)  # (member, step, held class step)
     left_out: set = field(default_factory=set)  # names (_own_error_only)
+    due_full_bags: dict = field(default_factory=dict)  # guild -> names
 
 
 # ONE MEMBER'S ERROR IS ITS OWN (#4469). An AttributeError in one member's class
@@ -5925,6 +5926,14 @@ def _plan_members(inputs, state):
         with _own_error_only(m.name, inputs, state):
             if _class_eligible(m, inputs):
                 class_eligible.add(m.name)
+            if (
+                m.role == RAIDER
+                and m.free_slots == 0
+                and m.name not in state.busy
+                and next(_seat_rungs(m, inputs.kept, inputs.recent, inputs.cap), None)
+                is not None
+            ):
+                state.due_full_bags.setdefault(m.guild, set()).add(m.name)
     ordered = _class_ordered(
         [m for m in planning_members if m.name not in state.left_out],
         inputs.classes,
@@ -6251,6 +6260,25 @@ def _member_room_offer(member, inputs, state):
     return _member_value(inputs.equip_room, member.name)
 
 
+def _seat_bag_limit(member, step, allowance, state):
+    """Keep bag turns for unplanned raid seats whose bags have no free slot.
+
+    _plan_members reads the due bag rungs without choosing a job or taking
+    a travel slot. A seat with a plan line has already had its turn.
+    A reserved seat can still choose an earlier rung in the regular planner;
+    its reservation can leave a turn unused until the next pass. The actual
+    bag counter and limit remain shared with the banker's own bag steps.
+    """
+    if step.action not in SEAT_BAG_ACTIONS:
+        return allowance
+    if member.role == RAIDER and member.free_slots == 0:
+        return allowance
+    waiting = state.due_full_bags.get(member.guild, set()).difference(
+        state.lines, state.busy, state.left_out
+    )
+    return max(0, allowance - len(waiting))
+
+
 def _commit_roster_step(member, step, inputs, state, no_boat=""):
     """Apply walk limits, choose a safe crossing fallback, and record a step.
     A crossing queues for one of the realm's (_Boats) and is recorded by
@@ -6258,8 +6286,9 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
     started, allowance = _allowance(
         step, state.counters, inputs.per_guild, inputs.loops
     )
+    admission_limit = _seat_bag_limit(member, step, allowance, state)
     if state.boats.slots.rations(step):
-        started, allowance = {}, 1  # the realm's slot is its only allowance
+        started, admission_limit = {}, 1  # the realm's slot is its only allowance
         why = no_boat or _boat_refusal(
             member, step, inputs.recent, state.busy, state.boats
         )
@@ -6269,7 +6298,9 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
             why = no_boat = state.boats.slots.waits[member.name]
     else:
         why = (
-            _step_refusal(member, state.busy, started, allowance, step)
+            _step_refusal(
+                member, state.busy, started, admission_limit, step, note_limit=allowance
+            )
             or state.boats.slots.held_line(member.name, retrygate.first_command(step))
             or job_walk_held(member, step, inputs.recent)
         )
@@ -6280,8 +6311,10 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
         if step.action == classquest.ACTION:
             state.class_holds[member.name] = _class_hold_reason(member.name, why)
         _release_slots(member.name, state.far, inputs.hunts)
-        spent = bool(no_boat) or started.get(member.guild, 0) >= int(allowance)
-        step = _step_instead(member, step, started, allowance, spent, inputs, state)
+        spent = bool(no_boat) or started.get(member.guild, 0) >= int(admission_limit)
+        step = _step_instead(
+            member, step, started, admission_limit, spent, inputs, state
+        )
         if step is None:
             return
         state.lines[member.name] = step.said
@@ -7389,8 +7422,9 @@ def below_class_instead(m, refused, inputs, state):
         started, allowance = _allowance(
             step, state.counters, inputs.per_guild, inputs.loops
         )
+        admission_limit = _seat_bag_limit(m, step, allowance, state)
         if not (_rides_across(step) or job_walk_held(m, step, inputs.recent)):
-            if not _step_refusal(m, state.busy, started, allowance, step):
+            if not _step_refusal(m, state.busy, started, admission_limit, step):
                 return step
             if (
                 int(_member_value(inputs.still, m.name, 0)) >= standstill.STILL_MINUTES
@@ -12442,7 +12476,7 @@ def _is_loop_hearth(step) -> bool:
     )
 
 
-def _step_refusal(m, busy, started, per_guild, step=None):
+def _step_refusal(m, busy, started, per_guild, step=None, *, note_limit=None):
     if not m.online:
         return "%s is offline" % m.name
     # A recall is asked in a fight too (2026-10-08): the module refuses the cast
@@ -12455,7 +12489,7 @@ def _step_refusal(m, busy, started, per_guild, step=None):
     if started.get(m.guild, 0) >= int(per_guild):
         return "%s waits: %d guild job steps per guild per pass" % (
             m.name,
-            int(per_guild),
+            int(per_guild if note_limit is None else note_limit),
         )
     return ""
 
