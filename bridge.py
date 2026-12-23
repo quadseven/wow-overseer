@@ -71,6 +71,7 @@ import freeorders
 import fanout
 import fireplan
 import flightlearn
+import flightseat
 import followhold
 import recipehunt
 import goals
@@ -25221,6 +25222,10 @@ class Bridge(discord.Client):
         members, attune_lines = await asyncio.to_thread(_seat_attunement, members)
         for line in attune_lines:
             log.info("%s", line)
+        # A SEAT WITHOUT THORIUM POINT'S FLIGHT WALKS THERE TO LEARN IT (#765).
+        members, flight_line = await asyncio.to_thread(_seat_flightpoint, members)
+        _log_changed("guild jobs", [flight_line] if flight_line else [],
+                     ("flightpoint", _cohort_key(cohort)), capped=False)
         # Those seats are held out of the next guild run while they go (#4152).
         self._attune_due = guildjobs.attune_due(members)
         # The flag the module holds a death-looping member's own wandering by
@@ -27016,6 +27021,8 @@ class Bridge(discord.Client):
         loop_hearth_walk = guildjobs.is_loop_hearth_walk(step, row)
         attempts = (guildjobs.LOOP_HEARTH_WALK_RETRIES + 1
                     if loop_hearth_walk else 2)
+        if step.action == guildjobs.FLIGHTPOINT_ACTION:
+            attempts = 1  # its tries are counted and rested (flightseat.py)
         rest = jobwalks.rows_after(step, row) if walk else ()
         for attempt in range(1, attempts + 1):
             row_id = await asyncio.to_thread(_insert_job_walk, step, row, rest, cap)
@@ -27046,7 +27053,8 @@ class Bridge(discord.Client):
                          guildjobs.LOOP_HEARTH_WALK_RETRIES)
                 await asyncio.sleep(guildjobs.LOOP_HEARTH_WALK_RETRY_SECONDS)
                 continue
-            if attempt == 1 and await self._corps_row_again(step, row, row_id, detail, walk):
+            if attempt == 1 < attempts and await self._corps_row_again(
+                    step, row, row_id, detail, walk):
                 continue
             self._note_job_walk_unsupported(step, row, detail)
             log.info("guild jobs: %s row %d for %s (%s) came back %s: %s",
@@ -40594,6 +40602,36 @@ def _seat_attunement_plan(members, seats):
             x=float(r["position_x"]), y=float(r["position_y"]),
             name="Lothos Riftwaker", near=int(attunestep.REACH_YARDS))
     return guildjobs.with_attunement(members, moves, spot), tuple(lines)
+
+
+def _seat_flightpoint(members):
+    """(members with the walk to Thorium Point on each raid seat that may go
+    now, the log line), blocking. flightseat decides, off the job's own walks
+    in the command log. A read that fails sends nobody."""
+    seats = [m for m in members if seatbags.is_seat(m) and flightseat.needs(m)]
+    if not seats or not flightseat.enabled():
+        return list(members), ""
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(flightseat.WALKS_SQL)
+            walks = flightseat.walks_from_rows(cur.fetchall())
+            spots = []
+            for entry, name in ((flightseat.KARGATH_MASTER, "Kargath's flight master"),
+                                (flightseat.THORIUM_MASTER, "Thorium Point's flight master")):
+                cur.execute(attunestep.SEAT_SPAWN_SQL, (entry,))
+                r = cur.fetchone()
+                if not r:
+                    return list(members), "flight point: %s has no spawn" % name
+                spots.append(guildjobs.Spot(
+                    kind="creature", spawn=int(r["guid"]), map_id=int(r["map"]),
+                    x=float(r["position_x"]), y=float(r["position_y"]), name=name))
+    except Exception:
+        log.exception("flight point: the walks could not be read; no seat is sent")
+        return list(members), ""
+    found = flightseat.decide(seats, walks)
+    return (guildjobs.with_flightpoint(
+        members, found.names, guildjobs.FlightpointWalk(*spots)),
+        "flight point Thorium Point: " + found.line)
 
 
 def _read_seat_attunement(names):
