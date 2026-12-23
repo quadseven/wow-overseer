@@ -816,7 +816,10 @@ class TheReasonIsWrittenWhereAJoinAuthorWillReadIt(unittest.TestCase):
             "utf8mb4_unicode_ci",
             "utf8mb4_0900_ai_ci",
             "utf8mb4_bin",
-            "infra#3173",
+            # The recorded private work item's provenance token; the comment
+            # block it pins was scrubbed (#4055 chunk 3), and the token is
+            # stable.
+            "tracker-9441cf48",
         ):
             self.assertIn(needed, block)
 
