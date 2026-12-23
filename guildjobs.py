@@ -6296,10 +6296,11 @@ def _commit_roster_step(member, step, inputs, state, no_boat=""):
 
 def _step_instead(member, refused, started, allowance, spent, inputs, state):
     """The step a member starts in place of one the commit refused, its note
-    recorded, or None: its boat off the isle, an assigned trade, the walk to
-    Lothos (when the refusal was a limit used up, `spent`), then the rung below
-    a class quest. A boat that queues for one of the realm's crossings is None
-    here too: _grant_crossings records it."""
+    recorded, or None: its boat off the isle, an assigned trade, the raid
+    seat's flight point walk (when the refusal was a seat-bag step), the walk
+    to Lothos (when the refusal was a limit used up, `spent`), then the rung
+    below a class quest. A boat that queues for one of the realm's crossings
+    is None here too: _grant_crossings records it."""
     crossing = isle_crossing_instead(
         member,
         state.busy,
@@ -6329,6 +6330,16 @@ def _step_instead(member, refused, started, allowance, spent, inputs, state):
     if step is not None:
         state.notes.append(
             "%s walks to learn an assigned trade instead of waiting" % member.name
+        )
+        return step
+    step = (
+        flightpoint_instead(member, inputs, state)
+        if refused.action in SEAT_BAG_ACTIONS
+        else None
+    )
+    if step is not None:
+        state.notes.append(
+            "%s starts the flight point walk instead of waiting" % member.name
         )
         return step
     step = attune_instead(member, inputs, state) if spent else None
@@ -7284,6 +7295,40 @@ def profession_instead(m, refused, inputs, state):
     if _step_refusal(m, state.busy, started, allowance, step):
         return None
     if job_walk_held(m, step, inputs.recent):
+        return None
+    return step
+
+
+def flightpoint_instead(m, inputs, state):
+    """The raid seat's flight point walk a seat starts in place of a bag step
+    the commit refused (#765), or None: offline, fighting or already walking,
+    no room the planner knows of (a seat with no free slot cannot do the raid's
+    quest either, so it is not sent off for nothing), no walk due
+    (flightpoint_step), its own allowance (FLIGHTPOINT_STEPS_PER_GUILD) used
+    up, or the walk held by the retry gate or a far walk wall.
+
+    The recorded hold (#765): the guild's six seat-bag steps are spent in
+    roster order before a late seat's turn; its destroy is refused and the
+    member ended the pass unassigned, so the raid's flight point walks never
+    started. A bag step that really runs keeps its place: this fires only on
+    a refusal, never in place of a running step. A far slot the walk takes
+    here is given back when the walk cannot be taken, so a refused flight
+    point step costs nobody else its place. A crossing is never started
+    here: the realm's crossing limit refuses most of them."""
+    if m.name in state.busy or not m.online or m.in_combat:
+        return None
+    if m.free_slots is None or int(m.free_slots) < 1:
+        return None
+    step = flightpoint_step(m, inputs.recent, inputs.cap, state.far)
+    if step is None:
+        return None
+    started, allowance = _allowance(step, state.counters, inputs.per_guild)
+    if (
+        _rides_across(step)
+        or _step_refusal(m, state.busy, started, allowance, step)
+        or job_walk_held(m, step, inputs.recent)
+    ):
+        _release_slots(m.name, state.far, None)
         return None
     return step
 
