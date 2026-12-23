@@ -275,6 +275,22 @@ class TheRaidCrossing(unittest.TestCase):
         )
         self.assertEqual(boats(self.result(1, recent)), ["Brakk"])
 
+    def test_a_raid_crossing_row_past_the_open_window_no_longer_holds_the_reserve(self):
+        # The other slot's row is 40 minutes old, past the CROSS_OPEN_SECONDS
+        # window the free count already uses, so the count no longer holds a
+        # slot for it. The reserve follows the count: the free slot is the
+        # raid seat's again.
+        recent = (
+            row(
+                "Yim",
+                40,
+                refusal="",
+                status="verifying",
+                action=guildjobs.FLIGHTPOINT_CROSS_ACTION,
+            ),
+        )
+        self.assertEqual(boats(self.result(1, recent)), ["Bigmon"])
+
     def test_one_free_slot_is_the_raids_while_someone_else_is_crossing(self):
         recent = (
             row(

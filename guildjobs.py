@@ -7157,10 +7157,12 @@ def _raid_flight_under_way(recent) -> bool:
     slot. `recent` can: its action is the command source's action word, and a
     status in IN_FLIGHT_STATUSES is a row that has not ended. A finished row
     has given its slot back however small its age, so age alone is not the
-    signal."""
+    signal. An unfinished row the free count has dropped, past the same
+    CROSS_OPEN_SECONDS window the count uses, holds no slot here either."""
     return any(
         r.action == FLIGHTPOINT_CROSS_ACTION
         and r.status in IN_FLIGHT_STATUSES
+        and int(r.age_minutes) * 60 < classquest.CROSS_OPEN_SECONDS
         for r in recent or ()
     )
 
