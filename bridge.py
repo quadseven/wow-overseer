@@ -42917,7 +42917,7 @@ def _shared_auction_prices(holder, cache):
             with _connect() as conn, conn.cursor() as cur:
                 got, _absent = itemplan_reads._prices(
                     cur, [holder], cache["entries"], strict=True)
-        except (pymysql.err.MySQLError, OSError):
+        except Exception:
             log.exception("loot policy: cannot price the plan for %s; reading singly",
                           holder)
             failed.add(holder)
@@ -42937,7 +42937,8 @@ def _expected_auction_copper(holder: str, row: dict):
     entry, so the longer list does not change this entry's price. An entry
     the plan did not prime is read on its own, once, instead of coming back
     with no quote. A failed batch reads entries singly for that holder
-    for the remainder of the plan (#4095)."""
+    for the remainder of the plan. A failed single read keeps the piece and
+    permits the next ask to retry (#4095)."""
     try:
         entry = int(row.get("entry") or 0)
         sell = int(row.get("sell_price") or 0)
@@ -42952,18 +42953,20 @@ def _expected_auction_copper(holder: str, row: dict):
                     key = (holder, entry)
                     if key not in single:
                         with _connect() as conn, conn.cursor() as cur:
-                            one, _absent = itemplan_reads._prices(cur, [holder], [entry])
+                            one, _absent = itemplan_reads._prices(
+                                cur, [holder], [entry], strict=True)
                         single[key] = (one or {}).get(entry)
                     quote = single[key]
                 else:
                     quote = prices.get(entry)
                 return itemplan.expected_auction_copper(quote, sell)
         with _connect() as conn, conn.cursor() as cur:
-            prices, _absent = itemplan_reads._prices(cur, [holder], [entry])
+            prices, _absent = itemplan_reads._prices(
+                cur, [holder], [entry], strict=True)
         return itemplan.expected_auction_copper((prices or {}).get(entry), sell)
-    except (pymysql.err.MySQLError, OSError):
-        log.exception("loot policy: cannot price %s for %s, so it is shelved",
-                      row.get("name") or row.get("item_guid"), holder)
+    except Exception:
+        log.exception("loot policy: cannot price an item for %s, so it is shelved",
+                      holder)
         return None
 
 

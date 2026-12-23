@@ -168,5 +168,74 @@ class FailedSharedPricesAreReadSingly(unittest.TestCase):
         self.assertNotIn("Ot", cache["prices"])
 
 
+class FailedSinglePricesKeepThePiece(unittest.TestCase):
+    def test_single_history_failure_outside_the_plan_keeps_the_piece(self):
+        def fetch(_cur, sql, _params):
+            if "SELECT race" in sql:
+                return [{"race": 2}]
+            if sql == itemplan_data.LISTINGS_SQL:
+                return []
+            raise RuntimeError("history unavailable")
+
+        quote = _load(itemplan_reads._prices, None)
+        row = green(entry=200, sell_price=100)
+        with mock.patch.object(itemplan_reads, "_fetch", side_effect=fetch):
+            self.assertIsNone(quote("Ot", row))
+            # A failed history read must not turn the vendor fallback into trash.
+            self.assertEqual(
+                lootpolicy.BANK_OR_AUCTION,
+                decide(row, value=lambda item: quote("Ot", item)).route,
+            )
+
+    def test_failed_unprimed_single_history_read_keeps_and_retries(self):
+        history_calls = []
+
+        def fetch(_cur, sql, params):
+            if "SELECT race" in sql:
+                return [{"race": 2}]
+            if sql == itemplan_data.LISTINGS_SQL:
+                return []
+            history_calls.append(list(params))
+            if params == [200] and history_calls.count([200]) == 1:
+                raise RuntimeError("history unavailable")
+            return [
+                dict(
+                    house=2,
+                    item_entry=params[0],
+                    item_count=1,
+                    price_paid=20000,
+                    outcome="sold",
+                )
+            ]
+
+        cache = {"entries": [100]}
+        quote = _load(itemplan_reads._prices, cache)
+        row = green(entry=200, sell_price=100)
+        with mock.patch.object(itemplan_reads, "_fetch", side_effect=fetch):
+            self.assertEqual(
+                lootpolicy.BANK_OR_AUCTION,
+                decide(row, value=lambda item: quote("Ot", item)).route,
+            )
+            self.assertNotIn(("Ot", 200), cache["single"])
+            # The retry reads the history row sold for 20,000 less the cut.
+            self.assertEqual(19000, quote("Ot", row))
+            self.assertEqual(19000, quote("Ot", row))
+        self.assertEqual([[100], [200], [200]], history_calls)
+
+    def test_type_error_in_row_keeps_piece_and_the_next_piece_is_priced(self):
+        def prices(_cur, _names, entries, *, strict=False):
+            return {entry: (20000, 1) for entry in entries}, ""
+
+        quote = _load(prices, {"entries": [100]})
+        # A non-empty list cannot be converted to an integer.
+        row = green(entry=[200], sell_price=100)
+        self.assertIsNone(quote("Ot", row))
+        self.assertEqual(
+            lootpolicy.BANK_OR_AUCTION,
+            decide(row, value=lambda item: quote("Ot", item)).route,
+        )
+        self.assertEqual(19000, quote("Ot", {"entry": 100, "sell_price": 100}))
+
+
 if __name__ == "__main__":
     unittest.main()
