@@ -42866,16 +42866,17 @@ def _rare_wanted_by(holder: str, row: dict):
     """The guild members whose equip judge would put this rare on over what
     they wear now (#2389), or None when that cannot be read, which keeps it.
 
-    One plan judges the same guid from the leaves, the routes and the route
-    judge. The worn gear does not change between them, so the second and
-    third asks reuse the first answer (#4095)."""
+    One plan judges the same holder and guid from the leaves, the routes
+    and the route judge. Subsequent asks reuse a successful read; an
+    exception keeps the piece and permits the next ask to retry (#4095)."""
     try:
         guid = int(row.get("item_guid") or 0)
     except (TypeError, ValueError):
         guid = 0
     cache = _plan_cache()
-    if cache is not None and guid > 0 and guid in cache.get("wanted", {}):
-        return cache["wanted"][guid]
+    key = (holder, guid)
+    if cache is not None and guid > 0 and key in cache.get("wanted", {}):
+        return cache["wanted"][key]
     try:
         piece = [r for r in _fetch_scored_gear([holder])
                  if int(r.get("item_guid") or 0) == guid]
@@ -42891,9 +42892,9 @@ def _rare_wanted_by(holder: str, row: dict):
     except Exception:
         log.exception("rare keep: cannot judge %s for the guilds, so it is kept",
                       row.get("name") or row.get("item_guid"))
-        result = None
+        return None
     if cache is not None and guid > 0:
-        cache.setdefault("wanted", {})[guid] = result
+        cache.setdefault("wanted", {})[key] = result
     return result
 
 
@@ -42905,6 +42906,26 @@ def _names_in_reach(holder: str, names) -> tuple:
         names, holder, _RARE_WEARERS_READ.get("wearers", ()))
 
 
+def _shared_auction_prices(holder, cache):
+    """Price primed entries once per holder, or retry singly after a failed batch."""
+    failed = cache.setdefault("price_failed", set())
+    if holder in failed:
+        return None
+    prices = cache.setdefault("prices", {})
+    if holder not in prices:
+        try:
+            with _connect() as conn, conn.cursor() as cur:
+                got, _absent = itemplan_reads._prices(
+                    cur, [holder], cache["entries"], strict=True)
+        except (pymysql.err.MySQLError, OSError):
+            log.exception("loot policy: cannot price the plan for %s; reading singly",
+                          holder)
+            failed.add(holder)
+            return None
+        prices[holder] = got or {}
+    return prices[holder]
+
+
 def _expected_auction_copper(holder: str, row: dict):
     """What one unit of this item would fetch at the holder's auction house, net
     of the cut: the plan's own price read (`itemplan_reads._prices`, live
@@ -42913,19 +42934,30 @@ def _expected_auction_copper(holder: str, row: dict):
 
     During one plan the first ask for a holder prices every entry the plan
     primed, and the rest of that holder's stacks reuse it. A quote is per
-    entry, so the longer list does not change this entry's price (#4095)."""
+    entry, so the longer list does not change this entry's price. An entry
+    the plan did not prime is read on its own, once, instead of coming back
+    with no quote. A failed batch reads entries singly for that holder
+    for the remainder of the plan (#4095)."""
     try:
         entry = int(row.get("entry") or 0)
         sell = int(row.get("sell_price") or 0)
         cache = _plan_cache()
         if cache is not None and cache.get("entries"):
-            prices = cache.setdefault("prices", {})
-            if holder not in prices:
-                with _connect() as conn, conn.cursor() as cur:
-                    got, _absent = itemplan_reads._prices(
-                        cur, [holder], cache["entries"])
-                prices[holder] = got or {}
-            return itemplan.expected_auction_copper(prices[holder].get(entry), sell)
+            prices = _shared_auction_prices(holder, cache)
+            if prices is not None:
+                # An unprimed entry read as missing gives no quote and can make
+                # it count as trash. Read it on its own and keep the answer.
+                if entry not in cache["entries"]:
+                    single = cache.setdefault("single", {})
+                    key = (holder, entry)
+                    if key not in single:
+                        with _connect() as conn, conn.cursor() as cur:
+                            one, _absent = itemplan_reads._prices(cur, [holder], [entry])
+                        single[key] = (one or {}).get(entry)
+                    quote = single[key]
+                else:
+                    quote = prices.get(entry)
+                return itemplan.expected_auction_copper(quote, sell)
         with _connect() as conn, conn.cursor() as cur:
             prices, _absent = itemplan_reads._prices(cur, [holder], [entry])
         return itemplan.expected_auction_copper((prices or {}).get(entry), sell)

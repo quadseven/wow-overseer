@@ -15,12 +15,14 @@ test pins the number of reads, not the seconds.
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import logging
 import pathlib
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import armory
 import equipscore
@@ -53,6 +55,7 @@ WANTED = (
     "_fetch_epic_facts",
     "_fetch_scored_gear",
     "_expected_auction_copper",
+    "_shared_auction_prices",
     "_family_enchanters",
     "_rare_wanted_by",
     "_policy_verdict",
@@ -143,6 +146,27 @@ def _other(holder, guid, item_class, quality, name, sell=0):
     }
 
 
+def _bag_row(name, guid, n, invs):
+    if n < GEAR:
+        return _piece(
+            name,
+            guid,
+            invs[n % len(invs)],
+            level=45 + n % 15,
+            extra=20 if n % 4 == 0 else 0,
+            quality=2 if n < 50 else 3,
+        )
+    if n < GEAR + 19:
+        return _other(name, guid, 12, 1, "Quest Item")
+    if n < GEAR + 19 + 16:
+        return _other(name, guid, 9, 2, "Recipe")
+    if n < GEAR + 19 + 16 + 7:
+        return _other(name, guid, 0, 1, "Food")
+    if n < GEAR + 19 + 16 + 7 + 5:
+        return _other(name, guid, 15, 2, "Darkmoon Card")
+    return _other(name, guid, 7, 1, "Cloth", sell=400)
+
+
 def _family():
     rows, gear, wearers = [], [], []
     guid = 1
@@ -163,28 +187,10 @@ def _family():
             gear.append(_piece(name, guid, inv, slot=slot, enchant=1043))
             guid += 1
         for n in range(PER):
+            row = _bag_row(name, guid, n, invs)
             if n < GEAR:
-                inv = invs[n % len(invs)]
-                row = _piece(
-                    name,
-                    guid,
-                    inv,
-                    level=45 + n % 15,
-                    extra=20 if n % 4 == 0 else 0,
-                    quality=2 if n < 50 else 3,
-                )
                 gear.append(dict(row, equipment_slot=None))
-                rows.append(row)
-            elif n < GEAR + 19:
-                rows.append(_other(name, guid, 12, 1, "Quest Item"))
-            elif n < GEAR + 19 + 16:
-                rows.append(_other(name, guid, 9, 2, "Recipe"))
-            elif n < GEAR + 19 + 16 + 7:
-                rows.append(_other(name, guid, 0, 1, "Food"))
-            elif n < GEAR + 19 + 16 + 7 + 5:
-                rows.append(_other(name, guid, 15, 2, "Darkmoon Card"))
-            else:
-                rows.append(_other(name, guid, 7, 1, "Cloth", sell=400))
+            rows.append(row)
             guid += 1
     return rows, gear, wearers
 
@@ -379,84 +385,74 @@ class OnePlanReadsEachItemOnce(unittest.TestCase):
             "wanted": wanted["n"],
         }
 
-    def _one_plan(self, shared):
-        """What `_plan_bank` asks: two item plans, then the route judge.
+    def _extras(self, templates, soul):
+        ns = self.ns
+        return itemplan_shadow.Extras(
+            open_quest_items={n: frozenset() for n in NAMES},
+            templates=templates,
+            fire_gear=frozenset(),
+            class_reagents={n: {} for n in NAMES},
+            instance_soulbound=soul,
+            guild_free={("Fam", 0): 98, ("Fam", 1): 98},
+            bank_free={n: 20 for n in NAMES},
+            guild_class_members=tuple((n, 1, 60, True) for n in NAMES),
+            family_skills={n: () for n in NAMES},
+            guild_roster=(),
+            guild_crafters=(),
+            fishers=frozenset(),
+            failed_listings={},
+            known_spells={n: frozenset() for n in NAMES},
+            worn_bags={n: (16, 16, 16, 16) for n in NAMES},
+            loot_route=ns["_loot_route"],
+            unread={},
+        )
 
-        `_itemplan_reads` fetches the family's scored gear once, before the
-        plan, and the route judge fetches every guid's facts once. Each gear
-        stack still asks `_loot_route` during the plan.
-        """
+    def _shadow(self, rows, gear_rows, extras):
+        return itemplan_shadow.shadow(
+            list(NAMES),
+            "Fam",
+            rows,
+            {n: 2 for n in NAMES},
+            gear_rows=gear_rows,
+            worn_rows=[{"name": n, "class_id": 1, "level": 60} for n in NAMES],
+            extras=extras,
+        )
+
+    def _routes(self, report, rows, gear_rows, templates, soul):
+        ns = self.ns
+        stacks = itemplan_shadow.build_stacks(rows, gear_rows, templates, soul)
+        pairs = list(zip(stacks, rows, strict=True))
+        guids = sorted({int(r["item_guid"]) for _s, r in pairs if r.get("item_guid")})
+        ns["_fetch_epic_facts"](guids)
+        classes = frozenset({1})
+
+        def judge(row, holder):
+            fact = self.facts.get(int(row.get("item_guid") or 0))
+            if fact is None:
+                return lootpolicy.Verdict(
+                    lootpolicy.HOLD, "its facts could not be read"
+                )
+            return ns["_policy_verdict"](holder, fact, classes)
+
+        routed = itemplan_route.routes_for(report.plan, pairs, judge)
+        return report.plan, routed
+
+    def _one_plan(self, shared):
+        """What `_plan_bank` asks: two item plans, then the route judge."""
         ns = self.ns
         rows = self.rows
         gear_rows = [r for r in self.gear if r.get("equipment_slot") is None]
         templates = {int(r["entry"]): _template(r) for r in rows}
         soul = {int(r["item_guid"]): False for r in rows}
-
-        def go():
+        context = ns["_PlanReads"]() if shared else contextlib.nullcontext()
+        with context:
             ns["_prime_plan_item_reads"](list(NAMES), rows)
             ns["_fetch_scored_gear"](list(NAMES))
-            extras = itemplan_shadow.Extras(
-                open_quest_items={n: frozenset() for n in NAMES},
-                templates=templates,
-                fire_gear=frozenset(),
-                class_reagents={n: {} for n in NAMES},
-                instance_soulbound=soul,
-                guild_free={("Fam", 0): 98, ("Fam", 1): 98},
-                bank_free={n: 20 for n in NAMES},
-                guild_class_members=tuple((n, 1, 60, True) for n in NAMES),
-                family_skills={n: () for n in NAMES},
-                guild_roster=(),
-                guild_crafters=(),
-                fishers=frozenset(),
-                failed_listings={},
-                known_spells={n: frozenset() for n in NAMES},
-                worn_bags={n: (16, 16, 16, 16) for n in NAMES},
-                loot_route=ns["_loot_route"],
-                unread={},
-            )
-            # The leaves and the routes each plan. Same inputs here, so the
-            # shared reads are the only difference the second plan can have.
-            itemplan_shadow.shadow(
-                list(NAMES),
-                "Fam",
-                rows,
-                {n: 2 for n in NAMES},
-                gear_rows=gear_rows,
-                worn_rows=[{"name": n, "class_id": 1, "level": 60} for n in NAMES],
-                extras=extras,
-            )
-            report = itemplan_shadow.shadow(
-                list(NAMES),
-                "Fam",
-                rows,
-                {n: 2 for n in NAMES},
-                gear_rows=gear_rows,
-                worn_rows=[{"name": n, "class_id": 1, "level": 60} for n in NAMES],
-                extras=extras,
-            )
-            stacks = itemplan_shadow.build_stacks(rows, gear_rows, templates, soul)
-            pairs = list(zip(stacks, rows, strict=True))
-            guids = sorted(
-                {int(r["item_guid"]) for _s, r in pairs if r.get("item_guid")}
-            )
-            ns["_fetch_epic_facts"](guids)
-            classes = frozenset({1})
-
-            def judge(row, holder):
-                fact = self.facts.get(int(row.get("item_guid") or 0))
-                if fact is None:
-                    return lootpolicy.Verdict(
-                        lootpolicy.HOLD, "its facts could not be read"
-                    )
-                return ns["_policy_verdict"](holder, fact, classes)
-
-            routed = itemplan_route.routes_for(report.plan, pairs, judge)
-            return report.plan, routed
-
-        if shared:
-            with ns["_PlanReads"]():
-                return go()
-        return go()
+            extras = self._extras(templates, soul)
+            # The leaves and routes each plan with the same inputs.
+            self._shadow(rows, gear_rows, extras)
+            report = self._shadow(rows, gear_rows, extras)
+            return self._routes(report, rows, gear_rows, templates, soul)
 
     def test_the_shared_plan_matches_and_reads_once(self):
         cold = self._run(False)
@@ -473,6 +469,34 @@ class OnePlanReadsEachItemOnce(unittest.TestCase):
         self.assertLess(warm["wanted"], cold["wanted"])
         self.assertLessEqual(warm["wanted"], self.gear_items)
         self.assertLess(warm["singles"], cold["singles"] / 2)
+
+
+class RareReadCache(unittest.TestCase):
+    def test_failed_read_retries_and_holder_misses_do_not_hide_the_piece(self):
+        row = _piece("Brakk", 9, 5)
+        ns = _load({9: row}, [row])
+        wearers = [object()]
+        ns["_guild_wearers"] = mock.Mock(
+            side_effect=[OSError("read failed"), (wearers, [])]
+        )
+        with (
+            ns["_PlanReads"](),
+            mock.patch.object(
+                equipscore, "wanted_by", return_value=("Haggo",)
+            ) as judge,
+        ):
+            # The fixture only has guid 9 for Brakk. A missing holder must not
+            # poison the later lookup for the actual holder.
+            self.assertIsNone(ns["_rare_wanted_by"]("Haggo", row))
+            self.assertIsNone(ns["_plan_cache"]()["wanted"][("Haggo", 9)])
+            self.assertIsNone(ns["_rare_wanted_by"]("Brakk", row))
+            self.assertNotIn(("Brakk", 9), ns["_plan_cache"]()["wanted"])
+            # The second read succeeds and the judge's fixture answer is reused.
+            self.assertEqual(("Haggo",), ns["_rare_wanted_by"]("Brakk", row))
+            self.assertEqual(("Haggo",), ns["_rare_wanted_by"]("Brakk", row))
+            self.assertIsNone(ns["_rare_wanted_by"]("Haggo", row))
+        self.assertEqual(2, ns["_guild_wearers"].call_count)
+        judge.assert_called_once_with(row, wearers, [], BOOK)
 
 
 if __name__ == "__main__":
