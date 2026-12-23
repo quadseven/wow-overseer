@@ -2812,6 +2812,111 @@ def _aim_members_alone(names, target) -> int:
     return landed
 
 
+# The bank pass's own places (#2406): a memo that outlives the column. It ends
+# with the place, not by age, so its expiry is only a year's housekeeping.
+_BANK_PLACE_KEEP_SQL = (
+    "INSERT INTO overseer_bridge_memo (kind, subject, value, since, expires) "
+    "VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+    "value=VALUES(value), since=VALUES(since), expires=VALUES(expires)")
+_BANK_PLACE_KEEP_SECONDS = 365 * 24 * 3600
+
+
+def _own_bank_places(names) -> dict:
+    """member -> (place, since) of the banker's places the bank pass wrote for
+    `names` and has not ended (#2406). Durable, so a restart forgets none."""
+    kept = _memo_read(bank.MEMBER_WALK_KIND)
+    return {n: (str(kept[n][0]), kept[n][1]) for n in names or () if n in kept}
+
+
+def _write_bank_place(name: str, place: str) -> int:
+    """Aim `name` at a banker's place and record it as the bank pass's own, in
+    one transaction; how many rows changed. A held column is left alone and
+    records nothing, and a record that cannot be written takes the aim back."""
+    now = time.time()
+    landed = 0
+    with _connect() as conn, conn.cursor() as cur:
+        conn.begin()
+        try:
+            for sql, params in travel.aim_only_statements([name], place):
+                cur.execute(sql, params)
+                landed += cur.rowcount
+            if landed:
+                cur.execute(_BANK_PLACE_KEEP_SQL, (
+                    bank.MEMBER_WALK_KIND, name, json.dumps(place), now,
+                    now + _BANK_PLACE_KEEP_SECONDS))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    if landed:
+        _ALONE_AIMS[name] = place
+    return landed
+
+
+def _end_bank_place(name: str, place: str) -> bool:
+    """Hand back a place `_write_bank_place` wrote, if it still stands, and
+    forget it, in one transaction. A column that reads anything else has a new
+    owner: it is left, and only the record goes."""
+    with _connect() as conn, conn.cursor() as cur:
+        conn.begin()
+        try:
+            cur.execute("UPDATE overseer_roster SET travel_npc = '' "
+                        "WHERE name = %s AND travel_npc = %s", (name, place))
+            released = bool(cur.rowcount)
+            cur.execute("DELETE FROM overseer_bridge_memo "
+                        "WHERE kind = %s AND subject = %s",
+                        (bank.MEMBER_WALK_KIND, name))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return released
+
+
+def _bank_walks_under_way(aims: dict) -> set:
+    """The members of `aims` (name -> aim) that walk to a banker's place the
+    bank pass wrote, within the time it gives such a walk."""
+    now = time.time()
+    return {name for name, (place, since) in _own_bank_places(aims).items()
+            if aims[name] == place and now - since < bank.MEMBER_WALK_SECONDS}
+
+
+def _travel_columns(names) -> dict:
+    """name -> what its travel column holds, for `names`, in one read."""
+    names = sorted(names or ())
+    if not names:
+        return {}
+    marks = ", ".join(["%s"] * len(names))
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT name, travel_npc FROM overseer_roster "  # noqa: S608 - placeholders from a COUNT, values still bound
+                    "WHERE name IN (%s)" % marks, names)
+        return {row["name"]: str(row["travel_npc"] or "") for row in cur.fetchall()}
+
+
+def _far_banker_places(names, positions) -> dict:
+    """name -> the place of the nearest banker of its own side or neutral, when
+    it is further than the module walks to a counter by name; "" when it is
+    not, or the map has none. A member or a table that was not read is left out.
+    `positions` are `_fetch_positions` rows; one read serves all of `names`."""
+    here = {n: positions[n] for n in names or () if n in (positions or {})}
+    rows = _fetch_banker_rows({at["map_id"] for at in here.values()})
+    if rows is None:
+        return {}
+    out = {}
+    for name, at in here.items():
+        near = min(
+            ((math.hypot(float(row["x"]) - float(at["pos_x"]),
+                         float(row["y"]) - float(at["pos_y"])), i, row)
+             for i, row in enumerate(rows)
+             if int(row["map_id"]) == int(at["map_id"])
+             and situation.deals_with(row["enemy_group"], at.get("race"))),
+            default=None)
+        out[name] = "" if near is None or near[0] <= townerrand.TOWN_SERVICE_YARDS \
+            else travel.ground_aim(near[2]["map_id"], near[2]["x"], near[2]["y"],
+                                   near[2]["z"]) or ""
+    return out
+
+
 def _standing_jobs(family: str | None = None) -> dict:
     """name -> `job` for every enabled roster row (tracker-5d5deae9).
 
@@ -18932,6 +19037,15 @@ class Bridge(discord.Client):
                 aims, leader, ground=travel.is_ground_aim,
                 releasable=_is_economy_aim,
             )
+        # A MEMBER OF AN INDIVIDUAL FAMILY WALKS TO A FAR BANKER ITSELF (#2406),
+        # for longer than this sweep's cycle; the bank pass ends that walk.
+        # Looked up: isolated tests load this alone.
+        walks = globals().get("_bank_walks_under_way")
+        if stranded and walks and not run_doors:
+            walking = await asyncio.to_thread(
+                walks, {name: aims.get(name, "") for name in stranded})
+            if walking and await self._town_pass_alone(names):
+                stranded = [name for name in stranded if name not in walking]
         # A RAID AT ITS DOOR WALKS ITS RAIDERS THERE TOO (#3734): no run is
         # active before it enters, so their door aims looked stale here.
         door_walks = {aim for aim in {aims.get(name, "") for name in stranded}
@@ -22181,7 +22295,12 @@ class Bridge(discord.Client):
             self._log_waiting_for_pass("bank: waiting for the first guild share pass")
             return
         names, leader = await asyncio.to_thread(_family_of, cohort)
+        # A MEMBER'S WALK TO A FAR BANKER ENDS WHEN ITS FAMILY IS LINKED AGAIN
+        # (#2406), here by a run and below by a job. Looked up, as below.
+        hand_back = getattr(self, "_hand_back_bank_places", None)
         if not names or await self._mid_run(names):
+            if names and hand_back:
+                await hand_back(names, cohort)
             return
         bank_plan = await asyncio.to_thread(_plan_bank, names)
         _log_changed("bank", bank_plan.notes, tuple(sorted(names)), capped=False)
@@ -22246,8 +22365,11 @@ class Bridge(discord.Client):
         alone = getattr(self, "_town_pass_alone", None)
         if alone and await alone(names, cohort):
             await self._bank_member_errands(names, holders, at_the_counter,
-                                            cohort)
+                                            cohort, positions=watched,
+                                            leader=leader)
         else:
+            if hand_back:
+                await hand_back(names, cohort)
             await self._settle_bank_errand(names, leader,
                                            _bank_trip_wanted(names, unasked,
                                                              bag_steps),
@@ -22338,8 +22460,19 @@ class Bridge(discord.Client):
             log.warning("%s (individual): %s is not sent: %s", claimant, who, why)
         return [name for name in kept if name not in refused]
 
+    async def _hand_back_bank_places(self, names: list, cohort=None) -> None:
+        """Give back every banker's place a member still walks to (#2406): its
+        family is in a run or on a job that links it."""
+        places = await asyncio.to_thread(_own_bank_places, names)
+        for name, (place, _since) in sorted(places.items()):
+            if await asyncio.to_thread(_end_bank_place, name, place):
+                log.info("bank (individual): %s's own walk to a banker at %s is "
+                         "handed back, because its family acts together again%s",
+                         name, place, _family_label(cohort))
+
     async def _bank_member_errands(self, names: list, holders: list,
-                                   at_the_counter: dict, cohort=None) -> None:
+                                   at_the_counter: dict, cohort=None,
+                                   positions=None, leader: str = "") -> None:
         """Aim, hold or hand back each member's own `banker` errand (#2406).
 
         THE INDIVIDUAL HALF OF `_settle_bank_errand`. There the leader walks
@@ -22351,6 +22484,14 @@ class Bridge(discord.Client):
         finished errand is handed back by naming that member and the `banker`
         value, so no write here can clear another member's aim. A member
         sitting out to craft is left out, as the family's trip leaves it out.
+
+        A BANKER THE MODULE WILL NOT WALK TO BY NAME IS NAMED BY ITS PLACE
+        (`bank.member_walk`). The place and its record are written together, so
+        the pass knows its own after a restart, and only that exact text is
+        ever handed back.
+
+        A LEADER ON THE FAMILY'S TOWN ERRAND IS THAT ERRAND'S: its `banker` is
+        neither handed back nor followed by an aim of this pass.
         """
         members = _standin_running(names)
         outstanding = {
@@ -22359,15 +22500,61 @@ class Bridge(discord.Client):
         }
         steps = bank.member_errand_steps(
             members, holders, at_the_counter, outstanding)
+        if leader in steps and _town_errand_underway(leader):
+            del steps[leader]
         for name in sorted(n for n, s in steps.items()
                            if s == bank.BANK_ERRAND_RELEASE):
             if await asyncio.to_thread(_release_trade_errand, name, "banker"):
                 log.info("bank (individual): %s has nothing left to ask a "
                          "banker for, so its own errand is handed back%s",
                          name, _family_label(cohort))
-        walkers = await self._aimable_alone(
-            "bank", sorted(n for n, s in steps.items()
-                           if s == bank.BANK_ERRAND_AIM), "banker")
+        # Every own place is judged, a member's that sits out included: with no
+        # step of its own it has no errand here, so the place is given back.
+        places = await asyncio.to_thread(_own_bank_places, names)
+        judged = sorted(set(places) | {
+            n for n, s in steps.items() if s == bank.BANK_ERRAND_AIM})
+        columns, far = {}, {}
+        if judged:
+            columns = await asyncio.to_thread(_travel_columns, judged)
+            far = await asyncio.to_thread(_far_banker_places, judged, positions)
+        by_word, by_place = [], {}
+        for name in judged:
+            own, since = places.get(name, ("", 0.0))
+            column = columns.get(name, "")
+            walk = bank.member_walk(
+                steps.get(name, bank.BANK_ERRAND_RELEASE),
+                bool(at_the_counter.get(name)), column, own,
+                time.time() - since, far.get(name))
+            if own and (walk.release == own or column != own):
+                await asyncio.to_thread(_end_bank_place, name, own)
+                log.info("bank (individual): %s's own walk to a banker at %s is "
+                         "over%s", name, own, _family_label(cohort))
+            if walk.release and walk.release != own:
+                await asyncio.to_thread(_release_trade_errand, name, walk.release)
+            if walk.aim == bank.BANKER_ROLE:
+                by_word.append(name)
+            elif walk.aim:
+                by_place.setdefault(walk.aim, []).append(name)
+        # Asked again: a family linked since this pass began starts no long walk.
+        if by_place and not await self._town_pass_alone(names, cohort):
+            by_place = {}
+        # TWO DEATHS OF THE FAMILY NEAR THE ROAD STOP A NEW START, as they end a
+        # walk under way (#2539): one read for the family, on the positions the
+        # pass already holds.
+        deaths = (await asyncio.to_thread(_fetch_recent_deaths, names)
+                  if by_place else None)
+        for place, walkers in sorted(by_place.items()):
+            deadly = _deadly_walks(deaths, positions, walkers, place)
+            for name, why in sorted(deadly.items()):
+                log.warning("bank (individual): %s is not sent: %s", name, why)
+            walkers = [name for name in walkers if name not in deadly]
+            for name in await self._aimable_alone("bank", walkers, place):
+                landed = await asyncio.to_thread(_write_bank_place, name, place)
+                log.info("bank (individual): %s walks to the banker at %s, which "
+                         "is too far to be walked to by name - %d aim(s) "
+                         "written, into an empty column only%s",
+                         name, place, landed, _family_label(cohort))
+        walkers = await self._aimable_alone("bank", by_word, "banker")
         if not walkers:
             return
         landed = await asyncio.to_thread(_aim_members_alone, walkers, "banker")
@@ -40546,7 +40733,8 @@ def _route_sales_for_trip(names, leader, rows, free_slots, sellable_counts,
 _SEAT_MEMO = seatbags.Memo()
 _BANKER_SPAWNS_SQL = (
     "SELECT cr.guid AS spawn, cr.map AS map_id, cr.position_x AS x, "
-    "cr.position_y AS y, ct.name AS name, ft.EnemyGroup AS enemy_group "
+    "cr.position_y AS y, cr.position_z AS z, ct.name AS name, "
+    "ft.EnemyGroup AS enemy_group "
     "FROM acore_world.creature cr "
     "JOIN acore_world.creature_template ct ON ct.entry = cr.id "
     "LEFT JOIN acore_world.factiontemplate_dbc ft ON ft.ID = ct.faction "
@@ -40856,27 +41044,32 @@ def _read_seat_bags(names):
     return ("seats", rows, free_slots, extras, gear_rows, worn_rows, OWNER_KEEPS)
 
 
-def _fetch_banker_spots(map_ids) -> tuple:
-    """guildjobs.Spot for every banker spawned on these maps, of both sides
-    (seatbags.nearest_banker leaves the other side's out), none on a read that
-    failed (a deposit then has no banker and is not written)."""
+def _fetch_banker_rows(map_ids):
+    """Every banker spawned on these maps, of both sides, or None on a read
+    that failed."""
     maps = [int(m) for m in map_ids]
     if not maps:
-        return ()
+        return []
     sql = _BANKER_SPAWNS_SQL.format(maps=",".join(["%s"] * len(maps)))
     try:
         with _connect() as conn, conn.cursor() as cur:
             cur.execute(sql, (*maps, towntrip.NPC_FLAG_BANKER))
-            found = cur.fetchall()
+            return cur.fetchall()
     except pymysql.err.MySQLError as exc:
         log.warning("seat bags: could not read the bankers: %s", exc)
-        return ()
+        return None
+
+
+def _fetch_banker_spots(map_ids) -> tuple:
+    """guildjobs.Spot for every banker spawned on these maps, of both sides
+    (seatbags.nearest_banker leaves the other side's out), none on a read that
+    failed (a deposit then has no banker and is not written)."""
     return tuple(
         guildjobs.Spot(
             kind="creature", spawn=int(r["spawn"]), map_id=int(r["map_id"]),
             x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
             near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
-        for r in found)
+        for r in _fetch_banker_rows(map_ids) or ())
 
 
 _SEAT_AUCTIONEERS_SQL = (
@@ -55186,6 +55379,21 @@ def _deadly_standing_aims(names: list, aims: dict) -> dict:
                  else _nearest_keyword_spawn(name, aim))
         why = deathcells.standing_aim_refusal(discs, deaths, here, aim,
                                               spawn=spawn)
+        if why:
+            out[name] = why
+    return out
+
+
+def _deadly_walks(deaths, positions, names, aim: str) -> dict:
+    """{name: why} for each of `names` whose walk to `aim` passes the recent
+    deaths of its family (deathcells.standing_aim_refusal), from `positions`
+    (`_fetch_positions` rows). `deaths` None is an unread table: no refusal."""
+    out = {}
+    for name in names:
+        at = (positions or {}).get(name) or {}
+        why = deathcells.standing_aim_refusal(
+            (), deaths, {"map_id": at.get("map_id"), "x": at.get("pos_x"),
+                         "y": at.get("pos_y"), "z": at.get("pos_z")}, aim)
         if why:
             out[name] = why
     return out

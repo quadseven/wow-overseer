@@ -656,6 +656,7 @@ class ABankBagStepTakesTheFamilyToABanker(unittest.TestCase):
                 n: {"map_id": 1, "pos_x": 0.0, "pos_y": 0.0} for n in names
             },
             _fetch_bank_bag_facts=lambda names: list(bag_facts),
+            _own_bank_places=lambda names: {},
             _fetch_town=lambda name: types.SimpleNamespace(banker=at_banker),
             _outstanding_bank_moves=lambda names: outstanding,
             _current_travel_npc=lambda name: "banker" if at_banker else "",

@@ -41,7 +41,8 @@ SOUP, POUCH = 3371, 4496
 
 SCHEMA = """
 ATTACH ':memory:' AS acore_world;
-CREATE TABLE acore_world.creature (guid, id, map, position_x, position_y);
+CREATE TABLE acore_world.creature (guid, id, map, position_x, position_y,
+  position_z);
 CREATE TABLE acore_world.creature_template (entry, name, faction, npcflag);
 CREATE TABLE acore_world.factiontemplate_dbc (ID, EnemyGroup);
 CREATE TABLE acore_world.game_event_creature (guid, eventEntry);
@@ -115,7 +116,8 @@ class World(unittest.TestCase):
         """A banker who also sells vials and pouches, so one world serves every read."""
         flags = towntrip.NPC_FLAG_BANKER | towntrip.NPC_FLAG_VENDOR
         self.db.execute(
-            "INSERT INTO acore_world.creature VALUES (?, ?, 0, ?, 0)", (spawn, spawn, x)
+            "INSERT INTO acore_world.creature VALUES (?, ?, 0, ?, 0, 0)",
+            (spawn, spawn, x),
         )
         self.db.execute(
             "INSERT INTO acore_world.creature_template VALUES (?, ?, ?, ?)",
