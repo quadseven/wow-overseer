@@ -37,9 +37,14 @@ WHOSE BAGS ARE A SOURCE, AND WHOSE ARE NOT.
     list rather than silently skipped.
   * A holder's never-dispose mark (`bag_pressure.owner_keeps`) keeps a
     piece out of the pool, exactly as it keeps it out of the equip pass.
-  * Nothing crosses a guild line. Bags route inside one guild; the guild
+  * Nothing crosses a guild line (`guildreach.reaches`, the rule the loot
+    policy asks too, #2215). Bags route inside one guild; the guild
     bank (holder `guild bank`, the label the bridge's own bank reads use)
     routes inside its own.
+  * A profession tool or a fishing pole is a tool and not gear, though its
+    template is a weapon, and stays (`held_as_tool`).
+  * A piece that came to its holder by a hand-over (`handed`) is not sent on,
+    so no piece goes round in a circle.
 
 ONE PIECE, ONE PROMISE. Members are considered in name order and a routed
 guid leaves the pool, so the same physical piece is never promised to two
@@ -67,6 +72,8 @@ from dataclasses import dataclass
 import bag_pressure
 import disposition
 import equipscore
+import guildreach
+import itemplan
 
 # The holder label the bridge's guild-bank reads already use
 # (_CRAFTER_GUILD_BANK_SQL: 'guild bank' AS holder).
@@ -129,8 +136,18 @@ def _same_guild(row: dict, guilds: dict, guild: str) -> bool:
     row's own guild column, which the same read fills from the same join)."""
     holder = str(row.get("holder") or "")
     if holder == BANK_HOLDER:
-        return _guild_of(row) == guild
-    return guilds.get(holder, _guild_of(row)) == guild
+        return guildreach.reaches(_guild_of(row), guild)
+    return guildreach.reaches(guilds.get(holder, _guild_of(row)), guild)
+
+
+def held_as_tool(row: dict) -> bool:
+    """Is this weapon a profession tool or a fishing pole (item plan R5)?"""
+    if disposition.tool_trades(_int(row.get("entry")), 0):
+        return True
+    return (
+        _int(row.get("item_class")) == equipscore.ITEM_CLASS_WEAPON
+        and _int(row.get("item_subclass")) == itemplan.FISHING_POLE_SUBCLASS
+    )
 
 
 # --- the gain a route names ----------------------------------------------------
@@ -300,7 +317,7 @@ def _spoken_items(wearers, worn, carried, book):
     return spoken
 
 
-def _routing_pool(carried, wearers, spoken):
+def _routing_pool(carried, wearers, spoken, handed=frozenset()):
     pool: list = []
     for holder, rows in carried.items():
         if holder != BANK_HOLDER and holder not in wearers:
@@ -309,6 +326,8 @@ def _routing_pool(carried, wearers, spoken):
             if bag_pressure.item_binding(row) != disposition.BIND_ON_EQUIP:
                 continue
             if _int(row.get("item_guid")) in spoken.get(holder, set()):
+                continue
+            if held_as_tool(row) or _int(row.get("item_guid")) in handed:
                 continue
             pool.append(row)
     return pool
@@ -423,6 +442,7 @@ def plan(
     tanks=(),
     book=None,
     barred=(),
+    handed=frozenset(),
 ):
     """Every cross-member upgrade in the guilds the rows describe.
 
@@ -437,6 +457,8 @@ def plan(
     `barred` is (wearer, item guid) pairs a piece is not planned for (#2245:
     the wearer had no bag room for it past the bound, gearroomwait.py). The
     piece goes to the next member it is an upgrade for, and a note says why.
+
+    `handed` is the guids that came to their holder by a hand-over: they stay.
     """
     members = list(wearer_rows or ())
     gear = list(gear_rows or ())
@@ -444,7 +466,7 @@ def plan(
     guilds, wearers, unjudged = _wearers(members, tanks)
     worn, carried, unjudged = _gear_by_holder(gear, bank, keep_names, guilds, unjudged)
     spoken = _spoken_items(wearers, worn, carried, book)
-    pool = _routing_pool(carried, wearers, spoken)
+    pool = _routing_pool(carried, wearers, spoken, frozenset(handed or ()))
     bars = _bars(barred, wearers, pool)
     routes = _routes_for(wearers, guilds, worn, carried, pool, book, bars)
     return Report(

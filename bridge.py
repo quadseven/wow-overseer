@@ -108,6 +108,7 @@ import guildpost
 import guildroute
 import gearfetch
 import gearrouting
+import guildreach
 import gearroomwait
 import gearroutingexec
 import gearroutingread
@@ -18084,7 +18085,9 @@ class Bridge(discord.Client):
         self._gear_room_waits = waits
         report = gearrouting.plan(wearers, gear_rows, bank_rows=bank_rows,
                                   keep_names=gearroutingread.KEEPS,
-                                  barred=gearroomwait.barred(waits))
+                                  barred=gearroomwait.barred(waits),
+                                  handed=await asyncio.to_thread(
+                                      _handed_over_guids, GEAR_HANDED_HOURS))
         # A PIECE IN THE GUILD BANK IS TAKEN OUT BY A MEMBER (#2504): the guild
         # bank pass, which owns the walk to the vault and its town slot lease,
         # reads these on its next turn.
@@ -42684,7 +42687,9 @@ _EPIC_ROSTER_SQL = (
     "SELECT name FROM overseer_roster WHERE family IS NOT NULL AND family <> ''"
 )
 _EPIC_GUILD_CLASSES_SQL = (
-    "SELECT DISTINCT c.name AS name, c.class AS class_id FROM characters c "
+    "SELECT DISTINCT c.name AS name, c.class AS class_id, "
+    "(SELECT g.guildid FROM guild_member g WHERE g.guid = c.guid) AS guild "
+    "FROM characters c "
     "WHERE c.name IN ({holes}) OR c.guid IN (SELECT gm.guid FROM guild_member gm "
     "WHERE gm.guildid IN (SELECT gm2.guildid FROM guild_member gm2 "
     "JOIN characters c2 ON c2.guid = gm2.guid WHERE c2.name IN ({holes})))"
@@ -42711,7 +42716,7 @@ def _fetch_guild_classes() -> frozenset:
 
 
 def _fetch_guild_members() -> list:
-    """(name, class_id) rows for the roster families and their guilds' members."""
+    """(name, class_id, guild) rows for the roster families and their guilds' members."""
     with _connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(_EPIC_ROSTER_SQL)
@@ -42751,10 +42756,14 @@ def _guild_wearers() -> tuple:
     at = time.monotonic()
     read_at = _RARE_WEARERS_READ.get("at")
     if read_at is None or at - read_at >= _EPIC_CLASSES_SECONDS:
-        names = sorted({str(row["name"]) for row in _fetch_guild_members()})
+        guilds = {str(row["name"]): row.get("guild")
+                  for row in _fetch_guild_members()}
+        names = sorted(guilds)
         worn = [row for row in _fetch_scored_gear(names)
                 if row.get("equipment_slot") is not None]
-        _RARE_WEARERS_READ.update(at=at, wearers=_fetch_wearers(names), worn=worn)
+        wearers = [dict(row, guild=guilds.get(str(row.get("name") or "")))
+                   for row in _fetch_wearers(names)]
+        _RARE_WEARERS_READ.update(at=at, wearers=wearers, worn=worn)
     return _RARE_WEARERS_READ["wearers"], _RARE_WEARERS_READ["worn"]
 
 
@@ -42775,6 +42784,14 @@ def _rare_wanted_by(holder: str, row: dict):
         log.exception("rare keep: cannot judge %s for the guilds, so it is kept",
                       row.get("name") or row.get("item_guid"))
         return None
+
+
+def _names_in_reach(holder: str, names) -> tuple:
+    """The `names` a hand-over from this holder can reach (guildreach, #2215),
+    by the guilds `_guild_wearers` read when the upgrade judge named them. No
+    read of its own: before that read every name stays."""
+    return guildreach.within_reach(
+        names, holder, _RARE_WEARERS_READ.get("wearers", ()))
 
 
 def _expected_auction_copper(holder: str, row: dict):
@@ -42913,6 +42930,7 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         dict(row, holder=holder),
         classes,
         upgrade=lambda item: _rare_wanted_by(holder, item),
+        reach=lambda names: _names_in_reach(holder, names),
         auction_value=lambda item: _expected_auction_copper(holder, item),
         enchanters=guild_enchanters,
         failed_listings=lambda item: _failed_listing_count(item),
@@ -44158,6 +44176,10 @@ GUILD_ROUTE_MAILBOX_CHECKS = int(os.environ.get("GUILD_ROUTE_MAILBOX_CHECKS", "2
 # The most hand-over rows the gear routing pass writes in one cycle (#2136);
 # 0 writes none, and every route is still decided and logged.
 GEAR_ROUTING_PER_PASS = int(os.environ.get("GEAR_ROUTING_PER_PASS", "10"))
+# How long a piece that came by a hand-over stays with its receiver before the
+# routing may move it again (#2215): a week, because a letter can wait days for
+# its receiver to reach a mailbox.
+GEAR_HANDED_HOURS = int(os.environ.get("GEAR_HANDED_HOURS", "168"))
 # How old the routing pass's vault routes may be when the guild bank pass
 # reads them (#2504): a few routing cycles, so a piece already gone is not asked for.
 GEAR_BANK_ROUTES_SECONDS = 1800.0
@@ -47060,6 +47082,28 @@ def _recent_route_keys(minutes: int) -> set:
                 return set()
             raise
         return {(row["target_name"], row["command"]) for row in cur.fetchall()}
+
+
+def _handed_over_guids(hours: int) -> frozenset:
+    """Item guids a give, a trade or a letter moved inside `hours`, whoever
+    asked for it. Only delivered rows count: a failed one moved nothing, and
+    `_recent_route_keys` covers one still waiting. A letter being collected
+    (`take-item`) is not a hand-over."""
+    with _connect() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                "SELECT command FROM overseer_command "
+                "WHERE kind IN ('give', 'trade', 'mail') AND status = 'delivered' "
+                "AND updated_at > NOW() - INTERVAL %s HOUR",
+                (int(hours),),
+            )
+        except pymysql.err.MySQLError as exc:
+            if exc.args and exc.args[0] in (1054, 1146):
+                return frozenset()
+            raise
+        found = (re.match(r"(?:guid|send item):(\d+)", str(row["command"]))
+                 for row in cur.fetchall())
+        return frozenset(int(m.group(1)) for m in found if m)
 
 
 def _insert_route(route) -> int:
