@@ -87,9 +87,11 @@ def all_on_eye(generated_at, tiles=None):
 
 
 def render_server(eye):
-    return render_server_reads({
-        "/api/eye": {"data": eye, "error": None, "loading": False, "at": 1},
-    })
+    return render_server_reads(
+        {
+            "/api/eye": {"data": eye, "error": None, "loading": False, "at": 1},
+        }
+    )
 
 
 def render_server_reads(reads):
@@ -583,7 +585,14 @@ class UpstreamCollapsed(unittest.TestCase):
 
 
 def _read(data, **over):
-    read = {"data": data, "error": None, "loading": False, "at": 1, "saved": False, "failures": 0}
+    read = {
+        "data": data,
+        "error": None,
+        "loading": False,
+        "at": 1,
+        "saved": False,
+        "failures": 0,
+    }
     read.update(over)
     return read
 
@@ -593,24 +602,35 @@ class SavedCopyHonesty(unittest.TestCase):
     """A saved copy and a failed refresh are not a live verdict (wow-overseer#4171)."""
 
     def _page(self, eye_over, live_over=None):
-        eye = all_on_eye(iso_seconds_ago(30), tiles=[{
-            "name": "map",
-            "live": True,
-            "frame_age_seconds": 1,
-            "frame_state": "fresh",
-            "frame_source": "frame",
-        }])
+        eye = all_on_eye(
+            iso_seconds_ago(30),
+            tiles=[
+                {
+                    "name": "map",
+                    "live": True,
+                    "frame_age_seconds": 1,
+                    "frame_state": "fresh",
+                    "frame_source": "frame",
+                }
+            ],
+        )
         live = whats_live_payload(checked_at=iso_seconds_ago(7200))
         upstream = {
-            "rows": [upstream_row("Core", "current", behind=0, checked_at=iso_seconds_ago(7200))],
+            "rows": [
+                upstream_row(
+                    "Core", "current", behind=0, checked_at=iso_seconds_ago(7200)
+                )
+            ],
             "checked_at": iso_seconds_ago(7200),
             "state": "ready",
         }
-        return render_server_reads({
-            "/api/eye": _read(eye, **eye_over),
-            "/api/v2/whats-live": _read(live, **(live_over or eye_over)),
-            "/api/v2/upstream": _read(upstream, **(live_over or eye_over)),
-        })
+        return render_server_reads(
+            {
+                "/api/eye": _read(eye, **eye_over),
+                "/api/v2/whats-live": _read(live, **(live_over or eye_over)),
+                "/api/v2/upstream": _read(upstream, **(live_over or eye_over)),
+            }
+        )
 
     def _assert_honest(self, out):
         # The eye was generated about 30s ago. A clock frozen at generated_at
@@ -628,7 +648,9 @@ class SavedCopyHonesty(unittest.TestCase):
         self._assert_honest(self._page({"saved": True}))
 
     def test_failed_refresh_keeps_the_last_answer_without_an_ok_tone(self):
-        self._assert_honest(self._page({"error": {"message": "HTTP 503"}, "failures": 1}))
+        self._assert_honest(
+            self._page({"error": {"message": "HTTP 503"}, "failures": 1})
+        )
 
 
 @needs_node
@@ -655,11 +677,13 @@ class MalformedPreview(unittest.TestCase):
             "checked_at": iso_seconds_ago(10),
             "state": "ready",
         }
-        out = render_server_reads({
-            "/api/eye": _read(eye),
-            "/api/v2/whats-live": _read(live),
-            "/api/v2/upstream": _read(upstream),
-        })
+        out = render_server_reads(
+            {
+                "/api/eye": _read(eye),
+                "/api/v2/whats-live": _read(live),
+                "/api/v2/upstream": _read(upstream),
+            }
+        )
         self.assertIn("Missing tier", out)
         self.assertIn("Missing pull request", out)
         self.assertIn("Missing upstream row", out)
