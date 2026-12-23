@@ -34,11 +34,19 @@ def walker(name, **over):
         "flightpoint",
         guildjobs.FlightpointWalk(
             kargath=guildjobs.Spot(
-                kind="creature", spawn=1234, map_id=0, x=-7800.0, y=-1100.0,
+                kind="creature",
+                spawn=1234,
+                map_id=0,
+                x=-7800.0,
+                y=-1100.0,
                 name="Kargath",
             ),
             thorium=guildjobs.Spot(
-                kind="creature", spawn=1235, map_id=0, x=-6900.0, y=-4500.0,
+                kind="creature",
+                spawn=1235,
+                map_id=0,
+                x=-6900.0,
+                y=-4500.0,
                 name="Thorium Point",
             ),
         ),
@@ -83,33 +91,25 @@ def state(far=None):
 class RecordedCase(unittest.TestCase):
     def test_the_held_destroy_gives_the_walk_the_pass(self):
         result = the_pass()
-        walks = [
-            s for s in result.steps if s.action == guildjobs.FLIGHTPOINT_ACTION
-        ]
+        walks = [s for s in result.steps if s.action == guildjobs.FLIGHTPOINT_ACTION]
         self.assertEqual(len(walks), 1)
         self.assertEqual(walks[0].holder, "Dreadlox")
         self.assertTrue(walks[0].said.startswith("Dreadlox goes to"))
         joined = "\n".join(result.notes)
-        self.assertIn(
-            "Dreadlox waits: 6 guild job steps per guild per pass", joined
-        )
+        self.assertIn("Dreadlox waits: 6 guild job steps per guild per pass", joined)
         self.assertIn(
             "Dreadlox starts the flight point walk instead of waiting", joined
         )
 
     def test_one_flight_point_walk_per_guild_and_pass(self):
         result = the_pass(late=2)
-        walks = [
-            s for s in result.steps if s.action == guildjobs.FLIGHTPOINT_ACTION
-        ]
+        walks = [s for s in result.steps if s.action == guildjobs.FLIGHTPOINT_ACTION]
         self.assertEqual(len(walks), 1)
         self.assertEqual(walks[0].holder, "Dreadlox")
 
     def test_a_running_bag_step_keeps_its_place(self):
         result = the_pass()
-        ran = [
-            s for s in result.steps if s.action == guildjobs.SEAT_DESTROY_ACTION
-        ]
+        ran = [s for s in result.steps if s.action == guildjobs.SEAT_DESTROY_ACTION]
         self.assertEqual(len(ran), 6)
 
 
