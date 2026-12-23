@@ -1736,6 +1736,56 @@ def member_errand_steps(names, wanting, at_counter, outstanding) -> dict:
     }
 
 
+# HOW LONG A MEMBER'S WALK TO A FAR BANKER MAY STAND (#2406). The module lets go
+# of a walk and leaves its text in the column, where it keeps every other errand
+# out, and the bridge is not told. The members' far walks that landed took 6 to
+# 10 minutes (dev realm, 2026-12-18 to 2026-12-22).
+MEMBER_WALK_SECONDS = 30 * 60
+MEMBER_WALK_KIND = "bank_walk"
+BANKER_ROLE = "banker"
+
+
+@dataclass(frozen=True)
+class MemberWalk:
+    """What to do with one member's travel column: hand `release` back if it
+    still stands there, then write `aim`. Empty is no write."""
+
+    release: str = ""
+    aim: str = ""
+
+
+def member_walk(
+    step: str, at_counter: bool, column: str, own: str, walked: float, place
+) -> MemberWalk:
+    """The column write for a member's own bank errand (#2406).
+
+    The module walks a character to the word `banker` only from within
+    townerrand.TOWN_SERVICE_YARDS, and to a place from anywhere on its map. So
+    `place` is the banker's own spot when it is further than that, "" when the
+    word will do, and None when it was not read. The word is what holds a member
+    at the counter, so it takes over for the last stretch.
+
+    `own` is the place this pass recorded writing, `walked` its age in seconds,
+    and only a column that still reads exactly `own` is given back: any other
+    text is another pass's errand. An unanswered row (BANK_ERRAND_HOLD) starts
+    no walk, and does not keep a walk that is over.
+    """
+    ours = own if own and column == own else ""
+    if step == BANK_ERRAND_RELEASE:
+        return MemberWalk(release=ours)
+    if ours:
+        if at_counter or place == "":
+            return MemberWalk(release=ours, aim=BANKER_ROLE)
+        # Written again on the next pass, not this one: the module must see the
+        # column change to walk the same place again.
+        return MemberWalk(release=ours if walked >= MEMBER_WALK_SECONDS else "")
+    if at_counter or step != BANK_ERRAND_AIM:
+        return MemberWalk()
+    if not place:
+        return MemberWalk(aim=BANKER_ROLE)
+    return MemberWalk(release=BANKER_ROLE if column == BANKER_ROLE else "", aim=place)
+
+
 def lines(moves):
     """One log line per move, for a person reading the pass afterwards.
 
