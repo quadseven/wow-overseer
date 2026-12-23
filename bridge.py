@@ -3799,7 +3799,12 @@ def _note_floor_why(name: str, why: str) -> None:
 
 def _forget_floor_why(name: str) -> None:
     """The member no longer stands at the floor: its reason leaves the store,
-    so a later hold is not explained by an old trip."""
+    so a later hold is not explained by an old trip. Only a name this process
+    holds a stored reason for is deleted, and only once; a member the store
+    never gave back causes no write, and a row like that ends by its hour on
+    its own."""
+    if name not in _FLOOR_WHY_STORED:
+        return
     _FLOOR_WHY_STORED.pop(name, None)
     _MEMO_WRITER.submit(_memo_job, _memo_delete, FLOOR_WHY_MEMO, name)
 

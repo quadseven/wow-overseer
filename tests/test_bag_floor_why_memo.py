@@ -138,6 +138,24 @@ class TheFloorReasonOutlivesARestart(unittest.TestCase):
         self.assertEqual(1, self.store.writes)
         self.assertEqual(1, self.store.deletes)
 
+    def test_a_member_who_was_never_at_the_floor_writes_nothing(self):
+        """A pass over members with room touches the store for none of them,
+        however many passes read them: a delete for a member the store never
+        gave back is a write for nothing."""
+        for _ in range(2):
+            self.bridge._note_bag_floor([GROG], {GROG: 8}, [], {GROG: 0})
+        self.assertEqual({}, self.bridge._BAG_FLOOR_WHY)
+        self.assertEqual({}, self.bridge._FLOOR_WHY_STORED)
+        self.assertEqual(0, self.store.writes)
+        self.assertEqual(0, self.store.deletes)
+
+    def test_a_second_pass_over_a_left_member_sends_no_second_delete(self):
+        self.note()
+        self.wall += MINUTE
+        self.bridge._note_bag_floor([GROG], {GROG: 8}, [], {GROG: 0})
+        self.bridge._note_bag_floor([GROG], {GROG: 8}, [], {GROG: 0})
+        self.assertEqual(1, self.store.deletes)
+
     def test_a_reason_deleted_before_the_restart_stays_gone(self):
         self.note()
         self.wall += MINUTE
