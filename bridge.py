@@ -27202,10 +27202,11 @@ class Bridge(discord.Client):
             book.quests.get(int(run.quest)), run.spot,
             now >= getattr(self, "_class_hunt_itemless_until", 0.0))
 
-    async def _class_party_tend_hunt(self, run, hunt) -> None:
+    async def _class_party_tend_hunt(self, run, hunt, state=None) -> None:
         """Read the leader's running hunt row, and write the next one when it is
         due (classparty.PartyHunt)."""
         now = time.monotonic()
+        mark = classparty.objective_mark(state)
         if hunt.row_id:
             verdict = await self._class_party_hunt_read(run, hunt)
             if verdict.state == classhunt.RUNNING:
@@ -27213,7 +27214,7 @@ class Bridge(discord.Client):
             log.info("class party: hunt row %d for %s's party: %s", hunt.row_id,
                      run.leader, verdict.said)
             self._class_party_hunt_marks(verdict, now)
-            hunt.ended(verdict, now)
+            hunt.ended(verdict, now, mark)
         if not hunt.due(now):
             return
         row = guildcorps.Row("job", hunt.command, "", classparty.SOURCE)
@@ -27221,6 +27222,8 @@ class Bridge(discord.Client):
         if not hunt.row_id:
             log.info("class party: no hunt row was written for %s's party", run.leader)
             hunt.command = ""
+            return
+        hunt.note(mark)
 
     async def _class_party_hunt_read(self, run, hunt):
         """The classhunt.Answer of the leader's running hunt row."""
@@ -27246,8 +27249,9 @@ class Bridge(discord.Client):
             state = await asyncio.to_thread(
                 _class_party_quest_state, run.leader, run.quest)
             if classparty.objective_done(state):
+                word = state.state if isinstance(state, classparty.QuestView) else state
                 log.info("class party: %s's %s is %s; the party is done", run.leader,
-                         run.title, state)
+                         run.title, word)
                 return True
             if not await asyncio.to_thread(_class_party_ask_live, run.ask_id):
                 log.info("class party: %s's ask for %s is over; the party ends",
@@ -27259,7 +27263,7 @@ class Bridge(discord.Client):
                          run.title)
                 run.outcome = "party timed out before quest credit"
                 return False
-            await self._class_party_tend_hunt(run, hunt)
+            await self._class_party_tend_hunt(run, hunt, state)
             if getattr(hunt, "stop_why", ""):
                 # NO HUNT CAN BRING THE ITEM HOME (#1375): the party ends with
                 # the reason, and the member makes room before it asks again.
@@ -39938,19 +39942,25 @@ def _spoken_for(rows) -> set:
 
 
 _CLASS_PARTY_QUEST_SQL = (
-    "SELECT s.status FROM character_queststatus s "
+    "SELECT s.status, s.mobcount1, s.mobcount2, s.mobcount3, s.mobcount4, "
+    "s.itemcount1, s.itemcount2, s.itemcount3, s.itemcount4, s.itemcount5, "
+    "s.itemcount6 FROM character_queststatus s "
     "JOIN characters c ON c.guid = s.guid "
     "WHERE c.name = %s AND s.quest = %s AND s.status IN (1, 3)"
 )
 
 
-def _class_party_quest_state(name: str, quest: int) -> str:
-    """classparty.COMPLETE, INCOMPLETE or GONE for one member's quest, from the
-    same table the class quest planner reads (classquest.LOG_SQL)."""
+def _class_party_quest_state(name: str, quest: int) -> classparty.QuestView:
+    """The leader's quest status and its kill and item counts, from the same
+    table the class quest planner reads (classquest.LOG_SQL). No row is GONE."""
     with _connect() as conn, conn.cursor() as cur:
         cur.execute(_CLASS_PARTY_QUEST_SQL, (name, int(quest)))
         row = cur.fetchone()
-    return classparty.quest_state(None if row is None else row["status"])
+    if row is None:
+        return classparty.QuestView(classparty.GONE, ())
+    return classparty.QuestView(
+        classparty.quest_state(row["status"]), classparty.mark_from_row(row)
+    )
 
 
 _CLASS_PARTY_STANDS_SQL = (
