@@ -101,9 +101,13 @@ class Pass:
         aim_error=None,
         active_steps=None,
         avoid_memos=None,
+        freed_markers=(),
     ):
         self.members = list(members)
         self.avoid_memos = dict(avoid_memos or {})
+        # The quests a questtickets pass has freed (#4540): what the bridge's
+        # freed read answers this pass.
+        self.freed_markers = frozenset(freed_markers)
         self.avoid_writes, self.avoid_drops = [], []
         self.ledger = dict(ledger or {})
         self.ledger_reasons = dict(ledger_reasons or {})
@@ -204,6 +208,7 @@ class Pass:
                 _share_family_quests=lambda *a: self.shared.append(a),
                 _retry_rows=lambda _holder, _source: list(self.retry_rows),
                 _death_avoid_memos=lambda: dict(self.avoid_memos),
+                _quester_freed_quests=lambda: self.freed_markers,
                 _memo_upsert=self._avoid_upsert,
                 _memo_delete=self._avoid_delete,
             ),
@@ -912,6 +917,66 @@ class TheQuesterDeathAvoidance(unittest.TestCase):
 
         self.assertEqual(run.avoid_writes, [])
         self.assertEqual(run.avoid_drops, ["Tahomi"])
+
+
+class TheFreedQuestsLift(unittest.TestCase):
+    """A questtickets pass frees a cold quest's rows under a freed_<quest>
+    marker (#4540). The quester memo loads once per process and is written
+    back whole every cycle, so the marker must lift the copy in memory on
+    the pass's own cycle, or the write-back holds the quest again for
+    another memo month and the free never happens."""
+
+    REASON = "requires item 8424, which no creature drops"
+
+    def test_a_freed_quest_leaves_the_memo_unless_the_ledger_says_broken(self):
+        # Mirra's rows were deleted by the free and her ledger answers
+        # nothing: her hold lifts. Pindle's ledger still says broken, so his
+        # hold stays: the marker must not lift a hold whose fresh failure
+        # has already re-registered the quest. Night Quester is not in the
+        # world tonight; the pass's own stale-memo cleanup walks members
+        # only, so the marker's lift is what reaches him.
+        run = Pass(
+            [quester(name="Mirra"), quester(name="Pindle")],
+            broken={
+                "Mirra": {4463: self.REASON},
+                "Pindle": {4463: self.REASON},
+                "Night Quester": {4463: self.REASON},
+            },
+            ledger={("Pindle", 4463): questers.LEDGER_BROKEN},
+            freed_markers={4463},
+        ).run()
+        self.assertEqual(run.broken_written["Mirra"], {})
+        self.assertEqual(run.broken_written["Pindle"], {4463: self.REASON})
+        self.assertEqual(run.broken_written["Night Quester"], {})
+
+    def test_no_freed_marker_leaves_the_backed_hold_standing(self):
+        # Before the free, the quest's broken rows still stand and back the
+        # memo: without a marker the hold is not lifted. (A hold with no
+        # ledger row behind it is cleared by the pass itself, marker or
+        # not — the stale-memo cleanup.)
+        run = Pass(
+            [quester(name="Mirra")],
+            broken={"Mirra": {4463: self.REASON}},
+            ledger={("Mirra", 4463): questers.LEDGER_BROKEN},
+        ).run()
+        self.assertEqual(run.broken_written["Mirra"], {4463: self.REASON})
+
+    def test_a_quester_not_in_the_world_is_lifted_too(self):
+        # The lift runs over the whole memo, not over the members: a quester
+        # offline on the free's night loses its hold the same as one abroad.
+        broken = {"Night Quester": {4463: self.REASON}}
+        bridge._drop_freed_holds(broken, frozenset({4463}), {})
+        self.assertEqual(broken, {"Night Quester": {}})
+
+    def test_a_fresh_failure_keeps_its_new_hold(self):
+        # The marker stands for a month, but the retry's fresh broken row
+        # re-registers the quest in the ledger: the ledger gate keeps the
+        # new hold, so the marker never lifts the same failure twice.
+        broken = {"Mirra": {4463: self.REASON}}
+        bridge._drop_freed_holds(
+            broken, frozenset({4463}), {("Mirra", 4463): questers.LEDGER_BROKEN}
+        )
+        self.assertEqual(broken, {"Mirra": {4463: self.REASON}})
 
 
 if __name__ == "__main__":

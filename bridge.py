@@ -23530,6 +23530,15 @@ class Bridge(discord.Client):
         if not members:
             log.info("questers: no quester is on the realm yet")
             return
+        # THE FREED QUESTS' LIFT (#4540): a questtickets pass may have freed
+        # a cold quest's rows since this process loaded its memos. The copy
+        # in memory is lifted here, on the pass's own cycle, before any
+        # per-quester use and before the write-back below would hold the
+        # quest again for another memo month. The ledger gate keeps a hold
+        # whose fresh failure has re-registered the quest broken.
+        freed = await asyncio.to_thread(_quester_freed_quests)
+        if freed:
+            _drop_freed_holds(self._quester_broken, freed, ledger)
         # The roster's aims, once for the pass: an aim on a held quest is
         # worked before nearer work (#3560). This is only an ordering hint, so
         # a transient read failure leaves every aim 0 and the pass keeps its
@@ -52114,6 +52123,39 @@ def _quester_memos_write(clock, broken: dict, now: float) -> None:
                          now, now + QUESTER_MEMO_SECONDS)
         else:
             _memo_delete(QUESTER_BROKEN_MEMO, name)
+
+
+def _quester_freed_quests() -> frozenset:
+    """The quests a questtickets pass has freed, from the freed_<quest>
+    markers under the quest_tickets kind (#4540).
+
+    Read every cycle, not once per process: the questers' broken memo loads
+    once per process and is written back whole every cycle, so a marker
+    written after this process's load must lift the copy in memory this
+    cycle, or the write-back holds the quest again for another memo month.
+    The kind's every other subject is another reader's (last_pass) and is no
+    free."""
+    freed = set()
+    for subject in _memo_read(questtickets.MEMO_KIND):
+        name = str(subject)
+        if name.startswith(questtickets.FREED_PREFIX):
+            tail = name[len(questtickets.FREED_PREFIX):]
+            if tail.isdigit():
+                freed.add(int(tail))
+    return frozenset(freed)
+
+
+def _drop_freed_holds(broken: dict, freed, ledger: dict) -> None:
+    """Lift every freed quest from every quester's held-broken memo, in
+    place, over the whole memo: a quester not in the world on the free's
+    night loses its hold the same as one abroad. The ledger gate keeps a
+    hold the ledger still says broken — a fresh failure after a free
+    re-registered the quest, and the marker that still stands must not lift
+    the same failure twice."""
+    for name, held in broken.items():
+        for qid in sorted(held):
+            if qid in freed and ledger.get((name, qid)) != questers.LEDGER_BROKEN:
+                held.pop(qid)
 
 
 def _online_guild_members() -> list:

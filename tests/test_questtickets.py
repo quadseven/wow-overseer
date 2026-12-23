@@ -1,12 +1,13 @@
 """One GitHub issue per broken quest (#926), through the real filing path."""
 
 import importlib
+import json
 import pathlib
 import re
 import sys
 import types
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 from _stub_modules import PYMYSQL, stub_modules
@@ -18,7 +19,7 @@ with stub_modules(pymysql=PYMYSQL):
     import questtickets as qt
 
 
-def row(quest, guid=7, name="Tharn", ticket=None, state=ql.BROKEN):
+def row(quest, guid=7, name="Tharn", ticket=None, state=ql.BROKEN, updated_at=None):
     return {
         "quest": quest,
         "guid": guid,
@@ -26,13 +27,30 @@ def row(quest, guid=7, name="Tharn", ticket=None, state=ql.BROKEN):
         "state": state,
         "reason": ql.FAILED_REASON,
         "ticket": ticket,
+        "updated_at": updated_at,
     }
 
 
 class Store:
-    def __init__(self, rows, last_pass=None):
+    def __init__(
+        self,
+        rows,
+        last_pass=None,
+        now=None,
+        holds=None,
+        freed=None,
+        lift_fails=False,
+        now_fails=False,
+    ):
         self.rows = rows
         self._last_pass = last_pass
+        self.now_value = now
+        self.now_fails = now_fails
+        self.holds = dict(holds or {})
+        self.freed = dict(freed or {})
+        self.lift_fails = lift_fails
+        # The free's order as the pass performed it: ("lift"|"record_freed"|"free", quest).
+        self.calls = []
 
     def broken(self):
         return [dict(r) for r in self.rows if r.get("state", ql.BROKEN) == ql.BROKEN]
@@ -51,6 +69,29 @@ class Store:
 
     def objectives(self, quest):
         return [{"guid": 7, "mobcount1": 3, "itemcount2": 1}]
+
+    def now(self):
+        if self.now_fails:
+            raise ValueError("the clock cannot be read")
+        return self.now_value
+
+    def freed_quests(self):
+        return dict(self.freed)
+
+    def lift(self, quest):
+        if self.lift_fails:
+            raise ValueError("a quester hold does not parse")
+        self.calls.append(("lift", quest))
+
+    def record_freed(self, quest, since):
+        # INSERT IGNORE: the statement always runs (the call is recorded);
+        # completing a free keeps the first marker's since.
+        self.calls.append(("record_freed", quest))
+        if quest not in self.freed:
+            self.freed[quest] = since
+
+    def free(self, quest):
+        self.calls.append(("free", quest))
 
     def take(self, quest, ticket):
         for r in self.rows:
@@ -807,6 +848,240 @@ class LoomClassification(unittest.TestCase):
             [self.kind(c) for c in self.criteria(text)], ["live", "code", "live"]
         )
         self.assertTrue(self.PROOF_RE.search(self.sections(text)["What"]))
+
+
+class TheColdQuestsAreFreed(unittest.TestCase):
+    """A waiting quest whose every row's verdict is older than COLD_DAYS days
+    is not filed: its rows are freed for the questers to try again (#4540).
+    dir-wow's rule of 2026-12-23 02:57Z: a reason older than 14 days is not
+    filed, and only a fresh failure of the same kind makes a ticket."""
+
+    DAY0 = datetime(2027, 2, 3, 12, 0, 0)
+    UNSOURCED = "requires item 8424, which no creature drops"
+
+    def cold(self, quest, guid=7, name="Tharn", age_days=30):
+        return row(quest, guid, name, updated_at=self.DAY0 - timedelta(days=age_days))
+
+    def hold(self, quest):
+        return json.dumps({str(quest): self.UNSOURCED, "_stall_clock": 3441})
+
+    def store(self, rows, holds=(), freed=None, lift_fails=False, now_fails=False):
+        self.github = FakeGitHub()
+        return Store(
+            rows,
+            now=self.DAY0,
+            holds=holds,
+            freed=freed,
+            lift_fails=lift_fails,
+            now_fails=now_fails,
+        )
+
+    def run_pass(self, store):
+        return qt.run(store, qt.Client(self.github), (), "")
+
+    def test_a_cold_quest_is_freed_and_not_filed(self):
+        store = self.store([self.cold(1)], holds=[("Bromli", self.hold(1))])
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 0)
+        self.assertEqual(self.github.issues(), [])
+        # The free's order: every lift, then the marker, then the rows, so a
+        # break never leaves rows gone while a hold or the memory copy stands.
+        self.assertEqual(store.calls, [("lift", 1), ("record_freed", 1), ("free", 1)])
+        self.assertEqual(store.freed[1], self.DAY0)
+
+    def test_one_fresh_row_blocks_the_free_and_the_quest_files(self):
+        store = self.store(
+            [
+                self.cold(1, 7, "Bromli"),
+                row(1, 8, "Mirra", updated_at=self.DAY0 - timedelta(days=1)),
+            ],
+            holds=[("Bromli", self.hold(1))],
+        )
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(store.calls, [])
+
+    def test_a_row_with_no_read_age_counts_fresh(self):
+        # The gate frees only on readable evidence: a fixture row (or a row
+        # the realm cannot date) is never cold, so nothing old is filed
+        # differently and nothing is freed on a guess.
+        store = self.store([row(1)], holds=[("Bromli", self.hold(1))])
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(store.calls, [])
+
+    def test_a_freed_quest_that_fails_again_files_even_when_cold(self):
+        # The marker's promise: the failure that comes back after a free
+        # files ahead of the age gate, whenever it is newer than the free.
+        since = self.DAY0 - timedelta(days=20)
+        store = self.store(
+            [self.cold(1, age_days=19)],
+            freed={1: since},
+        )
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(store.calls, [])
+
+    def test_a_failure_in_the_markers_own_second_files(self):
+        # The equal second falls on the filing side: a verdict written in the
+        # marker's own second cannot be ordered against it, and filing is
+        # the side that never turns a persistent break into a silent monthly
+        # re-free.
+        store = self.store([row(1, updated_at=self.DAY0)], freed={1: self.DAY0})
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(store.calls, [])
+
+    def test_a_free_that_never_finished_is_completed(self):
+        # A break between the marker and the DELETE leaves the cold rows
+        # standing under a live marker. The next pass finishes the free and
+        # keeps the first marker's since (INSERT IGNORE).
+        since = self.DAY0 - timedelta(days=5)
+        store = self.store(
+            [self.cold(1)], holds=[("Bromli", self.hold(1))], freed={1: since}
+        )
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], 0)
+        self.assertEqual(store.calls, [("lift", 1), ("record_freed", 1), ("free", 1)])
+        self.assertEqual(store.freed[1], since)
+
+    def test_the_two_budgets_are_separate(self):
+        rows = [self.cold(q, 7, "Bromli") for q in range(1, 7)]
+        rows += [row(q) for q in range(7, 13)]
+        store = self.store(rows, holds=[("Bromli", self.hold(q)) for q in range(1, 6)])
+        done = self.run_pass(store)
+        self.assertEqual(done["filed"], qt.MAX_PER_PASS)
+        self.assertEqual(len(self.github.issues()), qt.MAX_PER_PASS)
+        self.assertEqual([q for op, q in store.calls if op == "lift"], [1, 2, 3, 4, 5])
+        self.assertNotIn(("free", 6), store.calls)
+        self.assertIsNone(store.rows[5]["ticket"])
+        self.assertIsNone(store.rows[11]["ticket"])
+
+    def test_a_lift_that_fails_skips_the_quest_and_files_the_fresh_ones(self):
+        store = self.store(
+            [self.cold(1), row(2)],
+            holds=[("Bromli", self.hold(1))],
+            lift_fails=True,
+        )
+        with self.assertLogs("questtickets", level="INFO") as seen:
+            done = self.run_pass(store)
+        self.assertEqual(done["filed"], 1)
+        self.assertEqual(store.calls, [])
+        self.assertIsNone(store.rows[0]["ticket"])
+        self.assertEqual(
+            len([r for r in seen.records if "quest 1" in r.getMessage()]), 1
+        )
+
+    def test_a_clock_read_failure_files_and_frees_nothing(self):
+        # A failed read: nothing filed and nothing freed this night, one log
+        # line, from the loop's except.
+        store = self.store(
+            [self.cold(1), row(2)],
+            holds=[("Bromli", self.hold(1))],
+            now_fails=True,
+        )
+        with self.assertRaises(ValueError):
+            self.run_pass(store)
+        self.assertEqual(self.github.issues(), [])
+        self.assertEqual(store.calls, [])
+
+    def test_freed_quests_read_what_the_store_answers(self):
+        cur = mock.Mock()
+        cur.fetchall.return_value = [
+            {"subject": "freed_4463", "since": 5.0, "since_at": self.DAY0},
+            {"subject": "last_pass", "since": 1.0, "since_at": self.DAY0},
+        ]
+        store = qt.SqlStore(cur)
+        freed = store.freed_quests()
+        self.assertEqual(freed, {4463: self.DAY0})
+        self.assertIn(qt.FREED_SQL, [c.args[0] for c in cur.execute.call_args_list])
+        self.assertEqual(
+            cur.execute.call_args_list[-1].args[1],
+            (qt.MEMO_KIND, "freed_%"),
+        )
+
+
+class TheFreeQueries(unittest.TestCase):
+    """The free's SQL and the hold-value shape, pinned."""
+
+    def test_the_free_reads_and_writes_the_memo_by_exact_subjects(self):
+        # The kind's older readers bear the subject "last_pass"; the marker's
+        # reader is the repair's own, the one LIKE on the kind.
+        self.assertIn("WHERE kind = %s AND subject = %s", qt.LAST_PASS_SQL)
+        self.assertIn("INSERT IGNORE INTO overseer_bridge_memo", qt.RECORD_FREED_SQL)
+        self.assertIn("subject LIKE %s", qt.FREED_SQL)
+        # The marker's expiry is the database's own clock, as its since is:
+        # the pod's clock never decides what the store keeps.
+        self.assertIn("expires > UNIX_TIMESTAMP()", qt.FREED_SQL)
+        self.assertIn("FROM_UNIXTIME(since)", qt.FREED_SQL)
+        self.assertEqual(qt.FREED_PREFIX, "freed_")
+        self.assertEqual(qt.QUESTER_MEMO_KIND, "quester_broken")
+        self.assertEqual(qt.QUESTER_CLOCK_KEY, "_stall_clock")
+        self.assertIn(
+            "DELETE FROM overseer_quest_ledger WHERE quest = %s AND state = %s",
+            qt.FREE_SQL,
+        )
+        # The delete is state-scoped: a quest's completed rows survive a free.
+        self.assertIn("AND state = %s", qt.FREE_SQL)
+
+    def test_the_lifted_value_keeps_the_clock_key_or_empties_the_row(self):
+        two = {"4463": "requires item 8424", "4464": "also held", "_stall_clock": 3441}
+        self.assertEqual(
+            qt.lifted_value(4463, two), {"4464": "also held", "_stall_clock": 3441}
+        )
+        # A memo left holding only the bridge's clock key holds no quest and
+        # loses its row; an empty value loses it the same.
+        self.assertIsNone(qt.lifted_value(1, {"1": "x", "_stall_clock": 3441}))
+        self.assertIsNone(qt.lifted_value(1, {"1": "x"}))
+        self.assertIsNone(qt.lifted_value(1, {}))
+        # A quest the memo does not hold leaves the value as it is.
+        untouched = {"4463": "requires item 8424", "_stall_clock": 3441}
+        self.assertEqual(qt.lifted_value(1, untouched), untouched)
+        with self.assertRaises(ValueError):
+            qt.lifted_value(1, "not a memo value")
+
+    def test_the_lift_parses_every_hold_and_skips_the_unheld(self):
+        cur = mock.Mock()
+        cur.fetchall.return_value = [
+            {
+                "subject": "Bromli",
+                "value": json.dumps({"1": "x", "_stall_clock": 3441}),
+            },
+            {
+                "subject": "Fizzik",
+                "value": json.dumps({"2": "y", "_stall_clock": 3441}),
+            },
+        ]
+        store = qt.SqlStore(cur)
+        self.assertEqual(store.lift(1), 1)
+        writes = [
+            c for c in cur.execute.call_args_list if c.args[0].startswith("UPDATE")
+        ]
+        deletes = [
+            c for c in cur.execute.call_args_list if c.args[0].startswith("DELETE")
+        ]
+        self.assertEqual(len(writes), 0)
+        self.assertEqual(len(deletes), 1)
+
+    def test_the_lift_raises_on_an_unparsable_hold(self):
+        cur = mock.Mock()
+        cur.fetchall.return_value = [
+            {"subject": "Bromli", "value": "not json"},
+            {"subject": "Fizzik", "value": json.dumps({"1": "x"})},
+        ]
+        store = qt.SqlStore(cur)
+        with self.assertRaises(ValueError):
+            store.lift(1)
+        # Every hold is parsed before the first write, so a bad value frees
+        # nothing that night.
+        self.assertEqual(
+            [
+                c
+                for c in cur.execute.call_args_list
+                if not c.args[0].startswith("SELECT")
+            ],
+            [],
+        )
 
 
 if __name__ == "__main__":
