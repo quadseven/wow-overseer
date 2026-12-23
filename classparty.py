@@ -651,10 +651,10 @@ class Board:
     def refuse_road(self, run, members=None) -> None:
         """Keep members' refused roads: their quest, level and map when the
         module refused the way for good (refused_road_members). The road stays
-        refused until the member's level or map is not these (#2071), not for
-        as long as a cooldown lasts: a cooldown ran out, and the member asked
-        again from the same place, three hours apart, with the same road
-        under it."""
+        refused at that quest, level and map (#2071). A different map lifts
+        the hold temporarily; a different level forgets it. A cooldown is not
+        enough: a member asked again from the same place, three hours apart,
+        with the same road under it."""
         names = (run.leader,) if members is None else tuple(members)
         for name in names:
             context = run.route_context.get(name)
@@ -668,16 +668,16 @@ class Board:
 
     def road_refused(self, helps) -> set:
         """The members among `helps` still on the road that was refused for
-        them. A member whose level or map changed is let go. A different quest
-        does not erase the old road: that member may still answer it as a helper."""
+        them. A level change forgets the refusal. A different map or quest
+        lifts the hold without erasing the old road."""
         held = set()
         for h in helps:
             road = self._roads.get(h.member)
             if road is None:
                 continue
-            if road[1:] != (int(h.level), int(h.map_id)):
+            if road[1] != int(h.level):
                 del self._roads[h.member]
-            elif road[0] == int(h.move.quest):
+            elif road[2] == int(h.map_id) and road[0] == int(h.move.quest):
                 held.add(h.member)
         return held
 
@@ -695,10 +695,11 @@ class Board:
                 continue
             level = int(mate.member.level)
             map_id = int(mate.member.map_id)
-            if road[1:] != (level, map_id):
+            if road[1] != level:
                 del self._roads[name]
                 continue
-            refused.setdefault(road[0], set()).add(name)
+            if road[2] == map_id:
+                refused.setdefault(road[0], set()).add(name)
         if now is not None:
             known = {mate.name for mate in mates}
             for (quest, name), _until in self._missed.items():

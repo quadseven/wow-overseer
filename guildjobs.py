@@ -118,6 +118,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import attunestep
+import flightseat
 import boatqueue
 import campaignplan
 import classask
@@ -468,6 +469,11 @@ BAG_ACTION = "bag"
 # the bag floor leaves loot on the corpse every kill until it is relieved.
 SEAT_SELL_ACTION = "seat-sell"
 SEAT_BANK_ACTION = "seat-bank"
+# A walk to a banker ends this near its spawn. The module's own place radius is
+# 20 yards, and a banker answers within about 8 (the interaction distance and
+# the two bodies). Not nearer: members stand 6 yards from the bankers behind the
+# counters of Ironforge and Orgrimmar, and none was read closer (#3745).
+BANKER_NEAR = 6.0
 SEAT_DESTROY_ACTION = "seat-destroy"
 # Why the plan destroys a stack, said on the step and so in the log (#2607).
 SEAT_DESTROY_WHY = (
@@ -477,6 +483,16 @@ SEAT_DESTROY_WHY = (
 # plan's own trigger (itemplan.TRIGGER_FREE), written here because this module
 # does not import the plan; tests/test_guild_seat_bags.py holds the two equal.
 SEAT_LOOP_FREE = 10
+# THE BAG LOOP HAS ITS OWN ALLOWANCE PER GUILD PER PASS (#2611), for the reason
+# gear and the rank walks have. It counted against STEPS_PER_GUILD, the 4 steps a
+# guild's post, sales, fields and doors share, and members with a class quest are
+# planned first. A refused seat writes no row, so nothing cools down and the same
+# step is refused again. Read in the bridge log of 2026-12-21 21:27 to 2026-12-22
+# 20:37: in the two guilds with raid seats the median pass held 12 and 14.5 seats on
+# a bag step and started 2 or 3. Still a bound: a step writes at most MAX_SALES or
+# SEAT_BANK_VISIT rows and one walk.
+SEAT_BAG_ACTIONS = frozenset({SEAT_SELL_ACTION, SEAT_BANK_ACTION, SEAT_DESTROY_ACTION})
+SEAT_BAG_STEPS_PER_GUILD = 6
 # Deposits one banker visit carries (bank.VISIT_LIMIT's order of size).
 SEAT_BANK_VISIT = 12
 LEVEL_TRANSIENT_RETRY_MINUTES = 5
@@ -781,6 +797,8 @@ class Member:
     # The raid seat's Molten Core attunement at Lothos Riftwaker (Attune, set
     # by with_attunement from attunestep.seat_moves, #4091), None for nothing.
     attune: object = None
+    # Its walk to learn Thorium Point (FlightpointWalk, #765), None for nothing.
+    flightpoint: object = None
     # Class reagent item entries used by known spells (classreagents.py, #2622),
     # kept out of vendor sales alongside SOUL_SHARD.
     reagent_entries: frozenset = frozenset()
@@ -898,6 +916,9 @@ class JobsPlan:
     notes: tuple = ()
     # One line per member that did not walk for gear this pass, and why.
     gear_holds: tuple = ()
+    # (seat, source, retrygate.Hold) per bag step the retry gate holds
+    # (seat_bag_holds); the bridge logs each once.
+    bag_holds: tuple = ()
     # name -> plain reason an owed class quest was not offered this pass.
     class_holds: dict = field(default_factory=dict)
     # guild -> {"focus", "members", "craft", "farm", "gathering"} (GUILD_FOCUS)
@@ -1142,17 +1163,39 @@ def retry_passing(source) -> frozenset:
     return frozenset()
 
 
+# The walk to a banker is here since #2611: the way to one banker crossed the
+# other side's ground, and the gate kept the seat from every banker for six
+# hours. Read on 2026-12-22: refused at 09:41, stopped at 10:48 on the way to
+# another banker, with 293 minutes left.
+TARGETED_ACTIONS = frozenset(
+    {classquest.ACTION, classquest.ACTION + "-walk", SEAT_BANK_ACTION + "-walk"}
+)
+
+
 def retry_targeted(source) -> frozenset:
     """The refusals that are about the step's target, not the member, for a
     step whose first row is `source`: the shared retry gate (retrygate.hold)
     keeps each of them with the command that drew it (#4431). A class quest's
     hunt and walk rows: the spawn refusals (classquest.SPAWN_REFUSALS) the
     planner itself moves to another pack on (refused_marks), so the moved
-    hunt is asked at once. Empty for every other source, which the gate keys
-    on the source alone."""
-    if action_of(source) in (classquest.ACTION, classquest.ACTION + "-walk"):
+    hunt is asked at once. A raid seat's walk to a banker: the same words, so
+    another banker is asked at once. Empty for every other source, which the
+    gate keys on the source alone."""
+    if action_of(source) in TARGETED_ACTIONS:
         return classquest.SPAWN_REFUSALS
     return frozenset()
+
+
+def retry_hold(source, command, rows):
+    """The shared retry gate's hold on a step whose first row is `source` and
+    `command`, or None. The one rule for the bridge, which asks it before it
+    writes the step (_retry_held), and for the plan (bridge_hold)."""
+    return retrygate.hold(
+        rows,
+        passing=retry_passing(source),
+        command=command,
+        targeted=retry_targeted(source),
+    )
 
 
 def _refused_for_room(r) -> bool:
@@ -2345,6 +2388,67 @@ def attune_cross_step(m, recent):
         ),
         goal=classquest.CONTINENTS[there],
     )
+
+
+# A RAID SEAT LEARNS THE FLIGHT POINT THORIUM POINT (#765): flightseat names the
+# seats that may go now, this makes the one step each takes next. It stands
+# before the walk to Lothos, which leads a seat without the flight point to the
+# south side of the mountain. One step for each guild and pass, so two passes
+# can never start more walks than flightseat has room for.
+FLIGHTPOINT_ACTION = "flightpoint"
+FLIGHTPOINT_CROSS_ACTION = FLIGHTPOINT_ACTION + "-cross"
+FLIGHTPOINT_STEPS_PER_GUILD = 1
+
+
+@dataclass(frozen=True)
+class FlightpointWalk:
+    kargath: Spot
+    thorium: Spot
+
+
+def with_flightpoint(members, names, walk) -> list:
+    """The members, each named in `names` given `walk`."""
+    return [replace(m, flightpoint=walk) if m.name in names else m for m in members]
+
+
+def flightpoint_step(m, recent, cap, far=None):
+    """The seat's next step toward Thorium Point's flight master, or None: the
+    crossing, the walk to Kargath, or from beside Kargath the last walk."""
+    w = m.flightpoint
+    if w is None or m.map_id is None:
+        return None
+    if not (m.online and m.alive and not m.in_combat and not m.follows):
+        return None
+    here, there = int(m.map_id), int(w.kargath.map_id)
+    if here != there:
+        if here not in classquest.CONTINENTS or there in class_walls(m.name, recent):
+            return None
+        if crossing_cooling(m.name, recent):
+            return None
+        goal, source = classquest.CONTINENTS[there], FLIGHTPOINT_CROSS_ACTION
+        command = classquest.cross_command(there)
+    else:
+        last = _near(m, w.kargath, flightseat.KARGATH_YARDS)
+        spot = w.thorium if last else w.kargath
+        if far is not None and _far_class_walk(m, spot, cap) and not far.take(m.name):
+            return None
+        goal, command = spot.name, spot.command + _cap_word(cap)
+        source = FLIGHTPOINT_ACTION + ("-walk" if last else "-kargath-walk")
+        if not last:
+            command += " stay:%d" % flightseat.KARGATH_STAY_SECONDS
+    return guildcorps.Step(
+        m.name,
+        FLIGHTPOINT_ACTION,
+        flightseat.NODE,
+        "%s goes to %s to learn the flight point Thorium Point" % (m.name, goal),
+        rows=(guildcorps.Row("job", command, "", source_for(source, m.name)),),
+        goal=goal,
+    )
+
+
+def raid_seat_step(m, recent, cap, far=None):
+    """The flight point Thorium Point first, then the Molten Core attunement."""
+    return flightpoint_step(m, recent, cap, far) or attune_step(m, recent, cap, far)
 
 
 def attune_step(m, recent, cap, far=None):
@@ -4956,20 +5060,40 @@ def seat_loop_first(m, kept, recent, cap):
     banks. The seat read nothing of this before: the guild job read held only
     stacks a vendor buys, the sale rung asked at a quarter of the bags free,
     and no pass planned a deposit for a seat at all. Never a give, never a
-    grant: the loop only moves what the seat already carries."""
-    if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
-        return None
-    if not _cooling(m, SEAT_DESTROY_ACTION, recent):
-        step = _seat_destroy_step(m, kept, recent)
-        if step is not None:
+    grant: the loop only moves what the seat already carries.
+
+    A rung the bridge would hold (bridge_hold) is passed over like one that
+    is cooling (#2611). It was planned, took one of the guild's bag steps and
+    wrote nothing, and the rungs below it were never reached."""
+    for step in _seat_rungs(m, kept, recent, cap):
+        if bridge_hold(m, step, recent) is None:
             return step
-    if not _cooling(m, SEAT_SELL_ACTION, recent):
-        step = _seat_sell_step(m, kept, cap)
-        if step is not None:
-            return step
-    if not _cooling(m, SEAT_BANK_ACTION, recent):
-        return _seat_bank_step(m, cap)
     return None
+
+
+def _seat_rungs(m, kept, recent, cap):
+    """The seat's bag steps that are due and not cooling, first rung first."""
+    if not (m.plan_sales or m.plan_bank or m.plan_destroy) or not _seat_ready(m):
+        return
+    for action, build in (
+        (SEAT_DESTROY_ACTION, lambda: _seat_destroy_step(m, kept, recent)),
+        (SEAT_SELL_ACTION, lambda: _seat_sell_step(m, kept, cap)),
+        (SEAT_BANK_ACTION, lambda: _seat_bank_step(m, cap)),
+    ):
+        step = None if _cooling(m, action, recent) else build()
+        if step is not None:
+            yield step
+
+
+def seat_bag_holds(m, kept, recent, cap) -> list:
+    """(seat, source, hold) for each due rung seat_loop_first passed over. The
+    bridge is not asked for such a step, so it logs the hold from here."""
+    held = []
+    for step in _seat_rungs(m, kept, recent, cap):
+        hold = bridge_hold(m, step, recent)
+        if hold is not None:
+            held.append((m.name, retrygate.first_source(step), hold))
+    return held
 
 
 def _spot_step(member, spot, action, cap, said):
@@ -5766,7 +5890,9 @@ def _plan_counters():
             "pet",
             "escape",
             "attune",
+            "flightpoint",
             "standing",
+            "seatbag",
         )
     }
 
@@ -6221,7 +6347,7 @@ def _finish_plan(inputs, state):
     """Attach owed-quest holds and return the complete immutable plan."""
     all_members = [m for m in _all_plan_members(inputs) if m.name not in state.left_out]
     owing = inputs.owing or classquest.Owing()
-    owed, released, yields = {}, {}, []
+    owed, released, yields, bag_holds = {}, {}, [], []
     for m in all_members:
         with _own_error_only(m.name, inputs, state):
             held, let_go = owed_members(
@@ -6236,6 +6362,7 @@ def _finish_plan(inputs, state):
             yields += class_yields([m], inputs.classes, inputs.recent)
             owed.update(held)
             released.update(let_go)
+            bag_holds += seat_bag_holds(m, inputs.kept, inputs.recent, inputs.cap)
     state.class_holds = _class_hold_reasons(
         all_members,
         [c for c in inputs.family_candidates if c.name not in state.left_out],
@@ -6265,6 +6392,7 @@ def _finish_plan(inputs, state):
         doors=inputs.doors,
         notes=tuple(state.notes),
         gear_holds=tuple(state.gear_holds),
+        bag_holds=tuple(bag_holds),
         class_holds=state.class_holds,
         focus=state.tally,
         helps=tuple(state.helps),
@@ -7021,7 +7149,9 @@ def _allowance(step, counters, per_guild, looping=None):
     TRAIN_STEPS_PER_GUILD for trainer walks, PVP_STEPS_PER_GUILD for PvP queues and honor buys,
     CROSS_STEPS_PER_GUILD for a level step's boat or zeppelin, and
     guildlevel.STEPS_PER_GUILD for walks out of an outgrown zone, and
-    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing). A hearth or
+    ATTUNE_STEPS_PER_GUILD for the walk to Lothos (not a crossing),
+    FLIGHTPOINT_STEPS_PER_GUILD for the walks to Thorium Point, and
+    SEAT_BAG_STEPS_PER_GUILD for a raid seat's bag loop. A hearth or
     a level walk (not a crossing) of a member in `looping` (the pass's death
     loops, name -> deathloop.Loop) is ESCAPE_STEPS_PER_GUILD's. A crossing
     given one of the realm's counted slots is started against none (_Boats)."""
@@ -7034,6 +7164,10 @@ def _allowance(step, counters, per_guild, looping=None):
         return counters["escape"], ESCAPE_STEPS_PER_GUILD
     if step.action == ATTUNE_ACTION and not _rides_across(step):
         return counters["attune"], ATTUNE_STEPS_PER_GUILD
+    if step.action == FLIGHTPOINT_ACTION and not _rides_across(step):
+        return counters["flightpoint"], FLIGHTPOINT_STEPS_PER_GUILD
+    if step.action in SEAT_BAG_ACTIONS:
+        return counters["seatbag"], SEAT_BAG_STEPS_PER_GUILD
     if step.action == ROOM_ACTION:
         return counters["room"], ROOM_STEPS_PER_GUILD
     if step.action == restsupply.ACTION:
@@ -7232,10 +7366,10 @@ def _instead_line(m, step, refused) -> str:
 
 
 # A MEMBER THAT STANDS STILL HAS A SMALL ALLOWANCE OF ITS OWN (#4431). The rung
-# below a held class step is mostly a bag trip, counted against STEPS_PER_GUILD,
-# the 4 steps a guild's sales, bank trips, post, fields and doors share. In the
-# replayed pass those 4 were used before three of its four held members were
-# asked, so each stood on. A member that has stood standstill.STILL_MINUTES
+# below a held class step is mostly a bag trip, counted then against
+# STEPS_PER_GUILD (now SEAT_BAG_STEPS_PER_GUILD, #2611). In the replayed pass
+# those 4 were used before three of its four held members were asked, so each
+# stood on. A member that has stood standstill.STILL_MINUTES
 # starts that step here once every other member has been planned. Still a bound:
 # this many per guild and pass, never a crossing, and a far walk takes one of
 # the realm's far walk slots left.
@@ -7861,9 +7995,9 @@ def _member_step(
     )
     if found is not None:
         return found
-    # THE MOLTEN CORE ATTUNEMENT (#4091): after what keeps the seat playing,
+    # THE RAID SEAT'S WALKS (#765, #4091): after what keeps the seat playing,
     # before its trades, PvP, post and ordinary job.
-    step = attune_step(m, recent, cap, far)
+    step = raid_seat_step(m, recent, cap, far)
     if step is not None:
         return step, step.said, _join(quest_note, supply_note), gear_note
     found, cap_note = _trade_errands(
@@ -8251,8 +8385,8 @@ def death_loop_onward(m, loop, world, recent, cap, *, avoided_zones=()):
 
 def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, recent):
     """A capped member's side's fitting hubs, home's map and ground first then
-    any other fitting hub, outside the loop's zone, not roamer-blocked and not
-    one whose way has killed it (deadly_hub_note), taxi node first; or None.
+    any other fitting hub, outside the loop's zone and the avoided zones, not
+    roamer-blocked and not one whose way has killed it (deadly_hub_note), taxi node first; or None.
     Both paths build the same walk row: this returns a Choice the existing tail
     below turns into a `walk-to-spawn` row."""
     team = guildlevel.side_of(m.race)
@@ -8272,6 +8406,14 @@ def _capped_hub_choice(m, loop, world, bands, opens, home_zone, avoided_zones, r
         nodes,
         easier=True,
     )
+    avoided = _level_avoid(loop, avoided_zones)
+    roamers = _roamers(world, m)
+    fitting = [
+        f
+        for f in fitting
+        if f.hub.zone_id not in avoided
+        and not guildlevel.roamer_why(guildlevel.LEVEL_CAP, f.hub.zone_id, roamers)
+    ]
     home = [
         f
         for f in fitting
@@ -9258,7 +9400,8 @@ def retry_held(m, step, recent) -> str:
     merged with the command's own, as the bridge reads them. A source with
     nothing targeted (a crossing) is read only when the step asks again what
     the newest row asked, as before. Other planners' steps (their own short
-    clocks, profession_pace) are not read here."""
+    clocks, profession_pace) are not read here; a raid seat's bag loop asks
+    the gate itself, rung by rung (seat_loop_first)."""
     if getattr(step, "action", "") != classquest.ACTION:
         return ""
     return _gate_line(m, step, recent)
@@ -9267,32 +9410,45 @@ def retry_held(m, step, recent) -> str:
 def _gate_line(m, step, recent) -> str:
     """The retry gate's line for the step's first source, whoever planned it
     (retry_held), "" when the gate lets it go."""
-    source = retrygate.first_source(step)
-    action = action_of(source)
-    if not action or source != source_for(action, m.name):
+    source, command = retrygate.first_source(step), retrygate.first_command(step)
+    rows = _gate_rows(m.name, source, command, recent)
+    if not rows or (not retry_targeted(source) and rows[0]["command"] != command):
         return ""
+    hold = retry_hold(source, command, rows)
+    return hold.line(m.name, source) if hold is not None else ""
+
+
+def bridge_hold(m, step, recent):
+    """The hold the bridge will find on this step at its start, or None: its
+    own rule (retry_hold) on the same rows, read from this pass's recent
+    ones."""
+    source, command = retrygate.first_source(step), retrygate.first_command(step)
+    rows = _gate_rows(m.name, source, command, recent)
+    return retry_hold(source, command, rows)
+
+
+def _gate_rows(name, source, command, recent) -> list:
+    """The rows bridge._retry_held reads for a step, taken from the recent
+    ones: the source's newest retrygate.ROWS_READ and, for a source with
+    refusals about its target (retry_targeted), the command's own newest."""
+    action = action_of(source)
+    if not action or source != source_for(action, name):
+        return []
     walk = action.endswith("-walk")
     kind = action.replace("-walk", "")
     mine = sorted(
         (
             r
             for r in recent or ()
-            if r.name == m.name and r.action == kind and r.walk == walk
+            if r.name == name and r.action == kind and r.walk == walk
         ),
         key=lambda r: (int(r.age_minutes), -int(r.row_id)),
     )
-    command = retrygate.first_command(step)
-    targeted = retry_targeted(source)
-    if not mine or (not targeted and mine[0].command != command):
-        return ""
-    head = mine[: retrygate.ROWS_READ]
-    own = [r for r in mine if r.command == command][: retrygate.ROWS_READ]
-    extra = [r for r in own if not any(r is h for h in head)]
-    rows = [_gate_row(r) for r in head + extra]
-    hold = retrygate.hold(
-        rows, passing=retry_passing(source), command=command, targeted=targeted
-    )
-    return hold.line(m.name, source) if hold is not None else ""
+    rows = mine[: retrygate.ROWS_READ]
+    if command and retry_targeted(source):
+        own = [r for r in mine if r.command == command][: retrygate.ROWS_READ]
+        rows += [r for r in own if not any(r is h for h in rows)]
+    return [_gate_row(r) for r in rows]
 
 
 def _gate_row(r) -> dict:
@@ -10098,6 +10254,7 @@ CROSS_ACTIONS = frozenset(
         TRAIN_CROSS_ACTION,
         WEAPON_CROSS_ACTION,
         ATTUNE_CROSS_ACTION,
+        FLIGHTPOINT_CROSS_ACTION,
         pvpgear.CROSS_ACTION,
     }
 )
@@ -10172,17 +10329,17 @@ def crossing_cooling(name, recent, skip=frozenset()) -> bool:
     return int(newest.age_minutes) < minutes
 
 
-# CLASS QUESTS COME FIRST (#1921): an honor buyer's crossing to its vendor
-# (pvpgear.CROSS_ACTION) does not hold a class quest's crossing back. The PvP
-# buyer still cools on every crossing row, the class quest's included, and the
-# class step runs ahead of the PvP step (_quest_first before _pvp_first), so a
-# class crossing that is due is the one written.
-CLASS_CROSS_SKIPS = frozenset({pvpgear.CROSS_ACTION})
+# CLASS QUESTS COME FIRST (#1921): a crossing row the PvP or the quester pass
+# wrote for a member does not hold that member's class quest crossing back.
+# Another member's rows never do (crossing_cooling reads one name). The member's
+# own class crossing and every other action still cool it, and the PvP and
+# quester passes still cool on every crossing row of the member.
+CLASS_CROSS_SKIPS = frozenset({pvpgear.CROSS_ACTION, QUESTER_CROSS_ACTION})
 
 
 def class_crossing_cooling(name, recent) -> bool:
-    """crossing_cooling for a class quest's crossing: a PvP crossing row
-    (CLASS_CROSS_SKIPS) does not count."""
+    """crossing_cooling for a class quest's crossing: the rows of the PvP and
+    quester passes (CLASS_CROSS_SKIPS) do not count."""
     return crossing_cooling(name, recent, CLASS_CROSS_SKIPS)
 
 

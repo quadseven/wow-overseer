@@ -22,7 +22,7 @@ name: build - overseer image
 #
 # ONE IMMUTABLE TAG PER COMMIT. `sha-<12>`, no :latest, no :main - same
 # convention as muster. infra pins the deployed manifests by DIGEST (see
-# production/oke/manifests/wow/tests/test_core_image_digests.py's pattern),
+# test_core_image_digests.py's pattern),
 # so the tag exists for humans reading `docker images`, not as the thing
 # anything actually pins to.
 

@@ -28,12 +28,13 @@ PURE but for `SqlStore` (a cursor) and `client_from_env` (HTTPS).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import questledger
 import raidteams
@@ -72,8 +73,8 @@ ADD_COLUMN_SQL = (
     "ALTER TABLE overseer_quest_ledger ADD COLUMN ticket INT UNSIGNED NULL AFTER reason"
 )
 BROKEN_SQL = (
-    "SELECT quest, guid, character_name, reason, ticket FROM overseer_quest_ledger "
-    "WHERE state = %s ORDER BY quest, guid"
+    "SELECT quest, guid, character_name, reason, ticket, updated_at "
+    "FROM overseer_quest_ledger WHERE state = %s ORDER BY quest, guid"
 )
 COMPLETED_SQL = "SELECT DISTINCT quest FROM overseer_quest_ledger WHERE state = %s"
 COMPLETION_SQL = (
@@ -151,6 +152,47 @@ RECORD_PASS_SQL = (
     "VALUES (%s, %s, '{}', %s, %s) "
     "ON DUPLICATE KEY UPDATE since = VALUES(since), expires = VALUES(expires)"
 )
+# THE COLD GATE (#4540, dir-wow's rule of 2026-12-23 02:57Z). A waiting quest
+# whose every row's verdict is older than COLD_DAYS days is not filed again:
+# its broken rows are freed for the questers to try again, and only a fresh
+# failure of the same kind makes a ticket. At most MAX_FREE_PER_PASS a night,
+# so the questers are not sent out in crowds; a freed quest costs the
+# questers one new try each, and frees use none of the filing places.
+COLD_DAYS = 14
+MAX_FREE_PER_PASS = 5
+# The free's marker lives under this filer's own memo kind, subject
+# freed_<quest>. The kind's every other reader bears the exact subject
+# "last_pass", and the table's key is (kind, subject), so a marker never
+# collides with a reader of the kind.
+FREED_PREFIX = "freed_"
+# The questers' own memo kind and the bridge's stall-clock key inside its
+# values. The free's lift reaches into those values and must name both
+# exactly as bridge.py does; tests/test_questtickets_bridge.py ties the two
+# sides, so a rename on either fails there and not in the realm at 02:00.
+QUESTER_MEMO_KIND = "quester_broken"
+QUESTER_CLOCK_KEY = "_stall_clock"
+# The markers, one read per pass. The expiry is the database's own clock (the
+# rows' since is), and FROM_UNIXTIME answers the since in the database's own
+# time zone, so a marker's since and a row's updated_at are one clock when
+# the gate compares them.
+FREED_SQL = (
+    "SELECT subject, FROM_UNIXTIME(since) AS since_at FROM overseer_bridge_memo "
+    "WHERE kind = %s AND subject LIKE %s AND expires > UNIX_TIMESTAMP()"  # noqa: S105 - filing marker, not a password
+)
+# INSERT IGNORE keeps the first free's since, so completing a half free never
+# moves the clock a fresh failure is measured against. The since is converted
+# in the database, from the same NOW() the gate's horizon came from.
+RECORD_FREED_SQL = (
+    "INSERT IGNORE INTO overseer_bridge_memo (kind, subject, value, since, expires) "  # noqa: S105 - filing marker, not a password
+    "VALUES (%s, %s, '{}', UNIX_TIMESTAMP(%s), UNIX_TIMESTAMP(%s) + %s)"
+)
+QUESTER_HOLDS_SQL = "SELECT subject, value FROM overseer_bridge_memo WHERE kind = %s"  # noqa: S105 - quester memo, not a password
+MEMO_LIFT_SQL = (
+    "UPDATE overseer_bridge_memo SET value = %s WHERE kind = %s AND subject = %s"  # noqa: S105 - quester memo, not a password
+)
+MEMO_DELETE_SQL = "DELETE FROM overseer_bridge_memo WHERE kind = %s AND subject = %s"
+FREE_SQL = "DELETE FROM overseer_quest_ledger WHERE quest = %s AND state = %s"
+NOW_SQL = "SELECT NOW() AS now_at"
 SET_TICKET_SQL = (
     "UPDATE overseer_quest_ledger SET ticket = %s "
     "WHERE quest = %s AND state = %s AND ticket IS NULL"
@@ -635,6 +677,77 @@ class SqlStore:
             (MEMO_KIND, MEMO_SUBJECT, float(when), float(when) + 30 * 86400.0),
         )
 
+    def now(self):
+        """The database's own clock: a row's updated_at and the cold gate's
+        horizon are one clock and one time zone. The pod's clock never
+        compares against a ledger row."""
+        self.cur.execute(NOW_SQL)
+        return self.cur.fetchone()["now_at"]
+
+    def freed_quests(self) -> dict:
+        """{quest: the free's since, in the database's own datetime}, one
+        read per pass, for the kind's unexpired freed_<quest> markers. The
+        kind's every other subject is another reader's (last_pass) and is no
+        free."""
+        self.cur.execute(FREED_SQL, (MEMO_KIND, FREED_PREFIX + "%"))
+        freed = {}
+        for row in self.cur.fetchall():
+            tail = str(row["subject"])[len(FREED_PREFIX) :]
+            if tail.isdigit():
+                freed[int(tail)] = row["since_at"]
+        return freed
+
+    def record_freed(self, quest: int, since) -> None:
+        """The free's marker, INSERT IGNORE: completing a half free keeps
+        the first free's since."""
+        self.cur.execute(
+            RECORD_FREED_SQL,
+            (MEMO_KIND, FREED_PREFIX + str(int(quest)), since, since, 30 * 86400),
+        )
+
+    def lift(self, quest: int) -> int:
+        """The free's lift: every quester's held-broken memo value loses
+        `quest` (the bridge's stall-clock key stays; a value left holding
+        only it loses its row).
+
+        THE BRIDGE'S OWN COPY IS SEPARATE: bridge.py loads the memo once per
+        process and writes it back whole every cycle, so a lift in the store
+        alone is undone by the quester pass's next write. The pass lifts its
+        copy itself by reading the freed markers (bridge's
+        _quester_freed_quests). Every value here is parsed before the first
+        write: one bad value frees nothing that night. Returns the number of
+        memo rows written or deleted."""
+        self.cur.execute(QUESTER_HOLDS_SQL, (QUESTER_MEMO_KIND,))
+        parsed = []
+        for row in self.cur.fetchall():
+            try:
+                value = json.loads(row["value"])
+                new_value = lifted_value(quest, value)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "questtickets: quest %d cannot be freed; quester %s's "
+                    "held memo does not parse" % (quest, row["subject"])
+                ) from None
+            parsed.append((row["subject"], value, new_value))
+        changed = 0
+        for subject, value, new_value in parsed:
+            if new_value is None:
+                self.cur.execute(MEMO_DELETE_SQL, (QUESTER_MEMO_KIND, subject))
+                changed += 1
+            elif new_value is not value:
+                self.cur.execute(
+                    MEMO_LIFT_SQL,
+                    (json.dumps(new_value), QUESTER_MEMO_KIND, subject),
+                )
+                changed += 1
+        return changed
+
+    def free(self, quest: int) -> None:
+        """The free's last step: the quest's broken rows go (completed rows
+        survive). A later failure writes a new, fresh-dated row, ticket NULL
+        — the ledger shows the why again, with this month's date."""
+        self.cur.execute(FREE_SQL, (quest, questledger.BROKEN))
+
     def take(self, quest: int, ticket: int) -> None:
         self.cur.execute(SET_TICKET_SQL, (ticket, quest, questledger.BROKEN))
 
@@ -673,6 +786,93 @@ def played_completions(store, broken, done, catalogue) -> dict:
     return {q: n for q, n in ask(solo).items() if n > 0}
 
 
+def lifted_value(quest: int, value) -> dict | None:
+    """One quester's held-broken memo value without `quest`.
+
+    The bridge's stall-clock key is no hold and stays; a value left holding
+    only it holds no quest and its row goes (None). A value that does not
+    hold `quest` is answered as is, so the caller writes nothing. A value
+    the bridge could not have written raises."""
+    if not isinstance(value, dict):
+        raise ValueError("questtickets: a held memo value does not parse")
+    if not value:
+        return None
+    key = str(int(quest))
+    if key not in value:
+        return value
+    rest = {k: v for k, v in value.items() if k != key}
+    if not any(k != QUESTER_CLOCK_KEY for k in rest):
+        return None
+    return rest
+
+
+def _newest_updated(rows) -> datetime | None:
+    """The newest verdict time among a quest's dated rows; None when the
+    ledger dates none of them."""
+    dated = [r["updated_at"] for r in rows if r.get("updated_at") is not None]
+    return max(dated) if dated else None
+
+
+def _is_cold(rows, cold_from) -> bool:
+    """Whether every one of the quest's rows was last written before
+    `cold_from`. A row the ledger cannot date counts fresh: the gate frees
+    only on readable evidence."""
+    return bool(rows) and all(
+        r.get("updated_at") is not None and r["updated_at"] < cold_from for r in rows
+    )
+
+
+def _free(store, quest: int, now_at) -> None:
+    """A cold quest's free, in the order that cannot leave the rows gone
+    while a hold stands (the bridge's autocommit: every statement commits
+    alone, so the order carries the atomicity): every quester's memo lift
+    first, then the marker that guards the bridge's in-memory copy, then the
+    rows. A break before the rows still leaves the quest fully held and the
+    next night retries idempotently; the marker already guards the memory
+    copy before the rows can go."""
+    store.lift(quest)
+    store.record_freed(quest, now_at)
+    store.free(quest)
+    log.info(
+        "questtickets: quest %d waited more than %d days without a ticket; "
+        "its broken rows are freed for the questers to try again (at most "
+        "%d a night; a freed quest costs the questers one new try each)",
+        quest,
+        COLD_DAYS,
+        MAX_FREE_PER_PASS,
+    )
+
+
+def _cold_split(new, cold_from, freed) -> tuple:
+    """Split the waiting quests once into (the cold ones to free, the rest
+    to file), so a night's frees cannot be starved by filings and a night's
+    filings cannot be spent on frees.
+
+    A quest is cold when every one of its rows was last written before
+    `cold_from`; THE MARKER RULE IS INSIDE: a cold quest whose newest row is
+    at or after its free's since is the freed quest's fresh failure and goes
+    to the filing side. THE EQUAL SECOND FILES TOO: a verdict written in the
+    marker's own second cannot be ordered against it, and filing is the side
+    that never turns a persistent break into a silent monthly re-free. The
+    frees come back coldest first — the oldest newest verdict leads, ties by
+    quest number — so a short night's attempts are spent on the quests that
+    waited longest."""
+    if cold_from is None:
+        return [], list(new)
+    frees, rest = [], []
+    for quest, rows in new:
+        newest = _newest_updated(rows)
+        since = freed.get(quest)
+        if _is_cold(rows, cold_from) and not (
+            since is not None and newest is not None and newest >= since
+        ):
+            frees.append((newest, quest, rows))
+        else:
+            rest.append((quest, rows))
+    frees.sort(key=lambda item: (item[0], item[1]))
+    return [(quest, rows) for _newest, quest, rows in frees], rest
+
+
 def run(
     store,
     client,
@@ -696,6 +896,16 @@ def run(
     done = frozenset(store.completed() if hasattr(store, "completed") else ())
     timed = frozenset(q.id for q in catalogue if getattr(q, "time_allowed", 0) > 0)
     broken = store.broken()
+    # THE COLD GATE (#4540, dir-wow's rule of 2026-12-23 02:57Z): a waiting
+    # quest whose every row's verdict is older than COLD_DAYS days is not
+    # filed — its rows are freed for the questers to try again, and only a
+    # fresh failure of the same kind makes a ticket. The age and the
+    # marker's since are the database's own clock; a store that cannot say
+    # now, or says None, files as before. A failed read raises here, before
+    # anything is written: nothing filed, nothing freed this night.
+    now_at = store.now() if hasattr(store, "now") else None
+    cold_from = None if now_at is None else now_at - timedelta(days=COLD_DAYS)
+    freed = store.freed_quests() if hasattr(store, "freed_quests") else {}
     played = played_completions(store, broken, done, catalogue)
     todo = plan(
         broken,
@@ -710,8 +920,31 @@ def run(
     if hasattr(store, "record_pass"):
         store.record_pass(time.time() if now is None else float(now))
     known = {q.id: q for q in catalogue or ()}
+    # THE NIGHT'S SHAPE (#4540): the waiting quests are split once into the
+    # cold ones to free and the rest to file. THE FREES GO FIRST, so low
+    # quest numbers cannot starve them and a filing that raises cannot stop
+    # them; the filing then walks the rest with its own budget, as before.
+    cold, todo_filing = _cold_split(todo.new, cold_from, freed)
+    freed_count = freed_ok = 0
+    for quest, _rows in cold:
+        if freed_count >= MAX_FREE_PER_PASS:
+            break
+        # The budget counts ATTEMPTS, success or not: a lift that cannot be
+        # read, parsed or written spends its place like a success, so one
+        # bad hold costs the night five attempts at most, not one per cold
+        # quest. A failed free is one log line — no file, no free.
+        freed_count += 1
+        try:
+            _free(store, quest, now_at)
+            freed_ok += 1
+        except Exception:
+            log.warning(
+                "questtickets: quest %d could not be freed; skipped this pass",
+                quest,
+                exc_info=True,
+            )
     filed = matched = 0
-    for quest, rows in todo.new[:MAX_PER_PASS]:
+    for quest, rows in todo_filing[:MAX_PER_PASS]:
         info = known.get(quest)
         heading = title(quest, info, rows)
         text = body(quest, info, rows, store.objectives(quest), site)
@@ -746,6 +979,7 @@ def run(
     return {
         "filed": filed,
         "matched": matched,
+        "freed": freed_ok,
         "copied": len(todo.copies),
         "stuck": list(todo.stuck),
         "unlinked": unlinked,

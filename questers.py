@@ -2036,25 +2036,55 @@ class Clock:
 
     `observe` is told each pass what the quest's objectives read (its status and
     counters) and whether the quester was working it; it answers the seconds of
-    play since they last moved. Its state is plain data (`dump`, `load`), so the
-    bridge keeps it across restarts."""
+    play since they last moved. `pause` says the pass holds a named boat, so the
+    time until the next look is not play. The time before it stays counted: the
+    pass before was free. Its state is plain data (`dump`, `load`), so the bridge
+    keeps it across restarts. The data does not say whether the last pass was
+    held, so a hold on the first look after `load` takes back what that look
+    added."""
 
     def __init__(self):
         # (name, quest) -> [value, seconds played without a move, last look]
         self._by: dict = {}
+        self._paused: set = set()
+        # Loaded and not yet looked at, and what the first look after added.
+        self._loaded: set = set()
+        self._first_look: dict = {}
 
     def observe(self, name, quest, value, now, playing) -> float:
         key = (str(name), int(quest))
         value = list(value)
         held = self._by.get(key)
+        loaded = key in self._loaded
+        self._loaded.discard(key)
+        self._first_look.pop(key, None)
         if held is None or held[0] != value:
             self._by[key] = [value, 0.0, float(now)]
+            self._paused.discard(key)
             return 0.0
         gap = float(now) - float(held[2])
-        if playing and 0 < gap:
-            held[1] += min(gap, PLAY_GAP_SECONDS)
+        was_paused = key in self._paused
+        self._paused.discard(key)
+        added = (
+            min(gap, PLAY_GAP_SECONDS)
+            if playing and not was_paused and gap > 0
+            else 0.0
+        )
+        held[1] += added
         held[2] = float(now)
+        if loaded:
+            self._first_look[key] = added
         return held[1]
+
+    def pause(self, name, quest, now) -> None:
+        """Exclude the time from this look to the next from the stall clock."""
+        key = (str(name), int(quest))
+        held = self._by.get(key)
+        if held is None:
+            return
+        held[1] = max(0.0, held[1] - self._first_look.pop(key, 0.0))
+        held[2] = float(now)
+        self._paused.add(key)
 
     def played(self, name, quest) -> float:
         held = self._by.get((str(name), int(quest)))
@@ -2065,20 +2095,31 @@ class Clock:
         keep = {int(q) for q in keep}
         for key in [k for k in self._by if k[0] == name and k[1] not in keep]:
             del self._by[key]
+            self._paused.discard(key)
+            self._loaded.discard(key)
+            self._first_look.pop(key, None)
 
     def reset(self, name, quest) -> None:
         """Start a fresh no-progress interval for one quest."""
-        self._by.pop((str(name), int(quest)), None)
+        key = (str(name), int(quest))
+        self._by.pop(key, None)
+        self._paused.discard(key)
+        self._loaded.discard(key)
+        self._first_look.pop(key, None)
 
     def dump(self) -> dict:
         return {"%s:%d" % k: v for k, v in self._by.items()}
 
     def load(self, data) -> None:
+        self._paused.clear()
+        self._loaded.clear()
+        self._first_look.clear()
         for key, held in (data or {}).items():
             name, _, quest = str(key).rpartition(":")
             try:
                 value, played, last = held
                 self._by[(name, int(quest))] = [list(value), float(played), float(last)]
+                self._loaded.add((name, int(quest)))
             except (TypeError, ValueError):
                 continue
 
@@ -4113,6 +4154,37 @@ def settled(member, tried):
     return replace(member, quest_log=log_now, quests_done=frozenset(done))
 
 
+def _quester_boat(member, move, crossings, clock, now, no_boat=False, waits=None):
+    """(boat step or None, what it does, why it is held) for a spot across the
+    island's shore, or None when the move needs no boat (#2194). Every held
+    boat pauses the quest's stall clock: a refused or cooling one in
+    guildjobs.island_boat_step, one held by `waits` or `no_boat` here."""
+    if move.spot is None:
+        return None
+    island = guildjobs.island_boat_step(
+        member,
+        move,
+        move.spot,
+        crossings,
+        ACTION,
+        CROSS_ACTION,
+        guildjobs.crossing_cooling,
+        clock,
+        now,
+    )
+    if island is None or island[0] is None:
+        return island
+    boat, said, _note = island
+    held = (waits or {}).get(boat.rows[0].command, "")
+    if not held and no_boat:
+        held = classquest.cross_wait_line(member.name)
+    if not held:
+        return island
+    if clock is not None:
+        clock.pause(member.name, move.quest, now)
+    return None, said, held
+
+
 def plan(
     cat: Catalogue,
     member,
@@ -4167,6 +4239,40 @@ def plan(
         no_boat=no_boat,
         waits=waits,
     )
+    if move is not None and move.kind == classquest.ABANDON:
+        # The clock is read before the boat gate can pause it, so the first look
+        # after a restart can call a sound quest stalled by time it was held. A
+        # quest whose boat is held now, and whose clock is under the limit once
+        # paused, is kept.
+        retry = [
+            b
+            for b in found
+            if b.quest != move.quest or not b.reason.startswith(STALLED)
+        ]
+        if len(retry) != len(found):
+            candidate, note, new_broken = next_move(
+                cat,
+                member,
+                broken,
+                retry,
+                tried,
+                crossings,
+                avoid,
+                clock=clock,
+                aim=aim,
+                no_boat=no_boat,
+                waits=waits,
+            )
+            if candidate is not None and candidate.quest == move.quest:
+                pending = _quester_boat(
+                    member, candidate, crossings, clock, now, no_boat, waits
+                )
+                if (
+                    pending is not None
+                    and pending[0] is None
+                    and clock.played(member.name, move.quest) < STALL_SECONDS
+                ):
+                    found, move, why, never_held = retry, candidate, note, new_broken
     if move is not None and move.kind == classquest.CROSS:
         held = crossing_held(member.name, move, crossings, no_boat, waits)
         if held:
@@ -4175,22 +4281,9 @@ def plan(
     if move is not None and move.spot is not None:
         # A spot across the island's shore is reached by the boat, or held with
         # a named reason (#2194), as a class quest's is (#2182).
-        island = guildjobs.island_boat_step(
-            member,
-            move,
-            move.spot,
-            crossings,
-            ACTION,
-            CROSS_ACTION,
-            guildjobs.crossing_cooling,
-        )
+        island = _quester_boat(member, move, crossings, clock, now, no_boat, waits)
         if island is not None:
             boat, _said, note = island
-            if boat is not None:
-                held = (waits or {}).get(boat.rows[0].command, "")
-                if held or no_boat:
-                    boat = None
-                    note = held or classquest.cross_wait_line(member.name)
             if boat is None:
                 move, why = None, note or "%s waits on its last crossing" % member.name
     if boat is None and move is not None and move.spot is not None:

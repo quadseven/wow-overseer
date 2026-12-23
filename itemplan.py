@@ -187,6 +187,7 @@ _KNOWN_BINDS = frozenset({BIND_NONE, BIND_PICKUP, BIND_EQUIP, BIND_USE, BIND_QUE
 # item_template.class.
 C_CONSUMABLE, C_CONTAINER, C_WEAPON, C_GEM, C_ARMOR = 0, 1, 2, 3, 4
 C_REAGENT, C_TRADE, C_RECIPE, C_QUEST, C_KEY, C_MISC = 5, 7, 9, 12, 13, 15
+MISC_REAGENT = 1  # the subclass of C_MISC that holds most class reagents
 HEARTHSTONE = 6948
 
 # ---------------------------------------------------------------------------
@@ -344,9 +345,6 @@ _WEAPON_CLASSES = {
     19: {PRIEST, MAGE, WARLOCK},
 }
 
-# Class reagents carried for a spell: entry -> classes that cast with it.
-CLASS_REAGENTS = {17056: frozenset({PRIEST})}  # Light Feather: Levitate
-
 
 # ---------------------------------------------------------------------------
 # Inputs.
@@ -464,6 +462,9 @@ class Context:
     guild_class_members: tuple | None = None
     # member name -> frozenset of learned spell_ids; None means unread.
     known_spells: Mapping[str, frozenset] | None = None
+    # member name -> {entry: units} its class spells need (classreagents.targets,
+    # #2622); None means unread: every reagent it carries is kept.
+    class_reagents: Mapping[str, Mapping[int, int]] | None = None
     # None means per-item fire resistance was not read.
     fire_gear: frozenset | None = None
     # holder -> the slot counts of the bags it wears (#2274). The carried and
@@ -590,6 +591,8 @@ def _recipe_inputs(spell: int) -> list:
     """(entry, label, per cast) for everything one cast of `spell` consumes."""
     out = []
     for r in craft_rhythm.GATHERED.get(spell, ()):
+        out.append((r.entry, r.label, r.per_cast))
+    for r in craft_rhythm.DISENCHANT_FED.get(spell, ()):
         out.append((r.entry, r.label, r.per_cast))
     for row in craft_supply.REAGENTS.get(spell, ()):
         out.append((row[0], row[1], row[3]))
@@ -1190,6 +1193,46 @@ def _raid_fire(w: _World, s: Stack) -> tuple[bool, bool]:
     return False, False
 
 
+def _rule_class_reagent(w: _World, s: Stack, me: Member):
+    """What the holder's own class spells use up, as many units as the buyer
+    wants (#2622). Forced, because a keep that waits for room becomes a sale in
+    full bags. A stack above that number goes the way it went before."""
+    if not s.carried:
+        return None
+    if w.ctx.class_reagents is None:
+        if s.item_class == C_REAGENT or (
+            s.item_class == C_MISC and s.subclass == MISC_REAGENT
+        ):
+            return [
+                _opt(
+                    KEEP_CARRY,
+                    CONSUMABLE,
+                    "class spells were not read; keep the reagent",
+                    "R7",
+                    carry_forced=True,
+                )
+            ]
+        return None
+    units = w.ctx.class_reagents.get(s.holder, {}).get(s.entry, 0)
+    if units <= 0:
+        return None
+    rest = next(
+        (got for rule in (_rule_raid, _rule_material) if (got := rule(w, s, me))), []
+    )
+    return [
+        _opt(
+            KEEP_CARRY,
+            CONSUMABLE,
+            "class spell reagent",
+            "R7",
+            cap_group=("classreagent", s.holder, s.entry, units),
+            cap_units=True,
+            carry_forced=True,
+        ),
+        *rest,
+    ]
+
+
 def _rule_raid(w: _World, s: Stack, me: Member):
     kind = raid_entries().get(s.entry)
     fire, fire_known = _raid_fire(w, s)
@@ -1296,18 +1339,6 @@ def _rule_material(w: _World, s: Stack, me: Member):
         if band:
             now_units, trade = 0, band
             next_units = BAND_KEEP
-    if CLASS_REAGENTS.get(s.entry) and me.class_id in CLASS_REAGENTS[s.entry]:
-        return [
-            _opt(
-                KEEP_CARRY,
-                CONSUMABLE,
-                "class spell reagent",
-                "R7",
-                cap_group=("classreagent", s.holder, s.entry, 1),
-                cap_rank=(-s.count, s.index),
-            ),
-            *_vendor_options(s, "R10", "spare class reagent"),
-        ]
     if now_units or next_units:
         opts = []
         if now_units:
@@ -1904,6 +1935,7 @@ _RULES = (
     _rule_bag,
     _rule_gear_now,
     _rule_tool,
+    _rule_class_reagent,
     _rule_raid,
     _rule_consumable,
     _rule_material,

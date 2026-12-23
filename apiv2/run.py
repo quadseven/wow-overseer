@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime
 
 import achievements
+import campaignplan
 import dungeonpath
 import guildrun
 
@@ -122,8 +123,7 @@ _BOSS_LIST_SQL = (
 #
 # ONE DOOR PER MAP ONLY. Scarlet Monastery (189), Stratholme (329), Maraudon
 # (349), Dire Maul (429) and Blackrock Spire (229) are wings on one map, and a
-# wing run would be shown the other wings' bosses as not killed; they keep the
-# empty list until a run knows its wing's encounters.
+# wing run uses WING_ENCOUNTERS below, selected by its recorded door.
 ENCOUNTER_IDS = {
     36: tuple(range(161, 168)),  # The Deadmines
     43: tuple(range(585, 593)),  # Wailing Caverns
@@ -140,6 +140,41 @@ ENCOUNTER_IDS = {
     230: tuple(range(227, 246)),  # Blackrock Depths
     289: tuple(range(451, 464)),  # Scholomance
 }
+# Each known door maps to (encounter IDs, final boss creature entry). The
+# world encounter rows for these blocks have lastEncounterDungeon set on the
+# final row of each wing (#2259); the final creature is its creditEntry. The
+# Upper Spire and Maraudon Inner have no separate recorded door in PORTAL_MAPS.
+WING_ENCOUNTERS = {
+    189: {
+        "scarlet": ((444, 445), 4543),
+        "scarlet-library": ((446, 447), 6487),
+        "scarlet-armory": ((448,), 3975),
+        "scarlet-cathedral": ((449, 450), 3977),
+    },
+    229: {"lower-blackrock-spire": (tuple(range(267, 276)), 9568)},
+    329: {
+        "stratholme-live": (tuple(range(472, 479)), 10813),
+        "stratholme-undead": (tuple(range(479, 485)), 10440),
+    },
+    349: {
+        "maraudon-orange": ((422, 423), 12258),
+        "maraudon-purple": ((424,), 12236),
+    },
+    429: {
+        "dire-maul-east-east": (tuple(range(343, 347)), 11492),
+        "dire-maul-west-north": ((347, 348, 349, 350, 361), 11486),
+        "dire-maul-north": (tuple(range(362, 369)), 11501),
+    },
+}
+
+
+def wing_encounters(map_id: int, keyword: str) -> tuple:
+    """The recorded door's encounter IDs and final boss, if known."""
+    return WING_ENCOUNTERS.get(map_id, {}).get(
+        campaignplan.wing_of(keyword), ((), None)
+    )
+
+
 # Deaths inside the run, for spotting wipes on a boss.
 _BOSS_DEATHS_SQL = (
     "SELECT character_name, killer_name, killer_entry, created_at "
@@ -166,14 +201,15 @@ def _frozen_bosses(map_id: int) -> list[tuple[int, str]]:
     return list(entry.get("bosses", []))
 
 
-def _boss_creatures(reader, map_id: int) -> list[tuple[int, str]]:
+def _boss_creatures(reader, map_id: int, keyword: str = "") -> list[tuple[int, str]]:
     """The dungeon's bosses as (creature entry, name), in encounter order.
 
-    Read from the world database for a map ENCOUNTER_IDS knows. A map it does
-    not know, or a world without the tables (the read answers no rows), falls
-    back to achievements.DUNGEONS, which is [] for most maps.
+    Shared maps require a known wing, and never fall back to a map-wide list.
+    Other maps fall back to achievements.DUNGEONS if their encounter list is
+    unknown or unavailable, which is [] for most maps.
     """
-    ids = ENCOUNTER_IDS.get(map_id)
+    shared = map_id in WING_ENCOUNTERS
+    ids = wing_encounters(map_id, keyword)[0] if shared else ENCOUNTER_IDS.get(map_id)
     if ids:
         rows = reader.rows(
             _BOSS_LIST_SQL.format(ids=", ".join(["%s"] * len(ids))),
@@ -187,7 +223,7 @@ def _boss_creatures(reader, map_id: int) -> list[tuple[int, str]]:
         ]
         if found:
             return found
-    return _frozen_bosses(map_id)
+    return [] if shared else _frozen_bosses(map_id)
 
 
 def _parse_time(value) -> datetime.datetime | None:
@@ -306,7 +342,7 @@ def _bosses(reader, view: dict) -> tuple[list, list]:
     map_id = _map_id(view)
     if map_id is None:
         return [], []
-    bosses = _boss_creatures(reader, map_id)
+    bosses = _boss_creatures(reader, map_id, view.get("keyword") or "")
     if not bosses:
         return [], []
     holes = ", ".join(["%s"] * len(members))
