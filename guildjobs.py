@@ -468,6 +468,11 @@ BAG_ACTION = "bag"
 # the bag floor leaves loot on the corpse every kill until it is relieved.
 SEAT_SELL_ACTION = "seat-sell"
 SEAT_BANK_ACTION = "seat-bank"
+# A walk to a banker ends this near its spawn. The module's own place radius is
+# 20 yards, and a banker answers within about 8 (the interaction distance and
+# the two bodies). Not nearer: members stand 6 yards from the bankers behind the
+# counters of Ironforge and Orgrimmar, and none was read closer (#3745).
+BANKER_NEAR = 6.0
 SEAT_DESTROY_ACTION = "seat-destroy"
 # Why the plan destroys a stack, said on the step and so in the log (#2607).
 SEAT_DESTROY_WHY = (

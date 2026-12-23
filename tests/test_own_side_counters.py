@@ -24,6 +24,7 @@ from unittest import mock
 import bag_pressure
 import craft_supply
 import guildjobs
+import questers
 import seatbags
 import situation
 import test_guild_seat_bags as seats
@@ -150,6 +151,31 @@ class TheQuestersBanker(World):
 
     def test_a_horde_member_near_ironforge_is_sent_to_its_own_side(self):
         self.assertEqual(self.plan(ORC, 990.0)[0], AT_UNDERCITY)
+
+    def test_the_walk_ends_where_the_banker_answers(self):
+        # Without `near:` the module ends the walk up to 20 yards off, and 277
+        # of 509 deposits were refused "banker not in range" (#3745).
+        spots = bridge._fetch_banker_spots([0])
+        self.assertEqual(len(spots), len(self.TOWNS))
+        for spot in spots:
+            self.assertEqual(
+                spot.command, "walk-to-spawn creature:%d near:6" % spot.spawn
+            )
+
+    def test_the_questers_bank_walk_row_says_so(self):
+        member = questers_bank.quester(race=HUMAN, x=990.0)
+        plans, _ = seatbags.bank_plans(
+            [member],
+            questers_bank.read,
+            bridge._fetch_banker_spots,
+            FAR,
+            0.0,
+            seatbags.Memo(),
+            questers_bank.ON,
+        )
+        stacks, banker = plans[member.name]
+        step = questers.bank_step(member, stacks, banker, (), FAR)
+        self.assertIn("creature:%d near:6" % AT_IRONFORGE, step.walk.command)
 
     def test_each_side_keeps_its_own_nearest_banker(self):
         self.assertEqual(self.plan(UNDEAD, 10.0)[0], AT_UNDERCITY)
