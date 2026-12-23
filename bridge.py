@@ -38277,10 +38277,13 @@ def _present_members(names, leader: str = "") -> list:
 
 # The family's newest active run, and whether the module has written that all
 # encounters of its map are credited. By the members, not the leader: the row
-# names whoever led when it was opened.
+# names whoever led when it was opened. The two tables differ in collation
+# (tests/test_collation_split.py) and meet only on the integer run id; the event
+# table's one string test names its own.
 _FINISHED_RUN_SQL = (
     "SELECT r.map_id, EXISTS (SELECT 1 FROM overseer_dungeon_run_event e "
-    "WHERE e.run_id = r.id AND e.kind = 'complete') AS done "
+    "WHERE e.run_id = r.id "
+    "AND e.kind = _utf8mb4'complete' COLLATE utf8mb4_unicode_ci) AS done "
     "FROM overseer_dungeon_run r WHERE r.state = 'active' "
     "AND FIND_IN_SET(%s, r.members) > 0 ORDER BY r.id DESC LIMIT 1"
 )
