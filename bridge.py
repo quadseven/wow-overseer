@@ -40674,7 +40674,7 @@ def _fetch_banker_spots(map_ids) -> tuple:
         guildjobs.Spot(
             kind="creature", spawn=int(r["spawn"]), map_id=int(r["map_id"]),
             x=float(r["x"]), y=float(r["y"]), name=str(r["name"] or ""),
-            enemy_group=r["enemy_group"])
+            near=int(guildjobs.BANKER_NEAR), enemy_group=r["enemy_group"])
         for r in found)
 
 
