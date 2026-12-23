@@ -971,6 +971,114 @@ class ThePartyHunt(unittest.TestCase):
         self.assertEqual((hunt.row_id, hunt.command), (0, HUNT))
         self.assertTrue(hunt.due(100.0))
 
+    def test_three_done_answers_inside_one_save_go_on(self):
+        # ended() runs only after the watch has seen the quest still open.
+        # Three hunts fit inside one 15-minute save, so the same timestamp
+        # is not yet a stall (#2188).
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        for _ in range(classparty.DONE_WHILE_OPEN):
+            hunt.row_id = 7
+            hunt.ended(answer, 100.0)
+            self.assertTrue(hunt.due(100.0))
+            self.assertEqual(hunt.command, HUNT)
+            self.assertEqual(hunt.stop_why, "")
+
+    def test_four_done_answers_that_each_collect_an_item_keep_hunting(self):
+        # A done row is also a timeout with kills (classhunt.py). Each hunt
+        # that brings one more item is progress, so the bound must not end it.
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        for items in range(4):
+            hunt.row_id = 7
+            hunt.ended(answer, 100.0, (0, items))
+            self.assertTrue(hunt.due(100.0), items)
+            self.assertEqual(hunt.command, HUNT, items)
+            self.assertEqual(hunt.stop_why, "", items)
+
+    def test_three_done_answers_with_the_same_mark_inside_one_save_go_on(self):
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        mark = (3, 1)
+        for _ in range(classparty.DONE_WHILE_OPEN):
+            hunt.row_id = 7
+            hunt.ended(answer, 100.0, mark)
+            self.assertTrue(hunt.due(100.0))
+            self.assertEqual(hunt.stop_why, "")
+
+    def test_movement_sets_the_stall_count_back_to_zero(self):
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        for _ in range(2):
+            hunt.row_id = 7
+            hunt.ended(answer, 100.0, (0, 1))
+            self.assertEqual(hunt.stop_why, "")
+        hunt.row_id = 7
+        hunt.ended(answer, 100.0, (0, 2))
+        self.assertTrue(hunt.due(100.0))
+        self.assertEqual(hunt.stop_why, "")
+        for _ in range(classparty.DONE_WHILE_OPEN):
+            hunt.row_id = 7
+            hunt.ended(answer, 100.0, (0, 2))
+            self.assertTrue(hunt.due(100.0))
+            self.assertEqual(hunt.stop_why, "")
+
+    def test_five_done_answers_without_movement_in_ten_minutes_go_on(self):
+        # One character save is 15 minutes. Five done answers inside 10 have
+        # not had a save that could show the items they won.
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        mark = (3, 1)
+        for step in range(5):
+            at = step * 150.0
+            hunt.row_id = 7
+            hunt.ended(answer, at, mark)
+            self.assertTrue(hunt.due(at), step)
+            self.assertEqual(hunt.command, HUNT, step)
+            self.assertEqual(hunt.stop_why, "", step)
+        self.assertGreater(
+            classparty.PARTY_SECONDS, classparty.STILL_SINCE_SAVE_SECONDS
+        )
+
+    def test_five_done_answers_without_movement_over_seventeen_minutes_stop(self):
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        mark = (3, 1)
+        for at in (0, 255, 510, 765):
+            hunt.row_id = 7
+            hunt.ended(answer, at, mark)
+            self.assertTrue(hunt.due(at), at)
+            self.assertEqual(hunt.stop_why, "", at)
+        hunt.row_id = 7
+        hunt.ended(answer, 17 * 60, mark)
+        self.assertFalse(hunt.due(10**6))
+        self.assertIn(
+            "the hunt answered done 5 times while the quest's "
+            "kills and items did not move for 17 minutes",
+            hunt.stop_why,
+        )
+        self.assertIn("the hunt ended", hunt.stop_why)
+
+    def test_a_movement_sets_the_count_and_the_clock_back(self):
+        hunt = classparty.PartyHunt(HUNT, row_id=7)
+        answer = classhunt.Answer(classhunt.DONE, "the hunt ended")
+        for at in (0, 200):
+            hunt.row_id = 7
+            hunt.ended(answer, at, (3, 1))
+        hunt.row_id = 7
+        hunt.ended(answer, 800, (3, 2))
+        self.assertEqual(hunt.done_open, 0)
+        self.assertEqual(hunt.still_since, 800)
+        for step in range(5):
+            at = 800 + step * 150.0
+            hunt.row_id = 7
+            hunt.ended(answer, at, (3, 2))
+            self.assertTrue(hunt.due(at), step)
+            self.assertEqual(hunt.stop_why, "", step)
+        hunt.row_id = 7
+        hunt.ended(answer, 800 + 17 * 60, (3, 2))
+        self.assertFalse(hunt.due(10**6))
+
     def test_a_row_with_no_kill_or_refused_for_now_waits(self):
         for state, wait in (
             (classhunt.NOTHING, 0.0),
@@ -1049,6 +1157,20 @@ class TheBridgeHuntsWithTheParty(unittest.TestCase):
             _class_hunt_unsupported_until=float("inf"),
         )
         self.assertNotIn(HUNT, self.commands(this))
+
+    def test_done_answers_that_collect_another_item_keep_the_party_hunting(self):
+        def view(items, done=False):
+            return classparty.QuestView(
+                classparty.COMPLETE if done else classparty.INCOMPLETE,
+                (0, 0, 0, 0, items, 0, 0, 0, 0, 0),
+            )
+
+        this, _ended = self.drive(
+            [view(i) for i in range(5)] + [view(5, done=True)],
+            hunts=[hunt_answer("applied")] * 5,
+        )
+        self.assertGreaterEqual(self.commands(this).count(HUNT), 4)
+        self.assertEqual(this.settled, [(1, True, False)])
 
     def test_a_party_out_of_time_ends_its_hunt_row(self):
         # Time for the walk and the first watch, then none.
