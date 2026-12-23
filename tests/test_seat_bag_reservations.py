@@ -106,3 +106,37 @@ class SeatBagReservations(unittest.TestCase):
             names[:5] + ["Zed"],
         )
         self.assertEqual(len(result.class_instead), 5)
+
+    def test_bridge_held_full_seat_keeps_no_place(self):
+        # The retry-gate fixture's same-banker lasting refusal holds for 360
+        # minutes, beyond the seat-bank cooldown of 30 minutes.
+        from test_seat_bag_retry_gate import (
+            BANK_WALK,
+            NEAR,
+            OTHER_SIDE,
+            recent,
+            refused,
+            walk_to,
+        )
+
+        full = replace(
+            seat("Zed", 0),
+            plan_destroy=(),
+            plan_bank=(guildjobs.Carried(guid=2, entry=1002, name="item"),),
+            banker=NEAR,
+        )
+        rows = refused(BANK_WALK, walk_to(NEAR), [180], OTHER_SIDE, lasting=True)
+        rows = [
+            {
+                **row,
+                "target_name": full.name,
+                "source": guildjobs.source_for(BANK_WALK, full.name),
+            }
+            for row in rows
+        ]
+        result = guildjobs.plan(spenders() + [full], recent=recent(rows))
+        self.assertEqual(
+            [s.holder for s in result.steps if s.action in guildjobs.SEAT_BAG_ACTIONS],
+            [f"Seat{i}" for i in range(6)],
+        )
+        self.assertEqual([holder for holder, _, _ in result.bag_holds], [full.name])

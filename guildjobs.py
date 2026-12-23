@@ -5930,7 +5930,7 @@ def _plan_members(inputs, state):
                 m.role == RAIDER
                 and m.free_slots == 0
                 and m.name not in state.busy
-                and next(_seat_rungs(m, inputs.kept, inputs.recent, inputs.cap), None)
+                and seat_loop_first(m, inputs.kept, inputs.recent, inputs.cap)
                 is not None
             ):
                 state.due_full_bags.setdefault(m.guild, set()).add(m.name)
@@ -6263,8 +6263,8 @@ def _member_room_offer(member, inputs, state):
 def _seat_bag_limit(member, step, allowance, state):
     """Keep bag turns for unplanned raid seats whose bags have no free slot.
 
-    _plan_members reads the due bag rungs without choosing a job or taking
-    a travel slot. A seat with a plan line has already had its turn.
+    _plan_members reads the due, retry-gate-eligible bag rungs without
+    choosing a job or taking a travel slot. A seat with a plan line has already had its turn.
     A reserved seat can still choose an earlier rung in the regular planner;
     its reservation can leave a turn unused until the next pass. The actual
     bag counter and limit remain shared with the banker's own bag steps.
