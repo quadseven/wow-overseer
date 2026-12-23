@@ -91,6 +91,71 @@ class WhoIsHeld(unittest.TestCase):
             "", strategyhold.why_held([row(status="applied", quiet=120)], None)
         )
 
+    def test_an_arrived_spawn_walk_stays_held_for_its_requested_seconds(self):
+        # The module holds the walker on arrival for stay: seconds, then the
+        # strategy gate leaves the existing two-minute safety margin.
+        for stay in (1, 600, 2400):
+            command = f"walk-to-spawn creature:1 stay:{stay} near:4"
+            with self.subTest(stay=stay):
+                self.assertTrue(
+                    strategyhold.why_held(
+                        [row("job", command, "applied", stay + 119)], None
+                    )
+                )
+                self.assertEqual(
+                    "",
+                    strategyhold.why_held(
+                        [row("job", command, "applied", stay + 120)], None
+                    ),
+                )
+
+    def test_unreadable_stay_uses_the_modules_maximum_hold(self):
+        # SPAWN_WALK_STAY_MAX_SECONDS is 2400; malformed values must not
+        # shorten the hold. Include the gate's existing 120-second linger.
+        for token in (
+            "stay:",
+            "stay:bad",
+            "stay:0",
+            "stay:-1",
+            "stay:2401",
+            "stay:000001",
+            "stay:1 stay:2",
+            "stay",
+        ):
+            command = f"walk-to-spawn creature:1 {token}"
+            with self.subTest(token=token):
+                self.assertTrue(
+                    strategyhold.why_held([row("job", command, "applied", 2519)], None)
+                )
+                self.assertEqual(
+                    "",
+                    strategyhold.why_held([row("job", command, "applied", 2520)], None),
+                )
+
+    def test_spawn_walk_without_stay_keeps_the_existing_linger(self):
+        command = "walk-to-spawn creature:1 max:20000 near:4"
+        self.assertTrue(
+            strategyhold.why_held([row("job", command, "applied", 119)], None)
+        )
+        self.assertEqual(
+            "", strategyhold.why_held([row("job", command, "applied", 120)], None)
+        )
+
+    def test_a_spawn_walk_that_did_not_arrive_uses_only_the_existing_linger(self):
+        # The module records unsuccessful walks as error or unchanged. Only
+        # an applied spawn walk is known to have arrived and entered its stay.
+        for status in ("error", "unchanged", "delivered"):
+            for token in ("stay:1800", "stay:bad"):
+                command = f"walk-to-spawn creature:1 {token}"
+                with self.subTest(status=status, token=token):
+                    self.assertTrue(
+                        strategyhold.why_held([row("job", command, status, 119)], None)
+                    )
+                    self.assertEqual(
+                        "",
+                        strategyhold.why_held([row("job", command, status, 120)], None),
+                    )
+
     def test_a_death_holds_through_the_sickness_after_the_revival(self):
         # The two traced members: 8 and 9 minutes after death, held until minute 12.
         for minutes in (0, 8, 9, 12, 19):
@@ -138,6 +203,33 @@ class TheOneWriter(LogCase):
         self.db.execute(
             "UPDATE overseer_command SET status = 'applied', updated_at = ?",
             (NOW - 3 * MINUTE,),
+        )
+        self.assertEqual(self.send(), 1)
+        self.assertEqual(self.sent, [("Uzza", "nc +gather")])
+
+    def test_a_landed_stay_still_blocks_the_strategy_writer(self):
+        # A 600-second stay and 120-second linger are still active at 719s.
+        self.add(
+            "job",
+            "Uzza",
+            "applied",
+            NOW - 1000,
+            NOW - 719,
+            command="walk-to-spawn creature:1 stay:600",
+        )
+        self.assertEqual(self.send(), 0)
+        self.assertEqual(self.sent, [])
+        self.db.execute("UPDATE overseer_command SET updated_at = ?", (NOW - 720,))
+        self.assertEqual(self.send(), 1)
+
+    def test_a_failed_stay_does_not_block_the_strategy_writer_after_linger(self):
+        self.add(
+            "job",
+            "Uzza",
+            "error",
+            NOW - 200,
+            NOW - 120,
+            command="walk-to-spawn creature:1 stay:1800",
         )
         self.assertEqual(self.send(), 1)
         self.assertEqual(self.sent, [("Uzza", "nc +gather")])
