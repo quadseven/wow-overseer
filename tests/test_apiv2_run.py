@@ -364,11 +364,61 @@ class TheBosses(unittest.TestCase):
             [entry for entry, _ in run_api.achievements.DUNGEONS[36]["bosses"]],
         )
 
-    def test_a_wing_map_has_no_boss_list(self):
-        library = dict(ROW, keyword="scarlet-library", bosses_done=0)
-        code, payload, rd = ask("398", rows=(library,))
-        self.assertEqual(payload["run"]["bosses"], [])
-        self.assertEqual(boss_list_reads(rd), [])
+    def test_a_known_wing_reads_only_its_encounters(self):
+        # World encounter rows 446-447; row 447 marks the Library finish.
+        library = dict(ROW, keyword="scarlet-library", bosses_done=0, outcome="wiped")
+        world = [
+            {"encounter": 446, "entry": 3974, "name": "Houndmaster Loksey"},
+            {"encounter": 447, "entry": 6487, "name": "Arcanist Doan"},
+        ]
+        code, payload, rd = ask("398", rows=(library,), boss_list_rows=world)
+        self.assertEqual(code, 200)
+        self.assertEqual([b["entry"] for b in payload["run"]["bosses"]], [3974, 6487])
+        ((_sql, params),) = boss_list_reads(rd)
+        self.assertEqual(params, (446, 447))
+
+    def test_a_shared_map_without_a_known_door_has_no_boss_list(self):
+        self.assertEqual(run_api._boss_creatures(realmread.Memory({}), 189), [])
+
+    def test_an_alternate_door_reads_its_canonical_wing(self):
+        # World encounter rows 343-346; row 346 marks the East finish.
+        east = dict(ROW, keyword="dire-maul-east-west", bosses_done=0, outcome="wiped")
+        world = [
+            {"encounter": 343, "entry": 11490, "name": "Zevrim Thornhoof"},
+            {"encounter": 344, "entry": 13280, "name": "Hydrospawn"},
+            {"encounter": 345, "entry": 14327, "name": "Lethtendris"},
+            {"encounter": 346, "entry": 11492, "name": "Alzzin the Wildshaper"},
+        ]
+        code, payload, rd = ask("398", rows=(east,), boss_list_rows=world)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [b["entry"] for b in payload["run"]["bosses"]], [11490, 13280, 14327, 11492]
+        )
+        ((_sql, params),) = boss_list_reads(rd)
+        self.assertEqual(params, (343, 344, 345, 346))
+
+    def test_each_supported_wing_reads_its_own_encounter_block(self):
+        # World instance_encounters: each block ends at the row with a
+        # nonzero lastEncounterDungeon. Door aliases use the same block.
+        wings = {
+            "scarlet": (444, 445),
+            "scarlet-armory": (448,),
+            "scarlet-cathedral": (449, 450),
+            "lower-blackrock-spire": tuple(range(267, 276)),
+            "stratholme-live": tuple(range(472, 479)),
+            "stratholme-undead": tuple(range(479, 485)),
+            "maraudon-orange": (422, 423),
+            "maraudon-purple": (424,),
+            "dire-maul-west-south": (347, 348, 349, 350, 361),
+            "dire-maul-north": tuple(range(362, 369)),
+        }
+        for door, encounters in wings.items():
+            with self.subTest(door=door):
+                row = dict(ROW, keyword=door, outcome="wiped", bosses_done=0)
+                code, _payload, rd = ask("398", rows=(row,), boss_list_rows=[])
+                self.assertEqual(code, 200)
+                ((_sql, params),) = boss_list_reads(rd)
+                self.assertEqual(params, encounters)
 
     def test_a_kill_without_a_killer_name_is_still_a_kill(self):
         kills = [

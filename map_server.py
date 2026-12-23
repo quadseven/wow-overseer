@@ -4816,11 +4816,52 @@ _CLIP_CLEAR_SQL = (
 )
 
 
+# The completed run records its door; open runs and older rows name it in
+# their timeline (campaignplan.RUNS_SQL_TIMELINE, bridge._DOOR_RUN_SQL).
+_CLIP_CLEAR_PORTAL_EVENT = (
+    "(SELECT e.portal FROM overseer_dungeon_run_event e WHERE e.run_id = r.id "
+    "AND e.portal <> _utf8mb4'' COLLATE utf8mb4_unicode_ci ORDER BY e.id LIMIT 1)"
+)
+_CLIP_CLEAR_PORTALS_SQL = (
+    "SELECT r.id, COALESCE(NULLIF(r.portal_keyword COLLATE utf8mb4_unicode_ci, "
+    "_utf8mb4'' COLLATE utf8mb4_unicode_ci), " + _CLIP_CLEAR_PORTAL_EVENT
+    + ") AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
+)
+_CLIP_CLEAR_PORTALS_TIMELINE_SQL = (
+    "SELECT r.id, " + _CLIP_CLEAR_PORTAL_EVENT
+    + " AS portal_keyword FROM overseer_dungeon_run r WHERE r.id IN ({ids})"
+)
+
+
+def _clip_clear_portals(rd, rows) -> dict:
+    run_ids = sorted({int(row["run_id"]) for row in rows
+                      if int(row["map_id"]) in v2_run.WING_ENCOUNTERS})
+    if not run_ids:
+        return {}
+    ids = ", ".join(["%s"] * len(run_ids))
+    portals = rd.rows(
+        _CLIP_CLEAR_PORTALS_SQL.format(ids=ids), tuple(run_ids),
+        fallback=_CLIP_CLEAR_PORTALS_TIMELINE_SQL.format(ids=ids),
+        what="clip clear run portals",
+    )
+    return {int(row["id"]): str(row.get("portal_keyword") or "") for row in portals}
+
+
+def _clip_clear_matches_wing(row, portals) -> bool:
+    map_id = int(row["map_id"])
+    if map_id not in v2_run.WING_ENCOUNTERS:
+        return True
+    keyword = portals.get(int(row["run_id"]), "")
+    _ids, final = v2_run.wing_encounters(map_id, keyword)
+    return final is not None and final == int(row["subject_id"])
+
+
 def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
     """All credited final-boss kills matched to same-family runs.
 
     None means the deciding read filled its cap, so this scan must write no
-    clear. Final bosses reuse the encounter order already used by run cards.
+    clear. Shared-map kills must match the recorded door's final boss; other
+    final bosses reuse the encounter order already used by run cards.
     """
     maps = sorted({int(map_id) for map_id in maps})
     if not maps:
@@ -4833,30 +4874,36 @@ def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
     final_bosses = {}
     with realmread.Session(_connect) as rd:
         for map_id in maps:
+            wings = v2_run.WING_ENCOUNTERS.get(map_id)
+            if wings:
+                final_bosses[map_id] = {final for _ids, final in wings.values()}
+                continue
             bosses = v2_run._boss_creatures(rd, map_id)
             if bosses:
-                final_bosses[map_id] = int(bosses[-1][0])
+                final_bosses[map_id] = {int(bosses[-1][0])}
         if not final_bosses:
             return []
+        subjects = sorted({entry for bosses in final_bosses.values() for entry in bosses})
         sql = _CLIP_CLEAR_SQL.format(
             members=", ".join(["%s"] * len(roster)),
             leaders=", ".join(["%s"] * len(roster)),
             maps=", ".join(["%s"] * len(final_bosses)),
-            bosses=", ".join(["%s"] * len(final_bosses)),
+            bosses=", ".join(["%s"] * len(subjects)),
         )
         rows = rd.rows(
             sql,
             (*roster, *roster, *sorted(final_bosses),
-             *[final_bosses[m] for m in sorted(final_bosses)], _CLIP_CLEAR_CAP),
+             *subjects, _CLIP_CLEAR_CAP),
             what="clip final-boss clears",
         )
-    if len(rows) >= _CLIP_CLEAR_CAP:
-        log.error(
-            "clip final-boss clears read hit its cap of %d rows; "
-            "no clear is written on this pass",
-            _CLIP_CLEAR_CAP,
-        )
-        return None
+        if len(rows) >= _CLIP_CLEAR_CAP:
+            log.error(
+                "clip final-boss clears read hit its cap of %d rows; "
+                "no clear is written on this pass",
+                _CLIP_CLEAR_CAP,
+            )
+            return None
+        portals = _clip_clear_portals(rd, rows)
     return [
         {
             "map_id": int(row["map_id"]),
@@ -4865,7 +4912,9 @@ def _read_clip_clears(roster: list, maps, families: dict) -> list | None:
             "dungeon": "",
         }
         for row in rows
-        if family_of.get(str(row["character_name"]))
+        if int(row["subject_id"]) in final_bosses.get(int(row["map_id"]), ())
+        and _clip_clear_matches_wing(row, portals)
+        and family_of.get(str(row["character_name"]))
         and family_of.get(str(row["character_name"]))
         == family_of.get(str(row["leader"]))
     ]
