@@ -8,7 +8,7 @@ member, every reward chain of its class and race the way classquest does:
 
   a reward a trainer sells for coin is not a class quest's (TRAINED_SQL), and
   a quest nothing in the world starts (no creature, gameobject or item, and no
-  earlier quest) is retired, so neither is listed.
+  earlier quest that is itself still offered) is retired, so neither is listed.
 
 EACH STEP'S STATE, from the member's own rows and nothing inferred:
 
@@ -132,9 +132,29 @@ def fetch(ctx, name: str) -> dict | None:
 
 
 def book_of(quest_rows, started: set, trained_rows) -> classquest.Book:
-    """classquest's Book, with retired quests (nothing starts them) left out."""
+    """classquest's Book, with retired quests (nothing starts them) left out.
+
+    A quest is live when something starts it, or when its previous quest is
+    live. A previous quest this class book does not hold counts as live: the
+    read cannot see whether that opener still exists. A child of a class quest
+    that was itself retired is retired too, so a level 60 seat is not owed a
+    reward nothing offers.
+    """
     book = classquest.build(quest_rows, [], [], [], trained_rows)
-    keep = {qid: q for qid, q in book.quests.items() if qid in started or q.prev}
+    ids = set(book.quests)
+    live = {
+        qid
+        for qid, q in book.quests.items()
+        if qid in started or (q.prev and q.prev not in ids)
+    }
+    growing = True
+    while growing:
+        growing = False
+        for qid, q in book.quests.items():
+            if qid not in live and q.prev in live:
+                live.add(qid)
+                growing = True
+    keep = {qid: q for qid, q in book.quests.items() if qid in live}
     groups = {k: [q for q in v if q in keep] for k, v in book.groups.items()}
     return classquest.Book(keep, {k: v for k, v in groups.items() if v}, book.trained)
 
