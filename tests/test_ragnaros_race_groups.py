@@ -145,12 +145,27 @@ class TheMilestoneCount(unittest.TestCase):
         self.assertTrue(ragnaros._quest_done(got, WARRIOR, {2}, set(), HUMAN))
 
     def test_an_opener_outside_the_class_book_keeps_the_reward(self):
-        # PrevQuestID names a quest this read does not hold. It may still
-        # exist, so the reward stays owed.
+        # PrevQuestID names a quest this book does not hold. A creature
+        # starts that opener, so the reward stays owed.
         rows = [quest(2, 71, prev=999)]
-        got = classchain.book_of(rows, set(), [])
+        got = classchain.book_of(rows, {999}, [])
         self.assertIn(2, got.quests)
         self.assertFalse(ragnaros._quest_done(got, WARRIOR, set(), set(), HUMAN))
+
+    def test_touch_of_weakness_is_not_owed_when_nothing_starts_10638(self):
+        # Quest 10379, Touch of Weakness, previous 10638, reward 19318.
+        # 10638 is not in this book and nothing starts it, so the reward is
+        # not owed. The same row stays owed when something starts 10638.
+        row = quest(10379, 19318, prev=10638)
+        row["title"] = "Touch of Weakness"
+        dropped = classchain.book_of([row], set(), [])
+        self.assertNotIn(10379, dropped.quests)
+        kept = classchain.book_of([row], {10638}, [])
+        self.assertIn(10379, kept.quests)
+        self.assertEqual(kept.quests[10379].title, "Touch of Weakness")
+        self.assertEqual(kept.quests[10379].reward, 19318)
+        self.assertEqual(kept.quests[10379].prev, 10638)
+        self.assertFalse(ragnaros._quest_done(kept, WARRIOR, set(), set(), HUMAN))
 
     def test_a_reward_behind_a_retired_class_quest_is_not_owed(self):
         # The head is a class quest nothing starts, so it is retired. The
@@ -164,3 +179,133 @@ class TheMilestoneCount(unittest.TestCase):
         char = {"class_id": WARRIOR, "race": HUMAN, "level": 60}
         listed = classchain.chains(got, char, {}, {1}, set(), 0)
         self.assertEqual([c["title"] for c in listed], ["Quest 1"])
+
+
+# 10379 Touch of Weakness. 10638 is not a class quest, so the class-quest
+# starter read never asks for it.
+TOUCH = {
+    "id": 10379,
+    "title": "Touch of Weakness",
+    "prev": 10638,
+    "reward": 19318,
+    "display": 0,
+}
+
+
+class WorldRead:
+    """The class-chain world's reader: quest rows, then starter rows."""
+
+    def __init__(self, quests, started, fail=None):
+        self.quests = quests
+        self.started = {int(q) for q in started}
+        self.fail = fail
+        self.calls = []
+        self._unavailable = []
+
+    def unavailable(self):
+        return self._unavailable
+
+    def rows(self, sql, params=(), *, fallback="", what=""):
+        params = tuple(params or ())
+        self.calls.append((sql, params, what))
+        if what == "quest_template":
+            return list(self.quests)
+        if "creature_queststarter" in sql:
+            asked = [int(q) for q in params[: len(params) // 3]]
+            if self.fail is not None and 10638 in asked:
+                if self.fail == "gap":
+                    self._unavailable.append(what or "a read")
+                    return []
+                raise self.fail
+            return [{"quest": q} for q in asked if q in self.started]
+        if what == "trainer_spell":
+            return []
+        raise AssertionError(what or sql[:80])
+
+
+def _starter_calls(rd):
+    return [c for c in rd.calls if "creature_queststarter" in c[0]]
+
+
+def _asked(call):
+    params = call[1]
+    return params[: len(params) // 3]
+
+
+class TheOutsideOpenerRead(unittest.TestCase):
+    """`started` is the class quests, plus one more read for a previous quest
+    the book does not hold."""
+
+    def setUp(self):
+        classchain._WORLD.clear()
+
+    def tearDown(self):
+        classchain._WORLD.clear()
+
+    def test_touch_of_weakness_is_asked_in_a_second_starter_read(self):
+        other = {"id": 1, "prev": 0, "reward": 71, "display": 0}
+        rd = WorldRead([TOUCH, other], {1, 10638})
+        found = classchain._world(rd)
+        calls = _starter_calls(rd)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(_asked(calls[0])), {10379, 1})
+        self.assertEqual(_asked(calls[1]), (10638,))
+        self.assertEqual(found["started"], {1, 10638})
+
+    def test_nothing_starts_the_outside_opener(self):
+        rd = WorldRead([TOUCH], set())
+        found = classchain._world(rd)
+        self.assertEqual(len(_starter_calls(rd)), 2)
+        self.assertNotIn(10638, found["started"])
+
+    def test_a_previous_quest_in_the_class_read_is_not_asked_again(self):
+        rows = [
+            {"id": 1, "prev": 0, "reward": 0, "display": 0},
+            {"id": 2, "prev": 1, "reward": 71, "display": 0},
+        ]
+        rd = WorldRead(rows, {1})
+        found = classchain._world(rd)
+        self.assertEqual(len(_starter_calls(rd)), 1)
+        self.assertEqual(found["started"], {1})
+
+    def test_an_unreadable_outside_read_counts_the_opener_as_started(self):
+        # A missing table is an empty answer. That used to leave the reward
+        # owed, and it still does.
+        rd = WorldRead([TOUCH], set(), fail="gap")
+        found = classchain._world(rd)
+        self.assertIn(10638, found["started"])
+
+    def test_a_raised_outside_read_counts_the_opener_as_started(self):
+        rd = WorldRead([TOUCH], set(), fail=RuntimeError("down"))
+        found = classchain._world(rd)
+        self.assertIn(10638, found["started"])
+        self.assertEqual(len(_starter_calls(rd)), 2)
+
+    def test_only_a_good_outside_read_is_cached(self):
+        # Touch of Weakness depends on 10638, which has no starter on the realm.
+        for failure in ("gap", RuntimeError("down")):
+            with self.subTest(failure=failure):
+                classchain._WORLD.clear()
+                row = quest(10379, 19318, prev=10638)
+                rd = WorldRead([row], set(), fail=failure)
+                first = classchain._world(rd)
+                kept = classchain.book_of(
+                    first["quests"], first["started"], first["trained"]
+                )
+                self.assertIn(10379, kept.quests)
+
+                rd.fail = None
+                rd.calls.clear()
+                second = classchain._world(rd)
+                self.assertEqual(
+                    [_asked(c) for c in _starter_calls(rd)], [(10379,), (10638,)]
+                )
+                dropped = classchain.book_of(
+                    second["quests"], second["started"], second["trained"]
+                )
+                self.assertNotIn(10379, dropped.quests)
+
+                rd.calls.clear()
+                third = classchain._world(rd)
+                self.assertEqual(rd.calls, [])
+                self.assertEqual(third, second)
