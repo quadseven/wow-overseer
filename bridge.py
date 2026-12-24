@@ -43339,6 +43339,7 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell", answer: b
         held = lootpolicy.Verdict(lootpolicy.HOLD, "its facts could not be read")
         return (held, False) if answer else held
     classes = _guild_classes() if rows else frozenset()
+    first = None
     for row in rows:
         verdict = _policy_verdict(holder, row, classes)
         may_sell = lootpolicy.allowed(verdict, kind)
@@ -43352,9 +43353,9 @@ def _loot_policy_blocks(holder: str, command: str, kind: str = "sell", answer: b
         if not may_sell:
             log.info("%s", lootpolicy.kept_line(row, holder, verdict, kind))
             return (verdict, False) if answer else verdict
-        if answer:
-            return verdict, True
-    return (None, True) if answer else None
+        if first is None:
+            first = verdict
+    return (first, True) if answer else None
 
 
 def _policy_refusal(holder: str, row: dict, classes, kind: str = "sell"):

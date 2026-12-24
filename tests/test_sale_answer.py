@@ -587,6 +587,52 @@ class APlanDisenchantRowHoldsTheSale(unittest.TestCase):
         )
 
 
+class TwoFactRowsAreBothJudged(unittest.TestCase):
+    """With `answer=True` every fact row of the command is judged (#4581).
+
+    The first refusal ends the read with `(that verdict, False)`, as without
+    `answer`. Only when every row allows the sale does the read answer with
+    the FIRST row's verdict. One row changes nothing.
+    """
+
+    def setUp(self):
+        self.inner = base.WriterGateTest("test_an_ordinary_sale_is_untouched")
+        self.inner.setUp()
+        self.addCleanup(self.inner.doCleanups)
+        self.bridge = self.inner.bridge
+        patch = mock.patch.object(self.bridge, "DISENCHANT_ROUTE", False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_hold_after_an_allowed_row_ends_the_read_and_the_sale(self):
+        guid = 7701
+        allowed = piece(
+            item_guid=guid,
+            quality=0,
+            name="Linen Scrap",
+            bonding=0,
+            sell_price=1,
+            quest_needed=False,
+        )
+        # Bound, and the holder has not reached its level: a judged hold.
+        held = piece(
+            item_guid=guid, instance_flags=1, sell_price=100, quest_needed=False
+        )
+        patch = mock.patch.object(
+            self.bridge, "_fetch_epic_facts", side_effect=lambda guids: [allowed, held]
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+        verdict, may_sell = self.bridge._loot_policy_blocks(
+            "Grug", "guid:%d count:1" % guid, answer=True
+        )
+        self.assertEqual(verdict.route, lootpolicy.HOLD)
+        self.assertFalse(may_sell)
+        wrote = self.bridge._insert_sell(self.inner.candidate("Grug", guid, quality=0))
+        self.assertFalse(wrote)
+        self.assertEqual(self.inner.inserts(), [])
+
+
 class _PendingCursor:
     def __init__(self, rows):
         self.rows = rows
