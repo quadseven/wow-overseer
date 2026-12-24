@@ -30,6 +30,7 @@ Gated like every v2 read that takes a name. The world rows are read once.
 
 from __future__ import annotations
 
+import logging
 import threading
 
 import classquest
@@ -37,6 +38,8 @@ from panel import _CLASS_NAMES
 
 from . import members as roster
 from ._scope import NOT_A_MEMBER, holes, may_answer, wanted_name
+
+_log = logging.getLogger(__name__)
 
 CHAR_SQL = "SELECT guid, level, class AS class_id, race FROM characters WHERE name = %s"
 KNOWN_SQL = "SELECT spell FROM character_spell WHERE guid = %s"
@@ -55,9 +58,62 @@ _WORLD: dict = {}
 _LOCK = threading.Lock()
 
 
+def _prev_id(value) -> int:
+    """A PrevQuestID as the book stores it: the absolute quest id, else 0."""
+    try:
+        return abs(int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _outside_prevs(quests, ids: set) -> list:
+    """Previous quests this class read does not hold, once each, in row order.
+
+    `started` is built from the class-quest ids only, so a previous quest such
+    as 10638 (not a class quest) is never in that read.
+    """
+    found = []
+    seen = set()
+    for row in quests:
+        prev = _prev_id(row.get("prev"))
+        if prev and prev not in ids and prev not in seen:
+            seen.add(prev)
+            found.append(prev)
+    return found
+
+
+def _outside_started(rd, prevs: list) -> set | None:
+    """Which of `prevs` a creature, object, or item starts.
+
+    Return None on failure so the caller can keep the openers for this request
+    and retry the read on the next one.
+    """
+    try:
+        before = len(rd.unavailable())
+        rows = rd.rows(
+            STARTED_SQL.format(holes=holes(len(prevs))),
+            tuple(prevs) * 3,
+            what="outside queststarter",
+        )
+    except Exception:
+        _log.exception(
+            "classchain: cannot read what starts a quest outside the book; "
+            "those openers stay live"
+        )
+        return None
+    if len(rd.unavailable()) > before:
+        return None
+    return {int(r["quest"]) for r in rows}
+
+
 def _world(rd) -> dict:
     """The class quest rows, which of them something starts, and the reward
-    spells a trainer sells: read once and kept."""
+    spells a trainer sells: read once and kept.
+
+    `started` is those class quests, plus a previous quest the class read does
+    not hold when something starts it. When that second read cannot be made,
+    every such previous quest counts as started for this call only.
+    """
     with _LOCK:
         if _WORLD:
             return _WORLD
@@ -81,12 +137,16 @@ def _world(rd) -> dict:
                     tuple(spells),
                     what="trainer_spell",
                 )
+        found_started = {int(r["quest"]) for r in started}
+        outside = _outside_prevs(quests, set(ids))
+        outside_started = _outside_started(rd, outside) if outside else set()
+        found_started.update(outside if outside_started is None else outside_started)
         found = {
             "quests": quests,
-            "started": {int(r["quest"]) for r in started},
+            "started": found_started,
             "trained": trained,
         }
-        if quests:
+        if quests and outside_started is not None:
             _WORLD.update(found)
         return found
 
@@ -135,17 +195,17 @@ def book_of(quest_rows, started: set, trained_rows) -> classquest.Book:
     """classquest's Book, with retired quests (nothing starts them) left out.
 
     A quest is live when something starts it, or when its previous quest is
-    live. A previous quest this class book does not hold counts as live: the
-    read cannot see whether that opener still exists. A child of a class quest
-    that was itself retired is retired too, so a level 60 seat is not owed a
-    reward nothing offers.
+    live. A previous quest this class book does not hold is live only when
+    something starts that previous quest. A child of a class quest that was
+    itself retired is retired too, so a level 60 seat is not owed a reward
+    nothing offers.
     """
     book = classquest.build(quest_rows, [], [], [], trained_rows)
     ids = set(book.quests)
     live = {
         qid
         for qid, q in book.quests.items()
-        if qid in started or (q.prev and q.prev not in ids)
+        if qid in started or (q.prev and q.prev not in ids and q.prev in started)
     }
     growing = True
     while growing:
