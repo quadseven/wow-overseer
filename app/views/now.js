@@ -426,10 +426,11 @@ function refId(value) {
 // The v3 payload is rebuilt on every poll, so its build stamp changes
 // even when nothing on the page would. This signature covers what the
 // page actually draws from it: the ghost set, who is stuck and for how
-// long (in the same buckets the page prints), the attention rows the
-// summary reads, each family's state, each guild's counts and the live
-// runs. It is cached on the payload object, so a repeat stamp of one
-// fetch is free and a fresh payload with the same content signs the same.
+// long (in the same buckets the page prints), who is offline, every
+// attention row's kind, subject and problem (with the stuck rows' ages),
+// each family's state, each guild's counts and the live runs. It is
+// cached on the payload object, so a repeat stamp of one fetch is free
+// and a fresh payload with the same content signs the same.
 const sigCache = new WeakMap();
 
 function v3Sig(read) {
@@ -452,14 +453,18 @@ function v3Sig(read) {
           const age = ageOf(mb.since, m.generatedAt);
           bits.push("s:" + mb.name + ":" + (age === null ? "" : duration(age)));
         }
+        if (mb.online === false) bits.push("o:" + mb.name);
       }
     }
     bits.push("a:" + (m.attentionTotal === null ? "x" : m.attentionTotal));
     for (const r of m.attention || []) {
-      if (r && (r.kind === "stuck" || r.kind === "stalled_family")) {
+      if (!r) continue;
+      let bit = "r:" + (r.kind || "") + ":" + (r.subject || "") + ":" + (r.problem || "");
+      if (r.kind === "stuck" || r.kind === "stalled_family") {
         const age = ageOf(r.since, m.generatedAt);
-        bits.push("r:" + r.subject + ":" + (age === null ? "" : duration(age)));
+        bit += ":" + (age === null ? "" : duration(age));
       }
+      bits.push(bit);
     }
     for (const g of m.guilds) {
       if (g) bits.push("G" + g.name + ":" + g.at_60 + ":" + g.stuck + ":" + g.ghosts + ":" + (g.readiness ? g.readiness.total_percent : "x"));
