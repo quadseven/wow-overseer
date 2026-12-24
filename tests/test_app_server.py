@@ -87,9 +87,14 @@ def all_on_eye(generated_at, tiles=None):
 
 
 def render_server(eye):
-    reads = {
-        "/api/eye": {"data": eye, "error": None, "loading": False, "at": 1},
-    }
+    return render_server_reads(
+        {
+            "/api/eye": {"data": eye, "error": None, "loading": False, "at": 1},
+        }
+    )
+
+
+def render_server_reads(reads):
     script = (
         "const reads = %s;"
         "const ctx = { get: (k) => reads[k] || "
@@ -97,6 +102,13 @@ def render_server(eye):
         "console.log(JSON.stringify(M.default.render(ctx).s));"
     ) % json.dumps(reads)
     return node_module("views/server.js", script)
+
+
+def render_section(module, fn, read, now=1795812060):
+    return node_module(
+        module,
+        "console.log(JSON.stringify(M.%s(%s, %d).s));" % (fn, json.dumps(read), now),
+    )
 
 
 def row_for(markup, name):
@@ -570,6 +582,113 @@ class UpstreamCollapsed(unittest.TestCase):
         )
         first_fold = re.search(r"<details[^>]*>", hot).group(0)
         self.assertIn(" open", first_fold)
+
+
+def _read(data, **over):
+    read = {
+        "data": data,
+        "error": None,
+        "loading": False,
+        "at": 1,
+        "saved": False,
+        "failures": 0,
+    }
+    read.update(over)
+    return read
+
+
+@needs_node
+class SavedCopyHonesty(unittest.TestCase):
+    """A saved copy and a failed refresh are not a live verdict (wow-overseer#4171)."""
+
+    def _page(self, eye_over, live_over=None):
+        eye = all_on_eye(
+            iso_seconds_ago(30),
+            tiles=[
+                {
+                    "name": "map",
+                    "live": True,
+                    "frame_age_seconds": 1,
+                    "frame_state": "fresh",
+                    "frame_source": "frame",
+                }
+            ],
+        )
+        live = whats_live_payload(checked_at=iso_seconds_ago(7200))
+        upstream = {
+            "rows": [
+                upstream_row(
+                    "Core", "current", behind=0, checked_at=iso_seconds_ago(7200)
+                )
+            ],
+            "checked_at": iso_seconds_ago(7200),
+            "state": "ready",
+        }
+        return render_server_reads(
+            {
+                "/api/eye": _read(eye, **eye_over),
+                "/api/v2/whats-live": _read(live, **(live_over or eye_over)),
+                "/api/v2/upstream": _read(upstream, **(live_over or eye_over)),
+            }
+        )
+
+    def _assert_honest(self, out):
+        # The eye was generated about 30s ago. A clock frozen at generated_at
+        # prints 0s. The checked stamps are two hours old.
+        age = re.search(r"Eye read (\d+)s ago", out)
+        self.assertIsNotNone(age, out)
+        self.assertGreaterEqual(int(age.group(1)), 20)
+        self.assertRegex(out, r"Checked \d+h ago")
+        self.assertNotIn('data-tone="ok"', out)
+        self.assertNotIn("summary-ok", out)
+        self.assertNotIn("var(--ok)", out)
+        self.assertNotIn("tag-ok", out)
+
+    def test_saved_copy_ages_follow_the_render_clock_and_carry_no_ok_tone(self):
+        self._assert_honest(self._page({"saved": True}))
+
+    def test_failed_refresh_keeps_the_last_answer_without_an_ok_tone(self):
+        self._assert_honest(
+            self._page({"error": {"message": "HTTP 503"}, "failures": 1})
+        )
+
+
+@needs_node
+class MalformedPreview(unittest.TestCase):
+    def test_a_string_section_is_open_like_a_null_section(self):
+        null_read = _read(None)
+        bad_read = _read("nope")
+        for module, fn in (
+            ("views/whatslive.js", "whatsLiveSection"),
+            ("views/upstream.js", "upstreamSection"),
+        ):
+            null_out = render_section(module, fn, null_read)
+            bad_out = render_section(module, fn, bad_read)
+            self.assertEqual(bad_out, null_out, module)
+            self.assertNotRegex(bad_out, r"<details(?![^>]*\bopen\b)")
+
+    def test_a_null_or_non_object_row_is_named_missing(self):
+        eye = all_on_eye(iso_seconds_ago(10))
+        eye["tiers"] = [None, "nope"] + eye["tiers"]
+        live = whats_live_payload()
+        live["prs"] = [None, "nope"] + live["prs"]
+        upstream = {
+            "rows": [None, "nope", upstream_row("Core", "current", behind=0)],
+            "checked_at": iso_seconds_ago(10),
+            "state": "ready",
+        }
+        out = render_server_reads(
+            {
+                "/api/eye": _read(eye),
+                "/api/v2/whats-live": _read(live),
+                "/api/v2/upstream": _read(upstream),
+            }
+        )
+        self.assertIn("Missing tier", out)
+        self.assertIn("Missing pull request", out)
+        self.assertIn("Missing upstream row", out)
+        self.assertIn("Ship the thing", out)
+        self.assertIn(">Core<", out)
 
 
 if __name__ == "__main__":

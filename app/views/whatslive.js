@@ -22,6 +22,14 @@ import { since } from "../models/time.js";
 
 export const READ = "/api/v2/whats-live";
 
+function heldCopy(read) {
+  return !!(read && (read.saved || read.failures || (read.error && read.data != null)));
+}
+
+function isRow(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
 const STATE_LABEL = {
   "live-proven": "Live proven",
   deployed: "Deployed",
@@ -62,10 +70,10 @@ function verdictLine(data) {
   if (r.module_commit && r.module_commit !== "unknown") bits.push("realm module " + r.module_commit.slice(0, 12));
   if (r.pins === "match") bits.push("pins match");
   else if (r.pins === "stale") bits.push("pins stale");
-  const prs = data.prs || [];
+  const prs = Array.isArray(data.prs) ? data.prs : [];
   const counts = [];
   for (const key of Object.keys(STATE_LABEL)) {
-    const n = prs.filter((p) => p.state === key).length;
+    const n = prs.filter((p) => isRow(p) && p.state === key).length;
     if (n) counts.push(n + " " + STATE_LABEL[key].toLowerCase());
   }
   const parts = [];
@@ -83,7 +91,7 @@ function verdictLine(data) {
 function shipPr(data) {
   const n = (data.bridge || {}).ship_pr;
   if (!n) return notMeasured("unknown");
-  const pr = (data.prs || []).find((p) => p.number === n);
+  const pr = (Array.isArray(data.prs) ? data.prs : []).find((p) => isRow(p) && p.number === n);
   if (pr && isHttps(pr.url)) {
     return html`<a href="${pr.url}" target="_blank" rel="noopener">#${n}</a>`;
   }
@@ -141,9 +149,14 @@ function realmPanel(data, now) {
   </div>`;
 }
 
-function prRow(pr, now) {
+function missingPr() {
+  return html`<li class="upstream-row"><span class="b">Missing pull request</span> not measured</li>`;
+}
+
+function prRow(pr, now, held) {
   const label = STATE_LABEL[pr.state] || pr.state || "Unknown";
-  const tone = STATE_TONE[pr.state] || "tag-outline";
+  let tone = STATE_TONE[pr.state] || "tag-outline";
+  if (held && tone === "tag-ok") tone = "tag-neutral";
   const comp = pr.component === "module" ? "Module" : "Bridge";
   const num = "#" + pr.number;
   const heading = isHttps(pr.url)
@@ -169,16 +182,17 @@ export function whatsLiveSection(read, now) {
   if (wait) {
     return html`<section class="section" id="sv-live">${sectionHead("", "What's live")}${wait}</section>`;
   }
-  if (readState(read) === "refused") {
-    const err = read && read.data && read.data.error ? read.data.error : "";
+  const data = read && read.data;
+  const malformed = data != null && !isRow(data);
+  if (readState(read) === "refused" || malformed) {
+    const err = isRow(data) && data.error ? data.error : "";
     return html`<section class="section" id="sv-live">${sectionHead("", "What's live")}${state("error", "What's live failed", err)}</section>`;
   }
-  const data = read.data || {};
-  const prs = data.prs || [];
+  const prs = Array.isArray(data.prs) ? data.prs : [];
   const prReason = (data.unmeasured && data.unmeasured.prs) || "";
   let prsBody;
   if (prs.length) {
-    prsBody = html`<ul class="upstream-rows">${prs.map((pr) => prRow(pr, now))}</ul>`;
+    prsBody = html`<ul class="upstream-rows">${prs.map((pr) => isRow(pr) ? prRow(pr, now, heldCopy(read)) : missingPr())}</ul>`;
   } else if (data.prs_state === "checking") {
     prsBody = state("unmeasured", "Checking recent merged PRs", "GitHub lookup in progress.");
   } else if (data.prs_state === "unknown") {

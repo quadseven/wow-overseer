@@ -164,6 +164,22 @@ WATCH_SECONDS = 30.0
 # Seconds before the leader's next hunt row after one that killed nothing or
 # was refused for now (PartyHunt).
 HUNT_WAIT_SECONDS = classhunt.LATER_WAIT_SECONDS
+# A hunt that answers done while the quest is still open is asked again, so a
+# counter the log has not caught up with can land. DONE is also a timeout that
+# got kills (classhunt.py): a slow drop needs more than three of those. Past
+# this many done answers whose kills and items did not move, the same answer
+# is not progress (#2188). Any movement sets that count back to 0.
+# The counters in character_queststatus reach the database only when the
+# character is saved. The realm runs the stock PlayerSaveInterval, 900000 ms
+# = 15 minutes (worldserver.conf.dist 1805). A hunt lasts at most
+# classhunt.MAX_SECONDS (480 s), so three hunts can lie inside one save, with
+# items won that nobody can read yet. Stopping on the count alone ends a
+# party that is making progress. Stop only when BOTH hold: that many done
+# answers without movement, AND this long since the last movement (or the
+# first hunt). The party's own clock (PARTY_SECONDS, 1680) stays above it.
+# Refused roads (#2071, #4544) are a different hold and are not touched.
+DONE_WHILE_OPEN = 3
+STILL_SINCE_SAVE_SECONDS = 16 * 60
 # Hunt answers that end the party's hunting (not the party): the module will
 # not hunt here, or this worldserver does not hunt at all.
 HUNT_STOPS = (
@@ -311,8 +327,49 @@ def quest_state(status) -> str:
     return COMPLETE if int(status) == STATUS_COMPLETE else INCOMPLETE
 
 
+@dataclass(frozen=True)
+class QuestView:
+    """One read of the leader's quest: the status word, and the kills and items
+    still on the log (mobcount1..4, then itemcount1..6)."""
+
+    state: str
+    mark: tuple = ()
+
+
+# The character_queststatus columns QuestView.mark is built from, in order.
+COUNT_FIELDS = (
+    "mobcount1",
+    "mobcount2",
+    "mobcount3",
+    "mobcount4",
+    "itemcount1",
+    "itemcount2",
+    "itemcount3",
+    "itemcount4",
+    "itemcount5",
+    "itemcount6",
+)
+
+
 def objective_done(state) -> bool:
-    return state in (COMPLETE, GONE)
+    word = state.state if isinstance(state, QuestView) else state
+    return word in (COMPLETE, GONE)
+
+
+def objective_mark(state):
+    """The kills and items on `state`, or None when this read did not carry them.
+
+    A status word alone (the tests' stubs, and a watch that has not been handed
+    the log's counters) is not a mark, so it is not movement."""
+    mark = getattr(state, "mark", None)
+    if mark is None:
+        return None
+    return tuple(mark)
+
+
+def mark_from_row(row) -> tuple:
+    """Kills then items from one character_queststatus row."""
+    return tuple(int((row or {}).get(name) or 0) for name in COUNT_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -492,18 +549,39 @@ class PartyHunt:
     next_at: float = 0.0
     # Why the party must stop rather than wait (#1375, #871): the leader's bags
     # are full, or the module refuses the hunt for good, so no hunt row can
-    # bring the objective home (HUNT_ENDS_PARTY). "" otherwise.
+    # bring the objective home (HUNT_ENDS_PARTY). "" otherwise. Also set when
+    # the hunt has answered done DONE_WHILE_OPEN times with the quest still
+    # open (#2188).
     stop_why: str = ""
+    # Done answers since the quest's kills and items last moved, while it stays
+    # open (#2188). Other hunt answers set this back to 0.
+    done_open: int = 0
+    # When the kills and items last moved, or the first hunt when they have
+    # not. The done-while-open stop waits STILL_SINCE_SAVE_SECONDS from here.
+    still_since: float | None = None
+    # Those kills and items the last time a hunt row was written or a done
+    # answer was taken. None until the watch has handed a mark in.
+    seen: tuple | None = None
 
     def due(self, now) -> bool:
         """True when a hunt row should be written now."""
         return bool(self.command) and not self.row_id and now >= self.next_at
 
-    def ended(self, verdict, now) -> None:
+    def note(self, progress) -> None:
+        """Remember the kills and items at the moment a hunt row is written."""
+        if progress is not None:
+            self.seen = tuple(progress)
+
+    def ended(self, verdict, now, progress=None) -> None:
         """Take a hunt row that is no longer running (classhunt.judge): a row
-        that ran is followed by the next at once, one that killed nothing or
-        was refused for now after HUNT_WAIT_SECONDS, an old worldserver's
-        item key gives way to the plain row, and HUNT_STOPS stop the hunting."""
+        that ran is followed by the next at once, until DONE_WHILE_OPEN done
+        answers whose kills and items did not move AND
+        STILL_SINCE_SAVE_SECONDS have passed since the last movement or the
+        first hunt (#2188), when the hunt stops and the party ends. A done
+        answer that moved either count sets that tally and that clock back.
+        One that killed nothing or was refused for now
+        waits HUNT_WAIT_SECONDS, an old worldserver's item key gives way to
+        the plain row, and HUNT_STOPS stop the hunting."""
         self.row_id = 0
         if verdict.state in HUNT_ENDS_PARTY:
             self.stop_why = verdict.said
@@ -513,8 +591,46 @@ class PartyHunt:
             self.command = classhunt.plain_form(self.command)
             self.next_at = now
         elif verdict.state == classhunt.DONE:
-            self.next_at = now
+            # The watch calls this only after it has seen the quest still open.
+            # `progress` is the leader's kills and items now; `seen` is what
+            # they were before this hunt. No mark is not movement.
+            moved = (
+                progress is not None
+                and self.seen is not None
+                and tuple(progress) != self.seen
+            )
+            if progress is not None:
+                self.seen = tuple(progress)
+            if moved:
+                self.done_open = 0
+                self.still_since = now
+                self.next_at = now
+            else:
+                if self.still_since is None:
+                    self.still_since = now
+                self.done_open += 1
+                still = now - self.still_since
+                if (
+                    self.done_open >= DONE_WHILE_OPEN
+                    and still >= STILL_SINCE_SAVE_SECONDS
+                ):
+                    self.command = ""
+                    # The standstill is the reason the party ends. verdict.said
+                    # is the hunt row's own words ("the hunt ended") and is
+                    # hardly ever empty, so it must not replace this (#2188).
+                    stood = (
+                        "the hunt answered done %d times while the quest's "
+                        "kills and items did not move for %d minutes"
+                        % (self.done_open, int(still // 60))
+                    )
+                    said = (verdict.said or "").strip()
+                    self.stop_why = (
+                        "%s; the hunt said: %s" % (stood, said) if said else stood
+                    )
+                else:
+                    self.next_at = now
         else:
+            self.done_open = 0
             self.next_at = now + (verdict.wait or HUNT_WAIT_SECONDS)
 
 

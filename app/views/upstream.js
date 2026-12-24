@@ -13,6 +13,10 @@ import { ageOf, since } from "../models/time.js";
 
 export const READ = "/api/v2/upstream";
 
+function isRow(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const KIND = {
@@ -79,9 +83,14 @@ function compactCard(rows) {
   return html`<article class="card ud-compact">${rows.map(compactRow)}</article>`;
 }
 
+function missingRow() {
+  return html`<article class="card ud-compact"><div class="ud-compact-row"><span class="b">Missing upstream row</span><span class="tag tag-outline">Not measured</span></div></article>`;
+}
+
 // Full cards are for rows with a real status; a row the server did not
 // measure stays a compact line even beside measured neighbours.
 function rowCard(r, now) {
+  if (!isRow(r)) return missingRow();
   return r.status === "not measured"
     ? html`<article class="card ud-compact">${compactRow(r)}</article>`
     : project(r, now);
@@ -90,14 +99,17 @@ function rowCard(r, now) {
 // Hot behind first, then most behind, measured rows before unmeasured
 // ones, which keep the server's order among themselves.
 function sortedRows(rows) {
-  const measured = rows.filter((r) => r.status !== "not measured");
-  const unmeasured = rows.filter((r) => r.status === "not measured");
+  const list = Array.isArray(rows) ? rows : [];
+  const missing = list.filter((r) => !isRow(r));
+  const present = list.filter((r) => isRow(r));
+  const measured = present.filter((r) => r.status !== "not measured");
+  const unmeasured = present.filter((r) => r.status === "not measured");
   measured.sort((a, b) => hotCount(b) - hotCount(a) || (b.behind || 0) - (a.behind || 0) || String(a.label).localeCompare(String(b.label)));
-  return measured.concat(unmeasured);
+  return measured.concat(unmeasured, missing);
 }
 
 function summaryLine(rows) {
-  const seen = rows.filter((r) => r.status !== "not measured");
+  const seen = (rows || []).filter((r) => isRow(r) && r.status !== "not measured");
   if (!seen.length) return "Nothing measured yet";
   const behind = seen.filter((r) => r.behind > 0).length;
   // The crash or security total sums only rows whose counts the server
@@ -117,16 +129,17 @@ export function upstreamSection(read, now) {
     return html`<section class="section" id="sv-upstream">${head}${read && read.error ? state("error", "Upstream did not answer", "Nothing is shown as current.") : html`<div class="skeletons" aria-busy="true"><div class="skeleton"></div></div>`}</section>`;
   }
   const d = read.data;
-  if (!d || d.error || !Array.isArray(d.rows)) return html`<section class="section" id="sv-upstream">${head}${state("error", "Upstream did not answer", "Nothing is shown as current.")}</section>`;
+  if (!isRow(d) || d.error || !Array.isArray(d.rows)) return html`<section class="section" id="sv-upstream">${head}${state("error", "Upstream did not answer", "Nothing is shown as current.")}</section>`;
   const banner = d.state === "checking"
     ? state("empty", "Checking GitHub", "The first reading takes a few seconds. It will appear here without a reload.")
     : d.state === "limited"
       ? state("empty", "GitHub rate limit reached", "Readings below are the last good ones, or not measured, until the limit resets.")
       : "";
   const rows = sortedRows(d.rows);
-  const allUnmeasured = d.rows.length > 0 && d.rows.every((r) => r.status === "not measured");
-  const hot = d.rows.reduce((n, r) => n + (r.status !== "not measured" ? hotCount(r) : 0), 0);
-  const body = allUnmeasured
+  const present = d.rows.filter(isRow);
+  const allUnmeasured = present.length > 0 && present.every((r) => r.status === "not measured");
+  const hot = d.rows.reduce((n, r) => n + (isRow(r) && r.status !== "not measured" ? hotCount(r) : 0), 0);
+  const body = allUnmeasured && rows.every(isRow)
     ? compactCard(rows)
     : html`<div class="ud-rows">${rows.map((r) => rowCard(r, now))}</div>`;
   return html`<section class="section" id="sv-upstream">${head}${banner}<details class="fold sv-fold"${hot ? raw(" open") : ""}><summary><span class="sv-line">${summaryLine(d.rows)}</span></summary><div class="sv-body">${body}<details class="fold ud-fold"><summary>How this is worked out</summary><p class="muted ud-note">${NOTE}</p></details></div></details></section>`;
