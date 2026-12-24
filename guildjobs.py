@@ -7150,18 +7150,76 @@ def cross_turns(asks, recent) -> list:
     )
 
 
+def _raid_flight_under_way(recent) -> bool:
+    """Whether a raid seat's flight-point crossing still holds a slot (#765).
+
+    The free count is only a number, so it cannot say who holds the other
+    slot. `recent` can: its action is the command source's action word, and a
+    status in IN_FLIGHT_STATUSES is a row that has not ended. A finished row
+    has given its slot back however small its age, so age alone is not the
+    signal. An unfinished row the free count has dropped, past the same
+    CROSS_OPEN_SECONDS window the count uses, holds no slot here either."""
+    return any(
+        r.action == FLIGHTPOINT_CROSS_ACTION
+        and r.status in IN_FLIGHT_STATUSES
+        and int(r.age_minutes) * 60 < classquest.CROSS_OPEN_SECONDS
+        for r in recent or ()
+    )
+
+
+def _raid_flight_due(ordered, recent):
+    """The first raid seat in `ordered` that is crossing for Thorium Point and
+    has not had a crossing turn inside CROSS_TURN_MINUTES, or None. A cap
+    refusal is not a turn. One seat only (#765): the rest keep cross_turns'
+    order, and the cap stays classquest.CROSSINGS_AT_ONCE. No seat is reserved
+    while another raid flight-point crossing is still under way."""
+    turned = {
+        r.name
+        for r in recent or ()
+        if r.action in CROSS_ACTIONS
+        and int(r.age_minutes) < CROSS_TURN_MINUTES
+        and not classquest.is_cross_cap_refusal(r.refusal)
+    }
+    for item in ordered:
+        name, _first, ask = item
+        step = ask[1]
+        if (
+            name not in turned
+            and step.action == FLIGHTPOINT_ACTION
+            and _rides_across(step)
+        ):
+            return item
+    return None
+
+
 def _grant_crossings(inputs, state) -> None:
     """Give the realm's free crossings to the queue in order. A member that
     gets none is refused as any step is, so its fallbacks still run, and stands
-    by for the slot when they give it nothing."""
+    by for the slot when they give it nothing.
+
+    When the free count is a positive number, and no raid flight-point
+    crossing is still under way, the first such slot goes to a raid seat
+    waiting to cross for Thorium Point that has not had a turn lately (#765).
+    The other slots stay in cross_turns' order. An unread count, a count of
+    zero, and a raid crossing already out reserve nothing."""
     queue = []
     for ask in state.boats.asks:
         member, step, _roster = ask
         with _own_error_only(member.name, inputs, state):
             queue.append((member.name, _cross_first(member, step), ask))
     boats = state.boats
+    ordered = cross_turns(queue, inputs.recent)
+    free = boats.slots.free
+    due = (
+        _raid_flight_due(ordered, inputs.recent)
+        if isinstance(free, int)
+        and free > 0
+        and not _raid_flight_under_way(inputs.recent)
+        else None
+    )
+    picks = [due] + [item for item in ordered if item is not due] if due else ordered
     missed = []
-    for name, _first, (member, step, roster) in cross_turns(queue, inputs.recent):
+    for name, _first, (member, step, roster) in picks:
         if not boats.slots.take(name):
             state.busy.discard(name)
             missed.append((member, step, roster))
