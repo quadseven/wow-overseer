@@ -144,21 +144,28 @@ globalThis.document = {
 const now = (await import("./app/views/now.js")).default;
 const dots = Array.from({ length: 500 }, (_, i) => ({ name: "Dot" + i, x: i, y: i }));
 const members = [{ name: "Alpha", family: "Alpha", class: "mage" }];
+const v3 = (famMembers, at) => ({ data: {
+  generated_at: 1700000000, version: "3", partial: false,
+  sources: { roster: { state: "ok" }, runs: { state: "ok" } },
+  unknowns: [],
+  data: { shell: null, realm: null, attention: [], attention_total: 0,
+    guilds: [], runs: [],
+    families: [{ key: "Alpha", online: 2, stalled: false, members: famMembers }] },
+}, at });
 const state = {
   "/api/map": { data: { dots }, at: 1 },
   "/api/wall": { data: { members }, at: 1 },
   "/shapes.json": { data: { "0": { name: "EK" } }, at: 1 },
-  "/api/v2/roster": { data: { members: [{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }] }, at: 1 },
-  "/api/v2/achievements": { data: { items: [{ id: 1 }] }, at: 1 },
+  "/api/v3/now": v3([{ name: "Alpha", life: "alive" }, { name: "Beta", life: "ghost" }], 1),
 };
 const ctx = { get: (p) => state[p] || { data: null, at: 0 } };
 const first = now.stamp(ctx);
 const second = now.stamp(ctx);
-// Same ghost set under a fresh roster object keeps the stamp identical.
-state["/api/v2/roster"] = { data: { members: [{ name: "Alpha", life: "alive", xp: 99 }, { name: "Beta", life: "ghost" }] }, at: 2 };
+// Same ghost set under a fresh payload object keeps the stamp identical.
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "alive", line: "Doing: something else. Waiting for: nothing." }, { name: "Beta", life: "ghost" }], 2);
 const sameGhosts = now.stamp(ctx);
 // New ghost changes the stamp.
-state["/api/v2/roster"] = { data: { members: [{ name: "Alpha", life: "ghost" }, { name: "Beta", life: "ghost" }] }, at: 3 };
+state["/api/v3/now"] = v3([{ name: "Alpha", life: "ghost" }, { name: "Beta", life: "ghost" }], 3);
 const newGhost = now.stamp(ctx);
 // New map dots array changes the stamp.
 state["/api/map"] = { data: { dots: dots.slice() }, at: 4 };

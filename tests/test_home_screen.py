@@ -52,7 +52,7 @@ class TheManifest(unittest.TestCase):
     def test_its_colors_are_the_dark_theme_background(self):
         # The default theme is dark; the manifest has one color for both
         # the splash and the bar, so it takes the default's background.
-        self.assertEqual(DARK, "#161826")
+        self.assertEqual(DARK, "#17130b")
         self.assertEqual(MANIFEST["theme_color"].lower(), DARK)
         self.assertEqual(MANIFEST["background_color"].lower(), DARK)
 

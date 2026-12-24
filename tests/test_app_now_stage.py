@@ -9,6 +9,7 @@ the markup holds.
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -421,9 +422,7 @@ class TheNowMarkup(unittest.TestCase):
 
     def test_narrow_puts_the_staged_family_first_then_the_others(self):
         body = render(True, saved="Zug")
-        order = [
-            part.split('"')[0] for part in body.split('class="fam" data-family="')[1:]
-        ]
+        order = re.findall(r'class="fam[^"]*" data-family="([^"]+)"', body)
         self.assertEqual(order, ["Zug", "Grug", "Mok"])
 
     def test_narrow_without_a_saved_choice_stages_the_first_streamed_family(self):

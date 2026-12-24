@@ -8,6 +8,7 @@ const KEYS = {
   last: "overseer.last",
   visit: "overseer.visit",
   stage: "overseer.stage",
+  theater: "overseer.theater",
   slashShortcut: "overseer.shortcut.slash",
 };
 
@@ -54,6 +55,21 @@ export function savedStage() { return stageNow !== null ? stageNow : read(KEYS.s
 export function saveStage(family) {
   stageNow = String(family || "");
   write(KEYS.stage, stageNow);
+}
+
+// Now's theater layout on a wide screen: the featured player full width
+// with the family rail under it, instead of the rail beside it. A view
+// state only; it changes no read. Kept for the life of the page too, like
+// the stage pick, so the toggle still works with storage blocked.
+let theaterNow = null;
+
+export function savedTheater() {
+  return theaterNow !== null ? theaterNow : read(KEYS.theater) === "1";
+}
+
+export function saveTheater(on) {
+  theaterNow = Boolean(on);
+  write(KEYS.theater, theaterNow ? "1" : "");
 }
 
 // Whether bare "/" opens global search. Enabled by default; with storage

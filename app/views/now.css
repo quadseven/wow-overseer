@@ -3,11 +3,11 @@
 
    Now reads top to bottom in the order the operator asks: is the realm up
    (one line in the head), does anything need me (the chips), what is each
-   family doing (status, live picture and map as one unit), then the runs
-   and campaigns, and last each guild's dungeon ladder. Spacing: 8px inside
-   a unit, 20px between units, 28px or more between sections. */
+   family doing (player, info bar, agenda and map as one unit), then the
+   watcher line, the live runs, and last each guild's progress. Spacing:
+   8px inside a unit, 20px between units, 28px or more between sections. */
 
-.kicker { margin: 0; font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: var(--color-neutral-500); font-weight: 500; }
+.kicker { margin: 0; font-family: var(--font-mono); font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: var(--color-neutral-500); font-weight: 500; }
 .small { font-size: var(--fs-1); }
 .b { font-weight: 500; }
 .grow { flex: 1; min-width: 0; }
@@ -535,6 +535,69 @@ a.np-row:hover { background: var(--color-neutral-900); color: var(--color-text);
 .wm-key.stuck { background: #c69b6d; box-shadow: 0 0 0 2px #f59e0b; }
 .wm-key.fall { background: transparent; border: 1.5px dashed #f3e6c4; }
 .wm-wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; text-align: center; color: #e3d4ac; font-family: var(--font-map); font-size: 14px; }
+
+/* ---- the Stitch port: nameplates, the info bar, the watcher line, the
+   guild progress foot, and theater ------------------------------------ */
+.plates { display: flex; flex-wrap: wrap; gap: 6px; }
+.plate {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 2px 10px;
+  border-radius: var(--radius-full); background: var(--color-surface-low); text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--color-divider);
+}
+.plate:hover { background: var(--color-surface-high); }
+.plate-name { font-weight: 500; font-size: var(--fs-2); }
+.plate-lv { font-family: var(--font-mono); font-size: var(--fs-1); color: var(--color-neutral-300); }
+.plate-state { font-size: var(--fs-0); color: var(--warn); text-transform: uppercase; letter-spacing: .05em; }
+
+.infobar {
+  display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 12px;
+  background: var(--color-surface);
+}
+.ib-avatar {
+  flex: none; width: 44px; height: 44px; border-radius: var(--radius-full);
+  border: 2px solid var(--color-neutral-500); display: grid; place-items: center;
+  font-family: var(--font-display); font-size: var(--fs-3); color: var(--color-text);
+  background: var(--color-surface-low);
+}
+.ib-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ib-name { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ib-name a { font-family: var(--font-display); font-size: var(--fs-4); text-decoration: none; line-height: 1.1; }
+.ib-sub { font-size: var(--fs-1); color: var(--color-neutral-400); }
+.ib-line { color: var(--color-neutral-200); text-wrap: pretty; line-height: 1.45; }
+/* The info bar carries the featured head's Doing and Waiting lines, so the
+   tile caption's own copy of them is not shown twice. */
+.fam-featured .st-doing { display: none; }
+
+.watcher-line {
+  display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 10px 14px;
+  border-radius: 12px; background: var(--color-surface-low); font-size: var(--fs-2);
+}
+.watcher-line .wl-label { font-family: var(--font-mono); font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: var(--color-accent-deep); }
+.watcher-line a { color: var(--color-text); text-wrap: pretty; }
+
+.guildfoot { display: flex; flex-direction: column; gap: 8px; }
+.gf-row {
+  display: flex; gap: 6px 14px; align-items: baseline; flex-wrap: wrap; padding: 10px 14px;
+  border-radius: 12px; background: var(--color-surface); font-size: var(--fs-2);
+}
+
+/* Theater (wide screens): the player spans the full width and the rail
+   drops below it as a horizontal row; the band under the player widens
+   with it. On a phone the toggle is not offered and nothing changes. */
+@media (min-width: 760px) {
+  .families[data-theater="1"] { grid-template-columns: minmax(0, 1fr); }
+  .families[data-theater="1"] .fam-rail { flex-direction: row; overflow-x: auto; align-items: stretch; padding-bottom: 4px; }
+  .families[data-theater="1"] .fam-rail-card { flex: 0 0 300px; }
+  .families[data-theater="1"] .fam-under { grid-template-columns: minmax(0, 1fr) 380px; }
+}
+
+/* A phone's rail: the other families as one horizontal swipe row of
+   compact cards under the staged family's unit. */
+.families[data-wall="stacked"] .fam-rail-row {
+  display: flex; flex-direction: row; overflow-x: auto; gap: 10px; align-items: stretch; padding-bottom: 4px;
+}
+.fam-rail-mini { flex: 0 0 248px; }
+.fam-rail-mini .rail-meta { cursor: default; height: 100%; }
 
 /* ---- server tiers (#/now/server) ---- */
 .server-note { gap: 6px; max-width: 760px; }

@@ -1997,6 +1997,14 @@ const shape = {
   zones: [{ name: "StormwindCity", label: "Stormwind City", d: "M0 0 L5 5 Z", cx: 100, cy: 100, room: 40 }],
 };
 const now = 1700000000;
+const v3 = (famMembers, gen, at) => ({ data: {
+  generated_at: gen, version: "3", partial: false,
+  sources: { roster: { state: "ok" }, runs: { state: "ok" } },
+  unknowns: [],
+  data: { shell: null, realm: null, attention: [], attention_total: 0,
+    guilds: [], runs: [],
+    families: [{ key: "Grug", leader: "Grug", online: 2, stalled: false, members: famMembers }] },
+}, at });
 const reads = {
   "/shapes.json": { data: { "0": shape }, at: 1 },
   "/api/map": {
@@ -2017,16 +2025,14 @@ const reads = {
     },
     at: 1,
   },
-  "/api/v2/roster": {
-    data: {
-      checked_at: now,
-      members: [
-        { name: "Grug", family: "Grug", stuck: false },
-        { name: "Ugga", family: "Grug", stuck: false },
-      ],
-    },
-    at: 1,
-  },
+  "/api/v3/now": v3(
+    [
+      { name: "Grug", life: "alive", stuck: false },
+      { name: "Ugga", life: "alive", stuck: false },
+    ],
+    now,
+    1,
+  ),
   "/api/v2/achievements": { data: { items: [] }, at: 1 },
 };
 const ctx = { get: (p) => reads[p] || { data: null, at: 0 } };
@@ -2045,30 +2051,26 @@ const stampHealthy = nowView.stamp(ctx);
 nowView.after(main, ctx);
 const htmlHealthy = box.innerHTML;
 
-reads["/api/v2/roster"] = {
-  data: {
-    checked_at: now,
-    members: [
-      { name: "Grug", family: "Grug", stuck: false },
-      { name: "Ugga", family: "Grug", stuck: true, since: now - 18 * 60 },
-    ],
-  },
-  at: 2,
-};
+reads["/api/v3/now"] = v3(
+  [
+    { name: "Grug", life: "alive", stuck: false },
+    { name: "Ugga", life: "alive", stuck: true, since: now - 18 * 60 },
+  ],
+  now,
+  2,
+);
 const stampStuck = nowView.stamp(ctx);
 nowView.after(main, ctx);
 const htmlStuck = box.innerHTML;
 
-reads["/api/v2/roster"] = {
-  data: {
-    checked_at: now + 60,
-    members: [
-      { name: "Grug", family: "Grug", stuck: false },
-      { name: "Ugga", family: "Grug", stuck: true, since: now - 18 * 60 },
-    ],
-  },
-  at: 3,
-};
+reads["/api/v3/now"] = v3(
+  [
+    { name: "Grug", life: "alive", stuck: false },
+    { name: "Ugga", life: "alive", stuck: true, since: now - 18 * 60 },
+  ],
+  now + 60,
+  3,
+);
 const stampLater = nowView.stamp(ctx);
 
 console.log(JSON.stringify({

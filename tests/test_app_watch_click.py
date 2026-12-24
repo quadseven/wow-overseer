@@ -137,113 +137,115 @@ class TheClicks(unittest.TestCase):
         self.assertIn("switched in 70 seconds", got["text"])
 
 
-LIVE = {
-    "dungeons": [
-        {
-            "kind": "dungeon",
-            "run": 285,
-            "title": "Bonkers - Scarlet Monastery",
-            "place": "Scarlet Monastery",
-            "progress": "1 of 4 bosses down, 0 deaths",
-            "seats": [
-                {"name": "Tanky", "seat": "tank"},
-                {"name": "Heely", "seat": "healer"},
-            ],
-            "order": {"run": 285},
-        }
-    ],
-    "raids": [
-        {
-            "kind": "raid",
-            "place": "Molten Core",
-            "count": 36,
-            "fighting": 20,
-            "tanks": 3,
-            "healers": 8,
-            "members": ["Aa", "Bb"],
-            "progress": "36 inside, 20 fighting",
-            "order": {"character": "Aa"},
-        }
-    ],
-    "battlegrounds": [
-        {
-            "kind": "battleground",
-            "place": "Warsong Gulch",
-            "count": 10,
-            "fighting": 4,
-            "tanks": 0,
-            "healers": 0,
-            "members": ["Cc"],
-            "progress": "10 inside, 4 fighting",
-            "order": {"character": "Cc"},
-        }
+RUN = {
+    "id": 285,
+    "guild": "Bonkers",
+    "place": "Scarlet Monastery",
+    "keyword": "",
+    "live": True,
+    "bosses_done": 1,
+    "bosses_total": 4,
+    "deaths": 2,
+    "seconds_inside": 900,
+    "party": [
+        {"name": "Tanky", "seat": "tank", "class": "Warrior", "level": 40},
+        {"name": "Heely", "seat": "healer", "class": "Priest", "level": 40},
     ],
 }
 
 
-def live_section(read, sp=None, op=ON):
+def envelope(runs, runs_state="ok"):
+    return {
+        "generated_at": 1700000000,
+        "version": "3",
+        "partial": False,
+        "sources": {"runs": {"state": runs_state}},
+        "unknowns": [],
+        "data": {
+            "shell": None,
+            "realm": None,
+            "attention": [],
+            "attention_total": 0,
+            "guilds": [],
+            "families": [],
+            "runs": runs,
+        },
+    }
+
+
+def live_section(read):
     files = {k: (v if v is not None else app_file(k)) for k, v in FILES.items()}
     for path in (
         "views/now/live.js",
+        "views/now/data.js",
         "views/_runs.js",
+        "families.js",
         "modal.js",
         "models/time.js",
         "models/guildruns.js",
     ):
         files[path] = app_file(path)
+    failed = "true" if read.get("error") else "false"
     out = run_node(
         files,
         "globalThis.window = { addEventListener() {} };\n"
+        'const D = await import("./views/now/data.js");\n'
         'const L = await import("./views/now/live.js");\n'
-        "console.log(JSON.stringify({m: String(L.section(%s, %s, %s))}));\n"
-        % (json.dumps(read), json.dumps(sp or cam()), json.dumps(op)),
+        "console.log(JSON.stringify({m: String(L.section(D.nowModel(%s), %s))}));\n"
+        % (json.dumps(read), failed),
     )
     return out["m"]
 
 
 @needs_node
 class TheLiveList(unittest.TestCase):
-    def test_each_kind_is_listed_with_progress_and_a_jump_in_button(self):
-        m = live_section({"data": LIVE})
-        self.assertIn("Bonkers - Scarlet Monastery", m)
-        self.assertIn("Raid: Molten Core", m)
-        self.assertIn("Battleground: Warsong Gulch", m)
+    def test_a_live_run_is_listed_with_progress_and_seat_chips(self):
+        m = live_section({"data": envelope([RUN]), "at": 1})
+        self.assertIn("Bonkers | Scarlet Monastery", m)
         self.assertIn("1 of 4 bosses down", m)
+        self.assertIn("2 deaths", m)
+        self.assertIn("15m inside", m)
         self.assertIn("seat-chips", m)
         self.assertIn("Tanky", m)
         self.assertIn('aria-label="tank"', m)
-        self.assertIn("3 tanks, 8 healers", m)
-        self.assertEqual(m.count("Jump in"), 3)
-        self.assertIn('data-spectate-run="285"', m)
-        self.assertIn('data-spectate-char="Aa"', m)
-        self.assertIn('data-spectate-char="Cc"', m)
+        self.assertIn('href="#/runs/285"', m)
+        # The camera is not offered from this list any more: the Now page
+        # carries the watcher as a line, and no row jumps the camera in.
+        self.assertNotIn("Jump in", m)
+        self.assertNotIn("data-spectate", m)
 
     def test_nothing_live_is_said_in_words(self):
-        empty = {"data": {"dungeons": [], "raids": [], "battlegrounds": []}}
-        self.assertIn("No dungeon, raid or battleground is live", live_section(empty))
+        m = live_section({"data": envelope([]), "at": 1})
+        self.assertIn("No dungeon, raid or battleground is live right now", m)
 
     def test_a_failed_read_does_not_claim_nothing_is_live(self):
         m = live_section({"data": None, "error": "x"})
         self.assertIn("did not answer", m)
         self.assertNotIn("is live right now", m)
 
-    def test_the_group_on_screen_is_marked_not_offered_again(self):
-        m = live_section({"data": LIVE}, sp=cam(active=True, run=285))
-        self.assertEqual(m.count("Jump in"), 2)
-        self.assertIn("Now watching", m)
+    def test_an_unmeasured_runs_source_is_worded_not_zero(self):
+        env = envelope(None, runs_state="failed")
+        del env["data"]["runs"]
+        m = live_section({"data": env, "at": 1})
+        self.assertIn("The runs read did not answer", m)
+        self.assertNotIn("Live now (0)", m)
 
 
 class TheWiring(unittest.TestCase):
-    def test_now_reads_draws_and_binds_the_watcher_and_the_live_list(self):
+    def test_now_reads_draws_the_watcher_line_and_the_live_list(self):
         src = app_file("views/now.js")
         for needle in (
-            "LIVE_READ",
+            "NOW_READ",
+            '"/api/v3/now"',
             "liveSection(",
-            "watchStage(",
-            "bindWatch(main)",
-            "WATCH_CSS",
+            "watcherSection(",
+            "data-theater-toggle",
         ):
             self.assertIn(needle, src, needle)
+        # The Watcher stage and its camera controls left the Now page with
+        # the port; they live on the family and member pages now.
+        self.assertNotIn("watchStage(", src)
+        self.assertNotIn("bindWatch(main)", src)
 
     def test_the_fetch_layer_and_the_watch_control_load_without_a_document(self):
         # The Node renderers (family view tests) import these with no DOM.

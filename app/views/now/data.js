@@ -115,3 +115,139 @@ export function detailLines(agenda) {
   const queue = agenda.queue && agenda.queue.line;
   return (agenda.detail || []).filter((d) => d && d !== queue);
 }
+
+// ---- /api/v3/now: the ported page's one primary read ------------------------
+//
+// The envelope the bridge serves: {generated_at, version, partial, sources,
+// unknowns, data}. Each source says ok, failed or none; a count whose source
+// did not answer is null here, and the page words it as not measured. A zero
+// is only ever a measured zero.
+
+function sourceState(model, key) {
+  const s = model && model.sources && model.sources[key];
+  return s && s.state ? s.state : "failed";
+}
+
+export function nowModel(read) {
+  if (!ready(read) || !read.data || !read.data.data) return null;
+  const p = read.data;
+  const d = p.data;
+  return {
+    generatedAt: p.generated_at !== undefined ? p.generated_at : null,
+    version: p.version || "",
+    partial: !!p.partial,
+    sources: p.sources || {},
+    unknowns: p.unknowns || [],
+    realm: d.realm || null,
+    shell: d.shell || null,
+    guilds: d.guilds || [],
+    families: d.families || [],
+    runs: Array.isArray(d.runs) ? d.runs : null,
+    attention: Array.isArray(d.attention) ? d.attention : null,
+    attentionTotal: d.attention_total !== undefined ? d.attention_total : null,
+  };
+}
+
+// The realm head: the verdict line, how many are in the world, and how many
+// of the five tiers are on. Each is null when the realm block is absent.
+export function realmHead(model) {
+  const r = model && model.realm;
+  if (!r) return { label: null, tone: null, online: null, tiers: null };
+  let online = null;
+  for (const cell of r.strip || []) {
+    if (cell && cell.label === "IN WORLD") online = cell.value;
+  }
+  const tiers = r.tiers || [];
+  const on = tiers.filter((t) => t && t.state === "ON").length;
+  return {
+    label: r.verdict ? r.verdict.label : null,
+    tone: r.verdict ? r.verdict.tone : null,
+    online,
+    tiers: tiers.length ? on + "/" + tiers.length : null,
+  };
+}
+
+// The needs chips: families stalled, members stuck, ghosts, runs inside.
+// Stuck and ghosts are summed over the guild rows; one unmeasured guild
+// makes the sum unmeasured too.
+export function needsCounts(model) {
+  if (!model) return { stalled: null, stuck: null, ghosts: null, inside: null };
+  const rosterOk = sourceState(model, "roster") === "ok";
+  const runsOk = sourceState(model, "runs") === "ok";
+  const sum = (key) => {
+    let total = 0;
+    for (const g of model.guilds) {
+      if (!g || typeof g[key] !== "number") return null;
+      total += g[key];
+    }
+    return total;
+  };
+  return {
+    stalled: rosterOk ? model.families.filter((f) => f && f.stalled).length : null,
+    stuck: rosterOk ? sum("stuck") : null,
+    ghosts: rosterOk ? sum("ghosts") : null,
+    inside: runsOk && model.runs ? model.runs.filter((r) => r && r.live).length : null,
+  };
+}
+
+// A member's Doing and Waiting halves. The bridge composes them into the
+// member's line ("Doing: .... Waiting for: ...."); the info bar shows them
+// on their own lines, so they are split back apart here. Without a composed
+// line the plain doing field is all there is.
+export function doingWaiting(member) {
+  if (!member) return null;
+  const line = String(member.line || "").trim();
+  if (!line) return { doing: member.doing || null, waiting: null };
+  const mark = "Waiting for:";
+  const at = line.indexOf(mark);
+  let doing = line;
+  let waiting = null;
+  if (at >= 0) {
+    doing = line.slice(0, at);
+    waiting = line.slice(at + mark.length).trim().replace(/\.$/, "") || null;
+  }
+  doing = doing.replace(/^Doing:\s*/, "").trim().replace(/\.$/, "") || null;
+  return { doing, waiting };
+}
+
+// The guild progress foot: one row per guild the readiness read covers.
+// The seats count is the "at level 60" milestone and the supplies count is
+// the fire resistance milestone; either is null when its milestone was not
+// measured. A guild whose readiness source says none has no approved raid
+// and gets no numbers at all.
+export function guildProgress(model) {
+  const states = (model && model.sources && model.sources.readiness) || {};
+  return (model ? model.guilds : []).map((g) => {
+    const entry = states[g.name] || {};
+    const state = entry.state || "none";
+    const row = { name: g.name, state, seats_at_60: null, fire: null, blocker: null };
+    if (state !== "ok" || !g.readiness) {
+      if (state === "ok") row.state = "failed";
+      return row;
+    }
+    const pick = (test) => {
+      const m = (g.readiness.milestones || []).find((x) => x && test(x.label || ""));
+      if (!m || m.measured === false || typeof m.have !== "number") return null;
+      return { have: m.have, want: m.want };
+    };
+    row.seats_at_60 = pick((label) => label.includes("at level 60"));
+    row.fire = pick((label) => label.toLowerCase().includes("fire resistance"));
+    row.blocker = g.readiness.top_blocker || null;
+    return row;
+  });
+}
+
+// The watcher line: the single worst attention row, or null when the
+// attention list itself is unknown (a source behind it did not answer).
+export function watcherLine(model) {
+  if (!model || !model.attention) return null;
+  if (!model.attention.length) {
+    return { text: "Nothing needs the operator right now.", href: null, total: 0 };
+  }
+  const top = model.attention[0];
+  return {
+    text: (top.subject || "") + " " + (top.problem || ""),
+    href: top.to || null,
+    total: model.attentionTotal !== null ? model.attentionTotal : model.attention.length,
+  };
+}

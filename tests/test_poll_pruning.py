@@ -65,7 +65,7 @@ globalThis.document = {
 
 @needs_node
 class NowAndMapViewReads(unittest.TestCase):
-    def test_now_reads_omits_series_stuck_shapes_and_operator(self):
+    def test_now_reads_omits_roster_series_stuck_and_operator(self):
         got = _run_node(
             NODE_DOM_PRELUDE
             + r"""
@@ -103,16 +103,20 @@ process.exit(0);
 """
         )
         reads = got["reads"]
-        self.assertIn("/api/v2/roster", reads)
-        self.assertIn("/api/v2/guild?guild=cave", reads)
+        self.assertIn("/api/v3/now", reads)
+        self.assertIn("/api/wall", reads)
+        self.assertIn("/api/map", reads)
+        self.assertIn("/api/agenda?family=Grug", reads)
+        self.assertNotIn("/api/v2/roster", reads)
         self.assertNotIn("/api/v2/stuck", reads)
         self.assertNotIn("/shapes.json", reads)
         self.assertNotIn("/api/v2/operator", reads)
         self.assertFalse(any(p.startswith("/api/v2/series") for p in reads))
-        self.assertEqual(sorted(got["once"]), ["/api/v2/operator", "/shapes.json"])
-        cave_card = got["markup"].split("<h3>Cave</h3>")[1].split("</article>")[0]
-        self.assertIn("1</span><span> of 1 dungeons cleared</span>", cave_card)
-        self.assertNotIn("Guild metrics are not measured yet.", cave_card)
+        self.assertFalse(any(p.startswith("/api/v2/guild?") for p in reads))
+        self.assertEqual(sorted(got["once"]), ["/shapes.json"])
+        # Every read in the fixture is still loading, so the page words
+        # its counts as not measured rather than as zeroes.
+        self.assertIn("not measured", got["markup"])
 
     def test_map_reads_omits_guildgear_when_roster_healthy_and_falls_back_on_error(
         self,
