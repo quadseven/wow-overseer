@@ -500,6 +500,9 @@ class Mate:
     y: float | None = None
     # recap.family_members' dict: by_slot, armour_grade, skills.
     gear: dict = field(default_factory=dict)
+    # Whether this random bot has finished a death knight's starting quests
+    # (13188, 13189); None when the row did not carry the read.
+    first_quests_done: bool | None = None
 
     @property
     def name(self) -> str:
@@ -542,7 +545,16 @@ def mate_from_row(row: dict, gear: dict | None = None) -> Mate | None:
         except (TypeError, ValueError):
             return None
 
-    return Mate(member=member, x=coord("pos_x"), y=coord("pos_y"), gear=gear or {})
+    first_quests_done = row.get("first_quests_done")
+    return Mate(
+        member=member,
+        x=coord("pos_x"),
+        y=coord("pos_y"),
+        gear=gear or {},
+        first_quests_done=(
+            None if first_quests_done is None else bool(first_quests_done)
+        ),
+    )
 
 
 def spec_of(member: guildrun.Member) -> str | None:
