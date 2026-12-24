@@ -499,5 +499,90 @@ class RareReadCache(unittest.TestCase):
         judge.assert_called_once_with(row, wearers, [], BOOK)
 
 
+class FailedSharedReadsKeepItems(unittest.TestCase):
+    def test_each_failed_shared_read_preserves_a_kept_piece(self):
+        cases = (
+            ("facts", "DisenchantID", ("Haggo",), lootpolicy.UPGRADE),
+            ("gear", "InventoryType IN", ("Haggo",), lootpolicy.UPGRADE),
+            ("prices", "FROM overseer_auction_history", (), lootpolicy.BANK_OR_AUCTION),
+            ("enchanters", "s.skill = 333", (), lootpolicy.BANK_OR_AUCTION),
+        )
+        for kind, query, wanted, good_route in cases:
+            with self.subTest(read=kind):
+                row = _piece("Brakk", 9, 5)
+                other = _piece("Brakk", 10, 5)
+                facts = {9: row, 10: other}
+                ns = _load(facts, [row, other])
+                ns["wearers_box"][0] = [object()]
+                answer = _answer
+                failures = []
+
+                def read(sql, params, facts, gear_rows):
+                    if query in sql and not failures and fail:
+                        failures.append(kind)
+                        raise OSError("shared %s read unavailable" % kind)
+                    if "FROM overseer_auction_history" in sql:
+                        if kind == "prices":
+                            # A 20,000 copper sale exceeds the trash ceiling.
+                            return [
+                                dict(house=2, item_entry=e, item_count=1,
+                                     price_paid=20000, outcome="sold")
+                                for e in params
+                            ]
+                        return []
+                    if "s.skill = 333" in sql:
+                        # Skill zero cannot break down this skill-1 piece.
+                        return [{"name": "Haggo", "skill": 0}]
+                    return answer(sql, params, facts, gear_rows)
+
+                with (
+                    mock.patch(__name__ + "._answer", side_effect=read),
+                    mock.patch.object(equipscore, "wanted_by", return_value=wanted),
+                ):
+                    for fail in (False, True):
+                        with ns["_PlanReads"]():
+                            # The item-facts row exercises the policy's first
+                            # lookup; the price row exercises a primed batch.
+                            if kind != "facts":
+                                ns["_prime_plan_item_reads"](["Brakk"], [row, other])
+                            routes = []
+
+                            def loot_route(holder, guid):
+                                route = ns["_loot_route"](holder, guid)
+                                routes.append(route)
+                                return route
+
+                            stacks = itemplan_shadow.build_stacks(
+                                [row], [row], {row["entry"]: _template(row)}, {9: False}
+                            )
+                            member = itemplan.Member(
+                                "Brakk", "Fam", 60, 1, skills=((333, 300, 300),)
+                            )
+                            context = itemplan.Context(
+                                open_quest_items={"Brakk": frozenset()},
+                                gear_verdict={("Brakk", row["entry"]): "not better"},
+                                fire_gear=frozenset(),
+                                guild_free={("Fam", itemplan.GUILD_TAB_GEAR): 1},
+                                loot_route=loot_route,
+                            )
+                            plan = itemplan.plan(stacks, [member], context)
+                            self.assertEqual(1, len(plan.decisions))
+                            self.assertNotIn(
+                                plan.decisions[0].route,
+                                (itemplan.DISENCHANT, itemplan.SELL_VENDOR),
+                            )
+                            self.assertTrue(routes)
+                            if not fail:
+                                # The fixture upgrade or the bankable green is
+                                # kept when every read succeeds.
+                                self.assertEqual([good_route], routes)
+                            else:
+                                self.assertEqual([kind], failures)
+                                for route in routes:
+                                    self.assertNotIn(
+                                        route, (lootpolicy.DISENCHANT, lootpolicy.VENDOR)
+                                    )
+
+
 if __name__ == "__main__":
     unittest.main()
