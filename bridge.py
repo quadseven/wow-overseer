@@ -43008,15 +43008,14 @@ def _fetch_guild_classes() -> frozenset:
 
 
 def _fetch_guild_members() -> list:
-    """(name, class_id, guild) rows for the roster families and their guilds' members."""
+    """(name, class_id, guild) rows for the roster families and their guilds' members.
+
+    A roster the realm cannot answer raises. 1054 and 1146 used to become an
+    empty name set, then the protected family, which read as a short guild.
+    """
     with _connect() as conn, conn.cursor() as cur:
-        try:
-            cur.execute(_EPIC_ROSTER_SQL)
-            names = {str(row["name"]) for row in cur.fetchall()}
-        except pymysql.err.MySQLError as exc:
-            if not (exc.args and exc.args[0] in (1054, 1146)):
-                raise
-            names = set()
+        cur.execute(_EPIC_ROSTER_SQL)
+        names = {str(row["name"]) for row in cur.fetchall()}
         names |= set(_protected_guids().values())
         if not names:
             return []
@@ -43026,35 +43025,74 @@ def _fetch_guild_members() -> list:
         return [dict(row) for row in cur.fetchall()]
 
 
+class _UnreadClasses(frozenset):
+    """An empty class set from a read that failed.
+
+    A guild that was read and is empty is a plain `frozenset`, so a verdict
+    can tell the two apart without guessing from the size.
+    """
+
+    unread = True
+
+    def __new__(cls):
+        return super().__new__(cls)
+
+
 def _guild_classes() -> frozenset:
-    """The guilds' classes, read at most every five minutes. A failed read
-    keeps the last answer; none at all is empty, which keeps every epic."""
+    """The guilds' classes, read at most every five minutes.
+
+    A failed read is not remembered. Outside a plan the next request reads
+    again. Inside a plan (`_plan_cache()` is not None) the failure stays in
+    that plan's box, so the rest of the plan asks once, and the box closes
+    with the plan. A list that was read, even one that names nobody, is kept
+    for five minutes. The unread answer is an empty set marked unread.
+    """
+    cache = _plan_cache()
+    if cache is not None and cache.get("classes_unread"):
+        return _UnreadClasses()
     at = time.monotonic()
     read_at = _EPIC_CLASSES_READ.get("at")
     if read_at is None or at - read_at >= _EPIC_CLASSES_SECONDS:
         try:
-            _EPIC_CLASSES_READ["classes"] = _fetch_guild_classes()
+            classes = _fetch_guild_classes()
         except Exception:
             log.exception("epic keep: cannot read the guilds' classes; every "
                           "epic is kept until it can")
+            if cache is not None:
+                cache["classes_unread"] = True
+            return _UnreadClasses()
+        _EPIC_CLASSES_READ["classes"] = classes
         _EPIC_CLASSES_READ["at"] = at
     return _EPIC_CLASSES_READ.get("classes", frozenset())
 
 
 def _guild_wearers() -> tuple:
     """(wearer rows, worn rows) for every member of the roster families and
-    their guilds, read at most every five minutes. A failed read raises, and
-    the caller keeps the rare."""
+    their guilds, read at most every five minutes.
+
+    A failed read raises, and the caller keeps the rare. The failure is not
+    stored in `_RARE_WEARERS_READ`. Inside one plan it stays in that plan's
+    box, so the rest of the plan raises the same exception without another
+    read. Outside a plan the next request reads again.
+    """
+    cache = _plan_cache()
+    if cache is not None and "wearers_failed" in cache:
+        raise cache["wearers_failed"].with_traceback(None)
     at = time.monotonic()
     read_at = _RARE_WEARERS_READ.get("at")
     if read_at is None or at - read_at >= _EPIC_CLASSES_SECONDS:
-        guilds = {str(row["name"]): row.get("guild")
-                  for row in _fetch_guild_members()}
-        names = sorted(guilds)
-        worn = [row for row in _fetch_scored_gear(names)
-                if row.get("equipment_slot") is not None]
-        wearers = [dict(row, guild=guilds.get(str(row.get("name") or "")))
-                   for row in _fetch_wearers(names)]
+        try:
+            guilds = {str(row["name"]): row.get("guild")
+                      for row in _fetch_guild_members()}
+            names = sorted(guilds)
+            worn = [row for row in _fetch_scored_gear(names)
+                    if row.get("equipment_slot") is not None]
+            wearers = [dict(row, guild=guilds.get(str(row.get("name") or "")))
+                       for row in _fetch_wearers(names)]
+        except Exception as exc:
+            if cache is not None:
+                cache["wearers_failed"] = exc
+            raise
         _RARE_WEARERS_READ.update(at=at, wearers=wearers, worn=worn)
     return _RARE_WEARERS_READ["wearers"], _RARE_WEARERS_READ["worn"]
 
@@ -43064,8 +43102,11 @@ def _rare_wanted_by(holder: str, row: dict):
     they wear now (#2389), or None when that cannot be read, which keeps it.
 
     One plan judges the same holder and guid from the leaves, the routes
-    and the route judge. Subsequent asks reuse a successful read; an
-    exception keeps the piece and permits the next ask to retry (#4095)."""
+    and the route judge. Subsequent asks reuse a successful read. An
+    exception keeps the piece. A failed wearer read is remembered on that
+    plan's box: the caller still sees the raise, the log is once, and the
+    next request outside the plan reads again.
+    """
     try:
         guid = int(row.get("item_guid") or 0)
     except (TypeError, ValueError):
@@ -43086,9 +43127,18 @@ def _rare_wanted_by(holder: str, row: dict):
             else:
                 result = equipscore.wanted_by(
                     piece[0], wearers, worn, _jev_item_book())
-    except Exception:
-        log.exception("rare keep: cannot judge %s for the guilds, so it is kept",
-                      row.get("name") or row.get("item_guid"))
+    except Exception as exc:
+        plan = _plan_cache()
+        replay = (
+            plan is not None
+            and plan.get("wearers_failed") is exc
+            and plan.get("wearers_logged")
+        )
+        if not replay:
+            log.exception("rare keep: cannot judge %s for the guilds, so it "
+                          "is kept", row.get("name") or row.get("item_guid"))
+            if plan is not None and plan.get("wearers_failed") is exc:
+                plan["wearers_logged"] = True
         return None
     if cache is not None and guid > 0:
         cache.setdefault("wanted", {})[key] = result
@@ -43282,8 +43332,9 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
                 return None
         return enchanters
 
-    return lootpolicy.decide(
-        dict(row, holder=holder),
+    item = dict(row, holder=holder)
+    verdict = lootpolicy.decide(
+        item,
         classes,
         upgrade=lambda item: _rare_wanted_by(holder, item),
         reach=lambda names: _names_in_reach(holder, names),
@@ -43292,6 +43343,36 @@ def _policy_verdict(holder: str, row: dict, classes) -> "lootpolicy.Verdict":
         failed_listings=lambda item: _failed_listing_count(item),
         copies=lambda item: _carried_copies(holder, item),
     )
+    # Once per decision outside a plan. Inside a plan one piece is judged up
+    # to three times, and the line is once per piece. A guild that was read
+    # and is empty is not unread. A bound piece is not this line. Junk is
+    # not this line: the roster is not asked for it.
+    if (
+        getattr(classes, "unread", False)
+        and not lootpolicy.is_bound(item)
+        and not lootpolicy.is_junk(item)
+    ):
+        item_class = lootpolicy._int(item.get("item_class"))
+        inventory = lootpolicy._int(item.get("inventory_type")) or 0
+        guid = lootpolicy._int(item.get("item_guid"))
+        if (
+            item_class in bag_pressure.EQUIPMENT_CLASSES
+            and inventory != 0
+            and guid is not None
+        ):
+            cache = _plan_cache()
+            if cache is not None:
+                logged = cache.setdefault("roster_unread_logged", set())
+                if guid in logged:
+                    return verdict
+                logged.add(guid)
+            log.info(
+                "roster unread: holder=%s guid=%d verdict=%s",
+                holder,
+                guid,
+                verdict.route,
+            )
+    return verdict
 
 
 def _loot_route(holder: str, item_guid: int):
